@@ -12,8 +12,8 @@ use crate::{
     vm::{Execution, Fault},
 };
 
-/// Validated components at a heap or machine boundary. VM locals
-/// always contain the materialized GcSlot.
+/// Validated components at a heap or machine boundary. A managed
+/// transfer uses a temporary Compact cell in the VM frame.
 #[derive(Clone, Copy)]
 pub(in crate::vm) struct Components {
     pub(in crate::vm) words: ScalarGroup<u64>,

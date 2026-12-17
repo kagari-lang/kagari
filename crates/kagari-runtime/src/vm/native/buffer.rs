@@ -4,6 +4,7 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::read::PreparedInstruction;
 use kagari_exec::{declarations::native::BufferMethod as BufferOperation, heap::ArrayKind};
+use std::ops::Range;
 
 use crate::{
     heap::{GcError, GcHeap, GcSlot, arrays::ArrayValue},
@@ -20,39 +21,52 @@ use crate::{
 };
 
 impl Registers<'_> {
-    /// The grouped site keeps its receiver in the outgoing root bank.
-    /// Publish both words to the frame even when a machine caller also
-    /// consumes them through its disjoint return area.
+    /// Read or write the element at its verified scalar home. A VM home
+    /// need not follow the ordinary scalar arguments of the sealed method.
     #[inline]
     pub(in crate::vm) fn wide_buffer(
         &mut self,
         heap: &mut GcHeap,
-        linked: &PreparedNativeCall,
-        [receiver, source]: [usize; 2],
-        result: Option<u16>,
-        locals: usize,
+        buffer: PreparedBuffer,
+        [receiver, source, element]: [usize; 3],
+        outgoing: Range<usize>,
         cancel: &CancellationToken,
     ) -> Result<(), Fault> {
-        let NativeInvoker::Buffer(buffer) = &linked.invoker else {
-            return Err(Fault::InvalidEntry);
-        };
         if buffer.storage.physical() != ArrayKind::Wide {
             return Err(Fault::InvalidEntry);
         }
         check_execution_cancel(cancel)?;
         let receiver = self.refs[receiver];
-        // SAFETY: only a verified grouped site supplies this window. The
-        // active adapter has the same element layout and cannot reenter.
-        let transfer =
-            unsafe { buffer.transfer_group(heap, receiver, self.scalars, source, result) };
-        self.refs[locals..].fill(GcSlot::NULL);
-        transfer?;
-        // Only a logical reference result has an exit poll. A destructive
-        // transfer must not poll after committing.
-        if buffer.operation == BufferOperation::Read {
-            check_execution_cancel(cancel)?;
-        }
-        Ok(())
+        // SAFETY: the linked call roots the receiver and establishes the
+        // element layout. No operation can collect or call script. The heap
+        // validates bounds and vacancies before committing the transfer.
+        let transfer = (|| {
+            let at = tail_index(self.scalars[source])?;
+            match buffer.operation {
+                BufferOperation::Read => {
+                    let pair = unsafe { heap.array_wide(receiver, at) }.map_err(buffer_fault)?;
+                    check_execution_cancel(cancel)?;
+                    self.scalars[element..element + pair.len()].copy_from_slice(&pair);
+                    Ok(())
+                }
+                BufferOperation::Write => {
+                    let pair = [self.scalars[element], self.scalars[element + 1]];
+                    unsafe { heap.array_set_wide(receiver, at, pair) }.map_err(buffer_fault)
+                }
+                BufferOperation::ShiftRight => {
+                    let count = tail_index(self.scalars[source + 1])?;
+                    let value =
+                        ArrayValue::wide([self.scalars[element], self.scalars[element + 1]])
+                            .map_err(buffer_fault)?;
+                    unsafe { heap.array_shift_right(receiver, at, count, value) }
+                        .map_err(buffer_fault)
+                }
+                _ => Err(Fault::InvalidEntry),
+            }
+        })();
+        // No exit poll after a destructive transfer.
+        self.refs[outgoing].fill(GcSlot::NULL);
+        transfer
     }
 
     /// The active image selected this sealed operation. A successful
@@ -63,7 +77,7 @@ impl Registers<'_> {
         heap: &mut GcHeap,
         linked: &PreparedNativeCall,
         instruction: &PreparedInstruction,
-        locals: usize,
+        outgoing: Range<usize>,
         cancel: &CancellationToken,
     ) -> Result<bool, Fault> {
         let NativeInvoker::Buffer(buffer) = &linked.invoker else {
@@ -82,7 +96,7 @@ impl Registers<'_> {
                 &self.scalars[instruction.b() as usize..],
             )
         };
-        self.refs[locals..].fill(GcSlot::NULL);
+        self.refs[outgoing].fill(GcSlot::NULL);
         let result = instruction.direct_result().expect("verified Native result");
         self.publish_native_return(result, value?, cancel)?;
         Ok(true)
@@ -90,40 +104,6 @@ impl Registers<'_> {
 }
 
 impl PreparedBuffer {
-    /// # Safety
-    /// The caller roots a live wide Buffer. A write or insertion supplies
-    /// an admitted ordinal and payload after the ordinary scalar arguments.
-    #[inline]
-    unsafe fn transfer_group(
-        self,
-        heap: &mut GcHeap,
-        receiver: GcSlot,
-        scalars: &mut [u64],
-        source: usize,
-        result: Option<u16>,
-    ) -> Result<(), Fault> {
-        let args = &scalars[source..];
-        let at = tail_index(args[0])?;
-        match (self.operation, result) {
-            (BufferOperation::Read, Some(dst)) => {
-                let pair = unsafe { heap.array_wide(receiver, at) }.map_err(buffer_fault)?;
-                let start = dst as usize;
-                scalars[start..start + 2].copy_from_slice(&pair);
-                Ok(())
-            }
-            (BufferOperation::Write, None) => {
-                unsafe { heap.array_set_wide(receiver, at, [args[1], args[2]]) }
-                    .map_err(buffer_fault)
-            }
-            (BufferOperation::ShiftRight, None) => {
-                let count = tail_index(args[1])?;
-                let value = ArrayValue::wide([args[2], args[3]]).map_err(buffer_fault)?;
-                unsafe { heap.array_shift_right(receiver, at, count, value) }.map_err(buffer_fault)
-            }
-            _ => Err(Fault::InvalidEntry),
-        }
-    }
-
     /// Only reads requiring a managed conversion and writes that need
     /// Host retention checks or a split need access to the full execution.
     #[inline]

@@ -68,7 +68,7 @@ impl Execution<'_> {
                     self.heap,
                     &instruction,
                     home,
-                    offset,
+                    usize::from(offset),
                 );
             }
             Some(Action::WideArray { home }) if instruction.opcode() == Opcode::ArrayRepeatRef => {
@@ -118,7 +118,7 @@ impl Execution<'_> {
                 }
             }
             Some(Action::Cell { home, layout }) => {
-                return self.scalar_cell(frame, &instruction, home, layout.width());
+                return self.scalar_cell(frame, &instruction, home as usize, layout.width());
             }
             Some(_) => return Err(Fault::InvalidEntry),
             None => {}

@@ -22,10 +22,9 @@ impl Registers<'_> {
         heap: &mut GcHeap,
         inst: &PreparedInstruction,
         home: u32,
-        offset: u16,
+        offset: usize,
     ) -> Result<(), Fault> {
         let receiver = self.refs[inst.a() as usize];
-        let offset = usize::from(offset);
         let first = home as usize;
         let pair = &mut self.scalars[first..first + 2];
         // SAFETY: typed ingress and verification prove a live exact

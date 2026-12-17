@@ -26,9 +26,10 @@ pub(super) fn run(checked: bool, args: &[String]) {
     };
     let input: i32 = input.parse().unwrap();
     let expected: i32 = expected.parse().unwrap();
-    // Measure binding without native preparation on the same KBC. The
-    // diagnostic worker still requires actual JIT transfers for its oracle.
-    let engine = if !COUNT_PRIVATE_ENTRIES && env::var_os("KAGARI_CALL_VM").is_some() {
+    // The diagnostic worker also reports VM allocation and frame counts
+    // on the same stripped input. Assert the requested engine in either mode.
+    let vm = env::var_os("KAGARI_CALL_VM").is_some();
+    let engine = if vm {
         engine
     } else {
         with_jit(engine).unwrap()
@@ -64,8 +65,14 @@ pub(super) fn run(checked: bool, args: &[String]) {
         probe.start_backend_observation();
         assert_eq!(probe.call(function, (input,)).unwrap(), expected);
         let counts = probe.take_backend_observation().unwrap();
-        assert_eq!((counts.interpreted, counts.aot), (0, 0));
-        println!("PUBLIC,{}", counts.jit);
+        if vm {
+            assert_eq!((counts.jit, counts.aot), (0, 0));
+            assert!(counts.interpreted > 0);
+            println!("INTERPRETED,{}", counts.interpreted);
+        } else {
+            assert_eq!((counts.interpreted, counts.aot), (0, 0));
+            println!("PUBLIC,{}", counts.jit);
+        }
     }
     let mut runtime = actor();
     assert_eq!(runtime.call(function, (input,)).unwrap(), expected);

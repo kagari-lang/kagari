@@ -251,7 +251,7 @@ impl Execution<'_> {
             self.limits,
         )?;
         self.check_cancel()?;
-        call.enter(self.scratch);
+        call.enter(self.scratch, &self.image.code);
         // SAFETY: the leased body and both capture banks now belong to Scratch.
         unsafe { self.heap.claim_script_future(slot) };
         Ok(())
@@ -280,6 +280,11 @@ impl Execution<'_> {
                     self.heap.root_slot(root.root())?;
             }
             WaitKind::ColdPair => unreachable!("pair admitted before parking"),
+        }
+        if let ResultSlot::Ref(slot) = pending.result {
+            let root = self.scratch.refs[frame.ref_base as usize + slot as usize];
+            self.scratch
+                .receive_result(self.heap, &self.image.code, frame, slot as usize, root)?;
         }
         self.publish_pc(frame.pc.next());
         Ok(())

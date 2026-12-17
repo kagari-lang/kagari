@@ -207,7 +207,7 @@ fn explicit_try_checks_the_err_variant_before_reading_its_payload() {
 fn failed_err_allocation_and_mark_preserve_live_results_until_the_next_gc() {
     let cancel = CancellationToken::default();
     let product = compile(RESULT, &cancel);
-    // The unused i64 success field keeps even the small Err boxed.
+    // The VM keeps both arms in two words. The host needs a rooted Result.
     let (origin, _) = function(&product, "wide_origin");
     let image = StagedProgram::link(product, &cancel).unwrap();
     let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
@@ -219,7 +219,7 @@ fn failed_err_allocation_and_mark_preserve_live_results_until_the_next_gc() {
 
     vm.heap.fail_object_allocation = true;
     let Err(error) = vm.run(origin, &[], &cancel) else {
-        panic!("expected construction allocation failure")
+        panic!("expected host boundary allocation failure")
     };
     assert!(matches!(
         error.fault,
@@ -227,7 +227,7 @@ fn failed_err_allocation_and_mark_preserve_live_results_until_the_next_gc() {
     ));
     let location = error.location.unwrap();
     let body = image.image.code.body(location.body).unwrap();
-    assert_eq!(body.instruction(location.pc).opcode(), Opcode::MakeEnum);
+    assert_eq!(body.instruction(location.pc).opcode(), Opcode::ReturnRef);
     assert_idle(vm.dedicated.as_deref().unwrap());
     assert_eq!(vm.heap.live_bytes(), before_failure);
 

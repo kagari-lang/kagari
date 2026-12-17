@@ -1,4 +1,4 @@
-//! Diagnostic counts for one synchronous, unobserved native invocation.
+//! Diagnostic counts for one synchronous native or interpreted invocation.
 //! Nested calls, reentry and collections on its thread share the scope.
 //! Use a separate ordinary build to measure steady execution.
 use kagari_bytecode::word::Opcode;

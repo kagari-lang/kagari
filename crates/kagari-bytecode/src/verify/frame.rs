@@ -1,0 +1,346 @@
+//! Map verified logical operand roles to the installed VM's bank offsets.
+//! Compact positions are still used at heap and C boundaries. A logical
+//! reference with a component home uses its Compact cell only during that
+//! conversion. No alternate executable or call signature is prepared.
+use super::{
+    VerifiedCompactProgram,
+    groups::Action,
+    layout::EnumStorage,
+    operands::{Outgoing, Slot},
+};
+use crate::word::{AggregateMember, Opcode, Operands};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_exec::{
+    abi::representation::SlotType,
+    ids::FunctionRef,
+    layout::frame::{Layout, Layouts, Offset, Width},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
+
+#[derive(Debug)]
+pub struct Home {
+    pub start: Offset,
+    pub layout: Arc<Layout>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Stage {
+    pub start: Offset,
+    pub capacity: Width,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Input {
+    /// Absolute Compact position, including the local prefix.
+    pub cell: u16,
+    /// The home owning the verified component layout for this position.
+    pub layout: u16,
+}
+
+/// Residual conversions at managed operations. Member ordinals are
+/// captured here before heap offsets replace the original selectors.
+#[derive(Debug, Default)]
+pub struct Access {
+    pub inputs: Box<[Input]>,
+    pub output: Option<u16>,
+    pub case: u16,
+    pub field: u16,
+    pub consumes: bool,
+    /// The untraced operand or result occupies this contiguous run.
+    /// Only a compatible physical store may use the run directly.
+    pub scalars: Option<Range<u32>>,
+}
+
+#[derive(Debug)]
+pub struct Frame {
+    pub extent: [usize; 2],
+    pub locals: Offset,
+    pub wire: [usize; 2],
+    pub inputs: Box<[u16]>,
+    homes: Box<[Option<Home>]>,
+    stages: Box<[Stage]>,
+    sites: Box<[u32]>,
+    accesses: Box<[Access]>,
+}
+
+impl Frame {
+    pub fn local_count(&self) -> usize {
+        self.homes.len()
+    }
+
+    #[inline]
+    pub fn home(&self, local: usize) -> Option<&Home> {
+        self.homes.get(local)?.as_ref()
+    }
+
+    #[inline]
+    pub fn stage(&self, cell: usize) -> Stage {
+        self.stages[cell - self.homes.len()]
+    }
+
+    pub fn source(&self, input: Input) -> (Offset, &Layout) {
+        let local = self
+            .home(usize::from(input.layout))
+            .expect("verified component");
+        let start = if usize::from(input.cell) < self.homes.len() {
+            local.start
+        } else {
+            self.stage(usize::from(input.cell)).start
+        };
+        (start, &local.layout)
+    }
+
+    pub fn root_homes(&self) -> impl Iterator<Item = (usize, Range<usize>)> + '_ {
+        self.homes.iter().enumerate().filter_map(|(slot, home)| {
+            let h = home.as_ref()?;
+            let start = h.start.roots;
+            let end = start + usize::from(h.layout.width.roots);
+            (end != start).then_some((slot, start..end))
+        })
+    }
+
+    #[inline]
+    pub fn access(&self, ordinal: usize) -> Option<&Access> {
+        self.accesses.get(self.sites[ordinal] as usize)
+    }
+}
+
+pub(super) fn prepare(
+    product: &VerifiedCompactProgram,
+    cancel: &CancellationToken,
+) -> Result<HashMap<FunctionRef, Box<Frame>>, Cancelled> {
+    let mut single = HashSet::new();
+    for (module, plans) in product.program.modules.iter().zip(&product.layouts) {
+        cancel.check()?;
+        for (layout, plan) in module.enumerations.iter().zip(&plans.enums) {
+            cancel.check()?;
+            if plan.storage != EnumStorage::Boxed {
+                single.insert(layout.application());
+            }
+        }
+    }
+    let types = Layouts::derive(&product.applications, &single, cancel)?;
+    let mut frames = HashMap::new();
+    for (i, body) in product.program.functions.iter().enumerate() {
+        cancel.check()?;
+        let id = FunctionRef::new(i);
+        let cursors = product.iterations.get(&id).map_or(0, |p| p.locals().len());
+        let wire = [
+            body.refs.len() + usize::from(body.max_out_refs),
+            body.scalars.len() + cursors + usize::from(body.max_out_scalars),
+        ];
+        let mut next = Offset {
+            roots: wire[0],
+            scalars: wire[1],
+        };
+        let mut homes = Vec::new();
+        let mut inputs = Vec::new();
+        for (slot, ty) in body.refs.iter().enumerate() {
+            cancel.check()?;
+            if let SlotType::Value(ty) = ty
+                && let Some(layout) = types.get(ty)
+            {
+                if slot < product.flow[i].inputs[0] as usize {
+                    inputs.push(slot as u16);
+                }
+                homes.resize_with(slot, || None);
+                homes.push(Some(Home {
+                    start: next.reserve(layout.width),
+                    layout: Arc::clone(layout),
+                }));
+            }
+        }
+        if homes.is_empty() {
+            continue;
+        }
+        homes.resize_with(body.refs.len(), || None);
+        let locals = next;
+        let roles = &product.flow[i].operands.operations;
+        let mut capacities = vec![Width::default(); usize::from(body.max_out_refs)];
+        for role in roles {
+            cancel.check()?;
+            if let Outgoing::Move(Slot::Root(index)) = role.outgoing
+                && let Some(Slot::Root(src)) = role.reads[0]
+                && let Some(home) = &homes[usize::from(src)]
+            {
+                let capacity = &mut capacities[usize::from(index)];
+                *capacity = capacity.union(home.layout.width);
+            }
+        }
+        let mut stages = Vec::with_capacity(capacities.len());
+        for capacity in capacities {
+            cancel.check()?;
+            stages.push(Stage {
+                start: next.reserve(capacity),
+                capacity,
+            });
+        }
+        let mut frame = Frame {
+            extent: [next.roots, next.scalars],
+            locals,
+            wire,
+            inputs: inputs.into(),
+            homes: homes.into(),
+            stages: stages.into(),
+            sites: Box::default(),
+            accesses: Box::default(),
+        };
+        frame.bind(product, i, cancel)?;
+        frames.insert(id, Box::new(frame));
+    }
+    Ok(frames)
+}
+
+impl Frame {
+    fn scalar_run(
+        &self,
+        inputs: &[Input],
+        output: Option<u16>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Range<u32>>, Cancelled> {
+        let span = |start: Offset, width: Width| {
+            (width.roots == 0).then_some(start.scalars as u32..start.plus(width).scalars as u32)
+        };
+        if let Some(dst) = output {
+            let home = self.home(usize::from(dst)).expect("component output");
+            return Ok(if inputs.is_empty() {
+                span(home.start, home.layout.width)
+            } else {
+                None
+            });
+        }
+        let mut range: Option<Range<u32>> = None;
+        for &input in inputs {
+            cancel.check()?;
+            let (start, layout) = self.source(input);
+            let Some(next) = span(start, layout.width) else {
+                return Ok(None);
+            };
+            if let Some(run) = &mut range {
+                if run.end != next.start {
+                    return Ok(None);
+                }
+                run.end = next.end;
+            } else {
+                range = Some(next);
+            }
+        }
+        Ok(range)
+    }
+
+    fn bind(
+        &mut self,
+        product: &VerifiedCompactProgram,
+        i: usize,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        let flow = &product.flow[i];
+        let mut sites = Vec::with_capacity(product.decoded[i].len());
+        let id = FunctionRef::new(i);
+        let iteration = product.iterations.get(&id);
+        let storage = product.groups.get(&id);
+        let mut accesses = Vec::new();
+        for (ordinal, (op, role)) in product.decoded[i]
+            .iter()
+            .zip(&flow.operands.operations)
+            .enumerate()
+        {
+            cancel.check()?;
+            let mut inputs = Vec::new();
+            if let Outgoing::Consume { id, .. } = role.outgoing {
+                for &(slot, layout) in flow.operands.staging_sources(id) {
+                    cancel.check()?;
+                    if self.home(usize::from(layout)).is_some() {
+                        inputs.push(Input {
+                            cell: (self.homes.len() + usize::from(slot)) as u16,
+                            layout,
+                        });
+                    }
+                }
+            }
+            // A move or return addresses the local directly. A projected
+            // iteration uses only its own verified scalar positions.
+            // A scalar cell shares the ordinary scalar tail operation.
+            if matches!(
+                op.opcode,
+                Opcode::MoveRef | Opcode::MoveToOutRef | Opcode::ReturnRef
+            ) || iteration.is_some_and(|plan| plan.action(ordinal).is_some())
+                || matches!(
+                    storage.and_then(|p| p.action(ordinal)),
+                    Some(Action::Cell { .. })
+                )
+            {
+                sites.push(u32::MAX);
+                continue;
+            }
+            let mut local = |slot| {
+                if self.home(usize::from(slot)).is_some() && !inputs.iter().any(|x| x.cell == slot)
+                {
+                    inputs.push(Input {
+                        cell: slot,
+                        layout: slot,
+                    });
+                }
+            };
+            for slot in role.reads.iter().flatten() {
+                if let Slot::Root(slot) = *slot {
+                    local(slot);
+                }
+            }
+            if let Outgoing::LocalRefs(range) = &role.outgoing {
+                for slot in range.clone() {
+                    cancel.check()?;
+                    if self.home(usize::from(slot)).is_some() {
+                        inputs.push(Input {
+                            cell: slot,
+                            layout: slot,
+                        });
+                    }
+                }
+            }
+            let output = match role.write {
+                Some(Slot::Root(n)) if self.home(usize::from(n)).is_some() => Some(n),
+                _ => None,
+            };
+            let (case, field) = match op.operands {
+                Operands::Construct {
+                    variant: Some(tag), ..
+                } => (tag, 0),
+                Operands::AggregateRead {
+                    member: AggregateMember::Payload { variant, field },
+                    ..
+                } => (variant, field),
+                Operands::AggregateRead {
+                    member: AggregateMember::Variant(tag),
+                    ..
+                } => (tag, 0),
+                Operands::TupleField { field, .. } => (0, field),
+                _ => (0, 0),
+            };
+            let consumes = matches!(role.outgoing, Outgoing::Consume { .. });
+            if inputs.is_empty()
+                && output.is_none()
+                && !(consumes && self.extent[0] > self.locals.roots)
+            {
+                sites.push(u32::MAX);
+            } else {
+                sites.push(accesses.len() as u32);
+                accesses.push(Access {
+                    scalars: self.scalar_run(&inputs, output, cancel)?,
+                    inputs: inputs.into(),
+                    output,
+                    case: case as u16,
+                    field: field as u16,
+                    consumes,
+                });
+            }
+        }
+        self.sites = sites.into();
+        self.accesses = accesses.into();
+        Ok(())
+    }
+}

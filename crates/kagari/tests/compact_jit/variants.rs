@@ -48,7 +48,7 @@ fn linked_buffer_variants_share_the_original_allocation_across_calls() {
         } else {
             engine
         };
-        let make_pc = opcode_pc(&product, "shifted", Opcode::MakeEnum);
+        let new_pc = opcode_pc(&product, "shifted", Opcode::CallNative);
         let read_pc = instructions(&product, "shifted")
             .iter()
             .rfind(|op| op.opcode == Opcode::CallNative)
@@ -82,23 +82,22 @@ fn linked_buffer_variants_share_the_original_allocation_across_calls() {
         assert!(actor.call(fresh, ()).unwrap());
         check_buffer_elements(&program, prefix_pc, jit, &cancel);
 
-        // Two wide slots fill the owner's 32-byte allocation class.
-        // Native code transfers components. The VM needs a canonical
-        // Some(u64) until the Buffer consumes its operand.
+        // The two slots consume the owner's entire allocation class. Both
+        // routes move components directly, without a live element wrapper.
         let shifted = program.bind::<(u64, u64, bool), u64>("shifted").unwrap();
+        if usize::BITS == 64 {
+            let mut short = program.runtime(RuntimeLimits {
+                max_heap_bytes: 31,
+                ..Default::default()
+            });
+            let fault = short.call(shifted, (9, 0, false)).unwrap_err();
+            assert_eq!(fault.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+            assert_eq!(fault.location().unwrap().word_pc(), new_pc);
+        }
         let mut tight = program.runtime(RuntimeLimits {
             max_heap_bytes: if usize::BITS == 64 { 32 } else { 256 },
             ..Default::default()
         });
-        if !jit && usize::BITS == 64 {
-            let fault = tight.call(shifted, (9, 0, false)).unwrap_err();
-            assert_eq!(fault.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-            assert_eq!(fault.location().unwrap().word_pc(), make_pc);
-            tight = program.runtime(RuntimeLimits {
-                max_heap_bytes: 48,
-                ..Default::default()
-            });
-        }
         assert_eq!(tight.call(shifted, (9, 0, false)).unwrap(), 7);
         assert_eq!(tight.jit_entries(), u64::from(jit));
         for (index, kind) in [

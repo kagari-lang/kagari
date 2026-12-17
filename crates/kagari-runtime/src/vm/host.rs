@@ -86,7 +86,7 @@ impl Vm {
         if first != schema.ty() || tail.len() != arguments.len() {
             return Err(Fault::InvalidEntry.into());
         }
-        let banks = body.bank_extents;
+        let banks = body.frame_extent(false);
         let mut loan;
         let scratch = if let Some(scratch) = &mut self.dedicated {
             if !scratch.reusable() || !scratch.fits_entry(self.limits.bytes, banks) {
@@ -346,6 +346,12 @@ impl Execution<'_> {
         if self.no_host_handles() {
             return Ok(());
         }
+        self.heap.reject_host_edges(slots)
+    }
+}
+
+impl GcHeap {
+    pub(super) fn reject_host_edges(&self, slots: &[GcSlot]) -> Result<(), Fault> {
         let mut pending = Vec::new();
         let mut seen = HashSet::new();
         for &slot in slots {
@@ -369,10 +375,13 @@ impl Execution<'_> {
         // This finite storage check must not introduce a cancellation point.
         // SAFETY: callers supply rooted operands. Following immutable tuple
         // fields does not collect, reenter, or inspect opaque object payloads.
-        if unsafe { self.heap.host_handle(slot) }.is_some() {
+        if slot.is_null() {
+            return Ok(());
+        }
+        if unsafe { self.host_handle(slot) }.is_some() {
             return Err(Fault::HostStorage);
         }
-        if let Some(fields) = unsafe { self.heap.tuple_refs(slot) }
+        if let Some(fields) = unsafe { self.tuple_refs(slot) }
             && !fields.is_empty()
             && !seen.contains(&slot)
         {

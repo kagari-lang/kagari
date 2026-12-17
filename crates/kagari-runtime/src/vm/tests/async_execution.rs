@@ -822,8 +822,8 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
         assert!(live(mask.ref_mask(), slot("ticket")));
     }
 
-    // Read v1 homes after v3 adoption. Watches share the canonical
-    // values in the parked frame, including the original Ticket.
+    // Reads of the v1 homes after v3 adoption materialize watch
+    // values. The Ticket itself must be the original object.
     let stamp = vm.watch_parked(&parked_task, 0, "stamp").unwrap();
     let ticket = vm.watch_parked(&parked_task, 0, "ticket").unwrap();
     let [stamp_slot, ticket_slot] = [&stamp, &ticket].map(|watch| {
@@ -848,14 +848,32 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
     unsafe {
         vm.heap.collect_with_weak(&[], |marked| {
             assert!(!marked.is_marked(abandoned_slot));
-            assert!(marked.is_marked(stamp_slot), "parked stamp was lost");
-            assert!(marked.is_marked(ticket_slot), "parked result was lost");
+            assert!(
+                !marked.is_marked(stamp_slot),
+                "watch retained its scalar wrapper"
+            );
+            assert!(
+                !marked.is_marked(ticket_slot),
+                "watch retained its result wrapper"
+            );
             assert!(marked.is_marked(owner), "parked Ticket was lost");
         })
     }
     .unwrap();
     assert!(old_lease.upgrade().is_some());
 
+    // Reconstruct again after collecting the wrappers. Only the logical
+    // values and their selected edges survive in the continuation.
+    let stamp = vm.watch_parked(&parked_task, 0, "stamp").unwrap();
+    let ticket = vm.watch_parked(&parked_task, 0, "ticket").unwrap();
+    let stamp_slot = vm.heap.root_slot(stamp.root().unwrap().root()).unwrap();
+    let ticket_slot = vm.heap.root_slot(ticket.root().unwrap().root()).unwrap();
+    // SAFETY: these new watch roots and the parked edge are all live.
+    unsafe {
+        assert_eq!(vm.heap.scalars(stamp_slot).unwrap(), &[i64::MIN as u64]);
+        assert_eq!(vm.heap.refs(ticket_slot).unwrap(), &[owner]);
+    }
+    drop((stamp, ticket));
     assert!(resume_parked.complete(Value::Scalar(5)).unwrap());
     assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     assert_scalar_outcome(&parked_task, 135); // v3 helper (+30), v1 resume (+100).
@@ -864,8 +882,8 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
         "the never-admitted cold Future still owns v1"
     );
 
-    // SAFETY: the three previously marked slots cannot have been
-    // reclaimed or reused without a sweep. The resumed frame is gone.
+    // SAFETY: the new watch wrappers and Ticket were live after the
+    // last sweep. Automatic collection is disabled.
     unsafe {
         vm.heap.collect_with_weak(&[], |marked| {
             for slot in [stamp_slot, ticket_slot, owner] {

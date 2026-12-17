@@ -994,7 +994,7 @@ impl ColdFuture {
             unsafe { heap.queued_script_future(self.slot) }.ok_or(Fault::FutureClaimed)?;
         let body = lease.body(body).expect("validated cold body");
         Ok((
-            body.bank_extents,
+            body.frame_extent(false),
             1,
             usize::from(!Arc::ptr_eq(current, &lease)),
         ))
@@ -1011,7 +1011,7 @@ impl Phase {
             Self::Entry(entry) => {
                 let body = entry.lease.body(entry.body).expect("linked entry body");
                 Ok((
-                    body.bank_extents,
+                    body.frame_extent(false),
                     1,
                     usize::from(!Arc::ptr_eq(current, &entry.lease)),
                 ))

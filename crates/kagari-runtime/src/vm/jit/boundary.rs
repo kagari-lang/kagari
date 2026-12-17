@@ -1,5 +1,5 @@
-//! A native activation alone can own scalar components instead of
-//! canonical GcSlots. Convert while the supplying frame is still rooted.
+//! Cross the C boundary while the supplying frame is still rooted.
+//! VM and native components have independent positions and eligibility.
 use super::Reply;
 use crate::{
     code::PreparedFunc,
@@ -22,6 +22,14 @@ impl Execution<'_> {
     ) -> Result<(), Fault> {
         if frame.native_window() {
             return Ok(());
+        }
+        self.export_entry(frame, body)?;
+        if body.values.is_some() {
+            self.scratch
+                .frames
+                .last_mut()
+                .ok_or(Fault::InvalidEntry)?
+                .destination |= NATIVE_WINDOW;
         }
         let Some(layout) = body.boundary.as_deref() else {
             return Ok(());

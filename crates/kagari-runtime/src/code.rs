@@ -19,7 +19,7 @@ use kagari_bytecode::{
     program::{CompactFunction, CompactModule, CompactProgram, DebugLocal},
     verify::{
         ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactParts, VerifiedCompactProgram,
-        VerifyError, groups::Groups, inline::InlineTarget, iteration::Iteration,
+        VerifyError, frame::Frame, groups::Groups, inline::InlineTarget, iteration::Iteration,
         layout::ModuleLayout,
     },
     word::{
@@ -647,6 +647,7 @@ impl StagedProgram {
             mut program,
             iterations,
             groups,
+            mut frames,
             layouts,
             packed_enums,
             decoded,
@@ -747,6 +748,7 @@ impl StagedProgram {
                     wire: FunctionRef::new(i),
                     iteration: iterations.get(&FunctionRef::new(i)),
                     groups: groups.get(&FunctionRef::new(i)),
+                    values: frames.remove(&FunctionRef::new(i)),
                     inline_target: inline_targets[i].take(),
                     decoded: &decoded[i],
                     closure: closures[i].as_ref(),
@@ -899,6 +901,7 @@ struct BodyFacts<'a> {
     wire: FunctionRef,
     iteration: Option<&'a Iteration>,
     groups: Option<&'a Groups>,
+    values: Option<Box<Frame>>,
     native_roots: Option<Arc<LocalRoots>>,
     inline_target: Option<InlineTarget>,
     decoded: &'a [DecodedInstruction],
@@ -949,6 +952,7 @@ pub(super) struct ClosureSite {
 /// Per-image physical frame contract and linked executable body.
 #[derive(Debug)]
 pub(super) struct PreparedFunc {
+    pub(super) values: Option<Box<Frame>>,
     pub(super) inline_action: Option<InlineAction>,
     pub(super) local_refs: usize,
     pub(super) local_roots: Option<Arc<LocalRoots>>,
@@ -1172,6 +1176,7 @@ impl PreparedFunc {
             }
         }
         let groups = facts.groups;
+        let values = facts.values.take();
         let decoded = facts.decoded;
         let native_roots = facts.native_roots.take();
         let frame = FrameLayout::new(&body, &facts);
@@ -1213,6 +1218,7 @@ impl PreparedFunc {
 
         let mut prepared = Self {
             inline_action: None,
+            values,
             local_refs: body.refs.len(),
             local_roots,
             local_scalars: frame.locals(),

@@ -7,7 +7,7 @@
 
 use std::{slice, sync::Arc};
 
-use kagari_bytecode::verify::ParkLiveness;
+use kagari_bytecode::verify::{ParkLiveness, frame::Frame};
 use kagari_exec::abi::representation::SlotBank;
 
 use crate::{
@@ -18,6 +18,7 @@ use crate::{
 use super::{
     CallFrame, Execution, Fault, Location, ReturnTo,
     debug::{WatchValue, binding},
+    frame::value::Value as Snapshot,
 };
 
 pub(super) struct ParkedChain {
@@ -70,12 +71,17 @@ impl ParkedChain {
             top_ends = frame.bank_ends(body)?;
             max_ends[0] = max_ends[0].max(top_ends[0]);
             max_ends[1] = max_ends[1].max(top_ends[1]);
-            locals = [bases[0] + body.local_refs, bases[1] + body.local_scalars];
+            locals = if body.values.is_some() {
+                top_ends
+            } else {
+                [bases[0] + body.local_refs, bases[1] + body.local_scalars]
+            };
             save_refs(
                 &mut refs,
                 bases[0],
                 &execution.scratch.refs[bases[0]..locals[0]],
                 mask,
+                body.values.as_deref(),
             )?;
             frames.push(ParkedFrame {
                 frame: CallFrame { image: 0, ..frame },
@@ -155,15 +161,38 @@ impl ParkedChain {
         if local.bank == SlotBank::Scalar {
             return Ok(WatchValue::scalar_value(ty.clone(), scalars[slot]));
         }
-        let index = frame.ref_base as usize + slot;
-        let edge = || {
+        let edge = |index: usize| {
             self.refs
                 .binary_search_by_key(&index, |value| value.index)
                 .ok()
                 .map(|found| self.refs[found].slot)
         };
-        let Some(value) = edge() else {
-            return Ok(unavailable);
+        let value = if let Some(home) = body.values.as_ref().and_then(|map| map.home(slot)) {
+            let mask = body.park(frame.pc).expect("verified Await site");
+            if !bit(mask.ref_mask(), slot)
+                && (mask.watch_mask().is_empty() || !bit(mask.watch_mask(), slot))
+            {
+                return Ok(unavailable);
+            }
+            let mut snapshot = Snapshot::EMPTY;
+            let width = home.layout.width;
+            let start = home.start;
+            let end = start.plus(width);
+            snapshot.scalars[..usize::from(width.scalars)]
+                .copy_from_slice(&scalars[start.scalars..end.scalars]);
+            for (i, pos) in (start.roots..end.roots).enumerate() {
+                snapshot.roots[i] = edge(frame.ref_base as usize + pos).unwrap_or(GcSlot::NULL);
+            }
+            match snapshot.pack(heap, &home.layout) {
+                Ok(value) => value,
+                Err(Fault::InvalidAggregateLayout) => return Ok(unavailable),
+                Err(fault) => return Err(fault),
+            }
+        } else {
+            let Some(value) = edge(frame.ref_base as usize + slot) else {
+                return Ok(unavailable);
+            };
+            value
         };
         // SAFETY: this chain's aggregate root protects the saved edge
         // in the same actor heap until registration succeeds.
@@ -183,20 +212,34 @@ fn save_refs(
     base: usize,
     slots: &[GcSlot],
     mask: &ParkLiveness,
+    layout: Option<&Frame>,
 ) -> Result<(), Fault> {
     let watch_mask = mask.watch_mask();
-    for (offset, &slot) in slots.iter().enumerate() {
+    let mut keep = |local: usize, offset: usize| -> Result<(), Fault> {
+        let slot = slots[offset];
         if slot.is_null() {
-            continue;
+            return Ok(());
         }
-        let program_live = bit(mask.ref_mask(), offset);
-        if program_live || (!watch_mask.is_empty() && bit(watch_mask, offset)) {
+        let program_live = bit(mask.ref_mask(), local);
+        if program_live || (!watch_mask.is_empty() && bit(watch_mask, local)) {
             reserve(saved, 1)?;
             saved.push(ParkedRef {
                 index: base + offset,
                 slot,
                 watch_only: !program_live,
             });
+        }
+        Ok(())
+    };
+    let count = layout.map_or(slots.len(), Frame::local_count);
+    for offset in 0..count {
+        keep(offset, offset)?;
+    }
+    if let Some(layout) = layout {
+        for (local, range) in layout.root_homes() {
+            for offset in range {
+                keep(local, offset)?;
+            }
         }
     }
     Ok(())

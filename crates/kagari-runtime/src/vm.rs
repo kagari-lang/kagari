@@ -10,6 +10,7 @@ pub(crate) mod debug;
 pub(super) mod dispatch;
 pub(crate) mod driver;
 pub(crate) mod dto;
+mod frame;
 pub(crate) mod futures;
 mod hashing;
 mod host;
@@ -529,7 +530,7 @@ impl Vm {
         cancel: &CancellationToken,
     ) -> Result<Value, ExecutionError> {
         let body = self.active.function(function).ok_or(Fault::InvalidEntry)?;
-        let banks = body.bank_extents;
+        let banks = body.frame_extent(false);
         self.with_execution(banks, cancel, |execution| {
             execution.run(function, arguments)
         })
@@ -685,9 +686,10 @@ impl CallFrame {
     }
 
     fn checked_bank_ends(self, body: &PreparedFunc) -> Option<[usize; 2]> {
+        let extent = body.frame_extent(self.native_window());
         Some([
-            (self.ref_base as usize).checked_add(body.bank_extents[0])?,
-            (self.scalar_base as usize).checked_add(body.bank_extents[1])?,
+            (self.ref_base as usize).checked_add(extent[0])?,
+            (self.scalar_base as usize).checked_add(extent[1])?,
         ])
     }
 }

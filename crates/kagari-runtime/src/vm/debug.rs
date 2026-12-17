@@ -1,7 +1,7 @@
 //! Synchronous observations of a host-owned root while driving ready work.
 //! Observing a point does not suspend the VM or create another continuation.
 
-use std::slice;
+use std::{slice, sync::Arc};
 
 use kagari_bytecode::{
     program::{DebugLocal, Origin},
@@ -20,6 +20,7 @@ use crate::{
 
 use super::{
     CallFrame, Execution, ExecutionError, Fault, Location, TypedRoot, Value, driver::TaskHandle,
+    frame::value::Value as Snapshot,
 };
 
 pub(crate) type Observer<'a> = dyn FnMut(&mut DebugPoint<'_, '_>) + 'a;
@@ -136,7 +137,25 @@ impl DebugPoint<'_, '_> {
                 self.execution.scratch.scalars[frame.scalar_base as usize + slot],
             )),
             SlotBank::Ref => {
-                let value = self.execution.scratch.refs[frame.ref_base as usize + slot];
+                let value = if let Some(home) = self
+                    .execution
+                    .body(frame)
+                    .values
+                    .as_ref()
+                    .and_then(|map| map.home(slot))
+                {
+                    let layout = Arc::clone(&home.layout);
+                    let scratch = &self.execution.scratch;
+                    let words = Snapshot::load(
+                        home.start,
+                        layout.width,
+                        &scratch.refs[frame.ref_base as usize..],
+                        &scratch.scalars[frame.scalar_base as usize..],
+                    );
+                    words.pack(self.execution.heap, &layout)?
+                } else {
+                    self.execution.scratch.refs[frame.ref_base as usize + slot]
+                };
                 if value.is_null()
                     || !self
                         .execution

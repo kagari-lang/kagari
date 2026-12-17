@@ -15,6 +15,9 @@ use super::{
     CallFrame, Execution, Fault, ReturnTo,
     aggregate::value::Components,
     call::{CallHandoff, CallPrefix, Captures, ScriptCall},
+    check_execution_cancel,
+    frame::value::Value as Snapshot,
+    scratch::Registers,
 };
 
 impl Execution<'_> {
@@ -174,6 +177,7 @@ impl Execution<'_> {
                     .extension()
                     .closure_result()
                     .expect("verified closure result"),
+                &self.image.code,
             )
             .is_some()
     }
@@ -227,20 +231,31 @@ impl Execution<'_> {
             .extension()
             .closure_result()
             .expect("verified closure result");
+        let index = target.index;
+        let retained = target.retained.cloned();
+        let body = retained
+            .as_ref()
+            .unwrap_or(&self.image.code)
+            .body(index)
+            .ok_or(Fault::InvalidCallable)?;
+        if retained.is_some() || caller.image != 0 {
+            let prefix = body.closure_captures.map_or(0, |counts| counts[0]);
+            self.prepare_arguments(caller, Some(body), instruction.b(), prefix)?;
+        }
         let call = CallHandoff::new(caller_body, caller, [instruction.b(), instruction.c()])
             .reserve(
                 self.scratch,
                 ScriptCall {
-                    index: target.index,
-                    body: target.body,
-                    retained: target.retained.cloned(),
-                    prefix: capture_prefix(self.heap, receiver, target.body)?,
+                    index,
+                    body,
+                    prefix: capture_prefix(self.heap, receiver, body)?,
+                    retained: retained.clone(),
                 },
                 ReturnTo::Caller(result),
                 self.limits,
             )?;
         self.check_reserved_call_stack(&call, from_native)?;
-        Ok(call.enter(self.scratch))
+        Ok(call.enter(self.scratch, &self.image.code))
     }
 
     /// Entry has already rooted the physical reference prefix, including
@@ -250,33 +265,58 @@ impl Execution<'_> {
         frame: CallFrame,
         receiver: GcSlot,
     ) -> Result<(), Fault> {
-        if self.body(frame).stored_captures().is_none() {
+        let lease = frame.lease(&self.image.code, &self.scratch.images);
+        let body = lease.body(frame.body).ok_or(Fault::InvalidCallable)?;
+        let Some((prefix, at, layouts)) = body.stored_captures() else {
             return Ok(());
-        }
-        let lease = self.frame_lease(frame).clone();
-        let (prefix, at, layouts) = lease
-            .body(frame.body)
-            .and_then(PreparedFunc::stored_captures)
-            .ok_or(Fault::InvalidCallable)?;
+        };
         // SAFETY: no collection has intervened since callable admission.
-        let source = unsafe { self.heap.scalars(receiver) }?
+        // The physical root prefix is live throughout. Consume the borrowed
+        // scalar tail before any conversion that could trigger a collection.
+        let mut source = unsafe { self.heap.scalars(receiver) }?
             .get(at..)
             .ok_or(Fault::InvalidCallable)?;
-        let mut copy = Vec::new();
-        copy.try_reserve_exact(source.len())
-            .map_err(|_| Fault::AllocationFailure)?;
-        copy.extend_from_slice(source);
-        let mut source = copy.as_slice();
-        for (i, &layout) in layouts.iter().enumerate() {
-            self.check_cancel()?;
-            let dst = frame.ref_base as usize + prefix + i;
-            let parts = Components::read(layout, source, || self.scratch.refs[dst])
+        let mut managed = Vec::new();
+        for (i, &shape) in layouts.iter().enumerate() {
+            check_execution_cancel(self.cancel)?;
+            let slot = prefix + i;
+            let cell = frame.ref_base as usize + slot;
+            let parts = Components::read(shape, source, || self.scratch.refs[cell])
                 .ok_or(Fault::InvalidCallable)?;
-            self.scratch.refs[dst] = self.materialize(layout, parts)?;
-            source = &source[layout.width()..];
+            let words = parts.words.as_slice();
+            if let Some(home) = body.values.as_ref().and_then(|map| map.home(slot)) {
+                // Both layouts right-align data after their discriminants.
+                let width = home.layout.width;
+                if usize::from(width.scalars) != words.len()
+                    || width.roots != u8::from(parts.root.is_some())
+                {
+                    return Err(Fault::InvalidCallable);
+                }
+                let mut value = Snapshot::EMPTY;
+                value.scalars[..words.len()].copy_from_slice(words);
+                value.roots[0] = parts.root.unwrap_or(GcSlot::NULL);
+                value.store(
+                    frame.absolute(home.start),
+                    width,
+                    &mut Registers {
+                        refs: &mut self.scratch.refs,
+                        scalars: &mut self.scratch.scalars,
+                    },
+                );
+                self.scratch.refs[cell] = GcSlot::NULL;
+            } else {
+                managed
+                    .try_reserve(1)
+                    .map_err(|_| Fault::AllocationFailure)?;
+                managed.push((cell, shape, parts));
+            }
+            source = &source[words.len()..];
         }
         if !source.is_empty() {
             return Err(Fault::InvalidCallable);
+        }
+        for (cell, shape, parts) in managed {
+            self.scratch.refs[cell] = self.materialize(shape, parts)?;
         }
         Ok(())
     }
@@ -289,33 +329,18 @@ impl Execution<'_> {
         let ref_base = frame.ref_base as usize;
         let cell = ref_base + instruction.a() as usize;
         let reference = ref_base + instruction.b() as usize;
-        if let Some(layout) = self.body(frame).cell_storage(frame.pc) {
-            // Closure aliases share a scalar heap cell. Only the value
-            // crossing the heap boundary is encoded or materialized.
-            match instruction.opcode() {
-                Opcode::MakeCellRef => {
-                    self.poll_tail([0, layout.width()])?;
-                    let parts = self.components(layout, self.scratch.refs[reference])?;
-                    self.scratch.refs[cell] = self.heap.alloc_leaf(0, parts.words.as_slice())?;
-                }
-                Opcode::ReadCellRef => {
-                    // SAFETY: the verified live cell holds a complete leaf.
-                    let words = unsafe { self.heap.scalars(self.scratch.refs[cell]) }?;
-                    let parts = Components::read(layout, words, || GcSlot::NULL)
-                        .ok_or(Fault::InvalidAggregateLayout)?;
-                    self.scratch.refs[reference] = self.materialize(layout, parts)?;
-                }
-                Opcode::WriteCellRef => {
-                    let parts = self.components(layout, self.scratch.refs[reference])?;
-                    // SAFETY: validated leaf contents replace the tail without a poll.
-                    unsafe {
-                        self.heap
-                            .set_scalars(self.scratch.refs[cell], 0, parts.words.as_slice())
-                    }?;
-                }
-                _ => return Err(Fault::InvalidEntry),
+        let body = self.body(frame);
+        if let Some(storage) = body.cell_storage(frame.pc) {
+            let home = body
+                .values
+                .as_ref()
+                .and_then(|map| map.home(instruction.b() as usize))
+                .ok_or(Fault::InvalidAggregateLayout)?;
+            let width = home.layout.width;
+            if width.roots != 0 || usize::from(width.scalars) != storage.width() {
+                return Err(Fault::InvalidAggregateLayout);
             }
-            return Ok(());
+            return self.scalar_cell(frame, instruction, home.start.scalars, storage.width());
         }
         match instruction.opcode() {
             Opcode::MakeCellRef => {
@@ -338,7 +363,7 @@ impl Execution<'_> {
                         .set_ref(self.scratch.refs[cell], 0, self.scratch.refs[reference])
                 }?;
             }
-            _ => return self.scalar_cell(frame, instruction, instruction.b(), 1),
+            _ => return self.scalar_cell(frame, instruction, instruction.b() as usize, 1),
         }
         Ok(())
     }
@@ -347,11 +372,11 @@ impl Execution<'_> {
         &mut self,
         frame: CallFrame,
         instruction: &PreparedInstruction,
-        home: u32,
+        home: usize,
         width: usize,
     ) -> Result<(), Fault> {
         let cell = frame.ref_base as usize + instruction.a() as usize;
-        let scalar = frame.scalar_base as usize + home as usize;
+        let scalar = frame.scalar_base as usize + home;
         match instruction.opcode() {
             Opcode::MakeCellScalar | Opcode::MakeCellRef => {
                 self.poll_tail([0, width])?;

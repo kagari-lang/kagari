@@ -6505,7 +6505,7 @@ retained entry costs, platform checks and final scorecard remain open.
 | [Tiered JIT](#na05-p0-tiered-jit-publication) | Incremental publication and bounded scheduling implemented. Measured queue pressure, executable mappings and mixed execution separately. |
 | [NA05-A](#na05-a-nonallocating-enum-construction) | Isolated Host eligibility and added linked enum execution. Track the boxed control and JSON build sensitivity under E. |
 | [NA05-B](#na05-b-mir-value-and-loop-simplification) | Pruned proven dead edges before promotion. Added scalar reuse, comparison normalization, return reconstruction and loop controls. |
-| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). **Resume at [P0-2A](#na05-p0-mid-end-ssa-and-specialization-consolidation)** (Option A+, one type-driven VM layout, immediate retirement per step), then migrate [Route B](#na05-c-concrete-iterator-types-through-adapters). |
+| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). **Resume at [P0-4](#na05-p0-mid-end-ssa-and-specialization-consolidation)** (Option A+, one type-driven VM layout, immediate retirement per step), then migrate [Route B](#na05-c-concrete-iterator-types-through-adapters). |
 | [NA05-D](#na05-d-guarded-vm-inlining) | Adopted guarded scalar choices. Defer general VM inlining. |
 | [NA05-E](#na05-e-workload-and-regression-acceptance) | Ran the checked screen. Adopted hash hit changes, retained string materialization and rejected the loop-only division filter. |
 
@@ -6586,7 +6586,7 @@ concurrent builds or tracing. Keep historical Windows results separate.
    Indistinguishable loops still depend on placement under pressure.
 7. **P0 — [shared native SSA](#na05-p0-mid-end-ssa-and-specialization-consolidation).**
    The P0-1 and P0-2 review is closed. P0-3 retired the separate solvers.
-   Finish P0-2A before P0-4. Deliver the checked working
+   P0-2A installed typed VM frames. Resume at P0-4. Deliver the checked working
    graph + explicit poll/observation decoupling, layout separation + canonical
    VM cleanup, shared proofs, shared inliner/SROA, and shared representation
    lowering + 2-ABI convergence—retiring each superseded specialization
@@ -6689,7 +6689,7 @@ concurrent builds or tracing. Keep historical Windows results separate.
 
 #### NA05 P0 mid-end SSA and specialization consolidation
 
-**Resume at P0-2A (Option A+, 2026-12-18).** The audit at `00a7a4fc7`
+**Resume at P0-4 (Option A+, 2026-12-18).** The audit at `00a7a4fc7`
 found >7,000 LOC of repeated inference, single-benchmark matchers, dual
 backend lowering and Runtime fast-path duplication. Follow two binding rules
 throughout `P0-1`–`P0-5`:
@@ -6861,8 +6861,8 @@ No new transport shapes or persistence changes.
 
 For `identity(Some(i64))`, the earlier interpreter could insert two
 scalar words into each participating frame. A managed caller could
-select another body. Now the VM always passes one managed slot and
-uses VL1 where eligible. Debugger and parked homes stay canonical.
+select another body. The P0-2 control always passed one managed slot and
+used VL1 where eligible. Debugger and parked homes stay canonical.
 The native projection owns its own bank placement and map. Only the
 [native boundary](../crates/kagari-runtime/src/code/boundary.rs)
 describes bank changes. The caller's lease identifies its staging,
@@ -6907,8 +6907,8 @@ Execution in ms, median of process medians. Ratios use paired medians.
 
 For pairs, median verify/link ms went from 7.153/1.393 to
 7.152/1.281 (VM) and 7.120/17.586 to 7.159/17.748 (JIT).
-Reported native bytes stayed 22,888. Component-heavy VM work now
-allocates and traces canonical wrappers. A two-element wide Buffer
+Reported native bytes stayed 22,888. Component-heavy VM work at P0-2
+allocated and traced canonical wrappers. A two-element wide Buffer
 fills 32 bytes. VM construction of Some also needs a 16-byte leaf,
 while the native transfer fits at 32 bytes. This is the accepted
 Option A cost. Keep the tight native allocation oracles. On the
@@ -7085,44 +7085,161 @@ graph expansion in P0-4 and physical lowering in P0-5. Do not restore
 the target passes or introduce a benchmark rule.
 
 **P0-2A — Canonical multiword VM frames (after P0-3, before P0-4).**
-Commit this [frame layout change](value-layout-design.md#canonical-vm-frame-layout)
-separately with the NA05-C phase trailer. Keep both P0-2 reference
-measurements and the first review's deletions. Derive component offsets and
-active roots in Exec. Precompute VM homes and transfers at verification
-or installation under the three-word budget. Preserve VL1 and use managed
-fallback for incomplete proofs. Whole values must commit once, with all
-old and incoming roots protected until success. Include ordinary calls,
-debugger watches, Host, native boundaries, parking, cleanup and reload.
-No instruction families or callable variants by shape. Legal local
-construction, projections and ordinary calls must have no per-iteration
-wrapper growth. Check routes and allocation under pressure, separate
-preparation from execution and repeat the paired controls including
-inlining disabled. A 1.10× ratio to the original grouped VM warrants
-investigation, without blocking acceptance on that ratio. Keep the
-retained handler at or below 1.20× fresh execution.
+The [frame contract](value-layout-design.md#canonical-vm-frame-layout)
+is per applied type and installed environment. A wide local keeps one
+complete set of positions across ordinary transfers, joins, suspended
+frames and source-free execution. A tagged value overlays mutually
+exclusive fields. A tuple keeps both live references, even though the
+current native transport can admit only one. A missing proof or a width
+above three uses managed storage. VL1 retains its immediate and non-null
+carrier. Compact remains unchanged.
 
-Compare the original grouped VM, the P0-2 single-slot VM and A+ using
-the same stripped inputs and paired protocol above. Report direct,
-wide Option, tuple and mixed transfers separately. Count wrapper objects
-and charged bytes at two iteration counts with prepared payloads under
-normal and stressed GC. Separate boundary conversions from local work.
-Verify cancellation on and off, fault PCs, committed effects, Host
-reentry and source versus stripped execution. Do not restore grouped
-dispatch, dual bodies or shape-specific adapters under new names.
+- [Mono .NET 10](https://github.com/dotnet/runtime/blob/v10.0.0/src/mono/mono/mini/interp/transform.c#L954-L1011)
+  sizes value types in the transformation. The interpreter
+  [moves the value](https://github.com/dotnet/runtime/blob/v10.0.0/src/mono/mono/mini/interp/interp.c#L7402-L7404)
+  and [returns into caller storage](https://github.com/dotnet/runtime/blob/v10.0.0/src/mono/mono/mini/interp/interp.c#L4312-L4314).
+  Kagari assigns disjoint traced and untraced banks at link time.
+  Only a completed value changes the suspended caller's destination.
+- [GHC 9.10.1 unboxed tuples and sums](https://downloads.haskell.org/ghc/9.10.1/docs/users_guide/exts/primitives.html#unboxed-sums)
+  concatenate product fields and overlap alternatives by compatible
+  representation classes. Exec uses separate GC and scalar coordinates.
+  The VM clears inactive references before the next observation.
+- [Go 1.25.5 internal ABI](https://github.com/golang/go/blob/go1.25.5/src/cmd/compile/abi-internal.md#function-call-argument-and-result-passing)
+  recursively assigns aggregates, rolling back an unsuccessful register
+  assignment to pass the whole argument on the stack. Here native
+  transport has an independent budget. No compiler owns a caller's
+  live heap roots or can assume a reload never changes the target.
 
-Three implementation precedents inform the design.
+A retained closure can still know its signature while lacking the
+new caller's enum definition. Comparing before target selection lost
+that case in the first cross-version test. Ordinary calls now select
+the adopted slot first. A closure, Future or admitted frame keeps its
+lease. Compatible layouts copy intact, otherwise the boundary converts
+the complete value under the original PC and roots. This removed the
+P0-2 requirement to materialize a wrapper at every VM transfer. Scalar
+cells and immutable captures can feed component homes directly when
+the heap uses that storage. Installation, parked masks, checked watches
+and returns share the frame layout. No grouped dispatch, dual body or
+new synthetic instruction was introduced.
 
-- [Mono in .NET 10](https://github.com/dotnet/runtime/blob/v10.0.0/src/mono/mono/mini/interp/transform.c#L954-L1011)
-  sizes value types during interpreter transformation. Kagari needs
-  separate traced and scalar spans in its prepared frames.
-- [GHC 9.10.1](https://downloads.haskell.org/ghc/9.10.1/docs/users_guide/exts/primitives.html#unboxed-sums)
-  overlaps compatible fields across alternatives of unboxed sums.
-  Kagari derives the alternatives in Exec and clears inactive roots
-  when the VM publishes a new value.
-- [Go 1.25.5](https://github.com/golang/go/blob/go1.25.5/src/cmd/compile/abi-internal.md#function-call-argument-and-result-passing)
-  decomposes aggregates for register assignment and falls back to stack
-  placement. Kagari keeps native placement independent of the VM frame
-  and checks the selected lease at handoff.
+**P0-2A measurements and local validation.** Use the P0-2 AB BA BA AB
+protocol and host above, with byte-identical stripped input. Keep the
+original specialized VM at 1.000×. The P0-2 ratios are the independent
+single-slot measurements above. A+ ratios use a fresh paired run of
+the original binary. A+/single compares the recorded medians across
+runs and is descriptive only.
+
+The release worker SHA-256 was
+`84fd7bd99979896091060f705c86f8f38f691fa87391721b5cf58b6a5fefb6ae`.
+The same P0-1 Cargo commands took 10.73 and 20.29 s, with a warm
+build cache and other local checks active. Timed execution controls
+ran serially after the checks. Execution times in ms.
+
+| VM workload | Original | Single | A+ | Single/original | A+/original (range) | A+/single |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| direct | 0.661 | 0.668 | 0.784 | 1.037 | 1.186 (1.178–1.190) | 1.174 |
+| pairs | 5.094 | 6.637 | 10.283 | 1.330 | 2.017 (1.998–2.026) | 1.549 |
+| tuples | 5.368 | 10.363 | 13.005 | 1.977 | 2.420 (2.366–2.444) | 1.255 |
+| mixed | 5.500 | 9.566 | 14.544 | 1.748 | 2.648 (2.637–2.731) | 1.520 |
+| pairs 4 KiB | 5.068 | 6.633 | 10.279 | 1.328 | 2.029 (2.028–2.043) | 1.550 |
+
+| JIT | Original | A+ | Paired | Original off | A+ off | Paired off |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| direct | 0.016 | 0.041 | 2.648 | 0.051 | 0.062 | 1.231 |
+| pairs | 0.039 | 0.047 | 1.199 | 0.140 | 0.140 | 1.000 |
+| tuples | 0.031 | 0.042 | 1.333 | 0.132 | 0.132 | 1.000 |
+| mixed | 0.054 | 0.070 | 1.285 | 0.163 | 0.179 | 1.095 |
+Off sets `KAGARI_JIT_NO_SUMMARY=1` and `KAGARI_JIT_NO_REGIONS=1`.
+Verifying/linking pairs took 7.237/1.400 to 7.301/1.335 ms in VM and
+7.232/17.805 to 7.176/19.160 ms with JIT. Source compilation to the
+shared KBC took 222.6 ms. Native bytes went from 22,888 to 24,040
+(26,820 to 27,456 off). This comparison includes P0-3. In particular
+direct with expansion disabled already took 64.342 µs at that checkpoint.
+The warmed diagnostic worker still counted 150,009 private calls and
+zero Runtime calls for each of pairs, tuples and mixed off. With expansion,
+none survived for these three cases. VM direct timing includes the old
+scalar evaluator until P0-4. Entry observation disables that evaluator
+in the separate VM route check. The warmed retained/fresh closure
+loop in the same `embedding_jit --reload` protocol measured
+4268/6671 ns (0.640×), inside the 1.20× handler budget.
+
+The [diagnostic worker](../benchmarks/src/jit_calls.rs) with
+`jit-dump`, `KAGARI_JIT_METRICS=1` and `KAGARI_CALL_VM=1` measured
+three executions per case, first with observation and then without.
+At 101 and 50,003 iterations, the observed count was 1 + n direct or
+nested, 1 + 3n for pairs, tuples and mixed. Machine entries were zero.
+Direct, pairs, nested and tuples allocated zero objects with normal
+or zero heap allowance. Mixed allocated one Player (16 bytes) per
+execution and completed with a 16-byte limit, including collection.
+In `sampled`, one two-element array per iteration remained. At 1,000
+iterations the initial wire conversion cost 2,500 objects, 56,000 bytes
+and 13–14 collections at 4 KiB. Using the same verified storage codec
+as a machine callback reduced this to 1,000 objects, 32,000 bytes and
+7–8 collections (zero collections with normal limits).
+
+The 1.10× VM investigation line was exceeded. One 1 ms macOS
+`sample` trace of tuples before the last call changes put 254/413 samples
+in the dispatcher (including inlined work), 43 in frame entry and 21
+each in construction and projection. At that point pairs, tuples and mixed
+took 13.258, 15.706 and 17.563 ms. The frame allocator already proves
+separate homes for distinct operands. Copy those disjoint spans directly
+and retire staged arguments once on successful admission. Restoring a
+non-overlapping caller now drops only the child. Native adapters still
+clear their windows on both success and failure.
+
+To separate value work from calls, construct `Some(i as i64)` or
+`(i as i64, 1i64)`, forward through zero, one or three ordinary
+`keep<T>(v: T) -> T { v }` calls and sum the extracted first value
+as i32 at 50,003 iterations. Same stripped input per pair, AB BA, VM
+ns per iteration. Frame counts matched 1 + depth × n with no allocation.
+
+| Value | Calls | Original | A+ |
+| --- | ---: | ---: | ---: |
+| option | 0 | 15.83 | 18.32 |
+| option | 1 | 43.68 | 111.05 |
+| option | 3 | 106.53 | 225.62 |
+| tuple | 0 | 15.83 | 18.31 |
+| tuple | 1 | 44.79 | 103.06 |
+| tuple | 3 | 110.68 | 217.24 |
+
+Local construction and projection alone account for a small part
+of the gap. Forwarding dominates this control.
+
+A frame with extra positions cannot use the unchanged macOS ARM64
+segment. It assumes wire-sized references. The portable path also
+copies both the Compact window and the separate component spans into
+a child above the caller. The load, copy and dispatch costs have not
+been independently isolated. No grouped instruction, width-specific
+call path or assembly rewrite was added.
+
+A failed capture quota check exposed a conversion of a scalar cell on
+every VM entry. Immutable captures and shared cells now enter compatible
+homes directly. A Buffer regression initially faulted at the sealed
+write, after the obsolete constructor allocation had disappeared.
+The same 32-byte owner now fits in either engine. At 31 bytes both
+fail at the creating call. Hole and index faults still name the read.
+The retained Tracker test now reaches the replacement method at
+48 bytes in VM, keeping the old closure and returning 120. Its exported
+native argument still needs a managed conversion. At 47 bytes even
+the original closure and owner cannot both fit.
+
+Local checks covered 97 focused VM tests and 27 cancellation cases
+including Host ingress, reentry, shared cells, retained callbacks,
+watch reconstruction and parked roots. The [component fixture](../crates/kagari-runtime/tests/fixtures/compact-frame-values.kgr)
+forces collection at the receiving entry, checks both active roots and
+cleared positions, then attempts an incomplete overwrite. A larger
+alternative forces the entire type to stay managed. A small Result that
+first needs a wrapper on exit reports allocation failure at ReturnRef.
+Both feature modes passed the three stripped layout and publication
+checks, retained async reads, 27 Cranelift checks, 76 JIT integration
+cases and 22 LLVM checks including execution and Windows linking.
+Additional checks covered source VM resume, two source-free overflow
+modes, 11 counter/tiering tests, 20 verifier tests and five each for
+logical layouts and graph validation. Eighteen reservation, root,
+range, tail and segment checks passed. The 170 call controls passed,
+with 14 affected transfer probes repeated after final changes. The four
+repository checks passed. Workspace tests and other platforms remain CI
+work.
 
 **P0-4 — Shared inliner + escape/SROA & retire bespoke matchers and interpreter `InlineAction`.**
 Migrate target selection, cost-bounded mid-end inlining (including bounded

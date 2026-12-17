@@ -129,7 +129,11 @@ impl EnumLayout {
 /// The verifier owns this table. Projected bodies share it for the
 /// lifetime of native compilation, including managed-only applications.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Applications(HashMap<Ty, Value>);
+pub struct Applications {
+    index: HashMap<Ty, usize>,
+    // Children precede parents. Cycles and unknown edges are Indirect.
+    pub(super) ordered: Vec<(Ty, Value)>,
+}
 
 impl Applications {
     pub fn derive<'a>(
@@ -162,7 +166,7 @@ impl Applications {
     }
 
     pub fn get(&self, ty: &Ty) -> Option<&Value> {
-        self.0.get(ty)
+        self.index.get(ty).map(|&i| &self.ordered[i].1)
     }
 }
 
@@ -234,7 +238,10 @@ impl Builder<'_, '_> {
                 states = states.combine(case.states, u128::checked_add);
             }
         }
-        self.layouts.0.insert(
+        self.layouts
+            .index
+            .insert(ty.clone(), self.layouts.ordered.len());
+        self.layouts.ordered.push((
             ty.clone(),
             Value {
                 kind,
@@ -242,7 +249,7 @@ impl Builder<'_, '_> {
                 demand,
                 states,
             },
-        );
+        ));
         Ok((kind, demand, states))
     }
 
@@ -295,7 +302,11 @@ impl Builder<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::{Applications, Demand, EnumLayout, Kind, States};
-    use crate::layout::{EnumVariantLayout, transport::Managed};
+    use crate::layout::{
+        EnumVariantLayout,
+        frame::{Layouts, Width},
+        transport::Managed,
+    };
     use kagari_base::{
         cancellation::CancellationToken,
         identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
@@ -398,6 +409,20 @@ mod tests {
         assert!(!hit.cases[2].inhabited());
         assert!(hit.project(2, 0).is_none());
         assert_eq!(hit.states, States::Exact((1 << 64) + 1));
+        let frames =
+            Layouts::derive(&values, &Default::default(), &CancellationToken::default()).unwrap();
+        let width = |ty: &Ty| frames.get(ty).map(|l| (l.width.roots, l.width.scalars));
+        assert_eq!(width(&shared.application()), Some((1, 1)));
+        assert_eq!(width(&pair), Some((2, 0)));
+        assert_eq!(width(&nested.application()), Some((2, 1)));
+        assert_eq!(width(&event.application()), Some((0, 3)));
+        assert_eq!(width(&scored), Some((1, 2)));
+        assert_eq!(width(&four), None);
+        let field =
+            |ty: &Ty, case, i: usize| frames.get(ty).unwrap().case(case).unwrap().fields[i].first;
+        assert_eq!(field(&pair, 0, 1), Width::ROOT);
+        assert_eq!(field(&shared.application(), 0, 0), Width::SCALAR);
+        assert_eq!(field(&shared.application(), 1, 0), Width::SCALAR);
         let select = |ty: &Ty| values.transport(ty, true, 3);
         assert_eq!(select(&pair), Err(Managed::RootCapacity));
         assert_eq!(select(&shared.application()), Err(Managed::NoCarrier));

@@ -1,6 +1,6 @@
 # General value layout
 
-**Active design, 2026-12-17.** VL1 is the first layout step after the
+**Active design, 2026-12-18.** VL1 is the first layout step after the
 native P0 controls. VL2–VL4 follow for existing values. The [roadmap](implementation-roadmap.md#general-value-layout)
 owns activation. This plan replaces the deferred enum-only proposal.
 It defines target behavior for the implementation, with current behavior
@@ -11,7 +11,9 @@ is required. [User-declared value structs](#future-value-structs) remain deferre
 now owns the checked graph and explicit polls (P0-1), and the
 [layout correction](#layout-consistency-review-2026-12-17) and canonical
 interpreter frames (P0-2). Their independent review is complete.
-After P0-3, complete [P0-2A](#canonical-vm-frame-layout) before P0-4.
+P0-3 moved proofs to shared SSA. [P0-2A](#canonical-vm-frame-layout)
+replaced the one-word reference implementation with typed component
+spans. Resume at P0-4.
 Apply the [target architecture](#target-architecture) and
 [layout acceptance criteria](#layout-acceptance-criteria)
 to existing consumers before adding more types or call paths. Keep
@@ -312,7 +314,7 @@ That experiment saves no wrapper on `Some(i32)`. Measure it independently.
 
 ### Canonical VM frame layout
 
-**P0-2A target (Option A+).** One logical value has one checked
+**P0-2A (Option A+).** One logical value has one checked
 destination. Its physical span can cover multiple words. Exec derives
 the ordered components and active roots from the exact applied type.
 Verification or installation assigns offsets in the scalar and root banks.
@@ -320,13 +322,13 @@ All VM callers in the same execution environment use the same layout for
 that type, including when a native entry is unavailable.
 
 These examples illustrate eligible layouts on a 64-bit target. They
-describe placement, not separate dispatch cases.
+use the same Compact operations and call selection.
 
 | Applied type | Scalar bank | Root bank |
 | --- | --- | --- |
 | `i64` | Value | — |
 | `Option<i32>` | — | One VL1 immediate |
-| `Option<Player>` | — | Player or null when the niche is available |
+| `Option<Player>` | — | Direct Player slot or the VL1 empty immediate |
 | `Option<i64>` | Tag and payload | — |
 | `(i64, i64)` | Both fields | — |
 | `(Player, i64)` | Second field | First field |
@@ -348,6 +350,49 @@ Debugger watches and parked frames must reconstruct the same logical
 value. A retained caller uses its own layout until the checked handoff
 to the selected body. Convert compatible representations at the boundary
 and reject incompatible changes under the existing reload rules.
+
+The [logical table](../crates/kagari-exec/src/layout/logical.rs)
+records completed children before their parents. The
+[frame selector](../crates/kagari-exec/src/layout/frame.rs) walks that
+order once after provider and pointer-width binding. It concatenates
+fields within a case, overlays alternatives by bank and takes the maximum
+root and scalar widths separately. Tags start at the low end and scalar
+payloads end at the high end, so nested and direct integer alternatives
+can occupy the same last position. An indirect dependency, an unavailable
+layout or a combined width above three makes the application managed.
+The type keeps this decision across all bodies. A VL1 value is already
+complete in a single reference position.
+
+The [verifier](../crates/kagari-bytecode/src/verify/operands.rs) preserves
+the applied type of each original outgoing reference via an exact typed
+local. A join can have different writers. The
+[installed frame](../crates/kagari-bytecode/src/verify/frame.rs) retains
+Compact coordinates for narrow values, cursors and boundary operations.
+It reserves the additional scalar and root spans after those positions.
+For an expanded local, the original reference position is empty outside
+a checked heap or C transfer. No duplicate value or second body can
+be selected. The outgoing area takes the maximum required capacity per
+position across its writers and clears any unused roots on overwrite.
+Derived offsets are bounded by admission of the complete stack footprint.
+They do not change the 16-bit wire selectors.
+
+[VM operations](../crates/kagari-runtime/src/vm/frame.rs) stage and
+copy whole values. A receiving frame above a component area copies
+arguments once under an infallible reservation. Ordinary narrow windows
+retain their overlap. A successful return commits before dropping the
+child or its lease. A mismatched installation converts only after actual
+target selection. A storage read, host argument or machine result enters
+through a [checked conversion](../crates/kagari-runtime/src/vm/frame/boundary.rs).
+An installed contiguous scalar run can go straight to a compatible
+field, array or sealed Buffer codec. The same checked transfer serves
+machine callbacks. A vacant slot still traps. A destructive Buffer move
+has no exit poll, and a read publishes its components only after its
+exit poll. Other heap operations retain their checked conversion.
+A materialization charges all nested tails before the first allocation.
+No collection intervenes between supplying an inner edge and publishing
+its owner. Liveness, parked references and watches use the same logical
+local mask. Saving an inactive position never retains a stale edge.
+Debug reads reconstruct a rooted value on request. They may allocate.
 
 ### Frames, calls and returns
 
@@ -545,21 +590,22 @@ array tags cannot also encode vacancy. Existing 64-bit immediate and
 null-niche rules are unchanged. Rebuild linked images and their machine
 code. No new Compact hints or persistent identifiers are needed.
 
-**Option A+ supersedes the single-word limit after P0-3.** P0-2A will
-select one canonical VM layout per instantiated type and execution
+**Option A+ supersedes the single-word limit after P0-3.** P0-2A
+selects one canonical VM layout per instantiated type and execution
 environment. VM frame, heap and native transport choices each use the
 same logical components and branch-specific root needs. Keep the initial
 three-word limit, VL1 and a managed fallback when a proof is incomplete.
 The two timing controls below remain reference measurements.
 
 **P0-2 reference implementation.** Ordinary
-VM calls, debugger watches and parked Futures use one canonical slot per
-managed value. A synchronous native activation may transport a group.
-Only the [C boundary](../crates/kagari-runtime/src/vm/jit/boundary.rs)
-adapts mismatched calls, including old callers entering new code.
+VM calls, debugger watches and parked Futures used one canonical slot per
+managed value. A synchronous native activation could transport a group.
+The [C boundary](../crates/kagari-runtime/src/vm/jit/boundary.rs)
+adapted mismatched calls, including old callers entering new code.
 The same [heap codecs](../crates/kagari-runtime/src/vm/aggregate/value.rs)
-convert a value at a shared cell or immutable capture. This preserves
-one storage representation across a native entry and VM fallback.
+converted shared cells and immutable captures. A+ reads a compatible
+tail directly into the checked VM positions. One storage representation
+still serves both a native entry and VM fallback.
 See the [paired timings and quota changes](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation).
 Earlier VL sections describe their measured revisions. In particular
 their zero-wrapper claims for multiword VM transfers are historical.

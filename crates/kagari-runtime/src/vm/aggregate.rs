@@ -349,9 +349,11 @@ impl Execution<'_> {
 
     pub(super) fn publish_tail(&mut self, frame: CallFrame, dst: u32, object: GcSlot) {
         let base = frame.ref_base as usize;
-        let outgoing = base + self.body(frame).local_refs;
+        let body = self.body(frame);
+        let outgoing = base + body.local_refs;
+        let end = base + body.bank_extents[0];
         publish_tail(
-            &mut self.scratch.refs,
+            &mut self.scratch.refs[..end],
             outgoing,
             base + dst as usize,
             object,
@@ -630,7 +632,12 @@ impl Registers<'_> {
             }
             _ => return false,
         };
-        publish_tail(self.refs, body.local_refs, instruction.c() as usize, value);
+        publish_tail(
+            &mut self.refs[..body.bank_extents[0]],
+            body.local_refs,
+            instruction.c() as usize,
+            value,
+        );
         true
     }
 

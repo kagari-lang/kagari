@@ -17,9 +17,7 @@ use crate::{
         tests::projection::{ProjectionOnly, link_projected},
     },
     compact::jit::JitPreparationConfig,
-    vm::{
-        Argument, Fault, GcError, RuntimeLimits, SharedProgram, TypedRoot, Vm, tests::assert_idle,
-    },
+    vm::{Argument, RuntimeLimits, SharedProgram, TypedRoot, Vm, tests::assert_idle},
 };
 
 use super::{SOURCE, URI, compile_as, compile_draft, identity, invoke, rooted};
@@ -123,31 +121,17 @@ fn declined_native_entries_share_the_stored_capture_and_cell_with_canonical_fram
         assert_eq!(vm.heap.scalars(cell).unwrap(), &[7, 0]);
         cell
     };
-    // Admission succeeds. Materializing the immutable capture then
-    // fails in the child, before the first write to the shared cell.
+    // The admitted capture and shared scalar cell transfer complete values
+    // without temporary wrappers, even when the backend declines the body.
     vm.heap.fail_object_allocation = true;
-    let Err(error) = vm.run_named(
-        &call,
-        &[Argument::Ref(&closure), Argument::Scalar(2)],
-        &cancel,
-    ) else {
-        panic!("capture allocation must fail");
-    };
-    assert!(matches!(
-        error.fault,
-        Fault::Heap(GcError::AllocationFailure)
-    ));
-    let location = error.location.expect("entered closure");
-    let body = vm.active.code.body(location.body).unwrap();
-    assert!(body.stored_captures().is_some());
-    assert_eq!(location.pc, body.word_pc(body.entry_pc));
-    assert_idle(vm.dedicated.as_deref().unwrap());
-    vm.heap.collect_after_next_allocation();
     invoke(&mut vm, &call, &closure, 2, 28);
+    assert!(vm.heap.fail_object_allocation);
+    assert_idle(vm.dedicated.as_deref().unwrap());
     // SAFETY: the callable is still rooted. No reference into the heap
     // survives a collection, only its stable slot.
     unsafe { vm.heap.collect(&[]) }.unwrap();
     invoke(&mut vm, &call, &closure, 1, 35);
+    assert!(vm.heap.fail_object_allocation);
     // SAFETY: both writes target the original live shared cell.
     assert_eq!(unsafe { vm.heap.scalars(cell) }.unwrap(), &[10, 2]);
 }

@@ -249,8 +249,8 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         let other = engine.link(load(&invalid, &cancel), &cancel).unwrap();
         let direct = other.bind::<(i64, bool), i64>("direct").unwrap();
         let mut actor = other.runtime(RuntimeLimits {
-            // Only native component transfers run without a wrapper.
-            max_heap_bytes: if jit { 0 } else { 128 },
+            // Both execution engines can carry the whole value without a wrapper.
+            max_heap_bytes: 0,
             ..Default::default()
         });
         let error = actor.call(direct, (-1, true)).unwrap_err();
@@ -283,8 +283,8 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         let retained = program.bind::<(bool,), i64>("retained").unwrap();
         let prior = program.bind::<(bool,), i64>("prior").unwrap();
         let mut probe = program.runtime(RuntimeLimits {
-            // Only native component transfers run without a wrapper.
-            max_heap_bytes: if jit { 0 } else { 128 },
+            // Both execution engines can carry the whole value without a wrapper.
+            max_heap_bytes: 0,
             ..Default::default()
         });
         for (args, expected) in [
@@ -469,17 +469,12 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         let mut original = run(80);
         assert_eq!(original.call(tracked, (i64::MIN,)).unwrap(), i64::MIN + 13);
         assert_eq!(original.jit_entries() > 0, jit);
-        // Only the closure and Tracker fit. A native component call can
-        // enter at this quota. A VM argument needs its managed wrapper.
+        // Only the closure and Tracker fit. Neither engine needs
+        // an additional wrapper to enter the original method.
+        let short = run(47).call(tracked, (7,)).unwrap_err();
+        assert_eq!(short.kind(), RuntimeErrorKind::ResourceLimitExceeded);
         let mut exact = run(48);
-        let check_quota = |result: Result<i64, _>| {
-            if jit {
-                assert_eq!(result.unwrap(), 20);
-            } else {
-                assert_eq!(result.unwrap_err(), RuntimeErrorKind::ResourceLimitExceeded);
-            }
-        };
-        check_quota(exact.call(tracked, (7,)).map_err(|e| e.kind()));
+        assert_eq!(exact.call(tracked, (7,)).unwrap(), 20);
         // The first resume keeps +100, but the new managed helper adds 5.
         publish(&boxed, 100 + 17 + 7 + 5 + 1);
         assert_eq!(record(), 130);
@@ -490,13 +485,21 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(captured.call(write_point, (i64::MAX,)).unwrap(), i64::MIN);
         assert_eq!(captured.call(last_point, (0,)).unwrap(), i64::MAX);
         assert_eq!(captured.call(last_point, (1,)).unwrap(), i64::MIN);
-        assert_eq!(
-            exact.call(tracked, (7,)).unwrap_err().kind(),
-            RuntimeErrorKind::ResourceLimitExceeded
-        );
+        // The exported hold has a managed native boundary. The VM
+        // keeps the same component layout through the new method and
+        // transfers the complete value to the field's physical storage.
+        let changed = exact.call(tracked, (7,));
+        if jit {
+            assert_eq!(
+                changed.unwrap_err().kind(),
+                RuntimeErrorKind::ResourceLimitExceeded
+            );
+        } else {
+            assert_eq!(changed.unwrap(), 120);
+        }
         let mut replacement = run(80);
-        // The first receiver filled the spare 32 bytes. Materializing
-        // the new argument must collect while preserving the root prefix.
+        // Reclaim the previous receiver while preserving the root prefix,
+        // including the native adapter's materialized argument.
         for n in 1..6 {
             assert_eq!(original.call(tracked, (n,)).unwrap(), 113 + n);
             assert_eq!(replacement.call(tracked, (n,)).unwrap(), 123 + n);
@@ -515,15 +518,14 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(old.call(sample, (8.0,)).unwrap(), 8.0);
         assert_eq!(old.call(prior, (true,)).unwrap(), 23);
         assert_eq!(small.call(stored, (42, false)).unwrap(), 42);
+        // The replacement allocates a real array. Keep the zero-byte
+        // limit and verify the changed branch separately with headroom.
         let changed = probe.call(direct, (123, true));
-        if jit {
-            assert_eq!(
-                changed.unwrap_err().kind(),
-                RuntimeErrorKind::ResourceLimitExceeded
-            );
-        } else {
-            assert_eq!(changed.unwrap(), i64::MIN);
-        }
+        assert_eq!(
+            changed.unwrap_err().kind(),
+            RuntimeErrorKind::ResourceLimitExceeded
+        );
+        assert_eq!(old.call(direct, (123, true)).unwrap(), i64::MIN);
         assert_eq!(old.call(retained, (true,)).unwrap(), -11);
         assert_eq!(old.call(retained, (false,)).unwrap(), i64::MAX);
         let mut middle = program.runtime(Default::default());
@@ -540,7 +542,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(record(), 125);
         assert_eq!(middle.call(last_point, (0,)).unwrap(), -8);
         assert_eq!(captured.call(last_point, (1,)).unwrap(), i64::MIN);
-        check_quota(exact.call(tracked, (7,)).map_err(|e| e.kind()));
+        assert_eq!(exact.call(tracked, (7,)).unwrap(), 20);
         for n in 1..6 {
             assert_eq!(replacement.call(tracked, (-n,)).unwrap(), 23 - n);
         }

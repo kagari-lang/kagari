@@ -69,11 +69,21 @@ impl CallFrame {
             Point::before(pc)
         };
         let start = self.ref_base as usize;
-        let locals = &mut refs[start..start + roots.locals];
-        for (slots, live) in locals.chunks_mut(64).zip(roots.masks(point)) {
-            for (bit, slot) in slots.iter_mut().enumerate() {
-                if live & (1 << bit) == 0 {
-                    *slot = GcSlot::NULL;
+        let values = body.values.as_deref().filter(|_| !self.native_window());
+        let output = values
+            .and_then(|_| body.access(self.pc))
+            .and_then(|op| op.output);
+        for (chunk, live) in roots.masks(point).enumerate() {
+            let base = chunk * 64;
+            for bit in 0..(roots.locals - base).min(64) {
+                let slot = base + bit;
+                if live & (1 << bit) != 0 || output.is_some_and(|dst| usize::from(dst) == slot) {
+                    continue;
+                }
+                refs[start + slot] = GcSlot::NULL;
+                if let Some(home) = values.and_then(|map| map.home(slot)) {
+                    let first = start + home.start.roots;
+                    refs[first..first + usize::from(home.layout.width.roots)].fill(GcSlot::NULL);
                 }
             }
         }

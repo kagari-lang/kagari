@@ -1,0 +1,67 @@
+struct Player {
+    var points: i32
+}
+
+struct Enemy {
+    val weight: i32
+}
+
+enum Choice {
+    Left(Player),
+    Right(Enemy)
+}
+
+enum Event {
+    Both((Player, Enemy)),
+    One(Player),
+    Empty
+}
+
+enum Large {
+    Full(i64, i64, i64),
+    Small(i64)
+}
+
+pub fn player() -> Player {
+    Player { points: 1 }
+}
+
+pub fn enemy() -> Enemy {
+    Enemy { weight: 10 }
+}
+
+fn forward(value: Event) -> Event {
+    value
+}
+
+fn score(event: Event) -> i32 {
+    match event {
+        Event::Both(pair) => pair[0].points + pair[1].weight,
+        Event::One(player) => player.points,
+        Event::Empty => 0,
+    }
+}
+
+fn points(choice: Choice) -> i32 {
+    match choice {
+        Choice::Left(player) => player.points,
+        Choice::Right(enemy) => enemy.weight,
+    }
+}
+
+pub fn exercise(p: Player, e: Enemy, i: i32) -> i32 {
+    var sum = 0;
+    var current = forward(Event::Both((p, e)));
+    p.points = i;
+    sum += score(current);
+    current = forward(Event::One(p));
+    sum += score(current);
+    current = forward(Event::Empty);
+    sum += score(current);
+    sum += points(Choice::Left(p)) + points(Choice::Right(e));
+    sum
+}
+
+pub fn large() -> Large {
+    Large::Small(42i64)
+}

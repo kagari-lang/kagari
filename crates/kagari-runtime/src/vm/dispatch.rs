@@ -29,7 +29,7 @@ use kagari_types::{
 };
 
 use super::{
-    Execution, Fault, FaultOrigin, ReturnTo, Returned, RunOutcome,
+    Execution, Fault, FaultOrigin, Returned, RunOutcome,
     call::{CallHandoff, CallPrefix, ScriptCall},
     debug::DebugDispatch,
     futures::PendingAwait,
@@ -37,6 +37,8 @@ use super::{
     roots::RootSite,
 };
 use crate::code::ExecPc;
+#[cfg(feature = "jit-dump")]
+use crate::jit_metrics;
 
 pub(super) enum FrameEffect {
     Continue,
@@ -81,6 +83,8 @@ impl Execution<'_> {
         fresh_frame: bool,
     ) -> Result<RunOutcome<Returned>, Fault> {
         let native_enabled = debug.is_none() && self.native_enabled(fresh_frame);
+        #[cfg(feature = "jit-dump")]
+        let _metrics = (!native_enabled && floor == 0).then(jit_metrics::begin);
         if fresh_frame && let Some(returned) = self.enter_frame(native_enabled, fault_origin)? {
             return Ok(RunOutcome::Complete(returned));
         }
@@ -98,6 +102,9 @@ impl Execution<'_> {
         if native_enabled && let Some(returned) = self.try_run_native(fault_origin)? {
             return Ok(Some(returned));
         }
+        let frame = *self.scratch.frames.last().expect("admitted VM frame");
+        self.scratch
+            .import_entry(self.heap, &self.image.code, frame)?;
         self.observe_interpreted();
         Ok(None)
     }
@@ -170,7 +177,7 @@ impl Execution<'_> {
                 // An observer may reenter, so the record is fetched after it
                 // and no operand is live across its call.
                 #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
-                if batch {
+                if batch && body.values.is_none() {
                     // SAFETY: selection and resume bind both loans to this
                     // verified frame. Stepping is inactive. Retaining stores
                     // stop before mutation when Host checks may be needed.
@@ -243,6 +250,56 @@ impl Execution<'_> {
                             .expect("infallible f64 arithmetic")
                     };
                 }
+                // An original word addresses the same verified operand even if
+                // its physical span has several scalar and traced positions.
+                let mut completion = None;
+                if let Some(access) = body.access(pc)
+                    && !matches!(
+                        instruction.dispatch,
+                        Dispatch::InlineCall
+                            | Word(
+                                CallDirect
+                                    | Opcode::CallClosure
+                                    | Opcode::CallInterface
+                                    | Opcode::CallHelper
+                            )
+                    )
+                {
+                    match registers.local_value(body, instruction, access, |roots| {
+                        if needs_host_checks {
+                            self.heap.reject_host_edges(roots)?;
+                        }
+                        Ok(())
+                    }) {
+                        Ok(true) => {
+                            suffix = remaining;
+                            continue;
+                        }
+                        Err(fault) => {
+                            self.publish_pc(pc);
+                            return Err(fault);
+                        }
+                        Ok(false) => {}
+                    }
+                    let current = self.publish_pc(pc);
+                    if matches!(
+                        instruction.dispatch,
+                        Word(Opcode::CallNative | Opcode::MakeFuture)
+                    ) {
+                        poll!({});
+                    }
+                    if self.transfer_storage(current, body, instruction, access)? {
+                        registers = self.scratch.registers(frame);
+                        if access.consumes {
+                            registers.clear_args(body);
+                        }
+                        suffix = remaining;
+                        continue;
+                    }
+                    self.export_inputs(current, body, access)?;
+                    completion = Some(access);
+                    registers = self.scratch.registers(frame);
+                }
                 match instruction.dispatch {
                     Dispatch::AddF64 => float64!(FloatAdd),
                     Dispatch::MulF64 => float64!(FloatMul),
@@ -296,8 +353,11 @@ impl Execution<'_> {
                         scalars!(cursor + 3) = 1;
                     }
                     Word(MoveRef | MoveToOutRef) => {
-                        registers.refs[instruction.a() as usize] =
-                            registers.refs[instruction.b() as usize];
+                        registers.copy_ref(
+                            body,
+                            instruction.a() as usize,
+                            instruction.b() as usize,
+                        );
                     }
                     Word(AddI32) => integer!(i32_binary, Add, i32),
                     Word(AddI32Imm) => integer!(Add, instruction.signed_c()),
@@ -435,6 +495,9 @@ impl Execution<'_> {
                         let result = instruction.direct_result().expect("verified direct result");
                         let handoff = CallHandoff::new(body, caller, bases);
                         let callee = target.body;
+                        if caller.image != 0 {
+                            self.prepare_arguments(caller, Some(callee), bases[0], 0)?;
+                        }
                         if caller.image == 0
                             && !(native_enabled
                                 && self
@@ -468,9 +531,13 @@ impl Execution<'_> {
                                     _ => {}
                                 }
                             }
-                            if let Some(entered) =
-                                handoff.try_enter_direct(self.scratch, target.index, callee, result)
-                            {
+                            if let Some(entered) = handoff.try_enter_direct(
+                                self.scratch,
+                                target.index,
+                                callee,
+                                result,
+                                &image.code,
+                            ) {
                                 if observing {
                                     self.observe_interpreted();
                                 }
@@ -479,6 +546,9 @@ impl Execution<'_> {
                         }
                         let entered = self.admit_script_call(handoff, target, result, false)?;
                         if !native_enabled && !observing {
+                            self.scratch
+                                .registers(entered)
+                                .import_inputs(self.heap, callee)?;
                             resume!(entered, entered.pc, callee);
                         }
                         break 'dispatch;
@@ -492,11 +562,16 @@ impl Execution<'_> {
                         };
                         match self.call_interface(caller, instruction, mode)? {
                             InterfaceDispatch::CompletedNative(_) => {
+                                completion = body.access(pc);
                                 registers = self.scratch.registers(frame);
                             }
                             InterfaceDispatch::InBatch => {
                                 let entered = current!();
-                                resume!(entered, entered.pc);
+                                let target = image.code.body(entered.body).expect("linked target");
+                                self.scratch
+                                    .registers(entered)
+                                    .import_inputs(self.heap, target)?;
+                                resume!(entered, entered.pc, target);
                             }
                             InterfaceDispatch::Script => {
                                 break 'dispatch;
@@ -512,79 +587,40 @@ impl Execution<'_> {
                             && self.try_call_active_closure(body, instruction, native_enabled)
                         {
                             let entered = current!();
-                            resume!(entered, entered.pc);
+                            let target = image.code.body(entered.body).expect("linked closure");
+                            self.scratch
+                                .registers(entered)
+                                .import_inputs(self.heap, target)?;
+                            resume!(entered, entered.pc, target);
                         }
                         self.call_closure(body, instruction, false)?;
                         break 'dispatch;
                     }
                     Word(ReturnUnit | ReturnScalar | ReturnRef) => {
-                        let returned = match instruction.dispatch {
-                            Word(ReturnUnit) => Returned::Unit,
-                            Word(ReturnScalar) => Returned::Scalar(scalars!(instruction.a())),
-                            Word(ReturnRef) => {
-                                Returned::Ref(registers.refs[instruction.a() as usize])
-                            }
-                            _ => unreachable!("verified return"),
-                        };
-
-                        if self.scratch.frames.len() == floor + 1 {
-                            self.publish_pc(pc);
-                            return Ok(RunOutcome::Complete(returned));
-                        }
-                        // The common return stays inside the active image and
-                        // addresses caller locals. Commit the result, pop,
-                        // restore the caller's bank lengths and resume. A
-                        // retained lease, static destination or outstanding
-                        // guard keeps the general path.
-                        let resumed = 'returned: {
-                            let returning = current!();
-                            let destination = returning.destination();
-                            if returning.image != 0 || !returning.plain_caller_return() {
-                                break 'returned None;
-                            }
-                            let frames = &self.scratch.frames;
-                            let Some(caller) = frames.get(frames.len() - 2).copied() else {
-                                break 'returned None;
-                            };
-                            if caller.image != 0 {
-                                break 'returned None;
-                            }
-                            let Some(caller_body) = image.code.body(caller.body) else {
-                                break 'returned None;
-                            };
-                            let ReturnTo::Caller(result) = destination else {
-                                unreachable!("caller destination")
-                            };
-                            if !self
-                                .scratch
-                                .registers(caller)
-                                .try_commit_return(result, returned)
-                            {
-                                break 'returned None;
-                            }
-                            let scratch = &mut self.scratch;
-                            scratch.frames.pop();
-                            CallHandoff::new(caller_body, caller, [0, 0]).restore(scratch);
-                            // The returning frame is gone and no observer or
-                            // faultable work intervenes. As on fallthrough, the
-                            // suffix owns the PC until the next publication.
-                            let next = caller.pc.next();
-                            break 'returned Some((caller, next, caller_body));
-                        };
-                        match resumed {
-                            Some((caller, next, caller_body)) => resume!(caller, next, caller_body),
-                            None => {
-                                // Only a frame of the active image can be resumed
-                                // without reloading a retained lease.
-                                let returning = self.publish_pc(pc);
-                                self.return_to_caller(returning, returned)?;
-                                let resumed = current!();
-                                if resumed.image != 0 {
-                                    continue 'frame;
+                        let final_frame = self.scratch.frames.len() == floor + 1;
+                        if final_frame || !self.return_local(current!(), body, instruction) {
+                            let returning = self.publish_pc(pc);
+                            let src = instruction.a() as usize;
+                            let returned = match instruction.dispatch {
+                                Word(ReturnUnit) => Returned::Unit,
+                                Word(ReturnScalar) => Returned::Scalar(
+                                    self.scratch.scalars[returning.scalar_base as usize + src],
+                                ),
+                                Word(ReturnRef) => {
+                                    Returned::Ref(self.reference_result(returning, body, src)?)
                                 }
-                                resume!(resumed, resumed.pc)
+                                _ => unreachable!("verified return"),
+                            };
+                            if final_frame {
+                                return Ok(RunOutcome::Complete(returned));
                             }
+                            self.return_to_caller(returning, returned)?;
                         }
+                        let resumed = current!();
+                        if resumed.image != 0 {
+                            continue 'frame;
+                        }
+                        resume!(resumed, resumed.pc)
                     }
 
                     // The current image selects the adapter.
@@ -594,7 +630,7 @@ impl Execution<'_> {
                             self.heap,
                             linked,
                             instruction,
-                            body.local_refs,
+                            body.local_refs..body.bank_extents[0],
                             self.cancel,
                         ) {
                             Ok(true) => {}
@@ -667,6 +703,9 @@ impl Execution<'_> {
                             }
                         }
                     }
+                }
+                if let Some(access) = completion {
+                    registers.complete_effect(self.heap, body, access)?;
                 }
                 suffix = remaining;
             }

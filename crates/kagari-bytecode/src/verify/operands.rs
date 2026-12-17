@@ -8,7 +8,7 @@ use super::{
     flow::{Step, Window},
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 /// A position within the named bank. Local and outgoing positions use
 /// separate origins, even when their numeric indices coincide.
@@ -58,6 +58,7 @@ pub(crate) struct Operation {
 #[derive(Debug, Clone)]
 pub(crate) struct WindowRange {
     start: u32,
+    first_root: u32,
     pub(crate) bases: [u16; 2],
     pub(crate) counts: [u16; 2],
 }
@@ -67,6 +68,9 @@ pub(crate) struct Operands {
     pub(crate) operations: Box<[Operation]>,
     windows: Box<[WindowRange]>,
     arguments: Vec<Slot>,
+    // Per original reference argument, an exemplar local with exactly
+    // its verified applied type. Writers can differ across predecessors.
+    original_roots: Box<[(u16, u16)]>,
 }
 
 impl Operands {
@@ -96,6 +100,22 @@ impl Operands {
         let mut operations = Vec::with_capacity(steps.len());
         let mut windows = Vec::new();
         let mut arguments = Vec::new();
+        let mut types = HashMap::new();
+        if outgoing_roots != 0 {
+            for step in steps {
+                budget.check()?;
+                if let Window::Move {
+                    reference: true,
+                    ty,
+                    ..
+                } = step.effect.window
+                {
+                    let local = step.effect.reads[0].expect("verified staging source");
+                    types.insert(ty, local as u16);
+                }
+            }
+        }
+        let mut original_roots = Vec::new();
         for step in steps {
             budget.check()?;
             let effect = &step.effect;
@@ -109,13 +129,21 @@ impl Operands {
                 Window::Consume { inputs, .. } => {
                     // The product operand budget bounds these offsets.
                     let start = arguments.len() as u32;
-                    for &(slot, _) in &inputs.slots {
+                    let first_root = original_roots.len() as u32;
+                    for &(slot, ty) in &inputs.slots {
                         budget.check()?;
-                        arguments.push(Slot::split(slot, outgoing_roots));
+                        let arg = Slot::split(slot, outgoing_roots);
+                        if let Slot::Root(index) = arg {
+                            // Unreachable instructions may have no writer.
+                            let local = types.get(&ty).copied().unwrap_or(u16::MAX);
+                            original_roots.push((index, local));
+                        }
+                        arguments.push(arg);
                     }
                     let id = windows.len() as u32;
                     windows.push(WindowRange {
                         start,
+                        first_root,
                         bases: inputs.bases,
                         counts: inputs.counts,
                     });
@@ -136,7 +164,15 @@ impl Operands {
             operations: operations.into_boxed_slice(),
             windows: windows.into_boxed_slice(),
             arguments,
+            original_roots: original_roots.into(),
         })
+    }
+
+    /// Physical VM assignment uses the original window, prior to native binding.
+    pub(super) fn staging_sources(&self, id: u32) -> &[(u16, u16)] {
+        let window = &self.windows[id as usize];
+        let start = window.first_root as usize;
+        &self.original_roots[start..start + usize::from(window.counts[0])]
     }
 
     /// The verified layout and declaration-ordered arguments of one

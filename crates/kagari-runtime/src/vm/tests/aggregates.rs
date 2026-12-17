@@ -158,6 +158,107 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
 }
 
 #[test]
+fn frame_values_publish_only_the_active_edges_and_fall_back_as_a_whole() {
+    let cancel = CancellationToken::default();
+    let product = compile(include_str!(
+        "../../../tests/fixtures/compact-frame-values.kgr"
+    ));
+    let [player, enemy, exercise, score, points, large] =
+        ["player", "enemy", "exercise", "score", "points", "large"]
+            .map(|name| wire_body(&product, name));
+    let image = StagedProgram::link(product, &cancel).unwrap().image;
+    let mut vm = Vm::dedicated(image.clone(), RuntimeLimits::default());
+    let [p, e] = [player, enemy].map(|entry| {
+        let Value::Ref(edge) = vm.run(entry, &[], &cancel).unwrap() else {
+            panic!("expected an object")
+        };
+        edge
+    });
+    let [p_slot, e_slot] = [&p, &e].map(|value| vm.heap.root_slot(value.root()).unwrap());
+    let [score, points] = [score, points].map(|f| image.body_index(f).unwrap());
+    let missing_payload = vm.heap.alloc_leaf(0, &[]).unwrap();
+    // SAFETY: the deliberately short tail remains rooted for all attempted commits.
+    let _kept = unsafe { vm.heap.root(missing_payload) }.unwrap();
+    let mut visits = [0; 5];
+    let mut inspect = |heap: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, _| {
+        let body = image.code.body(frame.body).unwrap();
+        if frame.pc != body.entry_pc || !(frame.body == score || frame.body == points) {
+            return;
+        }
+        let home = body.values.as_ref().unwrap().home(0).unwrap();
+        let start = frame.absolute(home.start);
+        let tag = scratch.scalars[start.scalars] as usize;
+        if frame.body == score && tag == 1 {
+            // Both needs a tuple edge. Reject its incomplete transfer before
+            // replacing One's tag or either of its physical root positions.
+            assert!(matches!(
+                scratch.receive_result(heap, &image.code, frame, 0, missing_payload),
+                Err(Fault::InvalidAggregateLayout)
+            ));
+            assert_eq!(scratch.scalars[start.scalars], 1);
+        }
+        let slots = &scratch.refs[start.roots..start.plus(home.layout.width).roots];
+        let sample = if frame.body == score { tag } else { 3 + tag };
+        match sample {
+            0 => assert_eq!(slots, [p_slot, e_slot]),
+            1 => assert_eq!(slots, [p_slot, GcSlot::NULL]),
+            2 => assert_eq!(slots, [GcSlot::NULL; 2]),
+            3 => assert_eq!(slots, [p_slot]),
+            4 => assert_eq!(slots, [e_slot]),
+            _ => panic!("unrecognized alternative"),
+        }
+        assert!(scratch.refs[frame.ref_base as usize].is_null());
+        visits[sample] += 1;
+        // SAFETY: the active banks hold the complete admitted values.
+        unsafe { heap.collect(&scratch.refs) }.unwrap();
+    };
+    let bytes = vm.heap.live_bytes();
+    vm.heap.fail_object_allocation = true;
+    let scratch = vm.dedicated.as_deref_mut().unwrap();
+    let mut execution = Execution {
+        conversion_limits: Default::default(),
+        native: None,
+        observation: None,
+        tasks: None,
+        image: &image,
+        scratch,
+        heap: &mut vm.heap,
+        statics: &mut vm.statics,
+        limits: vm.limits,
+        cancel: &cancel,
+        host: None,
+        before_instruction: Some(&mut inspect),
+    };
+    for i in 0..5 {
+        let called = execution
+            .run(
+                exercise,
+                &[Argument::Ref(&p), Argument::Ref(&e), Argument::Scalar(i)],
+            )
+            .unwrap();
+        assert!(matches!(called, Value::Scalar(total) if total == 3 * i + 20));
+    }
+    drop(execution);
+    assert_eq!(visits, [5; 5]);
+    assert_idle(scratch);
+    assert_eq!(vm.heap.live_bytes(), bytes);
+    assert!(vm.heap.fail_object_allocation);
+
+    // A large alternative disqualifies the type, even on the small arm.
+    let Err(error) = vm.run(large, &[], &cancel) else {
+        panic!("expected a managed constructor")
+    };
+    assert!(matches!(
+        error.fault,
+        Fault::Heap(GcError::AllocationFailure)
+    ));
+    let location = error.location.unwrap();
+    let body = image.code.body(location.body).unwrap();
+    assert_eq!(body.instruction(location.pc).opcode(), Opcode::MakeEnum);
+    assert_idle(vm.dedicated.as_deref().unwrap());
+}
+
+#[test]
 fn wide_field_update_does_not_alias_the_first_scalar() {
     let cancel = CancellationToken::default();
     let fields: String = (0..=256).map(|i| format!("var f{i}: i32,")).collect();

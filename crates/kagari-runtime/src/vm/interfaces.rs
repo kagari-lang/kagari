@@ -181,6 +181,7 @@ impl Execution<'_> {
             InterfaceTarget::Script(ClosureTarget::Exact(index)) => index,
             InterfaceTarget::Native(slot) => {
                 let linked = image.native_call(slot);
+                self.prepare_arguments(caller, None, bases[0], 0)?;
                 let handoff = self.call_handoff(caller, bases).stage_interface_receiver(
                     self.scratch,
                     receiver,
@@ -192,6 +193,10 @@ impl Execution<'_> {
             }
         };
         let body = image.code.body(index).expect("linked interface target");
+        if caller.image != 0 {
+            let prefix = usize::from(matches!(receiver, InterfaceReceiver::Ref(_)));
+            self.prepare_arguments(caller, Some(body), bases[0], prefix)?;
+        }
         let script = || ScriptCall {
             index,
             body,
@@ -205,7 +210,7 @@ impl Execution<'_> {
         if !batch
             || self
                 .call_handoff(caller, bases)
-                .try_enter_active(self.scratch, self.heap, script(), result)
+                .try_enter_active(self.scratch, self.heap, script(), result, &image.code)
                 .is_none()
         {
             self.admit_script_call(

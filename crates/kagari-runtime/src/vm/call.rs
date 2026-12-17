@@ -1,6 +1,6 @@
 use std::{ops::Range, sync::Arc};
 
-use kagari_bytecode::word::{ResultSlot, read::PreparedInstruction};
+use kagari_bytecode::word::{Opcode, ResultSlot, read::PreparedInstruction};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
@@ -29,6 +29,9 @@ pub(super) struct CallHandoff {
     outgoing: [usize; 2],
     arguments: [usize; 2],
     caller_ends: [usize; 2],
+    /// Component locals separate the Compact argument cells from their
+    /// additional staged words. Keep this range intact on every exit.
+    component_roots: Option<[usize; 2]>,
 }
 
 pub(super) struct Captures<'a> {
@@ -112,7 +115,7 @@ impl Execution<'_> {
         let reserved =
             handoff.reserve(self.scratch, target, ReturnTo::Caller(result), self.limits)?;
         self.check_reserved_call_stack(&reserved, from_native)?;
-        Ok(reserved.enter(self.scratch))
+        Ok(reserved.enter(self.scratch, &self.image.code))
     }
 
     /// Check without collecting or committing any part of the reserved call.
@@ -173,48 +176,73 @@ impl Execution<'_> {
         Some(body.entry_pc)
     }
 
+    #[inline]
     pub(super) fn call_handoff(&self, caller: CallFrame, bases: [u32; 2]) -> CallHandoff {
         CallHandoff::new(self.body(caller), caller, bases)
     }
 
-    /// Restore the parked caller's own code and bank homes together.
-    fn commit_parked_return(
+    /// VM call results stay in the admitted banks. No slot, root or lease
+    /// changes ownership until both layouts agree. A differing layout goes
+    /// through the managed boundary while the original frame is intact.
+    #[inline]
+    pub(super) fn return_local(
         &mut self,
-        caller: CallFrame,
-        result: ResultSlot,
-        returned: Returned,
+        frame: CallFrame,
+        body: &PreparedFunc,
+        record: &PreparedInstruction,
     ) -> bool {
-        let banks = Registers {
-            refs: &mut self.scratch.refs[caller.ref_base as usize..],
-            scalars: &mut self.scratch.scalars[caller.scalar_base as usize..],
+        let ReturnTo::Caller(dst) = frame.destination() else {
+            return false;
         };
-        banks.try_commit_return(result, returned)
-    }
-}
-
-impl Registers<'_> {
-    /// Caller locals precede both overlapping banks. Commit a complete result
-    /// while the callee's roots and lease are still live, before popping either.
-    /// A mismatch leaves both banks unchanged.
-    // Keep the caller and returned components in registers. Passing both
-    // aggregates across a Rust call forces duplicate stack snapshots.
-    #[inline(always)]
-    pub(super) fn try_commit_return(self, result: ResultSlot, returned: Returned) -> bool {
-        match (returned, result) {
-            (Returned::Unit, ResultSlot::Unit) => {}
-            (Returned::Scalar(bits), ResultSlot::Scalar(slot)) => {
-                self.scalars[slot as usize] = bits;
+        let stack = &mut self.scratch;
+        let caller = stack.frames[stack.frames.len() - 2];
+        if caller.native_window() {
+            return false;
+        }
+        let target = caller
+            .lease(&self.image.code, &stack.images)
+            .body(caller.body)
+            .expect("linked caller");
+        let src = record.a() as usize;
+        match (record.opcode(), dst) {
+            (Opcode::ReturnUnit, ResultSlot::Unit) => {}
+            (Opcode::ReturnScalar, ResultSlot::Scalar(slot)) => {
+                stack.scalars[caller.scalar_base as usize + slot as usize] =
+                    stack.scalars[frame.scalar_base as usize + src];
             }
-            (Returned::Ref(value), ResultSlot::Ref(slot)) => {
-                self.refs[slot as usize] = value;
+            (Opcode::ReturnRef, ResultSlot::Ref(slot)) => {
+                let from = body.values.as_ref().and_then(|m| m.home(src));
+                let to = target.values.as_ref().and_then(|m| m.home(slot as usize));
+                match (from, to) {
+                    (Some(from), Some(to))
+                        if Arc::ptr_eq(&from.layout, &to.layout) || from.layout == to.layout =>
+                    {
+                        Registers {
+                            refs: &mut stack.refs,
+                            scalars: &mut stack.scalars,
+                        }
+                        .copy_value(
+                            frame.absolute(from.start),
+                            caller.absolute(to.start),
+                            from.layout.width,
+                        );
+                    }
+                    (None, None) => {
+                        stack.refs[caller.ref_base as usize + slot as usize] =
+                            stack.refs[frame.ref_base as usize + src];
+                    }
+                    _ => return false,
+                }
             }
             _ => return false,
         }
+        if !frame.plain_caller_return() {
+            self.release_guards_above(self.scratch.frames.len() - 1);
+        }
+        self.retire_child(frame, caller);
         true
     }
-}
 
-impl Execution<'_> {
     /// Publish a canonical result while the child and its lease are live.
     pub(super) fn return_to_caller(
         &mut self,
@@ -228,23 +256,34 @@ impl Execution<'_> {
         let caller = self.scratch.frames[self.scratch.frames.len() - 2];
         match destination {
             ReturnTo::Static(slot) => self.finish_static(slot, returned)?,
-            ReturnTo::Caller(result) => {
-                if !self.commit_parked_return(caller, result, returned) {
-                    return Err(Fault::InvalidEntry);
+            ReturnTo::Caller(result) => match (result, returned) {
+                (ResultSlot::Unit, Returned::Unit) => {}
+                (ResultSlot::Scalar(slot), Returned::Scalar(bits)) => {
+                    self.scratch.scalars[caller.scalar_base as usize + slot as usize] = bits;
                 }
-            }
+                (ResultSlot::Ref(slot), Returned::Ref(root)) => self.scratch.receive_result(
+                    self.heap,
+                    &self.image.code,
+                    caller,
+                    slot as usize,
+                    root,
+                )?,
+                _ => return Err(Fault::InvalidEntry),
+            },
         }
         self.retire_child(frame, caller);
         Ok(returned)
     }
 
+    #[inline(always)]
     pub(super) fn retire_child(&mut self, frame: CallFrame, caller: CallFrame) {
         self.scratch.frames.pop();
         if frame.image != 0 {
             debug_assert_eq!(frame.image as usize, self.scratch.images.len());
             self.scratch.images.pop();
         }
-        self.call_handoff(caller, [0, 0]).restore(self.scratch);
+        self.call_handoff(caller, [0, 0])
+            .restore_child(self.scratch);
         // A completed initializer retries its parked static access.
         if let ReturnTo::Caller(_) = frame.destination() {
             self.publish_pc(caller.pc.next());
@@ -301,7 +340,7 @@ impl CallHandoff {
             }
             InlineAction::Scalar { .. } => return None,
         }
-        scratch.refs[self.outgoing[0]..].fill(GcSlot::NULL);
+        self.clear_arguments(scratch);
         Some(())
     }
 
@@ -367,7 +406,7 @@ impl CallHandoff {
                 scalar_field(heap, object, operation)?
             }
         };
-        scratch.refs[self.outgoing[0]..].fill(GcSlot::NULL);
+        self.clear_arguments(scratch);
         Some(value)
     }
 
@@ -376,16 +415,26 @@ impl CallHandoff {
     pub(super) fn new(from: &PreparedFunc, caller: CallFrame, bases: [u32; 2]) -> Self {
         let r = caller.ref_base as usize;
         let s = caller.scalar_base as usize;
-        let (locals, extent) = if caller.native_window() {
-            (from.native_locals(), from.native_extent())
+        let native = caller.native_window();
+        let locals = if native {
+            from.native_locals()
         } else {
-            (from.local_scalars, from.bank_extents[1])
+            from.local_scalars
+        };
+        let extent = from.frame_extent(native);
+        let component_roots = if native {
+            None
+        } else {
+            from.values
+                .as_ref()
+                .map(|map| [r + map.wire[0], r + map.locals.roots])
         };
         let outgoing = [r + from.local_refs, s + locals];
         Self {
             outgoing,
             arguments: [r + bases[0] as usize, s + bases[1] as usize],
-            caller_ends: [r + from.bank_extents[0], s + extent],
+            caller_ends: [r + extent[0], s + extent[1]],
+            component_roots,
         }
     }
 
@@ -394,6 +443,7 @@ impl CallHandoff {
             outgoing: [0, 0],
             arguments: [0, 0],
             caller_ends: [0, 0],
+            component_roots: None,
         }
     }
 
@@ -429,7 +479,8 @@ impl CallHandoff {
         native: bool,
     ) -> Option<(CallFrame, [usize; 2], Range<usize>)> {
         let ([mut refs, mut scalars], _) = self.placement(body, &CallPrefix::None);
-        let extent = if native {
+        let [extent_refs, extent] = body.frame_extent(native);
+        if native {
             if let Some(layout) = &body.boundary {
                 if layout.words != 0 {
                     scalars = self.arguments[1];
@@ -441,11 +492,10 @@ impl CallHandoff {
                     refs = self.outgoing[0];
                 }
             }
-            body.native_extent()
-        } else {
-            body.bank_extents[1]
-        };
-        let ends = [refs + body.bank_extents[0], scalars + extent];
+        } else if self.component_roots.is_some() {
+            [refs, scalars] = self.caller_ends;
+        }
+        let ends = [refs + extent_refs, scalars + extent];
         if !scratch.fits_active(ends, 1) {
             return None;
         }
@@ -469,12 +519,19 @@ impl CallHandoff {
         index: BodyIndex,
         body: &PreparedFunc,
         result: ResultSlot,
+        active: &Arc<CodeLease>,
     ) -> Option<CallFrame> {
         let (frame, ends, skipped) = self.direct_frame(scratch, index, body, result, false)?;
-        scratch.enter_refs(skipped.start, skipped.end, body.ref_param_count, ends[0]);
-        scratch.scalars.expose(ends[1]);
-        scratch.frames.push(frame);
-        Some(frame)
+        let call = ReservedCall {
+            frame,
+            ends,
+            ref_outgoing: skipped.start,
+            users: [body.ref_param_count, body.scalar_param_count],
+            prefix: CallPrefix::None,
+            retained: None,
+            source: self.component_roots.map(|_| self.arguments),
+        };
+        Some(call.enter(scratch, active))
     }
 
     /// Commit only if the current image and existing storage can admit the call.
@@ -485,6 +542,7 @@ impl CallHandoff {
         heap: &GcHeap,
         target: ScriptCall<'_, '_>,
         result: ResultSlot,
+        active: &Arc<CodeLease>,
     ) -> Option<()> {
         if target.retained.is_some() {
             return None;
@@ -497,7 +555,11 @@ impl CallHandoff {
             caller.pc = caller.pc.next();
             return Some(());
         }
-        let ([refs, scalars], users) = self.placement(target.body, &target.prefix);
+        let (mut bases, users) = self.placement(target.body, &target.prefix);
+        if self.component_roots.is_some() {
+            bases = self.caller_ends;
+        }
+        let [refs, scalars] = bases;
         let frame = CallFrame {
             body: target.index,
             pc: target.body.entry_pc,
@@ -517,8 +579,9 @@ impl CallHandoff {
             users,
             prefix: target.prefix,
             retained: None,
+            source: self.component_roots.map(|_| self.arguments),
         }
-        .enter(scratch);
+        .enter(scratch, active);
         Some(())
     }
 
@@ -562,6 +625,9 @@ impl CallHandoff {
                 bases[0] = self.outgoing[0];
             }
         }
+        if self.component_roots.is_some() {
+            bases = self.caller_ends;
+        }
         let retain = target.retained.is_some();
         let mut frame = CallFrame::new(
             target.index,
@@ -570,13 +636,10 @@ impl CallHandoff {
             bases,
             destination,
         )?;
-        let mut ends = frame.bank_ends(target.body)?;
         if native {
             frame.destination |= NATIVE_WINDOW;
-            ends[1] = bases[1]
-                .checked_add(target.body.native_extent())
-                .ok_or(Fault::StackOverflow)?;
         }
+        let ends = frame.bank_ends(target.body)?;
         scratch.reserve(ends[0], ends[1], retain, limits)?;
         Ok(ReservedCall {
             frame,
@@ -585,6 +648,7 @@ impl CallHandoff {
             users,
             prefix: target.prefix,
             retained: target.retained,
+            source: self.component_roots.map(|_| self.arguments),
         })
     }
 
@@ -596,7 +660,13 @@ impl CallHandoff {
         limits: RuntimeLimits,
     ) -> Result<Self, Fault> {
         let bank = usize::from(matches!(receiver, InterfaceReceiver::Scalar(_)));
-        let base = self.outgoing[bank];
+        // The receiver is an extra argument beyond the verified window.
+        // Never splice it into a component home just after that window.
+        let base = if self.component_roots.is_some() {
+            self.caller_ends[bank]
+        } else {
+            self.outgoing[bank]
+        };
         let user_args = arguments[bank] - 1;
         let end = base
             .checked_add(arguments[bank])
@@ -626,11 +696,34 @@ impl CallHandoff {
     }
 
     #[inline]
+    fn clear_arguments(&self, scratch: &mut Scratch) {
+        if let Some([first, end]) = self.component_roots {
+            scratch.refs[self.outgoing[0]..first].fill(GcSlot::NULL);
+            scratch.refs[end..self.caller_ends[0]].fill(GcSlot::NULL);
+        } else {
+            scratch.refs[self.outgoing[0]..].fill(GcSlot::NULL);
+        }
+    }
+
+    // A native adapter still owns the outgoing window. Script admission
+    // already consumed it, so restoring a child never clears it twice.
     pub(super) fn restore(&self, scratch: &mut Scratch) {
+        self.restore_child(scratch);
+        if self.component_roots.is_some() {
+            self.clear_arguments(scratch);
+        }
+    }
+
+    #[inline(always)]
+    fn restore_child(&self, scratch: &mut Scratch) {
         let [refs, scalars] = self.caller_ends;
         debug_assert!(refs <= scratch.refs.capacity());
         debug_assert!(scalars <= scratch.scalars.capacity());
-        scratch.reset_ref_tail(self.outgoing[0], refs);
+        if self.component_roots.is_some() {
+            scratch.refs.truncate(refs);
+        } else {
+            scratch.reset_ref_tail(self.outgoing[0], refs);
+        }
         scratch.scalars.expose(scalars);
     }
 }
@@ -638,6 +731,7 @@ impl CallHandoff {
 /// An infallible handoff onto the same scratch, before another stack mutation
 /// or safepoint. The caller still owns its original banks until `enter`.
 pub(super) struct ReservedCall<'a> {
+    source: Option<[usize; 2]>,
     frame: CallFrame,
     ends: [usize; 2],
     ref_outgoing: usize,
@@ -647,14 +741,68 @@ pub(super) struct ReservedCall<'a> {
 }
 
 impl ReservedCall<'_> {
-    #[inline]
-    pub(super) fn enter(self, scratch: &mut Scratch) -> CallFrame {
+    /// Both absolute extents have already been admitted. The child starts
+    /// above the complete caller while we copy the ordinary window and
+    /// each declared component span. No allocation or safepoint intervenes.
+    #[inline(always)]
+    fn copy_arguments(&self, scratch: &mut Scratch, active: &Arc<CodeLease>, source: [usize; 2]) {
+        let refs = self.frame.ref_base as usize;
+        let scalars = self.frame.scalar_base as usize;
+        scratch.reset_ref_tail(refs, self.ends[0]);
+        scratch.scalars.expose(self.ends[1]);
+        let caller = *scratch.frames.last().expect("argument owner");
+        let parent = caller.lease(active, &scratch.images);
+        let from = parent.body(caller.body).expect("caller");
+        let storage = from.values.as_deref().expect("component window");
+        let child = self.retained.as_ref().unwrap_or(active);
+        let to = child.body(self.frame.body).expect("admitted target");
+        for i in 0..self.users[0] {
+            scratch.refs[refs + i] = scratch.refs[source[0] + i];
+        }
+        for i in 0..self.users[1] {
+            scratch.scalars[scalars + i] = scratch.scalars[source[1] + i];
+        }
+        let prefix = self.prefix.banks().0.len();
+        let r = caller.ref_base as usize;
+        if let Some(target) = to.values.as_deref() {
+            for &arg in &target.inputs {
+                let slot = usize::from(arg);
+                if slot < prefix || slot >= prefix + self.users[0] {
+                    continue;
+                }
+                let input = source[0] + slot - prefix;
+                if !scratch.refs[input].is_null() {
+                    continue;
+                }
+                let src = storage.stage(input - r).start;
+                let home = target.home(slot).expect("parameter");
+                Registers {
+                    refs: &mut scratch.refs,
+                    scalars: &mut scratch.scalars,
+                }
+                .copy_value(
+                    caller.absolute(src),
+                    self.frame.absolute(home.start),
+                    home.layout.width,
+                );
+            }
+        }
+        scratch.refs[self.ref_outgoing..r + storage.wire[0]].fill(GcSlot::NULL);
+        scratch.refs[r + storage.locals.roots..r + storage.extent[0]].fill(GcSlot::NULL);
+    }
+
+    #[inline(always)]
+    pub(super) fn enter(self, scratch: &mut Scratch, active: &Arc<CodeLease>) -> CallFrame {
         let [refs, scalars] = self.ends;
         let ref_base = self.frame.ref_base as usize;
         let scalar_base = self.frame.scalar_base as usize;
         let (prefix_refs, prefix_scalars) = self.prefix.banks();
-        scratch.enter_refs(self.ref_outgoing, ref_base, self.users[0], refs);
-        scratch.scalars.expose(scalars);
+        if let Some(source) = self.source {
+            self.copy_arguments(scratch, active, source);
+        } else {
+            scratch.enter_refs(self.ref_outgoing, ref_base, self.users[0], refs);
+            scratch.scalars.expose(scalars);
+        }
         bind_prefix(&mut scratch.refs, ref_base, self.users[0], prefix_refs);
         bind_prefix(
             &mut scratch.scalars,

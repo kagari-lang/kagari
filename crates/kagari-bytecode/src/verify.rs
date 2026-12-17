@@ -2,6 +2,7 @@
 
 pub(super) mod closures;
 pub(crate) mod flow;
+pub mod frame;
 pub mod groups;
 pub mod inline;
 pub mod iteration;
@@ -224,6 +225,7 @@ pub struct VerifiedCompactProgram {
     iterations: HashMap<FunctionRef, Iteration>,
     groups: HashMap<FunctionRef, groups::Groups>,
     native_inputs: HashMap<FunctionRef, NativeInput>,
+    frames: HashMap<FunctionRef, Box<frame::Frame>>,
     pub(crate) applications: Arc<Applications>,
     pub(crate) packed_enums: PackedEnums,
     layouts: Vec<ModuleLayout>,
@@ -250,6 +252,8 @@ pub struct VerifiedCompactParts {
     pub iterations: HashMap<FunctionRef, Iteration>,
     /// Linked by-value homes and call windows, keyed by verified wire body.
     pub groups: HashMap<FunctionRef, groups::Groups>,
+    /// Type-driven VM placements. Missing entries use the Compact banks directly.
+    pub frames: HashMap<FunctionRef, Box<frame::Frame>>,
     /// Admitted element domains, retained by the owning code lease.
     pub packed_enums: PackedEnums,
     pub layouts: Vec<ModuleLayout>,
@@ -405,6 +409,7 @@ impl VerifiedCompactProgram {
             iterations: HashMap::new(),
             groups: HashMap::new(),
             native_inputs: HashMap::new(),
+            frames: HashMap::new(),
             applications,
             packed_enums,
             layouts,
@@ -505,6 +510,9 @@ impl VerifiedCompactProgram {
         if group_values {
             groups::bind(&mut self, named, has_buffer, cancel)?;
         }
+        // Frame positions depend only on application layouts. A shared
+        // heap cell's chosen storage also fixes its conversion boundary.
+        self.frames = frame::prepare(&self, cancel)?;
         let prepared = prepare(&self)?;
         Ok((self.into_parts(), prepared))
     }
@@ -515,6 +523,7 @@ impl VerifiedCompactProgram {
             program: self.program,
             iterations: self.iterations,
             groups: self.groups,
+            frames: self.frames,
             packed_enums: self.packed_enums,
             layouts: self.layouts,
             decoded: self.decoded,

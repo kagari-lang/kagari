@@ -10,6 +10,7 @@ use kagari_exec::ids::FunctionRef;
 
 use crate::{
     code::{BodyIndex, PreparedFunc},
+    native::binding::NativeInvoker,
     vm::{
         CallFrame, Execution, Fault, FaultOrigin, ReturnTo, Returned,
         aggregate::value::Components,
@@ -66,12 +67,15 @@ impl Execution<'_> {
                 }
                 let mut registers = self.scratch.registers(caller);
                 let source = base.map_or(instruction.b() as usize, usize::from);
+                let NativeInvoker::Buffer(buffer) = &linked.invoker else {
+                    return Err(Fault::InvalidEntry);
+                };
+                let element = result.map_or(source + linked.argument_counts[1], usize::from);
                 registers.wide_buffer(
                     self.heap,
-                    linked,
-                    [instruction.a() as usize, source],
-                    result,
-                    caller_body.local_refs,
+                    *buffer,
+                    [instruction.a() as usize, source, element],
+                    caller_body.local_refs..registers.refs.len(),
                     self.cancel,
                 )?;
                 return Ok(Some(match result {
@@ -198,7 +202,7 @@ impl Execution<'_> {
             reuse,
         )?;
         self.check_reserved_call_stack(&reserved, true)?;
-        reserved.enter(self.scratch);
+        reserved.enter(self.scratch, &self.image.code);
         self.finish_callback(floor, caller, site, result, origin)
             .map(Some)
     }

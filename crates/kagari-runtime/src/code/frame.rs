@@ -1,7 +1,9 @@
-//! Interpreter banks follow Compact. Only the counted-range cursor
-//! extends the scalar locals before the canonical outgoing window.
-use super::BodyFacts;
-use kagari_bytecode::{program::CompactFunction, word::read::PreparedInstruction};
+//! Compact positions, including relocated counted-range cursors, keep
+//! their wire coordinates. VM component homes follow the wire windows.
+use super::{BodyFacts, ExecPc, PreparedFunc};
+use kagari_bytecode::{
+    program::CompactFunction, verify::frame::Access, word::read::PreparedInstruction,
+};
 
 pub(super) struct FrameLayout {
     pub ref_params: usize,
@@ -37,6 +39,23 @@ impl FrameLayout {
                 self.original..self.original + self.outgoing,
                 self.appended,
             );
+        }
+    }
+}
+
+impl PreparedFunc {
+    pub(crate) fn access(&self, pc: ExecPc) -> Option<&Access> {
+        self.values.as_ref()?.access(pc.0 as usize)
+    }
+
+    #[inline]
+    pub(crate) fn frame_extent(&self, native: bool) -> [usize; 2] {
+        if native {
+            [self.bank_extents[0], self.native_extent()]
+        } else {
+            self.values
+                .as_ref()
+                .map_or(self.bank_extents, |layout| layout.extent)
         }
     }
 }
