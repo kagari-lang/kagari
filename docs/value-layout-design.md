@@ -555,8 +555,9 @@ a whole scalar tag word has no such byte limit. Keep that decision with
 the field owner even if measurement favors the existing fallback.
 
 Use the [ordinary struct design](#vl4-compact-scalar-fields-in-ordinary-structs)
-after separating field storage from transport. Measure natural widths
-and physical reordering independently. The earlier
+after separating field storage from transport. Place natural-width
+scalars by alignment from the first compact implementation. Isolate
+the effect of placement with declaration-order sizing controls. The earlier
 [archive](#vl4-full-width-fields-and-managed-returns-2026-12-17) used
 fewer charged bytes but retained more pages. It does not isolate
 small-field padding. Reordering equal-width bank slots alone saves no bytes.
@@ -1433,9 +1434,9 @@ platform runs and W5 placement remain open.
 #### VL4. Compact scalar fields in ordinary structs
 
 **Proposed within NA05-C P2.** After the shared layout correction,
-measure objects that survive VL3. Start with natural scalar widths in
-declaration order. Keep physical reordering disabled pending independent
-evidence. Both decisions belong to persistent storage. An ordinary
+measure objects that survive VL3. Use natural scalar widths and stable
+descending alignment together so equivalent field orders have the same
+scalar footprint. Both decisions belong to persistent storage. An ordinary
 struct keeps its identity, aliases and mutation semantics. A `Vec<Point>`
 continues to store references, even when each point occupies less space.
 Leave call ABI, frame slots, Host state and Compact unchanged.
@@ -1495,14 +1496,22 @@ This saves one word even if the constructor and getter remain calls.
   padding deterministically before publication. Use exact-width stores
   without reading or overwriting neighbors. Keep byte access exclusive
   of overlapping Rust word borrows.
-- Compare the current word layout and the declaration-order candidate
+- During placement, total the scalar bytes in four alignment buckets
+  (8, 4, 2, 1). Compute checked prefix sums in descending alignment
+  order, then visit fields in declaration order and advance the matching
+  cursor to assign each offset. The scalar base is word aligned. Each
+  admitted span has a size divisible by its alignment, so every earlier
+  span is a multiple of the next alignment. Only final word rounding
+  remains. Keep composite spans intact. This takes linear work per
+  applied layout and constant scratch beyond the field map. No sorted
+  field list, inverse map, per-object permutation or per-read lookup
+  is needed for reordering.
+- Compare the current word layout and this single compact candidate
   with the same [allocator geometry](../crates/kagari-runtime/src/heap/page.rs),
   including headers, rounding and individually allocated large objects.
-  Prefer words on equal charge. If justified later, evaluate a third
-  candidate using stable scalar alignment buckets (8, 4, 2, 1), preserving
-  ordinal order within each bucket. Require a further charge reduction.
-  All candidates take linear work. Share the allocator's classification
-  rule and keep selection deterministic across tiers, profiles of live
+  Prefer words on equal charge. Keep declaration-order sizing as a
+  diagnostic control only. Share the allocator's classification rule
+  and keep selection deterministic across tiers, profiles of live
   objects, module order and reload history.
 - Preserve source evaluation order, once-only evaluation, fault order,
   completed writes, rooting and cleanup. Constructor staging and direct
@@ -1511,6 +1520,16 @@ This saves one word even if the constructor and getter remain calls.
   existing LLVM loads and stores for width and alignment. A missed
   inline or an unavailable immediate must preserve the selected map.
   All tiers accessing one heap must agree before enabling a candidate.
+- The [mapped VM constructor](../crates/kagari-runtime/src/vm/aggregate/wide.rs)
+  currently appends to temporary vectors in declaration order, and
+  [native allocation](../crates/kagari-runtime/src/code/compiled.rs)
+  excludes `MappedStruct`. Neither path establishes cheap compact
+  construction. Prepare destination offsets for checked logical inputs
+  and initialize the allocation directly when safe. Preserve bulk copies
+  only for proven matching spans. Check for extra temporary allocations,
+  lost direct allocation, changes in paired stores and locality of fields
+  read together. A fixed address removes the need to compute a permutation
+  during access but does not guarantee identical machine code or locality.
 - Retain the map with its type environment. Compare the full physical
   contract on publication, including offsets, encodings and trace slots.
   Reject an incompatible live replacement even when total sizes match.
@@ -1541,8 +1560,19 @@ measurements.
 | [DeltaBlue](../benchmarks/suites/awfy/macro/deltablue.kgr) Variable | 56 / 64 | 48 / 48 |
 | [NBody](../benchmarks/suites/awfy/micro/nbody.kgr) Body | 64 / 64 | 64 / 64 |
 
-Seven of twelve declarations cross a class. Sorting adds no class win
-in this sample. As a separate synthetic control, one reference plus
+Seven of twelve declarations cross a class. Alignment grouping adds no
+class win in the original source orders. Those orders alone miss a
+stability problem. Keep the three traced slots of Richards `Task` fixed
+and enumerate the ten distinct width orders of its two `i32` and three
+`bool` fields. Nine declaration-order layouts charge 48 bytes. The order
+`bool, i32, bool, i32, bool` gives scalar offsets 0, 4, 8, 12, 16.
+Its 17 bytes round to 24, giving 56 / 64 overall. Alignment grouping
+always uses 11 bytes rounded to 16, giving 48 / 48 for all ten. This
+static permutation check justifies a single order-independent sizing
+rule even though the original benchmark already has favorable order.
+It leaves the benchmark and the language's observable ordering intact.
+
+As a separate synthetic control, one reference plus
 `bool, i64, i32` uses scalar offsets 0, 8, 16 in declaration order
 (40 / 48 overall). Alignment buckets give offsets 12, 0, 8 for those
 same ordinals (32 / 32). Use this to distinguish the two mechanisms.
@@ -1560,25 +1590,25 @@ installation compatibility explicit.
    padding, class occupancy, field reads and writes to exact applications
    in diagnostic runs. Estimate net savings including map memory. A
    large per-instance saving on a rare type may have little effect.
-2. Compare words and natural widths in isolated installations of the
-   same checked KBC. Compare sorting separately only if real padding
-   remains material. Use runtime storage creation, reads, writes and
+2. Compare words and aligned compact storage in isolated installations
+   of the same checked KBC. Use runtime storage creation, reads, writes and
    traversal plus an independent allocating application. Include equal
    charge and full-width controls, generic substitutions, adjacent
    mutable fields through aliases, hidden fields, mixed roots and wide
    fields. Check signed minima, unsigned maxima, floating-point bit
    round trips and rejection of invalid boolean and character inputs.
    Exercise class boundaries including 512 / 520 bytes, extended counts,
-   allocation failure, GC and reload. Vary declaration order in separate
-   builds with equivalent effects. Crossing a class may change charge
-   but must not force unrelated calls or access sites through Runtime.
+   allocation failure, GC and reload. Check the ten width orders at
+   the layout owner. Run favorable and interleaved orders in separate
+   builds with equivalent effects. Require equal charge, unchanged
+   semantic order within each program and no added Runtime detour.
 3. Apply the [measurement gates](#measurement-gates) with normal and
    disabled expansion, source and stripped VM, actual JIT and existing
    LLVM coverage under NA06. Inspect executed allocation and field paths
    for added Runtime calls, fallback, checks, spills and code growth.
    Report charged bytes and retained pages separately. Require measured
    net benefit on a real workload and preserved safety and time gates
-   before enabling each policy. Remove experimental switches after the
+   before enabling compact storage. Remove experimental switches after the
    decision. Keep the word policy if the evidence fails.
 
 #### VL4. Sealed Buffer elements and placement after binding (2026-12-17)

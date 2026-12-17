@@ -6594,8 +6594,9 @@ concurrent builds or tracing. Keep historical Windows results separate.
    before expanding grouped interface returns or adding more shapes.
    Keep the surviving RangeCursor call as a diagnostic control.
    After the shared correction, measure [ordinary struct fields](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
-   that survive VL3. Evaluate natural widths under VL4 before considering
-   physical reordering. Require independent evidence for each decision.
+   that survive VL3. VL4 places natural-width scalars by descending
+   alignment from the outset. Verify stable allocation charge under
+   field permutations and check construction and access costs.
 
    [Private components](value-layout-design.md#vl3-private-components-through-block-arguments-2026-12-17)
    now cross joins in MIR, with zero temporary objects on the three
