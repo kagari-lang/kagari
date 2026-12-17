@@ -5,8 +5,9 @@ use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
         CallSite, CallTarget, ClosureInputs, ConstructorKind, DirectCall, EnumOp, EnumPayload,
-        JitBody, JitInstruction, JitSlot, NativeEffect, ScalarTerminator,
+        InstalledOp, JitBody, JitInstruction, JitSlot, NativeEffect, ScalarTerminator, Transfer,
     },
+    layout::storage::PackedEnum,
 };
 use std::collections::BTreeMap;
 
@@ -18,6 +19,9 @@ pub struct Summary {
     /// Exact definitions supplied by generated closure constructors.
     pub closures: Closures,
     pub guards: Guards,
+    /// Join parameters consumed as packed codes, with an immediate
+    /// constructor on every edge. The original roots remain authoritative.
+    pub packed_joins: BTreeMap<u32, PackedEnum>,
     /// Immediate tags keyed by returned SSA definition, only when every
     /// normal exit has an exact ordinal. Payloads can be computed ranks,
     /// so the emitting backend supplies the bits of the actual result.
@@ -225,6 +229,7 @@ fn local(
     let required = &mut summary.required;
     required.unconditional = NativeEffect::Local;
     let mut constructors = BTreeMap::new();
+    let mut packed = BTreeMap::new();
     let mut copies = Vec::new();
     for block in &body.blocks {
         cancel.check()?;
@@ -242,6 +247,11 @@ fn local(
                 && !matches!(payload, EnumPayload::Root(_))
             {
                 constructors.insert(dst, tag);
+            }
+            if !body.ssa.joins.is_empty()
+                && let Some((src, layout)) = packed_input(op, &body.ssa.operands)
+            {
+                packed.insert(src, layout);
             }
             if let JitInstruction::CopyRoot { src, dst } = op {
                 copies.push((*src, *dst));
@@ -284,6 +294,25 @@ fn local(
         }
     }
     summary.closures.follow_copies(copies, cancel)?;
+    if !packed.is_empty() && !constructors.is_empty() {
+        for (id, inputs) in body.ssa.joins.iter().flat_map(|join| join.columns()) {
+            cancel.check()?;
+            let Some(&layout) = packed.get(&id) else {
+                continue;
+            };
+            let mut known = true;
+            for input in inputs {
+                cancel.check()?;
+                if !constructors.contains_key(input) {
+                    known = false;
+                    break;
+                }
+            }
+            if known {
+                summary.packed_joins.insert(id, layout);
+            }
+        }
+    }
     if !constructors.is_empty() {
         for block in &body.blocks {
             cancel.check()?;
@@ -301,4 +330,30 @@ fn local(
         }
     }
     Ok(())
+}
+
+// An actual staged input is a separate snapshot, so it cannot be
+// replaced with the original local at the later consuming operation.
+fn packed_input(op: &JitInstruction, operands: &[u32]) -> Option<(u32, PackedEnum)> {
+    match *op {
+        JitInstruction::Array {
+            storage,
+            transfer: Transfer::WriteRoot(src),
+            ..
+        } => Some((src, storage.packed()?)),
+        JitInstruction::Primitive {
+            kind: InstalledOp::WritePacked(layout),
+            args,
+            ..
+        } => Some((*args.deferred_roots(operands).get(1)?, layout)),
+        JitInstruction::Enum {
+            operation:
+                EnumOp::Construct {
+                    payload: EnumPayload::Nested { args, child },
+                    ..
+                },
+            ..
+        } => Some((*args.deferred_roots(operands).first()?, child)),
+        _ => None,
+    }
 }

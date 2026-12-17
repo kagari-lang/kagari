@@ -2,7 +2,7 @@
 //! needs distinct blocks, definitions and incoming arguments.
 use super::{BodyLowering, abi};
 use crate::{internal_error, jit::compact::check_cancel};
-use cranelift_codegen::ir::{self, InstBuilder};
+use cranelift_codegen::ir::{self, InstBuilder, types};
 use cranelift_frontend::{FunctionBuilder, Variable};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
@@ -47,6 +47,9 @@ enum Binding {
 pub(super) enum EnumValue {
     Constructed { tag: u16, bits: Option<ir::Value> },
     Loaded { layout: PackedEnum, code: ir::Value },
+    // One binding per instantiation. A cloned recovery loop can enter
+    // the same join again with a different set of block arguments.
+    Joined { layout: PackedEnum, code: Variable },
 }
 
 pub(super) struct Flow<'a> {
@@ -63,18 +66,20 @@ impl<'a> Flow<'a> {
     pub(super) fn new(
         builder: &mut FunctionBuilder<'_>,
         body: &'a JitBody,
+        packed: &BTreeMap<u32, PackedEnum>,
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
         Self::declare(
             builder,
             body,
+            packed,
             Vec::with_capacity(body.ssa.homes.len()),
             cancel,
         )
     }
 
     pub(super) fn expanded(
-        lower: &mut BodyLowering<'_>,
+        lower: &mut BodyLowering<'a>,
         body: &'a JitBody,
         site: &DirectCall,
         captures: &[ir::Value],
@@ -92,12 +97,14 @@ impl<'a> Flow<'a> {
             values.push(Binding::Input { ty, value, home });
             Ok(())
         })?;
-        Self::declare(&mut lower.builder, body, values, cancel)
+        let packed = &lower.compilation.plans[site.target].summary.packed_joins;
+        Self::declare(&mut lower.builder, body, packed, values, cancel)
     }
 
     fn declare(
         builder: &mut FunctionBuilder<'_>,
         body: &'a JitBody,
+        packed: &BTreeMap<u32, PackedEnum>,
         mut values: Vec<Binding>,
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
@@ -132,11 +139,17 @@ impl<'a> Flow<'a> {
             };
             values.push(binding);
         }
+        let mut enums = BTreeMap::new();
+        for (&id, &layout) in packed {
+            check_cancel(cancel)?;
+            let code = builder.declare_var(types::I64);
+            enums.insert(id, EnumValue::Joined { layout, code });
+        }
         let mut flow = Self {
             blocks: Vec::with_capacity(body.blocks.len()),
             body,
             values,
-            enums: BTreeMap::new(),
+            enums,
             pending_branch: None,
         };
         for index in 0..body.blocks.len() {
@@ -163,6 +176,8 @@ impl<'a> Flow<'a> {
                 check_cancel(cancel)?;
                 if let Binding::Scalar { ty, .. } = self.binding(id)? {
                     builder.append_block_param(block, abi::scalar_type(ty)?);
+                } else if matches!(self.enums.get(&id), Some(EnumValue::Joined { .. })) {
+                    builder.append_block_param(block, types::I64);
                 }
             }
         }
@@ -186,6 +201,9 @@ impl<'a> Flow<'a> {
                 check_cancel(cancel)?;
                 if let Binding::Scalar { var, .. } = self.binding(id)? {
                     builder.def_var(var, builder.block_params(block)[i]);
+                    i += 1;
+                } else if let Some(&EnumValue::Joined { code, .. }) = self.enums.get(&id) {
+                    builder.def_var(code, builder.block_params(block)[i]);
                     i += 1;
                 }
             }
@@ -361,6 +379,13 @@ impl BodyLowering<'_> {
                 check_cancel(self.cancel)?;
                 if let Binding::Scalar { .. } = self.flow.binding(parameter)? {
                     edge.args.push(self.read(value)?.1.into());
+                } else if let Some(&EnumValue::Joined { layout, .. }) =
+                    self.flow.enums.get(&parameter)
+                {
+                    // Only the scalar ordinal crosses this edge. If the
+                    // definition appears later in emission order, derive
+                    // the same code from its live managed word.
+                    edge.args.push(self.pack_enum(layout, value)?.into());
                 }
             }
         }

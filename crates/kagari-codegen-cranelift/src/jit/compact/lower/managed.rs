@@ -15,7 +15,7 @@ use kagari_exec::{
         JitBanks, JitSlot, JitTrap, JitVmCtx, NativeEffect, ScalarOperand, ScalarSnapshot,
         Transfer, origins::Transition,
     },
-    layout::storage::{ArrayStorage, PackedEnum},
+    layout::storage::ArrayStorage,
     numeric_exec::payload::operation::FloatType,
 };
 
@@ -530,10 +530,11 @@ impl BodyLowering<'_> {
         let base = self.element_address(ptr, position, kind);
         match transfer {
             Transfer::WriteRoot(src) => {
-                let child = self.load_root(src)?;
                 if let Some(layout) = storage.packed() {
-                    self.store_packed(base, layout, Some(src), child)?;
+                    let code = self.pack_enum(layout, src)?;
+                    self.store_element(kind, base, (ValueType::U64, code))?;
                 } else {
+                    let child = self.load_root(src)?;
                     self.payload_store(base, 0, child);
                 }
             }
@@ -805,12 +806,8 @@ impl BodyLowering<'_> {
             }
             InstalledOp::WritePacked(layout) => {
                 let base = self.element_address(ptr, position, layout.kind());
-                let word = self.root_input(args, 1)?;
-                let src = args
-                    .deferred_roots(&self.flow.body.ssa.operands)
-                    .get(1)
-                    .copied();
-                self.store_packed(base, layout, src, word)
+                let code = self.packed_input(layout, args, 1)?;
+                self.store_element(layout.kind(), base, (ValueType::U64, code))
             }
             InstalledOp::Write(element) => {
                 let base = self.element_address(ptr, position, element);
@@ -831,17 +828,6 @@ impl BodyLowering<'_> {
             }
             _ => Err(internal_error("invalid installed element operation")),
         }
-    }
-
-    fn store_packed(
-        &mut self,
-        base: ir::Value,
-        layout: PackedEnum,
-        src: Option<u32>,
-        word: ir::Value,
-    ) -> Result<(), BackendCompileError> {
-        let code = self.pack_enum(layout, src, word);
-        self.store_element(layout.kind(), base, (ValueType::U64, code))
     }
 
     // The full index passed. Forward writes at the physical width before

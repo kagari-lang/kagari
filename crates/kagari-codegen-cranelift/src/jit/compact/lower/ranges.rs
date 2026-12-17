@@ -776,6 +776,7 @@ pub(super) fn fold_proven_edges(context: &mut Context) {
     let func = &mut context.func;
     let mut known = SecondaryMap::<Value, [Option<Block>; 2]>::with_capacity(func.dfg.num_values());
     let mut changed = false;
+
     for &block in context.domtree.cfg_rpo() {
         let Some(inst) = func.layout.last_inst(block) else {
             continue;
@@ -830,7 +831,9 @@ pub(super) fn fold_proven_edges(context: &mut Context) {
             }
         }
     }
+    changed |= choices::after_cleanup(context);
     if changed {
+        context.loop_analysis.clear();
         context.flowgraph();
     }
 }

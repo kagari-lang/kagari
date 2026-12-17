@@ -676,6 +676,9 @@ fn a_scalar_choice_preserves_shared_words_and_refuses_conditional_effects() {
         Plain,
         Predicate,
         Byte,
+        Pair,
+        Extra,
+        Division,
         Store,
         Shared,
     }
@@ -683,19 +686,23 @@ fn a_scalar_choice_preserves_shared_words_and_refuses_conditional_effects() {
         Arm::Plain,
         Arm::Predicate,
         Arm::Byte,
+        Arm::Pair,
+        Arm::Extra,
+        Arm::Division,
         Arm::Store,
         Arm::Shared,
     ] {
         let boolean = matches!(arm, Arm::Predicate | Arm::Byte);
         let ty = if boolean { I8 } else { I64 };
-        let mut f = Function::new();
+        let mut context = Context::new();
+        let f = &mut context.func;
         f.signature.params.push(AbiParam::new(I64));
         f.signature.returns.push(AbiParam::new(I64));
         let [entry, test, yes, no, join] = std::array::from_fn(|_| f.dfg.make_block());
         let input = f.dfg.append_block_param(entry, I64);
         let tag = f.dfg.append_block_param(join, ty);
         let value = f.dfg.append_block_param(join, I64);
-        let mut c = FuncCursor::new(&mut f);
+        let mut c = FuncCursor::new(f);
         c.insert_block(entry);
         if matches!(arm, Arm::Plain) {
             // Exhausting the repeated interval scan budget must still
@@ -719,7 +726,18 @@ fn a_scalar_choice_preserves_shared_words_and_refuses_conditional_effects() {
         let [on_true, on_false] =
             [(yes, i64::from(boolean)), (no, i64::from(!boolean))].map(|(block, bits)| {
                 c.insert_block(block);
-                let ordinal = c.ins().iconst(ty, bits);
+                let mut ordinal = c.ins().iconst(ty, bits);
+                if matches!(arm, Arm::Pair | Arm::Extra) {
+                    ordinal = c.ins().iadd(input, ordinal);
+                    if block == no && matches!(arm, Arm::Extra) {
+                        for _ in 0..5 {
+                            ordinal = c.ins().band(input, ordinal);
+                        }
+                    }
+                }
+                if block == no && matches!(arm, Arm::Division) {
+                    ordinal = c.ins().udiv(ordinal, input);
+                }
                 if block == no && matches!(arm, Arm::Store) {
                     c.ins().store(MemFlagsData::new(), ordinal, input, 0);
                 }
@@ -735,9 +753,15 @@ fn a_scalar_choice_preserves_shared_words_and_refuses_conditional_effects() {
         let result = c.ins().iadd(tag, value);
         c.ins().return_(&[result]);
 
-        simplify(&mut f, &CancellationToken::default()).unwrap();
-        verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
-        if matches!(arm, Arm::Shared | Arm::Store) {
+        simplify(f, &CancellationToken::default()).unwrap();
+        if matches!(arm, Arm::Pair) {
+            assert_eq!(f.dfg.insts[branch].opcode(), Opcode::Brif);
+        }
+        context.flowgraph();
+        fold_proven_edges(&mut context);
+        let f = &context.func;
+        verify_function(f, &settings::Flags::new(settings::builder())).unwrap();
+        if matches!(arm, Arm::Shared | Arm::Store | Arm::Division | Arm::Extra) {
             assert_eq!(f.dfg.insts[branch].opcode(), Opcode::Brif);
             continue;
         }
@@ -755,5 +779,87 @@ fn a_scalar_choice_preserves_shared_words_and_refuses_conditional_effects() {
         }
         assert_eq!(args.next().unwrap().as_value(), Some(input));
         assert_eq!(destination.block(&f.dfg.value_lists), join);
+    }
+}
+
+#[test]
+fn a_tested_bit_can_extend_only_a_disjoint_projection_of_its_own_word() {
+    // For x = 8 the two offsets are 11 and 19. Testing several bits,
+    // counting bit 8 twice, or selecting an offset from another input
+    // cannot be replaced with the same mask.
+    for (test_mask, common, other_input, high, folds) in [
+        (8, 5, false, 19, true),
+        (10, 5, false, 21, false),
+        (8, 9, false, 19, false),
+        (8, 5, true, 19, false),
+        (8, 5, false, 18, false),
+    ] {
+        let mut context = Context::new();
+        let f = &mut context.func;
+        f.signature.params.extend([AbiParam::new(I32); 2]);
+        f.signature.returns.push(AbiParam::new(I64));
+        let [entry, yes, no, join] = std::array::from_fn(|_| f.dfg.make_block());
+        let x = f.dfg.append_block_param(entry, I32);
+        let y = f.dfg.append_block_param(entry, I32);
+        let result = f.dfg.append_block_param(join, I64);
+        let mut c = FuncCursor::new(f);
+        c.insert_block(entry);
+        let bits = c.ins().band_imm_u(x, test_mask);
+        let set = c.ins().icmp_imm_u(IntCC::NotEqual, bits, 0);
+        let branch = c.ins().brif(set, yes, &[], no, &[]);
+        for (block, input, base) in [(yes, if other_input { y } else { x }, high), (no, x, 11)] {
+            c.insert_block(block);
+            let mask = c.ins().band_imm_u(input, common);
+            let field = c.ins().uextend(I64, mask);
+            let code = c.ins().iadd_imm_s(field, base);
+            c.ins().jump(join, &[code.into()]);
+        }
+        c.insert_block(join);
+        c.ins().return_(&[result]);
+        context.flowgraph();
+        fold_proven_edges(&mut context);
+        let f = &context.func;
+        verify_function(f, &settings::Flags::new(settings::builder())).unwrap();
+        let InstructionData::Jump { destination, .. } = f.dfg.insts[branch] else {
+            panic!("both arms contain only nontrapping scalar work")
+        };
+        let value = destination
+            .args(&f.dfg.value_lists)
+            .next()
+            .unwrap()
+            .as_value()
+            .unwrap();
+        let data = |v| f.dfg.insts[f.dfg.value_def(v).unwrap_inst()];
+        if !folds {
+            assert_eq!(data(value).opcode(), Opcode::Select);
+            continue;
+        }
+        let InstructionData::Binary {
+            opcode: Iadd,
+            args: [wide, base],
+        } = data(value)
+        else {
+            panic!("expected one masked offset")
+        };
+        let InstructionData::Unary {
+            opcode: Opcode::Uextend,
+            arg,
+        } = data(wide)
+        else {
+            panic!("mask in the input width before widening")
+        };
+        let InstructionData::Binary {
+            opcode: Band,
+            args: [source, mask],
+        } = data(arg)
+        else {
+            panic!("expected one combined mask")
+        };
+        assert_eq!(source, x);
+        for (v, expected) in [(mask, 13), (base, 11)] {
+            assert!(
+                matches!(data(v), InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } if imm.bits() == expected)
+            );
+        }
     }
 }

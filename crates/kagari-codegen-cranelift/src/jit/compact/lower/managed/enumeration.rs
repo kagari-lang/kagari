@@ -4,7 +4,7 @@ use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
     heap,
-    jit::{EnumOp, EnumPayload, TagStorage},
+    jit::{CallArgs, EnumOp, EnumPayload, TagStorage},
     layout::storage::{PackedEnum, SURROGATE_COUNT},
 };
 
@@ -121,12 +121,7 @@ impl BodyLowering<'_> {
                     let selected = if let Some((tag, domain)) = layout.payload()
                         && tag == expected
                     {
-                        let bits = self.builder.ins().iadd_imm_s(code, -1 - i64::from(tag));
-                        self.builder.ins().icmp_imm_u(
-                            IntCC::UnsignedLessThan,
-                            bits,
-                            i64::from(domain.max_bits()) + 1,
-                        )
+                        self.in_payload(code, layout.variants(), tag, i64::from(domain.max_bits()))
                     } else {
                         let raw = layout
                             .encode(expected, None)
@@ -196,14 +191,7 @@ impl BodyLowering<'_> {
                 Some(self.argument_bits(self.scalar_input(scalars, 0)?)?)
             }
             EnumPayload::Nested { args, child } => {
-                // Only an elided window can still use the original definition.
-                // A staged input may have been overwritten in its local home.
-                let src = args
-                    .deferred_roots(&self.flow.body.ssa.operands)
-                    .first()
-                    .copied();
-                let word = self.root_input(args, 0)?;
-                let code = self.pack_enum(child, src, word);
+                let code = self.packed_input(child, args, 0)?;
                 Some(self.child_rank(child, code))
             }
         };
@@ -293,31 +281,58 @@ impl BodyLowering<'_> {
         self.builder.ins().iadd_imm_s(ordinal, 1)
     }
 
-    // Only admitted 64-bit immediates reach packed storage. Empty variants
-    // have zero high bits, and Bool, Char and nested ranks are unsigned.
-    pub(super) fn pack_enum(
+    pub(super) fn packed_input(
         &mut self,
         layout: PackedEnum,
-        src: Option<u32>,
-        word: ir::Value,
-    ) -> ir::Value {
-        match src.and_then(|id| self.flow.enums.get(&id)).copied() {
+        args: CallArgs,
+        index: u16,
+    ) -> Result<ir::Value, BackendCompileError> {
+        // A real snapshot can outlive the original local's value.
+        if let Some(&src) = args
+            .deferred_roots(&self.flow.body.ssa.operands)
+            .get(usize::from(index))
+        {
+            return self.pack_enum(layout, src);
+        }
+        let word = self.root_input(args, index)?;
+        Ok(self.pack_word(layout, word))
+    }
+
+    // Even an unused load of the root variable requests a second
+    // block parameter and forces its incoming words to be assembled.
+    pub(in crate::jit::compact::lower) fn pack_enum(
+        &mut self,
+        layout: PackedEnum,
+        src: u32,
+    ) -> Result<ir::Value, BackendCompileError> {
+        Ok(match self.flow.enums.get(&src).copied() {
             Some(EnumValue::Loaded {
                 layout: prior,
                 code,
-            }) if prior == layout => return code,
+            }) if prior == layout => code,
+            Some(EnumValue::Joined {
+                layout: prior,
+                code,
+            }) if prior == layout => self.builder.use_var(code),
             Some(EnumValue::Constructed { tag, bits }) => {
-                // The verified constructor also proves the payload domain.
                 let base = layout
                     .encode(tag, bits.map(|_| 0))
-                    .expect("verified packed variant");
-                return match bits {
+                    .ok_or_else(|| internal_error("invalid packed constructor"))?;
+                match bits {
                     Some(bits) => self.builder.ins().iadd_imm_s(bits, base as i64),
                     None => self.builder.ins().iconst(types::I64, base as i64),
-                };
+                }
             }
-            _ => {}
-        }
+            _ => {
+                let word = self.load_root(src)?;
+                self.pack_word(layout, word)
+            }
+        })
+    }
+
+    // Only admitted 64-bit immediates reach packed storage. Empty variants
+    // have zero high bits, and Bool, Char and nested ranks are unsigned.
+    fn pack_word(&mut self, layout: PackedEnum, word: ir::Value) -> ir::Value {
         let tag = self.enum_tag(word, TagStorage::Immediate);
         let Some((index, domain)) = layout.payload() else {
             return self.builder.ins().iadd_imm_s(tag, 1);
@@ -375,10 +390,7 @@ impl BodyLowering<'_> {
         };
         let span = i64::from(domain.max_bits());
         let bits = self.builder.ins().iadd_imm_s(ordinal, -i64::from(index));
-        let present = self
-            .builder
-            .ins()
-            .icmp_imm_u(IntCC::UnsignedLessThan, bits, span + 1);
+        let present = self.in_payload(code, layout.variants(), index, span);
         let high = self
             .builder
             .ins()
@@ -404,6 +416,26 @@ impl BodyLowering<'_> {
         };
         let empty = self.inline_empty(tag);
         self.builder.ins().select(present, payload, empty)
+    }
+
+    // Loaded codes come from initialized arrays, checked Buffer reads
+    // or a valid child rank. Only interior domains need both bounds.
+    fn in_payload(&mut self, code: ir::Value, variants: u32, tag: u16, span: i64) -> ir::Value {
+        let first = 1 + i64::from(tag);
+        let (cc, value, limit) = if variants == 1 {
+            return self.builder.ins().iconst(types::I8, 1);
+        } else if variants == 2 {
+            let empty = if tag == 0 { 2 + span } else { 1 };
+            (IntCC::NotEqual, code, empty)
+        } else if tag == 0 {
+            (IntCC::UnsignedLessThanOrEqual, code, first + span)
+        } else if u32::from(tag) + 1 == variants {
+            (IntCC::UnsignedGreaterThanOrEqual, code, first)
+        } else {
+            let offset = self.builder.ins().iadd_imm_s(code, -first);
+            (IntCC::UnsignedLessThanOrEqual, offset, span)
+        };
+        self.builder.ins().icmp_imm_u(cc, value, limit)
     }
 
     fn inline_empty(&mut self, tag: ir::Value) -> ir::Value {

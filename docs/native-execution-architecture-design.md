@@ -6610,8 +6610,11 @@ concurrent builds or tracing. Keep historical Windows results separate.
    removed repeated checks before Compact. [Reverse bounds](value-layout-design.md#vl4-bounds-on-a-reverse-scan-2026-12-17)
    eliminated the decrement and index guards and reduced plain Buffer
    time to .819 of baseline. Removing the same checks in hand CLIF
-   exposes a larger gap for nested flags (23.93 vs 13.24 µs). Resolve
-   the immediate round trip and the remaining branch costs together.
+   exposed a larger gap for nested flags (23.93 vs 13.24 µs).
+   [Packed choices](value-layout-design.md#vl4-packed-choices-across-joins-2026-12-17)
+   remove the managed round trip at qualifying joins and combine
+   disjoint bit tests. Local nested, fixed and Buffer scans take
+   1.124, 1.104 and 1.069× their tightened CLIF controls.
    Continue with persistent groups, then
    retained storage accounting. Apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).

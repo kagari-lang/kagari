@@ -1778,6 +1778,97 @@ checks passed. The seating control retained 22,000 private transfers
 without expansion. The LLVM sample checks existing array and effect
 paths, not the full countdown matrix. CI owns the broader suite.
 
+#### VL4. Packed choices across joins (2026-12-17)
+
+**First loss.** For `if ... { Some(v) } else { None }`, both
+constructors know their tag and bits. A store after the join asked
+for the root word first, so even a store-only value had to assemble
+two tagged immediates and decode the chosen one. A second loss was
+independent. Only after Cranelift discards dead projections can some
+arms be seen to compute pure integers. Looking only before that cleanup
+kept branches even with the right representation.
+
+The [existing summary](../crates/kagari-codegen/src/compact/effects.rs)
+joins the consumer's verified layout to the existing constructor table
+only for parameters with immediate constructors on every input. Actual
+outgoing snapshots are separate values. [CLIF flow](../crates/kagari-codegen-cranelift/src/jit/compact/lower/flow.rs)
+binds one scalar variable per such parameter and instantiation, including
+recovery entries. Request the physical code first. Real managed uses
+still request the original word. A missing local fact uses the live
+root, never a pointer retained across a poll. No new type evidence,
+serialized hint, cached machine value or interpreter analysis. The
+existing LLVM path retains ordinary managed inputs. A loaded valid code
+can test a binary payload by excluding the other tag. Check vacancy
+before using this property. Only interior intervals need both bounds.
+
+[LLVM 22 SimplifyCFG](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.0/llvm/lib/Transforms/Utils/SimplifyCFG.cpp#L3442-L3532)
+checks speculation legality and cost separately before replacing a
+two-entry phi. [InstCombine](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.0/llvm/lib/Transforms/InstCombine/InstCombineSelect.cpp#L119-L178)
+uses the weight of a tested bit to simplify a choice of constants.
+Kagari has no reliable branch weights here. Keep the original early
+constant fold for graphs without e-graph cleanup. After cleanup,
+[one postorder traversal](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges/choices.rs)
+reuses the same single-result transfer rule for exclusive, non-cold
+arms. Allow at most the work of a mask, test, widening, adjustment and
+selection on the path previously skipped. Bound total movement to two
+additional constants per operation plus a constant result. Recount
+every moved instruction at a parent. No loads, divisions, checked
+arithmetic, stores, arguments to the arm or secondary differing results.
+If the local budget runs out, keep this branch and all other proofs.
+
+When both results are `(x & m) + base` with the same input and mask,
+a disjoint bit test on `x` can extend the mask if setting the bit
+increases the base by exactly its weight. Keep the original arithmetic
+width and only use modular CLIF adds. This covers ordinary flags
+independently of enum layout. In the nested example the forward store
+now computes `(i & 3) + 1` as in the stronger handwritten control.
+An unrelated input, an overlapping or multi-bit test, or a different
+delta retains selection. The reverse scan keeps its checked sum.
+
+**Selection evidence.** Before the reverse proof, adding packed join
+arguments alone saved 32 B but took .994 of baseline. Combining that
+change with shallow if-conversion made the nested scan 6.5% slower
+than shallow conversion alone. Rechecked after the proof, converting
+larger arms while retaining the tagged words still took 20.8 µs.
+Passing codes and folding complete choices took about 16.3 µs. Moving
+constants to preheaders did not resolve the repeated mask test.
+Combining projections did. Discarded the additional constant placement,
+a special bool projection and a separate extending-load path. Keeping
+only the ordinary full interval check instead of using known endpoints
+took 14.83 vs 13.92 µs for fixed flags, missing the tightened gate.
+
+Same single-machine release protocol against 87d43242a. Four pairs,
+11 warmed samples per process for stripped scans, seven for each full
+AWFY control. Normal GC, stock workloads and independent diagnostic
+runs. Time ratios are paired medians. The handwritten columns use the
+fastest forms from the preceding screen in separate fresh pairs.
+
+| Scan | Relative to previous | JIT / hand µs | Ratio to hand and spread |
+| --- | ---: | ---: | ---: |
+| Nested | .619 (.604–.626) | 14.95 / 13.29 | 1.124 (1.116–1.127) |
+| Fixed | .732 (.732–.733) | 13.90 / 12.60 | 1.104 (1.103–1.104) |
+| Buffer | .795 (.794–.801) | 15.07 / 14.10 | 1.069 (1.068–1.071) |
+
+The ARM64 nested body shrank 436→360 B, with one byte store, one
+byte load and no calls inside either loop. The managed allocation
+remains outside the loops and outside the handwritten control.
+Without summaries or regions the ratio to the previous JIT was .621
+(.621–.623). Plain Buffer 1.000, catalog 1.000, seating 1.000 and
+1.006 without expansion, full CD .994 (.985–.998), Richards 1.001
+(.999–1.004). Nested planning 111→113 µs, verification 13.13→13.09
+ms, compile 29.12→29.17 ms, setup 31.74→31.77 ms, peak RSS
+48.45→48.27 MiB. Median of slowest samples 24.50→14.95 µs.
+These three local comparisons clear the array bound. They do not
+establish the NA07 aggregate or carry across other machines.
+
+The 18 focused CLIF tests include a wider nonadjacent mask, unknown
+inputs, an overlapping bit, a wrong delta, shared arms, division and
+a conditional store. Three actual JIT integrations cover staged
+storage, faults and calls. Keep unsupported multi-result choices,
+unproved joins and aliasing operations on their existing paths. No
+new offline ABI or source analysis dependency. This affects neither
+the interpreter nor LLVM emission. Full matrices remain in CI.
+
 ### Future value structs
 
 VL5 is a deferred language decision after NA09. A user-defined value

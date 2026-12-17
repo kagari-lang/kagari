@@ -173,7 +173,7 @@ pub(super) fn define_linked(
         maps: output.maps(),
         plan,
         cancel,
-        flow: Flow::new(&mut builder, body, cancel)?,
+        flow: Flow::new(&mut builder, body, &plan.summary.packed_joins, cancel)?,
         root_base,
         root_bindings: Vec::new(),
         fields: Vec::new(),
