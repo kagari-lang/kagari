@@ -20,7 +20,7 @@ use crate::{
     vm::{
         Argument, Returned, RuntimeLimits, Vm,
         call::ScriptCall,
-        jit::{invoke_effect_for_test, invoke_poll_for_test},
+        jit::{Reply, invoke_effect_for_test, invoke_poll_for_test},
         native::guard::GuardOperation::{Leave, Probe},
         tests::{assert_idle, interpolation::root_string, parameter},
     },
@@ -256,7 +256,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         execution
             .admit_script_call(
                 execution.call_handoff(caller, [call.a(), call.b()]),
-                ScriptCall::direct(image, repeat_ref, false).unwrap(),
+                ScriptCall::direct(image, repeat_ref).unwrap(),
                 ResultSlot::Ref(1),
                 false,
             )
@@ -310,9 +310,12 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         );
         let lease = execution.frame_lease(callee).clone();
         let body = lease.body(callee.body).unwrap();
-        let returned = execution
+        let Reply::Value(returned) = execution
             .return_from_jit(body, callee_return, [0; 4])
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("expected a canonical result")
+        };
         assert!(matches!(returned, Returned::Ref(slot) if slot == array));
         assert!(
             execution.heap.collection_due(),

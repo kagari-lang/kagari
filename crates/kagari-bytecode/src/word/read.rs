@@ -339,46 +339,8 @@ pub enum Dispatch {
     RangeOpenUnsigned,
     /// Apply the pending step to cursor B and yield its current item into A.
     RangeYield,
-    /// Commit the complete scalar result starting at A and, when the
-    /// signature has a reference component, its original home B.
-    ReturnGroup,
-    /// Return the fieldless alternative B at the managed return slot A.
-    ReturnEmpty,
-    /// Construct C in A, taking its active field from B when present.
-    /// No path to this operation has a staged reference to retire.
-    GroupMake,
-    /// Transfer all C scalar words of one group from B to A.
-    GroupCopy,
-    /// Construct or repeat a two-word element in an array.
-    GroupArray,
-    /// Transfer the element at A[B] from or to the scalar pair at C.
-    GroupArrayGet,
-    GroupArraySet,
-    /// Read the ordinal at A or compare it with C, writing B.
-    GroupTag,
-    /// Require ordinal C at A before copying the right-aligned payload into B.
-    GroupPayload,
-    /// Construct tag C at A. B supplies the active scalar or reference.
-    /// The payload names the destination root and the active bank.
-    MixedMake,
-    /// Copy one scalar and consume one staged reference into a tuple.
-    MixedTuple,
-    /// Transfer C scalar words and one reference, possibly vacant.
-    MixedCopy,
-    /// Check tag C at A before transferring the active root to B.
-    GroupRoot,
-    /// A managed argument window calling a split direct ingress.
-    SplitDirect,
-    /// Select the managed view of the current declaration when available.
-    ManagedDirect,
-    /// A sealed Buffer method with a two-word element and a rooted receiver.
-    GroupBuffer,
-    /// Cell A owns C scalar words transferred from or to the window at B.
-    GroupCell,
     /// The linked site converts between a managed root and a physical pair.
     WideField,
-    /// Struct A owns a scalar pair at offset C. B is its scalar home.
-    GroupField,
 }
 
 const _: () = assert!(size_of::<Dispatch>() == 1);
@@ -426,27 +388,9 @@ impl PreparedInstruction {
     pub fn opcode(self) -> Opcode {
         match self.dispatch {
             Dispatch::Word(op) => op,
-            Dispatch::GroupBuffer => Opcode::CallNative,
-            Dispatch::GroupArray
-            | Dispatch::GroupCell
-            | Dispatch::GroupField
-            | Dispatch::WideField => self.original_opcode(),
-            Dispatch::GroupArrayGet => Opcode::ArrayGetRef,
-            Dispatch::GroupArraySet => Opcode::ArraySetRef,
-            Dispatch::InlineCall
-            | Dispatch::InlineCallAndCopy
-            | Dispatch::SplitDirect
-            | Dispatch::ManagedDirect => Opcode::CallDirect,
+            Dispatch::WideField => self.original_opcode(),
+            Dispatch::InlineCall | Dispatch::InlineCallAndCopy => Opcode::CallDirect,
             Dispatch::ReuseScalarField => Opcode::GetStructFieldScalar,
-            Dispatch::ReturnEmpty => Opcode::ReturnRef,
-            Dispatch::ReturnGroup => Opcode::ReturnScalar,
-            Dispatch::GroupCopy | Dispatch::MixedCopy => Opcode::MoveScalar,
-            Dispatch::GroupMake | Dispatch::MixedMake => Opcode::MakeEnum,
-            Dispatch::MixedTuple => Opcode::MakeTuple,
-            Dispatch::GroupRoot => Opcode::GetEnumPayloadRef,
-            Dispatch::GroupTag if self.payload == 0 => Opcode::EnumTag,
-            Dispatch::GroupTag => Opcode::TestEnumVariant,
-            Dispatch::GroupPayload => Opcode::GetEnumPayloadScalar,
             Dispatch::RangeBounds => Opcode::MoveScalar,
             Dispatch::RangeYield => Opcode::NumericBinaryImm,
             Dispatch::EnumTagOnly
@@ -589,22 +533,6 @@ impl PreparedInstruction {
     #[inline]
     pub fn extension(self) -> Extension {
         Extension(CompactOp(self.payload))
-    }
-
-    /// Set a linked direct call's scalar argument base and an optional
-    /// grouped result. Mixed arguments still consume the original root
-    /// window. The relocated function target remains unchanged.
-    pub fn group_call(&mut self, scalars: Option<u16>, result: Option<u16>, keep_refs: bool) {
-        if let Some(base) = scalars {
-            if !keep_refs {
-                self.a = 0;
-            }
-            self.b = base;
-        }
-        if let Some(tag) = result {
-            self.c = tag;
-            self.payload = (self.payload & MAX_INDEX24) | (1 << FUNCTION_FLAGS_SHIFT);
-        }
     }
 
     /// The result slot of a `Call`-form instruction.

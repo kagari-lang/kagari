@@ -1,16 +1,16 @@
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::{Opcode, Operands, ResultSlot};
+use kagari_bytecode::{
+    verify::groups::Action,
+    word::{Opcode, Operands, ResultSlot},
+};
 use kagari_exec::{abi::representation::SlotType, ids::FunctionRef};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use super::{assert_vm_idle, function};
 use crate::{
-    code::{
-        StagedProgram,
-        tests::{add_body, emit, empty_product, verify},
-    },
+    code::tests::{add_body, emit, empty_product, projection::link_projected, verify},
     heap::GcSlot,
-    vm::{Fault, RuntimeLimits, Value, Vm, call::ScriptCall, tests::compile},
+    vm::{Fault, RuntimeLimits, Value, Vm, call::ScriptCall, jit::Reply, tests::compile},
 };
 
 #[test]
@@ -81,7 +81,7 @@ fn check_reply(values: &[i32], valid: [u64; 4], wrong_width: [u64; 4]) {
     let return_pc = body.words.len();
     emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
 
-    let staged = StagedProgram::link(verify(program), &cancel).unwrap();
+    let staged = link_projected(verify(program), &cancel).unwrap();
     let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
     let entry = FunctionRef::new(caller);
     assert!(matches!(
@@ -124,7 +124,7 @@ fn residual_reply_rejects_an_impossible_child_even_with_zero_payload() {
         .find(|op| op.opcode == Opcode::ReturnRef)
         .unwrap()
         .start_pc;
-    let staged = StagedProgram::link(product, &cancel).unwrap();
+    let staged = link_projected(product, &cancel).unwrap();
     let [entry, target] = [read, stop].map(|id| staged.function_ref(&id).unwrap());
     let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
     assert!(matches!(
@@ -151,15 +151,23 @@ fn check_scalar_publication(
     let banks = vm.active.function(entry).unwrap().bank_extents;
     vm.with_execution(banks, &cancel, |execution| {
         execution.enter(entry, &[]).unwrap();
+        let parent = execution.image.function(entry).unwrap();
+        execution
+            .enter_native_window(execution.scratch.frames[0], parent)
+            .unwrap();
         let caller = execution.scratch.frames[0];
-        let call = *execution.body(caller).record(caller.pc);
+        let (call, site) = parent.native_site(caller.pc);
         let result = call.direct_result().unwrap();
-        let ResultSlot::Scalar(first) = result else {
+        let Some(Action::Call {
+            result: Some((first, _)),
+            ..
+        }) = site
+        else {
             panic!("expected a group destination");
         };
         let first = first as usize;
         execution.scratch.scalars[first..first + width].fill(99);
-        let target = ScriptCall::direct(execution.image, callee, false).unwrap();
+        let target = ScriptCall::direct(execution.image, callee).unwrap();
         let body = target.body;
         let child = execution
             .admit_script_call(
@@ -183,7 +191,10 @@ fn check_scalar_publication(
         let returned = execution.return_from_jit(body, return_pc, valid).unwrap();
         let completed = *execution.scratch.frames.last().unwrap();
         assert_eq!(body.word_pc(completed.pc), return_pc);
-        execution.return_to_caller(completed, returned).unwrap();
+        let Reply::Components(parts) = returned else {
+            panic!("expected a complete native result")
+        };
+        execution.finish_components(completed, parts).unwrap();
         assert_eq!(
             &execution.scratch.scalars[first..first + width],
             &valid[..width]
@@ -211,7 +222,7 @@ fn native_mixed_return_checks_tag_and_root_before_committing_either_bank() {
     };
     let call_pc = site(caller, Opcode::CallDirect);
     let return_pc = site(callee, Opcode::ReturnRef);
-    let staged = StagedProgram::link(product, &cancel).unwrap();
+    let staged = link_projected(product, &cancel).unwrap();
     let [entry, target] = [read, choose].map(|id| staged.function_ref(&id).unwrap());
     let banks = staged.image.function(entry).unwrap().bank_extents;
     let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
@@ -223,13 +234,23 @@ fn native_mixed_return_checks_tag_and_root_before_committing_either_bank() {
         vm.with_execution(banks, &cancel, |execution| {
             execution.enter(entry, &[]).unwrap();
             let parent = execution.image.function(entry).unwrap();
+            execution
+                .enter_native_window(execution.scratch.frames[0], parent)
+                .unwrap();
             let caller = execution.publish_pc(parent.exec_pc(call_pc));
-            let call = parent.instruction(call_pc);
+            let (call, site) = parent.native_site(caller.pc);
             let result = call.direct_result().unwrap();
-            let ResultSlot::Scalar(first) = result else {
+            let Some(Action::Call {
+                result: Some((first, _)),
+                ..
+            }) = site
+            else {
                 panic!("expected a mixed destination");
             };
-            let dest = parent.result_root(first).unwrap();
+            let ResultSlot::Ref(dest) = result else {
+                panic!("missing canonical destination")
+            };
+            let dest = dest as usize;
             let first = first as usize;
             let epoch = execution.image.epoch();
             // SAFETY: both actors have one integer field and no edges.
@@ -237,7 +258,7 @@ fn native_mixed_return_checks_tag_and_root_before_committing_either_bank() {
             let old = unsafe { execution.heap.alloc_struct(epoch, &[], &[19]) }.unwrap();
             execution.scratch.refs[dest] = old;
             execution.scratch.scalars[first..first + 2].fill(99);
-            let target = ScriptCall::direct(execution.image, target, false).unwrap();
+            let target = ScriptCall::direct(execution.image, target).unwrap();
             let body = target.body;
             let child = execution
                 .admit_script_call(
@@ -247,7 +268,7 @@ fn native_mixed_return_checks_tag_and_root_before_committing_either_bank() {
                     false,
                 )
                 .unwrap();
-            let source = child.ref_base as usize + body.instruction(return_pc).b() as usize;
+            let source = child.ref_base as usize + body.instruction(return_pc).a() as usize;
             let new = unsafe { execution.heap.alloc_struct(epoch, &[], &[37]) }.unwrap();
             let wrong = execution.heap.alloc_leaf(0, &[37]).unwrap();
             for (root, reply) in [
@@ -274,7 +295,10 @@ fn native_mixed_return_checks_tag_and_root_before_committing_either_bank() {
             execution.scratch.refs[source] = root;
             let returned = execution.return_from_jit(body, return_pc, reply).unwrap();
             let completed = *execution.scratch.frames.last().unwrap();
-            execution.return_to_caller(completed, returned).unwrap();
+            let Reply::Components(parts) = returned else {
+                panic!("expected a complete native result")
+            };
+            execution.finish_components(completed, parts).unwrap();
             assert_eq!(execution.scratch.refs[dest], root);
             assert_eq!(&execution.scratch.scalars[first..first + 2], &reply[..2]);
         });

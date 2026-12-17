@@ -54,6 +54,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
+                applications: Default::default(),
                 local_roots: None,
                 homes: vec![Scalar(0); instructions.len() + 1].into_boxed_slice(),
                 operands: if outgoing_scalars == 0 {
@@ -541,6 +542,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     parameters.push(&mut joins, &predecessors, 3, [8, 0]);
     parameters.push(&mut joins, &predecessors, 4, [7, 2]);
     outer.ssa = NativeSsa {
+        applications: Default::default(),
         local_roots: None,
         homes: Box::new([
             Scalar(0),

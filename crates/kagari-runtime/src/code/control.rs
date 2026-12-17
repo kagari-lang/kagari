@@ -323,6 +323,10 @@ fn project_iteration(record: &mut PreparedInstruction, action: Action, ordinal: 
 }
 
 impl Projection {
+    pub(super) fn record(&self, pc: ExecPc) -> PreparedInstruction {
+        self.records[pc.0 as usize]
+    }
+
     pub(super) fn link(
         body: &CompactFunction,
         facts: BodyFacts<'_>,
@@ -345,12 +349,7 @@ impl Projection {
                 records.push(record);
                 continue;
             }
-            frame.relocate(&mut record, op);
-            if let Some(action) = facts.groups.and_then(|plan| plan.action(ordinal)) {
-                frame.project_group(&mut record, action);
-                records.push(record);
-                continue;
-            }
+            frame.relocate(&mut record);
             if matches!(
                 op.opcode,
                 Opcode::GetStructFieldRef | Opcode::SetStructFieldRef

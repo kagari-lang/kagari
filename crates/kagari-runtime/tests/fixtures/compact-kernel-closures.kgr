@@ -41,3 +41,14 @@ pub fn ref_run() -> i32 {
     val second = callable(Item { value: 9 });
     first.value * 10 + second.value
 }
+
+pub fn capture_layout(seed: i32) -> fn(i32) -> i32 {
+    var running = (seed, 0);
+    val initial = (Item { value: seed }, 3);
+    |delta: i32| {
+        val (value, count) = running;
+        running = (value + delta, count + 1);
+        val (base, gain) = initial;
+        base.value + gain * value + count
+    }
+}

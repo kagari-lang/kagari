@@ -448,15 +448,13 @@ integer iteration, VL2 and [inline budget](native-execution-architecture-design.
 controls remain regression checks. Resume with the following work.
 
 1. **[P0 — Shared native SSA (`P0-1` → `P0-5`, Option A)](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation).**
-   Retire each superseded specialization inside the step that replaces it,
-   and simplify the interpreter to one canonical managed slot representation
-   (Option A: retiring interpreter `InlineAction` and `Dispatch::Group*` /
-   `vm/call/transport.rs` as native mid-end owns inlining and unboxing).
-   P0-1 delivered the baseline, checked working graph, explicit
-   `cancel_flag` poll sites and independent observation. Resume at P0-2 for
-   [layout separation](value-layout-design.md#layout-consistency-review-2026-12-17)
-   + canonical VM slot cleanup. `P0-3`: shared range/alias/effect proofs
-   (retiring `countdown.rs`/`cranelift/ranges*`/`invariants.rs`). `P0-4`:
+   P0-1 delivered the baseline, editable checked graph, explicit polls and
+   independent observation. P0-2 separated [logical values, transport and
+   storage](value-layout-design.md#layout-consistency-review-2026-12-17).
+   Each VM frame now keeps canonical slots. Mixed-demand body copies and
+   interpreter group dispatch have been removed. The first independent
+   review is closed. P0-3 owns shared range, alias and effect
+   proofs and retirement of the previous solvers. P0-4 owns the
    shared inliner + escape/SROA (retiring `recursion.rs`/`objects/guard.rs`/
    `InlineLoop`/`InlineAction`). `P0-5`: shared representation lowering +
    2-ABI convergence for Cranelift and LLVM, lifting remaining cancellation
@@ -3357,12 +3355,11 @@ preparation and execution.
 
 ## General value layout
 
-**Layout separation in NA05-C P0-2.** Follow the
-[target architecture](value-layout-design.md#target-architecture)
+**Layout separation in NA05-C P0-2.** The
+[VL2 and VL4 decisions](value-layout-design.md#layout-consistency-review-2026-12-17)
+separate logical derivation and storage from the three-word transport
+budget. Preserve the [target architecture](value-layout-design.md#target-architecture)
 and [layout acceptance criteria](value-layout-design.md#layout-acceptance-criteria).
-Address the [VL2 and VL4 findings](value-layout-design.md#layout-consistency-review-2026-12-17)
-before expanding grouped execution. Retain the three-word transport
-budget while separating it from logical derivation and storage.
 Revisit the remaining RangeCursor results under [Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
 before attributing interface calls or boxes to layout.
 

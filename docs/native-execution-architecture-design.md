@@ -6508,7 +6508,7 @@ retained entry costs, platform checks and final scorecard remain open.
 | [Tiered JIT](#na05-p0-tiered-jit-publication) | Incremental publication and bounded scheduling implemented. Measured queue pressure, executable mappings and mixed execution separately. |
 | [NA05-A](#na05-a-nonallocating-enum-construction) | Isolated Host eligibility and added linked enum execution. Track the boxed control and JSON build sensitivity under E. |
 | [NA05-B](#na05-b-mir-value-and-loop-simplification) | Pruned proven dead edges before promotion. Added scalar reuse, comparison normalization, return reconstruction and loop controls. |
-| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). **Resume at [P0-2](#na05-p0-mid-end-ssa-and-specialization-consolidation)** (Option A: single canonical VM representation, immediate retirement per step), then migrate [Route B](#na05-c-concrete-iterator-types-through-adapters). |
+| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). **Resume at [P0-3](#na05-p0-mid-end-ssa-and-specialization-consolidation)** (Option A: single canonical VM representation, immediate retirement per step), then migrate [Route B](#na05-c-concrete-iterator-types-through-adapters). |
 | [NA05-D](#na05-d-guarded-vm-inlining) | Adopted guarded scalar choices. Defer general VM inlining. |
 | [NA05-E](#na05-e-workload-and-regression-acceptance) | Ran the checked screen. Adopted hash hit changes, retained string materialization and rejected the loop-only division filter. |
 
@@ -6588,7 +6588,7 @@ concurrent builds or tracing. Keep historical Windows results separate.
    Adopted ranked expansion at 256 after a fixed-128 comparison.
    Indistinguishable loops still depend on placement under pressure.
 7. **P0 — [shared native SSA](#na05-p0-mid-end-ssa-and-specialization-consolidation).**
-   Resume at P0-2 (`P0-1` → `P0-5`, Option A). Deliver the checked working
+   The P0-1 and P0-2 review is closed. Resume at P0-3. Deliver the checked working
    graph + explicit poll/observation decoupling, layout separation + canonical
    VM cleanup, shared proofs, shared inliner/SROA, and shared representation
    lowering + 2-ABI convergence—retiring each superseded specialization
@@ -6691,7 +6691,7 @@ concurrent builds or tracing. Keep historical Windows results separate.
 
 #### NA05 P0 mid-end SSA and specialization consolidation
 
-**Resume at P0-2 (Option A approved, 2026-12-17).** The audit at `00a7a4fc7`
+**Resume at P0-3 (Option A, 2026-12-17).** The audit at `00a7a4fc7`
 found >7,000 LOC of repeated inference, single-benchmark matchers, dual
 backend lowering and Runtime fast-path duplication. Follow two binding rules
 throughout `P0-1`–`P0-5`:
@@ -6852,17 +6852,116 @@ expansion. Structure, formatting, workspace Clippy and diff checks passed.
 The workspace test matrix and execution on other platforms stay in CI.
 
 **P0-2 — Separate layout decisions & simplify VM to one canonical slot representation (formerly P2a).**
-Apply the [VL2 and VL4 correction](value-layout-design.md#layout-consistency-review-2026-12-17)
-to existing consumers: Exec derives ordered logical components, active cases
-and root demands once (distinguishing mutually exclusive enum references from
-simultaneous tuple roots); call transport and persistent storage make
-independent choices. Pass the [layout checks](value-layout-design.md#layout-acceptance-criteria)
-before adding shapes. Under **Option A**, keep interpreter frames on one
-canonical managed slot representation and retire interpreter `Dispatch::Group*`
-([word/read.rs](../crates/kagari-bytecode/src/word/read.rs#L315-L382)),
-`ActiveSlot.managed` and [vm/call/transport.rs](../crates/kagari-runtime/src/vm/call/transport.rs)
-once native↔interpreter C-boundary transport covers all grouped native calls,
-recording any interpreter micro-op delta transparently.
+The [applied value table](../crates/kagari-exec/src/layout/logical.rs)
+records ordered components, inhabited alternatives, checked indirection
+and per-case demands. The [VL2 and VL4 decisions](value-layout-design.md#layout-consistency-review-2026-12-17)
+follow Rust 1.90's separation of layout and argument passing. Kagari
+also needs a vacancy code, independently traced roots and lease-bound
+admission. The logical table follows aggregate bodies through NativeSsa
+even for a managed call. Each [component home](../crates/kagari-exec/src/jit.rs)
+records the original reference slot, the scalar bank offset and the
+carrier. The graph checks the declared application and each physical
+type without inferring tuple membership from adjacent words.
+Physical storage may choose a different codec.
+No new transport shapes or persistence changes.
+
+For `identity(Some(i64))`, the earlier interpreter could insert two
+scalar words into each participating frame. A managed caller could
+select another body. Now the VM always passes one managed slot and
+uses VL1 where eligible. Debugger and parked homes stay canonical.
+The native projection owns its own bank placement and map. Only the
+[native boundary](../crates/kagari-runtime/src/code/boundary.rs)
+describes bank changes. The caller's lease identifies its staging,
+and the adopted target supplies its actual entry. Equal admitted native
+layouts can share a window. Otherwise [conversion](../crates/kagari-runtime/src/vm/jit/boundary.rs)
+keeps the source live until each replacement is rooted. Publication
+checks the whole reply including inactive roots before changing a
+destination. Cells and immutable capture tails have a single heap
+encoding. Removed interpreter group dispatch, its ARM64 segment cases,
+mixed-demand body copies, parking rewrites and interpreter call adapters.
+An interface call uses the same component result contract as a direct
+call. This completes the previously unhandled input-tree projection.
+One Compact PC can generate several numeric operations. The diagnostic
+verifier now checks the operation and signature among all steps at that PC.
+
+**Matched Option A control.** Measured before the review fixes below.
+Same machine, checked defaults and toolchain as P0-1. Release `kagari-bench` with `jit-call-controls`, warm Cargo
+cache, 32.59 s build. Worker SHA-256
+`0626c655f7d801308f85d3322aceb8928eb8440c3275de1ace717ae2d5835ce9`
+against `dd101b69…` above. Run `jit-calls compile` on
+[jit-calls.kgr](../benchmarks/tests/fixtures/jit-calls.kgr) once and
+reuse the same stripped 16,416 bytes (SHA-256
+`590a461abf675b81a770bca4ca6a6a4d8652f2f52fb938f73fc4ad7ffb22b838`).
+Invoke `jit-calls FILE EXPORT 50003 CHECKSUM` with the
+[fixture oracles](../benchmarks/tools/jit_calls.py). Set `KAGARI_CALL_VM=1`
+for VM, and `KAGARI_CALL_HEAP_BYTES=4096` for pressure. Normal GC
+otherwise, no observation, cancellation off. Four serial AB BA BA AB
+process pairs per row, adaptive batching, six warmups, eleven samples.
+Execution in ms, median of process medians. Ratios use paired medians.
+
+| Route | Before | P0-2 | Ratio | Paired range |
+| --- | ---: | ---: | ---: | ---: |
+| VM direct | 0.644 | 0.668 | 1.037 | 1.032–1.191 |
+| VM pairs (Option i64) | 4.987 | 6.637 | 1.330 | 1.329–1.337 |
+| VM pairs (4 KiB) | 5.002 | 6.633 | 1.328 | 1.302–1.328 |
+| VM tuples | 5.240 | 10.363 | 1.977 | 1.968–1.991 |
+| VM mixed | 5.478 | 9.566 | 1.748 | 1.436–1.773 |
+| JIT direct | 0.016 | 0.016 | 0.999 | 0.999–1.000 |
+| JIT pairs | 0.039 | 0.039 | 0.999 | 0.977–1.000 |
+| JIT tuples | 0.031 | 0.031 | 1.000 | 0.999–1.000 |
+| JIT mixed | 0.054 | 0.054 | 1.000 | 0.999–1.001 |
+
+For pairs, median verify/link ms went from 7.153/1.393 to
+7.152/1.281 (VM) and 7.120/17.586 to 7.159/17.748 (JIT).
+Reported native bytes stayed 22,888. Component-heavy VM work now
+allocates and traces canonical wrappers. A two-element wide Buffer
+fills 32 bytes. VM construction of Some also needs a 16-byte leaf,
+while the native transfer fits at 32 bytes. This is the accepted
+Option A cost. Keep the tight native allocation oracles. On the
+stripped cursor probe with 10,000 iterations, both modes use five
+objects (112 bytes) and zero Runtime interface calls. With expansion
+disabled there are 20,007 internal calls, with expansion enabled 10,007.
+The iterator protocol and source remain unchanged.
+
+**Local P0-2 checks.** Both cancellation modes passed the 40 Cranelift
+Compact tests, 76 JIT integration tests and 22 LLVM regressions, including
+execution and the Windows link control. The 170 diagnostic call probes
+passed. Focused checks covered component and storage decisions, graph
+admission, complete and malformed replies, parked roots, immutable
+captures and mutable cells after forced GC, Host borrowing, stripped
+enum quotas, retained calls across layout changes and rejection of
+incompatible live values. Tiering and watchdog tests and the four
+local repository checks passed. Full workspace tests and platform
+coverage remain CI work.
+
+**First independent review.** The verifier formerly accepted relabeling
+a backward jump as a forward jump. The resulting cycle lost its only
+poll. Now the [origin check](../crates/kagari-codegen/src/compact/graph/check/origins.rs)
+requires every cycle to cross a polling edge and preserves the multiset
+of original poll sites. It compares each surviving effect with the
+original binding, layout and typed operands. A missing tier sibling
+must still have a valid index. Ingress layout, frame extents, exports
+and overflow policy are frozen. A select must keep its hit and miss
+predecessors distinct and staged roots must fit the outgoing bank.
+A local root join preserves its published slot on every incoming edge.
+A window join only borrows the declaration's type. Charge bank declarations,
+dispatch arms and branch tables to the same compilation budget. A failed transaction
+keeps the original body. A test also switches an I32 cell load to a
+live Boolean cell and requires rejection. This stage leaves the original
+root maps in force. The first edit changing transition liveness must
+publish from the edited graph. Removed redundant absolute stage records,
+unused argument and constructor fields and the obsolete parameter view.
+
+A forced capture allocation failure in a declined native closure
+reported word 3 of the child instead of its entry at word 2. The
+interpreter had overwritten the child PC using the parent call ordinal.
+Only admission failures restore the caller mask now. Capture conversion
+runs in the admitted child, with its own entry PC, live edges and
+cleanup. The same closure can resume normal calls after the failure
+without a spurious write to its shared cell. Independent read-only
+reinspection found no outstanding blockers, surviving interpreter group
+path or new specialization. The graph rejection and rollback tests, both
+closure configurations and targeted native transfer controls passed.
 
 **P0-3 — Share language-level proofs & retire duplicate solvers.**
 Unify constructor extents ([ssa/extent.rs](../crates/kagari-bytecode/src/native/ssa/extent.rs)),

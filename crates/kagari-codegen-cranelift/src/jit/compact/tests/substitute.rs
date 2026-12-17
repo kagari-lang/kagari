@@ -55,6 +55,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
             export_leaf: None,
             // The second branch overwrites slot one before its call.
             ssa: NativeSsa {
+                applications: Default::default(),
                 local_roots: None,
                 homes: Box::new([0, 1, 2, 0, 1, 0, 0].map(Scalar)),
                 operands: Box::new([0, 1, 2, 0, 4, 2]),
@@ -274,6 +275,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
+                applications: Default::default(),
                 local_roots: None,
                 homes: if banked {
                     Box::new([Root(0), Scalar(0), Root(1)])
@@ -426,6 +428,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
         scalar_receiver: false,
         export_leaf: None,
         ssa: NativeSsa {
+            applications: Default::default(),
             local_roots: None,
             homes: Box::new([Scalar(0), Root(0), Root(32), Scalar(1)]),
             operands: Box::new([0, 2]),
@@ -790,6 +793,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
+                applications: Default::default(),
                 local_roots: None,
                 homes: Box::new([Scalar(0), Root(0), Root(1)]),
                 operands: Box::new([0, 1, 2]),

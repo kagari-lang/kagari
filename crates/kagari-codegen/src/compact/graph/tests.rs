@@ -1,8 +1,12 @@
 use super::*;
 use kagari_exec::{
-    abi::representation::ValueType,
-    jit::{BlockParams, Home, JitSlot, NativeSsa, ScalarCondition},
+    abi::representation::{SlotType, ValueType},
+    jit::{
+        BlockParams, DirectCall, FieldLayout, FieldShape, Home, JitSlot, NativeSsa,
+        ScalarCondition, Transfer,
+    },
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn checked_edits_rebuild_edges_and_keep_the_original_recoverable() {
@@ -69,6 +73,10 @@ fn checked_edits_rebuild_edges_and_keep_the_original_recoverable() {
     })];
     let mut graph = Graph::new(&source, OptConfig::default(), &cancel).unwrap();
     let cost = EditCost::default();
+    let error = graph
+        .edit(0, cost, &cancel, |body, _| body.blocks[3].staged_entry = 1)
+        .unwrap_err();
+    assert!(error.diagnostics[0].message.contains("staged entry"));
     assert!(
         !graph
             .edit(
@@ -133,7 +141,7 @@ fn checked_edits_rebuild_edges_and_keep_the_original_recoverable() {
     // mandatory offline consumer rejects the incomplete selection.
     let small = graph.bodies()[0].clone();
     let limits = OptConfig {
-        analysis_steps: 10,
+        analysis_steps: 12,
         ..OptConfig::default()
     };
     for (hot, cold) in [(0, 1), (1, 0)] {
@@ -145,4 +153,191 @@ fn checked_edits_rebuild_edges_and_keep_the_original_recoverable() {
         assert!(image.bodies()[cold].is_none());
         assert!(image.require_all().unwrap_err().is_unsupported());
     }
+}
+
+#[test]
+fn edit_preserves_poll_coverage_and_the_callee_even_in_sparse_images() {
+    let cancel = CancellationToken::default();
+    let source = [
+        Some(JitBody {
+            overflow: Default::default(),
+            group_result: None,
+            export_leaf: None,
+            scalar_receiver: false,
+            slots: vec![ValueType::Bool],
+            param_count: 1,
+            refs: Box::new([]),
+            ref_count: 0,
+            outgoing_refs: 0,
+            outgoing_scalars: 0,
+            ssa: NativeSsa {
+                homes: Box::new([Home::Scalar(0)]),
+                ..Default::default()
+            },
+            blocks: vec![
+                JitBlock {
+                    parameters: Default::default(),
+                    staged_entry: 0,
+                    instructions: vec![JitInstruction::Direct(Box::new(DirectCall {
+                        slot: None,
+                        scalar_receiver: false,
+                        captures: None,
+                        pc: 2,
+                        target: 1,
+                        args: Default::default(),
+                        result: JitSlot::Empty,
+                    }))],
+                    terminator: ScalarTerminator::Branch {
+                        condition: ScalarCondition::Truthy(0),
+                        yes: 1,
+                        no: 2,
+                    },
+                },
+                JitBlock {
+                    parameters: Default::default(),
+                    staged_entry: 0,
+                    instructions: vec![],
+                    terminator: ScalarTerminator::Jump {
+                        target: 0,
+                        kind: JumpKind::BackEdge(6),
+                    },
+                },
+                JitBlock {
+                    parameters: Default::default(),
+                    staged_entry: 0,
+                    instructions: vec![],
+                    terminator: ScalarTerminator::Return {
+                        pc: 7,
+                        value: JitSlot::Empty,
+                    },
+                },
+            ],
+        }),
+        None,
+    ];
+    let mut graph = Graph::new(&source, OptConfig::default(), &cancel).unwrap();
+    for change in 0..5 {
+        let error = graph
+            .edit(0, EditCost::default(), &cancel, |body, _| {
+                match change {
+                    0 => {
+                        body.blocks[1].terminator = ScalarTerminator::Jump {
+                            target: 0,
+                            kind: JumpKind::Forward,
+                        }
+                    }
+                    1 => body.blocks[0].instructions.clear(),
+                    2 | 3 => {
+                        let JitInstruction::Direct(call) = &mut body.blocks[0].instructions[0]
+                        else {
+                            unreachable!()
+                        };
+                        if change == 2 {
+                            call.pc = 7;
+                        } else {
+                            call.target = usize::MAX;
+                        }
+                    }
+                    _ => {
+                        // The original poll still exists, but one new cycle bypasses it.
+                        body.blocks[0].terminator = ScalarTerminator::Branch {
+                            condition: ScalarCondition::Truthy(0),
+                            yes: 1,
+                            no: 0,
+                        };
+                        body.blocks.pop();
+                    }
+                }
+            })
+            .unwrap_err();
+        assert_eq!(
+            error.diagnostics[0].kind,
+            BackendDiagnosticKind::InvalidInput
+        );
+        assert_eq!(graph.bodies(), source);
+    }
+}
+
+#[test]
+fn edits_cannot_reinterpret_another_live_root_or_grow_unbudgeted_banks() {
+    let cancel = CancellationToken::default();
+    let incoming = |arg| {
+        let mut param = BlockParams::default();
+        let mut joins = Vec::new();
+        param.push(&mut joins, &[BlockParams::ENTRY], 4, [arg]);
+        (param, joins.into_boxed_slice())
+    };
+    let (parameters, joins) = incoming(0);
+    let source = [Some(JitBody {
+        overflow: Default::default(),
+        group_result: None,
+        export_leaf: None,
+        scalar_receiver: false,
+        slots: vec![ValueType::I32],
+        param_count: 0,
+        refs: Box::new([
+            SlotType::Cell(Ty::builtin(BuiltinType::I32)),
+            SlotType::Cell(Ty::builtin(BuiltinType::Bool)),
+            SlotType::Cell(Ty::builtin(BuiltinType::I32)),
+        ]),
+        ref_count: 3,
+        outgoing_refs: 0,
+        outgoing_scalars: 0,
+        ssa: NativeSsa {
+            joins,
+            homes: Box::new([
+                Home::Root(0),
+                Home::Root(1),
+                Home::Root(2),
+                Home::Scalar(0),
+                Home::Root(0),
+            ]),
+            ..Default::default()
+        },
+        blocks: vec![JitBlock {
+            parameters,
+            staged_entry: 0,
+            instructions: vec![JitInstruction::Field {
+                pc: 1,
+                receiver: 4,
+                layout: FieldLayout {
+                    refs: 0,
+                    scalars: 1,
+                    ordinal: 0,
+                    shape: FieldShape::Cell,
+                },
+                transfer: Transfer::ReadScalar(3),
+                prior: None,
+            }],
+            terminator: ScalarTerminator::Return {
+                pc: 2,
+                value: JitSlot::Scalar(3),
+            },
+        }],
+    })];
+    let mut graph = Graph::new(&source, OptConfig::default(), &cancel).unwrap();
+    let error = graph
+        .edit(0, EditCost::default(), &cancel, |body, _| {
+            let JitInstruction::Field { receiver, .. } = &mut body.blocks[0].instructions[0] else {
+                unreachable!()
+            };
+            *receiver = 1;
+        })
+        .unwrap_err();
+    assert!(error.diagnostics[0].message.contains("signature"));
+    let error = graph
+        .edit(0, EditCost::default(), &cancel, |body, _| {
+            // The third parameter has the right type, but Runtime publishes it in a different slot.
+            (body.blocks[0].parameters, body.ssa.joins) = incoming(2);
+        })
+        .unwrap_err();
+    assert!(error.diagnostics[0].message.contains("root join"));
+    assert!(
+        !graph
+            .edit(0, EditCost::default(), &cancel, |body, _| {
+                body.slots.resize(128, ValueType::I32);
+            })
+            .unwrap()
+    );
+    assert_eq!(graph.bodies(), source);
 }

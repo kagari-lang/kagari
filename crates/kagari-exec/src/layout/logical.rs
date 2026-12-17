@@ -1,0 +1,437 @@
+//! Logical values in a sealed image. Paths descend through a case and
+//! field ordinal at each level. Only the selected case contributes edges.
+//! Counts are independent of any call convention or owner's vacancy code.
+use super::EnumLayout;
+use crate::decode_limits::MAX_TABLE_RECORDS;
+use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty, TyKind, substitution::MAX_TYPE_DEPTH},
+};
+use std::collections::{HashMap, HashSet};
+
+/// Cardinality includes every valid bit pattern. A shared object is an
+/// identity, so it cannot participate in a dense scalar code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum States {
+    Exact(u128),
+    Indirect,
+    TooLarge,
+}
+
+impl States {
+    pub fn scalar(ty: BuiltinType) -> Self {
+        Self::Exact(match ty {
+            BuiltinType::Never => 0,
+            BuiltinType::Unit => 1,
+            BuiltinType::Bool => 2,
+            BuiltinType::Char => 0x110000 - 0x800,
+            BuiltinType::F32 => 1 << 32,
+            BuiltinType::F64 => 1 << 64,
+            BuiltinType::String => return Self::Indirect,
+            _ => {
+                let (min, max) = ty.integer_bounds().expect("integer domain");
+                (max - min + 1) as u128
+            }
+        })
+    }
+
+    fn combine(self, other: Self, op: fn(u128, u128) -> Option<u128>) -> Self {
+        match (self, other) {
+            (Self::Exact(a), Self::Exact(b)) => op(a, b).map_or(Self::TooLarge, Self::Exact),
+            (Self::Indirect, _) | (_, Self::Indirect) => Self::Indirect,
+            _ => Self::TooLarge,
+        }
+    }
+}
+
+/// Lane counts before applying a transport budget. Saturated counts
+/// cannot be placed in any admitted bank.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Demand {
+    pub scalars: usize,
+    pub roots: usize,
+}
+
+impl Demand {
+    fn append(&mut self, other: Self) {
+        self.scalars = self.scalars.saturating_add(other.scalars);
+        self.roots = self.roots.saturating_add(other.roots);
+    }
+
+    pub fn words(self) -> usize {
+        self.scalars.saturating_add(self.roots)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Scalar(BuiltinType),
+    Reference,
+    Tuple,
+    Enum,
+    /// Recursive, opaque or beyond the bounded expansion. The exact type
+    /// still supplies the checked managed conversion at this boundary.
+    Indirect,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Component {
+    pub ty: Ty,
+    pub kind: Kind,
+    pub first: Demand,
+    pub demand: Demand,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Case {
+    pub fields: Box<[Component]>,
+    pub demand: Demand,
+    pub states: States,
+}
+
+impl Case {
+    pub fn inhabited(&self) -> bool {
+        self.states != States::Exact(0)
+    }
+}
+
+/// A tuple has one case and no discriminator. Enum cases are indexed
+/// by their original ordinal, including impossible alternatives.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Value {
+    pub kind: Kind,
+    pub cases: Box<[Case]>,
+    pub demand: Demand,
+    pub states: States,
+}
+
+impl Value {
+    pub fn project(&self, case: usize, field: usize) -> Option<&Component> {
+        self.cases
+            .get(case)
+            .filter(|c| c.inhabited())?
+            .fields
+            .get(field)
+    }
+}
+
+impl EnumLayout {
+    pub fn application(&self) -> Ty {
+        Ty::enumeration(NominalTy {
+            declaration: self.declaration.clone(),
+            arguments: self.arguments.clone(),
+            associated_types: Default::default(),
+        })
+    }
+}
+
+/// The verifier owns this table. Projected bodies share it for the
+/// lifetime of native compilation, including managed-only applications.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Applications(HashMap<Ty, Value>);
+
+impl Applications {
+    pub fn derive<'a>(
+        enums: impl Iterator<Item = &'a EnumLayout>,
+        uses: impl Iterator<Item = &'a Ty>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Cancelled> {
+        let mut builder = Builder {
+            layouts: Self::default(),
+            enums: HashMap::new(),
+            active: HashSet::new(),
+            remaining: MAX_TABLE_RECORDS,
+            cancel,
+        };
+        let mut roots = Vec::new();
+        for layout in enums {
+            cancel.check()?;
+            let ty = layout.application();
+            if builder.enums.insert(ty.clone(), layout).is_none() {
+                roots.push(ty);
+            }
+        }
+        for ty in roots.into_iter().chain(uses.cloned()) {
+            cancel.check()?;
+            if matches!(ty.kind(), TyKind::Tuple(_) | TyKind::Enum(_)) {
+                builder.visit(&ty)?;
+            }
+        }
+        Ok(builder.layouts)
+    }
+
+    pub fn get(&self, ty: &Ty) -> Option<&Value> {
+        self.0.get(ty)
+    }
+}
+
+struct Builder<'a, 'b> {
+    layouts: Applications,
+    enums: HashMap<Ty, &'a EnumLayout>,
+    active: HashSet<Ty>,
+    remaining: usize,
+    cancel: &'b CancellationToken,
+}
+
+impl Builder<'_, '_> {
+    fn visit(&mut self, ty: &Ty) -> Result<(Kind, Demand, States), Cancelled> {
+        let edge = |kind| {
+            (
+                kind,
+                Demand {
+                    scalars: 0,
+                    roots: 1,
+                },
+                States::Indirect,
+            )
+        };
+        let kind = match ty.kind() {
+            TyKind::Builtin(BuiltinType::String) => return Ok(edge(Kind::Reference)),
+            TyKind::Builtin(b) => {
+                return Ok((
+                    Kind::Scalar(*b),
+                    Demand {
+                        scalars: usize::from(!ty.is_never()),
+                        roots: 0,
+                    },
+                    States::scalar(*b),
+                ));
+            }
+            TyKind::Enum(_) => Kind::Enum,
+            TyKind::Tuple(_) => Kind::Tuple,
+            _ => return Ok(edge(Kind::Reference)),
+        };
+        if let Some(v) = self.layouts.get(ty) {
+            return Ok((v.kind, v.demand, v.states));
+        }
+        if self.active.len() >= MAX_TYPE_DEPTH || !self.active.insert(ty.clone()) {
+            return Ok(edge(Kind::Indirect));
+        }
+        let mut cases = Vec::new();
+        match ty.kind() {
+            TyKind::Tuple(fields) => cases.push(self.case(fields, 0)?),
+            TyKind::Enum(_) => {
+                if let Some(&layout) = self.enums.get(ty) {
+                    for variant in &layout.variants {
+                        self.cancel.check()?;
+                        cases.push(self.case(&variant.payload, 1)?);
+                    }
+                } else {
+                    self.active.remove(ty);
+                    return Ok(edge(Kind::Indirect));
+                }
+            }
+            _ => unreachable!(),
+        }
+        self.active.remove(ty);
+        let mut demand = Demand::default();
+        let mut states = States::Exact(0);
+        for case in &cases {
+            if case.inhabited() {
+                demand.scalars = demand.scalars.max(case.demand.scalars);
+                demand.roots = demand.roots.max(case.demand.roots);
+                states = states.combine(case.states, u128::checked_add);
+            }
+        }
+        self.layouts.0.insert(
+            ty.clone(),
+            Value {
+                kind,
+                cases: cases.into(),
+                demand,
+                states,
+            },
+        );
+        Ok((kind, demand, states))
+    }
+
+    fn case(&mut self, fields: &[Ty], tag: usize) -> Result<Case, Cancelled> {
+        let mut demand = Demand {
+            scalars: tag,
+            roots: 0,
+        };
+        let mut states = States::Exact(1);
+        let mut components = Vec::with_capacity(fields.len());
+        for ty in fields {
+            self.cancel.check()?;
+            let (kind, width, domain) = if self.remaining == 0
+                && matches!(ty.kind(), TyKind::Tuple(_) | TyKind::Enum(_))
+                && self.layouts.get(ty).is_none()
+            {
+                (
+                    Kind::Indirect,
+                    Demand {
+                        scalars: 0,
+                        roots: 1,
+                    },
+                    States::Indirect,
+                )
+            } else {
+                self.remaining = self.remaining.saturating_sub(1);
+                self.visit(ty)?
+            };
+            components.push(Component {
+                ty: ty.clone(),
+                kind,
+                first: demand,
+                demand: width,
+            });
+            demand.append(width);
+            states = if [states, domain].contains(&States::Exact(0)) {
+                States::Exact(0)
+            } else {
+                states.combine(domain, u128::checked_mul)
+            };
+        }
+        Ok(Case {
+            fields: components.into(),
+            states,
+            demand,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Applications, Demand, EnumLayout, Kind, States};
+    use crate::layout::{EnumVariantLayout, transport::Managed};
+    use kagari_base::{
+        cancellation::CancellationToken,
+        identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    };
+    use kagari_types::{
+        scalar::BuiltinType,
+        ty::{NominalTy, Ty},
+    };
+
+    fn layout(root: &DefinitionId, name: &str, payloads: Vec<Vec<Ty>>) -> EnumLayout {
+        let declaration = root.child(DefinitionKind::Enum, name, 0).unwrap();
+        let variants = payloads
+            .into_iter()
+            .enumerate()
+            .map(|(i, payload)| EnumVariantLayout {
+                shape: Default::default(),
+                payload,
+                declaration: declaration
+                    .child(DefinitionKind::Variant, "Case", i as u32)
+                    .unwrap(),
+            })
+            .collect();
+        EnumLayout {
+            declaration,
+            arguments: vec![],
+            variants,
+        }
+    }
+
+    #[test]
+    fn activation_separates_alternatives_from_simultaneous_roots() {
+        let root = DefinitionId::root(ModuleIdentity::single_file("actors.kgr")).unwrap();
+        let object = |name| {
+            Ty::structure(NominalTy {
+                declaration: root.child(DefinitionKind::Struct, name, 0).unwrap(),
+                arguments: vec![],
+                associated_types: Default::default(),
+            })
+        };
+        let player = object("Player");
+        let enemy = object("Enemy");
+        let int = Ty::builtin(BuiltinType::I32);
+        let pair = Ty::tuple(vec![player.clone(), enemy.clone()]);
+        let shared = layout(
+            &root,
+            "Target",
+            vec![vec![player.clone()], vec![enemy.clone()]],
+        );
+        let nested = layout(&root, "Both", vec![vec![pair.clone()], vec![]]);
+        let event = layout(
+            &root,
+            "Event",
+            vec![
+                vec![int.clone(), int.clone()],
+                vec![],
+                vec![pair.clone(), Ty::builtin(BuiltinType::Never)],
+            ],
+        );
+        let scored = Ty::tuple(vec![player.clone(), int.clone(), int.clone()]);
+        let triple = Ty::tuple(vec![int.clone(); 3]);
+        let four = Ty::tuple(vec![int; 4]);
+        let values = Applications::derive(
+            [&shared, &nested, &event].into_iter(),
+            [&scored, &triple, &four].into_iter(),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        let target = values.get(&shared.application()).unwrap();
+        assert_eq!(
+            target.demand,
+            Demand {
+                scalars: 1,
+                roots: 1
+            }
+        );
+        assert_eq!(target.project(0, 0).unwrap().ty, player);
+        assert_eq!(target.project(1, 0).unwrap().ty, enemy);
+        assert_eq!(target.project(1, 0).unwrap().first.roots, 0);
+        let both = values.get(&nested.application()).unwrap();
+        assert_eq!(
+            both.demand,
+            Demand {
+                scalars: 1,
+                roots: 2
+            }
+        );
+        assert_eq!(both.cases[1].demand.roots, 0);
+        assert!(both.project(1, 0).is_none());
+        let child = values.get(&both.project(0, 0).unwrap().ty).unwrap();
+        assert_eq!(child.project(0, 1).unwrap().first.roots, 1);
+        let hit = values.get(&event.application()).unwrap();
+        assert_eq!(
+            hit.demand,
+            Demand {
+                scalars: 3,
+                roots: 0
+            }
+        );
+        assert_eq!(hit.project(0, 1).unwrap().first.scalars, 2);
+        assert!(!hit.cases[2].inhabited());
+        assert!(hit.project(2, 0).is_none());
+        assert_eq!(hit.states, States::Exact((1 << 64) + 1));
+        let select = |ty: &Ty| values.transport(ty, true, 3);
+        assert_eq!(select(&pair), Err(Managed::RootCapacity));
+        assert_eq!(select(&shared.application()), Err(Managed::NoCarrier));
+        assert_eq!(select(&event.application()), Err(Managed::NoCarrier));
+        assert_eq!(values.get(&scored).unwrap().demand.words(), 3);
+        assert_eq!(select(&scored), Err(Managed::NoCarrier));
+        assert_eq!(select(&four), Err(Managed::WordBudget));
+        assert_eq!(select(&triple).unwrap().width(), 3);
+        assert_eq!(values.transport(&triple, false, 3), Err(Managed::NoBinding));
+        assert_eq!(
+            values.transport(&triple, true, 2),
+            Err(Managed::FrameBudget)
+        );
+    }
+
+    #[test]
+    fn recursion_and_cardinality_overflow_preserve_field_identity() {
+        let root = DefinitionId::root(ModuleIdentity::single_file("recursive.kgr")).unwrap();
+        let mut node = layout(&root, "Node", vec![vec![], vec![]]);
+        let ty = node.application();
+        node.variants[0].payload.push(ty.clone());
+        let wide = Ty::tuple(vec![Ty::builtin(BuiltinType::U64); 2]);
+        let values = Applications::derive(
+            [&node].into_iter(),
+            [&wide].into_iter(),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        let back = values.get(&ty).unwrap().project(0, 0).unwrap();
+        assert_eq!(back.kind, Kind::Indirect);
+        assert_eq!(back.ty, ty);
+        assert_eq!(back.demand.roots, 1);
+        assert_eq!(States::scalar(BuiltinType::U64), States::Exact(1 << 64));
+        assert_eq!(values.get(&wide).unwrap().states, States::TooLarge);
+        assert_eq!(values.transport(&wide, true, 2).unwrap().width(), 2);
+    }
+}

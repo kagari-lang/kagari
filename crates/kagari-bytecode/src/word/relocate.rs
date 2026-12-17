@@ -218,7 +218,14 @@ impl PreparedInstruction {
     /// Apply the same instruction's projected scalar registers after resolving
     /// its original words and before replacing its dispatch. Preserve linked
     /// table IDs, enum markers, branch targets and the original word count.
-    pub fn apply_scalar_suffix(&mut self, mut shifted: DecodedInstruction) {
+    pub fn shift_native_inputs(
+        &mut self,
+        mut shifted: DecodedInstruction,
+        first: usize,
+        local: usize,
+        extra: usize,
+    ) {
+        shifted.shift_scalar_suffix(first as u32, local as u32, extra as u32);
         debug_assert_eq!(self.opcode(), shifted.opcode);
         let mut lanes = [self.a(), self.b(), self.c()];
         let mut payload = self.extension().bits();

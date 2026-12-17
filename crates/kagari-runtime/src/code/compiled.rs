@@ -162,7 +162,7 @@ impl CodePreparation<'_> {
         product.prepare_for_link(
             providers.has_buffer(),
             &fixed.iterations,
-            matches!(self, Self::Jit(_)),
+            matches!(self, Self::Jit(config) if config.backend.is_some()),
             named,
             cancel,
             |product| {
@@ -191,8 +191,9 @@ impl CodePreparation<'_> {
         bodies.map_err(|error| LinkError::Jit(JitPreparationError::Compile(error.to_string())))
     }
 
-    /// Each synchronous body owns one map for every engine. Borrow the
-    /// projection's or mounted entry's map when already available.
+    /// Reuse the projected or mounted map when placement is canonical.
+    /// Otherwise a VM frame traces the original slots, even for a body
+    /// that also has a native entry with inactive reference lanes.
     fn local_roots(
         &self,
         product: &VerifiedCompactProgram,
@@ -209,6 +210,7 @@ impl CodePreparation<'_> {
                 continue;
             }
             let prepared = match self {
+                _ if product.has_native_placement(wire) => None,
                 Self::Aot(Some(mount)) => mount.image.entry(i).and_then(JitEntry::local_roots),
                 _ => projected
                     .get(i)
@@ -345,8 +347,6 @@ impl CodePreparation<'_> {
                         // Only ordinary direct calls select the adopted slot.
                         // Even a zero-capture closure has a defining image.
                         JitInstruction::Direct(ref mut site) if site.captures.is_none() => {
-                            // Alternate views have no independent slot. Only
-                            // their defining image can call them directly.
                             site.slot = slots.wire_to_stable.get(site.target).copied().flatten();
                         }
                         JitInstruction::Dispatch(ref mut group) => {

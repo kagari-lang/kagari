@@ -72,123 +72,6 @@ Lkg_scalar:
     str x12, [x2, x9, lsl #3]
     kg_next
 
-// Only admitted constructors with no staged roots reach this segment.
-// Bit 2 selects a triple. The low two bits count trailing active
-// words. Snapshot B before any store, and never read B for zero words.
-Lkg_group_make:
-    kg_abc
-    ldr w12, [x1]
-    add x9, x2, x9, lsl #3
-    tbnz w12, #2, 2f
-    cbz w12, 1f
-    ldr x12, [x2, x10, lsl #3]
-1:  stp x11, x12, [x9]
-    kg_next
-2:  tbz w12, #1, 3f
-    add x10, x2, x10, lsl #3
-    ldp x12, x13, [x10]
-    str x11, [x9]
-    stp x12, x13, [x9, #8]
-    kg_next
-3:  mov x13, xzr
-    tbz w12, #0, 4f
-    ldr x13, [x2, x10, lsl #3]
-4:  stp x11, xzr, [x9]
-    str x13, [x9, #16]
-    kg_next
-
-// Source and destination may overlap. Load all words before the first store.
-Lkg_group_copy:
-    kg_abc
-    add x10, x2, x10, lsl #3
-    add x9, x2, x9, lsl #3
-    ldp x12, x13, [x10]
-    tbz w11, #0, 1f
-    ldr x14, [x10, #16]
-    str x14, [x9, #16]
-1:  stp x12, x13, [x9]
-    kg_next
-
-Lkg_group_tag:
-    kg_abc
-    ldr w12, [x1]
-    ldr x13, [x2, x9, lsl #3]
-    cbz w12, 1f
-    cmp x13, x11
-    cset x13, eq
-1:  str x13, [x2, x10, lsl #3]
-    kg_next
-
-Lkg_group_payload:
-    kg_abc
-    ldr w14, [x1]
-    add x9, x2, x9, lsl #3
-    ldr x12, [x9]
-    cmp x12, x11
-    b.ne Lkg_stop
-    cbz w14, 1f
-    ldr x13, [x9, x14, lsl #3]
-    str x13, [x2, x10, lsl #3]
-    kg_next
-1:  ldp x12, x13, [x9, #8]
-    add x10, x2, x10, lsl #3
-    stp x12, x13, [x10]
-    kg_next
-
-// Only a checked struct can occupy a mixed reference component.
-// The sole staged reference is distinct from every local destination.
-Lkg_mixed_make:
-    kg_abc
-    ldrh w12, [x1]
-    ldrh w13, [x1, #2]
-    add x9, x2, x9, lsl #3
-    cbz w13, 1f
-    ldr x14, [x2, x10, lsl #3]
-    stp x11, x14, [x9]
-    str xzr, [x3, x12, lsl #3]
-    kg_next
-1:  ldr x14, [x3, x10, lsl #3]
-    stp x11, xzr, [x9]
-    str x14, [x3, x12, lsl #3]
-    str xzr, [x3, x10, lsl #3]
-    kg_next
-
-Lkg_mixed_tuple:
-    kg_ab
-    ldrh w12, [x1]
-    ldrh w13, [x1, #2]
-    ldr x14, [x3, x13, lsl #3]
-    ldr x15, [x2, x10, lsl #3]
-    str x14, [x3, x12, lsl #3]
-    str x15, [x2, x9, lsl #3]
-    str xzr, [x3, x13, lsl #3]
-    kg_next
-
-Lkg_mixed_copy:
-    kg_abc
-    ldrh w12, [x1]
-    ldrh w13, [x1, #2]
-    ldr x14, [x3, x13, lsl #3]
-    ldr x15, [x2, x10, lsl #3]
-    tbz w11, #1, 1f
-    add x10, x10, #1
-    add x11, x9, #1
-    ldr x16, [x2, x10, lsl #3]
-    str x16, [x2, x11, lsl #3]
-1:  str x14, [x3, x12, lsl #3]
-    str x15, [x2, x9, lsl #3]
-    kg_next
-
-Lkg_group_root:
-    kg_abc
-    ldr x12, [x2, x9, lsl #3]
-    cmp x12, x11
-    b.ne Lkg_stop
-    ldrh w13, [x1]
-    ldr x14, [x3, x13, lsl #3]
-    str x14, [x3, x10, lsl #3]
-    kg_next
-
 Lkg_constant:
     ldrh w9, [x1, #4]
     ldr w10, [x1]
@@ -443,37 +326,6 @@ Lkg_branch_eq:
     add x12, x12, #8
     ldrh w11, [x1, #8]
 .endm
-
-// The verified array element has no roots. The 64-bit payload is
-// unaligned for all but every eighth element. Use ordinary A64 loads
-// and stores for the payload, paired transfers only on the scalar bank.
-.macro kg_wide_element
-    kg_array
-    cmp w14, #{wide_kind}
-    b.ne Lkg_stop
-    add x10, x10, x10, lsl #3
-    add x12, x12, x10
-    add x11, x2, x11, lsl #3
-.endm
-
-Lkg_array_wide_get:
-    kg_wide_element
-    ldrb w14, [x12, #8]
-    cbz w14, Lkg_stop
-    ldr x13, [x12]
-    sub w14, w14, #1
-    stp x14, x13, [x11]
-    kg_next
-
-Lkg_array_wide_set:
-    kg_wide_element
-    ldp x14, x13, [x11]
-    cmp x14, #255
-    b.hs Lkg_stop
-    add w14, w14, #1
-    str x13, [x12]
-    strb w14, [x12, #8]
-    kg_next
 
 Lkg_array_ref:
     kg_array
@@ -850,7 +702,6 @@ Lkg_test:
 .purgem kg_char_gap
 .purgem kg_encode_ordinal
 .purgem kg_storage_site
-.purgem kg_wide_element
 .purgem kg_array
 .purgem kg_header
 .purgem kg_branch

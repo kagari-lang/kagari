@@ -9,47 +9,20 @@ use std::{
 };
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::{
-    abi::{native::NativeCodeOwner, native_call::EXECUTION_CANCELLATION},
-    jit::{JitBody, JitImage},
-};
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 
 use crate::{
-    code::{Bindings, StagedProgram},
-    compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
-    vm::{Argument, RuntimeLimits, SharedProgram, TypedRoot, Vm},
+    code::{
+        Bindings, StagedProgram,
+        tests::projection::{ProjectionOnly, link_projected},
+    },
+    compact::jit::JitPreparationConfig,
+    vm::{
+        Argument, Fault, GcError, RuntimeLimits, SharedProgram, TypedRoot, Vm, tests::assert_idle,
+    },
 };
 
 use super::{SOURCE, URI, compile_as, compile_draft, identity, invoke, rooted};
-
-struct ProjectionOnly(Arc<AtomicBool>);
-
-#[derive(Debug)]
-struct ReleaseHook(Arc<AtomicBool>);
-
-impl NativeCodeOwner for ReleaseHook {}
-
-impl Drop for ReleaseHook {
-    fn drop(&mut self) {
-        if self.0.swap(false, Ordering::SeqCst) {
-            panic!("retiring first closure image");
-        }
-    }
-}
-
-// SAFETY: the table preserves the complete wire order and has no machine entries.
-unsafe impl JitPreparation for ProjectionOnly {
-    fn prepare(
-        &self,
-        bodies: &[Option<JitBody>],
-        _: &CancellationToken,
-    ) -> Result<JitImage, JitPreparationError> {
-        let entries = bodies.iter().map(|_| None).collect();
-        let owner = Arc::new(ReleaseHook(Arc::clone(&self.0)));
-        // SAFETY: no executable addresses or dependencies are installed.
-        Ok(unsafe { JitImage::new(entries, owner) })
-    }
-}
 
 fn tag(vm: &Vm, closure: &TypedRoot) -> u16 {
     let rooted = vm.heap.root_slot(closure.root()).unwrap();
@@ -124,4 +97,57 @@ fn releasing_one_generation_cannot_orphan_other_live_closures() {
     // SAFETY: the actor is idle, and fresh still roots the new instance.
     unsafe { one.heap.collect(&[]) }.unwrap();
     invoke(&mut one, &call, &fresh, 1, 119);
+}
+
+#[test]
+fn declined_native_entries_share_the_stored_capture_and_cell_with_canonical_frames() {
+    let cancel = CancellationToken::default();
+    let product = compile_as(URI, SOURCE);
+    let ids = ["capture_layout", "invoke"].map(|name| identity(&product, name));
+    let image = link_projected(product, &cancel).unwrap();
+    let [make, call] = ids.map(|id| image.bind_named(&id).unwrap());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let closure = rooted(
+        vm.run_named(&make, &[Argument::Scalar(7)], &cancel)
+            .unwrap(),
+    );
+    let receiver = vm.heap.root_slot(closure.root()).unwrap();
+    // SAFETY: the typed closure root owns both its shared cell and Item.
+    // A VM fallback must not write wrapper pointers into the native tail.
+    let cell = unsafe {
+        assert_eq!(vm.heap.scalars(receiver).unwrap(), &[3]);
+        let &[cell, item] = vm.heap.refs(receiver).unwrap() else {
+            panic!("missing captured roots")
+        };
+        assert_eq!(vm.heap.scalars(item).unwrap(), &[7]);
+        assert_eq!(vm.heap.scalars(cell).unwrap(), &[7, 0]);
+        cell
+    };
+    // Admission succeeds. Materializing the immutable capture then
+    // fails in the child, before the first write to the shared cell.
+    vm.heap.fail_object_allocation = true;
+    let Err(error) = vm.run_named(
+        &call,
+        &[Argument::Ref(&closure), Argument::Scalar(2)],
+        &cancel,
+    ) else {
+        panic!("capture allocation must fail");
+    };
+    assert!(matches!(
+        error.fault,
+        Fault::Heap(GcError::AllocationFailure)
+    ));
+    let location = error.location.expect("entered closure");
+    let body = vm.active.code.body(location.body).unwrap();
+    assert!(body.stored_captures().is_some());
+    assert_eq!(location.pc, body.word_pc(body.entry_pc));
+    assert_idle(vm.dedicated.as_deref().unwrap());
+    vm.heap.collect_after_next_allocation();
+    invoke(&mut vm, &call, &closure, 2, 28);
+    // SAFETY: the callable is still rooted. No reference into the heap
+    // survives a collection, only its stable slot.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
+    invoke(&mut vm, &call, &closure, 1, 35);
+    // SAFETY: both writes target the original live shared cell.
+    assert_eq!(unsafe { vm.heap.scalars(cell) }.unwrap(), &[10, 2]);
 }

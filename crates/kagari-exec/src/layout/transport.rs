@@ -1,8 +1,7 @@
 //! By-value execution carriers for verified nominal applications.
 //! These describe transient results and arguments. Heap storage is separate.
 
-use super::EnumLayout;
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use super::logical::{Applications, Component, Kind, Value};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -79,25 +78,68 @@ pub enum GroupLayout {
     },
 }
 
-// The scalar branch must have a checked, full bank representation.
-// Struct handles always occupy a root and cannot be a transparent tuple,
-// host proxy, inline enum, or a recursively expanded value.
-fn split_fields(a: &Ty, b: &Ty) -> Option<(u16, BuiltinType)> {
-    let (index, scalar) = match (a.kind(), b.kind()) {
-        (TyKind::Struct(_), TyKind::Builtin(ty)) => (0, *ty),
-        (TyKind::Builtin(ty), TyKind::Struct(_)) => (1, *ty),
+/// A transport decision never changes the underlying application.
+/// Current private entries have one root lane and up to three words total.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Managed {
+    NoLayout,
+    NoBinding,
+    WordBudget,
+    RootCapacity,
+    NoCarrier,
+    FrameBudget,
+}
+
+impl Applications {
+    /// Request a native transport after binding, before reserving the
+    /// aggregate's frame window. Managed callers retain the full layout.
+    pub fn transport(
+        &self,
+        ty: &Ty,
+        bound: bool,
+        available: usize,
+    ) -> Result<GroupLayout, Managed> {
+        let value = self.get(ty).ok_or(Managed::NoLayout)?;
+        if !bound {
+            return Err(Managed::NoBinding);
+        }
+        if value.demand.words() > 3 {
+            return Err(Managed::WordBudget);
+        }
+        if value.demand.roots > 1 {
+            return Err(Managed::RootCapacity);
+        }
+        let shape = match value.kind {
+            Kind::Tuple => GroupLayout::tuple(&value.cases[0].fields),
+            Kind::Enum => GroupLayout::mixed_enum(value)
+                .or_else(|| WideEnum::derive(value).map(GroupLayout::Enum))
+                .or_else(|| GroupLayout::nested(value, |ty| WideEnum::derive(self.get(ty)?))),
+            _ => None,
+        }
+        .ok_or(Managed::NoCarrier)?;
+        if shape.width() > available {
+            return Err(Managed::FrameBudget);
+        }
+        Ok(shape)
+    }
+}
+
+fn split_fields(a: &Component, b: &Component) -> Option<(u16, BuiltinType)> {
+    let (index, root, scalar) = match (a.kind, b.kind) {
+        (Kind::Reference, Kind::Scalar(s)) => (0, a, s),
+        (Kind::Scalar(s), Kind::Reference) => (1, b, s),
         _ => return None,
     };
     scalar.integer_layout()?;
-    Some((index, scalar))
+    matches!(root.ty.kind(), TyKind::Struct(_)).then_some((index, scalar))
 }
 
 impl GroupLayout {
-    pub fn mixed_enum(layout: &EnumLayout) -> Option<Self> {
-        let [a, b] = layout.variants.as_slice() else {
+    fn mixed_enum(layout: &Value) -> Option<Self> {
+        let [a, b] = layout.cases.as_ref() else {
             return None;
         };
-        let ([a], [b]) = (a.payload.as_slice(), b.payload.as_slice()) else {
+        let ([a], [b]) = (a.fields.as_ref(), b.fields.as_ref()) else {
             return None;
         };
         let (root_tag, scalar) = split_fields(a, b)?;
@@ -125,13 +167,13 @@ impl GroupLayout {
 
     /// Tuple members have already passed structural verification.
     /// A cell, reference or nested aggregate needs its own placement proof.
-    pub fn tuple(fields: &[Ty]) -> Option<Self> {
+    fn tuple(fields: &[Component]) -> Option<Self> {
         if let [a, b] = fields
             && let Some((root_field, scalar)) = split_fields(a, b)
         {
             return Some(Self::RootTuple { root_field, scalar });
         }
-        let scalar = |ty: &Ty| match ty.kind() {
+        let scalar = |field: &Component| match field.ty.kind() {
             TyKind::Builtin(BuiltinType::String | BuiltinType::Never) => None,
             TyKind::Builtin(ty) => Some(*ty),
             _ => None,
@@ -145,35 +187,29 @@ impl GroupLayout {
 
     /// Compose exactly one known two-word child below a tag. Every
     /// deeper or recursive edge exceeds the three-word transport budget.
-    pub fn nested(
-        layout: &EnumLayout,
-        child: impl Fn(&Ty) -> Option<WideEnum>,
-        cancel: &CancellationToken,
-    ) -> Result<Option<Self>, Cancelled> {
+    fn nested(layout: &Value, child: impl Fn(&Ty) -> Option<WideEnum>) -> Option<Self> {
         // A scalar sibling shares the child's integer lane. Preserve the
         // declared domain even though i64 and u64 use the same storage.
-        if let [a, b] = layout.variants.as_slice()
-            && let ([a], [b]) = (a.payload.as_slice(), b.payload.as_slice())
+        if let [a, b] = layout.cases.as_ref()
+            && let ([a], [b]) = (a.fields.as_ref(), b.fields.as_ref())
         {
-            cancel.check()?;
-            let sibling = match (a.kind(), b.kind()) {
+            let sibling = match (a.ty.kind(), b.ty.kind()) {
                 (TyKind::Builtin(ty), _) => Some((1, *ty, b)),
                 (_, TyKind::Builtin(ty)) => Some((0, *ty, a)),
                 _ => None,
             };
             if let Some((tag, scalar, nested)) = sibling
-                && let Some(inner) = child(nested)
+                && let Some(inner) = child(&nested.ty)
                 && scalar == inner.integer
             {
                 let outer = EnumTags {
                     count: 2,
                     fields: Fields::WithInteger(tag),
                 };
-                return Ok(Some(Self::Nested { outer, inner }));
+                return Some(Self::Nested { outer, inner });
             }
         }
-        Ok(EnumTags::derive(layout, child, cancel)?
-            .map(|(outer, inner)| Self::Nested { outer, inner }))
+        EnumTags::derive(layout, child).map(|(outer, inner)| Self::Nested { outer, inner })
     }
 
     pub fn types(self) -> ScalarGroup<BuiltinType> {
@@ -204,12 +240,11 @@ pub struct WideEnum {
 
 impl WideEnum {
     /// All inhabited fields must use the same full-width integer domain.
-    pub fn derive(
-        layout: &EnumLayout,
-        cancel: &CancellationToken,
-    ) -> Result<Option<Self>, Cancelled> {
-        Ok(EnumTags::derive(layout, Self::integer, cancel)?
-            .map(|(tags, integer)| Self { tags, integer }))
+    pub fn derive(layout: &Value) -> Option<Self> {
+        if layout.kind != Kind::Enum {
+            return None;
+        }
+        EnumTags::derive(layout, Self::integer).map(|(tags, integer)| Self { tags, integer })
     }
 
     pub(super) fn integer(ty: &Ty) -> Option<BuiltinType> {
@@ -277,58 +312,49 @@ impl Fields {
 }
 
 impl EnumTags {
-    fn derive<T: Copy + Eq>(
-        layout: &EnumLayout,
-        field: impl Fn(&Ty) -> Option<T>,
-        cancel: &CancellationToken,
-    ) -> Result<Option<(Self, T)>, Cancelled> {
+    fn derive<T: Copy + Eq>(layout: &Value, field: impl Fn(&Ty) -> Option<T>) -> Option<(Self, T)> {
         let mut shape = None;
         let mut populated = 0;
         let mut impossible = 0;
         let mut last = 0;
-        for (index, variant) in layout.variants.iter().enumerate() {
-            cancel.check()?;
-            match variant.payload.as_slice() {
+        for (index, variant) in layout.cases.iter().enumerate() {
+            match variant.fields.as_ref() {
                 [] => {}
-                [ty] if ty.is_never() => impossible += 1,
+                [_] if !variant.inhabited() => impossible += 1,
                 [ty] => {
-                    let Some(ty) = field(ty) else {
-                        return Ok(None);
-                    };
+                    let ty = field(&ty.ty)?;
                     if shape.replace(ty).is_some_and(|prior| prior != ty) {
-                        return Ok(None);
+                        return None;
                     }
                     populated += 1;
                     last = index;
                 }
-                _ => return Ok(None),
+                _ => return None,
             }
         }
-        let Some(shape) = shape else {
-            return Ok(None);
-        };
-        let count = layout.variants.len();
+        let shape = shape?;
+        let count = layout.cases.len();
         let fields = if populated == 1 {
             let Ok(last) = u16::try_from(last) else {
-                return Ok(None);
+                return None;
             };
             match impossible {
                 0 => Fields::single_payload(count as u32, last),
                 n if n + 1 == count => Fields::WithNever(last),
-                _ => return Ok(None),
+                _ => return None,
             }
         } else if populated == count {
             Fields::All
         } else {
-            return Ok(None);
+            return None;
         };
-        Ok(Some((
+        Some((
             Self {
                 count: count as u32,
                 fields,
             },
             shape,
-        )))
+        ))
     }
 
     /// Width of the selected outer payload, excluding its ordinal.

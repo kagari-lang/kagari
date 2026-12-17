@@ -20,8 +20,9 @@ use crate::{
     ids::FunctionRef,
     inline::ScalarExpr,
     layout::{
+        logical::Applications,
         storage::{ArrayStorage, PackedEnum},
-        transport::ScalarGroup,
+        transport::{GroupLayout, ScalarGroup},
     },
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
     operations::LoopPredicate,
@@ -117,11 +118,32 @@ pub enum Home {
     RootWindow(u16),
 }
 
+/// Logical declarations for this body. A grouped scalar home still names
+/// its original reference slot, even when all uses omit that root.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BodyLayouts {
+    pub values: Arc<Applications>,
+    pub groups: Box<[ComponentHome]>,
+}
+
+/// Native placement of an aggregate declared in `JitBody.refs[logical]`.
+/// SSA identities are recovered through `NativeSsa.homes`, independently
+/// for each lane. The group layout defines active lanes and their order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComponentHome {
+    pub logical: u16,
+    pub first: u16,
+    pub layout: GroupLayout,
+}
+
 /// Local operands in operations and terminators name definitions.
 /// The first `param_count` definitions are scalar ingress, followed by
 /// `ref_count` reference inputs. Window bases remain adapter coordinates.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NativeSsa {
+    /// Exact component paths and case demands, even when all current
+    /// transfers of an aggregate use an ordinary managed home.
+    pub applications: Option<Arc<BodyLayouts>>,
     /// Local liveness and usage at original operations, before substitutions.
     pub local_roots: Option<roots::RootFacts>,
     /// A local declaration supplies a definition's type and recovery

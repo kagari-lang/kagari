@@ -1,3 +1,4 @@
+use crate::code::tests::projection::link_projected;
 mod native;
 mod native_impl;
 
@@ -624,17 +625,19 @@ fn exact_transitive_views_dispatch_after_gc_and_reload() {
     });
     assert_eq!(instances[0].declaration, instances[1].declaration);
     let check_views = |program: &StagedProgram| {
-        let [boxed, direct] = instances.each_ref().map(|id| {
+        let [ancestor, direct] = instances.each_ref().map(|id| {
             let slot = program.function_ref(id).unwrap();
-            program.image.function(slot).unwrap().group_result()
+            program.image.function(slot).unwrap().native_result()
         });
-        assert!(boxed.is_none());
+        // An ancestor view may also request a complete component result.
+        // Both still resolve their exact application on every publication.
+        assert_eq!(ancestor, direct);
         assert_eq!(direct.unwrap().width(), 2);
     };
     let [make, make_other, evaluate, bind, invoke_bound] =
         ["make", "make_other", "evaluate", "bind", "invoke_bound"]
             .map(|name| function(&product, name).1);
-    let before = StagedProgram::link(product, &cancel).unwrap();
+    let before = link_projected(product, &cancel).unwrap();
     check_views(&before);
     let direct = before.bind_export("direct").unwrap();
     let [make, make_other, evaluate, bind, invoke_bound] =

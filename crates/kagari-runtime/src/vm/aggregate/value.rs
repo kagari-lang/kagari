@@ -1,0 +1,217 @@
+//! Transient carriers preserve the distinction between a vacant reference
+//! component and a group with no reference bank. A copied slot is never a root.
+//! The original frame or outgoing window remains live until the last store.
+
+use kagari_exec::{
+    abi::representation::valid_scalar_bits,
+    layout::transport::{GroupLayout, ScalarGroup, WideEnum},
+};
+
+use crate::{
+    heap::GcSlot,
+    vm::{Execution, Fault},
+};
+
+/// Validated components at a heap or machine boundary. VM locals
+/// always contain the materialized GcSlot.
+#[derive(Clone, Copy)]
+pub(in crate::vm) struct Components {
+    pub(in crate::vm) words: ScalarGroup<u64>,
+    pub(in crate::vm) root: Option<GcSlot>,
+}
+
+impl Components {
+    pub(in crate::vm) fn pair(words: [u64; 2]) -> Self {
+        Self {
+            words: ScalarGroup::Two(words),
+            root: None,
+        }
+    }
+
+    pub(in crate::vm) fn read(
+        shape: GroupLayout,
+        scalars: &[u64],
+        root: impl FnOnce() -> GcSlot,
+    ) -> Option<Self> {
+        let root = shape.has_root().then(root);
+        let words = match shape.types() {
+            ScalarGroup::One(_) => ScalarGroup::One(*scalars.first_chunk()?),
+            ScalarGroup::Two(_) => ScalarGroup::Two(*scalars.first_chunk()?),
+            ScalarGroup::Three(_) => ScalarGroup::Three(*scalars.first_chunk()?),
+        };
+        let valid = match (shape, words, root) {
+            (GroupLayout::Enum(layout), ScalarGroup::Two(pair), None) => layout.valid(pair),
+            (
+                GroupLayout::Nested { outer, inner },
+                ScalarGroup::Three([tag, child, bits]),
+                None,
+            ) => match outer.nested_width(tag)? {
+                0 => child == 0 && bits == 0,
+                1 => child == 0,
+                2 => inner.valid([child, bits]),
+                _ => false,
+            },
+            (GroupLayout::Tuple(types), _, None) => types
+                .as_slice()
+                .iter()
+                .zip(words.as_slice())
+                .all(|(&ty, &bits)| valid_scalar_bits(ty, bits)),
+            (GroupLayout::RootTuple { scalar, .. }, ScalarGroup::One([word]), Some(root)) => {
+                !root.is_inline() && !root.is_null() && valid_scalar_bits(scalar, word)
+            }
+            (
+                GroupLayout::RootEnum { scalar, root_tag },
+                ScalarGroup::Two([tag, bits]),
+                Some(root),
+            ) => {
+                if tag == u64::from(root_tag) {
+                    !root.is_null() && !root.is_inline() && bits == 0
+                } else {
+                    tag <= 1 && root.is_null() && valid_scalar_bits(scalar, bits)
+                }
+            }
+            _ => false,
+        };
+        valid.then_some(Self { words, root })
+    }
+}
+
+impl Execution<'_> {
+    pub(in crate::vm) fn materialize(
+        &mut self,
+        shape: GroupLayout,
+        words: Components,
+    ) -> Result<GcSlot, Fault> {
+        // Both a returning frame and an adapted argument supplied a
+        // complete, checked value. Validate the destination layout too.
+        if shape.width() != words.words.width() || shape.has_root() != words.root.is_some() {
+            return Err(Fault::InvalidAggregateLayout);
+        }
+        match (shape, words.words, words.root) {
+            (GroupLayout::Enum(layout), ScalarGroup::Two([tag, bits]), None) => {
+                let tag = u16::try_from(tag).map_err(|_| Fault::InvalidAggregateLayout)?;
+                self.enum_leaf(tag, layout.has_payload(tag).then_some(bits), false)
+            }
+            (
+                GroupLayout::Nested { outer, inner },
+                ScalarGroup::Three([tag, child, bits]),
+                None,
+            ) => {
+                let tag = u16::try_from(tag).map_err(|_| Fault::InvalidAggregateLayout)?;
+                match outer.nested_width(u64::from(tag)) {
+                    Some(0) => self.enum_leaf(tag, None, false),
+                    Some(1) => self.enum_leaf(tag, Some(bits), false),
+                    Some(2) => {
+                        let child =
+                            u16::try_from(child).map_err(|_| Fault::InvalidAggregateLayout)?;
+                        self.wrapped_enum_leaf(tag, child, inner.has_payload(child).then_some(bits))
+                    }
+                    _ => Err(Fault::InvalidAggregateLayout),
+                }
+            }
+            (GroupLayout::RootTuple { .. }, ScalarGroup::One(scalars), Some(root)) => {
+                self.poll_tail([1, 1])?;
+                // SAFETY: the original argument, captured field or returning
+                // frame still protects this edge through the allocation.
+                Ok(unsafe { self.heap.alloc_tuple(&[root], &scalars) }?)
+            }
+            (GroupLayout::RootEnum { root_tag, .. }, ScalarGroup::Two([tag, bits]), Some(root)) => {
+                let tag = u16::try_from(tag).map_err(|_| Fault::InvalidAggregateLayout)?;
+                if tag != root_tag {
+                    return self.enum_leaf(tag, Some(bits), false);
+                }
+                self.poll_tail([1, 0])?;
+                // SAFETY: the checked struct component is protected by its
+                // original bank. No collection intervenes before publication.
+                Ok(unsafe { self.heap.alloc_edge(tag, root) }?)
+            }
+            (GroupLayout::Tuple(_), _, None) => {
+                self.poll_tail([0, words.words.width()])?;
+                // SAFETY: every member is scalar, with no managed edges.
+                Ok(unsafe { self.heap.alloc_tuple(&[], words.words.as_slice()) }?)
+            }
+            _ => Err(Fault::InvalidAggregateLayout),
+        }
+    }
+
+    pub(in crate::vm) fn components(
+        &self,
+        shape: GroupLayout,
+        value: GcSlot,
+    ) -> Result<Components, Fault> {
+        let invalid = Fault::InvalidAggregateLayout;
+        let words = match shape {
+            GroupLayout::Enum(layout) => ScalarGroup::Two(self.split_wide(layout, value)?),
+            GroupLayout::Nested { outer, inner } => {
+                let mut inline = 0;
+                // SAFETY: the argument window or returning frame roots the
+                // wrapper and its child throughout these non-collecting reads.
+                let (tag, edges, fields) = unsafe {
+                    (
+                        self.heap.layout_tag(value)?,
+                        self.heap.refs(value)?,
+                        self.heap.value_scalars(value, &mut inline)?,
+                    )
+                };
+                let [child, bits] = match (outer.nested_width(u64::from(tag)), edges, fields) {
+                    (Some(0), [], []) => [0, 0],
+                    (Some(1), [], [bits]) => [0, *bits],
+                    (Some(2), [edge], []) => self.split_wide(inner, *edge)?,
+                    _ => return Err(invalid),
+                };
+                ScalarGroup::Three([u64::from(tag), child, bits])
+            }
+            GroupLayout::RootEnum { root_tag, .. } => {
+                // SAFETY: the checked wrapper is live in the staged window
+                // or returning frame. Neither alternative is immediate.
+                let (tag, edges, fields) = unsafe {
+                    (
+                        self.heap.layout_tag(value)?,
+                        self.heap.refs(value)?,
+                        self.heap.scalars(value)?,
+                    )
+                };
+                let (bits, root) = match (tag == root_tag, edges, fields) {
+                    (true, [edge], []) => (0, *edge),
+                    (false, [], [bits]) => (*bits, GcSlot::NULL),
+                    _ => return Err(invalid),
+                };
+                return Components::read(shape, &[u64::from(tag), bits], || root).ok_or(invalid);
+            }
+            GroupLayout::Tuple(_) | GroupLayout::RootTuple { .. } => {
+                // SAFETY: the managed argument or returning frame keeps the
+                // tuple live through both reads. No collection intervenes.
+                let (edges, fields) = unsafe {
+                    (
+                        self.heap
+                            .tuple_refs(value)
+                            .ok_or(Fault::InvalidAggregateLayout)?,
+                        self.heap.scalars(value)?,
+                    )
+                };
+                if edges.len() != usize::from(shape.has_root()) || fields.len() != shape.width() {
+                    return Err(invalid);
+                }
+                return Components::read(shape, fields, || edges[0]).ok_or(invalid);
+            }
+        };
+        Components::read(shape, words.as_slice(), || GcSlot::NULL).ok_or(invalid)
+    }
+
+    fn split_wide(&self, layout: WideEnum, value: GcSlot) -> Result<[u64; 2], Fault> {
+        let mut inline = 0;
+        // SAFETY: the verified argument or return value keeps this leaf
+        // live, directly or via the shared outer variant's single edge.
+        let (tag, edges, fields) = unsafe {
+            (
+                self.heap.layout_tag(value)?,
+                self.heap.refs(value)?,
+                self.heap.value_scalars(value, &mut inline)?,
+            )
+        };
+        if !edges.is_empty() || fields.len() != usize::from(layout.has_payload(tag)) {
+            return Err(Fault::InvalidAggregateLayout);
+        }
+        Ok([u64::from(tag), fields.first().copied().unwrap_or(0)])
+    }
+}

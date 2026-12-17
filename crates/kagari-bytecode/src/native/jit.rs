@@ -40,9 +40,9 @@ use kagari_exec::{
     exec_types::GeneratedEntry,
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, Constructor, ConstructorKind, EnumOp, GroupResult,
-        JitBlock, JitBody, JitInstruction, JitSlot, JumpKind, NativeSsa, ScalarCondition,
-        ScalarOperand, ScalarTerminator, Selection,
+        BodyLayouts, CallArgs, CallSite, CallTarget, Constructor, ConstructorKind, EnumOp,
+        GroupResult, JitBlock, JitBody, JitInstruction, JitSlot, JumpKind, NativeSsa,
+        ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
     },
     layout::transport::ScalarGroup,
     protocol_exec::hashing::ScalarHash,
@@ -204,7 +204,7 @@ fn project_with(
         .get(owner.index())
         .ok_or_else(invalid)?
         .constants;
-    let code = program.instructions(id).ok_or_else(invalid)?;
+    let code = program.native_instructions(id).ok_or_else(invalid)?;
     let projection = Projection {
         definitions: Definitions::new(flow, slots.len(), function.refs.len(), outgoing_scalars),
         flow,
@@ -223,10 +223,28 @@ fn project_with(
         id,
         cancel,
     };
-    let Some((blocks, ssa)) = projection.blocks(function.refs.len())? else {
+    let Some((blocks, mut ssa)) = projection.blocks(function.refs.len())? else {
         return Ok(None);
     };
     check(cancel)?;
+    if program
+        .applications
+        .get(&function.signature.result)
+        .is_some()
+        || function
+            .refs
+            .iter()
+            .any(|ty| program.applications.get(ty.semantic_type()).is_some())
+    {
+        ssa.applications = Some(
+            BodyLayouts {
+                values: program.applications.clone(),
+                groups: groups
+                    .map_or_else(Default::default, |g| g.homes.clone().into_boxed_slice()),
+            }
+            .into(),
+        );
+    }
     Ok(Some(JitBody {
         group_result: groups.and_then(Groups::result).map(|layout| GroupResult {
             words: layout.types().map(builtin_representation),
@@ -343,7 +361,7 @@ impl Projection<'_> {
             let limit = if explicit.is_some() { end } else { range.end };
             for index in range.start..limit {
                 check(self.cancel)?;
-                let mut instruction = self.code[index];
+                let instruction = self.code[index];
                 if let Some(action) = self.iteration.and_then(|plan| plan.action(index)) {
                     iteration::project(
                         action,
@@ -356,8 +374,7 @@ impl Projection<'_> {
                 let action = self.groups.and_then(|plan| plan.action(index));
                 let group_result = match action {
                     Some(
-                        Action::RelocateStage { .. }
-                        | Action::Window { .. }
+                        Action::Window { .. }
                         | Action::WideArray { .. }
                         | Action::WideLiteral { .. },
                     ) => None,
@@ -365,32 +382,13 @@ impl Projection<'_> {
                         let tag = u32::from(home);
                         JitSlot::Group(ScalarGroup::Two([tag, tag + 1]), None)
                     }),
-                    Some(Action::Call {
-                        result, managed, ..
-                    }) => {
-                        if let Some(view) = managed {
-                            let Operands::CallDirect { target, .. } = &mut instruction.operands
-                            else {
-                                unreachable!("managed direct view")
-                            };
-                            *target = view.index() as u32;
-                        }
-                        result.map(|start| {
-                            let Operands::CallDirect { target, .. } = instruction.operands else {
-                                unreachable!("verified group call")
-                            };
-                            let layout = self
-                                .program
-                                .groups(FunctionRef::new(target as usize))
-                                .and_then(Groups::result)
-                                .expect("verified call layout");
-                            let root = match self.flow.operands.operations[index].write {
-                                Some(Slot::Root(r)) => Some(u32::from(r)),
-                                _ => None,
-                            };
-                            groups::slot(start, layout, root)
-                        })
-                    }
+                    Some(Action::Call { result, .. }) => result.map(|(start, layout)| {
+                        let root = match self.flow.operands.operations[index].write {
+                            Some(Slot::Root(r)) => Some(u32::from(r)),
+                            _ => None,
+                        };
+                        groups::slot(u32::from(start), layout, root)
+                    }),
                     Some(action) => {
                         self.project_group(index, action, &mut instructions);
                         continue;

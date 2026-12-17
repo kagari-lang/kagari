@@ -66,6 +66,7 @@ use crate::{
             DriveStatus,
             join::{ColdJoin, JoinValue},
         },
+        jit::Reply,
         native::NativeCtx,
     },
 };
@@ -580,7 +581,7 @@ fn native_return_pc_rejects_unset_non_return_and_wide_payload_words() {
             execution
                 .return_from_jit(body, return_pc, [37, 0, 0, 0])
                 .unwrap(),
-            Returned::Scalar(37)
+            Reply::Value(Returned::Scalar(37))
         ));
         assert_eq!(
             body.word_pc(execution.scratch.frames.last().unwrap().pc),

@@ -73,8 +73,11 @@ fn historical_enum_workloads_execute_under_the_compact_heap_quota() {
     ] {
         let entry = program.bind::<(u64,), u64>(name).unwrap();
         let budget = match name {
-            "option_some" | "option_none" | "result_ok" | "result_err_capture"
-            | "result_err_alias" | "result_err_forward" | "user_enum" | "nested_option" => 0,
+            // Empty cases remain immediate. Live full-width payloads
+            // occupy one canonical leaf, with a second for a nested case.
+            "scalar" | "option_none" => 0,
+            "option_some" | "result_ok" | "result_err_capture" | "result_err_alias"
+            | "result_err_forward" | "user_enum" | "nested_option" => 64,
             _ => HEAP,
         };
         let mut runtime = program.runtime(RuntimeLimits {
@@ -246,7 +249,8 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         let other = engine.link(load(&invalid, &cancel), &cancel).unwrap();
         let direct = other.bind::<(i64, bool), i64>("direct").unwrap();
         let mut actor = other.runtime(RuntimeLimits {
-            max_heap_bytes: 0,
+            // Only native component transfers run without a wrapper.
+            max_heap_bytes: if jit { 0 } else { 128 },
             ..Default::default()
         });
         let error = actor.call(direct, (-1, true)).unwrap_err();
@@ -279,7 +283,8 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         let retained = program.bind::<(bool,), i64>("retained").unwrap();
         let prior = program.bind::<(bool,), i64>("prior").unwrap();
         let mut probe = program.runtime(RuntimeLimits {
-            max_heap_bytes: 0,
+            // Only native component transfers run without a wrapper.
+            max_heap_bytes: if jit { 0 } else { 128 },
             ..Default::default()
         });
         for (args, expected) in [
@@ -464,10 +469,17 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         let mut original = run(80);
         assert_eq!(original.call(tracked, (i64::MIN,)).unwrap(), i64::MIN + 13);
         assert_eq!(original.jit_entries() > 0, jit);
-        // Only the closure and Tracker fit. Boxing the argument here
-        // would exhaust this heap before the callee could read self.
+        // Only the closure and Tracker fit. A native component call can
+        // enter at this quota. A VM argument needs its managed wrapper.
         let mut exact = run(48);
-        assert_eq!(exact.call(tracked, (7,)).unwrap(), 20);
+        let check_quota = |result: Result<i64, _>| {
+            if jit {
+                assert_eq!(result.unwrap(), 20);
+            } else {
+                assert_eq!(result.unwrap_err(), RuntimeErrorKind::ResourceLimitExceeded);
+            }
+        };
+        check_quota(exact.call(tracked, (7,)).map_err(|e| e.kind()));
         // The first resume keeps +100, but the new managed helper adds 5.
         publish(&boxed, 100 + 17 + 7 + 5 + 1);
         assert_eq!(record(), 130);
@@ -503,10 +515,15 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(old.call(sample, (8.0,)).unwrap(), 8.0);
         assert_eq!(old.call(prior, (true,)).unwrap(), 23);
         assert_eq!(small.call(stored, (42, false)).unwrap(), 42);
-        assert_eq!(
-            probe.call(direct, (123, true)).unwrap_err().kind(),
-            RuntimeErrorKind::ResourceLimitExceeded
-        );
+        let changed = probe.call(direct, (123, true));
+        if jit {
+            assert_eq!(
+                changed.unwrap_err().kind(),
+                RuntimeErrorKind::ResourceLimitExceeded
+            );
+        } else {
+            assert_eq!(changed.unwrap(), i64::MIN);
+        }
         assert_eq!(old.call(retained, (true,)).unwrap(), -11);
         assert_eq!(old.call(retained, (false,)).unwrap(), i64::MAX);
         let mut middle = program.runtime(Default::default());
@@ -523,7 +540,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(record(), 125);
         assert_eq!(middle.call(last_point, (0,)).unwrap(), -8);
         assert_eq!(captured.call(last_point, (1,)).unwrap(), i64::MIN);
-        assert_eq!(exact.call(tracked, (7,)).unwrap(), 20);
+        check_quota(exact.call(tracked, (7,)).map_err(|e| e.kind()));
         for n in 1..6 {
             assert_eq!(replacement.call(tracked, (-n,)).unwrap(), 23 - n);
         }

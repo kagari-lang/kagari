@@ -43,7 +43,7 @@ use kagari_exec::{
     decode_limits::MAX_INSTRUCTIONS,
     exec_types::{InterfaceTable, PublicItem},
     ids::FunctionRef,
-    layout::{EnumLayout, StructLayout, storage::PackedEnums},
+    layout::{EnumLayout, StructLayout, logical::Applications, storage::PackedEnums},
     native_import::NativeImport,
     statics::StaticDescriptor,
 };
@@ -54,6 +54,7 @@ use kagari_types::{
 use std::{
     collections::{HashMap, HashSet},
     mem,
+    sync::Arc,
 };
 use thiserror::Error;
 
@@ -219,13 +220,23 @@ pub(crate) enum ReferenceFact {
     Array,
 }
 
+/// Short-lived projection inputs. Only native selection touches these
+/// maps. The linker consumes the canonical banks, PCs and root liveness.
+#[derive(Debug)]
+struct NativeInput {
+    flow: flow::VerifiedFlow,
+    decoded: Vec<DecodedInstruction>,
+    iteration: Option<Iteration>,
+}
+
 /// An immutable compact product with independently verified tables and code.
 #[derive(Debug)]
 pub struct VerifiedCompactProgram {
     program: CompactProgram,
     iterations: HashMap<FunctionRef, Iteration>,
     groups: HashMap<FunctionRef, groups::Groups>,
-    managed_views: Vec<FunctionRef>,
+    native_inputs: HashMap<FunctionRef, NativeInput>,
+    pub(crate) applications: Arc<Applications>,
     pub(crate) packed_enums: PackedEnums,
     layouts: Vec<ModuleLayout>,
     decoded: Vec<Vec<DecodedInstruction>>,
@@ -252,9 +263,6 @@ pub struct VerifiedCompactParts {
     pub iterations: HashMap<FunctionRef, Iteration>,
     /// Linked by-value homes and call windows, keyed by verified wire body.
     pub groups: HashMap<FunctionRef, groups::Groups>,
-    /// Additional physical bodies in preparation order, each naming its
-    /// original wire declaration. They never introduce a callable identity.
-    pub managed_views: Vec<FunctionRef>,
     /// Admitted element domains, retained by the owning code lease.
     pub packed_enums: PackedEnums,
     pub layouts: Vec<ModuleLayout>,
@@ -381,6 +389,19 @@ impl VerifiedCompactProgram {
             evidence_digest,
             cancel,
         )?;
+        let applications = Arc::new(
+            Applications::derive(
+                program.modules.iter().flat_map(|m| &m.enumerations),
+                program.functions.iter().flat_map(|body| {
+                    body.refs
+                        .iter()
+                        .map(SlotType::semantic_type)
+                        .chain([&body.signature.result])
+                }),
+                cancel,
+            )
+            .map_err(|_| VerifyError::Cancelled)?,
+        );
         let packed_enums = PackedEnums::derive(product.graph().definitions(), cancel)
             .map_err(|_| VerifyError::Cancelled)?;
         program.update_evidence = evidence;
@@ -388,7 +409,7 @@ impl VerifiedCompactProgram {
         let layouts = program
             .modules
             .iter()
-            .map(|m| ModuleLayout::derive(m, &packed_enums, cancel))
+            .map(|m| ModuleLayout::derive(m, &applications, &packed_enums, cancel))
             .collect::<Result<_, _>>()
             .map_err(|_| VerifyError::Cancelled)?;
         let inline_targets = inline::derive(&program, &owners, &decoded, &closures, &flow, cancel)?;
@@ -399,8 +420,9 @@ impl VerifiedCompactProgram {
             inline_targets,
             iterations: HashMap::new(),
             groups: HashMap::new(),
-            managed_views: Vec::new(),
+            native_inputs: HashMap::new(),
             field_reuses,
+            applications,
             packed_enums,
             layouts,
             program,
@@ -421,14 +443,20 @@ impl VerifiedCompactProgram {
         &self.packed_enums
     }
 
-    /// Execution bodies after binding. Extra views share the original
-    /// declaration but have their own flow, liveness and native projection.
+    /// Each original declaration owns exactly one execution body.
     pub fn body_count(&self) -> usize {
         self.flow.len()
     }
 
     pub(crate) fn flow(&self, id: FunctionRef) -> &flow::VerifiedFlow {
-        &self.flow[id.index()]
+        self.native_inputs
+            .get(&id)
+            .map_or(&self.flow[id.index()], |input| &input.flow)
+    }
+
+    /// Whether native callback liveness can differ from the canonical map.
+    pub fn has_native_placement(&self, id: FunctionRef) -> bool {
+        self.groups.contains_key(&id)
     }
 
     pub(crate) fn groups(&self, id: FunctionRef) -> Option<&groups::Groups> {
@@ -436,7 +464,10 @@ impl VerifiedCompactProgram {
     }
 
     pub(crate) fn iteration(&self, id: FunctionRef) -> Option<&Iteration> {
-        self.iterations.get(&id)
+        self.native_inputs
+            .get(&id)
+            .and_then(|input| input.iteration.as_ref())
+            .or_else(|| self.iterations.get(&id))
     }
 
     pub(crate) fn reused_scalar(&self, id: FunctionRef, read: usize) -> Option<u32> {
@@ -446,7 +477,18 @@ impl VerifiedCompactProgram {
                 (site.function.index(), site.call as usize + 1)
             })
             .ok()?;
-        Some(u32::from(self.field_reuses[index].source))
+        let source = self.field_reuses[index].source;
+        let extra = self.groups(id).map_or(0, |plan| {
+            let prefix = plan
+                .capture_at()
+                .map_or(self.flow[id.index()].inputs[1], u32::from);
+            if u32::from(source) >= prefix {
+                plan.param_words()
+            } else {
+                0
+            }
+        });
+        Some(u32::from(source) + u32::from(extra))
     }
 
     pub(crate) fn reference_fact(&self, id: FunctionRef, pc: u32) -> Option<ReferenceFact> {
@@ -467,7 +509,7 @@ impl VerifiedCompactProgram {
     /// native code and live roots. The installer supplies its admitted Buffer
     /// provider and only those single-range iterator entries whose complete
     /// dependency chain and Iterator.next slot match the official image.
-    /// If both engines can consume groups, `named` additionally identifies
+    /// For native projection, `named` additionally identifies
     /// wire bodies accessible through earlier exported handles or function
     /// values. These keep their declared external calling convention.
     /// The borrow cannot return an owned seal with
@@ -515,7 +557,6 @@ impl VerifiedCompactProgram {
             program: self.program,
             iterations: self.iterations,
             groups: self.groups,
-            managed_views: self.managed_views,
             packed_enums: self.packed_enums,
             layouts: self.layouts,
             decoded: self.decoded,
@@ -547,12 +588,17 @@ impl VerifiedCompactProgram {
 
     /// Read a body by its program-wide function ID.
     pub fn function(&self, function: FunctionRef) -> Option<&CompactFunction> {
-        let index = function.index();
-        let functions = &self.program.functions;
-        if index < functions.len() {
-            return functions.get(index);
-        }
-        functions.get(self.managed_views.get(index - functions.len())?.index())
+        self.program.functions.get(function.index())
+    }
+
+    pub(crate) fn native_instructions(
+        &self,
+        function: FunctionRef,
+    ) -> Option<&[DecodedInstruction]> {
+        self.native_inputs
+            .get(&function)
+            .map(|input| input.decoded.as_slice())
+            .or_else(|| self.instructions(function))
     }
 
     /// Instructions in word-PC order, excluding prefix and extension words.

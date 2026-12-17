@@ -6,6 +6,7 @@ use kagari_exec::{
     abi::representation::{SlotBank, opaque_storage_reference},
     declarations::native::is_buffer_declaration,
     layout::{
+        logical::Applications,
         storage::{PackedEnum, PackedEnums},
         transport::WideEnum,
     },
@@ -44,52 +45,57 @@ impl EnumStorage {
     // A conditional payload must remain boxed until the linker proves
     // that the installation owns the exact non-null storage carrier.
     fn candidate<'a>(
-        variants: impl Iterator<Item = &'a [Ty]>,
+        variants: impl Iterator<Item = impl IntoIterator<Item = &'a Ty>>,
         packed: &PackedEnums,
     ) -> (Self, Option<u8>) {
         let mut storage = None;
         let mut buffer = None;
         for (index, payload) in variants.enumerate() {
-            match payload {
-                [] => {}
-                [ty] if storage.is_none()
-                    && let Ok(tag) = u16::try_from(index)
-                    && let Some(child) = packed.layout(ty) =>
+            let mut fields = payload.into_iter();
+            match (fields.next(), fields.next()) {
+                (None, None) => {}
+                (Some(ty), None)
+                    if storage.is_none()
+                        && let Ok(tag) = u16::try_from(index)
+                        && let Some(child) = packed.layout(ty) =>
                 {
                     storage = Some(Self::Nested { tag, child });
                 }
                 // Exec's opaque_storage_reference relies on every direct
                 // payload excluding both Host proxies and transparent tuples.
-                [ty] if storage.is_none()
-                    && matches!(ty.kind(), TyKind::Struct(_) | TyKind::Array(_))
-                    && index < usize::from(u8::MAX) =>
+                (Some(ty), None)
+                    if storage.is_none()
+                        && matches!(ty.kind(), TyKind::Struct(_) | TyKind::Array(_))
+                        && index < usize::from(u8::MAX) =>
                 {
                     storage = Some(Self::Direct(index as u8))
                 }
-                [ty] if storage.is_none()
-                    && index < usize::from(u8::MAX)
-                    && matches!(ty.kind(), TyKind::NativeObject(item)
+                (Some(ty), None)
+                    if storage.is_none()
+                        && index < usize::from(u8::MAX)
+                        && matches!(ty.kind(), TyKind::NativeObject(item)
                         if is_buffer_declaration(&item.declaration)
                             && item.arguments.len() == 1 && item.associated_types.is_empty()) =>
                 {
                     storage = Some(Self::Boxed);
                     buffer = Some(index as u8);
                 }
-                [ty] if matches!(storage, None | Some(Self::Scalar))
-                    && matches!(
-                        ty.kind(),
-                        TyKind::Builtin(
-                            BuiltinType::Unit
-                                | BuiltinType::Bool
-                                | BuiltinType::Char
-                                | BuiltinType::I8
-                                | BuiltinType::I16
-                                | BuiltinType::I32
-                                | BuiltinType::U8
-                                | BuiltinType::U16
-                                | BuiltinType::U32
-                        )
-                    ) =>
+                (Some(ty), None)
+                    if matches!(storage, None | Some(Self::Scalar))
+                        && matches!(
+                            ty.kind(),
+                            TyKind::Builtin(
+                                BuiltinType::Unit
+                                    | BuiltinType::Bool
+                                    | BuiltinType::Char
+                                    | BuiltinType::I8
+                                    | BuiltinType::I16
+                                    | BuiltinType::I32
+                                    | BuiltinType::U8
+                                    | BuiltinType::U16
+                                    | BuiltinType::U32
+                            )
+                        ) =>
                 {
                     storage = Some(Self::Scalar)
                 }
@@ -297,6 +303,7 @@ pub struct ModuleLayout {
 impl ModuleLayout {
     pub(super) fn derive(
         module: &CompactModule,
+        applications: &Applications,
         packed: &PackedEnums,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
@@ -313,15 +320,19 @@ impl ModuleLayout {
         let mut enums = Vec::with_capacity(module.enumerations.len());
         for layout in &module.enumerations {
             cancel.check()?;
-            let mut variants = Vec::with_capacity(layout.variants.len());
-            for variant in &layout.variants {
+            let value = applications
+                .get(&layout.application())
+                .expect("verified application");
+            let mut variants = Vec::with_capacity(value.cases.len());
+            let payloads = value
+                .cases
+                .iter()
+                .map(|case| case.fields.iter().map(|field| &field.ty));
+            for fields in payloads.clone() {
                 cancel.check()?;
-                variants.push(TailPlan::new(variant.payload.iter(), cancel)?);
+                variants.push(TailPlan::new(fields, cancel)?);
             }
-            let (storage, buffer) = EnumStorage::candidate(
-                layout.variants.iter().map(|v| v.payload.as_slice()),
-                packed,
-            );
+            let (storage, buffer) = EnumStorage::candidate(payloads, packed);
             enums.push(EnumPlan {
                 variants,
                 storage,

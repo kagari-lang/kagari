@@ -9,8 +9,8 @@ use super::check_cancel;
 use crate::diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
-    jit::{JitBlock, JitBody, JitInstruction, JumpKind, PollSite, ScalarTerminator},
+    abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
+    jit::{InlineArgs, JitBlock, JitBody, JitInstruction, JumpKind, PollSite, ScalarTerminator},
 };
 use std::{collections::BTreeMap, mem::size_of};
 
@@ -36,7 +36,7 @@ impl Default for OptConfig {
 
 /// Polls precede a script transfer or live on one specific taken edge.
 /// Runtime calls perform their own check. A bypass must emit the same poll.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Poll {
     Call(usize),
     Jump(usize),
@@ -186,18 +186,62 @@ fn invalid(message: impl Into<String>) -> BackendCompileError {
     }
 }
 
+/// Estimate the owned snapshot, including variable-length operands. Shared
+/// declaration types, layout tables and recovery maps are borrowed through Arc.
 fn footprint(body: &JitBody) -> (usize, usize) {
-    let mut units = body.blocks.len() + body.ssa.homes.len() + body.ssa.operands.len();
-    let mut bytes = body.blocks.len() * size_of::<JitBlock>()
+    let mut units = body.blocks.len()
+        + body.ssa.homes.len()
+        + body.ssa.operands.len()
+        + body.slots.len()
+        + body.refs.len()
+        + body.ssa.joins.len();
+    let mut bytes = body.blocks.capacity() * size_of::<JitBlock>()
         + body.ssa.homes.len() * 32
-        + body.ssa.operands.len() * 4;
+        + size_of_val(&*body.ssa.operands)
+        + body.slots.capacity() * size_of::<ValueType>()
+        + size_of_val(&*body.refs)
+        + size_of_val(&*body.ssa.joins);
+    if let Some(roots) = &body.ssa.local_roots {
+        bytes += size_of_val(&*roots.usage);
+    }
     for block in &body.blocks {
         units += block.instructions.len() + block.terminator.successors().count();
-        bytes += block.instructions.len() * (size_of::<JitInstruction>() + 64);
+        bytes += block.instructions.capacity() * size_of::<JitInstruction>()
+            + block.instructions.len() * 64;
+        for op in &block.instructions {
+            bytes += match op {
+                JitInstruction::Allocate(site) => size_of_val(&**site),
+                JitInstruction::Direct(call) => size_of_val(&**call),
+                JitInstruction::Dispatch(group) => {
+                    units += group.arms.len();
+                    size_of_val(&**group) + size_of_val(&*group.arms)
+                }
+                JitInstruction::Inline(call) => {
+                    let mut extra = size_of_val(&**call);
+                    if let InlineArgs::Banks(banks) = &call.args {
+                        units += banks.types.len();
+                        extra += size_of_val(&**banks) + size_of_val(&*banks.types);
+                    }
+                    extra
+                }
+                _ => 0,
+            };
+        }
+        match &block.terminator {
+            ScalarTerminator::Switch { cases, .. } => {
+                bytes += cases.capacity() * size_of::<(u64, usize)>()
+            }
+            ScalarTerminator::Select(table) => {
+                units += table.values.len();
+                bytes += size_of_val(&**table) + size_of_val(&*table.values);
+            }
+            _ => {}
+        }
     }
     for join in &body.ssa.joins {
-        units += join.input_count();
-        bytes += (join.input_count() + join.predecessors().len() + join.columns().len()) * 4;
+        let len = join.input_count() + join.predecessors().len() + join.columns().len();
+        units += len;
+        bytes += len * 4;
     }
     (units, bytes)
 }

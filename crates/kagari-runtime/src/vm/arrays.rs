@@ -1,16 +1,13 @@
 use std::slice;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::{
-    Opcode,
-    read::{Dispatch, PreparedInstruction},
-};
+use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
 use kagari_exec::{
     abi::representation::SlotBank,
     heap::ArrayKind,
     layout::{
         storage::ArrayStorage,
-        transport::{GroupLayout, WideEnum},
+        transport::{GroupLayout, ScalarGroup, WideEnum},
     },
 };
 use kagari_types::ty::{Ty, TyKind};
@@ -26,10 +23,9 @@ use crate::{
 
 use super::{
     Argument, CallFrame, Execution, Fault, Returned, TypedRoot, Value, Vm,
+    aggregate::value::Components,
     aggregate::{ReflectionAccessError, check_reflection_type, read_field},
-    check_execution_cancel,
-    group::GroupValue,
-    poll_with,
+    check_execution_cancel, poll_with,
     scratch::Registers,
 };
 
@@ -300,13 +296,8 @@ impl Execution<'_> {
         let count = u32::try_from(self.scratch.scalars[scalars + count as usize])
             .map_err(|_| Fault::ArrayTooLong)?;
         let storage = self.body(frame).array_storage(dst);
-        let value = match instruction.dispatch {
-            Dispatch::GroupArray => {
-                let first = scalars + src as usize;
-                let pair = [self.scratch.scalars[first], self.scratch.scalars[first + 1]];
-                ArrayInit::RepeatWide(pair, count)
-            }
-            Dispatch::Word(Opcode::ArrayRepeatRef) => {
+        let value = match instruction.opcode() {
+            Opcode::ArrayRepeatRef => {
                 let value = self.scratch.refs[refs + src as usize];
                 self.reject_host_storage(&[value])?;
                 match self.array_ref_input(value, storage, Fault::from)? {
@@ -319,13 +310,32 @@ impl Execution<'_> {
                     }
                 }
             }
-            Dispatch::Word(Opcode::ArrayRepeatScalar) => ArrayInit::RepeatScalar(
+            Opcode::ArrayRepeatScalar => ArrayInit::RepeatScalar(
                 storage.physical(),
                 self.scratch.scalars[scalars + src as usize],
                 count,
             ),
             _ => unreachable!("verified array repeat"),
         };
+        self.repeat(frame, dst, value)
+    }
+
+    pub(super) fn repeat_wide(
+        &mut self,
+        frame: CallFrame,
+        instruction: &PreparedInstruction,
+        home: u32,
+    ) -> Result<(), Fault> {
+        let scalars = frame.scalar_base as usize;
+        let first = scalars + home as usize;
+        let count = u32::try_from(self.scratch.scalars[scalars + instruction.c() as usize])
+            .map_err(|_| Fault::ArrayTooLong)?;
+        let pair = [self.scratch.scalars[first], self.scratch.scalars[first + 1]];
+        self.repeat(frame, instruction.a(), ArrayInit::RepeatWide(pair, count))
+    }
+
+    fn repeat(&mut self, frame: CallFrame, dst: u32, value: ArrayInit<'_>) -> Result<(), Fault> {
+        let refs = frame.ref_base as usize;
         // SAFETY: a reference input stays in its verified frame local through
         // the poll, even when the instruction has a zero count. Checked ingress
         // and the literal pool establish the edge's ownership.
@@ -388,7 +398,7 @@ impl Execution<'_> {
         if !layout.valid(pair) {
             return Err(Fault::InvalidAggregateLayout);
         }
-        self.box_group(GroupLayout::Enum(layout), GroupValue::Pair(pair))
+        self.materialize(GroupLayout::Enum(layout), Components::pair(pair))
     }
 
     /// Encode a rooted, admitted input before the first write or shift.
@@ -400,7 +410,8 @@ impl Execution<'_> {
         fault: fn(GcError) -> Fault,
     ) -> Result<ArrayValue, Fault> {
         if let Some(layout) = storage.wide() {
-            let GroupValue::Pair(pair) = self.split_group(GroupLayout::Enum(layout), child)? else {
+            let ScalarGroup::Two(pair) = self.components(GroupLayout::Enum(layout), child)?.words
+            else {
                 return Err(Fault::InvalidAggregateLayout);
             };
             return ArrayValue::wide(pair).map_err(fault);
@@ -459,7 +470,6 @@ impl Execution<'_> {
                 return unsafe { self.write_array_ref(array, index, edge, storage) };
             }
             Returned::Scalar(bits) => unsafe { self.heap.array_set_scalar(array, index, bits) },
-            Returned::Group(_) => return Err(Fault::InvalidAggregateLayout),
             Returned::Unit => unreachable!("Unit occupies a zero scalar slot"),
         }
         .map_err(array_fault)
@@ -474,10 +484,11 @@ impl Registers<'_> {
         &mut self,
         heap: &mut GcHeap,
         instruction: &PreparedInstruction,
+        home: u32,
     ) -> Result<(), Fault> {
         let array = self.refs[instruction.a() as usize];
         let index = tail_index(self.scalars[instruction.b() as usize])?;
-        let first = instruction.c() as usize;
+        let first = home as usize;
         let pair = &mut self.scalars[first..first + 2];
         // SAFETY: the verified receiver is live. Both operations check bounds
         // before commit and neither can collect or retain a payload address.

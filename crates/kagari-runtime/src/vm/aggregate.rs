@@ -1,3 +1,4 @@
+pub(super) mod value;
 mod wide;
 
 use std::slice;
@@ -5,10 +6,7 @@ use std::slice;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     verify::layout::StoredField,
-    word::{
-        Opcode,
-        read::{Dispatch, PreparedInstruction},
-    },
+    word::{Opcode, read::PreparedInstruction},
 };
 use kagari_exec::abi::representation::SlotBank;
 use kagari_types::{
@@ -379,7 +377,6 @@ impl Execution<'_> {
                 match unsafe { read_field(self.heap, receiver, tag, bank, offset) }? {
                     Returned::Ref(value) => self.scratch.refs[ref_base + dst] = value,
                     Returned::Scalar(value) => self.scratch.scalars[scalar_base + dst] = value,
-                    Returned::Group(_) => return Err(Fault::InvalidAggregateLayout),
                     Returned::Unit => unreachable!("fields always have a bank slot"),
                 }
             }
@@ -463,7 +460,6 @@ impl Execution<'_> {
                 unsafe { self.heap.set_ref(parent, offset, child) }?;
             }
             Returned::Scalar(bits) => unsafe { self.heap.set_scalar(parent, offset, bits) }?,
-            Returned::Group(_) => return Err(Fault::InvalidAggregateLayout),
             Returned::Unit => unreachable!("tail elements always have a bank slot"),
         }
         Ok(())
@@ -511,7 +507,7 @@ pub(super) unsafe fn check_variant(
 }
 
 #[inline]
-fn require_variant(expected: u16, actual: u16) -> Result<(), Fault> {
+pub(super) fn require_variant(expected: u16, actual: u16) -> Result<(), Fault> {
     if actual != expected {
         return Err(Fault::WrongEnumVariant { expected, actual });
     }
@@ -608,81 +604,6 @@ fn publish_tail(refs: &mut [GcSlot], outgoing: usize, dst: usize, object: GcSlot
 }
 
 impl Registers<'_> {
-    /// Snapshot the active payload before publishing the tag. Inactive
-    /// fields occupy zero words in the outgoing bank and clear every home.
-    #[inline]
-    pub(super) fn make_group(&mut self, instruction: &PreparedInstruction) {
-        let dst = instruction.a() as usize;
-        let src = instruction.b() as usize;
-        let tag = u64::from(instruction.c());
-        let flags = instruction.index();
-        if flags & 4 == 0 {
-            let bits = if flags == 0 { 0 } else { self.scalars[src] };
-            self.scalars[dst..dst + 2].copy_from_slice(&[tag, bits]);
-        } else {
-            let [inner, bits] = match flags & 3 {
-                0 => [0, 0],
-                1 => [0, self.scalars[src]],
-                _ => [self.scalars[src], self.scalars[src + 1]],
-            };
-            self.scalars[dst..dst + 3].copy_from_slice(&[tag, inner, bits]);
-        }
-    }
-
-    /// The verifier admits a sole staged struct or a scalar payload.
-    /// Publish the active component before retiring its exact staging home.
-    #[inline]
-    pub(super) fn make_mixed(&mut self, instruction: &PreparedInstruction) {
-        let dst = instruction.a() as usize;
-        let src = instruction.b() as usize;
-        let root = usize::from(instruction.index() as u16);
-        let scalar = instruction.index() >> 16 != 0;
-        let (bits, edge) = if scalar {
-            (self.scalars[src], GcSlot::NULL)
-        } else {
-            (0, self.refs[src])
-        };
-        self.scalars[dst..dst + 2].copy_from_slice(&[u64::from(instruction.c()), bits]);
-        self.refs[root] = edge;
-        if !scalar {
-            self.refs[src] = GcSlot::NULL;
-        }
-    }
-
-    #[inline]
-    pub(super) fn copy_mixed(&mut self, instruction: &PreparedInstruction) {
-        let src = instruction.b() as usize;
-        let from = (instruction.index() >> 16) as usize;
-        let to = usize::from(instruction.index() as u16);
-        self.scalars.copy_within(
-            src..src + instruction.c() as usize,
-            instruction.a() as usize,
-        );
-        self.refs[to] = self.refs[from];
-        if instruction.dispatch == Dispatch::MixedTuple {
-            // Construction consumes the sole staged root. Moves and
-            // argument snapshots leave their sources available to aliases.
-            self.refs[from] = GcSlot::NULL;
-        }
-    }
-
-    /// A failed native or interpreted check preserves every destination.
-    #[inline]
-    pub(super) fn group_payload(&mut self, instruction: &PreparedInstruction) -> Result<(), Fault> {
-        let src = instruction.a() as usize;
-        let actual = u16::try_from(self.scalars[src]).map_err(|_| Fault::InvalidAggregateLayout)?;
-        require_variant(instruction.c() as u16, actual)?;
-        let dst = instruction.b() as usize;
-        if instruction.dispatch == Dispatch::GroupRoot {
-            self.refs[dst] = self.refs[instruction.index() as usize];
-        } else if instruction.index() != 0 {
-            self.scalars[dst] = self.scalars[src + instruction.index() as usize];
-        } else {
-            self.scalars.copy_within(src + 1..src + 3, dst);
-        }
-        Ok(())
-    }
-
     /// A miss leaves the registers intact for the original effect and PC.
     #[inline]
     pub(super) fn try_make_enum(

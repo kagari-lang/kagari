@@ -49,7 +49,14 @@ impl CallFrame {
     pub(super) fn retire(&mut self, body: &PreparedFunc, refs: &mut [GcSlot]) {
         let site = self.destination & SITE;
         self.destination &= !SITE;
-        let Some(roots) = &body.local_roots else {
+        let roots = if self.native_window()
+            && let Some(layout) = &body.boundary
+        {
+            &layout.roots
+        } else {
+            &body.local_roots
+        };
+        let Some(roots) = roots else {
             return;
         };
         if site == 0 {

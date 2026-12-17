@@ -4,8 +4,13 @@
 use crate::jit_metrics;
 use std::ffi::c_void;
 
-use kagari_bytecode::word::{Opcode, read::Dispatch};
+use crate::{
+    code::{ClosureTarget, aggregate::AggregateSite},
+    vm::aggregate::{TailAllocation, require_variant},
+};
+use kagari_bytecode::{verify::groups::Action, word::Opcode};
 use kagari_exec::abi::native_call::JIT_STATUS_OK;
+use kagari_exec::abi::representation::SlotBank;
 
 use crate::vm::{
     Execution, Fault, FaultOrigin, dispatch::FrameEffect, jit::Invocation, roots::RootSite,
@@ -27,7 +32,7 @@ impl Execution<'_> {
         let lease = self.frame_lease(frame).clone();
         let body = lease.body(frame.body).expect("admitted native effect body");
         let frame = self.publish_site(body.exec_pc(pc), RootSite::Inputs);
-        let instruction = *body.record(frame.pc);
+        let (instruction, transfer) = body.native_site(frame.pc);
         #[cfg(feature = "jit-dump")]
         jit_metrics::helper(
             lease.image_id(),
@@ -35,31 +40,88 @@ impl Execution<'_> {
             pc,
             instruction.opcode(),
         );
-        match instruction.dispatch {
-            Dispatch::GroupPayload | Dispatch::GroupRoot => {
-                return self.scratch.registers(frame).group_payload(&instruction);
+        match transfer {
+            Some(
+                action @ (Action::Payload { src, tag, .. } | Action::RootPayload { src, tag, .. }),
+            ) => {
+                let regs = self.scratch.registers(frame);
+                let actual = u16::try_from(regs.scalars[src as usize])
+                    .map_err(|_| Fault::InvalidAggregateLayout)?;
+                require_variant(tag, actual)?;
+                match action {
+                    Action::RootPayload { root, dst, .. } => {
+                        regs.refs[dst as usize] = regs.refs[root as usize]
+                    }
+                    Action::Payload {
+                        offset, dst, width, ..
+                    } => {
+                        let first = src as usize + usize::from(offset);
+                        regs.scalars
+                            .copy_within(first..first + usize::from(width), dst as usize);
+                    }
+                    _ => unreachable!(),
+                }
+                return Ok(());
             }
-            Dispatch::GroupField => {
+            Some(Action::WideField { home, offset }) => {
+                return self.scratch.registers(frame).wide_field(
+                    self.heap,
+                    &instruction,
+                    home,
+                    offset,
+                );
+            }
+            Some(Action::WideArray { home }) if instruction.opcode() == Opcode::ArrayRepeatRef => {
+                return self.repeat_wide(frame, &instruction, home);
+            }
+            Some(Action::WideArray { home }) => {
                 return self
                     .scratch
                     .registers(frame)
-                    .wide_field(self.heap, &instruction);
+                    .wide_access(self.heap, &instruction, home);
             }
-            Dispatch::GroupArrayGet | Dispatch::GroupArraySet => {
-                return self
-                    .scratch
-                    .registers(frame)
-                    .wide_access(self.heap, &instruction);
+            Some(Action::WideLiteral { base }) => {
+                return self.make_array(
+                    frame,
+                    instruction.a(),
+                    base.into(),
+                    instruction.extension().bits(),
+                    SlotBank::Scalar,
+                );
             }
-            Dispatch::GroupMake
-            | Dispatch::GroupCopy
-            | Dispatch::GroupTag
-            | Dispatch::MixedMake
-            | Dispatch::MixedCopy
-            | Dispatch::MixedTuple => {
-                return Err(Fault::InvalidEntry);
+            Some(Action::Window { base, keep_refs }) => {
+                let bases = [if keep_refs { instruction.a() } else { 0 }, base.into()];
+                let ext = instruction.extension();
+                match instruction.opcode() {
+                    Opcode::MakeStruct => {
+                        let AggregateSite::Mapped(storage) = body.aggregate_site(ext.bits()) else {
+                            return Err(Fault::InvalidEntry);
+                        };
+                        let object = self.construct_tail(
+                            frame,
+                            bases,
+                            TailAllocation::Struct(body.epoch()),
+                            storage.counts,
+                        )?;
+                        self.publish_tail(frame, instruction.c(), object);
+                        return Ok(());
+                    }
+                    Opcode::MakeClosure => {
+                        return self.make_closure(
+                            frame,
+                            instruction.c(),
+                            bases,
+                            ClosureTarget::decode(ext.function_target()),
+                        );
+                    }
+                    _ => return Err(Fault::InvalidEntry),
+                }
             }
-            _ => {}
+            Some(Action::Cell { home, layout }) => {
+                return self.scalar_cell(frame, &instruction, home, layout.width());
+            }
+            Some(_) => return Err(Fault::InvalidEntry),
+            None => {}
         }
         let ref_base = frame.ref_base as usize;
         let r = |slot: u32| ref_base + slot as usize;
@@ -93,7 +155,10 @@ impl Execution<'_> {
             _ => {
                 // Projected effects complete in this frame. Calls and the
                 // retryable static access use their own continuation paths.
-                if !matches!(self.dispatch_effect(frame, body)?, FrameEffect::Continue) {
+                if !matches!(
+                    self.execute_effect(frame, body, &instruction)?,
+                    FrameEffect::Continue
+                ) {
                     return Err(Fault::InvalidEntry);
                 }
             }

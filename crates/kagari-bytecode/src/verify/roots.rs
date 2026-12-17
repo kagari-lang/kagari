@@ -186,7 +186,7 @@ impl VerifiedCompactProgram {
             return Ok(None);
         };
         let facts = derive(
-            self.flow(id),
+            &self.flow[id.index()],
             &self.decoded[id.index()],
             body.refs.len(),
             false,

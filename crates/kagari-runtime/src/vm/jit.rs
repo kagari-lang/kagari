@@ -1,5 +1,6 @@
 //! Enter native bodies after Compact admission. Helpers borrow execution only
 //! for the duration of each synchronous transition.
+mod boundary;
 mod call;
 mod direct;
 mod effect;
@@ -60,9 +61,14 @@ use crate::{
 };
 
 use super::{
-    Execution, Fault, FaultOrigin, Location, Returned, Vm, group::GroupValue, text::compare_utf8,
-    valid_scalar,
+    Execution, Fault, FaultOrigin, Location, Returned, Vm, aggregate::value::Components,
+    text::compare_utf8, valid_scalar,
 };
+
+pub(super) enum Reply {
+    Value(Returned),
+    Components(Components),
+}
 
 // Leave room for the Rust helper/GC chain even when generated code fills its
 // entire measured frame. Each reentry probes the actual remaining thread stack.
@@ -212,6 +218,27 @@ impl Execution<'_> {
         &mut self,
         fault_origin: &mut FaultOrigin,
     ) -> Result<Option<Returned>, Fault> {
+        let Some(reply) = self.invoke_machine_entry(fault_origin)? else {
+            return Ok(None);
+        };
+        let value = match reply {
+            Reply::Value(value) => value,
+            Reply::Components(parts) => {
+                let frame = *self.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
+                let shape = self
+                    .body(frame)
+                    .native_result()
+                    .ok_or(Fault::InvalidEntry)?;
+                Returned::Ref(self.materialize(shape, parts)?)
+            }
+        };
+        Ok(Some(value))
+    }
+
+    fn invoke_machine_entry(
+        &mut self,
+        fault_origin: &mut FaultOrigin,
+    ) -> Result<Option<Reply>, Fault> {
         let frame = *self.scratch.frames.last().expect("admitted frame");
         // Keep the exact owner local so the selected code remains borrowed
         // across helpers without a second lookup in the publication table.
@@ -254,8 +281,9 @@ impl Execution<'_> {
             .unwrap_or_default()
             .saturating_sub(native.stack_bytes())
             .saturating_sub(2 * POLL_STACK_MARGIN);
+        self.enter_native_window(frame, body)?;
         let ref_out = frame.ref_base as usize + body.local_refs;
-        let outgoing_base = frame.scalar_base as usize + body.local_scalars;
+        let outgoing_base = frame.scalar_base as usize + body.native_locals();
         let constants = body.constants_ptr();
         let constant_owner = body.constant_owner();
         let state = self.native.as_mut().expect("synchronous native activation");
@@ -440,8 +468,8 @@ impl Execution<'_> {
         body: &PreparedFunc,
         pc: usize,
         result: [u64; 4],
-    ) -> Result<Returned, Fault> {
-        if let Some(shape) = body.group_result()
+    ) -> Result<Reply, Fault> {
+        if let Some(shape) = body.native_result()
             && (result[shape.width()] != shape.marker()
                 || result[shape.width() + 1..].iter().any(|&word| word != 0))
         {
@@ -457,32 +485,34 @@ impl Execution<'_> {
         body: &PreparedFunc,
         pc: usize,
         result: &[u64],
-    ) -> Result<Returned, Fault> {
+    ) -> Result<Reply, Fault> {
         let Some((site, instruction)) = body.checked_instruction(pc) else {
             return Err(Fault::InvalidEntry);
         };
-        if let Some(shape) = body.group_result() {
+        if let Some(shape) = body.native_result() {
             let Some(&frame) = self.scratch.frames.last() else {
                 return Err(Fault::InvalidEntry);
             };
-            if instruction.dispatch != Dispatch::ReturnGroup || !ptr::eq(self.body(frame), body) {
+            if instruction.dispatch != Dispatch::Word(Opcode::ReturnRef)
+                || !ptr::eq(self.body(frame), body)
+            {
                 return Err(Fault::InvalidEntry);
             }
             debug_assert!(body.symbols.origin(pc).is_some());
-            let result = GroupValue::read(shape, result, || {
-                self.scratch.refs[frame.ref_base as usize + instruction.b() as usize]
+            let result = Components::read(shape, result, || {
+                self.scratch.refs[frame.ref_base as usize + instruction.a() as usize]
             })
             .ok_or(Fault::InvalidEntry)?;
             // SAFETY: a successful entry must publish a live same-actor
             // root in the verified bank, never a pointer in the scalar reply.
-            if let Some(root) = result.root()
+            if let Some(root) = result.root
                 && !root.is_null()
                 && unsafe { self.heap.struct_tag(root) }.is_none()
             {
                 return Err(Fault::InvalidEntry);
             }
             self.publish_pc(site);
-            return Ok(Returned::Group(result));
+            return Ok(Reply::Components(result));
         }
         let result = result[0];
         let ty = &body.signature.result;
@@ -493,9 +523,7 @@ impl Execution<'_> {
         } else {
             Opcode::ReturnScalar
         };
-        if instruction.dispatch != Dispatch::Word(expected)
-            && !(expected == Opcode::ReturnRef && instruction.dispatch == Dispatch::ReturnEmpty)
-        {
+        if instruction.dispatch != Dispatch::Word(expected) {
             return Err(Fault::InvalidEntry);
         }
         // Verification requires an origin at every Return. An exact start
@@ -505,21 +533,18 @@ impl Execution<'_> {
         frame.pc = site;
         if expected == Opcode::ReturnRef {
             let slot = self.scratch.refs[frame.ref_base as usize + instruction.a() as usize];
-            if instruction.dispatch == Dispatch::ReturnEmpty
-                && Some(slot) != GcSlot::inline_enum(instruction.b() as u16, None)
-            {
-                return Err(Fault::InvalidEntry);
-            }
-            return Ok(Returned::Ref(slot));
+            return Ok(Reply::Value(Returned::Ref(slot)));
         }
         if !valid_scalar(ty, result) {
             return Err(Fault::InvalidEntry);
         }
-        Ok(if matches!(ty.kind(), TyKind::Builtin(BuiltinType::Unit)) {
-            Returned::Unit
-        } else {
-            Returned::Scalar(result)
-        })
+        Ok(Reply::Value(
+            if matches!(ty.kind(), TyKind::Builtin(BuiltinType::Unit)) {
+                Returned::Unit
+            } else {
+                Returned::Scalar(result)
+            },
+        ))
     }
 
     /// The physical caller owns the call PC, even in a retained body.
@@ -630,7 +655,7 @@ impl Execution<'_> {
         debug_assert_eq!(banks.pending, 0);
         banks.static_roots = self.heap.static_root_bank().cast();
         let frame = *self.scratch.frames.last().expect("admitted native frame");
-        let outgoing = frame.scalar_base as usize + self.body(frame).local_scalars;
+        let outgoing = frame.scalar_base as usize + self.body(frame).native_locals();
         let scratch = &mut *self.scratch;
         // Keep one PC per spare frame at the high end of the allocation.
         // Only Runtime needs to know the size or layout of CallFrame.
@@ -886,16 +911,21 @@ unsafe extern "C" fn native_call(
         // SAFETY: this PC identifies the verified caller's live scalar window.
         match unsafe { execution.call_from_jit(pc, args, origin) }? {
             None => Ok(JIT_STATUS_TAIL),
-            Some(Returned::Unit | Returned::Ref(_)) => Ok(JIT_STATUS_OK),
-            Some(Returned::Scalar(bits)) => {
+            Some(Reply::Value(Returned::Unit | Returned::Ref(_))) => Ok(JIT_STATUS_OK),
+            Some(Reply::Value(Returned::Scalar(bits))) => {
                 // SAFETY: successful scalar calls publish to this disjoint slot.
                 unsafe { out.write(bits) };
                 Ok(JIT_STATUS_OK)
             }
-            Some(Returned::Group(words)) => {
+            Some(Reply::Components(words)) => {
                 // SAFETY: the selected call site, including a grouped Buffer
                 // read, owns a disjoint result area of the selected width.
-                unsafe { out.copy_from_nonoverlapping(words.as_slice().as_ptr(), words.width()) };
+                unsafe {
+                    out.copy_from_nonoverlapping(
+                        words.words.as_slice().as_ptr(),
+                        words.words.width(),
+                    )
+                };
                 Ok(JIT_STATUS_OK)
             }
         }

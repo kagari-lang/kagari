@@ -7,10 +7,7 @@ use kagari_bytecode::{
     program::{DebugLocal, Origin},
     word::Opcode,
 };
-use kagari_exec::{
-    abi::representation::SlotBank, exec_types::ConcreteFunctionIdentity,
-    layout::transport::GroupLayout,
-};
+use kagari_exec::{abi::representation::SlotBank, exec_types::ConcreteFunctionIdentity};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -23,7 +20,6 @@ use crate::{
 
 use super::{
     CallFrame, Execution, ExecutionError, Fault, Location, TypedRoot, Value, driver::TaskHandle,
-    group::GroupValue,
 };
 
 pub(crate) type Observer<'a> = dyn FnMut(&mut DebugPoint<'_, '_>) + 'a;
@@ -134,22 +130,6 @@ impl DebugPoint<'_, '_> {
         };
         let slot = usize::from(local.slot);
         let ty = binding.ty.clone();
-        if let Some((home, shape)) = binding.group {
-            let base = frame.scalar_base as usize + usize::from(home);
-            let words = GroupValue::read(shape, &self.execution.scratch.scalars[base..], || {
-                self.execution.scratch.refs[frame.ref_base as usize + slot]
-            })
-            .ok_or(Fault::InvalidAggregateLayout)?;
-            if let Some(root) = words.root()
-                && !root.is_null()
-                && !self
-                    .execution
-                    .check_parkable(slice::from_ref(&root), true)?
-            {
-                return Ok(WatchValue::UNAVAILABLE);
-            }
-            return self.execution.watch_group(ty, shape, words);
-        }
         match local.bank {
             SlotBank::Scalar => Ok(WatchValue::scalar_value(
                 ty,
@@ -181,21 +161,6 @@ impl DebugPoint<'_, '_> {
             .rev()
             .nth(depth)
             .copied()
-    }
-}
-
-impl Execution<'_> {
-    /// The live frame or parked chain roots all active components
-    /// through materialization. Only this observer owns the new snapshot.
-    pub(super) fn watch_group(
-        &mut self,
-        ty: Ty,
-        shape: GroupLayout,
-        words: GroupValue,
-    ) -> Result<WatchValue, Fault> {
-        let value = self.box_group(shape, words)?;
-        // SAFETY: no execution or collection before registration.
-        Ok(WatchValue::reference(ty, unsafe { self.heap.root(value) }?))
     }
 }
 

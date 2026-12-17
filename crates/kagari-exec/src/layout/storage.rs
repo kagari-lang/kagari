@@ -2,7 +2,7 @@
 //! vacancy. Immediate enums expand a single tag into a scalar interval.
 //! A full-width integer instead keeps every payload bit beside its tag.
 //! No object address or product-local type number participates in encoding.
-use super::transport::WideEnum;
+use super::{logical::States, transport::WideEnum};
 use crate::{
     abi::representation::valid_scalar_bits,
     declarations::{TypeDef, TypeDefKind},
@@ -25,7 +25,7 @@ pub const SURROGATE_COUNT: u32 = 0x800;
 pub enum Domain {
     Bool,
     Char,
-    /// Inclusive upper bound on a nested enum's dense ordinal.
+    /// Inclusive upper bound on an unsigned scalar or dense child ordinal.
     Rank(u32),
 }
 
@@ -201,39 +201,84 @@ impl PackedEnums {
 
     /// Physical storage of a verified fixed array or sealed Buffer element.
     pub fn array(&self, element: &Ty) -> ArrayStorage {
-        self.storage(element)
-            .unwrap_or_else(|| ArrayStorage::plain(ArrayKind::for_element(element)))
+        self.element(element)
+            .unwrap_or_else(|_| ArrayStorage::plain(ArrayKind::for_element(element)))
     }
 
-    /// Full-width integer payloads with a declaration-stable tag.
+    /// The tail needs an unused zero code. A wide tail has only one byte
+    /// per occupied tag even when the corresponding field uses a full word.
+    pub fn element(&self, ty: &Ty) -> Result<ArrayStorage, StorageLimit> {
+        match self.resolve(ty)? {
+            Encoding::Packed(packed) => Ok(packed.into()),
+            Encoding::Wide {
+                variants,
+                payload,
+                signed,
+            } => {
+                let count = u8::try_from(variants).map_err(|_| StorageLimit::TagWidth)?;
+                Ok(ArrayStorage {
+                    kind: ArrayKind::Wide,
+                    last: u16::from(count - 1),
+                    payload,
+                    extra: u32::from(signed),
+                })
+            }
+        }
+    }
+
+    /// A struct field has an independent tag word with no vacancy code.
     pub fn wide(&self, ty: &Ty) -> Option<WideEnum> {
-        self.storage(ty)?.wide()
-    }
-
-    /// Only immediate applications have a scalar interval usable by a parent.
-    pub fn layout(&self, ty: &Ty) -> Option<PackedEnum> {
-        self.storage(ty)?.packed()
-    }
-
-    fn storage(&self, ty: &Ty) -> Option<ArrayStorage> {
-        let TyKind::Enum(app) = ty.kind() else {
+        let Encoding::Wide {
+            variants,
+            payload,
+            signed,
+        } = self.resolve(ty).ok()?
+        else {
             return None;
         };
-        let template = self.template(app)?;
+        Some(WideEnum::stored(
+            variants,
+            (payload != ALL_PAYLOADS).then_some(payload as u16),
+            signed,
+        ))
+    }
+
+    /// Only dense scalar applications supply a rank interval to a parent.
+    pub fn layout(&self, ty: &Ty) -> Option<PackedEnum> {
+        match self.resolve(ty).ok()? {
+            Encoding::Packed(packed) => Some(packed),
+            Encoding::Wide { .. } => None,
+        }
+    }
+
+    fn resolve(&self, ty: &Ty) -> Result<Encoding, StorageLimit> {
+        let unsupported = StorageLimit::Unsupported;
+        let TyKind::Enum(app) = ty.kind() else {
+            return Err(unsupported);
+        };
+        let template = self.template(app).ok_or(unsupported)?;
+        let variants = template.variants;
+        let packed = |domain| {
+            PackedEnum::new(variants, domain)
+                .map(Encoding::Packed)
+                .ok_or(StorageLimit::Rank)
+        };
         let (key, mut field) = match template.payload {
-            Payload::Empty => {
-                return PackedEnum::new(template.variants, None).map(ArrayStorage::from);
-            }
+            Payload::Empty => return packed(None),
             Payload::All(ref sources) => {
-                let (first, rest) = sources.split_first()?;
-                let integer = first.resolve(app)?;
+                let (first, rest) = sources.split_first().ok_or(unsupported)?;
+                let integer = first.resolve(app).ok_or(unsupported)?;
                 if !rest
                     .iter()
                     .all(|source| source.resolve(app) == Some(integer))
                 {
-                    return None;
+                    return Err(unsupported);
                 }
-                return template.wide(ALL_PAYLOADS, integer == BuiltinType::I64);
+                return Ok(Encoding::Wide {
+                    variants,
+                    payload: ALL_PAYLOADS,
+                    signed: integer == BuiltinType::I64,
+                });
             }
             Payload::One(key, field) => (key, field),
         };
@@ -242,17 +287,20 @@ impl PackedEnums {
                 ty: &app.arguments[position],
                 empty,
             };
-            let Step::Resolved(resolved) = cursor.resolve(self, None)? else {
-                return None;
+            let Step::Resolved(resolved) = cursor.resolve(self, None).ok_or(unsupported)? else {
+                return Err(unsupported);
             };
             field = resolved;
         }
         match field {
-            Field::Fixed(domain) => {
-                PackedEnum::new(template.variants, Some((key, domain))).map(ArrayStorage::from)
-            }
-            Field::Wide { signed } => template.wide(u32::from(key), signed),
-            Field::Argument { .. } => None,
+            Field::Fixed(domain) => packed(Some((key, domain))),
+            Field::Wide { signed } => Ok(Encoding::Wide {
+                variants,
+                payload: u32::from(key),
+                signed,
+            }),
+            Field::Argument { .. } => Err(unsupported),
+            Field::Unranked => Err(StorageLimit::Rank),
         }
     }
 
@@ -272,6 +320,7 @@ struct Pending<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     Fixed(Domain),
+    Unranked,
     Wide { signed: bool },
     Argument { position: usize, empty: Option<u32> },
 }
@@ -285,17 +334,22 @@ pub struct PackedEnumTemplate {
     payload: Payload<Field>,
 }
 
-impl PackedEnumTemplate {
-    fn wide(&self, payload: u32, signed: bool) -> Option<ArrayStorage> {
-        // One byte holds up to 255 occupied alternatives plus vacancy.
-        let count = u8::try_from(self.variants).ok()?;
-        Some(ArrayStorage {
-            kind: ArrayKind::Wide,
-            last: u16::from(count - 1),
-            payload,
-            extra: u32::from(signed),
-        })
-    }
+/// A supported domain may exceed a particular codec or owner. Neither
+/// failure changes the semantic validity of the application.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageLimit {
+    Unsupported,
+    Rank,
+    TagWidth,
+}
+
+enum Encoding {
+    Packed(PackedEnum),
+    Wide {
+        variants: u32,
+        payload: u32,
+        signed: bool,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -323,7 +377,6 @@ impl IntegerSource {
 // Multiple unary variants may share the same integer lane. Preserve
 // parameter positions until the closed application supplies every type.
 fn uniform_sources(def: &TypeDef) -> Option<Box<[IntegerSource]>> {
-    u8::try_from(def.variants.len()).ok()?;
     def.variants
         .iter()
         .map(|variant| {
@@ -397,12 +450,21 @@ impl<'a> Cursor<'a> {
             match self.ty.kind() {
                 TyKind::Builtin(BuiltinType::Bool) => break Domain::Bool,
                 TyKind::Builtin(BuiltinType::Char) => break Domain::Char,
+                TyKind::Builtin(ty @ (BuiltinType::U8 | BuiltinType::U16 | BuiltinType::U32)) => {
+                    let States::Exact(count) = States::scalar(*ty) else {
+                        unreachable!()
+                    };
+                    break Domain::Rank(u32::try_from(count - 1).ok()?);
+                }
                 TyKind::Builtin(ty @ (BuiltinType::I64 | BuiltinType::U64))
                     if self.empty.is_none() =>
                 {
                     return Some(Step::Resolved(Field::Wide {
                         signed: *ty == BuiltinType::I64,
                     }));
+                }
+                TyKind::Builtin(BuiltinType::I64 | BuiltinType::U64) => {
+                    return Some(Step::Resolved(Field::Unranked));
                 }
                 TyKind::Parameter(param)
                     if owner?.generic_params.get(param.position) == Some(param) =>
@@ -421,7 +483,9 @@ impl<'a> Cursor<'a> {
                         Payload::Empty => {
                             return Some(Step::Resolved(Field::Fixed(Domain::Rank(before))));
                         }
-                        Payload::All(_) | Payload::One(_, Field::Wide { .. }) => return None,
+                        Payload::All(_) | Payload::One(_, Field::Wide { .. } | Field::Unranked) => {
+                            return Some(Step::Resolved(Field::Unranked));
+                        }
                         Payload::One(_, Field::Fixed(domain)) => {
                             self.empty = Some(before);
                             break domain;
@@ -436,7 +500,11 @@ impl<'a> Cursor<'a> {
             }
         };
         let domain = if let Some(n) = self.empty {
-            Domain::Rank(n.checked_add(leaf.last_rank())?)
+            let last = u128::from(n) + u128::from(leaf.last_rank());
+            let Ok(last) = u32::try_from(last) else {
+                return Some(Step::Resolved(Field::Unranked));
+            };
+            Domain::Rank(last)
         } else {
             leaf
         };
@@ -574,8 +642,14 @@ impl PackedEnum {
 
 #[cfg(test)]
 mod tests {
-    use super::{ArrayKind, Domain, PackedEnum, PackedEnums, TypeDef, TypeDefKind, WideEnum};
-    use crate::layout::{EnumLayout, EnumVariantLayout};
+    use super::{
+        ArrayKind, Domain, PackedEnum, PackedEnums, StorageLimit, TypeDef, TypeDefKind, WideEnum,
+    };
+    use crate::layout::{
+        EnumLayout, EnumVariantLayout,
+        logical::Applications,
+        transport::{GroupLayout, Managed},
+    };
     use kagari_base::{
         cancellation::CancellationToken,
         identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
@@ -695,8 +769,22 @@ mod tests {
         };
         assert_eq!(storage.physical(), ArrayKind::Wide);
         assert_eq!(storage.physical().width(), 9);
-        assert_eq!(storage.wide(), WideEnum::derive(&layout, &cancel).unwrap());
+        let values = Applications::derive([&layout].into_iter(), [].into_iter(), &cancel).unwrap();
+        assert_eq!(
+            storage.wide(),
+            WideEnum::derive(values.get(&layout.application()).unwrap())
+        );
         assert!(storage.wide().unwrap().valid([0, i64::MIN as u64]));
+        let applied = layout.application();
+        assert_eq!(
+            values.transport(&applied, true, 2),
+            Ok(GroupLayout::Enum(storage.wide().unwrap()))
+        );
+        assert_eq!(
+            values.transport(&applied, false, 2),
+            Err(Managed::NoBinding)
+        );
+        assert_eq!(values.get(&applied).unwrap().demand.words(), 2);
 
         // Match the fixed and generic alternatives only after substitution.
         def.variants.push(VariantDef {
@@ -718,6 +806,30 @@ mod tests {
             );
         }
 
+        // The two tags add two states. Vacancy belongs only to the owner.
+        def.variants[1].payload.clear();
+        let layouts = derive(&def);
+        let nested = |scalar| apply(apply(Ty::builtin(scalar)));
+        let item = layouts.element(&nested(BuiltinType::U8)).unwrap();
+        assert_eq!(item.physical(), ArrayKind::U16);
+        let dense = item.packed().unwrap();
+        assert_eq!(dense.decode(258), Some((1, None)));
+        assert_eq!(dense.decode(257), Some((0, Some(256))));
+        assert_eq!(dense.decode(259), None);
+        assert_eq!(dense.decode(0), None);
+        assert_eq!(
+            layouts.element(&nested(BuiltinType::U32)),
+            Err(StorageLimit::Rank)
+        );
+        assert_eq!(
+            layouts.element(&nested(BuiltinType::U64)),
+            Err(StorageLimit::Rank)
+        );
+        assert_eq!(
+            layouts.element(&nested(BuiltinType::F32)),
+            Err(StorageLimit::Unsupported)
+        );
+
         // The last encodable occupied tag must still carry all 64 bits.
         def.variants = (0..254)
             .map(|index| VariantDef {
@@ -728,7 +840,9 @@ mod tests {
             .collect();
         def.variants.push(value);
         let item = apply(Ty::builtin(BuiltinType::U64));
-        let wide = derive(&def).array(&item).wide().unwrap();
+        let layouts = derive(&def);
+        let wide = layouts.array(&item).wide().unwrap();
+        assert_eq!(layouts.wide(&item), Some(wide));
         assert!(wide.valid([254, u64::MAX]));
         assert!(wide.valid([0, 0]));
         assert!(!wide.valid([0, 1]));
@@ -740,6 +854,11 @@ mod tests {
         });
         let layouts = derive(&def);
         assert_eq!(layouts.array(&item).physical(), ArrayKind::Ref);
+        assert_eq!(layouts.element(&item), Err(StorageLimit::TagWidth));
+        let field = layouts.wide(&item).unwrap();
+        assert!(field.valid([255, 0]));
+        assert!(!field.valid([256, 0]));
+        assert!(field.valid([254, u64::MAX]));
         assert_eq!(
             layouts
                 .array(&apply(Ty::builtin(BuiltinType::Bool)))

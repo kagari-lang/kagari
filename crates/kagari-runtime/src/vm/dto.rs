@@ -325,9 +325,7 @@ impl Execution<'_> {
                 };
                 Ok(DtoValue::Scalar { ty: *ty, bits })
             }
-            Returned::Scalar(_) | Returned::Group(_) | Returned::Unit => {
-                Err(Fault::InvalidAggregateLayout)
-            }
+            Returned::Scalar(_) | Returned::Unit => Err(Fault::InvalidAggregateLayout),
         }
     }
 
@@ -372,8 +370,8 @@ impl Execution<'_> {
                     let slot = self.heap.root_slot(value.root())?;
                     self.check_parkable(&[slot], false)?;
                     self.reject_host_storage(&[slot])?;
-                    let words = self.split_group(GroupLayout::Enum(layout), slot)?;
-                    scalars.extend_from_slice(words.as_slice());
+                    let words = self.components(GroupLayout::Enum(layout), slot)?;
+                    scalars.extend_from_slice(words.words.as_slice());
                 }
                 _ => return Err(Fault::InvalidAggregateLayout),
             }

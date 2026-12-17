@@ -76,7 +76,6 @@ impl Registers<'_> {
             (ResultSlot::Scalar(dst), Returned::Scalar(bits)) => {
                 self.scalars[dst as usize] = bits;
             }
-            (_, Returned::Group(_)) => return Err(Fault::InvalidEntry),
             (ResultSlot::Ref(dst), Returned::Ref(slot)) => {
                 self.refs[dst as usize] = slot;
                 // Publication is non-allocating; only check cancellation here.
@@ -720,7 +719,6 @@ impl Execution<'_> {
                 let slot = match returned {
                     Returned::Unit => return Ok(Value::Unit),
                     Returned::Scalar(bits) => return Ok(Value::Scalar(bits)),
-                    Returned::Group(_) => return Err(Fault::InvalidEntry),
                     Returned::Ref(slot) => slot,
                 };
                 execution.check_parkable(slice::from_ref(&slot), false)?;

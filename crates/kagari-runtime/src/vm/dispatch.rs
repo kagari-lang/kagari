@@ -33,11 +33,10 @@ use super::{
     call::{CallHandoff, CallPrefix, ScriptCall},
     debug::DebugDispatch,
     futures::PendingAwait,
-    group::GroupValue,
     interfaces::{InterfaceDispatch, InterfaceMode},
     roots::RootSite,
 };
-use crate::{code::ExecPc, heap::GcSlot};
+use crate::code::ExecPc;
 
 pub(super) enum FrameEffect {
     Continue,
@@ -274,42 +273,6 @@ impl Execution<'_> {
                     Word(MoveScalar | MoveToOutScalar) => {
                         scalars!(instruction.a()) = scalars!(instruction.b());
                     }
-                    Dispatch::GroupField => {
-                        if let Err(fault) = registers.wide_field(self.heap, instruction) {
-                            self.publish_pc(pc);
-                            return Err(fault);
-                        }
-                    }
-                    Dispatch::GroupArrayGet | Dispatch::GroupArraySet => {
-                        if let Err(fault) = registers.wide_access(self.heap, instruction) {
-                            self.publish_pc(pc);
-                            return Err(fault);
-                        }
-                    }
-                    Dispatch::GroupMake => registers.make_group(instruction),
-                    Dispatch::MixedMake => registers.make_mixed(instruction),
-                    Dispatch::MixedTuple | Dispatch::MixedCopy => registers.copy_mixed(instruction),
-                    Dispatch::GroupCopy => {
-                        let src = instruction.b() as usize;
-                        registers.scalars.copy_within(
-                            src..src + instruction.c() as usize,
-                            instruction.a() as usize,
-                        );
-                    }
-                    Dispatch::GroupTag => {
-                        let tag = scalars!(instruction.a());
-                        scalars!(instruction.b()) = if instruction.index() != 0 {
-                            u64::from(tag == u64::from(instruction.c()))
-                        } else {
-                            tag
-                        };
-                    }
-                    Dispatch::GroupPayload | Dispatch::GroupRoot => {
-                        if let Err(fault) = registers.group_payload(instruction) {
-                            self.publish_pc(pc);
-                            return Err(fault);
-                        }
-                    }
                     Dispatch::RangeBounds => {
                         scalars!(instruction.a()) = scalars!(instruction.b());
                         scalars!(instruction.c()) = scalars!(instruction.index());
@@ -463,18 +426,12 @@ impl Execution<'_> {
                             body.suffix(body.switch_target(instruction, scalars!(instruction.a())));
                         continue;
                     }
-                    Dispatch::InlineCall
-                    | Dispatch::InlineCallAndCopy
-                    | Dispatch::ManagedDirect
-                    | Dispatch::SplitDirect
-                    | Word(CallDirect) => {
+                    Dispatch::InlineCall | Dispatch::InlineCallAndCopy | Word(CallDirect) => {
                         let caller = self.publish_site(pc, call);
                         poll!({});
                         let slot =
                             FunctionRef::new(instruction.extension().function_target() as usize);
-                        let managed = instruction.dispatch == Dispatch::ManagedDirect;
-                        let target =
-                            ScriptCall::direct(image, slot, managed).expect("linked direct target");
+                        let target = ScriptCall::direct(image, slot).expect("linked direct target");
                         let bases = [instruction.a(), instruction.b()];
                         if instruction.is_self_tail()
                             && debug.is_none()
@@ -488,9 +445,7 @@ impl Execution<'_> {
                         let result = instruction.direct_result().expect("verified direct result");
                         let handoff = CallHandoff::new(body, caller, bases);
                         let callee = target.body;
-                        let exact =
-                            caller.image == 0 && instruction.dispatch != Dispatch::SplitDirect;
-                        if exact
+                        if caller.image == 0
                             && !(native_enabled
                                 && self
                                     .select_native_entry(&image.code, target.index)
@@ -542,27 +497,7 @@ impl Execution<'_> {
                                 resume!(entered, entered.pc, callee);
                             }
                         }
-                        let entered = if exact {
-                            self.admit_script_call(handoff, target, result, false)?
-                        } else {
-                            // resume! can enter a current body from a retained
-                            // frame without restarting the outer lease loop.
-                            let original = if caller.image == 0 {
-                                callee
-                            } else {
-                                lease
-                                    .direct_target(slot, managed)
-                                    .ok_or(Fault::InvalidEntry)?
-                                    .1
-                            };
-                            self.admit_adapted_direct(
-                                handoff,
-                                original,
-                                target,
-                                instruction,
-                                false,
-                            )?
-                        };
+                        let entered = self.admit_script_call(handoff, target, result, false)?;
                         if !native_enabled && !observing {
                             resume!(entered, entered.pc, callee);
                         }
@@ -599,40 +534,15 @@ impl Execution<'_> {
                             let entered = current!();
                             resume!(entered, entered.pc);
                         }
-                        if let Err(fault) = self.call_closure(body, instruction, false) {
-                            // Admission left the receiver and arguments in the
-                            // caller. Its suspended root mask cannot apply.
-                            self.publish_pc(pc);
-                            return Err(fault);
-                        }
+                        self.call_closure(body, instruction, false)?;
                         break 'dispatch;
                     }
-                    Dispatch::ReturnEmpty
-                    | Dispatch::ReturnGroup
-                    | Word(ReturnUnit | ReturnScalar | ReturnRef) => {
+                    Word(ReturnUnit | ReturnScalar | ReturnRef) => {
                         let returned = match instruction.dispatch {
                             Word(ReturnUnit) => Returned::Unit,
                             Word(ReturnScalar) => Returned::Scalar(scalars!(instruction.a())),
                             Word(ReturnRef) => {
                                 Returned::Ref(registers.refs[instruction.a() as usize])
-                            }
-                            Dispatch::ReturnEmpty => Returned::Ref(
-                                GcSlot::inline_enum(instruction.b() as u16, None)
-                                    .expect("verified empty alternative"),
-                            ),
-                            Dispatch::ReturnGroup => {
-                                let first = instruction.a() as usize;
-                                if let Some(shape) = body.group_result()
-                                    && let Some(words) =
-                                        GroupValue::read(shape, &registers.scalars[first..], || {
-                                            registers.refs[instruction.b() as usize]
-                                        })
-                                {
-                                    Returned::Group(words)
-                                } else {
-                                    self.publish_pc(pc);
-                                    return Err(Fault::InvalidEntry);
-                                }
                             }
                             _ => unreachable!("verified return"),
                         };
@@ -665,14 +575,11 @@ impl Execution<'_> {
                             let ReturnTo::Caller(result) = destination else {
                                 unreachable!("caller destination")
                             };
-                            // Boxing can collect. Publish the returning PC and
-                            // finish through the rooted handoff in that case.
-                            if !self.scratch.registers(caller).try_commit_return(
-                                caller_body,
-                                caller.pc,
-                                result,
-                                returned,
-                            ) {
+                            if !self
+                                .scratch
+                                .registers(caller)
+                                .try_commit_return(result, returned)
+                            {
                                 break 'returned None;
                             }
                             let scratch = &mut self.scratch;
@@ -701,19 +608,6 @@ impl Execution<'_> {
                     }
 
                     // The current image selects the adapter.
-                    Dispatch::GroupBuffer => {
-                        let linked = image.native_call(instruction.extension().function_target());
-                        if let Err(fault) = registers.group_buffer(
-                            self.heap,
-                            linked,
-                            instruction,
-                            body.local_refs,
-                            self.cancel,
-                        ) {
-                            self.publish_site(pc, call);
-                            return Err(fault);
-                        }
-                    }
                     Word(Opcode::CallNative) => {
                         let linked = image.native_call(instruction.extension().function_target());
                         match registers.try_native(
@@ -782,8 +676,6 @@ impl Execution<'_> {
                     | Dispatch::EnumRef
                         if registers.try_make_enum(body, instruction, needs_host_checks) => {}
                     Word(_)
-                    | Dispatch::GroupArray
-                    | Dispatch::GroupCell
                     | Dispatch::WideField
                     | Dispatch::ReuseScalarField
                     | Dispatch::EnumPortable

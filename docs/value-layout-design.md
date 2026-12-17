@@ -8,12 +8,11 @@ identified separately below. No new syntax, public Native API or collector
 is required. [User-declared value structs](#future-value-structs) remain deferred.
 
 **Resume order.** The [native consolidation plan](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation)
-delivered the checked editable graph, explicit poll sites and independent
-observation in P0-1. Resume at P0-2, which moves the former P2a
-[layout correction](#layout-consistency-review-2026-12-17) ahead of
-specialization and physical lowering while returning interpreter frames to
-one canonical managed slot representation (Option A). Apply the [target
-architecture](#target-architecture) and [layout acceptance criteria](#layout-acceptance-criteria)
+now owns the checked graph and explicit polls (P0-1), and the
+[layout correction](#layout-consistency-review-2026-12-17) and canonical
+interpreter frames (P0-2). Their independent review is complete.
+Apply the [target architecture](#target-architecture) and
+[layout acceptance criteria](#layout-acceptance-criteria)
 to existing consumers before adding more types or call paths. Keep
 logical components available through P0-4. Only surviving operations
 need physical lowering in P0-5.
@@ -316,11 +315,14 @@ An execution component is one independently held scalar or managed word.
 Keep the two existing banks. Do not widen every local, argument or array
 element to the largest supported value. The portable
 [ResultSlot](../crates/kagari-bytecode/src/word.rs) names one logical
-result. [Returned](../crates/kagari-runtime/src/vm.rs) can also carry a
-prepared scalar pair. Changing only the constructor would lose the second word at
-a call, branch join, spill or `Await`.
+result. [Returned](../crates/kagari-runtime/src/vm.rs) carries Unit,
+one scalar or one canonical reference. A complete component result
+travels in [Reply::Components](../crates/kagari-runtime/src/vm/jit.rs)
+until a VM or heap boundary requires materialization. The group must
+survive calls, branch joins and spills. A parked VM frame holds the
+canonical value.
 
-For instance, a caller of `find` can reserve two scalar slots at
+For instance, a native caller of `find` can reserve two scalar slots at
 `s` and `s + 1`. The callee writes the tag and payload for `Some`, or
 the tag and a cleared inactive word for `None`. The verifier rejects
 an attempt to read `s + 1` as an independent local. A successful tag
@@ -452,8 +454,8 @@ unpublished products. No per-field epoch checks or routine version bump.
 No VL step has passed production acceptance. Follow the [single-machine
 execution order](native-execution-architecture-design.md#na05-execution-order).
 Retain the earlier surviving-call, binding, VL1, integer iteration and
-VL2 controls, including calls with expansion disabled. Separate logical
-derivation, transport and storage in P0-2. Recheck W2 during the
+VL2 controls, including calls with expansion disabled. P0-2 separated
+logical derivation, transport and storage. Recheck W2 during the
 [P2b Route B migration](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters).
 Verify VL2 across surviving direct and erased pulls before applying
 VL3 with W5 in P2c. Measure remaining VL4 storage costs in P2d.
@@ -467,11 +469,52 @@ or an SSA section. Record each change at the affected owner.
 
 ### Layout consistency review (2026-12-17)
 
-**Open in VL2 and VL4.** Before extending the set of grouped types or
-teaching another consumer about a new shape, separate derivation from
-selection for the existing ones. The original [selection algorithm](#selection-algorithm)
-still governs. The recorded speedups establish useful implementations
-of individual cases. They do not establish a general layout model.
+**P0-2 decision.** The verified image now owns an
+[applied logical table](../crates/kagari-exec/src/layout/logical.rs).
+It indexes exact substituted types. Every component records its type,
+position in both banks and demand. Tuples sum demands. Enum alternatives
+start at the same logical payload position and take the maximum demand
+among inhabited alternatives. A projection selects a case and field,
+then descends into the child's table. An impossible case admits no read.
+Recursive and depth-limited edges terminate in a typed indirection.
+A bounded cardinality is independent of the root and word counts.
+
+For example, both alternatives of `Result<Player, Enemy>` start at root
+zero. In `(Player, Enemy)` the second field starts at root one.
+`Option<(Player, Enemy)>` activates both for Some and neither for None.
+A tag check still precedes reading the selected payload, even after a
+join. A successful transport needs a complete encoding and a binding.
+The first example lacks a two-reference-alternative recipe. The tuple
+needs two independent roots. Neither loses its logical fields.
+`(Player, i32, i32)` fits three words but has no current mixed carrier.
+Four scalar fields exceed the word budget. No new carriers were added.
+
+The [native choice](../crates/kagari-exec/src/layout/transport.rs) uses
+these fields, then [placement](../crates/kagari-bytecode/src/verify/groups.rs)
+checks the bound uses and the entire frame. Independently,
+[managed tail plans](../crates/kagari-bytecode/src/verify/layout.rs) read
+the same cases. [Storage templates](../crates/kagari-exec/src/layout/storage.rs)
+retain declaration evidence for DTO types and future applications even
+when no constructor for the type occurs in this image. Scalar domains
+use checked u128 cardinality. A nested single-payload option over u8
+needs 258 states plus vacancy and now fits u16. A nested u32 or u64
+exhausts the rank budget, while f32 has no supported codec. A 256-case
+full-width enum fits a field with an independent tag word. A byte for
+array tags cannot also encode vacancy. Existing 64-bit immediate and
+null-niche rules are unchanged. Rebuild linked images and their machine
+code. No new Compact hints or persistent identifiers are needed.
+
+**Option A supersedes the historical interpreter paths below.** Ordinary
+VM calls, debugger watches and parked Futures use one canonical slot per
+managed value. A synchronous native activation may transport a group.
+Only the [C boundary](../crates/kagari-runtime/src/vm/jit/boundary.rs)
+adapts mismatched calls, including old callers entering new code.
+The same [heap codecs](../crates/kagari-runtime/src/vm/aggregate/value.rs)
+convert a value at a shared cell or immutable capture. This preserves
+one storage representation across a native entry and VM fallback.
+See the [paired timings and quota changes](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation).
+Earlier VL sections describe their measured revisions. In particular
+their zero-wrapper claims for multiword VM transfers are historical.
 
 **Findings at `9e7103f85`.** [Exec declarations](../crates/kagari-exec/src/layout.rs)
 retain all variant fields and their types. [TailPlan](../crates/kagari-bytecode/src/verify/layout.rs)
@@ -543,13 +586,13 @@ require a managed entry even below budget.
 
 Keep `ScalarGroup` as a small carrier where measured. Its two width
 bits and one root flag, [VM reply buffer](../crates/kagari-runtime/src/vm/jit.rs),
-[GroupValue](../crates/kagari-runtime/src/vm/group.rs) and
+[component checks](../crates/kagari-runtime/src/vm/aggregate/value.rs) and
 [JitSlot and GroupResult](../crates/kagari-exec/src/jit.rs) make this a
 real current ABI constraint. [Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
 and [LLVM](../crates/kagari-codegen-llvm/src/function/abi.rs) already
 consume shared widths and markers. Keep their independent validation.
 Derive existing compact forms, [assignment](../crates/kagari-bytecode/src/verify/groups/assign.rs)
-and [managed conversions](../crates/kagari-runtime/src/vm/call/transport.rs)
+and [managed conversions](../crates/kagari-runtime/src/vm/jit/boundary.rs)
 from the same case and field mappings. Retire repeated shape recognition
 as each consumer switches. Keep physical range checks, lease selection,
 full-result validation and inactive-root clearing at their boundaries.
@@ -580,9 +623,8 @@ independently traceable roots and retained entry conventions. Keep these
 decisions on verified and linked records. No new KBC hints or general
 runtime layout interpreter are required by this finding.
 
-The [struct field mapper](../crates/kagari-bytecode/src/verify/layout.rs)
-currently calls `PackedEnums::wide`, which first constructs an array
-recipe. A 256-case enum with one full-width payload misses that recipe
+Before P0-2 the [struct field mapper](../crates/kagari-bytecode/src/verify/layout.rs)
+called `PackedEnums::wide` through the array recipe. A 256-case enum with one full-width payload misses that recipe
 because a byte cannot hold every tag plus vacancy. A struct field with
 a whole scalar tag word has no such byte limit. Keep that decision with
 the field owner even if measurement favors the existing fallback.
@@ -735,12 +777,12 @@ per iteration. No new wire format or optimizing pass was needed.
   additions follow the ordinary scalar inputs, then locals including
   W2 temporaries, then the outgoing area. Unused logical reference
   homes can still cost frame space. Neither scalar word is a GC root.
-  A watch needs uniform homes and materializes only on inspection.
+  Watches now read the original VM home directly.
 - Like [Go 1.25's internal ABI](https://github.com/golang/go/blob/go1.25.0/src/cmd/compile/abi-internal.md#function-call-argument-and-result-passing),
   assign a value as a unit and separate stack results from arguments.
   Go reserves argument spills and targets its own register convention.
-  Kagari keeps two banks and a separate execution status. VM dispatch
-  and NativeSsa consume one placement. Cranelift passes two scalar
+  Kagari keeps two banks and a separate execution status. NativeSsa
+  owns native placement independently of VM dispatch. Cranelift passes two scalar
   arguments, reuses a caller-owned 16-byte result area per machine
   frame and loads both words after success. The arm64 dump shows both
   stores and reloads at surviving calls. No poll splits publication.
@@ -748,7 +790,7 @@ per iteration. No new wire format or optimizing pass was needed.
   A payload mismatch recovers the original PC. Rebuild prepared code
   with the new private call contract. KBC and runtime IDs are unchanged.
 - A retained caller pins its own signature. An ordinary call still
-  selects the current body. [Conversion](../crates/kagari-runtime/src/vm/call/transport.rs)
+  selects the current body. [Conversion](../crates/kagari-runtime/src/vm/jit/boundary.rs)
   reserves the destination before allocation, publishes each argument
   root before the next allocation and completes a result before retiring
   its frame. Old slot-only native selection cannot bypass this boundary.
@@ -832,31 +874,12 @@ repacks an already stored value is unnecessary work.
 
 Keep local lifetime constraints. Propagate a required managed ABI from
 the callee to callers, including through cycles, without merging callers.
-[View selection](../crates/kagari-bytecode/src/verify/groups/views.rs)
-follows actual argument and result demand. If a function can split both,
-an entirely managed call uses a managed view. One mode needs just one
-body. Mixed demand adds at most one physical body per declaration,
-including recursive and transitive calls. Only signature-connected
-components change placement. No new KBC body, callable identity, stable
-slot, public entry or cache is introduced. A one-sided conversion still
-uses the checked transfer. This limit avoids a product of parameter
-choices. It costs a second set of flow and projection tables and, when
-compiled, machine code for the mixed declarations. Revisit that cost
-when VL4 removes the need to materialize at storage.
-
-[LLVM 20.1.8 function specialization](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/IPO/FunctionSpecialization.cpp#L682-L756)
-also redirects known calls to shared implementations and revisits
-recursive calls. Its module budget ranks constant specializations.
-Here the two representations follow physical storage obligations.
-A global ranking would couple unrelated calls again. A slot retains its
-declaration across publications. Only the owning image can address the
-extra body directly. VM and native frame publication resolve the same
-view. An older caller remembers its managed preference even if it
-originally had just one body. If a view disappears, use the current
-implementation and adapt the actual mismatch. Never use the preceding
-retained frame's lease to interpret an active frame's new slot. The
-three-generation test reproduced `InvalidEntry` at the first new call
-before this correction.
+The earlier experiment created a second executable body for mixed
+demand, with a matching redirect in every publication. P0-2 removed
+those views. A stable slot now resolves to one selected body. A retained
+caller uses its own lease to identify the outgoing contract, then reads
+the adopted target's signature. A slot-only native binding remains legal
+only while all intervening signatures agree.
 
 **Evidence against 818665527.** Same machine, release settings, stripped
 KBC, measurement order, workers and units as the preceding slice. Cold
@@ -1199,7 +1222,7 @@ payload widths, including a residual with an uninhabited alternative.
   A binary outer enum can carry a two-word child or a scalar of the
   same integer domain. Right-align either payload and zero the padding.
   Thus Break(Break(x)) is [0, 0, x] and Continue(x) is [1, 0, x].
-  The [VM](../crates/kagari-runtime/src/vm/group.rs) validates the active
+  The [VM](../crates/kagari-runtime/src/vm/aggregate/value.rs) validates the active
   shape. Both native consumers check the exact projection offset. Full
   groups keep their contiguous homes. A failure still reports the
   original operation before committing a result. Rebuild projected and
@@ -2642,18 +2665,12 @@ enter the same method with managed arguments.
   each drops one. The scalar index stays before the appended words.
   No permutation, new wire facts or per-site clones. An interleaved
   set of roots and groups still uses managed ingress.
-- [View selection](../crates/kagari-bytecode/src/verify/groups/views.rs)
-  seeds managed demand at inherent methods before traversing calls.
-  With direct demand the original entry takes groups and a single
-  additional view takes managed inputs and returns managed outputs.
-  A managed-only method still has one body. This applies even when
-  just one port changes, including unit-returning setters. The same
-  installed slot selects its managed entry for Host and reflection.
-  Named closures, callbacks and interface tables retain their ordinary
-  signature. The split is bounded per declaration even if callers
-  grow tenfold. Keep the [VL2 ownership rules](#vl2-wide-integer-calls-2026-12-17)
-  and independent verification on each install.
-- [Retained calls](../crates/kagari-runtime/src/vm/call/transport.rs)
+- [Body selection](../crates/kagari-runtime/src/code/slots.rs) now keeps
+  one executable body per declaration. The checked VM and Host entry
+  accepts canonical values even when native code expects components.
+  Named closures and callbacks retain their ordinary input signature.
+  Interface methods may return a complete group to an eligible caller.
+- [Retained calls](../crates/kagari-runtime/src/vm/jit/boundary.rs)
   protect the original receiver across allocation and convert only
   the suffix at a publication boundary. The stripped transport
   scenario binds Tracker.record once with a rooted DTO and receiver,
@@ -2997,8 +3014,8 @@ ownership checks remain. No persisted hints or version changes.
   Those costs remain for managed construction. Direct construction uses
   the existing allocation route. A mapped logical window cannot supply
   the physical fast constructor or a forwarded getter.
-- Field operations reuse complete group transfers in the interpreter,
-  CLIF and LLVM. A failed second expression cannot undo the first store.
+- CLIF and LLVM transfer complete field groups. The interpreter converts
+  at the heap boundary. A failed second expression cannot undo the first store.
   Mixed fields are bounded by the existing 4,096 member admission limit.
   Expanding two absent fields increases a Sample from 48 to 64 bytes.
   Two distinct present values previously needed 80 bytes including
@@ -3099,23 +3116,14 @@ factory, await and result interfaces require external representation.
   now admits local components. Join shared cells through both closure
   and Future creation, including factories whose children resume after
   their parent parks. An unsupported alias keeps the component managed.
-- [Park masks](../crates/kagari-bytecode/src/verify/groups/parking.rs)
-  refer to logical slots. A program-live scalar-only candidate or a
-  debugger local needs a consistent assignment across all lifetimes,
-  including ingress. Only after assignment can both masks lose a bit.
-  A mixed group retains its existing root coordinate, null on a scalar
-  alternative. Two linear mask passes need at most one temporary word
-  vector per body at a time. No new per-yield descriptor or wire data.
-- [Parked watches](../crates/kagari-runtime/src/vm/parking.rs) look up
-  the retained shape, including a possible watch-only edge rejected by
-  the Host retention check. Only a requested snapshot materializes a
-  wrapper. A parked chain protects the original payload during GC.
-  The [reload witness](../crates/kagari-runtime/tests/fixtures/compact-kernel-async-reload.kgr)
-  failed a weak-mark assertion before the change. After adopting v3,
-  both v1 debugger wrappers die, the original Ticket remains live, the
-  resumed frame calls v3 and the cold and abandoned tasks release their
-  leases. The tuple cell across nested async factories also passes at
-  both optimization levels.
+- [Park masks](../crates/kagari-bytecode/src/verify.rs) and
+  [watches](../crates/kagari-runtime/src/vm/parking.rs) now use canonical
+  homes. Program roots and watch-only roots stay disjoint. A watch of
+  the suspended value does not need a temporary wrapper. In the
+  [reload witness](../crates/kagari-runtime/tests/fixtures/compact-kernel-async-reload.kgr)
+  the v1 stamp, result and original Ticket must survive dropping the
+  debugger handles. All three must die after resume. The frame runs
+  its selected code, calls v3 and releases its lease on exit.
 - [Rust 1.90 coroutine layout](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/coroutine.rs#L720-L805)
   uses per-suspension liveness and storage conflicts for overlay.
   Kagari already has a contiguous resume ABI, separate program and
@@ -3267,8 +3275,8 @@ Keep the official AWFY vectors as ordinary shared structs throughout.
 ### Layout acceptance criteria
 
 Apply these checks within VL1–VL4. The [consistency review](#layout-consistency-review-2026-12-17)
-remains open until the shared rules drive real consumers. An isolated
-layout calculator or a faster benchmark alone cannot close it.
+records the P0-2 consumers. VL3 elimination still needs the P0-4
+inliner and escape analysis. CI owns the full platform matrix.
 
 | Decision under review | Evidence required |
 | --- | --- |

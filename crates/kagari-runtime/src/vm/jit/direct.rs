@@ -1,13 +1,13 @@
 //! Materialize a pending same-image chain before its first Runtime
 //! operation. Roots stay in place. Only the innermost scalar stage is live.
-use super::Invocation;
+use super::{Invocation, Reply};
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
 use crate::{
     heap::GcSlot,
     vm::{CallFrame, Execution, Fault, call::CallHandoff, roots::RootSite, scratch::ScalarBank},
 };
-use kagari_bytecode::word::{Opcode, read::Dispatch};
+use kagari_bytecode::{verify::groups::Action, word::Opcode};
 use kagari_exec::{
     abi::native_call::JIT_STATUS_OK,
     ids::FunctionRef,
@@ -50,15 +50,21 @@ pub(super) unsafe fn publish(
         // end per remaining spare slot, preserving all unread PCs.
         let pc = unsafe { sites.add(i).read() };
         caller.publish(from.exec_pc(pc as usize), RootSite::Suspended);
-        let op = from.record(caller.pc);
+        let (op, site) = from.native_site(caller.pc);
         let (index, bases, result) = match op.opcode() {
             Opcode::CallDirect => {
                 let target = FunctionRef::new(op.extension().function_target() as usize);
                 (
-                    owner
-                        .direct_target(target, op.dispatch == Dispatch::ManagedDirect)
-                        .map(|(index, _)| index),
-                    [op.a(), op.b()],
+                    owner.direct_target(target).map(|(index, _)| index),
+                    [
+                        op.a(),
+                        match site {
+                            Some(Action::Call {
+                                base: Some(base), ..
+                            }) => u32::from(base),
+                            _ => op.b(),
+                        },
+                    ],
                     op.direct_result(),
                 )
             }
@@ -86,7 +92,7 @@ pub(super) unsafe fn publish(
         let body = owner.body(index).ok_or(Fault::InvalidEntry)?;
         let handoff = CallHandoff::new(from, caller, bases);
         let (frame, next, skipped) = handoff
-            .direct_frame(scratch, index, body, result)
+            .direct_frame(scratch, index, body, result, true)
             .ok_or(Fault::InvalidEntry)?;
         // A child tail may already contain its running descendant's inputs.
         for slot in skipped {
@@ -192,7 +198,7 @@ pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, resul
         let Some(body) = e.image.code.body(child.body) else {
             return Err(Fault::InvalidEntry);
         };
-        let words = if let Some(shape) = body.group_result() {
+        let words = if let Some(shape) = body.native_result() {
             let address = usize::try_from(result).map_err(|_| Fault::InvalidEntry)?;
             let payload = ptr::with_exposed_provenance::<u64>(address);
             if payload.is_null() || !payload.is_aligned() {
@@ -206,7 +212,12 @@ pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, resul
             slice::from_ref(&result)
         };
         let value = e.finish_native_return(body, control as u32 as usize, words)?;
-        e.return_to_caller(child, value)?;
+        match value {
+            Reply::Value(returned) => {
+                e.return_to_caller(child, returned)?;
+            }
+            Reply::Components(words) => e.finish_components(child, words)?,
+        }
         Ok(JIT_STATUS_OK)
     })
 }

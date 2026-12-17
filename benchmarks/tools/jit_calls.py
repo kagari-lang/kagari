@@ -110,12 +110,10 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
             raise SystemExit(f"{label} unexpected per-sample carrier or transfer\n{warm}")
     if name == "cursor":
         # Includes MAX, exhausts the cursor and checks a second empty result.
-        # Each successful interface return still needs a managed carrier.
-        if (f"JIT_HEAP,objects={n + 6}," not in warm
+        # Both modes forward the component result from the interface.
+        if ("JIT_HEAP,objects=5,bytes=112," not in warm
                 or re.search(r"^JIT_HELPER,(Get|Set)StructField", warm, re.MULTILINE)):
             raise SystemExit(f"{label} rematerialized the cursor field\n{warm}")
-        outer_calls = n + 3
-        expected_helpers = [f"JIT_HELPER,CallInterface,{outer_calls}"]
     if name in ("running", "gaps"):
         # One shared cell and one closure survive the entire loop.
         if ("JIT_HEAP,objects=2,bytes=48," not in warm
@@ -408,7 +406,7 @@ def main():
             probe(worker, history, "history", enabled, enabled, n=10_000,
                   total=49_995_000, observed=10_000, expected=0 if enabled else 10_000)
             probe(worker, history, "cursor", enabled, enabled, n=10_000,
-                  total=50_005_000, observed=20_007, expected=4 if enabled else 10_004)
+                  total=50_005_000, observed=20_007, expected=10_007 if enabled else 20_007)
         captures = compile_source(worker, SOURCE.with_name("jit-capture.kgr"), base)
         for enabled in (True, False):
             for name, calls in (("copied", 10_000), ("quotes", 20_000)):

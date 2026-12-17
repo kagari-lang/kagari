@@ -13,7 +13,7 @@ use super::{Registers, check_field_tag};
 use crate::{
     code::aggregate::FieldTag,
     heap::{GcError, GcHeap, GcSlot},
-    vm::{CallFrame, Execution, Fault, group::GroupValue},
+    vm::{CallFrame, Execution, Fault, aggregate::value::Components},
 };
 
 impl Registers<'_> {
@@ -21,10 +21,12 @@ impl Registers<'_> {
         &mut self,
         heap: &mut GcHeap,
         inst: &PreparedInstruction,
+        home: u32,
+        offset: u16,
     ) -> Result<(), Fault> {
         let receiver = self.refs[inst.a() as usize];
-        let offset = inst.c() as usize;
-        let first = inst.b() as usize;
+        let offset = usize::from(offset);
+        let first = home as usize;
         let pair = &mut self.scalars[first..first + 2];
         // SAFETY: typed ingress and verification prove a live exact
         // receiver and a mutable field on writes. Copy without a poll.
@@ -75,8 +77,8 @@ impl Execution<'_> {
                 }
                 StoredField::Wide { layout, .. } => {
                     let words =
-                        self.split_group(GroupLayout::Enum(layout), self.scratch.refs[root])?;
-                    scalars.extend_from_slice(words.as_slice());
+                        self.components(GroupLayout::Enum(layout), self.scratch.refs[root])?;
+                    scalars.extend_from_slice(words.words.as_slice());
                     root += 1;
                 }
             }
@@ -103,9 +105,9 @@ impl Execution<'_> {
         unsafe { check_field_tag(self.heap, receiver, FieldTag::Struct) }?;
         let words = unsafe { self.heap.scalars(receiver) }?
             .get(offset..)
-            .and_then(|tail| GroupValue::read(shape, tail, || GcSlot::NULL))
+            .and_then(|tail| Components::read(shape, tail, || GcSlot::NULL))
             .ok_or(Fault::InvalidAggregateLayout)?;
-        self.box_group(shape, words)
+        self.materialize(shape, words)
     }
 
     /// Check the complete managed value and destination span before the first write.
@@ -122,9 +124,13 @@ impl Execution<'_> {
         // SAFETY: the receiver remains live under the caller's field proof.
         unsafe { check_field_tag(self.heap, receiver, FieldTag::Struct) }?;
         self.reject_host_storage(&[value])?;
-        let words = self.split_group(GroupLayout::Enum(layout), value)?;
+        let words = self.components(GroupLayout::Enum(layout), value)?;
         // SAFETY: the checked words are disjoint from this live scalar tail.
-        unsafe { self.heap.set_scalars(receiver, offset, words.as_slice()) }.map_err(|err| {
+        unsafe {
+            self.heap
+                .set_scalars(receiver, offset, words.words.as_slice())
+        }
+        .map_err(|err| {
             if matches!(err, GcError::InvalidIndex) {
                 Fault::InvalidAggregateLayout
             } else {

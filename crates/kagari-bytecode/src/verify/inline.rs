@@ -44,6 +44,13 @@ pub enum InlineTarget {
 impl VerifiedCompactProgram {
     /// Return the product-local body proved for this wire function.
     pub fn inline_target(&self, function: FunctionRef) -> Option<&InlineTarget> {
+        if self
+            .groups(function)
+            .is_some_and(|layout| layout.param_words() != 0 || layout.result().is_some())
+        {
+            // This summary uses canonical parameter coordinates.
+            return None;
+        }
         self.inline_targets.get(function.index())?.as_ref()
     }
 }

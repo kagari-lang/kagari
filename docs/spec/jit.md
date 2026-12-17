@@ -626,8 +626,8 @@ only reference to a child needed after collection.
 Each execution initializes the fields in evaluated argument order.
 The caller owns them across branches, loop iterations and expanded
 returns. They have no physical object word. Preserve checked effects
-and terminal failure locations, including before construction. Public
-cancellable calls keep their ordinary material route.
+and terminal failure locations, including before construction.
+Cancellable calls keep their ordinary material route.
 Recompute the proof for each installation.
 
 A fresh, scalar-only struct may also be the unique argument of an

@@ -155,7 +155,7 @@ impl Analysis {
         if cfg!(debug_assertions)
             || !ptr::eq(body, input[index].as_ref().expect("present original"))
         {
-            check::verify(body, input, index, &dominance, &values, cancel)?;
+            check::verify(body, input, index, &dominance, &values, budget, cancel)?;
         }
         let mut facts = Self {
             dominance,

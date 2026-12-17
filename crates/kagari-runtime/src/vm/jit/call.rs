@@ -3,18 +3,17 @@
 use crate::jit_metrics;
 use std::{slice, sync::Arc};
 
-use kagari_bytecode::word::{
-    Opcode, ResultSlot,
-    read::{Dispatch, PreparedInstruction},
-};
+use super::Reply;
+use kagari_bytecode::verify::groups::Action;
+use kagari_bytecode::word::{Opcode, ResultSlot, read::PreparedInstruction};
 use kagari_exec::ids::FunctionRef;
 
 use crate::{
     code::{BodyIndex, PreparedFunc},
     vm::{
-        CallFrame, Execution, Fault, FaultOrigin, Returned,
+        CallFrame, Execution, Fault, FaultOrigin, ReturnTo, Returned,
+        aggregate::value::Components,
         call::{CallHandoff, CallPrefix, ScriptCall},
-        group::GroupValue,
         interfaces::{InterfaceDispatch, InterfaceMode},
         roots::RootSite,
     },
@@ -33,7 +32,7 @@ impl Execution<'_> {
         pc: usize,
         args: *const u64,
         origin: &mut FaultOrigin,
-    ) -> Result<Option<Returned>, Fault> {
+    ) -> Result<Option<Reply>, Fault> {
         let caller = *self.scratch.frames.last().expect("native caller");
         // Only retained callers need a separate owner across reentry.
         // The active image outlives this invocation.
@@ -48,7 +47,7 @@ impl Execution<'_> {
             .body(caller.body)
             .expect("admitted native caller body");
         let caller = self.publish_site(caller_body.exec_pc(pc), RootSite::Suspended);
-        let instruction = *caller_body.record(caller.pc);
+        let (instruction, site) = caller_body.native_site(caller.pc);
         #[cfg(feature = "jit-dump")]
         jit_metrics::helper(
             caller_lease.image_id(),
@@ -59,32 +58,31 @@ impl Execution<'_> {
         if instruction.opcode() == Opcode::CallNative {
             let ext = instruction.extension();
             let linked = self.image.native_call(ext.function_target());
-            if instruction.dispatch == Dispatch::GroupBuffer {
+            if let Some(Action::WideBuffer { base, result }) = site {
                 // The caller must have staged the live receiver. A scalar
                 // snapshot cannot represent this operation.
                 if !args.is_null() {
                     return Err(Fault::InvalidEntry);
                 }
                 let mut registers = self.scratch.registers(caller);
-                registers.group_buffer(
+                let source = base.map_or(instruction.b() as usize, usize::from);
+                registers.wide_buffer(
                     self.heap,
                     linked,
-                    &instruction,
+                    [instruction.a() as usize, source],
+                    result,
                     caller_body.local_refs,
                     self.cancel,
                 )?;
-                // Only the machine callback needs a second copy of the
-                // published result in its disjoint reply area.
-                return Ok(Some(match instruction.direct_result() {
-                    Some(ResultSlot::Scalar(dst)) => {
-                        let first = dst as usize;
-                        Returned::Group(GroupValue::Pair([
+                return Ok(Some(match result {
+                    Some(first) => {
+                        let first = usize::from(first);
+                        Reply::Components(Components::pair([
                             registers.scalars[first],
                             registers.scalars[first + 1],
                         ]))
                     }
-                    Some(ResultSlot::Unit) => Returned::Unit,
-                    _ => return Err(Fault::InvalidEntry),
+                    None => Reply::Value(Returned::Unit),
                 }));
             }
             let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;
@@ -96,7 +94,7 @@ impl Execution<'_> {
             }
             self.check_cancel()?;
             self.call_linked_native(caller, result, linked, handoff)?;
-            return Ok(Some(self.completed_jit_call(caller, result)));
+            return Ok(Some(Reply::Value(self.completed_jit_call(caller, result))));
         }
         if !matches!(
             instruction.opcode(),
@@ -106,30 +104,32 @@ impl Execution<'_> {
                 return Err(Fault::InvalidEntry);
             }
             return self
-                .call_dynamic_from_jit(caller, caller_body, instruction, origin)
+                .call_dynamic_from_jit(caller, caller_body, instruction, site, origin)
                 .map(Some);
         }
         self.check_cancel()?;
         let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;
         let target = instruction.extension().function_target();
-        let bases = [instruction.a(), instruction.b()];
-        let managed = instruction.dispatch == Dispatch::ManagedDirect;
-        let original = if instruction.dispatch == Dispatch::SplitDirect
-            || (caller.image != 0 && instruction.opcode() == Opcode::CallDirect)
-        {
-            let slot = FunctionRef::new(target as usize);
-            Some(
-                caller_lease
-                    .direct_target(slot, managed)
+        let mut bases = [instruction.a(), instruction.b()];
+        let mut inputs = &[][..];
+        let mut grouped_result = false;
+        if let Some(Action::Call { base, result }) = site {
+            if let Some(base) = base {
+                bases[1] = u32::from(base);
+                let original = caller_lease
+                    .function(FunctionRef::new(target as usize))
+                    .ok_or(Fault::InvalidEntry)?;
+                inputs = original
+                    .boundary
+                    .as_ref()
                     .ok_or(Fault::InvalidEntry)?
-                    .1,
-            )
-        } else {
-            None
-        };
+                    .parameters();
+            }
+            grouped_result = result.is_some();
+        }
         let target = if instruction.opcode() == Opcode::CallDirect {
-            let slot = FunctionRef::new(target as usize);
-            ScriptCall::direct(self.image, slot, managed).ok_or(Fault::InvalidEntry)?
+            ScriptCall::direct(self.image, FunctionRef::new(target as usize))
+                .ok_or(Fault::InvalidEntry)?
         } else {
             let index = BodyIndex::new(target);
             ScriptCall {
@@ -141,20 +141,22 @@ impl Execution<'_> {
         };
         let handoff = CallHandoff::new(caller_body, caller, bases);
         if !args.is_null() {
-            // A managed window can never arrive as a scalar snapshot.
-            if instruction.dispatch == Dispatch::SplitDirect {
-                return Err(Fault::InvalidEntry);
-            }
-            let source = original.unwrap_or(target.body);
-            // SAFETY: the native snapshot has the caller's sealed width,
-            // including any split parameters in that exact image.
+            let roots = target.body.ref_param_count - inputs.len()
+                + inputs.iter().filter(|shape| shape.has_root()).count();
+            let count = target.body.scalar_param_count
+                + inputs.iter().map(|shape| shape.width()).sum::<usize>();
+            // SAFETY: the original lease owns the verified scalar snapshot.
             unsafe {
                 self.stage_snapshot(
                     args,
                     &handoff,
-                    source.ref_param_count,
-                    source.scalar_param_count,
-                    result,
+                    roots,
+                    count,
+                    if grouped_result {
+                        ResultSlot::Unit
+                    } else {
+                        result
+                    },
                 )?;
             }
         }
@@ -168,12 +170,37 @@ impl Execution<'_> {
             return Ok(None);
         }
         let floor = self.scratch.frames.len();
-        if let Some(original) = original {
-            self.admit_adapted_direct(handoff, original, target, &instruction, true)?;
-        } else {
-            self.admit_script_call(handoff, target, result, true)?;
+        let reuse = !inputs.is_empty()
+            && target
+                .body
+                .boundary
+                .as_deref()
+                .is_some_and(|b| b.parameters() == inputs)
+            && self
+                .select_native_entry(
+                    target.retained.as_ref().unwrap_or(&self.image.code),
+                    target.index,
+                )
+                .is_some();
+        if !reuse && !inputs.is_empty() {
+            let [refs, scalars] = handoff.argument_bases();
+            self.materialize_arguments(
+                inputs,
+                refs + target.body.ref_param_count - inputs.len(),
+                scalars + target.body.scalar_param_count,
+            )?;
         }
-        self.finish_jit_child(floor, origin).map(Some)
+        let reserved = handoff.reserve_entry(
+            self.scratch,
+            target,
+            ReturnTo::Caller(result),
+            self.limits,
+            reuse,
+        )?;
+        self.check_reserved_call_stack(&reserved, true)?;
+        reserved.enter(self.scratch);
+        self.finish_callback(floor, caller, site, result, origin)
+            .map(Some)
     }
 
     // Keep callback and receiver selection off direct/exact script admission.
@@ -183,22 +210,36 @@ impl Execution<'_> {
         caller: CallFrame,
         caller_body: &PreparedFunc,
         instruction: PreparedInstruction,
+        site: Option<Action>,
         origin: &mut FaultOrigin,
-    ) -> Result<Returned, Fault> {
+    ) -> Result<Reply, Fault> {
         match instruction.opcode() {
             Opcode::CallClosure => {
                 self.check_cancel()?;
                 let floor = self.scratch.frames.len();
                 self.call_closure(caller_body, &instruction, true)?;
-                self.finish_jit_child(floor, origin)
+                let result = instruction
+                    .extension()
+                    .closure_result()
+                    .ok_or(Fault::InvalidEntry)?;
+                self.finish_callback(floor, caller, site, result, origin)
             }
             Opcode::CallInterface => {
                 let floor = self.scratch.frames.len();
                 match self.call_interface(caller, &instruction, InterfaceMode::Native)? {
-                    InterfaceDispatch::CompletedNative(result) => {
-                        Ok(self.completed_jit_call(caller, result))
+                    InterfaceDispatch::CompletedNative(result) => self.callback_reply(
+                        caller,
+                        site,
+                        result,
+                        self.completed_jit_call(caller, result),
+                    ),
+                    InterfaceDispatch::Script => {
+                        let result = instruction
+                            .extension()
+                            .interface_result()
+                            .ok_or(Fault::InvalidEntry)?;
+                        self.finish_callback(floor, caller, site, result, origin)
                     }
-                    InterfaceDispatch::Script => self.finish_jit_child(floor, origin),
                     InterfaceDispatch::InBatch => {
                         unreachable!("native calls cannot batch VM frames")
                     }
@@ -206,6 +247,39 @@ impl Execution<'_> {
             }
             _ => Err(Fault::InvalidEntry),
         }
+    }
+
+    // Keep a complete physical result when both admissions agree. On
+    // a lease change, a managed consumer or a declined machine entry,
+    // the canonical return goes through the ordinary root bank.
+    fn finish_callback(
+        &mut self,
+        floor: usize,
+        caller: CallFrame,
+        site: Option<Action>,
+        result: ResultSlot,
+        origin: &mut FaultOrigin,
+    ) -> Result<Reply, Fault> {
+        let child = *self.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
+        if let Some(Action::Call {
+            result: Some((_, shape)),
+            ..
+        }) = site
+            && self.body(child).native_result() == Some(shape)
+            && self
+                .select_native_entry(self.frame_lease(child), child.body)
+                .is_some()
+            && self.native_enabled(true)
+        {
+            let Some(Reply::Components(parts)) = self.invoke_machine_entry(origin)? else {
+                return Err(Fault::InvalidEntry);
+            };
+            let completed = *self.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
+            self.finish_components(completed, parts)?;
+            return Ok(Reply::Components(parts));
+        }
+        let value = self.finish_jit_child(floor, origin)?;
+        self.callback_reply(caller, site, result, value)
     }
 
     /// Transfer only scalar bits from a verified native stack snapshot.

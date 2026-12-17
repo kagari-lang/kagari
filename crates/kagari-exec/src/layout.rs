@@ -18,6 +18,7 @@ use std::{
     slice,
 };
 mod applications;
+pub mod logical;
 pub mod storage;
 pub mod transport;
 

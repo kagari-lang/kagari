@@ -6,8 +6,6 @@
 mod analysis;
 mod assign;
 mod captures;
-mod parking;
-mod views;
 mod windows;
 
 use super::{
@@ -16,7 +14,7 @@ use super::{
 };
 use crate::word::MAX_BANK;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use kagari_exec::{ids::FunctionRef, layout::transport::GroupLayout};
+use kagari_exec::{ids::FunctionRef, jit::ComponentHome, layout::transport::GroupLayout};
 use kagari_types::scalar::BuiltinType;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -29,11 +27,6 @@ pub enum Action {
         home: u32,
         offset: u16,
     },
-    /// A physical constructor can compact the root window and
-    /// interleave ordinary scalar inputs with expanded fields.
-    RelocateStage {
-        dst: u16,
-    },
     /// The staging banks already match the physical tail.
     Window {
         base: u16,
@@ -42,7 +35,7 @@ pub enum Action {
     /// The cell stays rooted. Its payload is a complete scalar group.
     Cell {
         home: u32,
-        width: u16,
+        layout: GroupLayout,
     },
     /// Use the two contiguous scalar words starting at home for the element.
     WideArray {
@@ -63,7 +56,6 @@ pub enum Action {
         tag: u16,
         payload: u16,
         width: u16,
-        base: Option<u16>,
     },
     Tuple {
         mixed: bool,
@@ -109,12 +101,11 @@ pub enum Action {
         dst: u32,
         tag: u16,
     },
+    /// A direct or interface call can request a component reply.
+    /// The Compact result always supplies its canonical managed home.
     Call {
-        keep_refs: bool,
-        split_inputs: bool,
-        managed: Option<FunctionRef>,
         base: Option<u16>,
-        result: Option<u32>,
+        result: Option<(u16, GroupLayout)>,
     },
     /// A managed return of a proved fieldless variant. The caller still
     /// receives its normal reference, with no backing object.
@@ -131,7 +122,7 @@ pub enum Action {
 /// ordinary scalar prefix. Local words follow all other scalar locals.
 #[derive(Debug, Default)]
 pub struct Groups {
-    result_roots: Vec<(u16, u16)>,
+    pub(crate) homes: Vec<ComponentHome>,
     params: Vec<GroupLayout>,
     capture_at: Option<u16>,
     param_words: u16,
@@ -139,37 +130,15 @@ pub struct Groups {
     locals: Vec<BuiltinType>,
     outgoing: u16,
     actions: BTreeMap<usize, Action>,
-    uniform: BTreeMap<u16, (u16, GroupLayout)>,
 }
 
 impl Groups {
-    /// Local scalar destinations paired with their original root homes.
-    /// A frame can change these coordinates without changing its signature.
-    pub fn result_roots(&self) -> &[(u16, u16)] {
-        &self.result_roots
-    }
-
-    /// Scalar home of a watched reference local with a uniform representation.
-    pub fn watch(&self, slot: u16) -> Option<(u16, GroupLayout)> {
-        self.uniform.get(&slot).copied()
-    }
-
-    /// Groups belonging to direct user arguments. A generated closure
-    /// supplies its own hidden prefix before all user arguments.
-    pub fn params(&self) -> &[GroupLayout] {
-        if self.capture_at.is_some() {
-            &[]
-        } else {
-            &self.params
-        }
-    }
-
     /// Original scalar capture count when this insertion precedes user parameters.
     pub fn capture_at(&self) -> Option<u16> {
         self.capture_at
     }
 
-    pub(crate) fn incoming(&self) -> &[GroupLayout] {
+    pub fn incoming(&self) -> &[GroupLayout] {
         &self.params
     }
 
@@ -195,12 +164,20 @@ impl Groups {
     }
 }
 
+/// Demand independent of the direct call graph. A dynamic supplier can
+/// serve both managed and grouped consumers, including retained callers.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum EntryDemand {
+    #[default]
+    DirectOnly,
+    Interface,
+}
+
 #[derive(Default, Clone, Copy)]
 struct Signature {
     // Keep ordinary roots in place. All groups form a single suffix.
     prefix: u16,
     capture_at: Option<u16>,
-    managed_entry: bool,
     params: usize,
     result: usize,
     shape: Option<GroupLayout>,
@@ -214,7 +191,6 @@ struct Site {
     arguments: usize,
     // Required callee components for the argument window and result.
     target: [usize; 2],
-    managed: Option<FunctionRef>,
     offset: usize,
     window_start: usize,
     retained_roots: u16,
@@ -224,7 +200,6 @@ struct Site {
 struct Frame {
     signature: Signature,
     shapes: Vec<Option<GroupLayout>>,
-    uniform: BTreeMap<usize, usize>,
     sites: BTreeMap<usize, Site>,
 }
 
@@ -337,31 +312,18 @@ pub(super) fn bind(
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
     let mut graph = Components::new();
-    let mut frames = analysis::analyze(program, named, has_buffer, &mut graph, cancel)?;
+    let frames = analysis::analyze(program, named, has_buffer, &mut graph, cancel)?;
     for (&id, frame) in &frames {
         let id = FunctionRef::new(id);
         cancel.check()?;
         frame.budget(program, id, &mut graph, cancel)?;
     }
     propagate(&frames, &mut graph, cancel)?;
-    views::select(program, &mut frames, &mut graph, cancel)?;
     for (id, frame) in frames {
         let id = FunctionRef::new(id);
         cancel.check()?;
         if let Some(plan) = frame.assign(program, id, &mut graph, cancel)? {
             program.groups.insert(id, plan);
-        }
-    }
-    for reuse in &mut program.field_reuses {
-        cancel.check()?;
-        if let Some(plan) = program.groups.get(&reuse.function) {
-            let extra = plan.param_words;
-            let prefix = plan
-                .capture_at
-                .unwrap_or(program.flow[reuse.function.index()].inputs[1] as u16 - extra);
-            if reuse.source >= prefix {
-                reuse.source += extra;
-            }
         }
     }
     Ok(())

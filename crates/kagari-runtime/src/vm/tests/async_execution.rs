@@ -817,13 +817,13 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
         };
         let live =
             |words: &[u64], i: usize| words.get(i / 64).is_some_and(|w| (w >> (i % 64)) & 1 != 0);
-        assert!(!live(mask.ref_mask(), slot("stamp")));
+        assert!(live(mask.ref_mask(), slot("stamp")));
         assert!(!live(mask.watch_mask(), slot("stamp")));
         assert!(live(mask.ref_mask(), slot("ticket")));
     }
 
-    // Read the v1 homes after v3 adoption. A debugger snapshot owns its
-    // wrapper independently, but its Ticket is the original script object.
+    // Read v1 homes after v3 adoption. Watches share the canonical
+    // values in the parked frame, including the original Ticket.
     let stamp = vm.watch_parked(&parked_task, 0, "stamp").unwrap();
     let ticket = vm.watch_parked(&parked_task, 0, "ticket").unwrap();
     let [stamp_slot, ticket_slot] = [&stamp, &ticket].map(|watch| {
@@ -848,8 +848,8 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
     unsafe {
         vm.heap.collect_with_weak(&[], |marked| {
             assert!(!marked.is_marked(abandoned_slot));
-            assert!(!marked.is_marked(stamp_slot), "parked scalar wrapper");
-            assert!(!marked.is_marked(ticket_slot), "parked mixed wrapper");
+            assert!(marked.is_marked(stamp_slot), "parked stamp was lost");
+            assert!(marked.is_marked(ticket_slot), "parked result was lost");
             assert!(marked.is_marked(owner), "parked Ticket was lost");
         })
     }
@@ -863,6 +863,20 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
         old_lease.upgrade().is_some(),
         "the never-admitted cold Future still owns v1"
     );
+
+    // SAFETY: the three previously marked slots cannot have been
+    // reclaimed or reused without a sweep. The resumed frame is gone.
+    unsafe {
+        vm.heap.collect_with_weak(&[], |marked| {
+            for slot in [stamp_slot, ticket_slot, owner] {
+                assert!(
+                    !marked.is_marked(slot),
+                    "completed task retained a parked value"
+                );
+            }
+        })
+    }
+    .unwrap();
 
     assert!(resume_cold.complete(Value::Scalar(5)).unwrap());
     let cold_task = vm.start_task(&cold).unwrap();

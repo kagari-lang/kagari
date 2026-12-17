@@ -34,7 +34,7 @@ use kagari_exec::{
     decode_limits::MAX_FUNCTIONS,
     exec_types::{ConcreteFunctionIdentity, named::NamedDeclaration},
     ids::FunctionRef,
-    layout::{storage::PackedEnums, transport::GroupLayout},
+    layout::storage::PackedEnums,
     native_bundle::UpdateMode,
     numeric_exec::payload::operation::ScalarOperation,
     roots::LocalRoots,
@@ -46,6 +46,7 @@ use thiserror::Error;
 
 use self::{
     aggregate::{AggregateContracts, AggregateSite, ModuleAggregates, TupleSites},
+    boundary::Boundary,
     closure_tags::ClosureTags,
     compiled::{CodePreparation, CompiledCode, ProjectionFacts},
     constants::Constants,
@@ -53,7 +54,7 @@ use self::{
     demand::{PublicationDemands, RetainedDemands},
     entry::{CollectionBindings, EntryLink},
     fixed::FixedSelection,
-    frame::{FrameLayout, PreparedGroups},
+    frame::FrameLayout,
     hashing::HashPlan,
     host::{BodyHostFields, HostFields, HostInstallation, ModuleHostFields},
     inline::InlineAction,
@@ -80,6 +81,7 @@ use super::{
 
 pub(super) mod aggregate;
 pub(crate) mod aot;
+mod boundary;
 mod closure_tags;
 pub(crate) mod compiled;
 mod constants;
@@ -340,15 +342,9 @@ impl CodeLease {
         self.body(self.active_funcs.get(slot.index())?.body)
     }
 
-    /// Resolve the logical slot in this lease before choosing the physical
-    /// view. An older caller may request a view this image no longer needs.
-    pub(super) fn direct_target(
-        &self,
-        slot: FunctionRef,
-        managed: bool,
-    ) -> Option<(BodyIndex, &PreparedFunc)> {
-        let active = self.active_funcs.get(slot.index())?;
-        let index = if managed { active.entry() } else { active.body };
+    /// Resolve this lease's adopted slot. All ingress shares one body.
+    pub(super) fn direct_target(&self, slot: FunctionRef) -> Option<(BodyIndex, &PreparedFunc)> {
+        let index = self.active_funcs.get(slot.index())?.body;
         Some((index, self.body(index)?))
     }
 
@@ -360,7 +356,6 @@ impl CodeLease {
 #[derive(Debug)]
 struct ActiveSlot {
     body: BodyIndex,
-    managed: Option<BodyIndex>,
     // The native leaf directory carries only a slot. Every live caller
     // from this lineage must agree on its physical calling convention.
     uniform_transport: bool,
@@ -369,15 +364,6 @@ struct ActiveSlot {
     named_callable: bool,
     // A sibling draft may reuse this slot, but never this introduction ID.
     introduced_in: u64,
-}
-
-impl ActiveSlot {
-    /// Named ingress uses the logical signature, including a reflected
-    /// receiver and any DTO arguments. Only a verified direct caller can
-    /// select the grouped view of the same declaration.
-    fn entry(&self) -> BodyIndex {
-        self.managed.unwrap_or(self.body)
-    }
 }
 
 /// A retained member slot qualified by the actor's execution lineage.
@@ -415,7 +401,7 @@ impl ProgramImage {
     }
 
     pub(super) fn body_index(&self, slot: FunctionRef) -> Option<BodyIndex> {
-        Some(self.code.active_funcs.get(slot.index())?.entry())
+        Some(self.code.active_funcs.get(slot.index())?.body)
     }
 
     pub(super) fn function(&self, slot: FunctionRef) -> Option<&PreparedFunc> {
@@ -661,7 +647,6 @@ impl StagedProgram {
             mut program,
             iterations,
             groups,
-            managed_views,
             layouts,
             packed_enums,
             decoded,
@@ -747,15 +732,6 @@ impl StagedProgram {
             epoch,
             documents,
         });
-        // Body linking consumes and relocates the original words. Each
-        // additional view uses the same literals, declarations and slot.
-        let declared = program.functions.len();
-        for source in &managed_views {
-            poll(cancel)?;
-            program
-                .functions
-                .push(program.functions[source.index()].clone());
-        }
         let mut bodies = Vec::with_capacity(program.functions.len());
         for (i, ((body, owner), parks)) in program
             .functions
@@ -777,6 +753,11 @@ impl StagedProgram {
                     closure: closures[i].as_ref(),
                     parks,
                     roots: local_roots[i].take(),
+                    native_roots: projected
+                        .get(i)
+                        .and_then(Option::as_ref)
+                        .and_then(|body| body.ssa.local_roots.as_ref())
+                        .map(|facts| facts.map.clone()),
                     tail_calls: &self_tail_calls[i],
                 },
                 BodyLink {
@@ -795,14 +776,7 @@ impl StagedProgram {
             )?);
         }
         let closure_tags = ClosureTags::link(previous, &projected, &mut bodies, cancel)?;
-        let mut active_funcs = slots.active_slots(previous, image_id, &bodies, &named, cancel)?;
-        for (offset, source) in managed_views.iter().enumerate() {
-            poll(cancel)?;
-            let slot = slots.wire_to_stable[source.index()].expect("named ordinary target");
-            let active = &mut active_funcs[slot.index()];
-            active.managed = Some(BodyIndex::new((declared + offset) as u32));
-            active.uniform_transport = false;
-        }
+        let active_funcs = slots.active_slots(previous, image_id, &bodies, &named, cancel)?;
         code.specialize(
             &mut projected,
             &bodies,
@@ -921,13 +895,13 @@ struct SlotPlan {
 #[derive(Debug)]
 pub(super) struct WatchType {
     pub(super) ty: Ty,
-    pub(super) group: Option<(u16, GroupLayout)>,
 }
 
 struct BodyFacts<'a> {
     wire: FunctionRef,
     iteration: Option<&'a Iteration>,
     groups: Option<&'a Groups>,
+    native_roots: Option<Arc<LocalRoots>>,
     inline_target: Option<InlineTarget>,
     decoded: &'a [DecodedInstruction],
     closure: Option<&'a ClosureEntry>,
@@ -986,7 +960,7 @@ pub(super) struct PreparedFunc {
     pub(super) bank_extents: [usize; 2],
     pub(super) ref_param_count: usize,
     pub(super) scalar_param_count: usize,
-    groups: Option<Box<PreparedGroups>>,
+    pub(crate) boundary: Option<Box<Boundary>>,
     /// Hidden ref/scalar prefixes, separate from the user signature. `Some`
     /// also distinguishes zero-capture generated bodies from named values.
     pub(super) closure_captures: Option<[usize; 2]>,
@@ -1040,7 +1014,7 @@ impl PreparedFunc {
         let mut interface_views = Vec::new();
         let mut host_fields = BodyHostFields::default();
         let mut tuple_sites = TupleSites::default();
-        for (ordinal, instruction) in facts.decoded.iter().enumerate() {
+        for instruction in facts.decoded {
             poll(cancel)?;
             if instruction.start_pc < entry_pc {
                 // The verifier treats CaptureRef/Scalar as a prefix declaration,
@@ -1175,14 +1149,6 @@ impl PreparedFunc {
                         )?);
                     }
                 }
-                Operands::Construct {
-                    variant: Some(_), ..
-                }
-                | Operands::StructFieldWrite { .. }
-                | Operands::AggregateRead { .. }
-                | Operands::MakeTuple { .. }
-                | Operands::TupleField { .. }
-                    if facts.groups.is_some_and(|g| g.action(ordinal).is_some()) => {}
                 operands => {
                     let site = match operands {
                         Operands::RangeBound { import, layout, .. } => {
@@ -1195,10 +1161,7 @@ impl PreparedFunc {
                         Operands::MakeTuple { .. } | Operands::TupleField { .. } => {
                             tuple_sites.site(&body.refs, operands, cancel)?
                         }
-                        _ => link.linked.aggregates.site(
-                            operands,
-                            facts.groups.is_some_and(|g| g.action(ordinal).is_some()),
-                        ),
+                        _ => link.linked.aggregates.site(operands),
                     };
                     if let Some(site) = site {
                         *last = storage.aggregate(operands, site, &mut aggregate_sites);
@@ -1211,6 +1174,8 @@ impl PreparedFunc {
             }
         }
         let groups = facts.groups;
+        let decoded = facts.decoded;
+        let native_roots = facts.native_roots.take();
         let frame = FrameLayout::new(&body, &facts);
         let storage_sites = storage.finish();
         let projection = Projection::link(
@@ -1222,6 +1187,19 @@ impl PreparedFunc {
             &mut numeric_sites,
             cancel,
         )?;
+        let boundary = groups
+            .map(|groups| {
+                Boundary::prepare(
+                    groups,
+                    &body,
+                    decoded,
+                    &frame,
+                    &projection,
+                    native_roots,
+                    cancel,
+                )
+            })
+            .transpose()?;
         let mut debug_local_types = Vec::with_capacity(body.debug.locals.len());
         for local in &mut body.debug.locals {
             poll(cancel)?;
@@ -1230,15 +1208,9 @@ impl PreparedFunc {
                 SlotBank::Scalar => &body.scalars,
             };
             debug_local_types.push(match &bank[usize::from(local.slot)] {
-                SlotType::Value(ty) => Some(WatchType {
-                    ty: ty.clone(),
-                    group: groups
-                        .filter(|_| local.bank == SlotBank::Ref)
-                        .and_then(|g| g.watch(local.slot)),
-                }),
+                SlotType::Value(ty) => Some(WatchType { ty: ty.clone() }),
                 SlotType::Cell(_) => None,
             });
-            frame.relocate_debug(local);
         }
 
         let mut prepared = Self {
@@ -1252,7 +1224,7 @@ impl PreparedFunc {
             ],
             ref_param_count: frame.ref_params,
             scalar_param_count: frame.scalar_params,
-            groups: groups.and_then(PreparedGroups::prepare),
+            boundary,
             closure_tag: 0,
             closure_captures: closure.map(|entry| {
                 let (refs, scalars) = entry.capture_counts();
@@ -1284,15 +1256,13 @@ impl PreparedFunc {
 
             host_fields: host_fields.finish(),
         };
-        if prepared.transport().is_none() {
-            prepared.inline_action = inline_target.and_then(InlineAction::prepare).or_else(|| {
-                if prepared.is_async || closure.is_some() {
-                    None
-                } else {
-                    prepared.projection.conditional_exit()
-                }
-            });
-        }
+        prepared.inline_action = inline_target.and_then(InlineAction::prepare).or_else(|| {
+            if prepared.is_async || closure.is_some() {
+                None
+            } else {
+                prepared.projection.conditional_exit()
+            }
+        });
         Ok(prepared)
     }
 

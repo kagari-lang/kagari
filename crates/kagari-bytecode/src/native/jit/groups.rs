@@ -141,7 +141,8 @@ impl Projection<'_> {
                     prior: None,
                 });
             }
-            Action::Cell { home, width } => {
+            Action::Cell { home, layout } => {
+                let width = layout.width() as u16;
                 let inst = self.code[index];
                 let Operands::Ab { a: receiver, .. } = inst.operands else {
                     unreachable!("verified cell operation")
@@ -183,7 +184,6 @@ impl Projection<'_> {
                 payload,
                 mixed,
                 width,
-                ..
             } => {
                 emit(JitInstruction::Constant {
                     dst,
@@ -307,7 +307,6 @@ impl Projection<'_> {
                 }
             }
             Action::Call { .. }
-            | Action::RelocateStage { .. }
             | Action::Window { .. }
             | Action::WideBuffer { .. }
             | Action::ReturnEmpty { .. }

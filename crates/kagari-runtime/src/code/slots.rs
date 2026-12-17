@@ -159,7 +159,6 @@ impl SlotPlan {
                 });
                 Ok(ActiveSlot {
                     body,
-                    managed: None,
                     uniform_transport,
                     named_callable: named.contains(&FunctionRef::new(body.index() as usize)),
                     introduced_in: prior.map_or(image_id, |(active, _)| active.introduced_in),

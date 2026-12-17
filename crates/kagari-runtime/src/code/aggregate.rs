@@ -554,14 +554,14 @@ impl ModuleAggregates {
         }
     }
 
-    pub(super) fn site(&self, operands: Operands, physical: bool) -> Option<AggregateSite> {
+    pub(super) fn site(&self, operands: Operands) -> Option<AggregateSite> {
         let site = match operands {
             Operands::Construct {
                 layout, variant, ..
             } => {
                 let index = layout as usize;
                 match variant {
-                    None if !physical && let Some(storage) = &self.structures[index].storage => {
+                    None if let Some(storage) = &self.structures[index].storage => {
                         AggregateSite::Mapped(Arc::clone(storage))
                     }
                     None => AggregateSite::Construct {

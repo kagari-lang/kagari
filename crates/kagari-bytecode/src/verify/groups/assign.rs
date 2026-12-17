@@ -1,16 +1,16 @@
-//! Allocate homes and publish one instruction plan to both engines.
+//! Allocate native homes. Canonical Compact inputs remain unchanged.
 
-use super::{Action, Components, EXTERNAL, Frame, Groups, parking};
+use super::{Action, Components, EXTERNAL, Frame, Groups};
 use crate::{
     verify::{
-        VerifiedCompactProgram,
+        NativeInput, VerifiedCompactProgram,
         operands::{Operation, Outgoing, Slot},
         roots,
     },
     word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot},
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use kagari_exec::{ids::FunctionRef, layout::transport::GroupLayout};
+use kagari_exec::{ids::FunctionRef, jit::ComponentHome, layout::transport::GroupLayout};
 
 pub(super) fn slots(op: &Operation) -> impl Iterator<Item = usize> {
     roots::reads(op).chain(roots::writes(op))
@@ -27,7 +27,6 @@ impl Frame {
         let index = id.index();
         let body = program.function(id).expect("verified body");
         let scalars = body.scalars.len();
-        let roots = body.refs.len();
         let mut plan = Groups {
             outgoing: body.max_out_scalars,
             ..Default::default()
@@ -59,7 +58,12 @@ impl Frame {
         let params = u32::from(plan.param_words);
         let first =
             scalars + params as usize + program.iteration(id).map_or(0, |p| p.locals().len());
-        let flow = &mut program.flow[index];
+        let mut input = NativeInput {
+            flow: program.flow[index].clone(),
+            decoded: program.decoded[index].clone(),
+            iteration: program.iterations.get(&id).cloned(),
+        };
+        let flow = &mut input.flow;
         for (&i, site) in &mut self.sites {
             cancel.check()?;
             site.value = graph.root(site.value);
@@ -85,22 +89,17 @@ impl Frame {
                 plan.locals.extend_from_slice(layout.types().as_slice());
             }
         }
-        for (&slot, &node) in &self.uniform {
+        for (logical, &home) in homes.iter().enumerate() {
             cancel.check()?;
-            if graph.root(node) != EXTERNAL
-                && let Some(home) = homes[slot]
-            {
-                plan.uniform.insert(
-                    slot as u16,
-                    (home as u16, self.shapes[slot].expect("uniform group")),
-                );
+            if let Some(first) = home {
+                plan.homes.push(ComponentHome {
+                    logical: u16::try_from(logical).expect("verified reference bank"),
+                    first: u16::try_from(first).expect("budgeted component home"),
+                    layout: self.shapes[logical].expect("assigned aggregate"),
+                });
             }
         }
-        parking::apply(&mut program.park_liveness[index], &plan, cancel)?;
-        if params != 0 || plan.result.is_some() {
-            program.inline_targets[index] = None;
-        }
-        let code = &mut program.decoded[index];
+        let code = &mut input.decoded;
         if params != 0 {
             if !plan.params[0].has_root() {
                 flow.inputs[0] = u32::from(self.signature.prefix);
@@ -118,7 +117,7 @@ impl Frame {
                 cancel.check()?;
                 inst.shift_scalar_suffix(ordinary, scalars as u32, params);
             }
-            if let Some(iteration) = program.iterations.get_mut(&id) {
+            if let Some(iteration) = input.iteration.as_mut() {
                 iteration.insert_params(ordinary, params, cancel)?;
             }
         }
@@ -129,25 +128,14 @@ impl Frame {
         for (&i, site) in &self.sites {
             cancel.check()?;
             let grouped = site.value != EXTERNAL;
-            let split_inputs = site.arguments == EXTERNAL && graph.root(site.target[0]) != EXTERNAL;
-            if !grouped && site.arguments == EXTERNAL && !split_inputs && site.managed.is_none() {
+            if !grouped && site.arguments == EXTERNAL {
                 continue;
             }
             if site.arguments != EXTERNAL
                 && let Outgoing::Move(slot) = &mut flow.operands.operations[i].outgoing
             {
-                let target = site.window_start as u16;
-                let dst = match slot {
-                    Slot::Root(r) => {
-                        *r = target;
-                        roots as u16 + target
-                    }
-                    Slot::Scalar(s) => {
-                        *s = target;
-                        locals + target
-                    }
-                };
-                plan.actions.insert(i, Action::RelocateStage { dst });
+                let (Slot::Root(offset) | Slot::Scalar(offset)) = slot;
+                *offset = site.window_start as u16;
                 continue;
             }
             let base = if site.arguments != EXTERNAL {
@@ -180,9 +168,7 @@ impl Frame {
                     }
                     Action::Cell {
                         home: home(b),
-                        width: self.shapes[b as usize]
-                            .expect("verified cell payload")
-                            .width() as u16,
+                        layout: self.shapes[b as usize].expect("verified cell payload"),
                     }
                 }
                 Operands::AggregateRead {
@@ -249,27 +235,20 @@ impl Frame {
                     };
                     Action::WideBuffer { base, result }
                 }
-                Operands::CallDirect { result, .. } => {
+                Operands::CallDirect { result, .. } | Operands::CallInterface { result, .. } => {
                     let result = if grouped {
                         let ResultSlot::Ref(slot) = result else {
                             unreachable!()
                         };
-                        if self.shapes[slot as usize].expect("call result").has_root() {
-                            plan.result_roots.push((home(slot) as u16, slot as u16));
-                        } else {
+                        let layout = self.shapes[slot as usize].expect("call result");
+                        if !layout.has_root() {
                             op.write = None;
                         }
-                        Some(home(slot))
+                        Some((home(slot) as u16, layout))
                     } else {
                         None
                     };
-                    Action::Call {
-                        keep_refs: site.retained_roots != 0,
-                        managed: site.managed,
-                        split_inputs,
-                        base,
-                        result,
-                    }
+                    Action::Call { base, result }
                 }
                 Operands::A { a } if self.signature.result == EXTERNAL => {
                     // The managed result is defined at this PC, even when
@@ -290,21 +269,23 @@ impl Frame {
                             op.outgoing = Outgoing::Unchanged;
                         }
                     }
-                    self.local_action(code[i], site.offset as u16, base, home)
+                    self.local_action(code[i], site.offset as u16, home)
                 }
             };
             plan.actions.insert(i, action);
         }
-        plan.result_roots.sort_unstable();
-        plan.result_roots.dedup();
-        Ok((params != 0 || plan.result.is_some() || !plan.actions.is_empty()).then_some(plan))
+        if params != 0 || plan.result.is_some() || !plan.actions.is_empty() {
+            program.native_inputs.insert(id, input);
+            Ok(Some(plan))
+        } else {
+            Ok(None)
+        }
     }
 
     fn local_action(
         &self,
         inst: DecodedInstruction,
         offset: u16,
-        base: Option<u16>,
         home: impl Fn(u32) -> u32,
     ) -> Action {
         let layout = |slot: u32| self.shapes[slot as usize].expect("grouped local");
@@ -363,7 +344,6 @@ impl Frame {
                     tag,
                     payload,
                     width: layout(dst).width() as u16,
-                    base,
                 }
             }
             Operands::AggregateRead {

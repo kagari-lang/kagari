@@ -1,7 +1,9 @@
 //! Diagnostic verifier. Join uses occur at predecessor exits, including
 //! the implicit ABI predecessor. A selection only defines its hit edge.
+mod origins;
+
 use super::{
-    check_cancel,
+    Budget, check_cancel,
     flow::Dominance,
     invalid, origin,
     values::{Bank, Values},
@@ -9,17 +11,14 @@ use super::{
 use crate::diagnostic::BackendCompileError;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    abi::representation::{SlotType, ValueType},
+    abi::representation::{SlotType, ValueType, builtin_representation},
     decode_limits::MAX_INSTRUCTIONS,
     jit::{
         BlockParams, DirectCall, Home, JitBody, JitInstruction as Op, JitSlot, JumpKind,
-        ScalarCondition, ScalarOperand, ScalarTerminator as Term,
+        ScalarCondition, ScalarTerminator as Term,
     },
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    result,
-};
+use std::result;
 
 type Result<T> = result::Result<T, BackendCompileError>;
 
@@ -107,9 +106,17 @@ impl Definitions<'_> {
     }
 }
 
-fn signature(body: &JitBody, call: &DirectCall, input: &[Option<JitBody>]) -> Result<()> {
+fn signature(
+    body: &JitBody,
+    call: &DirectCall,
+    input: &[Option<JitBody>],
+    budget: &mut Budget,
+) -> Result<()> {
     // Missing tier siblings remain callable by their verified Runtime slot.
-    let Some(child) = input.get(call.target).and_then(Option::as_ref) else {
+    let Some(child) = input
+        .get(call.target)
+        .ok_or_else(|| invalid("unknown SSA direct call target"))?
+    else {
         return Ok(());
     };
     let args = call.args;
@@ -152,6 +159,7 @@ fn signature(body: &JitBody, call: &DirectCall, input: &[Option<JitBody>]) -> Re
         }
     }
     for block in &child.blocks {
+        budget.spend(1, 0)?;
         if let Term::Return { value, .. } = block.terminator {
             match (call.result, value) {
                 (JitSlot::Scalar(a), JitSlot::Scalar(b)) | (JitSlot::Root(a), JitSlot::Root(b))
@@ -191,6 +199,7 @@ pub(super) fn verify(
     index: usize,
     dominance: &Dominance,
     nodes: &[Vec<Values>],
+    budget: &mut Budget,
     cancel: &CancellationToken,
 ) -> Result<()> {
     let source = input[index].as_ref().expect("projection owner");
@@ -202,28 +211,41 @@ pub(super) fn verify(
         || body.ref_count != source.ref_count
         || body.param_count > body.slots.len()
         || body.ref_count > body.refs.len()
+        || body.slots != source.slots
+        || body.refs != source.refs
+        || body.outgoing_refs != source.outgoing_refs
+        || body.outgoing_scalars != source.outgoing_scalars
+        || body.scalar_receiver != source.scalar_receiver
+        || body.overflow != source.overflow
+        || body.group_result != source.group_result
+        || body.export_leaf != source.export_leaf
         || body.ssa.local_roots != source.ssa.local_roots
     {
         return Err(invalid("SSA edit changed ingress or original root map"));
     }
-    let mut returns = BTreeMap::new();
-    let mut numbers = BTreeMap::new();
-    let mut pcs = BTreeSet::new();
-    for block in &source.blocks {
-        pcs.extend(block.instructions.iter().filter_map(origin));
-        pcs.extend(terminal(&block.terminator));
-        if let Term::Return { pc, .. } = &block.terminator {
-            returns.insert(*pc, Values::terminator(&block.terminator));
-        }
-        for op in &block.instructions {
-            if let Op::Numeric {
-                pc, dst, lhs, rhs, ..
-            } = op
+    if body.ssa.applications != source.ssa.applications {
+        return Err(invalid("SSA edit changed original component declarations"));
+    }
+    if let Some(layouts) = &body.ssa.applications {
+        for entry in &layouts.groups {
+            check_cancel(cancel)?;
+            let logical = body
+                .refs
+                .get(usize::from(entry.logical))
+                .ok_or_else(|| invalid("undeclared aggregate root"))?;
+            let first = usize::from(entry.first);
+            let types = entry.layout.types().map(builtin_representation);
+            if layouts
+                .values
+                .transport(logical.semantic_type(), true, types.width())
+                != Ok(entry.layout)
+                || body.slots.get(first..first + types.width()) != Some(types.as_slice())
             {
-                numbers.insert(*pc, (*dst, *lhs, *rhs));
+                return Err(invalid("SSA aggregate component types"));
             }
         }
     }
+    origins::verify(body, source, nodes, budget, cancel)?;
     for id in 0..body.param_count + body.ref_count {
         let expected = if id < body.param_count {
             Home::Scalar(id as u16)
@@ -239,6 +261,16 @@ pub(super) fn verify(
     }
     for (id, block) in body.blocks.iter().enumerate() {
         check_cancel(cancel)?;
+        if block.staged_entry as usize > body.outgoing_refs {
+            return Err(invalid("SSA staged entry outside outgoing root window"));
+        }
+        // A join row identifies a predecessor block. The projection
+        // splits parallel select edges because only a hit defines dst.
+        if let Term::Select(table) = &block.terminator
+            && table.target == table.default
+        {
+            return Err(invalid("SSA select hit and miss share a predecessor"));
+        }
         if let Some(join) = block
             .parameters
             .lookup(&body.ssa.joins)
@@ -262,6 +294,13 @@ pub(super) fn verify(
                 for &arg in values {
                     if ty(body, dst)? != ty(body, arg)? {
                         return Err(invalid("SSA join type mismatch"));
+                    }
+                    // Local root joins reload the common published home.
+                    // A window join uses its declaration for type only.
+                    if let home @ Home::Root(_) = body.ssa.homes[dst as usize]
+                        && body.ssa.homes[arg as usize] != home
+                    {
+                        return Err(invalid("SSA local root join changed home"));
                     }
                 }
             }
@@ -305,59 +344,25 @@ pub(super) fn verify(
             .filter_map(origin)
             .chain(terminal(&block.terminator))
         {
-            if pc >= MAX_INSTRUCTIONS || !pcs.contains(&pc) {
+            if pc >= MAX_INSTRUCTIONS {
                 return Err(invalid(format!("invalid SSA word origin {pc}")));
             }
         }
-        match &block.terminator {
-            Term::Branch { condition, .. } => {
-                let kind = match condition {
-                    ScalarCondition::Truthy(_) => ValueType::Bool,
-                    ScalarCondition::EqualI32 { .. } | ScalarCondition::LessI32 { .. } => {
-                        ValueType::I32
-                    }
-                };
-                for &(src, _) in &nodes[id].last().expect("terminator").reads {
-                    if ty(body, src)? != Ty::Scalar(kind) {
-                        return Err(invalid("SSA branch type mismatch"));
-                    }
+        if let Term::Branch { condition, .. } = &block.terminator {
+            let kind = match condition {
+                ScalarCondition::Truthy(_) => ValueType::Bool,
+                ScalarCondition::EqualI32 { .. } | ScalarCondition::LessI32 { .. } => {
+                    ValueType::I32
+                }
+            };
+            for &(src, _) in &nodes[id].last().expect("terminator").reads {
+                if ty(body, src)? != Ty::Scalar(kind) {
+                    return Err(invalid("SSA branch type mismatch"));
                 }
             }
-            Term::Return { pc, .. } => {
-                let expected = returns
-                    .get(pc)
-                    .ok_or_else(|| invalid("invalid SSA return origin"))?;
-                let actual = nodes[id].last().expect("terminator");
-                if actual.reads.len() != expected.reads.len() {
-                    return Err(invalid("SSA return arity"));
-                }
-                for (&(src, _), &(dst, _)) in actual.reads.iter().zip(&expected.reads) {
-                    if ty(body, src)? != ty(source, dst)? {
-                        return Err(invalid("SSA return type mismatch"));
-                    }
-                }
-            }
-            _ => {}
         }
         for op in &block.instructions {
             match op {
-                Op::Numeric {
-                    pc, dst, lhs, rhs, ..
-                } => {
-                    let &(out, left, right) = numbers
-                        .get(pc)
-                        .ok_or_else(|| invalid("invalid SSA numeric origin"))?;
-                    if ty(body, *dst)? != ty(source, out)? || rhs.is_some() != right.is_some() {
-                        return Err(invalid("SSA numeric signature"));
-                    }
-                    for pair in [Some((*lhs, left)), rhs.zip(right)] {
-                        if let Some((ScalarOperand::Slot(a), ScalarOperand::Slot(b))) = pair
-                            && ty(body, a)? != ty(source, b)?
-                        {
-                            return Err(invalid("SSA numeric input type"));
-                        }
-                    }
-                }
                 Op::Copy { src, dst } if ty(body, *src)? != ty(body, *dst)? => {
                     return Err(invalid("SSA copy type mismatch"));
                 }
@@ -367,7 +372,7 @@ pub(super) fn verify(
                 {
                     return Err(invalid("SSA staged root outside window"));
                 }
-                Op::Direct(call) => signature(body, call, input)?,
+                Op::Direct(call) => signature(body, call, input, budget)?,
                 Op::Dispatch(group) => {
                     for arm in &group.arms {
                         // A private placement can normalize an empty
@@ -385,7 +390,7 @@ pub(super) fn verify(
                         {
                             return Err(invalid("inconsistent SSA dispatch arm"));
                         }
-                        signature(body, arm, input)?;
+                        signature(body, arm, input, budget)?;
                     }
                 }
                 _ => {}

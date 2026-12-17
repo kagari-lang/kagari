@@ -11,7 +11,6 @@ pub(super) mod dispatch;
 pub(crate) mod driver;
 pub(crate) mod dto;
 pub(crate) mod futures;
-mod group;
 mod hashing;
 mod host;
 mod interfaces;
@@ -55,7 +54,6 @@ use self::{
     async_failure::TaskFailure,
     dto::types::ConversionLimits,
     futures::PendingAwait,
-    group::GroupValue,
     jit::{ActorNative, NativeActivation},
     publication::{SharedProgram, Subscription},
     roots::RootSite,
@@ -603,6 +601,9 @@ const DESTINATION_BITS: u32 = 30;
 const SLOT_MASK: u32 = u16::MAX as u32;
 const TAIL_ELIDED_BIT: u32 = 1 << 29;
 const GUARDED_BIT: u32 = 1 << 28;
+// Only a published native activation uses physical scalar coordinates.
+// This flag never participates in VM instruction selection.
+const NATIVE_WINDOW: u32 = 1 << 22;
 
 #[derive(Clone, Copy)]
 enum ReturnTo {
@@ -667,6 +668,10 @@ impl CallFrame {
         }
     }
 
+    fn native_window(self) -> bool {
+        self.destination & NATIVE_WINDOW != 0
+    }
+
     fn plain_caller_return(self) -> bool {
         self.destination >> DESTINATION_BITS != 3 && self.destination & GUARDED_BIT == 0
     }
@@ -725,7 +730,6 @@ impl Scratch {
     ) -> Result<(CallFrame, [usize; 2]), Fault> {
         if body.signature.params.len() != arity
             || arity != body.ref_param_count + body.scalar_param_count
-            || body.group_result().is_some()
         {
             return Err(Fault::InvalidEntry);
         }
@@ -803,15 +807,23 @@ impl<'a> Execution<'a> {
                 return Err(Fault::InvalidCallable);
             }
             self.scratch.refs[r..r + refs.len()].copy_from_slice(refs);
-            self.scratch.scalars[s..s + scalars.len()].copy_from_slice(scalars);
-            r += refs.len();
-            s += scalars.len();
+            let (nr, ns) = body
+                .stored_captures()
+                .map_or((refs.len(), scalars.len()), |(prefix, at, inputs)| {
+                    (prefix + inputs.len(), at)
+                });
+            self.scratch.scalars[s..s + ns].copy_from_slice(&scalars[..ns]);
+            r += nr;
+            s += ns;
         }
         self.write_arguments(&body.signature.params, arguments, [r, s])?;
         if let Some(lease) = retained {
             self.scratch.images.push(lease);
         }
         self.scratch.frames.push(frame);
+        if let Some(receiver) = closure {
+            self.materialize_captures(frame, receiver)?;
+        }
         self.check_cancel()
     }
 
@@ -905,7 +917,6 @@ impl<'a> Execution<'a> {
         match returned {
             Returned::Unit => Ok(Value::Unit),
             Returned::Scalar(bits) => Ok(Value::Scalar(bits)),
-            Returned::Group(_) => Err(Fault::InvalidEntry),
             Returned::Ref(slot) => {
                 self.check_parkable(&[slot], false)?;
                 let frame = *self.scratch.frames.last().expect("returning frame");
@@ -997,8 +1008,6 @@ pub(crate) fn check_execution_cancel(cancel: &CancellationToken) -> Result<(), F
 enum Returned {
     Unit,
     Scalar(u64),
-    /// Validated words consumed together by a synchronous script caller.
-    Group(GroupValue),
     Ref(GcSlot),
 }
 

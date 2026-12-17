@@ -1,5 +1,5 @@
 //! Closure creation and invocation must agree on one immutable capture
-//! prefix, including when a managed view creates the same closure.
+//! prefix. Frame transport never changes that heap layout.
 //! A mutable cell has one physical payload for its lifetime. Its root
 //! still flows through the ordinary capture bank. Join payload uses
 //! across copies and generated entries before selecting any scalar homes.
@@ -11,19 +11,14 @@ use crate::{
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::ids::FunctionRef;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Default)]
 pub(super) struct Captures {
-    payloads: Vec<usize>,
     slots: HashMap<usize, BTreeMap<usize, usize>>,
 }
 
 impl Captures {
-    pub(super) fn immutable(&mut self, node: usize) {
-        self.payloads.push(node);
-    }
-
     pub(super) fn cell(&mut self, body: usize, slot: usize, graph: &mut Components) {
         self.slots
             .entry(body)
@@ -38,7 +33,6 @@ impl Captures {
         graph: &mut Components,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
-        let mut payloads = self.payloads;
         for (&index, slots) in &self.slots {
             cancel.check()?;
             let flow = program.flow(FunctionRef::new(index));
@@ -64,7 +58,6 @@ impl Captures {
                         {
                             if let Some(site) = frames.get(&index).and_then(|f| f.sites.get(&i)) {
                                 nodes[i] = site.value;
-                                payloads.push(site.value);
                             }
                         }
                         Operands::Ab { a, .. }
@@ -124,27 +117,6 @@ impl Captures {
             )?;
         }
 
-        // Managed views can change a port's local representation. They
-        // cannot change the capture layout seen by the same generated child.
-        if payloads.is_empty() {
-            return Ok(());
-        }
-        let mut shared = HashSet::new();
-        for node in payloads {
-            cancel.check()?;
-            shared.insert(graph.root(node));
-        }
-        for frame in frames.values() {
-            cancel.check()?;
-            let sig = frame.signature;
-            if sig.managed_entry || sig.params != EXTERNAL && sig.result != EXTERNAL {
-                for port in [sig.params, sig.result] {
-                    if shared.contains(&graph.root(port)) {
-                        graph.join(port, EXTERNAL);
-                    }
-                }
-            }
-        }
         Ok(())
     }
 }

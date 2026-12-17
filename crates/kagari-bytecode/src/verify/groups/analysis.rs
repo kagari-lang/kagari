@@ -1,7 +1,8 @@
 //! Connect parameter, result and operation nodes before assigning banks.
 
 use super::{
-    Components, EXTERNAL, Frame, Signature, Site, captures::Captures, parking, windows::Snapshot,
+    Components, EXTERNAL, EntryDemand, Frame, Signature, Site, captures::Captures,
+    windows::Snapshot,
 };
 use crate::{
     program::{CompactProgram, CompactTarget},
@@ -17,35 +18,24 @@ use crate::{
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{DefinitionKind, definition::DefinitionId},
+    identity::definition::DefinitionId,
 };
 use kagari_exec::{
-    abi::representation::{SlotBank, SlotType},
+    abi::representation::SlotType,
     declarations::{callable::CallableImplementation, native::BufferMethod},
-    exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, named::NamedContract},
+    exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry},
     ids::FunctionRef,
-    layout::transport::{GroupLayout, WideEnum},
+    layout::transport::GroupLayout,
 };
-use kagari_types::ty::{Ty, TyKind};
+use kagari_types::ty::Ty;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-fn key(ty: &Ty) -> Option<(&DefinitionId, &[Ty])> {
-    let TyKind::Enum(nominal) = ty.kind() else {
-        return None;
-    };
-    nominal
-        .associated_types
-        .is_empty()
-        .then_some((&nominal.declaration, nominal.arguments.as_slice()))
-}
-
-/// Only direct script sites can request grouped transport. A method with
-/// reflection or DTO ingress also needs a managed entry. Interface and
-/// callback tables keep their declared primary entry.
+/// Dynamic script suppliers keep their argument ABI and can expose a
+/// grouped result. Named handles and Native callbacks require managed
+/// transport regardless of the demands of other callers.
 #[derive(Default)]
 struct Ingress<'a> {
     exports: HashSet<&'a DefinitionId>,
-    trait_impls: HashSet<&'a DefinitionId>,
     methods: HashSet<FunctionRef>,
     callbacks: HashSet<&'a ConcreteFunctionIdentity>,
 }
@@ -63,14 +53,6 @@ impl<'a> Ingress<'a> {
         }
         for module in &program.modules {
             cancel.check()?;
-            for record in &module.contract.named_declarations {
-                cancel.check()?;
-                if let NamedContract::Implementation(header) = &record.contract
-                    && header.trait_type.is_some()
-                {
-                    ingress.trait_impls.insert(&record.declaration);
-                }
-            }
             // Retained boxes and Native calls resolve through the current
             // publication's tables and admitted imports. Exclude only the
             // exact instances they select, including ancestor suppliers.
@@ -96,24 +78,18 @@ impl<'a> Ingress<'a> {
         Ok(ingress)
     }
 
-    fn direct(&self, id: FunctionRef, identity: &ConcreteFunctionIdentity) -> bool {
-        let key = &identity.declaration;
+    fn entry(&self, id: FunctionRef, identity: &ConcreteFunctionIdentity) -> Option<EntryDemand> {
+        let key = identity.named_declaration()?;
         if identity.generated.is_some()
             || self.exports.contains(key)
-            || self.methods.contains(&id)
             || self.callbacks.contains(identity)
         {
-            return false;
+            return None;
         }
-        matches!(
-            key.kind(),
-            Some(DefinitionKind::Function | DefinitionKind::Method)
-        )
-    }
-
-    fn managed_entry(&self, key: &DefinitionId) -> bool {
-        key.kind() == Some(DefinitionKind::Method)
-            && !key.parent().is_some_and(|p| self.trait_impls.contains(p))
+        if self.methods.contains(&id) {
+            return Some(EntryDemand::Interface);
+        }
+        Some(EntryDemand::DirectOnly)
     }
 }
 
@@ -124,42 +100,16 @@ pub(super) fn analyze(
     graph: &mut Components,
     cancel: &CancellationToken,
 ) -> Result<BTreeMap<usize, Frame>, Cancelled> {
-    let mut layouts = HashMap::new();
-    for module in &program.program.modules {
-        cancel.check()?;
-        for layout in &module.enumerations {
-            cancel.check()?;
-            if let Some(shape) = GroupLayout::mixed_enum(layout) {
-                layouts.insert((&layout.declaration, layout.arguments.as_slice()), shape);
-            } else if let Some(shape) = WideEnum::derive(layout, cancel)? {
-                layouts.insert(
-                    (&layout.declaration, layout.arguments.as_slice()),
-                    GroupLayout::Enum(shape),
-                );
-            }
-        }
-    }
-    // Every additional wrapper costs a word, so only a known two-word
-    // leaf can be a child. A second sweep is independent of declaration
-    // order, and cannot chase a cycle or an expanding substitution.
-    for module in &program.program.modules {
-        cancel.check()?;
-        for layout in &module.enumerations {
-            cancel.check()?;
-            let child = |ty: &Ty| match layouts.get(&key(ty)?)? {
-                GroupLayout::Enum(leaf) => Some(*leaf),
-                _ => None,
-            };
-            if let Some(shape) = GroupLayout::nested(layout, child, cancel)? {
-                layouts.insert((&layout.declaration, layout.arguments.as_slice()), shape);
-            }
-        }
-    }
     let mut frames = BTreeMap::new();
     let mut shared = Captures::default();
-    let shape = |ty: &Ty| match ty.kind() {
-        TyKind::Tuple(fields) => GroupLayout::tuple(fields),
-        _ => layouts.get(&key(ty)?).copied(),
+    // Resolve each distinct application once for this binding pass. The
+    // component graph below decides whether an ingress and its complete
+    // use chain fit their actual frame and publication constraints.
+    let mut carriers = HashMap::new();
+    let mut shape = |ty: &Ty| {
+        *carriers
+            .entry(ty.clone())
+            .or_insert_with(|| program.applications.transport(ty, true, usize::MAX).ok())
     };
     let ingress = Ingress::collect(&program.program, cancel)?;
     let mut signatures = vec![Signature::default(); program.program.functions.len()];
@@ -167,7 +117,6 @@ pub(super) fn analyze(
         cancel.check()?;
         let id = FunctionRef::new(index);
         let mut shapes = Vec::new();
-        let mut uniform = BTreeMap::new();
         for (slot, ty) in body.refs.iter().enumerate() {
             cancel.check()?;
             if let SlotType::Cell(payload) = ty {
@@ -183,28 +132,12 @@ pub(super) fn analyze(
                 shapes[slot] = Some(layout);
             }
         }
-        if !shapes.is_empty() {
-            for watch in &body.debug.locals {
-                cancel.check()?;
-                let slot = watch.slot as usize;
-                if watch.bank == SlotBank::Ref && shapes[slot].is_some() {
-                    uniform.entry(slot).or_insert_with(|| graph.node());
-                }
-            }
-            parking::constrain(
-                &program.park_liveness[index],
-                &shapes,
-                &mut uniform,
-                graph,
-                cancel,
-            )?;
-        }
-        // Async factories, awaited inputs and results use the existing
-        // managed ABI. A resume body can still own grouped locals.
         if !body.is_async {
             // Earlier handles survive publication. Address-taking in this
             // image additionally opens the signature during discovery.
-            let direct = !named.contains(&id) && ingress.direct(id, &body.identity);
+            let entry = ingress
+                .entry(id, &body.identity)
+                .filter(|_| !named.contains(&id));
             let count = program.flow(id).inputs[0] as usize;
             let captures = if matches!(
                 body.identity.generated.as_deref(),
@@ -222,12 +155,14 @@ pub(super) fn analyze(
             } else {
                 None
             };
-            if direct || captures.is_some() {
+            if entry.is_some() || captures.is_some() {
                 let sig = &mut signatures[index];
-                sig.managed_entry = direct && ingress.managed_entry(&body.identity.declaration);
+
                 // A contiguous suffix needs no shuffle of the remaining roots.
                 // Its members either all keep their own root or all drop it.
-                if let Some(params) = shapes.get(..count)
+                // Interface calls always stage the declared user arguments.
+                if entry != Some(EntryDemand::Interface)
+                    && let Some(params) = shapes.get(..count)
                     && let Some(prefix) = params.iter().position(Option::is_some)
                     && let Some(first) = params[prefix]
                     && params[prefix..]
@@ -237,11 +172,10 @@ pub(super) fn analyze(
                     sig.prefix = prefix as u16;
                     sig.capture_at = captures;
                     sig.params = graph.node();
-                    if captures.is_some() {
-                        shared.immutable(sig.params);
-                    }
                 }
-                if direct && let Some(layout) = shape(&body.signature.result) {
+                if entry.is_some()
+                    && let Some(layout) = shape(&body.signature.result)
+                {
                     sig.result = graph.node();
                     sig.shape = Some(layout);
                 }
@@ -253,7 +187,6 @@ pub(super) fn analyze(
                 Frame {
                     signature: signatures[index],
                     shapes,
-                    uniform,
                     sites: BTreeMap::new(),
                 },
             );
@@ -496,6 +429,15 @@ fn discover(
                     graph.join(sig.params, EXTERNAL);
                     graph.join(sig.result, EXTERNAL);
                 }
+                Operands::CallInterface {
+                    result: ResultSlot::Ref(dst),
+                    ..
+                } if matches!(op.outgoing, Outgoing::Consume { .. }) && frame.eligible(dst) => {
+                    // The verified contract fixes the local shape. A dynamic
+                    // target chooses its return ABI at dispatch. A managed
+                    // target cannot constrain another target or call site.
+                    frame.sites.entry(i).or_default().value = graph.node();
+                }
                 Operands::CallDirect { target, result, .. }
                     if matches!(op.outgoing, Outgoing::Consume { .. }) =>
                 {
@@ -648,27 +590,6 @@ impl Frame {
         graph: &mut Components,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
-        // Watches and parked masks name logical slots across merges and
-        // reuse. Every definition must agree, including managed ingress.
-        if !self.uniform.is_empty() {
-            for (&slot, &node) in &self.uniform {
-                cancel.check()?;
-                if slot < flow.inputs[0] as usize {
-                    graph.join(node, self.signature.params);
-                }
-            }
-            for block in 0..flow.len() {
-                for i in flow.operations(block) {
-                    cancel.check()?;
-                    for slot in roots::writes(&flow.operands.operations[i]) {
-                        if let Some(&node) = self.uniform.get(&slot) {
-                            graph
-                                .join(node, self.sites.get(&i).map_or(EXTERNAL, |site| site.value));
-                        }
-                    }
-                }
-            }
-        }
         let relevant = self.shapes.iter().map(Option::is_some).collect::<Vec<_>>();
         lifetimes::connect(
             flow,

@@ -2,7 +2,7 @@
 //! window and must publish the returned carrier before another safepoint.
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::{ResultSlot, read::PreparedInstruction};
+use kagari_bytecode::word::read::PreparedInstruction;
 use kagari_exec::{declarations::native::BufferMethod as BufferOperation, heap::ArrayKind};
 
 use crate::{
@@ -24,11 +24,12 @@ impl Registers<'_> {
     /// Publish both words to the frame even when a machine caller also
     /// consumes them through its disjoint return area.
     #[inline]
-    pub(in crate::vm) fn group_buffer(
+    pub(in crate::vm) fn wide_buffer(
         &mut self,
         heap: &mut GcHeap,
         linked: &PreparedNativeCall,
-        instruction: &PreparedInstruction,
+        [receiver, source]: [usize; 2],
+        result: Option<u16>,
         locals: usize,
         cancel: &CancellationToken,
     ) -> Result<(), Fault> {
@@ -39,10 +40,11 @@ impl Registers<'_> {
             return Err(Fault::InvalidEntry);
         }
         check_execution_cancel(cancel)?;
-        let receiver = self.refs[instruction.a() as usize];
+        let receiver = self.refs[receiver];
         // SAFETY: only a verified grouped site supplies this window. The
         // active adapter has the same element layout and cannot reenter.
-        let transfer = unsafe { buffer.transfer_group(heap, receiver, self.scalars, instruction) };
+        let transfer =
+            unsafe { buffer.transfer_group(heap, receiver, self.scalars, source, result) };
         self.refs[locals..].fill(GcSlot::NULL);
         transfer?;
         // Only a logical reference result has an exit poll. A destructive
@@ -97,22 +99,23 @@ impl PreparedBuffer {
         heap: &mut GcHeap,
         receiver: GcSlot,
         scalars: &mut [u64],
-        instruction: &PreparedInstruction,
+        source: usize,
+        result: Option<u16>,
     ) -> Result<(), Fault> {
-        let args = &scalars[instruction.b() as usize..];
+        let args = &scalars[source..];
         let at = tail_index(args[0])?;
-        match (self.operation, instruction.direct_result()) {
-            (BufferOperation::Read, Some(ResultSlot::Scalar(dst))) => {
+        match (self.operation, result) {
+            (BufferOperation::Read, Some(dst)) => {
                 let pair = unsafe { heap.array_wide(receiver, at) }.map_err(buffer_fault)?;
                 let start = dst as usize;
                 scalars[start..start + 2].copy_from_slice(&pair);
                 Ok(())
             }
-            (BufferOperation::Write, Some(ResultSlot::Unit)) => {
+            (BufferOperation::Write, None) => {
                 unsafe { heap.array_set_wide(receiver, at, [args[1], args[2]]) }
                     .map_err(buffer_fault)
             }
-            (BufferOperation::ShiftRight, Some(ResultSlot::Unit)) => {
+            (BufferOperation::ShiftRight, None) => {
                 let count = tail_index(args[1])?;
                 let value = ArrayValue::wide([args[2], args[3]]).map_err(buffer_fault)?;
                 unsafe { heap.array_shift_right(receiver, at, count, value) }.map_err(buffer_fault)

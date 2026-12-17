@@ -113,7 +113,6 @@ macro_rules! segment {
             direct_payload = const DIRECT_PAYLOAD,
             nested_payload = const NESTED_PAYLOAD,
             ref_kind = const ArrayKind::Ref as u16,
-            wide_kind = const ArrayKind::Wide as u16,
             byte_kind = const ArrayKind::U8 as u16,
             half_kind = const ArrayKind::U16 as u16,
             word_kind = const ArrayKind::U32 as u16,
@@ -191,15 +190,5 @@ unsafe extern "C" fn run(
         EnumTagOnly => make_tag,
         EnumScalar => make_scalar,
         EnumRef => make_ref,
-        GroupMake => group_make,
-        GroupCopy => group_copy,
-        GroupArrayGet => array_wide_get,
-        GroupArraySet => array_wide_set,
-        GroupTag => group_tag,
-        GroupPayload => group_payload,
-        MixedMake => mixed_make,
-        MixedTuple => mixed_tuple,
-        MixedCopy => mixed_copy,
-        GroupRoot => group_root,
     }
 }
