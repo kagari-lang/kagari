@@ -126,6 +126,8 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
     let mut leaf = vec![add(13, 1)];
     enum Route {
         Current,
+        Adapter,
+        Pending,
         Miss,
         Retained,
     }
@@ -140,6 +142,8 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         leaf.extend([call(14, 3), Copy { src: 1, dst: 3 }]);
         probes.extend([
             (i32::MAX - 1, Route::Current),
+            (i32::MAX - 1, Route::Adapter),
+            (i32::MAX - 1, Route::Pending),
             (i32::MAX - 2, Route::Retained),
         ]);
     }
@@ -151,6 +155,18 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
     let deepest = body(vec![add(31, 3)], 0, 32);
     let mut middle = caller(8, 2);
     middle.as_mut().unwrap().export_leaf = Some(0);
+    // Force a physical frame by requiring a callback after the call.
+    // The same machine leaf must trap before that effect is reached.
+    let framed = (!EXECUTION_CANCELLATION).then(|| {
+        let mut body = caller(8, 2).unwrap();
+        body.blocks[0].instructions.push(Effect {
+            pc: 9,
+            inputs: [JitSlot::Empty; 3],
+            output: JitSlot::Empty,
+        });
+        body
+    });
+    let parent = framed.as_ref().and_then(|_| caller(3, 7));
     let image = CraneliftBackend::for_host()
         .unwrap()
         .compile_jit(
@@ -162,6 +178,8 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
                 caller(25, 5),
                 caller(27, 6),
                 deepest,
+                framed,
+                parent,
             ],
             &CancellationToken::default(),
         )
@@ -244,10 +262,11 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             unexpected_effect,
         );
         let admitted = !matches!(route, Route::Miss);
-        let current = EXECUTION_CANCELLATION || matches!(route, Route::Current);
+        let current = EXECUTION_CANCELLATION
+            || matches!(route, Route::Current | Route::Adapter | Route::Pending);
         let mut page = [JitLeafBinding::default(); JIT_LEAF_PAGE_SIZE];
         let directory;
-        ctx.capacity = if EXECUTION_CANCELLATION {
+        ctx.capacity = if EXECUTION_CANCELLATION || matches!(route, Route::Pending) {
             JitCapacity::available(1, 1 + u32::from(admitted), [0, 2])
         } else if current {
             JitCapacity::available(0, 0, [0, 0])
@@ -268,9 +287,15 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         };
         ctx.finish = Some(record_trap);
         let mut out = UNWRITTEN;
-        let entry = image.entry(0).unwrap();
-        // SAFETY: only the polling build borrows the middle window and
-        // one PC. Both calls receive their initialized scalar operand.
+        let entry = image
+            .entry(match route {
+                Route::Adapter => 7,
+                Route::Pending => 8,
+                _ => 0,
+            })
+            .unwrap();
+        // SAFETY: the polling and pending paths can borrow the middle
+        // window and one PC. Both calls have their scalar operand.
         // Slot zero names the pinned middle core whenever enabled.
         let status = unsafe {
             entry
@@ -293,7 +318,11 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             continue;
         }
         assert_eq!(recovery.argument, None);
-        assert_eq!(ctx.direct_entries, counted_private(2));
+        let adapter = matches!(route, Route::Adapter);
+        assert_eq!(
+            ctx.direct_entries,
+            counted_private(if adapter { 1 } else { 2 })
+        );
         if input != 41 {
             let (body, word) = match i32::MAX - input {
                 0 => (2, 13),
@@ -303,7 +332,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             };
             assert_eq!(status, JitTrap::Overflow.status(word).unwrap());
             assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
-            if EXECUTION_CANCELLATION {
+            if EXECUTION_CANCELLATION || matches!(route, Route::Pending) {
                 assert_eq!((banks.pending, sites), (1, [3, u32::MAX]));
                 assert_eq!(recovery.origin, Some(JitTrapOrigin { body, caller_pc: 8 }));
             } else {
@@ -311,7 +340,10 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
                 assert_eq!(recovery.origin, None);
                 assert_eq!(
                     JitTrapOrigin::decode(ctx.trap_origin),
-                    Some(JitTrapOrigin { body, caller_pc: 3 })
+                    Some(JitTrapOrigin {
+                        body,
+                        caller_pc: if adapter { 8 } else { 3 }
+                    })
                 );
             }
         } else {

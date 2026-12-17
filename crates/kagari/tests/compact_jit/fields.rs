@@ -962,12 +962,15 @@ fn surviving_loop_predicts_each_closure_input_separately() {
 fn dynamic_join_uses_incoming_closures_without_excluding_other_callers() {
     let cancel = CancellationToken::default();
     for count in [8, 9] {
+        // Only a has an SSA path to the join. The known arm must not
+        // displace the incoming prediction on the array-loaded arm.
         let source = format!(
             "use core::cmp::PartialOrd;
             fn walk(a: fn(i32) -> i32, b: fn(i32) -> i32) -> i32 {{
+                val saved = [b];
                 var i = 0; var s = 0;
                 while i < 12 {{
-                    val f = if (i & 1) == 0 {{ a }} else {{ b }};
+                    val f = if (i & 1) == 0 {{ a }} else {{ saved[0] }};
                     s = f(s);
                     i += 1;
                 }}

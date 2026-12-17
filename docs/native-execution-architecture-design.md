@@ -8074,6 +8074,97 @@ Focused JIT snapshots, tail calls, joins, fresh captures, partial
 expansion, faults, ABI, cancellation and local gates passed. CI,
 remaining dynamic controls and integrated acceptance stay open.
 
+###### Closures selected at joins
+
+**2026-12-17.** At 52533130d choose a callback before a loop in
+`apply(n, x)`. Run from `run(n) { apply(n, 1) }`. Use both local
+dispatch and moving the loop into `walk(n, f)`. Pad the image with
+six, seven or 88 unused public factories of the same signature as
+in the first single-machine control. Keep both selected bodies live.
+
+```text
+val f: fn(i32) -> i32 = if (n & 1) == 0 { |i| i + x } else { |i| i - x };
+var i = 0;
+var total = 0;
+while i < n {
+    total += f(i);
+    i += 1;
+}
+total
+```
+
+At eight candidates the local loop took 51 µs on. At nine it took
+5.39 ms. Stripped NativeSsa already had receiver 13 at wire 0 PC 16,
+joining definitions 4 and 5. The [target solver](../crates/kagari-bytecode/src/native/jit/dispatch.rs)
+followed direct arguments only. Generalize the same finite propagation
+used for [forwarding](#surviving-callbacks-and-writers) to root copies
+and join columns, including staged origins. Predict per definition
+and signature, resolving origins after the scan. One opaque operand
+still receives the body's incoming predictions. In an early experiment
+`if even { a } else { saved[0] }` lost 50,003 hits when only a had an
+SSA edge. Retain that counterexample in the [SDK](../crates/kagari/tests/compact_jit/fields.rs)
+with an independent factory miss. Never treat the pool as an alias
+proof. Bound queued changes to eight identities and one overflow
+witness per definition and signature. Propagate each change once per
+edge, including cycles. Keep dispatch in signature order regardless
+of discovery order. All scratch expires with projection. The live
+lease tag, current captures and ordinary miss remain mandatory.
+
+**Surviving transfer.** Screen both loop forms at three raw levels
+in both orders. Freeze speed with latch for the [two-way control](../benchmarks/README.md#surviving-jit-calls).
+The forwarded addition took 1.252 times hand CLIF with substitutions
+off. Restoring the original arm order and using a single zero-extending
+tag load removed repeated UXTHs, but left 1.251. Cranelift 0.137.1
+[lowers both loads to LDRH](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/aarch64/lower.isle#L2676-L2724).
+The I32 result also proves the upper bits zero for every comparison.
+
+Compare the uncounted dump (`jit-call-controls,kagari-codegen-cranelift/jit-dump`)
+of walk PC 5 with the hand loop. A negative private leaf status
+already proves a trap. The framed caller invoked finish on that edge
+and generated a success continuation, reloading roots and joining
+the pending depth and base at each arm. Use the [terminal exit](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs)
+of expanded traps for machine leaf failures too. Publish live roots,
+expose the physical caller and pass the precise origin to its adapter
+or its parent's finish. Stateful children still resume normally.
+The two per-arm finish sites and result moves through x27 disappear.
+The real miss still renews the root base. No change to VM, LLVM, KBC,
+public behavior or the projection and expansion budgets.
+
+**Local evidence.** Same machine, releases, process order and warmup
+as [input pressure](#pressure-from-expanded-inputs). Four paired
+medians in µs per 50,003 inputs. The Vec control uses the visit
+case below, selecting add or subtract of each element into the same
+mutable capture before traversal. It still returns 225,036 for odd n.
+
+| Case | µs before → after | Paired ratio | Link ms before → after | Image bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Local on | 5390 → 53.65 | .010 | 2.03 → 2.32 | 2680 → 3040 |
+| Local off | 5399 → 78.39 | .015 | 1.99 → 2.24 | 2680 → 3388 |
+| Forwarded on | 5403 → 53.00 | .010 | 2.18 → 2.52 | 3412 → 3724 |
+| Forwarded off | 5399 → 77.78 | .014 | 2.18 → 2.53 | 3412 → 4124 |
+| Vec on | 6243 → 192.26 | .031 | 38.05 → 38.53 | 71268 → 71464 |
+| Vec off | 6359 → 310.98 | .049 | 37.74 → 38.01 | 71648 → 72148 |
+
+The extra guarded arms cost link time and text. Off at 90 candidates
+measured 78.50 µs, link 9.64 to 9.89 ms. The array control was
+1.000 (.998–1.000). Verification ratios spanned .947–1.027.
+Peak process RSS off for local 9, local 90 and Vec was 44.9–45.4,
+45.6–46.1 and 48.9–49.0 MiB before, 45.1–45.8, 45.7–45.9 and
+48.6–49.0 after. No source compilation change.
+
+For 50,003 subtractions and 50,002 additions respectively the final
+paired ratios off against called CLIF were 1.002 and .980 locally,
+1.002 and 1.002 forwarded. Across all pairs .977–1.014. Each
+local or forwarded hit now takes a private call without Runtime off
+and expands on. Closure dispatches through Runtime in Vec fell from
+50,008 to zero, leaving 250,043 private calls off. On still has 102
+direct Runtime transitions. The 88 CI controls passed locally, including
+the new backedge and forwarded joins. Additional stripped controls
+at 2/8/9/90 candidates and focused SDK, cancellation, entry count,
+projection, physical failure origin, trap cleanup, raw call checks and
+local gates passed. Truly overfull receivers, CI and integrated
+resource checks remain open.
+
 ###### Surviving callbacks and writers
 
 **2026-12-17.** The

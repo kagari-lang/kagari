@@ -1,5 +1,6 @@
 //! Direct host JIT controls for matched and micro workloads.
 //! No Kagari compiler or runtime calls. Times include the call and local setup.
+mod choice;
 mod groups;
 mod kernels;
 mod pressure;
@@ -190,6 +191,7 @@ enum Kernels {
     Sites,
     Increment,
     Pressure,
+    Choice,
     Ranges,
     Fields,
     Groups(Workload),
@@ -253,8 +255,12 @@ fn compile<const LATCH: bool>(
         module.finalize_definitions().unwrap();
         return (owner, ids);
     }
-    if group == Kernels::Pressure {
-        pressure::define::<LATCH>(module, &mut ids);
+    if matches!(group, Kernels::Pressure | Kernels::Choice) {
+        if group == Kernels::Pressure {
+            pressure::define::<LATCH>(module, &mut ids);
+        } else {
+            choice::define::<LATCH>(module, &mut ids);
+        }
         module.finalize_definitions().unwrap();
         return (owner, ids);
     }
@@ -402,6 +408,10 @@ fn oracle(name: &str, n: i32) -> i32 {
         "integer_ranges" | "wide_pairs" | "mixed" => return (0..n).sum(),
         "nested_option" | "flow" => return (0..n as u64).sum::<u64>() as i32,
         "increment_direct" | "wide_tuples" | "pressure26" | "pressure27" => return (1..=n).sum(),
+        "choice_local" | "choice_relay" => {
+            let x = if n & 1 == 0 { 1 } else { -1 };
+            return (0..n).map(|i| i + x).sum();
+        }
         "sites_inline" | "sites_direct" => return 15_000 * n,
         "reload_inline" | "reload_direct" | "reload_indirect" => return n * (n + 3) / 2 + 10,
         "palette_call" | "palette_call_switch" | "palette_flat" | "palette_flat_switch" => {
@@ -597,6 +607,7 @@ fn main() {
             "--ranges" => Kernels::Ranges,
             "--increment" => Kernels::Increment,
             "--pressure" => Kernels::Pressure,
+            "--choice" => Kernels::Choice,
             "--wide-pairs" => Kernels::Groups(Workload::Pairs),
             "--wide-tuples" => Kernels::Groups(Workload::Tuples),
             "--mixed" => Kernels::Groups(Workload::Mixed),
@@ -624,6 +635,13 @@ fn main() {
         Kernels::Fields => vec![FIELDS],
         Kernels::Ranges => vec![RANGES],
         Kernels::Increment => vec![INCREMENT],
+        Kernels::Choice => {
+            assert!(
+                overflow_checks && usize::BITS == 64 && cfg!(target_endian = "little"),
+                "checked little-endian 64-bit closure control"
+            );
+            choice::CASES.to_vec()
+        }
         Kernels::Pressure => {
             assert!(
                 overflow_checks && usize::BITS == 64,
@@ -668,6 +686,11 @@ fn main() {
         // address live, aligned storage or finalized functions of the exact
         // signature. No address escapes its call or outlives the module.
         match kernel {
+            "choice_local" | "choice_relay" => {
+                let entry: unsafe extern "C" fn(i32, i32, *const *mut Cell) -> i32 =
+                    unsafe { mem::transmute(ptr) };
+                choice::run(case, check, entry);
+            }
             "pressure26" | "pressure27" => {
                 let control = pressure::CASES
                     .into_iter()

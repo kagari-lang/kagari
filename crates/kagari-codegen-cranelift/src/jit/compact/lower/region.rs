@@ -173,15 +173,12 @@ impl<'a> BodyLowering<'a> {
         let next = self.builder.create_block();
         self.builder.ins().jump(next, &[]);
         self.builder.switch_to_block(exit);
-        self.publish_roots(site.pc)?;
-        self.prepare_outgoing()?;
         let [status, origin] = *self
             .builder
             .block_params(exit)
             .first_chunk()
             .expect("expanded failure");
-        self.expose_frame();
-        self.return_failure(status, origin);
+        self.terminal_failure(site.pc, status, origin)?;
         self.builder.switch_to_block(next);
         Ok(())
     }

@@ -182,6 +182,18 @@ done
 target/release/examples/raw_cranelift speed_and_size --pressure --latch
 ```
 
+For a [two-way closure choice](examples/raw_cranelift/choice.rs), run
+`target/release/examples/raw_cranelift speed --choice --latch`.
+The odd input 50,003 selects subtraction and returns 1,250,075,000.
+The even input 50,002 selects addition and returns 1,250,125,003.
+Compare local dispatch with forwarding through one additional helper.
+Both read the live tag and capture, call a checked private body, test
+status and check the sum. The host supplies a stable root and storage
+for one closure. A third tag exercises a checked miss outside timing.
+The hand control omits allocation, GC, admission and Runtime publication.
+Use `--check` to verify results, failure positions and machine calls
+without collecting times.
+
 For [field reuse across a relay](tests/fixtures/jit-fields.kgr), compile
 that file with the same worker. Use `run 50003 1250875048` and compare
 against `raw_cranelift speed --fields --latch`. The raw worker passes the

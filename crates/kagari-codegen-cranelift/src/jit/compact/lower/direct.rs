@@ -311,8 +311,10 @@ impl BodyLowering<'_> {
         // the lease. Expanded arms already have a current binding.
         // Machine arms check active capacity before transferring.
         let receiver = self.load_root(inputs.receiver)?;
-        let actual = self.builder.ins().load(
-            types::I16,
+        // Compare every candidate against the same zero-extended tag.
+        // Narrow CLIF operands can require a fresh mask at each compare.
+        let actual = self.builder.ins().uload16(
+            types::I32,
             MemFlagsData::trusted(),
             receiver,
             heap::TAG as i32,
@@ -497,8 +499,6 @@ impl BodyLowering<'_> {
         let done = self.builder.create_block();
         self.builder.ins().brif(failed, fault, &[], done, &[]);
         self.builder.switch_to_block(fault);
-        self.publish_roots(pc)?;
-        self.prepare_outgoing()?;
         let origin = JitTrapOrigin::encode(
             match target {
                 LeafTarget::Local(index) => index,
@@ -532,16 +532,8 @@ impl BodyLowering<'_> {
             .band_imm_s(bits, !JitTrapOrigin::CALLER_MASK as i64);
         let rebased = self.builder.ins().bor(nested, caller);
         let origin = self.builder.ins().select(bits, rebased, origin);
-        if self.out.is_some() || self.root_base.is_none() {
-            // A public entry reports to Runtime. An unframed core passes
-            // the failing body to its parent without publishing a frame.
-            let status = abi::high_word(&mut self.builder, terminal);
-            self.return_failure(status, origin);
-        } else {
-            self.expose_frame();
-            self.finish_child(pc, terminal, origin)?;
-            self.builder.ins().jump(done, &[]);
-        }
+        let status = abi::high_word(&mut self.builder, terminal);
+        self.terminal_failure(pc, status, origin)?;
         self.builder.switch_to_block(done);
         self.commit_machine_root(result, bits)?;
         self.commit_machine_scalars(result, bits)?;

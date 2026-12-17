@@ -18,6 +18,10 @@ CASES = {
     "getter": (N, 1, 0),
     "wide": (TOTAL, 1, 1),
     "forwarded": (TOTAL, 1, 2),
+    # Joining before forwarding and switching on a backedge use the
+    # same two callbacks. Only the first switched call adds the bias.
+    "chosen": (TOTAL - 2 * N, 1, 2),
+    "switched": (TOTAL - 2 * N + 2, 1, 0),
     "writer": (TOTAL, 1, 0),
     "pairs": (TOTAL - N, 3, 0),
     "storage": (TOTAL - N, 1, 0),
@@ -128,7 +132,7 @@ def main():
                 calls += N // 2
             # The forwarding chain retains both outer calls. The writer
             # and scoring method retain a physical call each iteration.
-            expanded = {"forwarded": 2, "writer": N, "scoring": N}.get(name, 0)
+            expanded = {"forwarded": 2, "chosen": 2, "writer": N, "scoring": N}.get(name, 0)
             modes(worker, artifact, name, N, total, calls, expanded)
 
         for width in (26, 27):

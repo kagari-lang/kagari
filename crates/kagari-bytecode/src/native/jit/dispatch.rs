@@ -1,4 +1,4 @@
-//! Prefer incoming closure bodies when all signature groups together
+//! Prefer closure bodies reaching the receiver when all signature groups together
 //! exceed the caller's dispatch budget. These are candidates, never a
 //! proof. Every arm still checks the live tag and keeps the miss.
 
@@ -17,10 +17,10 @@ use kagari_types::ty::{Ty, TyKind};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 type Signature<'a> = (&'a [Ty], &'a Ty);
-type Definition = (usize, u32);
-// Some(input) predicts one formal. None pools the signature for local
-// choices where the receiver can come from several inputs.
-type Incoming<'a> = HashMap<(usize, Signature<'a>, Option<u32>), Vec<u32>>;
+// Some(value) predicts one definition. None preserves incoming predictions
+// for opaque local loads where the original SSA input is no longer known.
+type Definition<'a> = (usize, Signature<'a>, Option<u32>);
+type Incoming<'a> = HashMap<Definition<'a>, Vec<u32>>;
 
 fn signature(ty: &Ty) -> Option<Signature<'_>> {
     let TyKind::Function { params, result } = ty.kind() else {
@@ -29,14 +29,49 @@ fn signature(ty: &Ty) -> Option<Signature<'_>> {
     Some((params.as_slice(), result.as_ref()))
 }
 
-// Keep one overflow witness. Propagating that witness also invalidates
-// downstream groups, independently of the order of callers or cycles.
-fn insert(group: &mut Vec<u32>, id: u32) -> bool {
-    if group.len() > DISPATCH_LIMIT || group.contains(&id) {
-        return false;
+#[derive(Default)]
+struct Predictions<'a> {
+    targets: Incoming<'a>,
+    work: VecDeque<(Definition<'a>, u32)>,
+}
+
+impl<'a> Predictions<'a> {
+    // Keep one overflow witness. Admit before queuing, so a wide join
+    // with repeated inputs cannot enqueue the same change per edge.
+    fn offer(&mut self, at: Definition<'a>, id: u32) {
+        let group = self.targets.entry(at).or_default();
+        if group.len() <= DISPATCH_LIMIT && !group.contains(&id) {
+            group.push(id);
+            self.work.push_back((at, id));
+        }
     }
-    group.push(id);
-    true
+
+    fn propagate(
+        mut self,
+        image: &[Option<JitBody>],
+        edges: HashMap<Definition<'a>, Vec<Definition<'a>>>,
+        cancel: &CancellationToken,
+    ) -> Result<Incoming<'a>, ProjectionError> {
+        // A formal feeds both its own uses and the body's opaque loads.
+        // The queue carries IDs, never live captures or root locations.
+        while let Some((src, id)) = self.work.pop_front() {
+            check(cancel)?;
+            let (index, key, value) = src;
+            if let Some(input) = value {
+                let body = image[index].as_ref().expect("projected use");
+                if (input as usize) < body.param_count + body.ref_count {
+                    self.offer((index, key, None), id);
+                }
+            }
+            if let Some(consumers) = edges.get(&src) {
+                for &to in consumers {
+                    check(cancel)?;
+                    self.offer(to, id);
+                }
+            }
+        }
+        Ok(self.targets)
+    }
 }
 
 fn incoming_targets<'a>(
@@ -46,12 +81,39 @@ fn incoming_targets<'a>(
     cancel: &CancellationToken,
 ) -> Result<Incoming<'a>, ProjectionError> {
     let functions = &program.program().functions;
-    let mut incoming = Incoming::new();
+    let mut predictions = Predictions::default();
     let mut edges = HashMap::<Definition, Vec<Definition>>::new();
-    let mut work = VecDeque::new();
+    let mut sources = HashSet::new();
+    let mut uses = Vec::new();
     for (index, entry) in image.iter().enumerate() {
         check(cancel)?;
         let Some(body) = entry else { continue };
+        let function = program
+            .function(FunctionRef::new(index))
+            .expect("projected caller");
+        let inputs = body.param_count + body.ref_count;
+        sources.clear();
+        let relevant = |id: u32| {
+            let slot = match body.ssa.homes[id as usize] {
+                Home::Root(slot) | Home::RootWindow(slot) => slot,
+                Home::Scalar(_) => return None,
+            };
+            signature(function.refs[usize::from(slot)].semantic_type())
+                .filter(|key| requested.contains(key))
+        };
+        for join in &body.ssa.joins {
+            check(cancel)?;
+            for (dst, inputs) in join.columns() {
+                check(cancel)?;
+                if let Some(key) = relevant(dst) {
+                    sources.insert(dst);
+                    for &src in inputs {
+                        check(cancel)?;
+                        uses.push((src, (index, key, Some(dst))));
+                    }
+                }
+            }
+        }
         for op in body.blocks.iter().flat_map(|b| &b.instructions) {
             check(cancel)?;
             match op {
@@ -62,7 +124,14 @@ fn incoming_targets<'a>(
                     let ty = &functions[id.index()].signature;
                     let key = (ty.params.as_slice(), &ty.result);
                     if requested.contains(&key) && program.closure_entry(id).is_some() {
-                        work.push_back(((index, site.dst), key, id.index() as u32));
+                        sources.insert(site.dst);
+                        predictions.offer((index, key, Some(site.dst)), id.index() as u32);
+                    }
+                }
+                JitInstruction::CopyRoot { dst, src } => {
+                    if let Some(key) = relevant(*dst) {
+                        sources.insert(*dst);
+                        uses.push((*src, (index, key, Some(*dst))));
                     }
                 }
                 JitInstruction::Direct(site) => {
@@ -77,34 +146,28 @@ fn incoming_targets<'a>(
                             .expect("projected target")
                             .refs[slot]
                             .semantic_type();
-                        if signature(ty).is_some_and(|key| requested.contains(&key)) {
-                            edges
-                                .entry((index, arg))
-                                .or_default()
-                                .push((site.target, input));
+                        if let Some(key) = signature(ty).filter(|key| requested.contains(key)) {
+                            uses.push((arg, (site.target, key, Some(input))));
                         }
                     }
                 }
                 _ => {}
             }
         }
-    }
-    // Only a new target for this formal can teach its callees anything.
-    // The queue carries IDs, never a live capture or a root location.
-    while let Some((src, key, id)) = work.pop_front() {
-        check(cancel)?;
-        let Some(uses) = edges.get(&src) else {
-            continue;
-        };
-        for &(target, input) in uses {
+        // A heap load has no SSA edge to the earlier store. Keep the
+        // signature's incoming predictions on that operand, even when
+        // another arm of the same join has a known constructor. Resolve
+        // after scanning all definitions so block order cannot matter.
+        for (src, to) in uses.drain(..) {
             check(cancel)?;
-            if insert(incoming.entry((target, key, Some(input))).or_default(), id) {
-                insert(incoming.entry((target, key, None)).or_default(), id);
-                work.push_back(((target, input), key, id));
-            }
+            let tracked = (src as usize) < inputs || sources.contains(&src);
+            edges
+                .entry((index, to.1, tracked.then_some(src)))
+                .or_default()
+                .push(to);
         }
     }
-    Ok(incoming)
+    predictions.propagate(image, edges, cancel)
 }
 
 fn receiver<'a>(
@@ -187,20 +250,27 @@ pub(super) fn specialize(
             };
             let mut from_input = false;
             if pressure {
-                let input = ((value as usize) < body.param_count + body.ref_count).then_some(value);
-                if let Some(group) = incoming.get(&(index, key, input)) {
-                    from_input = input.is_some();
+                let formal = (value as usize) < body.param_count + body.ref_count;
+                if let Some(group) = incoming.get(&(index, key, Some(value))) {
+                    from_input = formal;
+                    ids = group;
+                } else if !formal && let Some(group) = incoming.get(&(index, key, None)) {
                     ids = group;
                 }
             }
             if ids.len() > remaining {
                 continue;
             }
-            let group: Vec<_> = ids
+            let mut group: Vec<_> = ids
                 .iter()
                 .filter_map(|&target| direct_call(program, locals, call, Some(target)))
                 .collect();
             if !group.is_empty() {
+                // Keep the original signature order when narrowing a set.
+                // Block visitation and worklist arrival are not profiles.
+                if pressure {
+                    group.sort_unstable_by_key(|site| site.target);
+                }
                 remaining -= group.len();
                 *op = JitInstruction::Dispatch(ClosureDispatch {
                     arms: group.into_boxed_slice(),

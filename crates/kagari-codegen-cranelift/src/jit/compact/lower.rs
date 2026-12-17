@@ -428,6 +428,22 @@ impl<'a> BodyLowering<'a> {
         Ok(())
     }
 
+    // Neither an expanded trap nor a failing leaf has a child frame
+    // to resume. Expose the physical caller and propagate the exact
+    // origin to its adapter or the parent's existing finish edge.
+    fn terminal_failure(
+        &mut self,
+        pc: usize,
+        status: ir::Value,
+        origin: ir::Value,
+    ) -> Result<(), BackendCompileError> {
+        self.publish_roots(pc)?;
+        self.prepare_outgoing()?;
+        self.expose_frame();
+        self.return_failure(status, origin);
+        Ok(())
+    }
+
     fn return_failure(&mut self, status: ir::Value, origin: ir::Value) {
         if self.out.is_some() {
             self.builder.ins().store(

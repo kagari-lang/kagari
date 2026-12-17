@@ -1,6 +1,6 @@
 //! Handwritten CLIF for the matched loops under either integer policy.
-//! Only bounded, nonnegative benchmark inputs are executed. Except for the
-//! increment, argument-pressure and field-call controls, checked overflow stops the process.
+//! The private-call controls propagate failures. Other timed integer
+//! kernels use bounded inputs and a hardware trap on checked overflow.
 mod fields;
 
 use super::{BUCKETS, Cell, Edges, FIELD_HELPERS, Method, PALETTE, READERS, Window, Wrapper};
@@ -11,6 +11,7 @@ use cranelift_codegen::ir::{
     types::{I8, I32, I64},
 };
 use cranelift_frontend::{FunctionBuilder, Switch};
+use kagari_exec::jit::JitTrap;
 use std::{iter::once, mem::offset_of};
 
 fn add<const CHECKED: bool>(b: &mut FunctionBuilder, x: Value, y: Value) -> Value {
@@ -76,7 +77,7 @@ fn field(b: &mut FunctionBuilder, object: Value, offset: i32) -> Value {
 
 // Each loop passes the induction variable followed by its live values.
 // The same 0 <= i < n <= i32::MAX proof permits an unchecked increment.
-fn counted<const LATCH: bool, const N: usize>(
+pub(super) fn counted<const LATCH: bool, const N: usize>(
     b: &mut FunctionBuilder,
     n: Value,
     initial: [Value; N],
@@ -717,6 +718,44 @@ pub(super) fn on_failure(
     b.switch_to_block(failure);
     emit(b);
     b.switch_to_block(ok);
+}
+
+pub(super) fn overflow(pc: usize) -> i32 {
+    JitTrap::Overflow.status(pc).unwrap()
+}
+
+pub(super) fn private_overflow(b: &mut FunctionBuilder, failed: Value, pc: usize) {
+    on_failure(b, failed, |b| {
+        let origin = b.ins().iconst(I64, 0);
+        let control = b.ins().iconst(I64, i64::from(overflow(pc)) << 32);
+        b.ins().return_(&[origin, control]);
+    });
+}
+
+pub(super) fn private_return(b: &mut FunctionBuilder, value: Value, pc: i64) {
+    let bits = b.ins().sextend(I64, value);
+    let control = b.ins().iconst(I64, pc);
+    b.ins().return_(&[bits, control]);
+}
+
+// A private caller forwards both trap words. The outer benchmark
+// exposes the status directly, without the Runtime fault machinery.
+pub(super) fn private_i32(b: &mut FunctionBuilder, target: FuncRef, args: &[Value]) -> Value {
+    let call = b.ins().call(target, args);
+    let [bits, control] = *b.inst_results(call) else {
+        unreachable!()
+    };
+    let failed = b.ins().icmp_imm_s(IntCC::SignedLessThan, control, 0);
+    on_failure(b, failed, |b| {
+        if b.func.signature.returns.len() == 2 {
+            b.ins().return_(&[bits, control]);
+        } else {
+            let high = b.ins().ushr_imm_u(control, 32);
+            let status = b.ins().ireduce(I32, high);
+            b.ins().return_(&[status]);
+        }
+    });
+    b.ins().ireduce(I32, bits)
 }
 
 // Two independent traversals of 1..=n followed by 0..n. The first sum

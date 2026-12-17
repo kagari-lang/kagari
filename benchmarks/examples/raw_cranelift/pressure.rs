@@ -4,7 +4,7 @@
 //! No observer counters, Runtime context reads or actor publication.
 use super::{
     define_control,
-    kernels::{increment, on_failure},
+    kernels::{increment, on_failure, overflow, private_i32, private_overflow, private_return},
 };
 use cranelift_codegen::ir::{
     FuncRef, InstBuilder, Value,
@@ -13,7 +13,6 @@ use cranelift_codegen::ir::{
 };
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::{FuncId, Module};
-use kagari_exec::jit::JitTrap;
 use std::{collections::HashMap, iter};
 
 pub(super) struct Case {
@@ -57,10 +56,6 @@ impl Case {
     }
 }
 
-fn overflow(pc: usize) -> i32 {
-    JitTrap::Overflow.status(pc).unwrap()
-}
-
 fn step(b: &mut FunctionBuilder, args: &[Value], []: [FuncRef; 0]) {
     let x = &args[1..];
     let mut value = x[0];
@@ -76,32 +71,16 @@ fn step(b: &mut FunctionBuilder, args: &[Value], []: [FuncRef; 0]) {
         } else {
             b.ins().ssub_overflow(value, operand)
         };
-        on_failure(b, failed, |b| {
-            let origin = b.ins().iconst(I64, 0);
-            let control = b.ins().iconst(I64, i64::from(overflow(pc)) << 32);
-            b.ins().return_(&[origin, control]);
-        });
+        private_overflow(b, failed, pc);
         value = next;
     }
-    let bits = b.ins().sextend(I64, value);
-    let pc = b.ins().iconst(I64, operands.len() as i64);
-    b.ins().return_(&[bits, pc]);
+    private_return(b, value, operands.len() as i64);
 }
 
 fn invoke(b: &mut FunctionBuilder, target: FuncRef, i: Value, width: usize) -> Value {
     let mut args = vec![b.ins().iconst(I64, 0), i];
     args.extend((1..width).map(|index| b.ins().iconst(I32, index as i64)));
-    let call = b.ins().call(target, &args);
-    let [bits, control] = *b.inst_results(call) else {
-        unreachable!()
-    };
-    let failed = b.ins().icmp_imm_s(IntCC::SignedLessThan, control, 0);
-    on_failure(b, failed, |b| {
-        let high = b.ins().ushr_imm_u(control, 32);
-        let status = b.ins().ireduce(I32, high);
-        b.ins().return_(&[status]);
-    });
-    b.ins().ireduce(I32, bits)
+    private_i32(b, target, &args)
 }
 
 fn define_step(module: &mut impl Module, width: usize) -> FuncId {

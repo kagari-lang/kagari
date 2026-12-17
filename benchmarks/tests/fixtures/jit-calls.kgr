@@ -109,6 +109,32 @@ pub fn other(n: i32) -> i32 {
     relay(n, |x| x * 2)
 }
 
+pub fn chosen(n: i32) -> i32 {
+    val x = n % 2;
+    val f: fn(i32) -> i32 = if x == 0 {
+        |i| i + x
+    } else {
+        |i| i - x
+    };
+    relay(n, f)
+}
+
+pub fn switched(n: i32) -> i32 {
+    val x = n % 2;
+    var f: fn(i32) -> i32 = |i| i + x;
+    val other: fn(i32) -> i32 = |i| i - x;
+    var i = 0;
+    var total = 0;
+    while i < n {
+        if i == 1 {
+            f = other;
+        }
+        total += f(i);
+        i += 1;
+    }
+    total
+}
+
 fn choose(n: i64) -> Option<i64> {
     if n < 0 {
         None
