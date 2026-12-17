@@ -345,12 +345,9 @@ impl Execution<'_> {
             // Only unframed dependencies can run in this batch.
             context.capacity = JitCapacity::available(0, 0, [0, 0]);
         }
-        // The first word doubles as the ordinary scalar answer. An unwritten
-        // pair tag must not become a valid variant by default.
-        let mut result = [0; 2];
-        if body.pair_result().is_some() {
-            result[0] = u64::MAX;
-        }
+        // All payload bits may be valid. An external group entry publishes
+        // its width after the last payload word, leaving zero on failure.
+        let mut result = [0; 4];
         #[cfg(feature = "jit-dump")]
         let _metrics = if active && state.execution.scratch.frames.len() == 1 {
             jit_metrics::begin()
@@ -361,7 +358,7 @@ impl Execution<'_> {
         // and roots are exclusively projected from initialized Scratch.
         // No slice survives entry. The prefix is refreshed after callbacks.
         // The argument pointer is consumed before the first helper.
-        // The disjoint answer holds both words of any grouped result.
+        // The disjoint answer holds up to three words plus a group marker.
         // The entry never retains pointers or unwinds through the ABI.
         let status = unsafe { native.invoke(&mut context, args, result.as_mut_ptr()) };
         #[cfg(feature = "jit-dump")]
@@ -416,30 +413,45 @@ impl Execution<'_> {
         )?))
     }
 
-    /// Validate a successful native return before exposing any result lane.
-    /// Return is not a cancellation or collection boundary.
+    /// Only the external entry publishes a completion word. Private calls
+    /// deliver a complete result directly under the selected body's ABI.
     pub(super) fn return_from_jit(
         &mut self,
         body: &PreparedFunc,
         pc: usize,
-        result: [u64; 2],
+        result: [u64; 4],
+    ) -> Result<Returned, Fault> {
+        if let Some(shape) = body.group_result()
+            && (result[shape.width()] != shape.width() as u64
+                || result[shape.width() + 1..].iter().any(|&word| word != 0))
+        {
+            return Err(Fault::InvalidEntry);
+        }
+        self.finish_native_return(body, pc, &result)
+    }
+
+    /// Validate the exact site and payload before publishing a group.
+    /// Return is not a cancellation or collection boundary.
+    fn finish_native_return(
+        &mut self,
+        body: &PreparedFunc,
+        pc: usize,
+        result: &[u64],
     ) -> Result<Returned, Fault> {
         let Some((site, instruction)) = body.checked_instruction(pc) else {
             return Err(Fault::InvalidEntry);
         };
-        if let Some(shape) = body.pair_result() {
+        if let Some(shape) = body.group_result() {
             let Some(&frame) = self.scratch.frames.last() else {
                 return Err(Fault::InvalidEntry);
             };
-            if instruction.dispatch != Dispatch::ReturnPair || !ptr::eq(self.body(frame), body) {
+            if instruction.dispatch != Dispatch::ReturnGroup || !ptr::eq(self.body(frame), body) {
                 return Err(Fault::InvalidEntry);
             }
             debug_assert!(body.symbols.origin(pc).is_some());
-            if !shape.valid(result) {
-                return Err(Fault::InvalidEntry);
-            }
+            let result = shape.read(result).ok_or(Fault::InvalidEntry)?;
             self.publish_pc(site);
-            return Ok(Returned::Pair(result));
+            return Ok(Returned::Group(result));
         }
         let result = result[0];
         let ty = &body.signature.result;
@@ -840,10 +852,10 @@ unsafe extern "C" fn native_call(
                 unsafe { out.write(bits) };
                 Ok(JIT_STATUS_OK)
             }
-            Some(Returned::Pair(words)) => {
-                // SAFETY: a successful direct or helper pair call owns a
-                // disjoint two-word result area until this callback returns.
-                unsafe { out.cast::<[u64; 2]>().write(words) };
+            Some(Returned::Group(words)) => {
+                // SAFETY: a successful direct or helper call owns a disjoint
+                // result area of the selected width until this callback returns.
+                unsafe { out.copy_from_nonoverlapping(words.as_slice().as_ptr(), words.width()) };
                 Ok(JIT_STATUS_OK)
             }
         }

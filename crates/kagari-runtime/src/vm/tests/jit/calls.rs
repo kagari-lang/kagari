@@ -413,7 +413,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
             old: expected(&old, CALLER),
             current: JitBody {
                 scalar_receiver: false,
-                pair_result: false,
+                group_result: None,
                 export_leaf: Some(0),
                 ..expected(&replacement, CURRENT_CALLER)
             },

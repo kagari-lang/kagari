@@ -148,7 +148,7 @@ impl ParkedChain {
         let Some((local, binding)) = binding(body, frame, name) else {
             return Ok(WatchValue::UNAVAILABLE);
         };
-        debug_assert!(binding.pair.is_none(), "parked frames use the async ABI");
+        debug_assert!(binding.group.is_none(), "parked frames use the async ABI");
         let ty = &binding.ty;
         let slot = usize::from(local.slot);
         match local.bank {

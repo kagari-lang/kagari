@@ -1,17 +1,21 @@
 //! Keep the pointer-based Compact ABI at the exported boundary. The
 //! internal return carries scalar bits and the return PC, or a trap
-//! origin and a negative status. Two-word values use a caller-owned area
-//! on both routes. Only successful returns write that area.
+//! origin and a negative status. Scalar groups use a caller-owned area
+//! on both routes. Only the public entry appends a completion word.
 use super::{Function, width};
 use crate::{core_symbol, invalid, plan::Convention};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::{native_call::JIT_STATUS_OK, representation::ValueType},
-    jit::{DirectCall, JitSlot, JitTrapOrigin, JitVmCtx, ScalarSnapshot},
+    jit::{DirectCall, JitBody, JitSlot, JitTrapOrigin, JitVmCtx, ScalarSnapshot},
+    layout::transport::ScalarGroup,
     native_bundle::symbol,
 };
-use std::{fmt::Write, mem::offset_of};
+use std::{
+    fmt::{Display, Write},
+    mem::offset_of,
+};
 
 impl<'a> Function<'a> {
     pub(super) fn arguments(&self, args: ScalarSnapshot) -> Result<&'a [u32], BackendCompileError> {
@@ -51,7 +55,7 @@ impl<'a> Function<'a> {
     }
 
     fn parameters(&mut self, cancel: &CancellationToken) -> Result<(), BackendCompileError> {
-        if self.body.pair_result {
+        if self.body.group_result.is_some() {
             self.ir.push_str(", ptr %out");
         }
         for id in 0..self.body.param_count {
@@ -134,7 +138,6 @@ impl<'a> Function<'a> {
         .unwrap();
         self.parameters(cancel)?;
         let origin = offset_of!(JitVmCtx, trap_origin);
-        let pc = offset_of!(JitVmCtx, return_pc);
         writeln!(
             self.ir,
             ")\n  %value = extractvalue {{i64, i32}} %pair, 0
@@ -146,15 +149,72 @@ failure:
   store i64 %value, ptr %origin
   ret i32 %status
 success:
-  %control = zext i32 %status to i64
-  %pc = getelementptr i8, ptr %ctx, i64 {pc}
-  store i64 %control, ptr %pc"
+  %control = zext i32 %status to i64"
         )
         .unwrap();
         if self.scalar_result {
             self.ir.push_str("  store i64 %value, ptr %out\n");
         }
-        writeln!(self.ir, "  ret i32 {JIT_STATUS_OK}\n}}").unwrap();
+        self.publish("", "%control");
+        self.ir.push_str("}\n");
+        Ok(())
+    }
+
+    // Entry callers check the complete width as well as the return PC.
+    // This word is outside the private result area and its snapshot.
+    fn publish(&mut self, label: impl Display, pc: impl Display) {
+        if let Some(group) = self.body.group_result {
+            let count = group.width();
+            writeln!(
+                self.ir,
+                "  %complete{label} = getelementptr i64, ptr %out, i64 {count}
+  store i64 {count}, ptr %complete{label}"
+            )
+            .unwrap();
+        }
+        let offset = offset_of!(JitVmCtx, return_pc);
+        writeln!(
+            self.ir,
+            "  %pc{label} = getelementptr i8, ptr %ctx, i64 {offset}
+  store i64 {pc}, ptr %pc{label}
+  ret i32 {JIT_STATUS_OK}"
+        )
+        .unwrap();
+    }
+
+    /// Physical homes are consecutive even when the SSA definitions are not.
+    pub(super) fn group_types(
+        &self,
+        ids: ScalarGroup<u32>,
+    ) -> Result<&[ValueType], BackendCompileError> {
+        let first = usize::from(self.scalar_home(ids.as_slice()[0])?);
+        for (index, &id) in ids.as_slice().iter().enumerate().skip(1) {
+            if usize::from(self.scalar_home(id)?) != first + index {
+                return Err(invalid("noncontiguous scalar group"));
+            }
+        }
+        self.body
+            .slots
+            .get(first..first + ids.width())
+            .ok_or_else(|| invalid("missing scalar group slots"))
+    }
+
+    /// A callback may lack a projected callee. Its checked local destination
+    /// still determines the requested reply area.
+    pub(super) fn check_result(
+        &self,
+        value: JitSlot,
+        owner: Option<&JitBody>,
+    ) -> Result<(), BackendCompileError> {
+        let actual = match value {
+            JitSlot::Group(ids) => Some(self.group_types(ids)?),
+            _ => None,
+        };
+        if let Some(body) = owner
+            && body.group_result.as_ref().map(ScalarGroup::as_slice) != actual
+        {
+            return Err(invalid("inconsistent scalar group result"));
+        }
         Ok(())
     }
 
@@ -164,9 +224,7 @@ success:
         pc: usize,
         value: JitSlot,
     ) -> Result<(), BackendCompileError> {
-        if self.body.pair_result != matches!(value, JitSlot::Pair { .. }) {
-            return Err(invalid("inconsistent two-word return"));
-        }
+        self.check_result(value, Some(self.body))?;
         let value = match value {
             // ReturnRef leaves ownership in its verified bank slot until
             // Runtime validates the Return word and transfers the result.
@@ -181,15 +239,16 @@ success:
                 self.scalar_result = true;
                 self.pack(id, &format!("%result{n}"))?
             }
-            JitSlot::Pair { tag, payload } => {
-                self.check_pair(tag, payload)?;
-                writeln!(
-                    self.ir,
-                    "  %out_payload{n} = getelementptr i64, ptr %out, i64 1
-  store i64 %v{tag}, ptr %out
-  store i64 %v{payload}, ptr %out_payload{n}"
-                )
-                .unwrap();
+            JitSlot::Group(ids) => {
+                for (index, &id) in ids.as_slice().iter().enumerate() {
+                    let bits = self.pack(id, &format!("%result{n}_{index}"))?;
+                    writeln!(
+                        self.ir,
+                        "  %out{n}_{index} = getelementptr i64, ptr %out, i64 {index}
+  store i64 {bits}, ptr %out{n}_{index}"
+                    )
+                    .unwrap();
+                }
                 "0".to_owned()
             }
         };
@@ -204,14 +263,7 @@ success:
             if self.scalar_result {
                 writeln!(self.ir, "  store i64 {value}, ptr %out").unwrap();
             }
-            let offset = offset_of!(JitVmCtx, return_pc);
-            writeln!(
-                self.ir,
-                "  %pc{n} = getelementptr i8, ptr %ctx, i64 {offset}
-  store i64 {pc}, ptr %pc{n}
-  ret i32 {JIT_STATUS_OK}"
-            )
-            .unwrap();
+            self.publish(n, pc);
         }
         Ok(())
     }
@@ -222,14 +274,12 @@ success:
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let pc = site.pc;
-        let child = self
-            .bodies
-            .get(site.target)
-            .and_then(Option::as_ref)
-            .ok_or_else(|| invalid("missing private LLVM callee"))?;
-        if child.pair_result != matches!(site.result, JitSlot::Pair { .. }) {
-            return Err(invalid("inconsistent two-word private call"));
+        let child = self.bodies.get(site.target).and_then(Option::as_ref);
+        self.check_result(site.result, child)?;
+        if self.convention == Convention::Unbound {
+            return self.runtime_call(pc, site.args, site.result, false, cancel);
         }
+        let child = child.ok_or_else(|| invalid("missing private LLVM callee"))?;
         let target = core_symbol(site.target);
         let operands = self.arguments(site.args.scalars)?;
         write!(
@@ -237,7 +287,7 @@ success:
             "  %call{pc} = notail call fastcc {{i64, i32}} @{target}(ptr %ctx"
         )
         .unwrap();
-        if child.pair_result {
+        if child.group_result.is_some() {
             self.frame.reserve_reply(site.result);
             self.ir.push_str(", ptr %reply");
         }
@@ -268,34 +318,28 @@ error{pc}:"
     ) -> Result<(), BackendCompileError> {
         match result {
             JitSlot::Empty | JitSlot::Root(_) => {}
-            JitSlot::Scalar(id) => {
-                let bits = width(self.carrier(id)?)?;
-                if bits == 64 {
-                    writeln!(self.ir, "  %v{id} = add i64 %payload{pc}, 0").unwrap();
-                } else {
-                    writeln!(self.ir, "  %v{id} = trunc i64 %payload{pc} to i{bits}").unwrap();
+            JitSlot::Scalar(id) => self.unpack_word(id, format_args!("%payload{pc}"))?,
+            JitSlot::Group(ids) => {
+                for (index, &id) in ids.as_slice().iter().enumerate() {
+                    writeln!(
+                        self.ir,
+                        "  %reply{pc}_{index} = getelementptr i64, ptr %reply, i64 {index}
+  %payload{pc}_{index} = load i64, ptr %reply{pc}_{index}"
+                    )
+                    .unwrap();
+                    self.unpack_word(id, format_args!("%payload{pc}_{index}"))?;
                 }
-            }
-            JitSlot::Pair { tag, payload } => {
-                self.check_pair(tag, payload)?;
-                writeln!(
-                    self.ir,
-                    "  %reply_payload{pc} = getelementptr i64, ptr %reply, i64 1
-  %v{tag} = load i64, ptr %reply
-  %v{payload} = load i64, ptr %reply_payload{pc}"
-                )
-                .unwrap();
             }
         }
         Ok(())
     }
 
-    pub(super) fn check_pair(&self, tag: u32, payload: u32) -> Result<(), BackendCompileError> {
-        if self.scalar_home(tag)?.checked_add(1) != Some(self.scalar_home(payload)?)
-            || self.carrier(tag)? != ValueType::U64
-            || !matches!(self.carrier(payload)?, ValueType::I64 | ValueType::U64)
-        {
-            return Err(invalid("invalid two-word result carriers"));
+    fn unpack_word(&mut self, id: u32, value: impl Display) -> Result<(), BackendCompileError> {
+        let bits = width(self.carrier(id)?)?;
+        if bits == 64 {
+            writeln!(self.ir, "  %v{id} = add i64 {value}, 0").unwrap();
+        } else {
+            writeln!(self.ir, "  %v{id} = trunc i64 {value} to i{bits}").unwrap();
         }
         Ok(())
     }

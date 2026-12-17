@@ -226,19 +226,8 @@ impl<'a> Function<'a> {
                 self.define_root(dst, &value)?;
             }
             JitInstruction::StageRoot { dst, src } => self.copy_root(dst, src)?,
-            JitInstruction::Direct(ref site) if self.convention != Convention::Unbound => {
-                self.direct(site, cancel)?
-            }
-            JitInstruction::Direct(ref site) => {
-                self.runtime_call(site.pc, site.args, site.result, false, cancel)?
-            }
-            JitInstruction::Call(site) => self.runtime_call(
-                site.pc as usize,
-                site.args,
-                site.result,
-                site.self_tail,
-                cancel,
-            )?,
+            JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
+            JitInstruction::Call(site) => self.callback(site, cancel)?,
             _ => return Err(BackendCompileError::unsupported("LLVM operation")),
         }
         Ok(())

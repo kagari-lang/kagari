@@ -122,7 +122,7 @@ pub fn project_image(
 
 /// Project a synchronous body. The scalar ingress prefix keeps Compact order:
 /// captures first, then materialized scalar parameters in signature order,
-/// followed by the tag and payload of each grouped parameter.
+/// followed by the scalar components of each grouped parameter.
 /// References stay in Runtime. Scalar inputs retain their checked window
 /// independently of when a backend materializes their carriers.
 ///
@@ -221,7 +221,9 @@ fn project_with(
     };
     check(cancel)?;
     Ok(Some(JitBody {
-        pair_result: groups.and_then(Groups::result).is_some(),
+        group_result: groups
+            .and_then(Groups::result)
+            .map(|layout| layout.types().map(builtin_representation)),
         export_leaf: None,
         scalar_receiver: scalar_receiver(function),
         ssa,
@@ -348,7 +350,7 @@ impl Projection<'_> {
                     );
                     continue;
                 }
-                let pair_result = match self.groups.and_then(|plan| plan.action(index)) {
+                let group_result = match self.groups.and_then(|plan| plan.action(index)) {
                     Some(Action::Call {
                         result, managed, ..
                     }) => {
@@ -359,7 +361,17 @@ impl Projection<'_> {
                             };
                             *target = view.index() as u32;
                         }
-                        result
+                        result.map(|start| {
+                            let Operands::CallDirect { target, .. } = instruction.operands else {
+                                unreachable!("verified group call")
+                            };
+                            let layout = self
+                                .program
+                                .groups(FunctionRef::new(target as usize))
+                                .and_then(Groups::result)
+                                .expect("verified call layout");
+                            groups::slot(start, layout)
+                        })
                     }
                     Some(action) => {
                         let effect = self.project_group(index, action, &mut instructions);
@@ -393,7 +405,7 @@ impl Projection<'_> {
                     }
                 };
                 let Some(mut projected) =
-                    self.instruction(instruction, operation, args, self_tail, pair_result)?
+                    self.instruction(instruction, operation, args, self_tail, group_result)?
                 else {
                     return Ok(None);
                 };
@@ -572,7 +584,12 @@ impl Projection<'_> {
             (Opcode::ReturnRef, Operands::A { a }) => ScalarTerminator::Return {
                 pc,
                 value: match self.groups.and_then(|plan| plan.action(index)) {
-                    Some(Action::Return { src }) => groups::pair(src),
+                    Some(Action::Return { src }) => groups::slot(
+                        src,
+                        self.groups
+                            .and_then(Groups::result)
+                            .expect("verified return layout"),
+                    ),
                     _ => JitSlot::Root(a),
                 },
             },
@@ -717,7 +734,7 @@ impl Projection<'_> {
         operation: &Operation,
         args: CallArgs,
         self_tail: bool,
-        pair_result: Option<u32>,
+        group_result: Option<JitSlot>,
     ) -> Result<Option<JitInstruction>, ProjectionError> {
         let pc = instruction.start_pc;
         let call = |target| {
@@ -726,7 +743,7 @@ impl Projection<'_> {
                 self_tail,
                 target,
                 args,
-                result: pair_result.map_or_else(|| local(operation.write), groups::pair),
+                result: group_result.unwrap_or_else(|| local(operation.write)),
             })
         };
         Ok(Some(match (instruction.opcode, instruction.operands) {

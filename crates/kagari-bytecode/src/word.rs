@@ -215,6 +215,10 @@ macro_rules! opcodes {
             $($name = $tag,)+
         }
 
+        // Prepared records share one byte between the primary tag and
+        // the presence of a Wide prefix. No wire bits are repurposed.
+        const _: () = { $(assert!($tag < 128);)+ };
+
         impl Opcode {
             /// Fetch the typed tag and its framing bit together.
             #[inline]

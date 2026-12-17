@@ -35,7 +35,7 @@ use kagari_exec::{
     exec_types::{ConcreteFunctionIdentity, named::NamedDeclaration},
     heap::ArrayKind,
     ids::FunctionRef,
-    layout::transport::ScalarPair,
+    layout::transport::GroupLayout,
     native_bundle::UpdateMode,
     numeric_exec::payload::operation::ScalarOperation,
     roots::LocalRoots,
@@ -54,7 +54,7 @@ use self::{
     demand::{PublicationDemands, RetainedDemands},
     entry::{CollectionBindings, EntryLink},
     fixed::FixedSelection,
-    frame::{FrameLayout, PairTransport},
+    frame::{FrameLayout, GroupTransport},
     hashing::HashPlan,
     host::{BodyHostFields, HostFields, HostInstallation, ModuleHostFields},
     inline::InlineAction,
@@ -905,7 +905,7 @@ struct SlotPlan {
 #[derive(Debug)]
 pub(super) struct WatchType {
     pub(super) ty: Ty,
-    pub(super) pair: Option<(u16, ScalarPair)>,
+    pub(super) group: Option<(u16, GroupLayout)>,
 }
 
 struct BodyFacts<'a> {
@@ -969,7 +969,7 @@ pub(super) struct PreparedFunc {
     pub(super) bank_extents: [usize; 2],
     pub(super) ref_param_count: usize,
     pub(super) scalar_param_count: usize,
-    pairs: Option<Box<PairTransport>>,
+    transport: Option<Box<GroupTransport>>,
     /// Hidden ref/scalar prefixes, separate from the user signature. `Some`
     /// also distinguishes zero-capture generated bodies from named values.
     pub(super) closure_captures: Option<[usize; 2]>,
@@ -1154,7 +1154,10 @@ impl PreparedFunc {
                         )?);
                     }
                 }
-                Operands::Construct { .. } | Operands::AggregateRead { .. }
+                Operands::Construct { .. }
+                | Operands::AggregateRead { .. }
+                | Operands::MakeTuple { .. }
+                | Operands::TupleField { .. }
                     if facts.groups.is_some_and(|g| g.action(ordinal).is_some()) => {}
                 operands => {
                     let site = match operands {
@@ -1200,7 +1203,7 @@ impl PreparedFunc {
             debug_local_types.push(match &bank[usize::from(local.slot)] {
                 SlotType::Value(ty) => Some(WatchType {
                     ty: ty.clone(),
-                    pair: groups
+                    group: groups
                         .filter(|_| local.bank == SlotBank::Ref)
                         .and_then(|g| g.watch(local.slot)),
                 }),
@@ -1210,7 +1213,7 @@ impl PreparedFunc {
         }
 
         Ok(Self {
-            inline_action: if frame.pairs.is_some() {
+            inline_action: if frame.transport.is_some() {
                 None
             } else {
                 inline_target.and_then(InlineAction::prepare).or_else(|| {
@@ -1230,7 +1233,7 @@ impl PreparedFunc {
             ],
             ref_param_count: frame.ref_params,
             scalar_param_count: frame.scalar_params,
-            pairs: frame.pairs,
+            transport: frame.transport,
             closure_tag: 0,
             closure_captures: closure.map(|entry| {
                 let (refs, scalars) = entry.capture_counts();

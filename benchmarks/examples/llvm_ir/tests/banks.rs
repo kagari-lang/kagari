@@ -1,7 +1,7 @@
 //! Exercise the checked bank protocol with replacement storage at every handoff.
 use super::{UNTOUCHED, unexpected_effect, windows};
 use kagari::engine::source::{self, SourceSession};
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{
     artifact::CompactArtifact,
     native::jit::{CallPolicy, project_image},
@@ -34,7 +34,7 @@ impl Storage {
     }
 
     // The caller supplies the verified entry and all live objects.
-    unsafe fn run_leaf(&mut self, entry: JitEntryFn) -> (i32, u64, usize) {
+    unsafe fn run_leaf(&mut self, entry: JitEntryFn) -> (i32, [u64; 4], usize) {
         let mut banks = JitBanks {
             roots: self.roots.as_mut_ptr(),
             scalars: self.scalars.as_mut_ptr(),
@@ -46,9 +46,9 @@ impl Storage {
             unexpected_call,
             unexpected_effect,
         );
-        let mut out = UNTOUCHED;
+        let mut out = [UNTOUCHED; 4];
         // SAFETY: both banks live through this synchronous leaf call.
-        let status = unsafe { entry(&mut ctx, banks.scalars, &mut out) };
+        let status = unsafe { entry(&mut ctx, banks.scalars, out.as_mut_ptr()) };
         (status, out, ctx.return_pc)
     }
 }
@@ -356,7 +356,7 @@ fn checked_heap_access() {
         storage.scalars[0] = index;
         storage.scalars[1] = (-300i16) as u64;
         // SAFETY: update uses only the initialized objects above.
-        let (status, out, return_pc) = unsafe { storage.run_leaf(entry) };
+        let (status, [out, ..], return_pc) = unsafe { storage.run_leaf(entry) };
         assert_eq!(old.count, -6);
         assert_eq!(other.count, 20);
         assert_eq!(rows.elements[0], replacement);
@@ -400,7 +400,7 @@ fn checked_heap_access() {
         storage.scalars[0] = flag as u64;
         // SAFETY: choose only reads the array and moves opaque references.
         let reply = unsafe { storage.run_leaf(entry) };
-        assert_eq!(reply, (JIT_STATUS_OK, UNTOUCHED, ret.start_pc));
+        assert_eq!(reply, (JIT_STATUS_OK, [UNTOUCHED; 4], ret.start_pc));
         assert_eq!(storage.roots[result as usize], expected);
     }
 }
@@ -508,4 +508,77 @@ fn effects_renew_local_results_and_constructor_arguments() {
             assert_eq!(state.current.roots[result as usize], record);
         }
     }
+}
+
+#[test]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+fn linked_tuple_entries_publish_only_the_declared_reply_on_success() {
+    let cancel = CancellationToken::default();
+    let verified = stripped(
+        include_str!("../../../tests/fixtures/jit-calls.kgr"),
+        &cancel,
+    );
+    let [make, translate] = ["coordinates", "translate"].map(|name| {
+        verified
+            .program()
+            .functions
+            .iter()
+            .position(|f| f.identity.declaration.name() == Some(name))
+            .unwrap()
+    });
+    // Only an installed projection can select transient scalar groups.
+    let (parts, mut bodies) = verified
+        .prepare_for_link::<_, Cancelled>(
+            false,
+            &Default::default(),
+            true,
+            &Default::default(),
+            &cancel,
+            |linked| Ok(project_image(linked, CallPolicy::Canonical, &cancel).unwrap()),
+        )
+        .unwrap();
+    for (id, body) in bodies.iter_mut().enumerate() {
+        if id != make && id != translate {
+            *body = None;
+        }
+    }
+    let module = emit_ir(&bodies, Unsupported::Reject, &cancel).unwrap();
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
+    let (library, _, _) = windows::compile(dir.path(), &module, &cancel);
+    let invoke = |id: usize, args: &[u64]| {
+        let body = bodies[id].as_ref().unwrap();
+        assert_eq!(body.param_count, args.len());
+        let mut storage = Storage::new(body);
+        storage.scalars[..args.len()].copy_from_slice(args);
+        // SAFETY: these verified leaves have scalar-only inputs and use
+        // no calls or heap accesses. The reply holds three words and width.
+        unsafe {
+            let entry = library
+                .get::<JitEntryFn>(symbol(id as u32).as_bytes())
+                .unwrap();
+            storage.run_leaf(*entry)
+        }
+    };
+    for (id, args, expected) in [
+        (make, &[41][..], [41, 42, 1, 3]),
+        (translate, &[41, 42, 1][..], [42, 41, 2, UNTOUCHED]),
+    ] {
+        let (status, words, pc) = invoke(id, args);
+        assert_eq!((status, words), (JIT_STATUS_OK, expected));
+        assert!(
+            parts.decoded[id]
+                .iter()
+                .any(|op| op.opcode == Opcode::ReturnRef && op.start_pc == pc)
+        );
+    }
+    let (status, words, pc) = invoke(make, &[i32::MAX as u64]);
+    let op = parts.decoded[make]
+        .iter()
+        .find(|op| op.opcode == Opcode::AddI32Imm)
+        .unwrap();
+    assert_eq!(
+        JitTrap::from_status(status),
+        Some((JitTrap::Overflow, op.start_pc))
+    );
+    assert_eq!((words, pc), ([UNTOUCHED; 4], usize::MAX));
 }

@@ -154,8 +154,8 @@ impl SlotPlan {
                 // longer prove compatibility with all earlier callers.
                 let uniform_transport = prior.is_none_or(|(active, code)| {
                     active.uniform_transport
-                        && code.body(active.body).expect("inherited body").pairs
-                            == bodies[body.index() as usize].pairs
+                        && code.body(active.body).expect("inherited body").transport
+                            == bodies[body.index() as usize].transport
                 });
                 Ok(ActiveSlot {
                     body,

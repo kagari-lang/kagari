@@ -7,6 +7,7 @@ use kagari_exec::{
     abi::{native_call::JIT_STATUS_INVALID_RUNTIME, representation::ValueType},
     heap::{self, ArrayKind},
     jit::{ArrayBounds, FieldLayout, FieldShape, JitSlot, JitTrap, ScalarOperand, Transfer},
+    layout::transport::ScalarGroup,
 };
 use std::fmt::Write;
 
@@ -40,7 +41,10 @@ impl Function<'_> {
         payload: u32,
         tag: u16,
     ) -> Result<(), BackendCompileError> {
-        self.check_pair(receiver, payload)?;
+        let types = self.group_types(ScalarGroup::Two([receiver, payload]))?;
+        if !matches!(types, [ValueType::U64, ValueType::I64 | ValueType::U64]) {
+            return Err(invalid("invalid scalar enum payload carriers"));
+        }
         if self.carrier(dst)? != self.carrier(payload)? {
             return Err(invalid("invalid scalar enum payload destination"));
         }

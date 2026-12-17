@@ -72,9 +72,9 @@ impl BodyLowering<'_> {
         if inputs
             .iter()
             .chain([&output])
-            .any(|slot| matches!(slot, JitSlot::Pair { .. }))
+            .any(|slot| matches!(slot, JitSlot::Group(_)))
         {
-            return Err(internal_error("pair in single-word frame effect"));
+            return Err(internal_error("group in single-word frame effect"));
         }
         let scalar = |slot| match slot {
             JitSlot::Scalar(id) => Some(id),

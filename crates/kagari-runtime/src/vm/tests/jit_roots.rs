@@ -311,7 +311,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         let lease = execution.frame_lease(callee).clone();
         let body = lease.body(callee.body).unwrap();
         let returned = execution
-            .return_from_jit(body, callee_return, [0, 0])
+            .return_from_jit(body, callee_return, [0; 4])
             .unwrap();
         assert!(matches!(returned, Returned::Ref(slot) if slot == array));
         assert!(

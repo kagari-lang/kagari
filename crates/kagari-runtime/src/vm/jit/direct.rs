@@ -13,7 +13,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{JitTrap, ScalarWindow},
 };
-use std::{ffi::c_void, ptr};
+use std::{ffi::c_void, ptr, slice};
 
 const _: () = assert!(align_of::<CallFrame>() >= align_of::<u32>());
 
@@ -167,8 +167,8 @@ unsafe fn publish_scalars(
 /// # Safety
 /// The caller passes its active invocation and the exact child control
 /// word. A trap without a child frame names the selected adopted body
-/// and its caller's word. Only for a successful pair, `result` is the
-/// address of two initialized words in the caller's private stack area,
+/// and its caller's word. Only for a successful group, `result` is the
+/// address of the initialized payload in the caller's private stack area,
 /// readable through this callback. Pending ancestors are ready for publication.
 pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, result: u64) -> i32 {
     // SAFETY: generated code releases the invocation for this callback.
@@ -192,19 +192,20 @@ pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, resul
         let Some(body) = e.image.code.body(child.body) else {
             return Err(Fault::InvalidEntry);
         };
-        let words = if body.pair_result().is_some() {
+        let words = if let Some(shape) = body.group_result() {
             let address = usize::try_from(result).map_err(|_| Fault::InvalidEntry)?;
-            let pair = ptr::with_exposed_provenance::<[u64; 2]>(address);
-            if pair.is_null() {
+            let payload = ptr::with_exposed_provenance::<u64>(address);
+            if payload.is_null() || !payload.is_aligned() {
                 return Err(Fault::InvalidEntry);
             }
-            // SAFETY: success and the exact materialized child select
-            // the private result area. Trap origins never reach this read.
-            unsafe { pair.read_unaligned() }
+            // SAFETY: the private ABI lends an aligned, disjoint area with
+            // every word initialized on success for the materialized child.
+            // No callback or collection intervenes before copying the words.
+            unsafe { slice::from_raw_parts(payload, shape.width()) }
         } else {
-            [result, 0]
+            slice::from_ref(&result)
         };
-        let value = e.return_from_jit(body, control as u32 as usize, words)?;
+        let value = e.finish_native_return(body, control as u32 as usize, words)?;
         e.return_to_caller(child, value)?;
         Ok(JIT_STATUS_OK)
     })

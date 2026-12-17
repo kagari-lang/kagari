@@ -41,7 +41,7 @@ impl Target {
 pub(super) fn inputs(body: &JitBody, ctx: ir::Value, credit: Option<ir::Value>) -> Vec<ir::Value> {
     let mut values = Vec::with_capacity(
         1 + body.param_count
-            + usize::from(body.pair_result)
+            + usize::from(body.group_result.is_some())
             + if credit.is_none() { body.ref_count } else { 3 },
     );
     values.push(ctx);
@@ -150,8 +150,8 @@ pub(super) fn declare_core(
         sig.params.push(AbiParam::new(scalar_type(ty)?));
     }
     // Keep the two native results for bits or trap origin and control.
-    // Only a two-word scalar result needs a disjoint caller result area.
-    if child.pair_result {
+    // Only a scalar group result needs a disjoint caller result area.
+    if child.group_result.is_some() {
         sig.params
             .push(AbiParam::new(module.target_config().pointer_type()));
     }
@@ -197,7 +197,24 @@ pub(super) fn credit(builder: &mut FunctionBuilder, ctx: ir::Value) -> ir::Value
     )
 }
 
-pub(super) fn publish(b: &mut FunctionBuilder, ctx: ir::Value, pc: ir::Value) {
+/// Only public C entries have the extra word for the completed width.
+/// All group stores precede this marker and the final PC publication.
+pub(super) fn publish(
+    b: &mut FunctionBuilder,
+    ctx: ir::Value,
+    pc: ir::Value,
+    out: ir::Value,
+    body: &JitBody,
+) {
+    if let Some(group) = body.group_result {
+        let width = b.ins().iconst(types::I64, group.width() as i64);
+        b.ins().store(
+            MemFlagsData::trusted(),
+            width,
+            out,
+            (group.width() * size_of::<u64>()) as i32,
+        );
+    }
     b.ins().store(
         MemFlagsData::trusted(),
         pc,
@@ -295,7 +312,7 @@ pub(super) fn adapter(
         check_cancel(cancel)?;
         inputs.push(load_parameter(&mut b, args, index, ty)?);
     }
-    if body.pair_result {
+    if body.group_result.is_some() {
         inputs.push(out);
     }
     let call = b.ins().call(function, &inputs);
@@ -355,7 +372,7 @@ pub(super) fn adapter(
         let roots = root_bank(&mut b, ctx);
         banks::clear_words(&mut b, roots, banks::root_window(body, pointer)?)?;
     }
-    publish(&mut b, ctx, pc);
+    publish(&mut b, ctx, pc, out, body);
     b.seal_all_blocks();
     b.finalize(module.target_config());
     let wrapper = emit(module, context, id, output, Part::Adapter)?;

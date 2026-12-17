@@ -181,7 +181,7 @@ impl Execution<'_> {
                 let pc = body.position(suffix);
                 if let Some(debug) = &mut debug {
                     self.publish_pc(pc);
-                    debug.observe(self, body.record(pc).opcode());
+                    debug.observe(self, body.record(pc).original_opcode());
                     registers = self.scratch.registers(frame);
                 }
                 #[cfg(test)]
@@ -274,11 +274,12 @@ impl Execution<'_> {
                         scalars!(instruction.a()) = scalars!(instruction.b());
                     }
                     Dispatch::PairMake => registers.make_pair(instruction),
-                    Dispatch::PairCopy => {
+                    Dispatch::GroupCopy => {
                         let src = instruction.b() as usize;
-                        registers
-                            .scalars
-                            .copy_within(src..src + 2, instruction.a() as usize);
+                        registers.scalars.copy_within(
+                            src..src + instruction.c() as usize,
+                            instruction.a() as usize,
+                        );
                     }
                     Dispatch::PairTag => {
                         let tag = scalars!(instruction.a());
@@ -591,21 +592,23 @@ impl Execution<'_> {
                         }
                         break 'dispatch;
                     }
-                    Dispatch::ReturnPair | Word(ReturnUnit | ReturnScalar | ReturnRef) => {
+                    Dispatch::ReturnGroup | Word(ReturnUnit | ReturnScalar | ReturnRef) => {
                         let returned = match instruction.dispatch {
                             Word(ReturnUnit) => Returned::Unit,
                             Word(ReturnScalar) => Returned::Scalar(scalars!(instruction.a())),
                             Word(ReturnRef) => {
                                 Returned::Ref(registers.refs[instruction.a() as usize])
                             }
-                            Dispatch::ReturnPair => {
-                                let first = instruction.a();
-                                let words = [scalars!(first), scalars!(first + 1)];
-                                if !body.pair_result().is_some_and(|shape| shape.valid(words)) {
+                            Dispatch::ReturnGroup => {
+                                let first = instruction.a() as usize;
+                                if let Some(shape) = body.group_result()
+                                    && let Some(words) = shape.read(&registers.scalars[first..])
+                                {
+                                    Returned::Group(words)
+                                } else {
                                     self.publish_pc(pc);
                                     return Err(Fault::InvalidEntry);
                                 }
-                                Returned::Pair(words)
                             }
                             _ => unreachable!("verified return"),
                         };

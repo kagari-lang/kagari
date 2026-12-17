@@ -6,7 +6,10 @@ use kagari_bytecode::word::{
     Opcode, ResultSlot,
     read::{Dispatch, PreparedInstruction},
 };
-use kagari_exec::{ids::FunctionRef, layout::transport::ScalarPair};
+use kagari_exec::{
+    ids::FunctionRef,
+    layout::transport::{GroupLayout, ScalarGroup},
+};
 
 use super::{CallHandoff, ScriptCall};
 use crate::{
@@ -17,7 +20,7 @@ use crate::{
 
 impl Execution<'_> {
     /// The ordinary scalar prefix keeps its order. A split ingress appends
-    /// one pair per reference parameter, in the original reference order.
+    /// one group per reference parameter, in the original reference order.
     #[inline(never)]
     pub(in crate::vm) fn admit_adapted_direct(
         &mut self,
@@ -29,7 +32,7 @@ impl Execution<'_> {
     ) -> Result<CallFrame, Fault> {
         let current = target.body;
         let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;
-        let mut before = original.pair_params();
+        let mut before = original.group_params();
         let mut inputs = [original.ref_param_count, original.scalar_param_count];
         if instruction.dispatch == Dispatch::SplitDirect {
             // This site already uses managed arguments, even in its own
@@ -37,10 +40,10 @@ impl Execution<'_> {
             if before.is_empty() {
                 return Err(Fault::InvalidEntry);
             }
-            inputs = [before.len(), inputs[1] - 2 * before.len()];
+            inputs = [before.len(), inputs[1] - original.group_param_words()];
             before = &[];
         }
-        let after = current.pair_params();
+        let after = current.group_params();
         if before.is_empty() == after.is_empty() {
             return self.admit_script_call(handoff, target, result, from_native);
         }
@@ -49,7 +52,8 @@ impl Execution<'_> {
         // that outgoing bank when the new implementation needs it.
         let [refs, scalars] = handoff.arguments;
         if before.is_empty() {
-            if inputs[0] != after.len() || inputs[1] + 2 * after.len() != current.scalar_param_count
+            if inputs[0] != after.len()
+                || inputs[1] + current.group_param_words() != current.scalar_param_count
             {
                 return Err(Fault::InvalidEntry);
             }
@@ -58,7 +62,8 @@ impl Execution<'_> {
             }
         } else {
             if current.ref_param_count != before.len()
-                || current.scalar_param_count + 2 * before.len() != original.scalar_param_count
+                || current.scalar_param_count + original.group_param_words()
+                    != original.scalar_param_count
             {
                 return Err(Fault::InvalidEntry);
             }
@@ -71,7 +76,9 @@ impl Execution<'_> {
         if before.is_empty() {
             let dst = reserved.frame.scalar_base as usize + inputs[1];
             let end = self.scratch.scalars.len();
-            self.scratch.scalars.expose(end.max(dst + 2 * after.len()));
+            self.scratch
+                .scalars
+                .expose(end.max(dst + current.group_param_words()));
             if let Err(fault) = self.split_arguments(after, refs, dst) {
                 self.scratch.scalars.expose(end);
                 return Err(fault);
@@ -94,32 +101,34 @@ impl Execution<'_> {
 
     fn split_arguments(
         &mut self,
-        shapes: &[ScalarPair],
+        shapes: &[GroupLayout],
         refs: usize,
-        dst: usize,
+        mut dst: usize,
     ) -> Result<(), Fault> {
         for (i, &shape) in shapes.iter().enumerate() {
             self.check_cancel()?;
-            let words = self.split_pair(shape, self.scratch.refs[refs + i])?;
-            let first = dst + 2 * i;
-            self.scratch.scalars[first..first + 2].copy_from_slice(&words);
+            let words = self.split_group(shape, self.scratch.refs[refs + i])?;
+            self.scratch.scalars[dst..dst + words.width()].copy_from_slice(words.as_slice());
+            dst += words.width();
         }
         Ok(())
     }
 
     fn box_arguments(
         &mut self,
-        shapes: &[ScalarPair],
-        src: usize,
+        shapes: &[GroupLayout],
+        mut src: usize,
         dst: usize,
     ) -> Result<(), Fault> {
         for (i, &shape) in shapes.iter().enumerate() {
             self.check_cancel()?;
-            let first = src + 2 * i;
-            let words = [self.scratch.scalars[first], self.scratch.scalars[first + 1]];
+            let words = shape
+                .read(&self.scratch.scalars[src..])
+                .ok_or(Fault::InvalidEntry)?;
+            src += words.width();
             // The caller still owns this entire outgoing root window.
             // Publish each result before the next allocation can collect.
-            self.scratch.refs[dst + i] = self.box_pair(shape, words)?;
+            self.scratch.refs[dst + i] = self.box_group(shape, words)?;
         }
         Ok(())
     }
@@ -151,48 +160,77 @@ impl Execution<'_> {
             .frame_lease(caller)
             .direct_target(slot, managed)
             .ok_or(Fault::InvalidEntry)?;
-        match (returned, original.pair_result(), current.pair_result()) {
-            (Returned::Pair(words), _, Some(shape)) if matches!(result, ResultSlot::Ref(_)) => {
-                self.box_pair(shape, words).map(Returned::Ref)
+        match (returned, original.group_result(), current.group_result()) {
+            (Returned::Group(words), _, Some(shape)) if matches!(result, ResultSlot::Ref(_)) => {
+                self.box_group(shape, words).map(Returned::Ref)
             }
             (Returned::Ref(value), Some(shape), None)
                 if caller.image != 0 && matches!(result, ResultSlot::Scalar(_)) =>
             {
-                self.split_pair(shape, value).map(Returned::Pair)
+                self.split_group(shape, value).map(Returned::Group)
             }
             _ => Err(Fault::InvalidEntry),
         }
     }
 
-    pub(in crate::vm) fn box_pair(
+    pub(in crate::vm) fn box_group(
         &mut self,
-        shape: ScalarPair,
-        words: [u64; 2],
+        shape: GroupLayout,
+        words: ScalarGroup<u64>,
     ) -> Result<GcSlot, Fault> {
-        if !shape.valid(words) {
+        // Both a returning frame and an adapted argument supplied a
+        // complete, checked value. Validate the destination layout too.
+        if shape.width() != words.width() {
             return Err(Fault::InvalidAggregateLayout);
         }
-        let tag = u16::try_from(words[0]).map_err(|_| Fault::InvalidAggregateLayout)?;
-        self.enum_leaf(tag, shape.has_payload(tag).then_some(words[1]), false)
+        match (shape, words) {
+            (GroupLayout::Enum(layout), ScalarGroup::Two([tag, bits])) => {
+                let tag = u16::try_from(tag).map_err(|_| Fault::InvalidAggregateLayout)?;
+                self.enum_leaf(tag, layout.has_payload(tag).then_some(bits), false)
+            }
+            (GroupLayout::Tuple(_), words) => {
+                self.poll_tail([0, words.width()])?;
+                // SAFETY: every member is scalar, with no managed edges.
+                Ok(unsafe { self.heap.alloc_tuple(&[], words.as_slice()) }?)
+            }
+            _ => Err(Fault::InvalidAggregateLayout),
+        }
     }
 
-    fn split_pair(&self, shape: ScalarPair, value: GcSlot) -> Result<[u64; 2], Fault> {
-        let mut inline = 0;
-        // SAFETY: the verified argument window or returning frame still
-        // roots the exact enum. Wide payloads have no direct managed edge.
-        let (tag, fields) = unsafe {
-            (
-                self.heap.layout_tag(value)?,
-                self.heap.value_scalars(value, &mut inline)?,
-            )
+    fn split_group(&self, shape: GroupLayout, value: GcSlot) -> Result<ScalarGroup<u64>, Fault> {
+        let words = match shape {
+            GroupLayout::Enum(layout) => {
+                let mut inline = 0;
+                // SAFETY: the argument window or returning frame still roots the
+                // verified enum. Wide payloads have no direct managed edge.
+                let (tag, fields) = unsafe {
+                    (
+                        self.heap.layout_tag(value)?,
+                        self.heap.value_scalars(value, &mut inline)?,
+                    )
+                };
+                if fields.len() != usize::from(layout.has_payload(tag)) {
+                    return Err(Fault::InvalidAggregateLayout);
+                }
+                ScalarGroup::Two([u64::from(tag), fields.first().copied().unwrap_or(0)])
+            }
+            GroupLayout::Tuple(_) => {
+                // SAFETY: the managed argument or returning frame keeps the
+                // tuple live through both reads. No collection intervenes.
+                let fields = unsafe {
+                    if !matches!(self.heap.tuple_refs(value), Some([])) {
+                        return Err(Fault::InvalidAggregateLayout);
+                    }
+                    self.heap.scalars(value)?
+                };
+                if fields.len() != shape.width() {
+                    return Err(Fault::InvalidAggregateLayout);
+                }
+                return shape.read(fields).ok_or(Fault::InvalidAggregateLayout);
+            }
         };
-        if fields.len() != usize::from(shape.has_payload(tag)) {
-            return Err(Fault::InvalidAggregateLayout);
-        }
-        let words = [u64::from(tag), fields.first().copied().unwrap_or(0)];
         shape
-            .valid(words)
-            .then_some(words)
+            .read(words.as_slice())
             .ok_or(Fault::InvalidAggregateLayout)
     }
 }

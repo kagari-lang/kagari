@@ -84,12 +84,16 @@ Lkg_pair_make:
     stp x11, x12, [x9]
     kg_next
 
-Lkg_pair_copy:
-    kg_ab
+// Source and destination may overlap. Load all words before the first store.
+Lkg_group_copy:
+    kg_abc
     add x10, x2, x10, lsl #3
     add x9, x2, x9, lsl #3
-    ldp x11, x12, [x10]
-    stp x11, x12, [x9]
+    ldp x12, x13, [x10]
+    tbz w11, #0, 1f
+    ldr x14, [x10, #16]
+    str x14, [x9, #16]
+1:  stp x12, x13, [x9]
     kg_next
 
 Lkg_pair_tag:

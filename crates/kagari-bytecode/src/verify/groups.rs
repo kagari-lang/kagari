@@ -13,11 +13,11 @@ use super::{
 };
 use crate::word::MAX_BANK;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use kagari_exec::{ids::FunctionRef, layout::transport::ScalarPair};
+use kagari_exec::{ids::FunctionRef, layout::transport::GroupLayout};
 use kagari_types::scalar::BuiltinType;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// Each pair occupies adjacent scalar homes, ordinal first. Only a staging
+/// Each group occupies adjacent scalar homes in component order. Only a staging
 /// offset is relative to the outgoing bank. Call bases are absolute.
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
@@ -26,13 +26,23 @@ pub enum Action {
         tag: u16,
         active: bool,
     },
+    Tuple {
+        dst: u32,
+        width: u16,
+    },
+    Field {
+        src: u32,
+        dst: u32,
+    },
     Copy {
         dst: u32,
         src: u32,
+        width: u16,
     },
     Stage {
         offset: u16,
         src: u32,
+        width: u16,
     },
     Tag {
         src: u32,
@@ -59,25 +69,31 @@ pub enum Action {
 /// ordinary scalar prefix. Local words follow all other scalar locals.
 #[derive(Debug, Default)]
 pub struct Groups {
-    params: Vec<ScalarPair>,
-    result: Option<ScalarPair>,
+    params: Vec<GroupLayout>,
+    param_words: u16,
+    result: Option<GroupLayout>,
     locals: Vec<BuiltinType>,
     outgoing: u16,
     actions: BTreeMap<usize, Action>,
-    watches: BTreeMap<u16, (u16, ScalarPair)>,
+    watches: BTreeMap<u16, (u16, GroupLayout)>,
 }
 
 impl Groups {
     /// Scalar home of a watched reference local with a uniform representation.
-    pub fn watch(&self, slot: u16) -> Option<(u16, ScalarPair)> {
+    pub fn watch(&self, slot: u16) -> Option<(u16, GroupLayout)> {
         self.watches.get(&slot).copied()
     }
 
-    pub fn params(&self) -> &[ScalarPair] {
+    pub fn params(&self) -> &[GroupLayout] {
         &self.params
     }
 
-    pub fn result(&self) -> Option<ScalarPair> {
+    /// Scalar words appended to the ordinary ingress.
+    pub fn param_words(&self) -> u16 {
+        self.param_words
+    }
+
+    pub fn result(&self) -> Option<GroupLayout> {
         self.result
     }
 
@@ -98,7 +114,7 @@ impl Groups {
 struct Signature {
     params: usize,
     result: usize,
-    shape: Option<ScalarPair>,
+    shape: Option<GroupLayout>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -111,12 +127,13 @@ struct Site {
     target: [usize; 2],
     managed: Option<FunctionRef>,
     offset: usize,
+    window_start: usize,
 }
 
 #[derive(Default, Clone)]
 struct Frame {
     signature: Signature,
-    shapes: Vec<Option<ScalarPair>>,
+    shapes: Vec<Option<GroupLayout>>,
     watches: BTreeMap<usize, usize>,
     sites: BTreeMap<usize, Site>,
 }
@@ -139,10 +156,15 @@ impl Frame {
         let sig = self.signature;
         if graph.root(sig.params) != EXTERNAL {
             let count = program.flow(id).inputs[0] as usize;
-            if locals + 2 * count + outgoing > MAX_BANK {
+            let mut words = 0;
+            for shape in &self.shapes[..count] {
+                cancel.check()?;
+                words += shape.expect("grouped parameter").width();
+            }
+            if locals + words + outgoing > MAX_BANK {
                 graph.join(sig.params, EXTERNAL);
             } else {
-                locals += 2 * count;
+                locals += words;
                 homes[..count].fill(true);
             }
         }
@@ -160,11 +182,12 @@ impl Frame {
             }
             for slot in assign::slots(&program.flow(id).operands.operations[i]) {
                 if !homes[slot] {
-                    if locals + outgoing + 2 > MAX_BANK {
+                    let width = self.shapes[slot].expect("closed local").width();
+                    if locals + outgoing + width > MAX_BANK {
                         graph.join(site.value, EXTERNAL);
                         break;
                     }
-                    locals += 2;
+                    locals += width;
                     homes[slot] = true;
                 }
             }
@@ -238,7 +261,7 @@ pub(super) fn bind(
     for reuse in &mut program.field_reuses {
         cancel.check()?;
         if let Some(plan) = program.groups.get(&reuse.function) {
-            let extra = 2 * plan.params.len() as u16;
+            let extra = plan.param_words;
             let prefix = program.flow[reuse.function.index()].inputs[1] as u16 - extra;
             if reuse.source >= prefix {
                 reuse.source += extra;

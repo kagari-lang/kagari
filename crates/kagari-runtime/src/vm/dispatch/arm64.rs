@@ -179,7 +179,7 @@ unsafe extern "C" fn run(
         EnumScalar => make_scalar,
         EnumRef => make_ref,
         PairMake => pair_make,
-        PairCopy => pair_copy,
+        GroupCopy => group_copy,
         PairTag => pair_tag,
         PairPayload => pair_payload,
     }

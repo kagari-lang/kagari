@@ -262,7 +262,7 @@ impl BodyLowering<'_> {
             signature.params.push(AbiParam::new(abi::scalar_type(ty)?));
             inputs.push(value);
         }
-        if matches!(site.result, JitSlot::Pair { .. }) {
+        if matches!(site.result, JitSlot::Group(_)) {
             signature.params.push(AbiParam::new(self.pointer));
             inputs.push(self.result_address(site.result));
         }
@@ -547,7 +547,7 @@ impl BodyLowering<'_> {
         self.retire_staged()
     }
 
-    // A pair always lives in this caller's native stack area. A published
+    // A group always lives in this caller's native stack area. A published
     // root instead arrives through Runtime, using the refreshed root bank.
     fn commit_machine_result(
         &mut self,
@@ -558,7 +558,7 @@ impl BodyLowering<'_> {
             JitSlot::Empty => Ok(()),
             JitSlot::Scalar(dst) => self.write_bits(dst, bits),
             JitSlot::Root(dst) => self.store_root(dst, bits),
-            JitSlot::Pair { .. } => {
+            JitSlot::Group(_) => {
                 let out = self.result_address(result);
                 self.load_result(result, out)
             }
@@ -586,7 +586,7 @@ impl BodyLowering<'_> {
         } else {
             // Private machine edges run on 64-bit targets only. finish
             // borrows this address synchronously, on success alone.
-            let success = if matches!(site.result, JitSlot::Pair { .. }) {
+            let success = if matches!(site.result, JitSlot::Group(_)) {
                 self.result_address(site.result)
             } else {
                 self.builder.ins().iconst(types::I64, 0)
@@ -642,9 +642,7 @@ impl BodyLowering<'_> {
         if captures.refs.len() + usize::from(site.args.roots) != body.ref_count {
             return Err(internal_error("inconsistent direct root arity"));
         }
-        if body.pair_result != matches!(site.result, JitSlot::Pair { .. }) {
-            return Err(internal_error("inconsistent direct pair result"));
-        }
+        self.flow.check_group(site.result, body.group_result)?;
         let mut inputs = abi::inputs(body, self.vmctx, credit);
         if credit.is_some() {
             self.publish_roots(site.pc)?;
@@ -673,7 +671,7 @@ impl BodyLowering<'_> {
             inputs[first] = self.pack_scalar(body.slots[0], inputs[first]);
             inputs[1..=first].rotate_right(1);
         }
-        if body.pair_result {
+        if body.group_result.is_some() {
             inputs.push(self.result_address(site.result));
         }
         Ok(inputs)

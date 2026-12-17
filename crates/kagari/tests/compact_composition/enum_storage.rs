@@ -180,7 +180,7 @@ fn assert_storage(
 }
 
 #[test]
-fn retained_calls_adapt_the_current_wide_enum_transport_in_both_directions() {
+fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
     const SOURCE: &str = include_str!("../fixtures/embedding/wide-transport.kgr");
     let cancel = CancellationToken::default();
     let session = SourceSession::core(None, &cancel).unwrap();
@@ -203,6 +203,7 @@ fn retained_calls_adapt_the_current_wide_enum_transport_in_both_directions() {
     // the managed ABI. Reverse the choice to observe current-body selection.
     let boxed = compile(
         &SOURCE
+            .replace("(a[0], b[0])", "val inputs = [a]; val other = [b]; val pairs = [(other[0][0], inputs[0][0])]; pairs[0]")
             .replace(
                 "if first {\n        a\n    } else {\n        b\n    }",
                 "val values = [b, a]; values[index(values[0u64], first)]",
@@ -256,6 +257,16 @@ fn retained_calls_adapt_the_current_wide_enum_transport_in_both_directions() {
         ] {
             assert_eq!(probe.call(direct, args).unwrap(), expected);
         }
+        // Reuse the same private result area for a triple and two pairs.
+        // Float payloads may coincide with any proposed sentinel.
+        let coord = program.bind::<(f64, f64, bool), f64>("coord").unwrap();
+        for (x, y) in [(u64::MAX, 1 << 63), (0, 0x7ff8_0000_0000_0005)] {
+            for choose in [true, false] {
+                let args = (f64::from_bits(x), f64::from_bits(y), choose);
+                let value = probe.call(coord, args).unwrap();
+                assert_eq!(value.to_bits(), if choose { x } else { y });
+            }
+        }
         assert_eq!(probe.jit_entries() > 0, jit);
         // The same generic application both consumes and produces managed
         // storage here. Force reclamation while alternating the active tag.
@@ -273,10 +284,14 @@ fn retained_calls_adapt_the_current_wide_enum_transport_in_both_directions() {
         let mut debug = program.runtime(Default::default());
         let task = debug.submit(observed, ()).unwrap();
         let mut snapshot = None;
+        let mut tuple_ops = Vec::new();
         assert_eq!(
             debug
                 .drive_observed(&mut |point| {
                     let site = point.site(0).unwrap();
+                    if site.function.declaration.name() == Some("combine") {
+                        tuple_ops.push(point.opcode());
+                    }
                     if site.function.declaration.name() == Some("select") && site.pc == 0 {
                         snapshot = Some(point.watch(0, "a").unwrap());
                     }
@@ -285,6 +300,13 @@ fn retained_calls_adapt_the_current_wide_enum_transport_in_both_directions() {
             DriveStatus::Idle
         );
         assert_eq!(task.outcome().unwrap().result().unwrap(), 11);
+        for op in [
+            Opcode::MakeTuple,
+            Opcode::GetTupleFieldScalar,
+            Opcode::ReturnRef,
+        ] {
+            assert!(tuple_ops.contains(&op), "{tuple_ops:?}");
+        }
         let watched = snapshot.expect("observed the grouped parameter at entry");
         assert_eq!(
             watched.ty(),
@@ -298,7 +320,10 @@ fn retained_calls_adapt_the_current_wide_enum_transport_in_both_directions() {
         let mut old = program.runtime(Default::default());
         assert_eq!(old.call(retained, (true,)).unwrap(), i64::MAX);
         assert_eq!(old.call(prior, (true,)).unwrap(), 19);
+        let sample = program.bind::<(f64,), f64>("sample").unwrap();
+        assert_eq!(old.call(sample, (8.0,)).unwrap(), -9.0);
         publish(&boxed);
+        assert_eq!(old.call(sample, (8.0,)).unwrap(), 8.0);
         assert_eq!(old.call(prior, (true,)).unwrap(), 23);
         assert_eq!(small.call(stored, (42, false)).unwrap(), 42);
         assert_eq!(
@@ -309,7 +334,10 @@ fn retained_calls_adapt_the_current_wide_enum_transport_in_both_directions() {
         assert_eq!(old.call(retained, (false,)).unwrap(), i64::MAX);
         let mut middle = program.runtime(Default::default());
         assert_eq!(middle.call(retained, (false,)).unwrap(), 37);
+        assert_eq!(middle.call(sample, (7.0,)).unwrap(), 7.0);
         publish(&single);
+        assert_eq!(middle.call(sample, (7.0,)).unwrap(), -9.0);
+        assert_eq!(old.call(sample, (8.0,)).unwrap(), -9.0);
         assert_eq!(old.call(prior, (true,)).unwrap(), 19);
         assert_eq!(middle.call(prior, (true,)).unwrap(), 23);
         assert_eq!(middle.call(retained, (true,)).unwrap(), 37);

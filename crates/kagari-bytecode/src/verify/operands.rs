@@ -178,23 +178,21 @@ impl Operands {
     }
 
     /// Replace the declaration-ordered operands with a scalar-only snapshot.
-    /// Ordinary scalar arguments precede pairs in original reference order.
+    /// Ordinary scalar arguments precede groups in original reference order.
     pub(super) fn group_call(
         &mut self,
         id: u32,
-        end: u16,
+        range: Range<u16>,
         locals: u16,
         cancel: &CancellationToken,
     ) -> Result<u16, Cancelled> {
         let window = &mut self.windows[id as usize];
-        let [refs, scalars] = window.counts;
-        let count = scalars + 2 * refs;
-        let offset = end - count;
-        let base = locals + offset;
+        let count = range.end - range.start;
+        let base = locals + range.start;
         window.bases = [0, base];
         window.counts = [0, count];
         window.start = self.arguments.len() as u32;
-        for slot in offset..end {
+        for slot in range {
             cancel.check()?;
             self.arguments.push(Slot::Scalar(slot));
         }

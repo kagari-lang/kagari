@@ -18,6 +18,7 @@ use crate::{
     heap::ArrayKind,
     ids::FunctionRef,
     inline::ScalarExpr,
+    layout::transport::ScalarGroup,
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
     operations::LoopPredicate,
     protocol_exec::hashing::ScalarHash,
@@ -30,9 +31,9 @@ use crate::{
 /// reference values solely in SSA until their last use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JitBody {
-    /// The declared successful result uses two scalar words, including
-    /// for a body in which every reachable path traps.
-    pub pair_result: bool,
+    /// Declared scalar carriers for a grouped result, even when every
+    /// reachable path traps. A scalar, root or unit uses no result group.
+    pub group_result: Option<ScalarGroup<ValueType>>,
     /// Adopted binding index for a private export, if eligible. Named
     /// functions use their stable slot. Exact methods follow that prefix.
     pub export_leaf: Option<u32>,
@@ -527,12 +528,9 @@ pub struct ClosureInputs {
 /// Calls name a caller destination. Returns and payloads name a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JitSlot {
-    /// Explicit enum tag followed by the complete scalar payload.
-    /// The physical homes are adjacent. SSA names need not be.
-    Pair {
-        tag: u32,
-        payload: u32,
-    },
+    /// A complete ordered result. Physical homes are adjacent, SSA names
+    /// are independent after renaming and control-flow joins.
+    Group(ScalarGroup<u32>),
     Empty,
     Scalar(u32),
     Root(u32),
@@ -626,7 +624,7 @@ impl CallSite {
     pub fn scalar_result(self) -> Option<u32> {
         match self.result {
             JitSlot::Scalar(slot) => Some(slot),
-            JitSlot::Empty | JitSlot::Root(_) | JitSlot::Pair { .. } => None,
+            JitSlot::Empty | JitSlot::Root(_) | JitSlot::Group(_) => None,
         }
     }
 }
@@ -1138,9 +1136,9 @@ pub const JIT_STATUS_TAIL: i32 = 7;
 /// pointer means both banks were staged in Runtime. The verified call PC
 /// in the caller's image determines the argument and result widths, even
 /// if the selected implementation uses a different transport.
-/// The answer is a disjoint, aligned stack area of two consecutive u64
-/// words for [JitSlot::Pair] and one otherwise. Success writes the scalar
-/// or both words (tag then payload). Unit, reference, failure and
+/// The answer is a disjoint, aligned stack area with one u64 per
+/// [JitSlot::Group] component or one otherwise. Success writes the scalar
+/// or complete group in order. Unit, reference, failure and
 /// [JIT_STATUS_TAIL] leave the area untouched. The helper may grow Scratch
 /// but must neither retain the pointers nor unwind.
 pub type JitCallFn = unsafe extern "C" fn(*mut c_void, usize, *const u64, *mut u64) -> i32;
@@ -1276,8 +1274,8 @@ pub struct JitVmCtx {
     pub direct_entries: u64,
     /// Complete a published child or propagate a fault. On success the
     /// control word holds the return PC and the result carries scalar
-    /// bits or zero. For a successful pair only, result is the address
-    /// of two initialized u64 words in the caller's private result area,
+    /// bits or zero. For a successful group only, result is the address
+    /// of all its initialized u64 words in the caller's private result area,
     /// readable for this callback. On failure the high half holds status.
     /// For a native trap the result then carries a [JitTrapOrigin] or
     /// zero for a physical frame. This callback must contain any unwind.
@@ -1381,9 +1379,10 @@ extern "C" fn rem_f64(lhs: f64, rhs: f64) -> f64 {
 /// Arguments and result pointers carry scalar bits only. Reference
 /// arguments and results stay in Runtime-owned slots. The entry consumes
 /// its ingress prefix before a nested call can relocate that bank.
-/// The disjoint, aligned output holds two consecutive u64 words for
-/// [JitBody::pair_result] and one otherwise. Success writes the scalar
-/// or both words (tag then payload) and sets [JitVmCtx::return_pc] to
+/// The disjoint, aligned output holds n + 1 consecutive u64 words for
+/// a [JitBody::group_result] of width n and one word otherwise. Success
+/// writes the scalar or all n components followed by n as a completion
+/// marker. Only then does the entry set [JitVmCtx::return_pc] to
 /// the exact Compact return word without invoking a return helper.
 /// Unit, managed references and nonzero statuses leave the output untouched.
 /// The entry may neither retain the pointers nor unwind.
@@ -1402,11 +1401,11 @@ pub struct JitCode {
 /// scalar parameters in bank order (Unit and Bool i8, Char i32, other
 /// numerics at slot width). With [JitBody::scalar_receiver], pass scalar
 /// zero as an i64 carrier before the references. A reference receiver
-/// already occupies that position. Only a body with [JitBody::pair_result]
+/// already occupies that position. Only a body with [JitBody::group_result]
 /// takes a final pointer after all ordinary parameters. The caller lends
-/// a disjoint, aligned area of two consecutive u64 words for this call.
-/// On success write the tag and full payload there and return zero in
-/// the first register. On failure leave both words untouched. Never retain
+/// a disjoint, aligned area of one u64 per component for this call.
+/// On success write all components there and return zero in the first
+/// register. On failure leave the area untouched. Never retain
 /// the address. The two register results remain payload and control (i64).
 /// Negative control carries a native trap status in its upper half.
 /// On failure the payload is zero for a local trap or a [JitTrapOrigin]
@@ -1534,9 +1533,9 @@ impl JitCode {
     /// The caller must retain the image owner, admit the exact body and stack,
     /// supply its readable parameter prefix and keep the invocation context
     /// valid until control returns. For the full invocation, `out` must point
-    /// to disjoint, aligned writable storage for two consecutive u64 words
-    /// if [JitBody::pair_result] is true, one otherwise. This includes bodies
-    /// with no successful exit. Only a successful scalar or pair return
+    /// to disjoint, aligned writable storage for n + 1 u64 words for a
+    /// [JitBody::group_result] of width n, one otherwise. This includes bodies
+    /// with no successful exit. Only a successful scalar or group return
     /// initializes an answer, in the order specified by [JitEntryFn].
     /// Scalar inputs and callback results must be canonical for their
     /// exact semantic types, including narrow values in wider registers.
@@ -1557,7 +1556,7 @@ impl JitCode {
     /// Non-null bindings must cover all referenced stable slots and
     /// method indices, pinned in the adopted image through this drive.
     /// Every present target must match the caller's full [JitLeafFn]
-    /// signature, including parameter banks and any trailing pair output.
+    /// signature, including parameter banks and any trailing group output.
     /// Method rows must cover every live box, ancestor and method ordinal.
     /// Methods take the receiver word first, then roots and typed scalars.
     /// With bindings the machine lane must be active, and each credit

@@ -269,8 +269,8 @@ impl InstructionWords {
 /// One instruction with its framing resolved for repeated execution.
 ///
 /// A linked body resolves each verified instruction once. `a`, `b` and `c`
-/// are the register lanes after `Wide`, and `len` is the distance to the next
-/// instruction start in words. The payload holds a table index, a sign-extended
+/// are the register lanes after `Wide`. Original framing survives changes to
+/// the dispatch key. The payload holds a table index, a sign-extended
 /// immediate, an absolute target word PC for a relative branch, or the extension
 /// bits (zero if absent). The linker can add the
 /// self-tail certificate in reserved bits of a prepared direct-call payload.
@@ -292,8 +292,8 @@ pub struct PreparedInstruction {
     a: u16,
     b: u16,
     c: u16,
-    len: u8,
-    /// The selected action. Observers use [`Self::opcode`] for its executable tag.
+    framing: u8,
+    /// The selected action. Debuggers use [`Self::original_opcode`].
     pub dispatch: Dispatch,
 }
 
@@ -339,13 +339,13 @@ pub enum Dispatch {
     RangeOpenUnsigned,
     /// Apply the pending step to cursor B and yield its current item into A.
     RangeYield,
-    /// Commit the two scalar words at A and A + 1 together.
-    ReturnPair,
+    /// Commit the complete scalar result starting at A.
+    ReturnGroup,
     /// Construct C in A, taking its active field from B when present.
     /// No path to this operation has a staged reference to retire.
     PairMake,
-    /// Transfer a complete group from B to A.
-    PairCopy,
+    /// Transfer all C scalar words of one group from B to A.
+    GroupCopy,
     /// Read the ordinal at A or compare it with C, writing B.
     PairTag,
     /// Require ordinal C at A before reading A + 1 into B.
@@ -379,7 +379,7 @@ impl InstructionWords {
         };
         PreparedInstruction {
             dispatch: Dispatch::Word(self.opcode),
-            len,
+            framing: self.opcode as u8 | (u8::from(self.wide) << 7),
             a: lanes.a() as u16,
             b: lanes.b() as u16,
             c: lanes.c() as u16,
@@ -389,8 +389,14 @@ impl InstructionWords {
 }
 
 impl PreparedInstruction {
-    /// Executable opcode for observation. A bound cursor replaces managed
-    /// operations entirely. Report the principal scalar action of each record.
+    /// The verified primary opcode at this word PC, before specialization.
+    pub fn original_opcode(self) -> Opcode {
+        Opcode::read_tag(self.framing & 0x7f)
+            .expect("verified opcode")
+            .0
+    }
+
+    /// Principal executable action, which may differ from the checked origin.
     #[inline]
     pub fn opcode(self) -> Opcode {
         match self.dispatch {
@@ -400,8 +406,8 @@ impl PreparedInstruction {
             | Dispatch::SplitDirect
             | Dispatch::ManagedDirect => Opcode::CallDirect,
             Dispatch::ReuseScalarField => Opcode::GetStructFieldScalar,
-            Dispatch::ReturnPair => Opcode::ReturnScalar,
-            Dispatch::PairCopy => Opcode::MoveScalar,
+            Dispatch::ReturnGroup => Opcode::ReturnScalar,
+            Dispatch::GroupCopy => Opcode::MoveScalar,
             Dispatch::PairMake => Opcode::MakeEnum,
             Dispatch::PairTag if self.payload == 0 => Opcode::EnumTag,
             Dispatch::PairTag => Opcode::TestEnumVariant,
@@ -601,7 +607,8 @@ impl PreparedInstruction {
     /// The word PC of the next instruction start.
     #[inline]
     pub fn next_pc(self, pc: usize) -> usize {
-        pc + usize::from(self.len)
+        let (_, extended) = Opcode::read_tag(self.framing & 0x7f).expect("verified opcode");
+        pc + 1 + usize::from(self.framing >> 7) + usize::from(extended)
     }
 }
 

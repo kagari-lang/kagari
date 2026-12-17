@@ -39,7 +39,7 @@ impl Execution<'_> {
             Dispatch::PairPayload => {
                 return self.scratch.registers(frame).pair_payload(&instruction);
             }
-            Dispatch::PairMake | Dispatch::PairCopy | Dispatch::PairTag => {
+            Dispatch::PairMake | Dispatch::GroupCopy | Dispatch::PairTag => {
                 return Err(Fault::InvalidEntry);
             }
             _ => {}

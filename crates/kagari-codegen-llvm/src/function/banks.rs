@@ -106,6 +106,13 @@ impl Function<'_> {
         inputs: &[JitSlot],
         output: JitSlot,
     ) -> Result<(), BackendCompileError> {
+        if inputs
+            .iter()
+            .chain([&output])
+            .any(|slot| matches!(slot, JitSlot::Group(_)))
+        {
+            return Err(invalid("unexpected grouped effect operand"));
+        }
         for (i, &slot) in inputs.iter().enumerate() {
             if let JitSlot::Scalar(id) = slot {
                 let home = self.scalar_home(id)?;

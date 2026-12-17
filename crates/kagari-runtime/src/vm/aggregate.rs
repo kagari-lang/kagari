@@ -327,7 +327,7 @@ impl Execution<'_> {
                 match unsafe { read_field(self.heap, receiver, tag, bank, offset) }? {
                     Returned::Ref(value) => self.scratch.refs[ref_base + dst] = value,
                     Returned::Scalar(value) => self.scratch.scalars[scalar_base + dst] = value,
-                    Returned::Pair(_) => return Err(Fault::InvalidAggregateLayout),
+                    Returned::Group(_) => return Err(Fault::InvalidAggregateLayout),
                     Returned::Unit => unreachable!("fields always have a bank slot"),
                 }
             }
@@ -407,7 +407,7 @@ impl Execution<'_> {
                 unsafe { self.heap.set_ref(parent, offset, child) }?;
             }
             Returned::Scalar(bits) => unsafe { self.heap.set_scalar(parent, offset, bits) }?,
-            Returned::Pair(_) => return Err(Fault::InvalidAggregateLayout),
+            Returned::Group(_) => return Err(Fault::InvalidAggregateLayout),
             Returned::Unit => unreachable!("tail elements always have a bank slot"),
         }
         Ok(())

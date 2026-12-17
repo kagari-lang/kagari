@@ -578,7 +578,7 @@ mod tests {
     fn fragment(joins: Vec<Join>, blocks: Vec<JitBlock>) -> JitBody {
         JitBody {
             overflow: Default::default(),
-            pair_result: false,
+            group_result: None,
             export_leaf: None,
             scalar_receiver: false,
             slots: vec![],

@@ -5,34 +5,45 @@ use kagari_bytecode::{
     program::{CompactFunction, DebugLocal},
     verify::groups::{Action, Groups},
     word::{
-        DecodedInstruction,
+        DecodedInstruction, Opcode,
         read::{Dispatch, PreparedInstruction},
     },
 };
-use kagari_exec::{abi::representation::SlotBank, layout::transport::ScalarPair};
+use kagari_exec::{abi::representation::SlotBank, layout::transport::GroupLayout};
 
 use super::{BodyFacts, PreparedFunc};
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct PairTransport {
-    params: Box<[ScalarPair]>,
-    result: Option<ScalarPair>,
+pub(super) struct GroupTransport {
+    params: Box<[GroupLayout]>,
+    result: Option<GroupLayout>,
+    param_words: usize,
 }
 
 impl PreparedFunc {
-    pub(crate) fn pair_params(&self) -> &[ScalarPair] {
-        self.pairs.as_ref().map_or(&[], |pairs| &pairs.params)
+    pub(crate) fn group_params(&self) -> &[GroupLayout] {
+        self.transport
+            .as_ref()
+            .map_or(&[], |transport| &transport.params)
     }
 
-    pub(crate) fn pair_result(&self) -> Option<ScalarPair> {
-        self.pairs.as_ref().and_then(|pairs| pairs.result)
+    pub(crate) fn group_param_words(&self) -> usize {
+        self.transport
+            .as_ref()
+            .map_or(0, |transport| transport.param_words)
+    }
+
+    pub(crate) fn group_result(&self) -> Option<GroupLayout> {
+        self.transport
+            .as_ref()
+            .and_then(|transport| transport.result)
     }
 }
 
-/// Paired arguments precede the original non-parameter locals. Iteration
-/// and paired locals follow them, before the shared outgoing window.
+/// Grouped arguments precede the original non-parameter locals. Iteration
+/// and grouped locals follow them, before the shared outgoing window.
 pub(super) struct FrameLayout {
-    pub(super) pairs: Option<Box<PairTransport>>,
+    pub(super) transport: Option<Box<GroupTransport>>,
     pub(super) ref_params: usize,
     pub(super) scalar_params: usize,
     inserted: usize,
@@ -45,19 +56,22 @@ pub(super) struct FrameLayout {
 impl FrameLayout {
     pub(super) fn new(body: &CompactFunction, facts: &BodyFacts<'_>) -> Self {
         let (refs, scalars) = body.param_counts();
-        let pairs = facts.groups.and_then(|groups| {
+        let transport = facts.groups.and_then(|groups| {
             (!groups.params().is_empty() || groups.result().is_some()).then(|| {
-                Box::new(PairTransport {
+                Box::new(GroupTransport {
                     params: groups.params().into(),
+                    param_words: usize::from(groups.param_words()),
                     result: groups.result(),
                 })
             })
         });
-        let inserted = facts.groups.map_or(0, |g| 2 * g.params().len());
+        let inserted = transport
+            .as_ref()
+            .map_or(0, |transport| transport.param_words);
         let appended = facts.iteration.map_or(0, |plan| plan.locals().len())
             + facts.groups.map_or(0, |g| g.locals().len());
         Self {
-            pairs,
+            transport,
             ref_params: if inserted == 0 { refs } else { 0 },
             scalar_params: scalars + inserted,
             inserted,
@@ -102,10 +116,20 @@ impl FrameLayout {
                 [dst, record.b(), u32::from(tag)],
                 u32::from(active),
             ),
-            Action::Copy { dst, src } => (Dispatch::PairCopy, [dst, src, 0], 0),
-            Action::Stage { offset, src } => (
-                Dispatch::PairCopy,
-                [self.locals() as u32 + u32::from(offset), src, 0],
+            Action::Copy { dst, src, width } => {
+                (Dispatch::GroupCopy, [dst, src, u32::from(width)], 0)
+            }
+            Action::Tuple { dst, width } => {
+                (Dispatch::GroupCopy, [dst, record.b(), u32::from(width)], 0)
+            }
+            Action::Field { src, dst } => (Dispatch::Word(Opcode::MoveScalar), [dst, src, 0], 0),
+            Action::Stage { offset, src, width } => (
+                Dispatch::GroupCopy,
+                [
+                    self.locals() as u32 + u32::from(offset),
+                    src,
+                    u32::from(width),
+                ],
                 0,
             ),
             Action::Tag { src, dst, expected } => (
@@ -129,11 +153,11 @@ impl FrameLayout {
                 }
                 record.group_call(
                     base,
-                    result.map(|slot| u16::try_from(slot).expect("verified pair destination")),
+                    result.map(|slot| u16::try_from(slot).expect("verified group destination")),
                 );
                 return;
             }
-            Action::Return { src } => (Dispatch::ReturnPair, [src, 0, 0], 0),
+            Action::Return { src } => (Dispatch::ReturnGroup, [src, 0, 0], 0),
         };
         record.replace_action(dispatch, lanes, payload);
     }

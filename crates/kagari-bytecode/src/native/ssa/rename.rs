@@ -32,9 +32,10 @@ fn operand(value: &mut ScalarOperand, names: &mut impl Rename) {
 
 fn input(value: &mut JitSlot, names: &mut impl Rename) {
     match value {
-        JitSlot::Pair { tag, payload } => {
-            names.read(tag);
-            names.read(payload);
+        JitSlot::Group(ids) => {
+            for id in ids.as_mut_slice() {
+                names.read(id);
+            }
         }
         JitSlot::Scalar(src) => names.read(src),
         JitSlot::Root(src) => names.root(src),
@@ -44,9 +45,10 @@ fn input(value: &mut JitSlot, names: &mut impl Rename) {
 
 fn output(value: &mut JitSlot, names: &mut impl Rename) {
     match value {
-        JitSlot::Pair { tag, payload } => {
-            names.write(tag);
-            names.write(payload);
+        JitSlot::Group(ids) => {
+            for id in ids.as_mut_slice() {
+                names.write(id);
+            }
         }
         JitSlot::Scalar(dst) => names.write(dst),
         JitSlot::Root(dst) => names.write_root(dst),

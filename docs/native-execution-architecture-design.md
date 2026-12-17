@@ -6567,8 +6567,10 @@ concurrent builds or tracing. Keep historical Windows results separate.
    preserve 150,009 private calls without wrappers or Runtime transfers
    with expansion off. [Storage callers](value-layout-design.md#vl2-storage-callers-and-shared-declarations-2026-12-17)
    now preserve their existing managed boxes without forcing the other
-   callers to allocate. Keep the VM return control at the next shape.
-   VL2 still owns tuples, nested and mixed values and boundary checks.
+   callers to allocate. [Scalar tuples](value-layout-design.md#vl2-scalar-tuple-calls-2026-12-17)
+   keep 150,009 private calls off, with zero wrappers. The unchanged
+   pair VM control recovered from 1.236 to 1.012. Keep it at the next
+   shape. VL2 still owns nested and mixed values and boundary checks.
 6. **P1 — [expansion policy](#na05-c-jit-inline-budget-allocation).**
    Measure the work saved over the surviving route. Compare ordering at
    128 before varying the cap. Keep the current policy if no candidate

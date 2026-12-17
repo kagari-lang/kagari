@@ -89,9 +89,9 @@ impl Projection<'_> {
         {
             return None;
         }
-        // A two-word answer has no scalar or setter summary. Keep its
+        // A group result has no scalar or setter summary. Keep its
         // ordinary machine edge eligible independently of substitution.
-        if *budget == 0 || matches!(call.result, JitSlot::Pair { .. }) {
+        if *budget == 0 || matches!(call.result, JitSlot::Group(_)) {
             return None;
         }
         let result = call.scalar_result();
@@ -428,8 +428,14 @@ pub(super) fn direct_call(
     if refs != u32::from(call.args.roots) + captures.map_or(0, |c| u32::from(c.refs))
         || scalars
             != u32::from(call.args.scalars.count) + captures.map_or(0, |c| u32::from(c.scalars))
-        || program.groups(id).and_then(|g| g.result()).is_some()
-            != matches!(call.result, JitSlot::Pair { .. })
+        || program
+            .groups(id)
+            .and_then(|g| g.result())
+            .map(|layout| layout.width())
+            != match call.result {
+                JitSlot::Group(ids) => Some(ids.width()),
+                _ => None,
+            }
     {
         return None;
     }

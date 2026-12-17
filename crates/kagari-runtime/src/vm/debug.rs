@@ -89,6 +89,7 @@ impl DebugPoint<'_, '_> {
         self.execution.scratch.frames.len()
     }
 
+    /// Primary Compact operation at this site, before link-time specialization.
     pub fn opcode(&self) -> Opcode {
         self.opcode
     }
@@ -129,15 +130,14 @@ impl DebugPoint<'_, '_> {
         };
         let slot = usize::from(local.slot);
         let ty = binding.ty.clone();
-        if let Some((home, shape)) = binding.pair {
+        if let Some((home, shape)) = binding.group {
             let base = frame.scalar_base as usize + usize::from(home);
-            let words = [
-                self.execution.scratch.scalars[base],
-                self.execution.scratch.scalars[base + 1],
-            ];
+            let words = shape
+                .read(&self.execution.scratch.scalars[base..])
+                .ok_or(Fault::InvalidAggregateLayout)?;
             // The observer sees a published frame. Only the requested
             // snapshot needs a managed value and an actor-owned lease.
-            let value = self.execution.box_pair(shape, words)?;
+            let value = self.execution.box_group(shape, words)?;
             // SAFETY: no execution or collection between construction and registration.
             return Ok(WatchValue::reference(ty, unsafe {
                 self.execution.heap.root(value)

@@ -435,14 +435,14 @@ fn named_value_keeps_boxed_arguments_and_results_after_its_constructor_disappear
                 .image
                 .function(fresh.function_ref(&shift).unwrap())
                 .unwrap();
-            assert_eq!(body.pair_params().len(), 1);
-            assert_eq!(body.pair_result(), Some(body.pair_params()[0]));
+            assert_eq!(body.group_params().len(), 1);
+            assert_eq!(body.group_result(), Some(body.group_params()[0]));
         }
         let next = shared.prepare(&cancel, |_| Ok(program)).unwrap();
         assert_eq!(next.function_ref(&shift), Some(slot));
         let body = next.image.function(slot).unwrap();
-        assert!(body.pair_params().is_empty());
-        assert!(body.pair_result().is_none());
+        assert!(body.group_params().is_empty());
+        assert!(body.group_result().is_none());
         shared.publish(next).unwrap();
     }
     assert!(matches!(actor.run_named(&invoke, &args, &cancel).unwrap(),

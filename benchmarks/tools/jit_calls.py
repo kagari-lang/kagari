@@ -11,7 +11,7 @@ SOURCE = ROOT / "benchmarks/tests/fixtures/jit-calls.kgr"
 N = 50_003
 TOTAL = N * (N + 1) // 2
 # Count forwarding calls outside the loop separately.
-WRAPPERS = {"direct": 0, "getter": 0, "wide": 1, "forwarded": 2, "writer": 0, "pairs": 0, "storage": 0}
+WRAPPERS = {"direct": 0, "getter": 0, "wide": 1, "forwarded": 2, "writer": 0, "pairs": 0, "storage": 0, "tuples": 0}
 
 
 def probe(worker, artifact, name, summaries, regions):
@@ -22,7 +22,7 @@ def probe(worker, artifact, name, summaries, regions):
         else:
             env[key] = "1"
     total = {"getter": N, "pairs": TOTAL - N, "storage": TOTAL - N}.get(name, TOTAL)
-    calls = 3 * N if name == "pairs" else N
+    calls = 3 * N if name in ("pairs", "tuples") else N
     result = subprocess.run(
         [worker, "jit-calls", artifact, name, str(N), str(total)],
         capture_output=True, env=env, text=True,
@@ -36,7 +36,7 @@ def probe(worker, artifact, name, summaries, regions):
     if (result.returncode or not entries or "JIT_HELPER,Call" in warm
             or int(entries[1]) != 1 or f"OBSERVED,{1 + calls + wrappers}" not in result.stdout.splitlines()):
         raise SystemExit(f"{label}\n{result.stdout}\n{result.stderr}")
-    if name == "pairs" and "JIT_HEAP,objects=0,bytes=0," not in warm:
+    if name in ("pairs", "tuples") and "JIT_HEAP,objects=0,bytes=0," not in warm:
         raise SystemExit(f"{label} allocated a wrapper\n{warm}")
     # Two arrays and the original wide value. A managed round trip
     # through the same generic application must reuse the stored box.

@@ -295,7 +295,7 @@ impl Execution<'_> {
                 };
                 Ok(DtoValue::Scalar { ty: *ty, bits })
             }
-            Returned::Scalar(_) | Returned::Pair(_) | Returned::Unit => {
+            Returned::Scalar(_) | Returned::Group(_) | Returned::Unit => {
                 Err(Fault::InvalidAggregateLayout)
             }
         }

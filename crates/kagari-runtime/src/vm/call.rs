@@ -7,6 +7,7 @@ use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
     inline::{Input, MAX_STEPS, Right, Step},
+    layout::transport::ScalarGroup,
 };
 use kagari_types::arithmetic::{IntegerBinaryOp, OverflowPolicy, i32_binary};
 
@@ -186,7 +187,9 @@ impl Execution<'_> {
     /// Caller locals precede both overlapping banks. Commit a complete result
     /// while the callee's roots and lease are still live, before popping either.
     /// A mismatch leaves all banks unchanged for the checked adapter.
-    #[inline]
+    // Keep the caller and returned components in registers. Passing both
+    // aggregates across a Rust call forces duplicate stack snapshots.
+    #[inline(always)]
     pub(super) fn try_commit_return(
         &mut self,
         caller: CallFrame,
@@ -201,17 +204,25 @@ impl Execution<'_> {
             (Returned::Ref(value), ResultSlot::Ref(slot)) => {
                 self.scratch.refs[caller.ref_base as usize + slot as usize] = value;
             }
-            (Returned::Pair(words), ResultSlot::Scalar(slot)) => {
+            (Returned::Group(words), ResultSlot::Scalar(slot)) => {
                 let body = self.body(caller);
                 let call = body.record(caller.pc);
                 if !matches!(call.opcode(), Opcode::CallDirect | Opcode::CallHelper)
                     || call.direct_result() != Some(result)
-                    || slot as usize + words.len() > body.local_scalars
+                    || slot as usize + words.width() > body.local_scalars
                 {
                     return false;
                 }
                 let first = caller.scalar_base as usize + slot as usize;
-                self.scratch.scalars[first..first + words.len()].copy_from_slice(&words);
+                let dst = &mut self.scratch.scalars[first..];
+                match words {
+                    ScalarGroup::Two(pair) => {
+                        *dst.first_chunk_mut().expect("pair destination") = pair
+                    }
+                    ScalarGroup::Three(triple) => {
+                        *dst.first_chunk_mut().expect("triple destination") = triple
+                    }
+                }
             }
             _ => return false,
         }

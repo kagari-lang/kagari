@@ -19,6 +19,7 @@ use kagari_codegen::{compact::guards::VariantBranch, diagnostic::BackendCompileE
 use kagari_exec::{
     abi::representation::ValueType,
     jit::{DirectCall, JitInstruction, JitSlot, ScalarTerminator},
+    layout::transport::ScalarGroup,
 };
 use std::{collections::BTreeMap, mem, ops::Range, vec};
 
@@ -28,7 +29,7 @@ use std::{collections::BTreeMap, mem, ops::Range, vec};
 enum Destination {
     Unit,
     Scalar(ValueType, Variable),
-    Pair([(ValueType, Variable); 2]),
+    Group(ScalarGroup<u32>),
     Root(u32, Variable),
     Fields(u32, usize),
 }
@@ -229,9 +230,7 @@ impl<'a> BodyLowering<'a> {
         cancel: &CancellationToken,
     ) -> Result<Expansion<'a>, BackendCompileError> {
         let body = self.bodies[site.target].as_ref().expect("qualified body");
-        if body.pair_result != matches!(site.result, JitSlot::Pair { .. }) {
-            return Err(internal_error("inconsistent expanded pair result"));
-        }
+        self.flow.check_group(site.result, body.group_result)?;
         let outgoing = root_window(body, self.pointer)?;
         let refs = outgoing.end as usize;
         let mut root_bindings = Vec::with_capacity(refs);
@@ -283,7 +282,7 @@ impl<'a> BodyLowering<'a> {
         })?;
         let destination = match site.result {
             JitSlot::Empty => Destination::Unit,
-            JitSlot::Pair { tag, payload } => Destination::Pair(self.flow.pair(tag, payload)?),
+            JitSlot::Group(ids) => Destination::Group(ids),
             JitSlot::Scalar(dst) => {
                 let (ty, var) = self.flow.value(dst)?;
                 Destination::Scalar(ty, var)
@@ -474,8 +473,10 @@ impl<'a> BodyLowering<'a> {
                         let value = self.read_as(src, ty)?;
                         self.builder.def_var(var, value);
                     }
-                    (Destination::Pair(words), JitSlot::Pair { tag, payload }) => {
-                        for ((ty, var), src) in words.into_iter().zip([tag, payload]) {
+                    (Destination::Group(dst), JitSlot::Group(src)) => {
+                        self.flow.check_group(value, self.flow.body.group_result)?;
+                        for (&dst, &src) in dst.as_slice().iter().zip(src.as_slice()) {
+                            let (ty, var) = scope.flow.value(dst)?;
                             let value = self.read_as(src, ty)?;
                             self.builder.def_var(var, value);
                         }

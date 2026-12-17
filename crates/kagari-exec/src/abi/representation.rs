@@ -52,6 +52,27 @@ pub fn builtin_representation(ty: BuiltinType) -> ValueType {
     }
 }
 
+/// Is this a canonical scalar bank word for the exact builtin domain?
+/// Signed integers extend their sign, f32 occupies only the low word and
+/// every IEEE encoding is preserved, including signed zeros and NaNs.
+pub fn valid_scalar_bits(ty: BuiltinType, bits: u64) -> bool {
+    match ty {
+        BuiltinType::Unit => bits == 0,
+        BuiltinType::Bool => bits <= 1,
+        BuiltinType::Char => u32::try_from(bits).ok().and_then(char::from_u32).is_some(),
+        BuiltinType::F32 => u32::try_from(bits).is_ok(),
+        BuiltinType::F64 | BuiltinType::I64 | BuiltinType::U64 => true,
+        _ => ty.integer_bounds().is_some_and(|(min, max)| {
+            let value = if min < 0 {
+                i128::from(bits as i64)
+            } else {
+                i128::from(bits)
+            };
+            (min..=max).contains(&value)
+        }),
+    }
+}
+
 /// Lower a semantic type to the physical slot required by checked execution.
 pub fn semantic_representation(ty: &Ty) -> ValueType {
     match ty.kind() {

@@ -5,7 +5,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
-    jit::{CallArgs, JIT_STATUS_TAIL, JitSlot, JitVmCtx, PollSite},
+    jit::{CallArgs, CallSite, CallTarget, JIT_STATUS_TAIL, JitSlot, JitVmCtx, PollSite},
 };
 use std::{fmt::Write, mem::offset_of};
 
@@ -18,10 +18,9 @@ pub(super) struct Frame<'a> {
 
 impl Frame<'_> {
     pub(super) fn reserve_reply(&mut self, result: JitSlot) {
-        self.reply = self.reply.max(if matches!(result, JitSlot::Pair { .. }) {
-            2
-        } else {
-            1
+        self.reply = self.reply.max(match result {
+            JitSlot::Group(words) => words.width(),
+            _ => 1,
         });
     }
 
@@ -115,6 +114,31 @@ impl Function<'_> {
         self.store_arguments(pc, operands, "%snapshot", 0, cancel)?;
         // A non-null empty snapshot still selects the scalar protocol.
         Ok("%snapshot")
+    }
+
+    pub(super) fn callback(
+        &mut self,
+        site: CallSite,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        // Runtime can materialize a grouped result for a managed caller.
+        // A caller asking for components requires the exact group instead.
+        if matches!(site.result, JitSlot::Group(_)) {
+            let child = match site.target {
+                CallTarget::Current(index) | CallTarget::Helper(index) => {
+                    self.bodies.get(index as usize).and_then(Option::as_ref)
+                }
+                _ => None,
+            };
+            self.check_result(site.result, child)?;
+        }
+        self.runtime_call(
+            site.pc as usize,
+            site.args,
+            site.result,
+            site.self_tail,
+            cancel,
+        )
     }
 
     pub(super) fn runtime_call(

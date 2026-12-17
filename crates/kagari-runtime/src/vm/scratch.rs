@@ -73,12 +73,14 @@ impl ScalarBank {
 impl Deref for ScalarBank {
     type Target = [u64];
 
+    #[inline]
     fn deref(&self) -> &[u64] {
         &self.words[..self.end]
     }
 }
 
 impl DerefMut for ScalarBank {
+    #[inline]
     fn deref_mut(&mut self) -> &mut [u64] {
         &mut self.words[..self.end]
     }

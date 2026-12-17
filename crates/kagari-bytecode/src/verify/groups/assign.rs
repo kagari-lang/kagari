@@ -10,8 +10,7 @@ use crate::{
     word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot},
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use kagari_exec::ids::FunctionRef;
-use kagari_types::scalar::BuiltinType;
+use kagari_exec::{ids::FunctionRef, layout::transport::GroupLayout};
 
 pub(super) fn slots(op: &Operation) -> impl Iterator<Item = usize> {
     roots::reads(op).chain(roots::writes(op))
@@ -38,15 +37,16 @@ impl Frame {
             let count = program.flow(id).inputs[0] as usize;
             for (slot, home) in homes[..count].iter_mut().enumerate() {
                 cancel.check()?;
-                *home = Some(ordinary + 2 * slot as u32);
-                plan.params
-                    .push(self.shapes[slot].expect("admitted pair argument"));
+                let shape = self.shapes[slot].expect("grouped argument");
+                *home = Some(ordinary + u32::from(plan.param_words));
+                plan.param_words += shape.width() as u16;
+                plan.params.push(shape);
             }
         }
         if graph.root(self.signature.result) != EXTERNAL {
             plan.result = self.signature.shape;
         }
-        let params = (2 * plan.params.len()) as u32;
+        let params = u32::from(plan.param_words);
         let first =
             scalars + params as usize + program.iteration(id).map_or(0, |p| p.locals().len());
         let flow = &mut program.flow[index];
@@ -62,7 +62,7 @@ impl Frame {
                     if homes[slot].is_none() {
                         let shape = self.shapes[slot].expect("closed scalar group");
                         homes[slot] = Some((first + plan.locals.len()) as u32);
-                        plan.locals.extend([BuiltinType::U64, shape.integer()]);
+                        plan.locals.extend_from_slice(shape.types().as_slice());
                     }
                 }
             }
@@ -74,7 +74,7 @@ impl Frame {
             {
                 plan.watches.insert(
                     slot as u16,
-                    (home as u16, self.shapes[slot].expect("watched pair")),
+                    (home as u16, self.shapes[slot].expect("watched group")),
                 );
             }
         }
@@ -109,10 +109,12 @@ impl Frame {
                 let Outgoing::Consume { id, .. } = flow.operands.operations[i].outgoing else {
                     unreachable!()
                 };
-                Some(
-                    flow.operands
-                        .group_call(id, site.offset as u16, locals, cancel)?,
-                )
+                Some(flow.operands.group_call(
+                    id,
+                    site.window_start as u16..site.offset as u16,
+                    locals,
+                    cancel,
+                )?)
             } else {
                 None
             };
@@ -138,7 +140,7 @@ impl Frame {
                 _ => {
                     op.reads = [None; 3];
                     op.write = None;
-                    if code[i].opcode != Opcode::MakeEnum {
+                    if !matches!(code[i].opcode, Opcode::MakeEnum | Opcode::MakeTuple) {
                         op.outgoing = Outgoing::Unchanged;
                     }
                     self.local_action(code[i], site.offset as u16, home)
@@ -155,14 +157,29 @@ impl Frame {
         offset: u16,
         home: impl Fn(u32) -> u32,
     ) -> Action {
+        let layout = |slot: u32| self.shapes[slot as usize].expect("grouped local");
         match inst.operands {
+            Operands::MakeTuple { dst, .. } => Action::Tuple {
+                dst: home(dst),
+                width: layout(dst).width() as u16,
+            },
+            Operands::TupleField {
+                receiver,
+                field,
+                dst,
+            } => Action::Field {
+                src: home(receiver) + field,
+                dst,
+            },
             Operands::Ab { a, b } if inst.opcode == Opcode::MoveRef => Action::Copy {
                 dst: home(a),
                 src: home(b),
+                width: layout(b).width() as u16,
             },
             Operands::Ab { b, .. } => Action::Stage {
                 offset,
                 src: home(b),
+                width: layout(b).width() as u16,
             },
             Operands::Construct {
                 dst,
@@ -170,9 +187,10 @@ impl Frame {
                 ..
             } => {
                 let tag = tag as u16;
-                let active = self.shapes[dst as usize]
-                    .expect("pair constructor")
-                    .has_payload(tag);
+                let GroupLayout::Enum(shape) = layout(dst) else {
+                    unreachable!("verified enum constructor")
+                };
+                let active = shape.has_payload(tag);
                 Action::Make {
                     dst: home(dst),
                     tag,

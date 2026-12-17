@@ -1,8 +1,9 @@
 //! Direct host JIT controls for matched and micro workloads.
 //! No Kagari compiler or runtime calls. Times include the call and local setup.
+mod groups;
 mod kernels;
-mod pairs;
 
+use self::groups::Workload;
 use cranelift_codegen::{
     ir::{AbiParam, types::I32},
     settings::{self, Configurable, Flags},
@@ -189,7 +190,7 @@ enum Kernels {
     Increment,
     Ranges,
     Fields,
-    Pairs,
+    Groups(Workload),
 }
 
 fn compile<const LATCH: bool>(
@@ -213,8 +214,8 @@ fn compile<const LATCH: bool>(
     // SAFETY: the default JITModule provider makes finalized pages readable.
     let module = &mut unsafe { Recording::new(module) }.expect("open diagnostic image");
     let mut ids = HashMap::new();
-    if group == Kernels::Pairs {
-        ids.insert(pairs::CASE.0, pairs::define(module));
+    if let Kernels::Groups(workload) = group {
+        ids.insert(workload.case().0, groups::define(module, workload));
         module.finalize_definitions().unwrap();
         return (owner, ids);
     }
@@ -360,7 +361,7 @@ fn oracle(name: &str, n: i32) -> i32 {
     match name {
         "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
         "integer_ranges" | "wide_pairs" => return (0..n).sum(),
-        "increment_direct" => return (1..=n).sum(),
+        "increment_direct" | "wide_tuples" => return (1..=n).sum(),
         "sites_inline" | "sites_direct" => return 15_000 * n,
         "reload_inline" | "reload_direct" | "reload_indirect" => return n * (n + 3) / 2 + 10,
         "palette_call" | "palette_call_switch" | "palette_flat" | "palette_flat_switch" => {
@@ -555,7 +556,8 @@ fn main() {
             "--sites" => Kernels::Sites,
             "--ranges" => Kernels::Ranges,
             "--increment" => Kernels::Increment,
-            "--wide-pairs" => Kernels::Pairs,
+            "--wide-pairs" => Kernels::Groups(Workload::Pairs),
+            "--wide-tuples" => Kernels::Groups(Workload::Tuples),
             "--fields" => Kernels::Fields,
             _ => panic!("unknown option {arg}"),
         };
@@ -568,12 +570,12 @@ fn main() {
     #[cfg(feature = "jit-dump")]
     assert!(check, "diagnostic builds require --check");
     let mut cases = match group {
-        Kernels::Pairs => {
+        Kernels::Groups(workload) => {
             assert!(
                 overflow_checks && usize::BITS == 64 && !latch,
                 "checked 64-bit call control without latch"
             );
-            vec![pairs::CASE]
+            vec![workload.case()]
         }
         Kernels::Fields => vec![FIELDS],
         Kernels::Ranges => vec![RANGES],
@@ -812,10 +814,12 @@ fn main() {
             }
             _ => {
                 let f: unsafe extern "C" fn(i32) -> i32 = unsafe { mem::transmute(ptr) };
-                if kernel == pairs::CASE.0 {
+                if let Kernels::Groups(workload) = group {
+                    // Pairs sum 0..n while tuples sum 1..=n.
+                    let last = 65_535 + i32::from(workload == Workload::Pairs);
                     assert_eq!(unsafe { f(-1) }, 0);
-                    assert_eq!(unsafe { f(65_536) }, 2_147_450_880);
-                    assert_eq!(unsafe { f(65_537) }, -24);
+                    assert_eq!(unsafe { f(last) }, 2_147_450_880);
+                    assert_eq!(unsafe { f(last + 1) }, -24);
                 }
                 if kernel == "integer_ranges" {
                     assert_eq!(unsafe { f(-1) }, 0);

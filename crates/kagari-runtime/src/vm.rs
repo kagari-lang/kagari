@@ -37,9 +37,13 @@ use kagari_bytecode::word::ResultSlot;
 #[cfg(test)]
 use kagari_bytecode::{program::Origin, word::Opcode};
 use kagari_exec::{
-    abi::{native_call::EXECUTION_CANCELLATION, representation::SlotBank},
+    abi::{
+        native_call::EXECUTION_CANCELLATION,
+        representation::{SlotBank, valid_scalar_bits},
+    },
     exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
+    layout::transport::ScalarGroup,
 };
 use kagari_types::{
     scalar::{BuiltinType, error::ScalarError},
@@ -720,7 +724,7 @@ impl Scratch {
     ) -> Result<(CallFrame, [usize; 2]), Fault> {
         if body.signature.params.len() != arity
             || arity != body.ref_param_count + body.scalar_param_count
-            || body.pair_result().is_some()
+            || body.group_result().is_some()
         {
             return Err(Fault::InvalidEntry);
         }
@@ -900,7 +904,7 @@ impl<'a> Execution<'a> {
         match returned {
             Returned::Unit => Ok(Value::Unit),
             Returned::Scalar(bits) => Ok(Value::Scalar(bits)),
-            Returned::Pair(_) => Err(Fault::InvalidEntry),
+            Returned::Group(_) => Err(Fault::InvalidEntry),
             Returned::Ref(slot) => {
                 self.check_parkable(&[slot], false)?;
                 let frame = *self.scratch.frames.last().expect("returning frame");
@@ -992,28 +996,11 @@ pub(crate) fn check_execution_cancel(cancel: &CancellationToken) -> Result<(), F
 enum Returned {
     Unit,
     Scalar(u64),
-    /// Validated tag and payload. Only synchronous script calls consume both lanes.
-    Pair([u64; 2]),
+    /// Validated words consumed together by a synchronous script caller.
+    Group(ScalarGroup<u64>),
     Ref(GcSlot),
 }
 
 pub(super) fn valid_scalar(ty: &Ty, bits: u64) -> bool {
-    match ty.kind() {
-        TyKind::Builtin(BuiltinType::Unit) => bits == 0,
-        TyKind::Builtin(BuiltinType::Bool) => bits <= 1,
-        TyKind::Builtin(BuiltinType::Char) => {
-            u32::try_from(bits).ok().and_then(char::from_u32).is_some()
-        }
-        TyKind::Builtin(BuiltinType::F32) => u32::try_from(bits).is_ok(),
-        TyKind::Builtin(BuiltinType::F64) => true,
-        TyKind::Builtin(builtin) => builtin.integer_bounds().is_some_and(|(min, max)| {
-            let value = if min < 0 {
-                i128::from(bits as i64)
-            } else {
-                i128::from(bits)
-            };
-            (min..=max).contains(&value)
-        }),
-        _ => false,
-    }
+    matches!(ty.kind(), TyKind::Builtin(builtin) if valid_scalar_bits(*builtin, bits))
 }

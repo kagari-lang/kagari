@@ -299,7 +299,7 @@ impl Execution<'_> {
                 unsafe { self.heap.array_set_ref(array, index, edge) }
             }
             Returned::Scalar(bits) => unsafe { self.heap.array_set_scalar(array, index, bits) },
-            Returned::Pair(_) => return Err(Fault::InvalidAggregateLayout),
+            Returned::Group(_) => return Err(Fault::InvalidAggregateLayout),
             Returned::Unit => unreachable!("Unit occupies a zero scalar slot"),
         }
         .map_err(array_fault)

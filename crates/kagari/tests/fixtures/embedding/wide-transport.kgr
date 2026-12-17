@@ -38,6 +38,7 @@ pub fn retained(first: bool) -> i64 {
 }
 
 pub async fn observed() -> i64 {
+    coord(1.0, 2.0, false);
     direct(11i64, true)
 }
 
@@ -71,6 +72,39 @@ static val PRIOR: fn(bool) -> i64 = keep();
 
 pub fn prior(first: bool) -> i64 {
     PRIOR(first)
+}
+
+fn combine(a: (f64, i32, bool), choose: bool, b: (f64, i64)) ->(f64, f64) {
+    if a[1] == -23 && b[1] == -9223372036854775808i64 && a[2] == choose {
+        (a[0], b[0])
+    } else {
+        (b[0], a[0])
+    }
+}
+
+pub fn coord(x: f64, y: f64, choose: bool) -> f64 {
+    val a = if choose {
+        (x, -23, true)
+    } else {
+        (y, -23, false)
+    };
+    val b = (x, -9223372036854775808i64);
+    val result = identity(combine(identity(a), choose, b));
+    if choose {
+        result[1]
+    } else {
+        result[0]
+    }
+}
+
+fn remember(x: f64) -> fn(f64) -> f64 {
+    |y| combine((x, -23, true), true, (y, -9223372036854775808i64))[0]
+}
+
+static val SAMPLES: fn(f64) -> f64 = remember(-9.0);
+
+pub fn sample(y: f64) -> f64 {
+    SAMPLES(y)
 }
 
 fn index(x: Option<i64>, first: bool) -> u64 {

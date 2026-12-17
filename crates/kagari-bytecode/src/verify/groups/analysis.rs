@@ -18,7 +18,7 @@ use kagari_base::{
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     ids::FunctionRef,
-    layout::transport::ScalarPair,
+    layout::transport::{GroupLayout, WideEnum},
 };
 use kagari_types::ty::{Ty, TyKind};
 use std::{
@@ -37,16 +37,19 @@ pub(super) fn analyze(
         cancel.check()?;
         for layout in &module.enumerations {
             cancel.check()?;
-            if let Some(pair) = ScalarPair::derive(layout, cancel)? {
-                layouts.insert((&layout.declaration, layout.arguments.as_slice()), pair);
+            if let Some(shape) = WideEnum::derive(layout, cancel)? {
+                layouts.insert(
+                    (&layout.declaration, layout.arguments.as_slice()),
+                    GroupLayout::Enum(shape),
+                );
             }
         }
     }
     let mut frames = BTreeMap::new();
-    if layouts.is_empty() {
-        return Ok(frames);
-    }
     let shape = |ty: &Ty| {
+        if let TyKind::Tuple(fields) = ty.kind() {
+            return GroupLayout::tuple(fields);
+        }
         let TyKind::Enum(nominal) = ty.kind() else {
             return None;
         };
@@ -76,12 +79,12 @@ pub(super) fn analyze(
             for (slot, ty) in body.refs.iter().enumerate() {
                 cancel.check()?;
                 if let SlotType::Value(ty) = ty
-                    && let Some(pair) = shape(ty)
+                    && let Some(layout) = shape(ty)
                 {
                     if shapes.is_empty() {
                         shapes.resize(body.refs.len(), None);
                     }
-                    shapes[slot] = Some(pair);
+                    shapes[slot] = Some(layout);
                 }
             }
             if !shapes.is_empty() {
@@ -106,9 +109,9 @@ pub(super) fn analyze(
                 if count != 0 && !shapes.is_empty() && shapes[..count].iter().all(Option::is_some) {
                     sig.params = graph.node();
                 }
-                if let Some(pair) = shape(&body.signature.result) {
+                if let Some(layout) = shape(&body.signature.result) {
                     sig.result = graph.node();
-                    sig.shape = Some(pair);
+                    sig.shape = Some(layout);
                 }
             }
         }
@@ -138,7 +141,7 @@ pub(super) fn analyze(
     Ok(frames)
 }
 
-// A caller without any pair locals can still need a managed-to-pair
+// A caller without any group locals can still need a managed-to-group
 // adapter. Address-taking affects the function's own ingress contract.
 fn discover(
     frame: &mut Frame,
@@ -262,8 +265,9 @@ impl Frame {
             Opcode::MoveRef
             | Opcode::TestEnumVariant
             | Opcode::EnumTag
-            | Opcode::GetEnumPayloadScalar => true,
-            Opcode::MakeEnum => !staged,
+            | Opcode::GetEnumPayloadScalar
+            | Opcode::GetTupleFieldScalar => true,
+            Opcode::MakeEnum | Opcode::MakeTuple => !staged,
             Opcode::ReturnRef => self.signature.result != EXTERNAL,
             _ => false,
         };
@@ -316,7 +320,10 @@ impl Frame {
             unreachable!()
         };
         let mut seen = vec![false; refs + scalars];
-        let mut moves = Vec::with_capacity(refs);
+        // Stages may appear in a different order from the declared inputs.
+        // Compute the physical prefix in reference-bank order only after
+        // checking that the snapshot is a permutation of the whole window.
+        let mut moves = vec![(0, 0); refs];
         let mut offset = 0;
         for (ordinal, inst) in code[start..call].iter().enumerate() {
             cancel.check()?;
@@ -328,7 +335,10 @@ impl Frame {
                     if self.eligible(b) && (a.wrapping_sub(ref_base) as usize) < refs =>
                 {
                     let relative = (a - ref_base) as usize;
-                    moves.push((ordinal + start, relative));
+                    moves[relative] = (
+                        ordinal + start,
+                        self.shapes[b as usize].expect("eligible argument").width(),
+                    );
                     relative
                 }
                 Opcode::MoveToOutScalar if (a.wrapping_sub(scalar_base) as usize) < scalars => {
@@ -348,20 +358,23 @@ impl Frame {
             }
             seen[index] = true;
         }
-        for (ordinal, relative) in moves {
+        let mut next = offset + scalars;
+        for (ordinal, width) in moves {
             cancel.check()?;
             self.sites.insert(
                 ordinal,
                 Site {
                     value: params,
-                    offset: offset + scalars + 2 * relative,
+                    offset: next,
                     ..Default::default()
                 },
             );
+            next += width;
         }
         let site = self.sites.entry(call).or_default();
         site.arguments = params;
-        site.offset = offset + scalars + 2 * refs;
+        site.window_start = offset;
+        site.offset = next;
         Ok(())
     }
 }

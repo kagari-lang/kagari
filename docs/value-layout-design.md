@@ -674,6 +674,108 @@ and LLVM IR. No new offline or async ABI. Persistent arrays still
 materialize, including one-sided transfers. Native LLVM execution,
 non-arm64 machines and the CI matrix remain pending.
 
+#### VL2 scalar tuple calls, 2026-12-17
+
+In [tuples](../benchmarks/tests/fixtures/jit-calls.kgr), each iteration
+constructs coordinates, forwards them through the concrete identity and
+returns a translated pair. The checked fields survived stripping but
+the prior pair contract assumed a wide enum ordinal and one integer.
+Even a successful identity expansion left both tuple allocations.
+
+[GroupLayout](../crates/kagari-exec/src/layout/transport.rs) now
+describes two or three scalar words. The existing three-word budget
+limits copying and frame growth. No new view, wire encoding, cache or
+function selection policy. The same verified placement determines
+staging offsets by prefix sums in reference argument order, after the
+ordinary scalar prefix. The VM copies exactly the declared words.
+NativeSsa names each field independently, including at joins. Existing
+scalar instructions implement construction and projection. A private
+caller shares one result area sized to its largest reply, 24 bytes for
+this example. As for wide integers, the transfer status precedes use.
+Cranelift and LLVM check consecutive homes and types independently.
+
+The checked external entry writes n payload words then n as a completion
+marker before the return PC. All IEEE bit patterns can occur as fields.
+A zero-initialized four-word Runtime buffer also detects a triple whose
+third word coincides with the marker expected for a pair. Check the
+return site, every component and the unused tail before changing caller
+state. Private calls and callbacks require only the payload. Regenerate
+prepared native code with this contract. The offline LLVM default
+continues to use managed storage. Debuggers observe the original primary
+opcode, including when a field becomes a copy. One byte in the 12-byte
+prepared record holds the original seven-bit tag and Wide flag. The
+existing opcode table determines the extension length. Review this
+in-memory packing before assigning tag 128.
+
+**Measurements against 0d417b933.** Use the preceding VL2 machine,
+profiles, order, warmup, samples and GC policy. Isolate tuples as
+`run(10000)` with expected 50005000. For the independent 50,003-tick
+reward game extract the existing buff update and power calculation
+as `powers(base, gear, buff, pulse) -> (i32, i32)`. Keep the reward
+call, both interface targets and checksum 572371. Each row gives four
+process medians in microseconds per side and paired ratios.
+
+| Case | Before | After | Ratio (range) |
+| --- | --- | --- | --- |
+| Tuple JIT | 1942/1943/1944/1929 | 6.34/6.34/6.35/6.35 | .003 (.003–.003) |
+| Tuple off | 1947/1951/1912/1910 | 27.80/27.28/27.30/27.27 | .014 (.014–.014) |
+| Game JIT | 10386/10369/10352/10237 | 233.74/230.50/230.13/232.52 | .022 (.022–.023) |
+| Game off | 10353/10383/10381/10172 | 372.87/373.23/367.80/365.72 | .036 (.035–.036) |
+| Unchanged pairs off | 28.06/28.06/28.70/28.07 | 28.41/28.07/28.05/28.07 | 1.000 (.977–1.013) |
+| Tuple VM | 2041/2035/2041/2040 | 1157/1172/1176/1160 | .572 (.567–.576) |
+| Game VM | 11386/11433/11394/11418 | 8866/8896/8846/8879 | .778 (.776–.779) |
+| Unchanged pairs VM | 1056/1051/1117/1052 | 1078/1063/1073/1064 | 1.012 (.961–1.021) |
+
+The first VM implementation regressed unchanged pairs to 1.236
+(1.231–1.266). arm64 showed a temporary group passed to a validator
+and a generic memcpy in return commit. Reading and validating directly
+from the bank and assigning fixed-size destinations reduced that to
+1.178 (1.109–1.217). The caller frame and reply were still copied to
+the Rust stack for each commit. Keeping the checked commit and bank
+access inline gave 1.008 (1.004–1.014) before the final debugger change.
+The table uses final VM measurements. JIT timings predate those VM and
+observation fixes. Final diagnostic counts agree in all eight cases.
+Maximum warmed batch means for tuple and game were 1191 and 9018 µs
+on the final VM and 27.93 and 380.09 µs with expansion off.
+
+With expansion off, tuple objects fell from 20,000 to zero, requested
+bytes from 640,000 to zero and outer entries from 20,002 to one.
+Including main, private calls grew from 10,000 to 30,001. The instrumented
+arm64 loop has three direct branches with link, checks each status and
+reloads 3, 3 and 1 words from one aligned 32-byte stack reservation.
+The independent [handwritten control](../benchmarks/examples/raw_cranelift/groups.rs)
+uses `raw_cranelift none --wide-tuples`, three surviving calls, checked
+coordinate and sum additions, typed arguments and local PC labels.
+It has no actor or GC. Raw 27.306/27.322/27.328/27.330 versus final
+off 27.774/27.772/28.166/27.795 gives 1.017 (1.016–1.031).
+
+The game removed 50,003 tuple allocations and frame publications,
+leaving four setup objects and 150,009 private calls off. Native bytes
+changed from 3104 to 1612 (3260 to 2236 off) for tuples and 13332 to
+14056 (13612 to 13228 off) for the game. Verification ratios across
+the two workloads and both modes were .915–1.004. Combined link and
+eager preparation ratios were .753–.773 for tuples and 1.058–1.251 for
+the game. Isolate binding and native preparation before judging the
+cold-load gate. Median peak RSS deltas were within .51 MiB.
+
+Adding 100 uncalled exports storing the triple through identity kept
+the same traffic and 27.32 µs off. A fourth i32 in the coordinates
+kept 10,000 managed objects and 10,002 outer entries off, but still
+removed all 10,000 output pair boxes. This boundary is expensive.
+Revisit dead components and the surviving allocation route in VL3.
+No increase in the word limit here.
+
+The [control](../benchmarks/tools/jit_calls.py) checks all four modes
+at 50,003 iterations. Stripped VM and JIT checks cover zero heap,
+signed zero, NaN bits, mixed-width parameter order, checked debugger
+origins and bidirectional reload of retained calls. Independent Runtime
+tests reject malformed payloads, widths and PCs before commit.
+LLVM 22.1.8 checked the linked x64 Windows object and DLL and ran
+the same IR retargeted to local arm64, including untouched results on
+overflow. Focused cancellation, framing, Cranelift and LLVM regressions
+and all four local checks passed. Native Windows execution, CI, stressed
+GC, mixed roots, nesting and remaining lifecycle checks are open.
+
 ### VL3. Eliminate temporary aggregates
 
 - Preserve component facts in MIR, verified Compact and native SSA.

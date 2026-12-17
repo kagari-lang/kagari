@@ -377,14 +377,15 @@ impl BodyLowering<'_> {
     }
 
     // All outgoing calls complete synchronously. Grow this single disjoint
-    // area only if a surviving call needs a pair, before frame layout.
+    // area to the widest surviving result before frame layout.
     pub(super) fn result_address(&mut self, result: JitSlot) -> ir::Value {
         let slot = *self
             .calls
             .result
             .get_or_insert_with(|| stack_words(&mut self.builder, 1));
-        if matches!(result, JitSlot::Pair { .. }) {
-            self.builder.func.sized_stack_slots[slot].size = (2 * SCALAR_BYTES) as u32;
+        if let JitSlot::Group(ids) = result {
+            let size = &mut self.builder.func.sized_stack_slots[slot].size;
+            *size = (*size).max((ids.width() * SCALAR_BYTES) as u32);
         }
         self.builder.ins().stack_addr(self.pointer, slot, 0)
     }
@@ -401,12 +402,17 @@ impl BodyLowering<'_> {
                 let bits = self.builder.ins().load(types::I64, flags, out, 0);
                 self.write_bits(dst, bits)?;
             }
-            JitSlot::Pair { tag, payload } => {
-                let [(_, tag), (_, payload)] = self.flow.pair(tag, payload)?;
-                let first = self.builder.ins().load(types::I64, flags, out, 0);
-                let second = self.builder.ins().load(types::I64, flags, out, 8);
-                self.builder.def_var(tag, first);
-                self.builder.def_var(payload, second);
+            JitSlot::Group(ids) => {
+                self.flow.group_types(ids)?;
+                for (index, &dst) in ids.as_slice().iter().enumerate() {
+                    let bits = self.builder.ins().load(
+                        types::I64,
+                        flags,
+                        out,
+                        (index * SCALAR_BYTES) as i32,
+                    );
+                    self.write_bits(dst, bits)?;
+                }
             }
         }
         Ok(())

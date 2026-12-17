@@ -8,7 +8,8 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
-    jit::{BlockParams, Home, JitBody, Join},
+    jit::{BlockParams, Home, JitBody, JitSlot, Join},
+    layout::transport::ScalarGroup,
 };
 use std::collections::BTreeMap;
 
@@ -163,26 +164,48 @@ impl<'a> Flow<'a> {
         }
     }
 
-    // A join can give either component a fresh SSA name. Runtime
-    // reconstructs the original projection from adjacent physical homes.
+    // A join can give each component a fresh SSA name. Runtime reconstructs
+    // the group from adjacent physical homes, whose types Flow::new checked.
+    pub(super) fn group_types(
+        &self,
+        ids: ScalarGroup<u32>,
+    ) -> Result<&[ValueType], BackendCompileError> {
+        let first = self.scalar_home(ids.as_slice()[0])?;
+        for (index, &id) in ids.as_slice().iter().enumerate().skip(1) {
+            if first.checked_add(index as u16) != Some(self.scalar_home(id)?) {
+                return Err(internal_error("noncontiguous scalar group"));
+            }
+        }
+        let start = usize::from(first);
+        Ok(&self.body.slots[start..start + ids.width()])
+    }
+
+    pub(super) fn check_group(
+        &self,
+        slot: JitSlot,
+        expected: Option<ScalarGroup<ValueType>>,
+    ) -> Result<(), BackendCompileError> {
+        match (slot, expected) {
+            (JitSlot::Group(ids), Some(types)) if self.group_types(ids)? == types.as_slice() => {
+                Ok(())
+            }
+            (JitSlot::Group(_), _) | (_, Some(_)) => {
+                Err(internal_error("inconsistent scalar group result"))
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub(super) fn pair(
         &self,
         tag: u32,
         payload: u32,
     ) -> Result<[(ValueType, Variable); 2], BackendCompileError> {
-        let scalar = |id| match self.binding(id)? {
-            Binding::Scalar { ty, var, home } => Ok((home, (ty, var))),
-            _ => Err(internal_error("expected scalar pair definition")),
-        };
-        let (first, tag) = scalar(tag)?;
-        let (second, payload) = scalar(payload)?;
-        if first.checked_add(1) != Some(second)
-            || tag.0 != ValueType::U64
-            || !matches!(payload.0, ValueType::I64 | ValueType::U64)
-        {
+        let types = self.group_types(ScalarGroup::Two([tag, payload]))?;
+        if !matches!(types, [ValueType::U64, ValueType::I64 | ValueType::U64]) {
             return Err(internal_error("invalid scalar pair components"));
         }
-        Ok([tag, payload])
+        Ok([self.value(tag)?, self.value(payload)?])
     }
 
     pub(super) fn scalar_home(&self, id: u32) -> Result<u16, BackendCompileError> {
