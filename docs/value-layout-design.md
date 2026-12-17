@@ -554,13 +554,12 @@ because a byte cannot hold every tag plus vacancy. A struct field with
 a whole scalar tag word has no such byte limit. Keep that decision with
 the field owner even if measurement favors the existing fallback.
 
-Defer ordinary struct packing and physical reordering pending evidence.
-The [archive](#vl4-full-width-fields-and-managed-returns-2026-12-17)
-used fewer charged bytes but retained more pages. It does not isolate
-small-field padding. Measure live instances by field widths, tail
-padding and page class first. Reordering equal-width bank slots alone
-saves no bytes. Preserve declared order, reflection, GC maps, reload
-compatibility and shared identity in any later experiment.
+Use the [ordinary struct design](#vl4-compact-scalar-fields-in-ordinary-structs)
+after separating field storage from transport. Measure natural widths
+and physical reordering independently. The earlier
+[archive](#vl4-full-width-fields-and-managed-returns-2026-12-17) used
+fewer charged bytes but retained more pages. It does not isolate
+small-field padding. Reordering equal-width bank slots alone saves no bytes.
 
 ### VL1. Direct managed payloads
 
@@ -1430,6 +1429,157 @@ platform runs and W5 placement remain open.
   JIT suspension. Exercise interpreted parking before that work lands.
   Require the complete VL1–VL4 contract on the interpreter and JIT at
   NA09. Preserve NA05-A dispatch coverage.
+
+#### VL4. Compact scalar fields in ordinary structs
+
+**Proposed within NA05-C P2.** After the shared layout correction,
+measure objects that survive VL3. Start with natural scalar widths in
+declaration order. Keep physical reordering disabled pending independent
+evidence. Both decisions belong to persistent storage. An ordinary
+struct keeps its identity, aliases and mutation semantics. A `Vec<Point>`
+continues to store references, even when each point occupies less space.
+Leave call ABI, frame slots, Host state and Compact unchanged.
+
+For example, [Point](../benchmarks/examples/runtime_storage/workload.kgr)
+has two mutable `i32` fields. Today each occupies a scalar word. With
+natural widths, `x` and `y` start at bytes 0 and 4 of one scalar word.
+Writing `p.x` stores four bytes. An alias observes the new `x` and the
+previous `y`. Both reads still produce the same canonical register values.
+This saves one word even if the constructor and getter remain calls.
+
+**One field map per exact application**
+
+1. [Exec](../crates/kagari-exec/src/layout.rs) owns the substituted
+   field type, declaration ordinal, visibility and mutability. Derive
+   storage requirements from each field's verified domain, including
+   private fields. A register carrier alone loses width and signedness.
+   Keep the declared field identity for effects and alias analysis even
+   when two fields share a word.
+2. Generalize the [verified struct map](../crates/kagari-bytecode/src/verify/layout.rs)
+   to describe the whole application. Bind target-dependent placement
+   once using the allocator's size and charge calculation. Each ordinal
+   resolves to a traced slot or a scalar byte offset with its width,
+   alignment and encoding. Keep existing composite field recipes as
+   aligned spans. Record physical counts separately from logical
+   constructor inputs. Share the immutable result across constructors,
+   getters, writes, [DTO](../crates/kagari-runtime/src/vm/dto.rs) and
+   [reflection](../crates/kagari-runtime/src/code/reflection.rs), including
+   types first reached through metadata. Retire independent calls to
+   advance a field cursor. A later field can change the selected layout
+   for an earlier one. Retain independent access and input checks.
+3. Prepare constant addresses and typed operations for the VM and
+   NativeSsa. Replace word-index assumptions in
+   [field operands](../crates/kagari-runtime/src/code/aggregate.rs) and
+   [native descriptors](../crates/kagari-exec/src/jit.rs). Use linked
+   records when a byte displacement exceeds the immediate range.
+   Check offsets, alignment, disjoint spans, counts and total size
+   before installation. Discard an unrepresentable candidate and use a
+   checked wider layout. Reject malformed input or an impossible object.
+   No truncation, field search or policy choice on a hot access.
+
+**Placement and access**
+
+- Keep the [heap](../crates/kagari-runtime/src/heap/storage.rs) header,
+  count encoding and contiguous traced prefix in declaration order.
+  Only the scalar tail changes. Align each scalar to its natural width,
+  round the tail up to whole scalar words and use the existing extended
+  counts when required. Keep wide enum pairs adjacent and word-aligned.
+  Retain current placement for other representations, including unit.
+  No bit sharing within a byte, reference compression or flattening of
+  nested shared objects.
+- Use one byte for `bool`, `i8`, `u8`, two for `i16`, `u16`, four for
+  `i32`, `u32`, `f32`, `char` and eight for `i64`, `u64`, `f64`.
+  Reuse [scalar validity](../crates/kagari-exec/src/abi/representation.rs)
+  at checked boundaries before narrowing. Preserve boolean and Unicode
+  domains, sign or zero extension and floating-point bits. Initialize
+  padding deterministically before publication. Use exact-width stores
+  without reading or overwriting neighbors. Keep byte access exclusive
+  of overlapping Rust word borrows.
+- Compare the current word layout and the declaration-order candidate
+  with the same [allocator geometry](../crates/kagari-runtime/src/heap/page.rs),
+  including headers, rounding and individually allocated large objects.
+  Prefer words on equal charge. If justified later, evaluate a third
+  candidate using stable scalar alignment buckets (8, 4, 2, 1), preserving
+  ordinal order within each bucket. Require a further charge reduction.
+  All candidates take linear work. Share the allocator's classification
+  rule and keep selection deterministic across tiers, profiles of live
+  objects, module order and reload history.
+- Preserve source evaluation order, once-only evaluation, fault order,
+  completed writes, rooting and cleanup. Constructor staging and direct
+  windows still count logical inputs. Audit VM shortcuts and ARM64
+  dispatch, mapped constructors, allocation, forwarding, Cranelift and
+  existing LLVM loads and stores for width and alignment. A missed
+  inline or an unavailable immediate must preserve the selected map.
+  All tiers accessing one heap must agree before enabling a candidate.
+- Retain the map with its type environment. Compare the full physical
+  contract on publication, including offsets, encodings and trace slots.
+  Reject an incompatible live replacement even when total sizes match.
+  Test old objects through retained and current callers, then reclamation.
+  Apply existing quota and collection rules to the actual allocation.
+
+**Static sizing check (2026-12-17)**
+
+On the current 64-bit small-object path, add the 8-byte header, eight
+bytes per traced slot and the word-rounded scalar tail. Round the result
+to the first fitting page class. Each cell gives object bytes / charged
+bytes. These are projections for individual allocations before the
+tie rule. They supply no instance frequencies, timings or retained-page
+measurements.
+
+| Source and declaration | Words | Natural widths in declaration order |
+| --- | ---: | ---: |
+| [Runtime storage](../benchmarks/examples/runtime_storage/workload.kgr) Point | 24 / 32 | 16 / 16 |
+| FloatPoint | 24 / 32 | 24 / 32 |
+| Node | 24 / 32 | 24 / 32 |
+| [Bounce](../benchmarks/suites/awfy/micro/bounce.kgr) Ball | 40 / 48 | 24 / 32 |
+| [Richards](../benchmarks/suites/awfy/macro/richards.kgr) Packet | 48 / 48 | 40 / 48 |
+| Task | 72 / 128 | 48 / 48 |
+| IdleData | 24 / 32 | 16 / 16 |
+| [Havlak](../benchmarks/suites/awfy/macro/havlak.kgr) BasicBlock | 32 / 32 | 32 / 32 |
+| SimpleLoop | 72 / 128 | 56 / 64 |
+| UnionFindNode | 40 / 48 | 32 / 32 |
+| [DeltaBlue](../benchmarks/suites/awfy/macro/deltablue.kgr) Variable | 56 / 64 | 48 / 48 |
+| [NBody](../benchmarks/suites/awfy/micro/nbody.kgr) Body | 64 / 64 | 64 / 64 |
+
+Seven of twelve declarations cross a class. Sorting adds no class win
+in this sample. As a separate synthetic control, one reference plus
+`bool, i64, i32` uses scalar offsets 0, 8, 16 in declaration order
+(40 / 48 overall). Alignment buckets give offsets 12, 0, 8 for those
+same ordinals (32 / 32). Use this to distinguish the two mechanisms.
+
+[Go 1.25.0](https://github.com/golang/go/blob/go1.25.0/src/cmd/compile/internal/types/size.go#L151-L180)
+aligns fields in declaration order. [HotSpot JDK 25 build 36](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/classfile/fieldLayoutBuilder.cpp#L515-L637)
+groups primitive fields by size and accounts for reference maps,
+inheritance and contention constraints. Kagari already separates all
+traced slots. Limit any sorting to the scalar tail and keep live
+installation compatibility explicit.
+
+**Evidence before enabling**
+
+1. Attribute surviving allocations, peak live counts, post-GC retention,
+   padding, class occupancy, field reads and writes to exact applications
+   in diagnostic runs. Estimate net savings including map memory. A
+   large per-instance saving on a rare type may have little effect.
+2. Compare words and natural widths in isolated installations of the
+   same checked KBC. Compare sorting separately only if real padding
+   remains material. Use runtime storage creation, reads, writes and
+   traversal plus an independent allocating application. Include equal
+   charge and full-width controls, generic substitutions, adjacent
+   mutable fields through aliases, hidden fields, mixed roots and wide
+   fields. Check signed minima, unsigned maxima, floating-point bit
+   round trips and rejection of invalid boolean and character inputs.
+   Exercise class boundaries including 512 / 520 bytes, extended counts,
+   allocation failure, GC and reload. Vary declaration order in separate
+   builds with equivalent effects. Crossing a class may change charge
+   but must not force unrelated calls or access sites through Runtime.
+3. Apply the [measurement gates](#measurement-gates) with normal and
+   disabled expansion, source and stripped VM, actual JIT and existing
+   LLVM coverage under NA06. Inspect executed allocation and field paths
+   for added Runtime calls, fallback, checks, spills and code growth.
+   Report charged bytes and retained pages separately. Require measured
+   net benefit on a real workload and preserved safety and time gates
+   before enabling each policy. Remove experimental switches after the
+   decision. Keep the word policy if the evidence fails.
 
 #### VL4. Sealed Buffer elements and placement after binding (2026-12-17)
 
@@ -3025,6 +3175,7 @@ layout calculator or a faster benchmark alone cannot close it.
 | VL2 transport | Follow the same applied value through an eligible group, a forced managed call and separate storage. Compare `(Player, i32, i32)` with the [three-to-four-word boundary](#vl2-scalar-tuple-calls-2026-12-17). Identify the exact reason for fallback. Verify both complete and rejected partial replies. |
 | VL3 elimination | Show which construction or projection disappears before backend selection. Keep a surviving call with expansion disabled and an escaping or observable use as controls. Verify evaluation count, trap order and alias visibility. |
 | VL4 storage | Reuse the [nested controls](#vl4-nested-domain-reuse-2026-12-17). Distinguish unsupported leaf recognition from rank exhaustion and physical width limits. Check vacancy, invalid codes and the 255/256-case field versus array decision independently. |
+| VL4 ordinary structs | Follow the [same two fields](#vl4-compact-scalar-fields-in-ordinary-structs) through construction, alias updates and metadata access. Verify independent stores, unchanged trace counts and reload agreement. Separate width savings, allocator charge, retained pages and any additional benefit from sorting. |
 | Integration | Check the affected stripped VM, actual JIT and existing LLVM routes. Exercise GC with inactive edges, a retained caller across publication, and rejection of an incompatible live layout. Record executed work, preparation cost and retained bytes under the [measurement gates](#measurement-gates). |
 
 For each proposed fast path, name the shared fact it consumes, the
