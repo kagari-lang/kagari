@@ -517,8 +517,9 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     );
     assert_eq!(actor.call_with_cancel(committed, (), &cancel).unwrap(), 17);
 
-    // JIT → interpreter → Host → JIT. The suspended local must survive
-    // more than a heap quota of garbage and the seventh Host acquisition.
+    // JIT → interpreter → Host → JIT. The suspended array and the
+    // tuple's only Player root survive more than a heap quota of garbage.
+    // The player and the separate scalar contribute 23 and 22.
     let through_host = program
         .bind::<(HostRoot<Driver>, i32), i32>("through_host")
         .unwrap();
@@ -527,7 +528,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         actor
             .call_with_cancel(through_host, (&root, 23), &cancel)
             .unwrap(),
-        24 + 4096 + 23 + producer_pc + 7
+        24 + 4096 + 23 + producer_pc + 7 + 23 + 22
     );
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!((counts.interpreted, counts.jit, counts.aot), (1, 3, 0));
@@ -538,7 +539,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         actor
             .call_with_cancel(through_host, (&root, 23), &cancel)
             .unwrap(),
-        24 + 4096 + 23 + producer_pc + 8
+        24 + 4096 + 23 + producer_pc + 8 + 23 + 22
     );
     assert_eq!(actor.jit_entries() - before, counted_entries(2, 3));
 

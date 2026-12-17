@@ -91,7 +91,7 @@ impl Projection<'_> {
         }
         // A group result has no scalar or setter summary. Keep its
         // ordinary machine edge eligible independently of substitution.
-        if *budget == 0 || matches!(call.result, JitSlot::Group(_)) {
+        if *budget == 0 || matches!(call.result, JitSlot::Group(..)) {
             return None;
         }
         let result = call.scalar_result();
@@ -431,9 +431,9 @@ pub(super) fn direct_call(
         || program
             .groups(id)
             .and_then(|g| g.result())
-            .map(|layout| layout.width())
+            .map(|layout| (layout.width(), layout.has_root()))
             != match call.result {
-                JitSlot::Group(ids) => Some(ids.width()),
+                JitSlot::Group(ids, root) => Some((ids.width(), root.is_some())),
                 _ => None,
             }
     {

@@ -98,7 +98,8 @@ pub(super) struct Registers<'a> {
 }
 
 impl Scratch {
-    #[inline]
+    // Returning two slices out of line spills four words at dispatch.
+    #[inline(always)]
     pub(super) fn registers(&mut self, frame: CallFrame) -> Registers<'_> {
         Registers {
             refs: &mut self.refs[frame.ref_base as usize..],

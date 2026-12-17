@@ -2,12 +2,14 @@ mod transport;
 
 use std::{ops::Range, sync::Arc};
 
-use kagari_bytecode::word::{Opcode, ResultSlot, read::PreparedInstruction};
+use kagari_bytecode::word::{
+    Opcode, ResultSlot,
+    read::{Dispatch, PreparedInstruction},
+};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
     inline::{Input, MAX_STEPS, Right, Step},
-    layout::transport::ScalarGroup,
 };
 use kagari_types::arithmetic::{IntegerBinaryOp, OverflowPolicy, i32_binary};
 
@@ -184,6 +186,26 @@ impl Execution<'_> {
         CallHandoff::new(self.body(caller), caller, bases)
     }
 
+    /// Restore the parked caller's own code and bank homes together.
+    fn commit_parked_return(
+        &mut self,
+        caller: CallFrame,
+        result: ResultSlot,
+        returned: Returned,
+    ) -> bool {
+        let body = caller
+            .lease(&self.image.code, &self.scratch.images)
+            .body(caller.body)
+            .expect("linked caller");
+        let banks = Registers {
+            refs: &mut self.scratch.refs[caller.ref_base as usize..],
+            scalars: &mut self.scratch.scalars[caller.scalar_base as usize..],
+        };
+        banks.try_commit_return(body, caller.pc, result, returned)
+    }
+}
+
+impl Registers<'_> {
     /// Caller locals precede both overlapping banks. Commit a complete result
     /// while the callee's roots and lease are still live, before popping either.
     /// A mismatch leaves all banks unchanged for the checked adapter.
@@ -191,44 +213,53 @@ impl Execution<'_> {
     // aggregates across a Rust call forces duplicate stack snapshots.
     #[inline(always)]
     pub(super) fn try_commit_return(
-        &mut self,
-        caller: CallFrame,
+        self,
+        body: &PreparedFunc,
+        pc: ExecPc,
         result: ResultSlot,
         returned: Returned,
     ) -> bool {
         match (returned, result) {
             (Returned::Unit, ResultSlot::Unit) => {}
             (Returned::Scalar(bits), ResultSlot::Scalar(slot)) => {
-                self.scratch.scalars[caller.scalar_base as usize + slot as usize] = bits;
+                self.scalars[slot as usize] = bits;
             }
             (Returned::Ref(value), ResultSlot::Ref(slot)) => {
-                self.scratch.refs[caller.ref_base as usize + slot as usize] = value;
+                self.refs[slot as usize] = value;
             }
             (Returned::Group(words), ResultSlot::Scalar(slot)) => {
-                let body = self.body(caller);
-                let call = body.record(caller.pc);
-                if !matches!(call.opcode(), Opcode::CallDirect | Opcode::CallHelper)
-                    || call.direct_result() != Some(result)
+                let call = body.record(pc);
+                // Only these prepared transfers can produce a group. A
+                // substituted call cannot own a pending grouped result.
+                if !matches!(
+                    call.dispatch,
+                    Dispatch::Word(Opcode::CallDirect | Opcode::CallHelper)
+                        | Dispatch::ManagedDirect
+                        | Dispatch::SplitDirect
+                ) || call.direct_result() != Some(result)
                     || slot as usize + words.width() > body.local_scalars
                 {
                     return false;
                 }
-                let first = caller.scalar_base as usize + slot as usize;
-                let dst = &mut self.scratch.scalars[first..];
-                match words {
-                    ScalarGroup::Two(pair) => {
-                        *dst.first_chunk_mut().expect("pair destination") = pair
+                let first = slot as usize;
+                if let Some(root) = words.root() {
+                    let Some(home) = body.result_root(slot) else {
+                        return false;
+                    };
+                    if home >= body.local_refs {
+                        return false;
                     }
-                    ScalarGroup::Three(triple) => {
-                        *dst.first_chunk_mut().expect("triple destination") = triple
-                    }
+                    self.refs[home] = root;
                 }
+                words.write_scalars(&mut self.scalars[first..]);
             }
             _ => return false,
         }
         true
     }
+}
 
+impl Execution<'_> {
     /// Retire `frame` and return the value in the caller's physical format.
     /// Native callbacks must use this value even if a newer implementation
     /// delivered its result in a different bank.
@@ -245,9 +276,9 @@ impl Execution<'_> {
         match destination {
             ReturnTo::Static(slot) => self.finish_static(slot, returned)?,
             ReturnTo::Caller(result) => {
-                if !self.try_commit_return(caller, result, returned) {
+                if !self.commit_parked_return(caller, result, returned) {
                     returned = self.adapt_result(frame, caller, result, returned)?;
-                    if !self.try_commit_return(caller, result, returned) {
+                    if !self.commit_parked_return(caller, result, returned) {
                         return Err(Fault::InvalidEntry);
                     }
                 }

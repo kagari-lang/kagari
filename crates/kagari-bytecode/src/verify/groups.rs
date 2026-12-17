@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
     Make {
+        mixed: bool,
         dst: u32,
         tag: u16,
         active: bool,
@@ -29,6 +30,7 @@ pub enum Action {
         base: Option<u16>,
     },
     Tuple {
+        mixed: bool,
         dst: u32,
         width: u16,
     },
@@ -37,16 +39,19 @@ pub enum Action {
         dst: u32,
     },
     Copy {
+        mixed: bool,
         dst: u32,
         src: u32,
         width: u16,
     },
     Stage {
+        mixed: bool,
         offset: u16,
         src: u32,
         width: u16,
     },
     Tag {
+        binary: bool,
         src: u32,
         dst: u32,
         expected: Option<u16>,
@@ -57,13 +62,25 @@ pub enum Action {
         tag: u16,
         width: u16,
     },
+    RootField {
+        src: u32,
+        dst: u32,
+    },
+    RootPayload {
+        src: u32,
+        root: u32,
+        dst: u32,
+        tag: u16,
+    },
     Call {
+        keep_refs: bool,
         split_inputs: bool,
         managed: Option<FunctionRef>,
         base: Option<u16>,
         result: Option<u32>,
     },
     Return {
+        root: Option<u32>,
         src: u32,
     },
 }
@@ -72,6 +89,7 @@ pub enum Action {
 /// ordinary scalar prefix. Local words follow all other scalar locals.
 #[derive(Debug, Default)]
 pub struct Groups {
+    result_roots: Vec<(u16, u16)>,
     params: Vec<GroupLayout>,
     param_words: u16,
     result: Option<GroupLayout>,
@@ -82,6 +100,12 @@ pub struct Groups {
 }
 
 impl Groups {
+    /// Local scalar destinations paired with their original root homes.
+    /// A frame can change these coordinates without changing its signature.
+    pub fn result_roots(&self) -> &[(u16, u16)] {
+        &self.result_roots
+    }
+
     /// Scalar home of a watched reference local with a uniform representation.
     pub fn watch(&self, slot: u16) -> Option<(u16, GroupLayout)> {
         self.watches.get(&slot).copied()
@@ -131,6 +155,7 @@ struct Site {
     managed: Option<FunctionRef>,
     offset: usize,
     window_start: usize,
+    keep_refs: bool,
 }
 
 #[derive(Default, Clone)]
@@ -184,8 +209,10 @@ impl Frame {
                 continue;
             }
             for slot in assign::slots(&program.flow(id).operands.operations[i]) {
-                if !homes[slot] {
-                    let width = self.shapes[slot].expect("closed local").width();
+                if !homes[slot]
+                    && let Some(shape) = self.shapes[slot]
+                {
+                    let width = shape.width();
                     if locals + outgoing + width > MAX_BANK {
                         graph.join(site.value, EXTERNAL);
                         break;

@@ -192,7 +192,15 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
     // An old closure can resume in a current body that calls a new slot
     // with a managed argument. No such slot exists on the original lease.
     let split = compile(SOURCE.split_once("\nfn index(").unwrap().0);
-    let (invalid, pc) = mismatch(&load(&split, &cancel), &cancel);
+    let product = load(&split, &cancel);
+    let (invalid, pc) = mismatch(&product, "direct", Opcode::GetEnumPayloadScalar, 0, &cancel);
+    let (vacant, vacant_pc) = mismatch(
+        &product,
+        "read_report",
+        Opcode::GetEnumPayloadRef,
+        1,
+        &cancel,
+    );
     // The last generation drops the managed-to-managed caller of select.
     // Older closures still name the same slot with a managed window.
     let single = compile(&SOURCE.replace(
@@ -203,6 +211,9 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
     // the managed ABI. Reverse the choice to observe current-body selection.
     let boxed = compile(
         &SOURCE
+            .replace("val entry = pair;", "val data = [pair]; val entry = data[0];")
+            .replace("    answer\n", "    val results = [answer]; results[0]\n")
+            .replace("Ok(entry[0])", "Ok(entry[0] + 5i64)")
             .replace("identity(packet)", "val held = [packet]; val copy = [identity(held[0])]; copy[0]")
             .replace("(a[0], b[0])", "val inputs = [a]; val other = [b]; val pairs = [(other[0][0], inputs[0][0])]; pairs[0]")
             .replace(
@@ -239,6 +250,19 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(error.location().unwrap().word_pc(), pc);
         assert_eq!(actor.jit_entries() > 0, jit);
         assert_eq!(actor.call(direct, (17, true)).unwrap(), -1);
+        // An Ok leaves the physical root vacant. The changed branch must
+        // report the tag fault before projecting that slot into Owner.
+        let broken = engine.link(load(&vacant, &cancel), &cancel).unwrap();
+        let report = broken.bind::<(i64,), i64>("retained_report").unwrap();
+        let mut actor = broken.runtime(Default::default());
+        let error = actor.call(report, (8,)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        assert_eq!(
+            error.to_string(),
+            "enum payload expected variant 1, found 0"
+        );
+        assert_eq!(error.location().unwrap().word_pc(), vacant_pc);
+        assert_eq!(actor.jit_entries() > 0, jit);
         let program = engine
             .link(load(&split, &cancel), &cancel)
             .unwrap()
@@ -295,6 +319,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         let mut debug = program.runtime(Default::default());
         let task = debug.submit(observed, ()).unwrap();
         let mut snapshot = None;
+        let mut owner_snapshot = None;
         let mut tuple_ops = Vec::new();
         assert_eq!(
             debug
@@ -303,7 +328,9 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
                     if site.function.declaration.name() == Some("combine") {
                         tuple_ops.push(point.opcode());
                     }
-                    if site.function.declaration.name() == Some("select") && site.pc == 0 {
+                    if site.function.declaration.name() == Some("read_report") && site.pc == 0 {
+                        owner_snapshot = Some(point.watch(0, "result").unwrap());
+                    } else if site.function.declaration.name() == Some("select") && site.pc == 0 {
                         snapshot = Some(point.watch(0, "a").unwrap());
                     }
                 })
@@ -318,6 +345,15 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         ] {
             assert!(tuple_ops.contains(&op), "{tuple_ops:?}");
         }
+        let player = struct_ty(
+            ModuleIdentity::single_file("memory:///wide-transport.kgr"),
+            "Owner",
+            vec![],
+        );
+        assert_eq!(
+            owner_snapshot.unwrap().ty(),
+            Some(&binding::result(Ty::builtin(BuiltinType::I64), player))
+        );
         let watched = snapshot.expect("observed the grouped parameter at entry");
         assert_eq!(
             watched.ty(),
@@ -335,7 +371,20 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(old.call(sample, (8.0,)).unwrap(), -9.0);
         let receive = program.bind::<(i64,), i64>("retained_packet").unwrap();
         assert_eq!(small.call(receive, (101,)).unwrap(), 101);
+        // A mixed result must preserve identity across an intervening
+        // write, including when the retained frame crosses both adapters.
+        let report = program.bind::<(i64,), i64>("retained_report").unwrap();
+        let mut events = program.runtime(RuntimeLimits {
+            max_heap_bytes: 192,
+            ..Default::default()
+        });
+        assert_eq!(events.call(report, (-3,)).unwrap(), -2);
+        assert_eq!(events.call(report, (3,)).unwrap(), 3);
         publish(&boxed);
+        for i in 1..20 {
+            assert_eq!(events.call(report, (-i,)).unwrap(), 1 - i);
+            assert_eq!(events.call(report, (i,)).unwrap(), i + 5);
+        }
         // A retained caller splits both sides of the transfer. Current
         // storage now needs an edge to the inner leaf across a heap poll.
         for n in 0..16 {
@@ -354,7 +403,13 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(middle.call(retained, (false,)).unwrap(), 37);
         assert_eq!(middle.call(sample, (7.0,)).unwrap(), 7.0);
         assert_eq!(middle.call(receive, (103,)).unwrap(), 103);
+        assert_eq!(middle.call(report, (2,)).unwrap(), 7);
         publish(&single);
+        for i in 1..5 {
+            assert_eq!(middle.call(report, (-i,)).unwrap(), 1 - i);
+            assert_eq!(middle.call(report, (i,)).unwrap(), i);
+            assert_eq!(events.call(report, (-i,)).unwrap(), 1 - i);
+        }
         assert_eq!(middle.call(receive, (104,)).unwrap(), 104);
         assert_eq!(small.call(receive, (105,)).unwrap(), 105);
         assert_eq!(middle.call(sample, (7.0,)).unwrap(), -9.0);
@@ -368,30 +423,33 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
     }
 }
 
-// Make None reach the Some projection. The payload type is valid and the
+// Make the other tag reach the selected projection. The payload type is valid and the
 // program passes verification, but the branch proves a different ordinal.
-fn mismatch(product: &VerifiedCompactProgram, cancel: &CancellationToken) -> (Vec<u8>, usize) {
+fn mismatch(
+    product: &VerifiedCompactProgram,
+    name: &str,
+    opcode: Opcode,
+    expected: u32,
+    cancel: &CancellationToken,
+) -> (Vec<u8>, usize) {
     let index = product
         .program()
         .functions
         .iter()
-        .position(|f| f.identity.declaration.name() == Some("direct"))
+        .position(|f| f.identity.declaration.name() == Some(name))
         .unwrap();
     let code = product.instructions(FunctionRef::new(index)).unwrap();
     let test = code
         .iter()
         .find(|op| op.opcode == Opcode::TestEnumVariant)
         .unwrap();
-    let payload = code
-        .iter()
-        .find(|op| op.opcode == Opcode::GetEnumPayloadScalar)
-        .unwrap();
+    let payload = code.iter().find(|op| op.opcode == opcode).unwrap();
     let mut operands = test.operands;
     let Operands::AggregateRead { ref mut member, .. } = operands else {
         unreachable!()
     };
-    assert_eq!(*member, AggregateMember::Variant(0));
-    *member = AggregateMember::Variant(1);
+    assert_eq!(*member, AggregateMember::Variant(expected));
+    *member = AggregateMember::Variant(expected ^ 1);
     (
         change_instruction(product, index, test, operands, cancel),
         payload.start_pc,

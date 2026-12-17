@@ -2,7 +2,6 @@
 //! These describe transient results and arguments. Heap storage is separate.
 
 use super::EnumLayout;
-use crate::abi::representation::valid_scalar_bits;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_types::{
     scalar::BuiltinType,
@@ -14,6 +13,8 @@ use kagari_types::{
 /// no longer consecutive. Ordinary scalar slots need no group descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarGroup<T> {
+    /// A single scalar is grouped only when accompanied by a root.
+    One([T; 1]),
     Two([T; 2]),
     Three([T; 3]),
 }
@@ -21,6 +22,7 @@ pub enum ScalarGroup<T> {
 impl<T> ScalarGroup<T> {
     pub fn as_slice(&self) -> &[T] {
         match self {
+            Self::One(values) => values,
             Self::Two(values) => values,
             Self::Three(values) => values,
         }
@@ -28,6 +30,7 @@ impl<T> ScalarGroup<T> {
 
     pub fn as_mut_slice(&mut self) -> &mut [T] {
         match self {
+            Self::One(values) => values,
             Self::Two(values) => values,
             Self::Three(values) => values,
         }
@@ -37,8 +40,15 @@ impl<T> ScalarGroup<T> {
         self.as_slice().len()
     }
 
+    /// Public entry success publishes the complete shape after writing
+    /// both banks. The low two bits give the number of scalar words.
+    pub fn marker(&self, root: bool) -> u64 {
+        self.width() as u64 | (u64::from(root) << 2)
+    }
+
     pub fn map<U>(self, f: impl FnMut(T) -> U) -> ScalarGroup<U> {
         match self {
+            Self::One(values) => ScalarGroup::One(values.map(f)),
             Self::Two(values) => ScalarGroup::Two(values.map(f)),
             Self::Three(values) => ScalarGroup::Three(values.map(f)),
         }
@@ -51,6 +61,16 @@ impl<T> ScalarGroup<T> {
 pub enum GroupLayout {
     Tuple(ScalarGroup<BuiltinType>),
     Enum(WideEnum),
+    /// One integer and one opaque struct reference in separate banks.
+    RootTuple {
+        root_field: u16,
+        scalar: BuiltinType,
+    },
+    /// Exactly two alternatives, one integer and one struct reference.
+    RootEnum {
+        root_tag: u16,
+        scalar: BuiltinType,
+    },
     /// The outer payload is itself a two-word enum. Only the inner
     /// declaration contains an integer. No recursive expansion is needed.
     Nested {
@@ -59,10 +79,58 @@ pub enum GroupLayout {
     },
 }
 
+// The scalar branch must have a checked, full bank representation.
+// Struct handles always occupy a root and cannot be a transparent tuple,
+// host proxy, inline enum, or a recursively expanded value.
+fn split_fields(a: &Ty, b: &Ty) -> Option<(u16, BuiltinType)> {
+    let (index, scalar) = match (a.kind(), b.kind()) {
+        (TyKind::Struct(_), TyKind::Builtin(ty)) => (0, *ty),
+        (TyKind::Builtin(ty), TyKind::Struct(_)) => (1, *ty),
+        _ => return None,
+    };
+    scalar.integer_layout()?;
+    Some((index, scalar))
+}
+
 impl GroupLayout {
+    pub fn mixed_enum(layout: &EnumLayout) -> Option<Self> {
+        let [a, b] = layout.variants.as_slice() else {
+            return None;
+        };
+        let ([a], [b]) = (a.payload.as_slice(), b.payload.as_slice()) else {
+            return None;
+        };
+        let (root_tag, scalar) = split_fields(a, b)?;
+        Some(Self::RootEnum { root_tag, scalar })
+    }
+
+    /// A failed ordinal comparison selects a unique alternative only
+    /// for a closed two-variant declaration.
+    pub fn binary_enum(self) -> bool {
+        match self {
+            Self::RootEnum { .. } => true,
+            Self::Enum(shape) => shape.tags.count == 2,
+            Self::Nested { outer, .. } => outer.count == 2,
+            Self::Tuple(_) | Self::RootTuple { .. } => false,
+        }
+    }
+
+    pub fn has_root(self) -> bool {
+        matches!(self, Self::RootEnum { .. } | Self::RootTuple { .. })
+    }
+
+    pub fn marker(self) -> u64 {
+        self.types().marker(self.has_root())
+    }
+
     /// Tuple members have already passed structural verification.
     /// A cell, reference or nested aggregate needs its own placement proof.
     pub fn tuple(fields: &[Ty]) -> Option<Self> {
+        if let [a, b] = fields
+            && let Some((root_field, scalar)) = split_fields(a, b)
+        {
+            return Some(Self::RootTuple { root_field, scalar });
+        }
         let scalar = |ty: &Ty| match ty.kind() {
             TyKind::Builtin(BuiltinType::String | BuiltinType::Never) => None,
             TyKind::Builtin(ty) => Some(*ty),
@@ -89,6 +157,8 @@ impl GroupLayout {
     pub fn types(self) -> ScalarGroup<BuiltinType> {
         match self {
             Self::Tuple(fields) => fields,
+            Self::RootTuple { scalar, .. } => ScalarGroup::One([scalar]),
+            Self::RootEnum { scalar, .. } => ScalarGroup::Two([BuiltinType::U64, scalar]),
             Self::Enum(shape) => ScalarGroup::Two([BuiltinType::U64, shape.integer]),
             Self::Nested { inner, .. } => {
                 ScalarGroup::Three([BuiltinType::U64, BuiltinType::U64, inner.integer])
@@ -98,46 +168,6 @@ impl GroupLayout {
 
     pub fn width(self) -> usize {
         self.types().width()
-    }
-
-    /// Check the complete value at the start of a bank or native result
-    /// area. No component beyond the declared width belongs to this value.
-    #[inline]
-    pub fn read(self, src: &[u64]) -> Option<ScalarGroup<u64>> {
-        Some(match self {
-            Self::Enum(shape) => {
-                let pair = *src.first_chunk()?;
-                if !shape.valid(pair) {
-                    return None;
-                }
-                ScalarGroup::Two(pair)
-            }
-            Self::Nested { outer, inner } => {
-                let words @ [tag, child, bits] = *src.first_chunk()?;
-                let active = outer.active(tag)?;
-                let valid = if active {
-                    inner.valid([child, bits])
-                } else {
-                    child == 0 && bits == 0
-                };
-                if !valid {
-                    return None;
-                }
-                ScalarGroup::Three(words)
-            }
-            Self::Tuple(fields) => {
-                let words = match fields {
-                    ScalarGroup::Two(_) => ScalarGroup::Two(*src.first_chunk()?),
-                    ScalarGroup::Three(_) => ScalarGroup::Three(*src.first_chunk()?),
-                };
-                for (&ty, &bits) in fields.as_slice().iter().zip(words.as_slice()) {
-                    if !valid_scalar_bits(ty, bits) {
-                        return None;
-                    }
-                }
-                words
-            }
-        })
     }
 }
 
@@ -168,7 +198,9 @@ impl WideEnum {
         self.tags.has_payload(tag)
     }
 
-    fn valid(self, [tag, value]: [u64; 2]) -> bool {
+    /// Check the selected payload and the inactive zero representation.
+    #[inline]
+    pub fn valid(self, [tag, value]: [u64; 2]) -> bool {
         self.tags
             .active(tag)
             .is_some_and(|active| active || value == 0)
@@ -237,7 +269,9 @@ impl EnumTags {
         self.only.is_none_or(|ordinal| ordinal == tag)
     }
 
-    fn active(self, tag: u64) -> Option<bool> {
+    /// Check the tag domain before reading any active field.
+    #[inline]
+    pub fn active(self, tag: u64) -> Option<bool> {
         (tag < u64::from(self.count))
             .then(|| self.only.is_none_or(|ordinal| u64::from(ordinal) == tag))
     }

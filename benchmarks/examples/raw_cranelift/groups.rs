@@ -17,11 +17,13 @@ pub(super) enum Workload {
     Pairs,
     Tuples,
     NestedOption,
+    Mixed,
 }
 
 impl Workload {
     pub(super) fn case(self) -> (&'static str, i32, i32) {
         match self {
+            Self::Mixed => ("mixed", 10_000, 49_995_000),
             Self::Pairs => ("wide_pairs", 10_000, 49_995_000),
             Self::Tuples => ("wide_tuples", 10_000, 50_005_000),
             Self::NestedOption => ("nested_option", 10_000, 49_995_000),
@@ -74,6 +76,24 @@ fn identity(b: &mut FunctionBuilder, args: &[Value], out: Value) -> i64 {
     0
 }
 
+// Each private leaf returns the root in the ordinary result register.
+// The loop owns one non-moving object for the duration of this sample.
+fn snapshot(b: &mut FunctionBuilder, args: &[Value], out: Value) -> (i64, Value) {
+    store(b, &args[1..], out);
+    (2, args[0])
+}
+
+fn outcome(b: &mut FunctionBuilder, args: &[Value], out: Value) -> (i64, Value) {
+    let odd = b.ins().band_imm_u(args[1], 1);
+    let tag = b.ins().uextend(I64, odd);
+    let none = b.ins().iconst(I64, 0);
+    let zero = b.ins().iconst(I32, 0);
+    let root = b.ins().select(odd, args[0], none);
+    let bits = b.ins().select(odd, zero, args[1]);
+    store(b, &[tag, bits], out);
+    (4, root)
+}
+
 fn store(b: &mut FunctionBuilder, fields: &[Value], out: Value) {
     for (index, &field) in fields.iter().enumerate() {
         let word = match b.func.dfg.value_type(field) {
@@ -93,6 +113,18 @@ fn leaf(
     params: &[Type],
     emit: fn(&mut FunctionBuilder, &[Value], Value) -> i64,
 ) -> FuncId {
+    define_leaf(module, name, params, |b, args, out| {
+        let pc = emit(b, args, out);
+        (pc, b.ins().iconst(I64, 0))
+    })
+}
+
+fn define_leaf(
+    module: &mut impl Module,
+    name: &str,
+    params: &[Type],
+    emit: impl FnOnce(&mut FunctionBuilder, &[Value], Value) -> (i64, Value),
+) -> FuncId {
     let mut ctx = module.make_context();
     let sig = &mut ctx.func.signature;
     sig.params.push(AbiParam::new(I64));
@@ -107,8 +139,7 @@ fn leaf(
     b.switch_to_block(entry);
     let args = b.block_params(entry).to_vec();
     let end = 1 + params.len();
-    let pc = emit(&mut b, &args[1..end], args[end]);
-    let bits = b.ins().iconst(I64, 0);
+    let (pc, bits) = emit(&mut b, &args[1..end], args[end]);
     let control = b.ins().iconst(I64, pc);
     b.ins().return_(&[bits, control]);
     b.seal_all_blocks();
@@ -120,6 +151,14 @@ fn leaf(
 
 pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
     let (targets, width) = match workload {
+        Workload::Mixed => (
+            vec![
+                define_leaf(module, "snapshot", &[I64, I32], snapshot),
+                define_leaf(module, "outcome", &[I64, I32], outcome),
+                define_leaf(module, "identity", &[I64, I64, I32], snapshot),
+            ],
+            2,
+        ),
         Workload::Pairs => (
             vec![
                 leaf(module, "choose", &[I64], choose),
@@ -167,7 +206,7 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
             IntCC::Equal,
             IntCC::UnsignedLessThan,
         ),
-        Workload::Pairs | Workload::Tuples => {
+        Workload::Mixed | Workload::Pairs | Workload::Tuples => {
             (n, I32, IntCC::SignedLessThanOrEqual, IntCC::SignedLessThan)
         }
     };
@@ -184,6 +223,11 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
         3,
     ));
     let reply = b.ins().stack_addr(I64, stack, 0);
+    let owner = (workload == Workload::Mixed).then(|| {
+        let storage =
+            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+        b.ins().stack_addr(I64, storage, 0)
+    });
     let empty = b.ins().icmp_imm_s(empty_test, n, 0);
     b.ins().brif(
         empty,
@@ -194,6 +238,31 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
     );
     b.switch_to_block(head);
     let term = match workload {
+        Workload::Mixed => {
+            let owner = owner.unwrap();
+            let (root, [value]) =
+                invoke_group(&mut b, calls[0], &[context, owner, i, reply], [I32]);
+            let (root, [tag, value]) =
+                invoke_group(&mut b, calls[1], &[context, root, value, reply], [I64, I32]);
+            let (root, [tag, value]) = invoke_group(
+                &mut b,
+                calls[2],
+                &[context, root, tag, value, reply],
+                [I64, I32],
+            );
+            let word = b.ins().sextend(I64, i);
+            b.ins().store(MemFlagsData::trusted(), word, owner, 8);
+            let err = b.create_block();
+            let join = b.create_block();
+            let points = b.append_block_param(join, I32);
+            b.ins().brif(tag, err, &[], join, &[value.into()]);
+            b.switch_to_block(err);
+            let field = b.ins().load(I64, MemFlagsData::trusted(), root, 8);
+            let value = b.ins().ireduce(I32, field);
+            b.ins().jump(join, &[value.into()]);
+            b.switch_to_block(join);
+            points
+        }
         Workload::Pairs => {
             let item = b.ins().sextend(I64, i);
             let mut words = invoke(&mut b, calls[0], &[context, item, reply], PAIR);
@@ -221,7 +290,7 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
     };
     let (total, overflow) = match workload {
         Workload::NestedOption => b.ins().uadd_overflow(sum, term),
-        Workload::Pairs | Workload::Tuples => b.ins().sadd_overflow(sum, term),
+        Workload::Mixed | Workload::Pairs | Workload::Tuples => b.ins().sadd_overflow(sum, term),
     };
     let step = b.create_block();
     let fault = b.ins().iconst(ty, -24);
@@ -240,7 +309,7 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
     b.switch_to_block(exit);
     let result = match workload {
         Workload::NestedOption => b.ins().ireduce(I32, result),
-        Workload::Pairs | Workload::Tuples => result,
+        Workload::Mixed | Workload::Pairs | Workload::Tuples => result,
     };
     b.ins().return_(&[result]);
     b.seal_all_blocks();
@@ -256,6 +325,15 @@ fn invoke<const N: usize>(
     args: &[Value],
     result: [Type; N],
 ) -> [Value; N] {
+    invoke_group(b, callee, args, result).1
+}
+
+fn invoke_group<const N: usize>(
+    b: &mut FunctionBuilder,
+    callee: FuncRef,
+    args: &[Value],
+    result: [Type; N],
+) -> (Value, [Value; N]) {
     let reply = *args.last().expect("private reply address");
     let call = b.ins().call(callee, args);
     let control = b.inst_results(call)[1];
@@ -268,13 +346,16 @@ fn invoke<const N: usize>(
     let status = b.ins().ireduce(I32, status);
     b.ins().return_(&[status]);
     b.switch_to_block(ok);
-    array::from_fn(|index| {
-        let word = b
-            .ins()
-            .load(I64, MemFlagsData::trusted(), reply, (index * 8) as i32);
-        match result[index] {
-            I64 => word,
-            ty => b.ins().ireduce(ty, word),
-        }
-    })
+    (
+        b.inst_results(call)[0],
+        array::from_fn(|index| {
+            let word = b
+                .ins()
+                .load(I64, MemFlagsData::trusted(), reply, (index * 8) as i32);
+            match result[index] {
+                I64 => word,
+                ty => b.ins().ireduce(ty, word),
+            }
+        }),
+    )
 }

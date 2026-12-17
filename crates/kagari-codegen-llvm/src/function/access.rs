@@ -1,4 +1,4 @@
-//! Direct access to scalar pairs and initialized object tails. The verified operation
+//! Direct access to grouped enums and initialized object tails. The verified operation
 //! owns storage eligibility. No interior address survives a callback.
 use super::{Function, width};
 use crate::{invalid, numeric::cast};
@@ -42,11 +42,26 @@ impl Function<'_> {
         tag: u16,
     ) -> Result<(), BackendCompileError> {
         let types = self.group_types(ScalarGroup::Two([receiver, payload]))?;
-        if !matches!(types, [ValueType::U64, ValueType::I64 | ValueType::U64]) {
-            return Err(invalid("invalid scalar enum payload carriers"));
-        }
-        if self.carrier(dst)? != self.carrier(payload)? {
+        if !matches!(types[1], ValueType::I32 | ValueType::I64 | ValueType::U64)
+            || self.carrier(dst)? != types[1]
+        {
             return Err(invalid("invalid scalar enum payload destination"));
+        }
+        let bits = width(types[1])?;
+        self.select_payload(pc, receiver, JitSlot::Scalar(payload), tag)?;
+        writeln!(self.ir, "  %v{dst} = add i{bits} %v{payload}, 0").unwrap();
+        Ok(())
+    }
+
+    pub(super) fn select_payload(
+        &mut self,
+        pc: usize,
+        receiver: u32,
+        payload: JitSlot,
+        tag: u16,
+    ) -> Result<(), BackendCompileError> {
+        if self.carrier(receiver)? != ValueType::U64 {
+            return Err(invalid("invalid grouped enum tag"));
         }
         if !self.guards.selected(pc) {
             writeln!(
@@ -58,18 +73,13 @@ inactive{pc}:"
             .unwrap();
             // Runtime diagnoses the inactive variant at the original PC.
             // A successful callback would contradict that same tag check.
-            self.local_effect(
-                pc,
-                &[JitSlot::Scalar(receiver), JitSlot::Scalar(payload)],
-                JitSlot::Empty,
-            )?;
+            self.local_effect(pc, &[JitSlot::Scalar(receiver), payload], JitSlot::Empty)?;
             writeln!(
                 self.ir,
                 "  ret i32 {JIT_STATUS_INVALID_RUNTIME}\nactive{pc}:"
             )
             .unwrap();
         }
-        writeln!(self.ir, "  %v{dst} = add i64 %v{payload}, 0").unwrap();
         Ok(())
     }
 

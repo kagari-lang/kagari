@@ -24,7 +24,9 @@ impl Function<'_> {
 
     pub(super) fn root_home(&self, id: u32) -> Result<u32, BackendCompileError> {
         match self.body.ssa.homes.get(id as usize) {
-            Some(&Home::Root(home)) => Ok(u32::from(home)),
+            Some(&Home::Root(home)) if usize::from(home) < self.body.refs.len() => {
+                Ok(u32::from(home))
+            }
             _ => Err(invalid("expected a local root definition")),
         }
     }
@@ -54,10 +56,10 @@ impl Function<'_> {
     }
 
     pub(super) fn load_root(&mut self, id: u32) -> Result<String, BackendCompileError> {
+        let src = self.root_home(id)?;
         if self.convention == Convention::Entry {
             return Ok(format!("%v{id}"));
         }
-        let src = self.root_home(id)?;
         let n = self.bank(offset_of!(JitBanks, roots));
         writeln!(
             self.ir,
@@ -69,10 +71,11 @@ impl Function<'_> {
     }
 
     pub(super) fn define_root(&mut self, id: u32, value: &str) -> Result<(), BackendCompileError> {
+        let dst = self.root_home(id)?;
         if self.convention == Convention::Entry {
             writeln!(self.ir, "  %v{id} = getelementptr i8, ptr {value}, i64 0").unwrap();
         } else {
-            self.store_root(self.root_home(id)?, value);
+            self.store_root(dst, value);
         }
         Ok(())
     }
@@ -109,7 +112,7 @@ impl Function<'_> {
         if inputs
             .iter()
             .chain([&output])
-            .any(|slot| matches!(slot, JitSlot::Group(_)))
+            .any(|slot| matches!(slot, JitSlot::Group(..)))
         {
             return Err(invalid("unexpected grouped effect operand"));
         }

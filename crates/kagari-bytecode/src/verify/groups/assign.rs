@@ -59,8 +59,9 @@ impl Frame {
             }
             if site.value != EXTERNAL {
                 for slot in slots(&flow.operands.operations[i]) {
-                    if homes[slot].is_none() {
-                        let shape = self.shapes[slot].expect("closed scalar group");
+                    if homes[slot].is_none()
+                        && let Some(shape) = self.shapes[slot]
+                    {
                         homes[slot] = Some((first + plan.locals.len()) as u32);
                         plan.locals.extend_from_slice(shape.types().as_slice());
                     }
@@ -83,7 +84,10 @@ impl Frame {
         }
         let code = &mut program.decoded[index];
         if params != 0 {
-            flow.inputs = [0, ordinary + params];
+            if !plan.params[0].has_root() {
+                flow.inputs[0] = 0;
+            }
+            flow.inputs[1] = ordinary + params;
             flow.operands
                 .insert_params(ordinary as u16, params as u16, cancel)?;
             for inst in &mut *code {
@@ -112,6 +116,7 @@ impl Frame {
                 Some(flow.operands.group_window(
                     id,
                     site.window_start as u16..site.offset as u16,
+                    site.keep_refs,
                     locals,
                     cancel,
                 )?)
@@ -125,12 +130,17 @@ impl Frame {
                         let ResultSlot::Ref(slot) = result else {
                             unreachable!()
                         };
-                        op.write = None;
+                        if self.shapes[slot as usize].expect("call result").has_root() {
+                            plan.result_roots.push((home(slot) as u16, slot as u16));
+                        } else {
+                            op.write = None;
+                        }
                         Some(home(slot))
                     } else {
                         None
                     };
                     Action::Call {
+                        keep_refs: site.keep_refs,
                         managed: site.managed,
                         split_inputs,
                         base,
@@ -138,16 +148,22 @@ impl Frame {
                     }
                 }
                 _ => {
-                    op.reads = [None; 3];
-                    op.write = None;
-                    if !matches!(code[i].opcode, Opcode::MakeEnum | Opcode::MakeTuple) {
-                        op.outgoing = Outgoing::Unchanged;
+                    // Mixed carriers keep the original GC home, including
+                    // its lifetime across a call or a suspended operation.
+                    if !slots(op).any(|s| self.shapes[s].is_some_and(GroupLayout::has_root)) {
+                        op.reads = [None; 3];
+                        op.write = None;
+                        if !matches!(code[i].opcode, Opcode::MakeEnum | Opcode::MakeTuple) {
+                            op.outgoing = Outgoing::Unchanged;
+                        }
                     }
                     self.local_action(code[i], site.offset as u16, base, home)
                 }
             };
             plan.actions.insert(i, action);
         }
+        plan.result_roots.sort_unstable();
+        plan.result_roots.dedup();
         Ok((params != 0 || plan.result.is_some() || !plan.actions.is_empty()).then_some(plan))
     }
 
@@ -161,6 +177,7 @@ impl Frame {
         let layout = |slot: u32| self.shapes[slot as usize].expect("grouped local");
         match inst.operands {
             Operands::MakeTuple { dst, .. } => Action::Tuple {
+                mixed: layout(dst).has_root(),
                 dst: home(dst),
                 width: layout(dst).width() as u16,
             },
@@ -168,16 +185,27 @@ impl Frame {
                 receiver,
                 field,
                 dst,
-            } => Action::Field {
-                src: home(receiver) + field,
-                dst,
+            } => match layout(receiver) {
+                GroupLayout::RootTuple { root_field, .. } if field == u32::from(root_field) => {
+                    Action::RootField { src: receiver, dst }
+                }
+                GroupLayout::RootTuple { .. } => Action::Field {
+                    src: home(receiver),
+                    dst,
+                },
+                _ => Action::Field {
+                    src: home(receiver) + field,
+                    dst,
+                },
             },
             Operands::Ab { a, b } if inst.opcode == Opcode::MoveRef => Action::Copy {
+                mixed: layout(b).has_root(),
                 dst: home(a),
                 src: home(b),
                 width: layout(b).width() as u16,
             },
             Operands::Ab { b, .. } => Action::Stage {
+                mixed: layout(b).has_root(),
                 offset,
                 src: home(b),
                 width: layout(b).width() as u16,
@@ -189,11 +217,13 @@ impl Frame {
             } => {
                 let tag = tag as u16;
                 let active = match layout(dst) {
+                    GroupLayout::RootEnum { root_tag, .. } => tag != root_tag,
                     GroupLayout::Enum(shape) => shape.has_payload(tag),
                     GroupLayout::Nested { outer, .. } => outer.has_payload(tag),
                     _ => unreachable!("verified enum constructor"),
                 };
                 Action::Make {
+                    mixed: layout(dst).has_root(),
                     dst: home(dst),
                     tag,
                     active,
@@ -210,15 +240,28 @@ impl Frame {
                 let src = home(receiver);
                 match member {
                     AggregateMember::Tag => Action::Tag {
+                        binary: layout(receiver).binary_enum(),
                         src,
                         dst,
                         expected: None,
                     },
                     AggregateMember::Variant(tag) => Action::Tag {
+                        binary: layout(receiver).binary_enum(),
                         src,
                         dst,
                         expected: Some(tag as u16),
                     },
+                    AggregateMember::Payload { variant, .. }
+                        if inst.opcode == Opcode::GetEnumPayloadRef
+                            && layout(receiver).has_root() =>
+                    {
+                        Action::RootPayload {
+                            src,
+                            root: receiver,
+                            dst,
+                            tag: variant as u16,
+                        }
+                    }
                     AggregateMember::Payload { variant, .. } => Action::Payload {
                         src,
                         dst: if inst.opcode == Opcode::GetEnumPayloadRef {
@@ -232,7 +275,10 @@ impl Frame {
                     _ => unreachable!(),
                 }
             }
-            Operands::A { a } => Action::Return { src: home(a) },
+            Operands::A { a } => Action::Return {
+                src: home(a),
+                root: layout(a).has_root().then_some(a),
+            },
             _ => unreachable!("verified scalar group"),
         }
     }

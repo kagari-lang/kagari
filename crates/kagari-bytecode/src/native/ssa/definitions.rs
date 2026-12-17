@@ -122,6 +122,12 @@ impl Definitions {
         JitInstruction::Copy { dst, src }
     }
 
+    /// Reuse the renamed source of an adjacent, elided root stage.
+    pub(in crate::native) fn copy_staged_root(&mut self, mut dst: u32, src: u32) -> JitInstruction {
+        self.write_root(&mut dst);
+        JitInstruction::CopyRoot { dst, src }
+    }
+
     pub(in crate::native) fn local_refs(
         &mut self,
         range: Range<u16>,

@@ -1,4 +1,4 @@
-//! Expand the verified group placement into ordinary scalar definitions.
+//! Expand the verified group placement into scalar and root definitions.
 //! Only calls and returns carry the names as a single result.
 
 use super::{Projection, scalar_type};
@@ -8,6 +8,7 @@ use crate::{
         groups::{Action, Groups},
         operands::{Outgoing, Slot},
     },
+    word::Operands,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
@@ -17,13 +18,17 @@ use kagari_exec::{
 };
 use kagari_types::scalar::BuiltinType;
 
-pub(super) fn slot(start: u32, layout: GroupLayout) -> JitSlot {
+pub(super) fn slot(start: u32, layout: GroupLayout, root: Option<u32>) -> JitSlot {
+    debug_assert_eq!(layout.has_root(), root.is_some());
     let mut next = start;
-    JitSlot::Group(layout.types().map(|_| {
-        let id = next;
-        next += 1;
-        id
-    }))
+    JitSlot::Group(
+        layout.types().map(|_| {
+            let id = next;
+            next += 1;
+            id
+        }),
+        root,
+    )
 }
 
 pub(super) fn slots(
@@ -78,6 +83,29 @@ impl Projection<'_> {
         block: &mut Vec<JitInstruction>,
     ) -> NativeEffect {
         let pc = self.code[index].start_pc;
+        let original = &self.flow.operands.operations[index];
+        let root_dst = || {
+            let Some(Slot::Root(dst)) = original.write else {
+                unreachable!("mixed destination")
+            };
+            u32::from(dst)
+        };
+        // The verifier proved a complete adjacent snapshot. Keep the
+        // frozen SSA source and omit the physical store, as for a deferred
+        // call. There is no intervening transfer or aliasing local write.
+        if matches!(
+            action,
+            Action::Make {
+                mixed: true,
+                active: false,
+                ..
+            } | Action::Tuple { mixed: true, .. }
+        ) {
+            let Some(JitInstruction::StageRoot { src, .. }) = block.pop() else {
+                unreachable!("adjacent staged field")
+            };
+            block.push(self.definitions.copy_staged_root(root_dst(), src));
+        }
         let mut emit = |mut op| {
             self.definitions.instruction(&mut op);
             block.push(op);
@@ -87,6 +115,7 @@ impl Projection<'_> {
                 dst,
                 tag,
                 active,
+                mixed,
                 width,
                 ..
             } => {
@@ -95,6 +124,9 @@ impl Projection<'_> {
                     bits: u64::from(tag),
                 });
                 if active {
+                    if mixed {
+                        emit(JitInstruction::ClearRoot { dst: root_dst() });
+                    }
                     self.project_fields(index, dst + 1, width - 1, block);
                 } else {
                     for field in 1..u32::from(width) {
@@ -105,9 +137,21 @@ impl Projection<'_> {
                     }
                 }
             }
-            Action::Tuple { dst, width } => self.project_fields(index, dst, width, block),
+            Action::Tuple { dst, width, .. } => self.project_fields(index, dst, width, block),
             Action::Field { dst, src } => emit(JitInstruction::Copy { dst, src }),
-            Action::Copy { dst, src, width } => {
+            Action::RootField { src, dst } => emit(JitInstruction::CopyRoot { dst, src }),
+            Action::Copy {
+                dst,
+                src,
+                width,
+                mixed,
+            } => {
+                if mixed {
+                    let Operands::Ab { a, b } = self.code[index].operands else {
+                        unreachable!()
+                    };
+                    emit(JitInstruction::CopyRoot { dst: a, src: b });
+                }
                 for lane in 0..u32::from(width) {
                     emit(JitInstruction::Copy {
                         dst: dst + lane,
@@ -115,7 +159,21 @@ impl Projection<'_> {
                     });
                 }
             }
-            Action::Stage { offset, src, width } => {
+            Action::Stage {
+                offset,
+                src,
+                width,
+                mixed,
+            } => {
+                if mixed {
+                    let Outgoing::Move(dst) = original.outgoing else {
+                        unreachable!()
+                    };
+                    block.extend(
+                        self.definitions
+                            .stage(dst, original.reads[0].expect("verified argument")),
+                    );
+                }
                 // Bind all values now, even if a later move overwrites the
                 // local before the consumer, possibly across a block edge.
                 for lane in 0..width {
@@ -124,14 +182,39 @@ impl Projection<'_> {
                     block.extend(self.definitions.stage(dst, src));
                 }
             }
-            Action::Tag { src, dst, expected } => emit(JitInstruction::Enum {
+            Action::Tag {
+                src,
+                dst,
+                expected,
+                binary,
+            } => emit(JitInstruction::Enum {
                 pc,
                 dst,
                 operation: EnumOp::PairTag {
+                    binary,
                     receiver: src,
                     expected,
                 },
             }),
+            Action::RootPayload {
+                src,
+                root,
+                dst,
+                tag,
+            } => {
+                let op = JitInstruction::Enum {
+                    pc,
+                    dst,
+                    operation: EnumOp::GroupRoot {
+                        receiver: src,
+                        payload: root,
+                        tag,
+                    },
+                };
+                let effect = op.effect();
+                emit(op);
+                return effect;
+            }
             Action::Payload {
                 src,
                 dst,
@@ -177,15 +260,17 @@ impl Projection<'_> {
             unreachable!("verified constructor")
         };
         let fields = self.flow.operands.window(id).1;
-        debug_assert_eq!(fields.len(), usize::from(width));
-        for (lane, &field) in fields.iter().enumerate() {
+        let mut lane = 0;
+        for &field in fields {
             let Slot::Scalar(offset) = field else {
-                unreachable!("verified scalar field")
+                continue;
             };
             block.push(
                 self.definitions
-                    .copy_staged_scalar(dst + lane as u32, offset),
+                    .copy_staged_scalar(dst + u32::from(lane), offset),
             );
+            lane += 1;
         }
+        debug_assert_eq!(lane, width);
     }
 }

@@ -1086,6 +1086,7 @@ impl Qualification<'_, '_> {
                     JitInstruction::Constant { .. }
                     | JitInstruction::Copy { .. }
                     | JitInstruction::CopyRoot { .. }
+                    | JitInstruction::ClearRoot { .. }
                     | JitInstruction::StageRoot { .. }
                     | JitInstruction::Numeric { .. }
                     // These operations read only carriers and immutable tags.
@@ -1211,6 +1212,7 @@ fn infallible_suffix<'a>(
                     JitInstruction::Constant { .. }
                     | JitInstruction::Copy { .. }
                     | JitInstruction::CopyRoot { .. }
+                    | JitInstruction::ClearRoot { .. }
                     | JitInstruction::StageRoot { .. }
                     | JitInstruction::Equal { text: false, .. }
                     | JitInstruction::Enum {

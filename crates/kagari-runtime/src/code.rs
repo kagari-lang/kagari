@@ -54,7 +54,7 @@ use self::{
     demand::{PublicationDemands, RetainedDemands},
     entry::{CollectionBindings, EntryLink},
     fixed::FixedSelection,
-    frame::{FrameLayout, GroupTransport},
+    frame::{FrameLayout, PreparedGroups},
     hashing::HashPlan,
     host::{BodyHostFields, HostFields, HostInstallation, ModuleHostFields},
     inline::InlineAction,
@@ -969,7 +969,7 @@ pub(super) struct PreparedFunc {
     pub(super) bank_extents: [usize; 2],
     pub(super) ref_param_count: usize,
     pub(super) scalar_param_count: usize,
-    transport: Option<Box<GroupTransport>>,
+    groups: Option<Box<PreparedGroups>>,
     /// Hidden ref/scalar prefixes, separate from the user signature. `Some`
     /// also distinguishes zero-capture generated bodies from named values.
     pub(super) closure_captures: Option<[usize; 2]>,
@@ -1212,18 +1212,8 @@ impl PreparedFunc {
             frame.relocate_debug(local);
         }
 
-        Ok(Self {
-            inline_action: if frame.transport.is_some() {
-                None
-            } else {
-                inline_target.and_then(InlineAction::prepare).or_else(|| {
-                    if body.is_async || closure.is_some() {
-                        None
-                    } else {
-                        projection.conditional_exit()
-                    }
-                })
-            },
+        let mut prepared = Self {
+            inline_action: None,
             local_refs: body.refs.len(),
             local_roots,
             local_scalars: frame.locals(),
@@ -1233,7 +1223,7 @@ impl PreparedFunc {
             ],
             ref_param_count: frame.ref_params,
             scalar_param_count: frame.scalar_params,
-            transport: frame.transport,
+            groups: groups.and_then(PreparedGroups::prepare),
             closure_tag: 0,
             closure_captures: closure.map(|entry| {
                 let (refs, scalars) = entry.capture_counts();
@@ -1264,7 +1254,17 @@ impl PreparedFunc {
             debug_local_types: debug_local_types.into_boxed_slice(),
 
             host_fields: host_fields.finish(),
-        })
+        };
+        if prepared.transport().is_none() {
+            prepared.inline_action = inline_target.and_then(InlineAction::prepare).or_else(|| {
+                if prepared.is_async || closure.is_some() {
+                    None
+                } else {
+                    prepared.projection.conditional_exit()
+                }
+            });
+        }
+        Ok(prepared)
     }
 
     /// Allocation provenance belongs to the executing body, even after reload.

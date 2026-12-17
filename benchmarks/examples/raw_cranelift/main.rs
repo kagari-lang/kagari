@@ -360,7 +360,7 @@ fn compile<const LATCH: bool>(
 fn oracle(name: &str, n: i32) -> i32 {
     match name {
         "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
-        "integer_ranges" | "wide_pairs" => return (0..n).sum(),
+        "integer_ranges" | "wide_pairs" | "mixed" => return (0..n).sum(),
         "nested_option" => return (0..n as u64).sum::<u64>() as i32,
         "increment_direct" | "wide_tuples" => return (1..=n).sum(),
         "sites_inline" | "sites_direct" => return 15_000 * n,
@@ -559,6 +559,7 @@ fn main() {
             "--increment" => Kernels::Increment,
             "--wide-pairs" => Kernels::Groups(Workload::Pairs),
             "--wide-tuples" => Kernels::Groups(Workload::Tuples),
+            "--mixed" => Kernels::Groups(Workload::Mixed),
             "--nested-option" => Kernels::Groups(Workload::NestedOption),
             "--fields" => Kernels::Fields,
             _ => panic!("unknown option {arg}"),
@@ -820,8 +821,8 @@ fn main() {
                     // Exceed i32::MAX before narrowing the unsigned result.
                     assert_eq!(unsafe { f(65_537) }, -2_147_450_880);
                 } else if let Kernels::Groups(workload) = group {
-                    // Pairs sum 0..n while tuples sum 1..=n.
-                    let last = 65_535 + i32::from(workload == Workload::Pairs);
+                    // Only tuples sum 1..=n. Both other signed loops sum 0..n.
+                    let last = 65_535 + i32::from(workload != Workload::Tuples);
                     assert_eq!(unsafe { f(-1) }, 0);
                     assert_eq!(unsafe { f(last) }, 2_147_450_880);
                     assert_eq!(unsafe { f(last + 1) }, -24);

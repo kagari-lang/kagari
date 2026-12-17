@@ -11,6 +11,7 @@ pub(super) mod dispatch;
 pub(crate) mod driver;
 pub(crate) mod dto;
 pub(crate) mod futures;
+mod group;
 mod hashing;
 mod host;
 mod interfaces;
@@ -43,7 +44,6 @@ use kagari_exec::{
     },
     exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
-    layout::transport::ScalarGroup,
 };
 use kagari_types::{
     scalar::{BuiltinType, error::ScalarError},
@@ -55,6 +55,7 @@ use self::{
     async_failure::TaskFailure,
     dto::types::ConversionLimits,
     futures::PendingAwait,
+    group::GroupValue,
     jit::{ActorNative, NativeActivation},
     publication::{SharedProgram, Subscription},
     roots::RootSite,
@@ -997,9 +998,11 @@ enum Returned {
     Unit,
     Scalar(u64),
     /// Validated words consumed together by a synchronous script caller.
-    Group(ScalarGroup<u64>),
+    Group(GroupValue),
     Ref(GcSlot),
 }
+
+const _: () = assert!(size_of::<Returned>() <= 4 * size_of::<u64>());
 
 pub(super) fn valid_scalar(ty: &Ty, bits: u64) -> bool {
     matches!(ty.kind(), TyKind::Builtin(builtin) if valid_scalar_bits(*builtin, bits))

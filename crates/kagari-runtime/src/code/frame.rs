@@ -20,30 +20,63 @@ pub(super) struct GroupTransport {
     param_words: usize,
 }
 
+/// Body-local destinations do not participate in transport equality.
+/// Bodies without a grouped signature or mixed call result keep no table.
+#[derive(Debug)]
+pub(super) struct PreparedGroups {
+    transport: Option<GroupTransport>,
+    result_roots: Box<[(u16, u16)]>,
+}
+
+impl PreparedGroups {
+    pub(super) fn prepare(groups: &Groups) -> Option<Box<Self>> {
+        let transport =
+            (!groups.params().is_empty() || groups.result().is_some()).then(|| GroupTransport {
+                params: groups.params().into(),
+                param_words: usize::from(groups.param_words()),
+                result: groups.result(),
+            });
+        if transport.is_none() && groups.result_roots().is_empty() {
+            return None;
+        }
+        Some(Box::new(Self {
+            transport,
+            result_roots: groups.result_roots().into(),
+        }))
+    }
+}
+
 impl PreparedFunc {
+    pub(super) fn transport(&self) -> Option<&GroupTransport> {
+        self.groups.as_ref()?.transport.as_ref()
+    }
+
     pub(crate) fn group_params(&self) -> &[GroupLayout] {
-        self.transport
-            .as_ref()
-            .map_or(&[], |transport| &transport.params)
+        self.transport().map_or(&[], |transport| &transport.params)
     }
 
     pub(crate) fn group_param_words(&self) -> usize {
-        self.transport
-            .as_ref()
+        self.transport()
             .map_or(0, |transport| transport.param_words)
     }
 
+    /// Only mixed call destinations have an associated original root.
+    pub(crate) fn result_root(&self, first: u32) -> Option<usize> {
+        let roots = &self.groups.as_ref()?.result_roots;
+        let index = roots
+            .binary_search_by_key(&first, |&(s, _)| u32::from(s))
+            .ok()?;
+        Some(usize::from(roots[index].1))
+    }
+
     pub(crate) fn group_result(&self) -> Option<GroupLayout> {
-        self.transport
-            .as_ref()
-            .and_then(|transport| transport.result)
+        self.transport()?.result
     }
 }
 
 /// Grouped arguments precede the original non-parameter locals. Iteration
 /// and grouped locals follow them, before the shared outgoing window.
 pub(super) struct FrameLayout {
-    pub(super) transport: Option<Box<GroupTransport>>,
     pub(super) ref_params: usize,
     pub(super) scalar_params: usize,
     inserted: usize,
@@ -56,23 +89,17 @@ pub(super) struct FrameLayout {
 impl FrameLayout {
     pub(super) fn new(body: &CompactFunction, facts: &BodyFacts<'_>) -> Self {
         let (refs, scalars) = body.param_counts();
-        let transport = facts.groups.and_then(|groups| {
-            (!groups.params().is_empty() || groups.result().is_some()).then(|| {
-                Box::new(GroupTransport {
-                    params: groups.params().into(),
-                    param_words: usize::from(groups.param_words()),
-                    result: groups.result(),
-                })
-            })
-        });
-        let inserted = transport
-            .as_ref()
-            .map_or(0, |transport| transport.param_words);
+        let inserted = facts
+            .groups
+            .map_or(0, |groups| usize::from(groups.param_words()));
         let appended = facts.iteration.map_or(0, |plan| plan.locals().len())
             + facts.groups.map_or(0, |g| g.locals().len());
+        let scalar_only = facts
+            .groups
+            .and_then(|groups| groups.params().first())
+            .is_some_and(|shape| !shape.has_root());
         Self {
-            transport,
-            ref_params: if inserted == 0 { refs } else { 0 },
+            ref_params: if scalar_only { 0 } else { refs },
             scalar_params: scalars + inserted,
             inserted,
             original_base: body.scalars.len() + inserted,
@@ -110,7 +137,28 @@ impl FrameLayout {
     }
 
     pub(super) fn project_group(&self, record: &mut PreparedInstruction, action: Action) {
+        // Mixed copies use the low and high halves of the payload for
+        // destination and source reference homes. Keep the original frame
+        // indices, including nonzero bases in the outgoing root window.
+        let roots = |dst: u32, src: u32| dst | (src << 16);
         let (dispatch, lanes, payload) = match action {
+            // A mixed enum's only staged root is consumed exactly once.
+            // Bit 16 identifies a scalar variant, which vacates the root.
+            Action::Make {
+                dst,
+                tag,
+                active,
+                mixed: true,
+                ..
+            } => (
+                Dispatch::MixedMake,
+                [
+                    dst,
+                    if active { record.b() } else { record.a() },
+                    u32::from(tag),
+                ],
+                record.c() | (u32::from(active) << 16),
+            ),
             // GroupMake stores presence in bit zero and a two-word payload
             // in bit one. Only nested active values supply a grouped base.
             Action::Make {
@@ -119,19 +167,70 @@ impl FrameLayout {
                 active,
                 width,
                 base,
+                mixed: false,
             } => (
                 Dispatch::GroupMake,
                 [dst, base.map_or(record.b(), u32::from), u32::from(tag)],
                 u32::from(active) | (u32::from(width == 3) << 1),
             ),
-            Action::Copy { dst, src, width } => {
-                (Dispatch::GroupCopy, [dst, src, u32::from(width)], 0)
-            }
-            Action::Tuple { dst, width } => {
-                (Dispatch::GroupCopy, [dst, record.b(), u32::from(width)], 0)
-            }
+            Action::Copy {
+                dst,
+                src,
+                width,
+                mixed: true,
+            } => (
+                Dispatch::MixedCopy,
+                [dst, src, u32::from(width)],
+                roots(record.a(), record.b()),
+            ),
+            Action::Copy {
+                dst,
+                src,
+                width,
+                mixed: false,
+            } => (Dispatch::GroupCopy, [dst, src, u32::from(width)], 0),
+            Action::Tuple {
+                dst,
+                width,
+                mixed: true,
+            } => (
+                Dispatch::MixedTuple,
+                [dst, record.b(), u32::from(width)],
+                roots(record.c(), record.a()),
+            ),
+            Action::Tuple {
+                dst,
+                width,
+                mixed: false,
+            } => (Dispatch::GroupCopy, [dst, record.b(), u32::from(width)], 0),
             Action::Field { src, dst } => (Dispatch::Word(Opcode::MoveScalar), [dst, src, 0], 0),
-            Action::Stage { offset, src, width } => (
+            Action::RootField { src, dst } => (Dispatch::Word(Opcode::MoveRef), [dst, src, 0], 0),
+            Action::RootPayload {
+                src,
+                root,
+                dst,
+                tag,
+            } => (Dispatch::GroupRoot, [src, dst, u32::from(tag)], root),
+            Action::Stage {
+                offset,
+                src,
+                width,
+                mixed: true,
+            } => (
+                Dispatch::MixedCopy,
+                [
+                    self.locals() as u32 + u32::from(offset),
+                    src,
+                    u32::from(width),
+                ],
+                roots(record.a(), record.b()),
+            ),
+            Action::Stage {
+                offset,
+                src,
+                width,
+                mixed: false,
+            } => (
                 Dispatch::GroupCopy,
                 [
                     self.locals() as u32 + u32::from(offset),
@@ -140,7 +239,9 @@ impl FrameLayout {
                 ],
                 0,
             ),
-            Action::Tag { src, dst, expected } => (
+            Action::Tag {
+                src, dst, expected, ..
+            } => (
                 Dispatch::GroupTag,
                 [src, dst, u32::from(expected.unwrap_or_default())],
                 u32::from(expected.is_some()),
@@ -162,6 +263,7 @@ impl FrameLayout {
                 managed,
                 base,
                 result,
+                keep_refs,
             } => {
                 if split_inputs {
                     record.dispatch = Dispatch::SplitDirect;
@@ -171,10 +273,13 @@ impl FrameLayout {
                 record.group_call(
                     base,
                     result.map(|slot| u16::try_from(slot).expect("verified group destination")),
+                    keep_refs,
                 );
                 return;
             }
-            Action::Return { src } => (Dispatch::ReturnGroup, [src, 0, 0], 0),
+            Action::Return { src, root } => {
+                (Dispatch::ReturnGroup, [src, root.unwrap_or_default(), 0], 0)
+            }
         };
         record.replace_action(dispatch, lanes, payload);
     }

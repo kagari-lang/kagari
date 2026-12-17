@@ -262,7 +262,7 @@ impl BodyLowering<'_> {
             signature.params.push(AbiParam::new(abi::scalar_type(ty)?));
             inputs.push(value);
         }
-        if matches!(site.result, JitSlot::Group(_)) {
+        if matches!(site.result, JitSlot::Group(..)) {
             signature.params.push(AbiParam::new(self.pointer));
             inputs.push(self.result_address(site.result));
         }
@@ -543,22 +543,35 @@ impl BodyLowering<'_> {
             self.builder.ins().jump(done, &[]);
         }
         self.builder.switch_to_block(done);
-        self.commit_machine_result(result, bits)?;
+        self.commit_machine_root(result, bits)?;
+        self.commit_machine_scalars(result, bits)?;
         self.retire_staged()
     }
 
-    // A group always lives in this caller's native stack area. A published
-    // root instead arrives through Runtime, using the refreshed root bank.
-    fn commit_machine_result(
+    // Only a private success carries a live root in the result register.
+    // A published child commits its root through Runtime instead.
+    fn commit_machine_root(
+        &mut self,
+        result: JitSlot,
+        bits: ir::Value,
+    ) -> Result<(), BackendCompileError> {
+        if let JitSlot::Root(dst) | JitSlot::Group(_, Some(dst)) = result {
+            self.store_root(dst, bits)?;
+        }
+        Ok(())
+    }
+
+    // Grouped scalar words stay in the caller's disjoint stack area
+    // through both private and published returns.
+    fn commit_machine_scalars(
         &mut self,
         result: JitSlot,
         bits: ir::Value,
     ) -> Result<(), BackendCompileError> {
         match result {
-            JitSlot::Empty => Ok(()),
+            JitSlot::Empty | JitSlot::Root(_) => Ok(()),
             JitSlot::Scalar(dst) => self.write_bits(dst, bits),
-            JitSlot::Root(dst) => self.store_root(dst, bits),
-            JitSlot::Group(_) => {
+            JitSlot::Group(..) => {
                 let out = self.result_address(result);
                 self.load_result(result, out)
             }
@@ -586,7 +599,7 @@ impl BodyLowering<'_> {
         } else {
             // Private machine edges run on 64-bit targets only. finish
             // borrows this address synchronously, on success alone.
-            let success = if matches!(site.result, JitSlot::Group(_)) {
+            let success = if matches!(site.result, JitSlot::Group(..)) {
                 self.result_address(site.result)
             } else {
                 self.builder.ins().iconst(types::I64, 0)
@@ -600,9 +613,7 @@ impl BodyLowering<'_> {
 
         self.builder.switch_to_block(ordinary);
         // Only this edge guarantees the caller root base is still live.
-        if let JitSlot::Root(dst) = site.result {
-            self.store_root(dst, bits)?;
-        }
+        self.commit_machine_root(site.result, bits)?;
         // A core can defer the entire suffix until a stateful transfer
         // or its C adapter. A standalone entry has no adapter.
         if !self.private_outgoing {
@@ -610,10 +621,7 @@ impl BodyLowering<'_> {
         }
         self.builder.ins().jump(completed, &[]);
         self.builder.switch_to_block(completed);
-        if !matches!(site.result, JitSlot::Root(_)) {
-            self.commit_machine_result(site.result, bits)?;
-        }
-        Ok(())
+        self.commit_machine_scalars(site.result, bits)
     }
 
     fn count_child(&mut self) {

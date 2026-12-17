@@ -132,6 +132,60 @@ Lkg_group_payload:
     stp x12, x13, [x10]
     kg_next
 
+// Only a checked struct can occupy a mixed reference component.
+// The sole staged reference is distinct from every local destination.
+Lkg_mixed_make:
+    kg_abc
+    ldrh w12, [x1]
+    ldrh w13, [x1, #2]
+    add x9, x2, x9, lsl #3
+    cbz w13, 1f
+    ldr x14, [x2, x10, lsl #3]
+    stp x11, x14, [x9]
+    str xzr, [x3, x12, lsl #3]
+    kg_next
+1:  ldr x14, [x3, x10, lsl #3]
+    stp x11, xzr, [x9]
+    str x14, [x3, x12, lsl #3]
+    str xzr, [x3, x10, lsl #3]
+    kg_next
+
+Lkg_mixed_tuple:
+    kg_ab
+    ldrh w12, [x1]
+    ldrh w13, [x1, #2]
+    ldr x14, [x3, x13, lsl #3]
+    ldr x15, [x2, x10, lsl #3]
+    str x14, [x3, x12, lsl #3]
+    str x15, [x2, x9, lsl #3]
+    str xzr, [x3, x13, lsl #3]
+    kg_next
+
+Lkg_mixed_copy:
+    kg_abc
+    ldrh w12, [x1]
+    ldrh w13, [x1, #2]
+    ldr x14, [x3, x13, lsl #3]
+    ldr x15, [x2, x10, lsl #3]
+    tbz w11, #1, 1f
+    add x10, x10, #1
+    add x11, x9, #1
+    ldr x16, [x2, x10, lsl #3]
+    str x16, [x2, x11, lsl #3]
+1:  str x14, [x3, x12, lsl #3]
+    str x15, [x2, x9, lsl #3]
+    kg_next
+
+Lkg_group_root:
+    kg_abc
+    ldr x12, [x2, x9, lsl #3]
+    cmp x12, x11
+    b.ne Lkg_stop
+    ldrh w13, [x1]
+    ldr x14, [x3, x13, lsl #3]
+    str x14, [x3, x10, lsl #3]
+    kg_next
+
 Lkg_constant:
     ldrh w9, [x1, #4]
     ldr w10, [x1]

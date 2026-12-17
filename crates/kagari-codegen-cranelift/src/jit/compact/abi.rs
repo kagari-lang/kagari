@@ -197,7 +197,7 @@ pub(super) fn credit(builder: &mut FunctionBuilder, ctx: ir::Value) -> ir::Value
     )
 }
 
-/// Only public C entries have the extra word for the completed width.
+/// Only public C entries have the extra word for the completed shape.
 /// All group stores precede this marker and the final PC publication.
 pub(super) fn publish(
     b: &mut FunctionBuilder,
@@ -207,12 +207,12 @@ pub(super) fn publish(
     body: &JitBody,
 ) {
     if let Some(group) = body.group_result {
-        let width = b.ins().iconst(types::I64, group.width() as i64);
+        let marker = b.ins().iconst(types::I64, group.marker() as i64);
         b.ins().store(
             MemFlagsData::trusted(),
-            width,
+            marker,
             out,
-            (group.width() * size_of::<u64>()) as i32,
+            (group.words.width() * size_of::<u64>()) as i32,
         );
     }
     b.ins().store(
@@ -356,7 +356,9 @@ pub(super) fn adapter(
     let mut pc = code;
     if matches!(result, Some(JitSlot::Scalar(_))) {
         b.ins().store(MemFlagsData::trusted(), bits, out, 0);
-    } else if !core.framed() && matches!(result, Some(JitSlot::Root(_))) {
+    } else if !core.framed()
+        && matches!(result, Some(JitSlot::Root(_) | JitSlot::Group(_, Some(_))))
+    {
         let base = root_bank(&mut b, ctx);
         let home = b.ins().uextend(types::I64, high);
         let offset = b.ins().ishl_imm_u(home, 3);

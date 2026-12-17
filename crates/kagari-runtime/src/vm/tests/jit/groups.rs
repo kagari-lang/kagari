@@ -3,13 +3,14 @@ use kagari_bytecode::word::{Opcode, Operands, ResultSlot};
 use kagari_exec::{abi::representation::SlotType, ids::FunctionRef};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
-use super::assert_vm_idle;
+use super::{assert_vm_idle, function};
 use crate::{
     code::{
         StagedProgram,
         tests::{add_body, emit, empty_product, verify},
     },
-    vm::{Fault, RuntimeLimits, Value, Vm, call::ScriptCall},
+    heap::GcSlot,
+    vm::{Fault, RuntimeLimits, Value, Vm, call::ScriptCall, tests::compile},
 };
 
 #[test]
@@ -136,4 +137,94 @@ fn check_reply(values: &[i32], valid: [u64; 4], wrong_width: [u64; 4]) {
         );
     });
     assert_vm_idle(&vm, 0);
+}
+
+#[test]
+fn native_mixed_return_checks_tag_and_root_before_committing_either_bank() {
+    let cancel = CancellationToken::default();
+    let product = compile(include_str!(
+        "../../../../tests/fixtures/compact-group-root-return.kgr"
+    ));
+    let (caller, read) = function(&product, "read");
+    let (callee, choose) = function(&product, "choose");
+    let site = |body, opcode| {
+        product
+            .instructions(body)
+            .unwrap()
+            .iter()
+            .find(|op| op.opcode == opcode)
+            .unwrap()
+            .start_pc
+    };
+    let call_pc = site(caller, Opcode::CallDirect);
+    let return_pc = site(callee, Opcode::ReturnRef);
+    let staged = StagedProgram::link(product, &cancel).unwrap();
+    let [entry, target] = [read, choose].map(|id| staged.function_ref(&id).unwrap());
+    let banks = staged.image.function(entry).unwrap().bank_extents;
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    assert!(matches!(
+        vm.run(entry, &[], &cancel).unwrap(),
+        Value::Scalar(37)
+    ));
+    for active in [true, false] {
+        vm.with_execution(banks, &cancel, |execution| {
+            execution.enter(entry, &[]).unwrap();
+            let parent = execution.image.function(entry).unwrap();
+            let caller = execution.publish_pc(parent.exec_pc(call_pc));
+            let call = parent.instruction(call_pc);
+            let result = call.direct_result().unwrap();
+            let ResultSlot::Scalar(first) = result else {
+                panic!("expected a mixed destination");
+            };
+            let dest = parent.result_root(first).unwrap();
+            let first = first as usize;
+            let epoch = execution.image.epoch();
+            // SAFETY: both actors have one integer field and no edges.
+            // No collection intervenes before their publication.
+            let old = unsafe { execution.heap.alloc_struct(epoch, &[], &[19]) }.unwrap();
+            execution.scratch.refs[dest] = old;
+            execution.scratch.scalars[first..first + 2].fill(99);
+            let target = ScriptCall::direct(execution.image, target, false).unwrap();
+            let body = target.body;
+            let child = execution
+                .admit_script_call(
+                    execution.call_handoff(caller, [call.a(), call.b()]),
+                    target,
+                    result,
+                    false,
+                )
+                .unwrap();
+            let source = child.ref_base as usize + body.instruction(return_pc).b() as usize;
+            let new = unsafe { execution.heap.alloc_struct(epoch, &[], &[37]) }.unwrap();
+            let wrong = execution.heap.alloc_leaf(0, &[37]).unwrap();
+            for (root, reply) in [
+                (GcSlot::NULL, [1, 0, 6, 0]),
+                (new, [0, 37, 6, 0]),
+                (new, [1, 37, 6, 0]),
+                (new, [1, 0, 2, 0]),
+                (wrong, [1, 0, 6, 0]),
+            ] {
+                execution.scratch.refs[source] = root;
+                assert!(matches!(
+                    execution.return_from_jit(body, return_pc, reply),
+                    Err(Fault::InvalidEntry)
+                ));
+                assert_eq!(execution.scratch.frames.as_slice(), &[caller, child]);
+                assert_eq!(execution.scratch.refs[dest], old);
+                assert_eq!(&execution.scratch.scalars[first..first + 2], &[99; 2]);
+            }
+            let (root, reply) = if active {
+                (new, [1, 0, 6, 0])
+            } else {
+                (GcSlot::NULL, [0, 37, 6, 0])
+            };
+            execution.scratch.refs[source] = root;
+            let returned = execution.return_from_jit(body, return_pc, reply).unwrap();
+            let completed = *execution.scratch.frames.last().unwrap();
+            execution.return_to_caller(completed, returned).unwrap();
+            assert_eq!(execution.scratch.refs[dest], root);
+            assert_eq!(&execution.scratch.scalars[first..first + 2], &reply[..2]);
+        });
+        assert_vm_idle(&vm, 0);
+    }
 }

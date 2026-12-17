@@ -182,5 +182,9 @@ unsafe extern "C" fn run(
         GroupCopy => group_copy,
         GroupTag => group_tag,
         GroupPayload => group_payload,
+        MixedMake => mixed_make,
+        MixedTuple => mixed_tuple,
+        MixedCopy => mixed_copy,
+        GroupRoot => group_root,
     }
 }

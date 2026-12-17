@@ -383,7 +383,7 @@ impl BodyLowering<'_> {
             .calls
             .result
             .get_or_insert_with(|| stack_words(&mut self.builder, 1));
-        if let JitSlot::Group(ids) = result {
+        if let JitSlot::Group(ids, _) = result {
             let size = &mut self.builder.func.sized_stack_slots[slot].size;
             *size = (*size).max((ids.width() * SCALAR_BYTES) as u32);
         }
@@ -402,7 +402,7 @@ impl BodyLowering<'_> {
                 let bits = self.builder.ins().load(types::I64, flags, out, 0);
                 self.write_bits(dst, bits)?;
             }
-            JitSlot::Group(ids) => {
+            JitSlot::Group(ids, _) => {
                 self.flow.group_types(ids)?;
                 for (index, &dst) in ids.as_slice().iter().enumerate() {
                     let bits = self.builder.ins().load(

@@ -1,4 +1,4 @@
-//! Transfer positive branch facts across all inputs of a checked SSA block.
+//! Transfer branch facts across all inputs of a checked SSA block.
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     jit::{
@@ -134,7 +134,11 @@ impl Guards {
     pub fn effect(&self, op: &JitInstruction) -> NativeEffect {
         if let JitInstruction::Enum {
             pc,
-            operation: EnumOp::Scalar { .. } | EnumOp::Direct { .. } | EnumOp::PairPayload { .. },
+            operation:
+                EnumOp::Scalar { .. }
+                | EnumOp::Direct { .. }
+                | EnumOp::PairPayload { .. }
+                | EnumOp::GroupRoot { .. },
             ..
         } = op
             && self.selected(*pc)
@@ -164,6 +168,7 @@ impl Guards {
                             EnumOp::Scalar { .. }
                             | EnumOp::Direct { .. }
                             | EnumOp::PairPayload { .. }
+                            | EnumOp::GroupRoot { .. }
                             | EnumOp::Tag {
                                 expected: Some(_), ..
                             },
@@ -244,6 +249,28 @@ impl Guards {
                         .insert(site.pc, Proof::Branch(VariantBranch { tag, condition: id }));
                 }
                 edges.push_back((from, 0, yes, guard));
+                // Only a closed binary domain proves the complementary
+                // ordinal. Keep the edge identity even at a shared target.
+                if let JitInstruction::Enum {
+                    operation:
+                        EnumOp::PairTag {
+                            binary: true,
+                            expected: Some(tag @ (0 | 1)),
+                            ..
+                        },
+                    ..
+                } = **test
+                {
+                    edges.push_back((
+                        from,
+                        1,
+                        no,
+                        Guard {
+                            fact: Fact::Scalar(tag ^ 1),
+                            ..guard
+                        },
+                    ));
+                }
             } else if let Some((to, guard)) =
                 Guard::counted_edge(&block.terminator, body.overflow, &defs)
             {
@@ -485,6 +512,7 @@ impl Guard {
                     EnumOp::PairTag {
                         receiver,
                         expected: Some(tag),
+                        ..
                     },
                 ..
             } => Some(Self {
@@ -517,7 +545,9 @@ impl Guard {
 
     fn selects(self, op: EnumOp) -> bool {
         match op {
-            EnumOp::Scalar { receiver, tag } | EnumOp::PairPayload { receiver, tag, .. } => {
+            EnumOp::Scalar { receiver, tag }
+            | EnumOp::PairPayload { receiver, tag, .. }
+            | EnumOp::GroupRoot { receiver, tag, .. } => {
                 self.subject == receiver && self.fact == Fact::Scalar(tag)
             }
             EnumOp::Direct { receiver } => self.subject == receiver && self.fact == Fact::Direct,
@@ -717,6 +747,49 @@ mod tests {
         body.blocks[0].instructions[0] = tag(0, 5, storage, 1);
         body.blocks[1].instructions[1] = tag(1, 7, storage, 1);
         assert_eq!(effect(&body), NativeEffect::Local);
+
+        // A mixed group is guarded by its scalar tag, even though the
+        // projected value occupies a separate root home.
+        let group = |receiver, dst, tag| JitInstruction::Enum {
+            pc: dst as usize,
+            dst,
+            operation: EnumOp::PairTag {
+                binary: true,
+                receiver,
+                expected: Some(tag),
+            },
+        };
+        body.blocks[0].instructions[0] = group(0, 5, 1);
+        body.blocks[1].instructions = vec![
+            read(EnumOp::GroupRoot {
+                receiver: 8,
+                payload: 9,
+                tag: 1,
+            }),
+            group(1, 7, 1),
+        ];
+        assert_eq!(effect(&body), NativeEffect::Local);
+        body.blocks[1].instructions[1] = group(3, 7, 1);
+        assert_eq!(effect(&body), NativeEffect::Runtime);
+
+        // Test the opposite tag on the backedge and take its false arm.
+        // A third alternative removes the proof at the same join.
+        body.blocks[1].instructions[1] = group(1, 7, 0);
+        body.blocks[1].terminator = ScalarTerminator::Branch {
+            condition: ScalarCondition::Truthy(7),
+            yes: 3,
+            no: 2,
+        };
+        assert_eq!(effect(&body), NativeEffect::Local);
+        let JitInstruction::Enum {
+            operation: EnumOp::PairTag { binary, .. },
+            ..
+        } = &mut body.blocks[1].instructions[1]
+        else {
+            unreachable!()
+        };
+        *binary = false;
+        assert_eq!(effect(&body), NativeEffect::Runtime);
     }
 
     #[test]

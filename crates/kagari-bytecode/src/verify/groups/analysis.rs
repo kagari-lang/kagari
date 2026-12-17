@@ -47,7 +47,9 @@ pub(super) fn analyze(
         cancel.check()?;
         for layout in &module.enumerations {
             cancel.check()?;
-            if let Some(shape) = WideEnum::derive(layout, cancel)? {
+            if let Some(shape) = GroupLayout::mixed_enum(layout) {
+                layouts.insert((&layout.declaration, layout.arguments.as_slice()), shape);
+            } else if let Some(shape) = WideEnum::derive(layout, cancel)? {
                 layouts.insert(
                     (&layout.declaration, layout.arguments.as_slice()),
                     GroupLayout::Enum(shape),
@@ -122,7 +124,14 @@ pub(super) fn analyze(
             {
                 let count = program.flow(id).inputs[0] as usize;
                 let sig = &mut signatures[index];
-                if count != 0 && !shapes.is_empty() && shapes[..count].iter().all(Option::is_some) {
+                // Retain the complete root bank or remove it. Combining the
+                // two conventions would require a permutation at entry.
+                if count != 0
+                    && let Some(Some(first)) = shapes.first()
+                    && shapes[..count]
+                        .iter()
+                        .all(|s| s.is_some_and(|shape| shape.has_root() == first.has_root()))
+                {
                     sig.params = graph.node();
                 }
                 if let Some(layout) = shape(&body.signature.result) {
@@ -216,7 +225,12 @@ fn discover(
                         site.value = node;
                     }
                 }
-                _ => frame.local(flow, i, code[i].opcode, staged != Some(0), graph),
+                _ => {
+                    let can_construct = staged == Some(0)
+                        || (staged == Some(1)
+                            && frame.mixed_constructor(flow, &code[range.start..=i], i));
+                    frame.local(flow, i, code[i].opcode, can_construct, graph);
+                }
             }
             match op.outgoing {
                 Outgoing::Move(Slot::Root(_)) => staged = staged.map(|n| n + 1),
@@ -285,12 +299,56 @@ impl Frame {
         self.shapes.get(slot as usize).is_some_and(Option::is_some)
     }
 
+    fn mixed(&self, slot: usize) -> bool {
+        self.shapes
+            .get(slot)
+            .copied()
+            .flatten()
+            .is_some_and(GroupLayout::has_root)
+    }
+
+    // A complete adjacent snapshot lets native projection consume the frozen
+    // root without a physical store. No intervening transfer or overwrite can
+    // invalidate its definition. The caller checked there is one staged root.
+    fn mixed_constructor(
+        &self,
+        flow: &VerifiedFlow,
+        block: &[DecodedInstruction],
+        i: usize,
+    ) -> bool {
+        let (inst, prior) = block.split_last().expect("current operation");
+        let dst = match inst.operands {
+            Operands::Construct {
+                dst,
+                variant: Some(_),
+                ..
+            }
+            | Operands::MakeTuple { dst, .. } => dst,
+            _ => return false,
+        };
+        if !self.mixed(dst as usize) {
+            return false;
+        }
+        let Outgoing::Consume { id, .. } = flow.operands.operations[i].outgoing else {
+            return false;
+        };
+        let (window, inputs) = flow.operands.window(id);
+        if window.counts[0] != 1 || prior.len() < inputs.len() {
+            return false;
+        }
+        let moves = &prior[prior.len() - inputs.len()..];
+        moves
+            .iter()
+            .all(|op| matches!(op.opcode, Opcode::MoveToOutRef | Opcode::MoveToOutScalar))
+            && moves.iter().any(|op| op.opcode == Opcode::MoveToOutRef)
+    }
+
     fn local(
         &mut self,
         flow: &VerifiedFlow,
         i: usize,
         opcode: Opcode,
-        staged: bool,
+        can_construct: bool,
         graph: &mut Components,
     ) {
         let op = &flow.operands.operations[i];
@@ -301,15 +359,26 @@ impl Frame {
             | Opcode::EnumTag
             | Opcode::GetEnumPayloadRef
             | Opcode::GetEnumPayloadScalar
-            | Opcode::GetTupleFieldScalar => true,
-            Opcode::MakeEnum | Opcode::MakeTuple => !staged,
+            | Opcode::GetTupleFieldScalar
+            | Opcode::GetTupleFieldRef => true,
+            Opcode::MakeEnum | Opcode::MakeTuple => can_construct,
             Opcode::ReturnRef => self.signature.result != EXTERNAL,
             _ => false,
         };
         if !supported {
             return;
         }
-        let mut refs = roots::reads(op).chain(roots::writes(op)).peekable();
+        // The ordinary struct destination of a mixed projection is
+        // not itself part of the aggregate's representation component.
+        let mixed_projection =
+            matches!(opcode, Opcode::GetEnumPayloadRef | Opcode::GetTupleFieldRef)
+                && roots::reads(op).any(|s| self.mixed(s));
+        if opcode == Opcode::GetTupleFieldRef && !mixed_projection {
+            return;
+        }
+        let mut refs = roots::reads(op)
+            .chain(roots::writes(op).filter(|_| !mixed_projection))
+            .peekable();
         if refs.peek().is_none() || !refs.all(|slot| self.eligible(slot as u32)) {
             if return_value {
                 graph.join(self.signature.result, EXTERNAL);
@@ -363,6 +432,7 @@ impl Frame {
         // Stages may appear in a different order from the declared inputs.
         // Compute the physical prefix in reference-bank order only after
         // checking that the snapshot is a permutation of the whole window.
+        let mut keep_refs = false;
         let mut moves = vec![(0, 0); refs];
         let mut offset = 0;
         for (ordinal, inst) in code[start..call].iter().enumerate() {
@@ -375,10 +445,9 @@ impl Frame {
                     if self.eligible(b) && (a.wrapping_sub(ref_base) as usize) < refs =>
                 {
                     let relative = (a - ref_base) as usize;
-                    moves[relative] = (
-                        ordinal + start,
-                        self.shapes[b as usize].expect("eligible argument").width(),
-                    );
+                    let shape = self.shapes[b as usize].expect("eligible argument");
+                    keep_refs = shape.has_root();
+                    moves[relative] = (ordinal + start, shape.width());
                     relative
                 }
                 Opcode::MoveToOutScalar if (a.wrapping_sub(scalar_base) as usize) < scalars => {
@@ -412,6 +481,7 @@ impl Frame {
             next += width;
         }
         let site = self.sites.entry(call).or_default();
+        site.keep_refs = keep_refs;
         site.arguments = params;
         site.window_start = offset;
         site.offset = next;

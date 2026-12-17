@@ -25,6 +25,19 @@ use crate::{
     roots,
 };
 
+/// Native result contract independent of the physical homes in either body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupResult {
+    pub words: ScalarGroup<ValueType>,
+    pub root: bool,
+}
+
+impl GroupResult {
+    pub fn marker(self) -> u64 {
+        self.words.marker(self.root)
+    }
+}
+
 /// One projected synchronous body. Every root read requires initialized storage.
 /// In each bank ingress contains captures followed by parameters.
 /// Runtime owns physical roots. Unframed private leaves may keep
@@ -33,7 +46,7 @@ use crate::{
 pub struct JitBody {
     /// Declared scalar carriers for a grouped result, even when every
     /// reachable path traps. A scalar, root or unit uses no result group.
-    pub group_result: Option<ScalarGroup<ValueType>>,
+    pub group_result: Option<GroupResult>,
     /// Adopted binding index for a private export, if eligible. Named
     /// functions use their stable slot. Exact methods follow that prefix.
     pub export_leaf: Option<u32>,
@@ -294,6 +307,10 @@ pub enum JitInstruction {
         dst: u32,
         src: u32,
     },
+    /// Define the inactive reference of a by-value enum.
+    ClearRoot {
+        dst: u32,
+    },
     /// Publish a reference definition to an absolute outgoing root slot.
     StageRoot {
         dst: u32,
@@ -372,6 +389,7 @@ impl JitInstruction {
                 ..
             }
             | Self::CopyRoot { .. }
+            | Self::ClearRoot { .. }
             | Self::Equal { text: false, .. }
             | Self::Constant { .. }
             | Self::Copy { .. }
@@ -392,7 +410,10 @@ impl JitInstruction {
             },
             Self::Enum {
                 operation:
-                    EnumOp::Scalar { .. } | EnumOp::Direct { .. } | EnumOp::PairPayload { .. },
+                    EnumOp::Scalar { .. }
+                    | EnumOp::Direct { .. }
+                    | EnumOp::PairPayload { .. }
+                    | EnumOp::GroupRoot { .. },
                 ..
             }
             | Self::Equal { .. }
@@ -530,7 +551,7 @@ pub struct ClosureInputs {
 pub enum JitSlot {
     /// A complete ordered result. Physical homes are adjacent, SSA names
     /// are independent after renaming and control-flow joins.
-    Group(ScalarGroup<u32>),
+    Group(ScalarGroup<u32>, Option<u32>),
     Empty,
     Scalar(u32),
     Root(u32),
@@ -624,7 +645,7 @@ impl CallSite {
     pub fn scalar_result(self) -> Option<u32> {
         match self.result {
             JitSlot::Scalar(slot) => Some(slot),
-            JitSlot::Empty | JitSlot::Root(_) | JitSlot::Group(_) => None,
+            JitSlot::Empty | JitSlot::Root(_) | JitSlot::Group(..) => None,
         }
     }
 }
@@ -740,10 +761,18 @@ pub enum EnumPayload {
 pub enum EnumOp {
     /// Inspect a scalar ordinal without loading managed storage.
     PairTag {
+        /// Verification limits this ordinal to zero and one.
+        binary: bool,
         receiver: u32,
         expected: Option<u16>,
     },
-    /// Guard the scalar ordinal before reading the full-width field.
+    /// Guard the scalar ordinal before projecting the active root.
+    GroupRoot {
+        receiver: u32,
+        payload: u32,
+        tag: u16,
+    },
+    /// Guard the scalar ordinal before reading the scalar field.
     PairPayload {
         receiver: u32,
         payload: u32,
@@ -1137,8 +1166,8 @@ pub const JIT_STATUS_TAIL: i32 = 7;
 /// in the caller's image determines the argument and result widths, even
 /// if the selected implementation uses a different transport.
 /// The answer is a disjoint, aligned stack area with one u64 per
-/// [JitSlot::Group] component or one otherwise. Success writes the scalar
-/// or complete group in order. Unit, reference, failure and
+/// scalar in [JitSlot::Group] or one otherwise. Success writes the scalar
+/// components in order. Any root stays in the caller's destination. Unit, reference, failure and
 /// [JIT_STATUS_TAIL] leave the area untouched. The helper may grow Scratch
 /// but must neither retain the pointers nor unwind.
 pub type JitCallFn = unsafe extern "C" fn(*mut c_void, usize, *const u64, *mut u64) -> i32;
@@ -1381,8 +1410,8 @@ extern "C" fn rem_f64(lhs: f64, rhs: f64) -> f64 {
 /// its ingress prefix before a nested call can relocate that bank.
 /// The disjoint, aligned output holds n + 1 consecutive u64 words for
 /// a [JitBody::group_result] of width n and one word otherwise. Success
-/// writes the scalar or all n components followed by n as a completion
-/// marker. Only then does the entry set [JitVmCtx::return_pc] to
+/// writes the scalar or all n components and any root before publishing
+/// [GroupResult::marker] in the final word. Only then does the entry set [JitVmCtx::return_pc] to
 /// the exact Compact return word without invoking a return helper.
 /// Unit, managed references and nonzero statuses leave the output untouched.
 /// The entry may neither retain the pointers nor unwind.

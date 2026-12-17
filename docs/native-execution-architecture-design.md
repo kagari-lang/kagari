@@ -6571,8 +6571,11 @@ concurrent builds or tracing. Keep historical Windows results separate.
    keep 150,009 private calls off, with zero wrappers. The unchanged
    pair VM control recovered from 1.236 to 1.012.
    [Nested scalar enums](value-layout-design.md#vl2-nested-scalar-enums-2026-12-17)
-   remove both wrappers with a 1.007 pair VM control. VL2 still owns
-   mixed values, propagation residuals and boundary checks.
+   remove both wrappers with a 1.007 pair VM control.
+   [Rooted fields](value-layout-design.md#vl2-rooted-fields-2026-12-17)
+   remove both transient wrappers and the game's 50,003 residual
+   interface calls. P0 retains the 1.225 mixed hand-CLIF gap and
+   root placement review. VL2 retains propagation and boundary checks.
 6. **P1 — [expansion policy](#na05-c-jit-inline-budget-allocation).**
    Measure the work saved over the surviving route. Compare ordering at
    128 before varying the cap. Keep the current policy if no candidate

@@ -541,6 +541,10 @@ impl<'a> BodyLowering<'a> {
                 transfer,
                 ..
             } => self.field(pc, receiver, layout, transfer)?,
+            JitInstruction::ClearRoot { dst } => {
+                let vacant = self.builder.ins().iconst(self.pointer, 0);
+                self.store_root(dst, vacant)?;
+            }
             JitInstruction::CopyRoot { dst, src } => self.copy_root(dst, src)?,
             JitInstruction::StageRoot { dst, src } => self.stage_copy(dst, src)?,
             JitInstruction::Call(site) => self.ordinary_call(site, cancel)?,
@@ -968,7 +972,7 @@ impl<'a> BodyLowering<'a> {
     fn return_value(&mut self, pc: usize, slot: JitSlot) -> Result<(), BackendCompileError> {
         self.publish_roots(pc)?;
         self.flow.check_group(slot, self.flow.body.group_result)?;
-        if let JitSlot::Group(ids) = slot {
+        if let JitSlot::Group(ids, _) = slot {
             let out = self
                 .group_out
                 .ok_or_else(|| internal_error("missing group result address"))?;
@@ -996,9 +1000,11 @@ impl<'a> BodyLowering<'a> {
         } else {
             let mut control = pc as i64;
             let bits = match slot {
-                JitSlot::Empty | JitSlot::Group(_) => self.builder.ins().iconst(types::I64, 0),
+                JitSlot::Empty | JitSlot::Group(_, None) => {
+                    self.builder.ins().iconst(types::I64, 0)
+                }
                 JitSlot::Scalar(src) => self.read_bits(src)?,
-                JitSlot::Root(src) => {
+                JitSlot::Root(src) | JitSlot::Group(_, Some(src)) => {
                     let home = self.flow.root(src)?;
                     if self.root_base.is_none() {
                         // The C adapter alone needs the physical destination.

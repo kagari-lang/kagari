@@ -518,7 +518,15 @@ fn linked_tuple_entries_publish_only_the_declared_reply_on_success() {
         include_str!("../../../tests/fixtures/jit-calls.kgr"),
         &cancel,
     );
-    let [make, translate] = ["coordinates", "translate"].map(|name| {
+    let [make, translate, snapshot, outcome, mixed, nested] = [
+        "coordinates",
+        "translate",
+        "snapshot",
+        "outcome",
+        "mixed",
+        "nested",
+    ]
+    .map(|name| {
         verified
             .program()
             .functions
@@ -526,7 +534,7 @@ fn linked_tuple_entries_publish_only_the_declared_reply_on_success() {
             .position(|f| f.identity.declaration.name() == Some(name))
             .unwrap()
     });
-    // Only an installed projection can select transient scalar groups.
+    // Only an installed projection can select transient groups.
     let (parts, mut bodies) = verified
         .prepare_for_link::<_, Cancelled>(
             false,
@@ -537,41 +545,104 @@ fn linked_tuple_entries_publish_only_the_declared_reply_on_success() {
             |linked| Ok(project_image(linked, CallPolicy::Canonical, &cancel).unwrap()),
         )
         .unwrap();
+    // Use the exact specialization called by nested, irrespective of
+    // how many other instantiations of identity are linked.
+    let packet = parts.decoded[nested]
+        .iter()
+        .find_map(|op| match op.operands {
+            Operands::CallDirect { target, .. } => Some(target as usize),
+            _ => None,
+        })
+        .unwrap();
+    let selected = [make, translate, snapshot, outcome, packet, mixed, nested];
     for (id, body) in bodies.iter_mut().enumerate() {
-        if id != make && id != translate {
+        if !selected.contains(&id) {
             *body = None;
         }
     }
     let module = emit_ir(&bodies, Unsupported::Reject, &cancel).unwrap();
+    // Include the consumers to check both payload projections in LLVM.
+    assert!(selected.iter().all(|&id| module.selected[id]));
     let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
     let (library, _, _) = windows::compile(dir.path(), &module, &cancel);
-    let invoke = |id: usize, args: &[u64]| {
+    let mut markers = [0u64; 2];
+    let [player, stale] = markers
+        .each_mut()
+        .map(|word| ptr::from_mut(word).cast::<c_void>());
+    let invoke = |id: usize, args: &[u64], input: Option<*mut c_void>| {
         let body = bodies[id].as_ref().unwrap();
         assert_eq!(body.param_count, args.len());
+        assert_eq!(body.ref_count, usize::from(input.is_some()));
         let mut storage = Storage::new(body);
         storage.scalars[..args.len()].copy_from_slice(args);
-        // SAFETY: these verified leaves have scalar-only inputs and use
-        // no calls or heap accesses. The reply holds three words and width.
-        unsafe {
+        storage.roots.fill(stale);
+        if let Some(root) = input {
+            storage.roots[0] = root;
+        }
+        // SAFETY: these verified leaves only move opaque roots. Neither
+        // consumer with calls or heap accesses is invoked here.
+        let result = unsafe {
             let entry = library
                 .get::<JitEntryFn>(symbol(id as u32).as_bytes())
                 .unwrap();
             storage.run_leaf(*entry)
-        }
+        };
+        (result, storage.roots)
     };
-    for (id, args, expected) in [
-        (make, &[41][..], [41, 42, 1, 3]),
-        (translate, &[41, 42, 1][..], [42, 41, 2, UNTOUCHED]),
+    let negative = (-42i32) as u64;
+    for (id, args, input, expected, returned) in [
+        (make, &[41][..], None, [41, 42, 1, 3], None),
+        (
+            translate,
+            &[41, 42, 1][..],
+            None,
+            [42, 41, 2, UNTOUCHED],
+            None,
+        ),
+        (
+            packet,
+            &[0, 0, u64::MAX][..],
+            None,
+            [0, 0, u64::MAX, 3],
+            None,
+        ),
+        (
+            snapshot,
+            &[negative][..],
+            Some(player),
+            [negative, 5, UNTOUCHED, UNTOUCHED],
+            Some(player),
+        ),
+        (
+            outcome,
+            &[negative][..],
+            Some(player),
+            [0, negative, 6, UNTOUCHED],
+            Some(ptr::null_mut()),
+        ),
+        (
+            outcome,
+            &[1][..],
+            Some(player),
+            [1, 0, 6, UNTOUCHED],
+            Some(player),
+        ),
     ] {
-        let (status, words, pc) = invoke(id, args);
+        let ((status, words, pc), roots) = invoke(id, args, input);
         assert_eq!((status, words), (JIT_STATUS_OK, expected));
-        assert!(
-            parts.decoded[id]
-                .iter()
-                .any(|op| op.opcode == Opcode::ReturnRef && op.start_pc == pc)
-        );
+        let op = parts.decoded[id]
+            .iter()
+            .find(|op| op.start_pc == pc)
+            .unwrap();
+        assert_eq!(op.opcode, Opcode::ReturnRef);
+        if let Some(expected) = returned {
+            let Operands::A { a } = op.operands else {
+                panic!("reference result")
+            };
+            assert_eq!(roots[a as usize], expected);
+        }
     }
-    let (status, words, pc) = invoke(make, &[i32::MAX as u64]);
+    let ((status, words, pc), _) = invoke(make, &[i32::MAX as u64], None);
     let op = parts.decoded[make]
         .iter()
         .find(|op| op.opcode == Opcode::AddI32Imm)

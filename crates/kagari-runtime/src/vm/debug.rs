@@ -20,6 +20,7 @@ use crate::{
 
 use super::{
     CallFrame, Execution, ExecutionError, Fault, Location, TypedRoot, Value, driver::TaskHandle,
+    group::GroupValue,
 };
 
 pub(crate) type Observer<'a> = dyn FnMut(&mut DebugPoint<'_, '_>) + 'a;
@@ -132,9 +133,18 @@ impl DebugPoint<'_, '_> {
         let ty = binding.ty.clone();
         if let Some((home, shape)) = binding.group {
             let base = frame.scalar_base as usize + usize::from(home);
-            let words = shape
-                .read(&self.execution.scratch.scalars[base..])
-                .ok_or(Fault::InvalidAggregateLayout)?;
+            let words = GroupValue::read(shape, &self.execution.scratch.scalars[base..], || {
+                self.execution.scratch.refs[frame.ref_base as usize + slot]
+            })
+            .ok_or(Fault::InvalidAggregateLayout)?;
+            if let Some(root) = words.root()
+                && !root.is_null()
+                && !self
+                    .execution
+                    .check_parkable(slice::from_ref(&root), true)?
+            {
+                return Ok(WatchValue::UNAVAILABLE);
+            }
             // The observer sees a published frame. Only the requested
             // snapshot needs a managed value and an actor-owned lease.
             let value = self.execution.box_group(shape, words)?;

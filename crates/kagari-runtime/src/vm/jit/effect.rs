@@ -36,10 +36,15 @@ impl Execution<'_> {
             instruction.opcode(),
         );
         match instruction.dispatch {
-            Dispatch::GroupPayload => {
+            Dispatch::GroupPayload | Dispatch::GroupRoot => {
                 return self.scratch.registers(frame).group_payload(&instruction);
             }
-            Dispatch::GroupMake | Dispatch::GroupCopy | Dispatch::GroupTag => {
+            Dispatch::GroupMake
+            | Dispatch::GroupCopy
+            | Dispatch::GroupTag
+            | Dispatch::MixedMake
+            | Dispatch::MixedCopy
+            | Dispatch::MixedTuple => {
                 return Err(Fault::InvalidEntry);
             }
             _ => {}

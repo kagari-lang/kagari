@@ -19,7 +19,7 @@ pub(super) struct Frame<'a> {
 impl Frame<'_> {
     pub(super) fn reserve_reply(&mut self, result: JitSlot) {
         self.reply = self.reply.max(match result {
-            JitSlot::Group(words) => words.width(),
+            JitSlot::Group(words, _) => words.width(),
             _ => 1,
         });
     }
@@ -123,7 +123,7 @@ impl Function<'_> {
     ) -> Result<(), BackendCompileError> {
         // Runtime can materialize a grouped result for a managed caller.
         // A caller asking for components requires the exact group instead.
-        if matches!(site.result, JitSlot::Group(_)) {
+        if matches!(site.result, JitSlot::Group(..)) {
             let child = match site.target {
                 CallTarget::Current(index) | CallTarget::Helper(index) => {
                     self.bodies.get(index as usize).and_then(Option::as_ref)

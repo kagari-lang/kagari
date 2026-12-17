@@ -29,7 +29,7 @@ use std::{collections::BTreeMap, mem, ops::Range, vec};
 enum Destination {
     Unit,
     Scalar(ValueType, Variable),
-    Group(ScalarGroup<u32>),
+    Group(ScalarGroup<u32>, Option<(u32, Variable)>),
     Root(u32, Variable),
     Fields(u32, usize),
 }
@@ -282,7 +282,10 @@ impl<'a> BodyLowering<'a> {
         })?;
         let destination = match site.result {
             JitSlot::Empty => Destination::Unit,
-            JitSlot::Group(ids) => Destination::Group(ids),
+            JitSlot::Group(ids, root) => Destination::Group(
+                ids,
+                root.map(|dst| (dst, self.builder.declare_var(self.pointer))),
+            ),
             JitSlot::Scalar(dst) => {
                 let (ty, var) = self.flow.value(dst)?;
                 Destination::Scalar(ty, var)
@@ -362,7 +365,7 @@ impl<'a> BodyLowering<'a> {
     }
 
     fn complete_exit(&mut self, destination: Destination) -> Result<(), BackendCompileError> {
-        if let Destination::Root(dst, var) = destination {
+        if let Destination::Root(dst, var) | Destination::Group(_, Some((dst, var))) = destination {
             let word = self.builder.use_var(var);
             self.store_root(dst, word)?;
         } else if let Destination::Fields(dst, _) = destination {
@@ -473,8 +476,13 @@ impl<'a> BodyLowering<'a> {
                         let value = self.read_as(src, ty)?;
                         self.builder.def_var(var, value);
                     }
-                    (Destination::Group(dst), JitSlot::Group(src)) => {
+                    (Destination::Group(dst, root), JitSlot::Group(src, payload)) => {
                         self.flow.check_group(value, self.flow.body.group_result)?;
+                        // Both sites have been checked against the same callee signature.
+                        if let Some(((_, var), id)) = root.zip(payload) {
+                            let word = self.load_root(id)?;
+                            self.builder.def_var(var, word);
+                        }
                         for (&dst, &src) in dst.as_slice().iter().zip(src.as_slice()) {
                             let (ty, var) = scope.flow.value(dst)?;
                             let value = self.read_as(src, ty)?;

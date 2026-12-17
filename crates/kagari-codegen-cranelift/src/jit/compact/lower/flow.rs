@@ -8,7 +8,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
-    jit::{BlockParams, Home, JitBody, JitSlot, Join},
+    jit::{BlockParams, GroupResult, Home, JitBody, JitSlot, Join},
     layout::transport::ScalarGroup,
 };
 use std::collections::BTreeMap;
@@ -183,29 +183,23 @@ impl<'a> Flow<'a> {
     pub(super) fn check_group(
         &self,
         slot: JitSlot,
-        expected: Option<ScalarGroup<ValueType>>,
+        expected: Option<GroupResult>,
     ) -> Result<(), BackendCompileError> {
         match (slot, expected) {
-            (JitSlot::Group(ids), Some(types)) if self.group_types(ids)? == types.as_slice() => {
+            (JitSlot::Group(ids, root), Some(shape))
+                if root.is_some() == shape.root
+                    && self.group_types(ids)? == shape.words.as_slice() =>
+            {
+                if let Some(id) = root {
+                    self.root(id)?;
+                }
                 Ok(())
             }
-            (JitSlot::Group(_), _) | (_, Some(_)) => {
+            (JitSlot::Group(..), _) | (_, Some(_)) => {
                 Err(internal_error("inconsistent scalar group result"))
             }
             _ => Ok(()),
         }
-    }
-
-    pub(super) fn pair(
-        &self,
-        tag: u32,
-        payload: u32,
-    ) -> Result<[(ValueType, Variable); 2], BackendCompileError> {
-        let types = self.group_types(ScalarGroup::Two([tag, payload]))?;
-        if !matches!(types, [ValueType::U64, ValueType::I64 | ValueType::U64]) {
-            return Err(internal_error("invalid scalar pair components"));
-        }
-        Ok([self.value(tag)?, self.value(payload)?])
     }
 
     pub(super) fn scalar_home(&self, id: u32) -> Result<u16, BackendCompileError> {

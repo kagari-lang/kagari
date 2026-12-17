@@ -177,21 +177,35 @@ impl Operands {
         Ok(())
     }
 
-    /// Replace the declaration-ordered operands with a scalar-only snapshot.
+    /// Append the scalar groups and retain the root window for mixed arguments.
     /// Ordinary scalar arguments precede groups in original reference order.
     pub(super) fn group_window(
         &mut self,
         id: u32,
         range: Range<u16>,
+        keep_refs: bool,
         locals: u16,
         cancel: &CancellationToken,
     ) -> Result<u16, Cancelled> {
         let window = &mut self.windows[id as usize];
         let count = range.end - range.start;
         let base = locals + range.start;
-        window.bases = [0, base];
-        window.counts = [0, count];
+        let original = window.start as usize;
+        let size = usize::from(window.counts[0]) + usize::from(window.counts[1]);
         window.start = self.arguments.len() as u32;
+        if keep_refs {
+            for i in original..original + size {
+                cancel.check()?;
+                if let slot @ Slot::Root(_) = self.arguments[i] {
+                    self.arguments.push(slot);
+                }
+            }
+        } else {
+            window.bases[0] = 0;
+            window.counts[0] = 0;
+        }
+        window.bases[1] = base;
+        window.counts[1] = count;
         for slot in range {
             cancel.check()?;
             self.arguments.push(Slot::Scalar(slot));

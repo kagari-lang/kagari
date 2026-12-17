@@ -1,7 +1,10 @@
 use std::slice;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
+use kagari_bytecode::word::{
+    Opcode,
+    read::{Dispatch, PreparedInstruction},
+};
 use kagari_exec::abi::representation::SlotBank;
 use kagari_types::{
     scalar::BuiltinType,
@@ -601,6 +604,43 @@ impl Registers<'_> {
         }
     }
 
+    /// The verifier admits a sole staged struct or a scalar payload.
+    /// Publish the active component before retiring its exact staging home.
+    #[inline]
+    pub(super) fn make_mixed(&mut self, instruction: &PreparedInstruction) {
+        let dst = instruction.a() as usize;
+        let src = instruction.b() as usize;
+        let root = usize::from(instruction.index() as u16);
+        let scalar = instruction.index() >> 16 != 0;
+        let (bits, edge) = if scalar {
+            (self.scalars[src], GcSlot::NULL)
+        } else {
+            (0, self.refs[src])
+        };
+        self.scalars[dst..dst + 2].copy_from_slice(&[u64::from(instruction.c()), bits]);
+        self.refs[root] = edge;
+        if !scalar {
+            self.refs[src] = GcSlot::NULL;
+        }
+    }
+
+    #[inline]
+    pub(super) fn copy_mixed(&mut self, instruction: &PreparedInstruction) {
+        let src = instruction.b() as usize;
+        let from = (instruction.index() >> 16) as usize;
+        let to = usize::from(instruction.index() as u16);
+        self.scalars.copy_within(
+            src..src + instruction.c() as usize,
+            instruction.a() as usize,
+        );
+        self.refs[to] = self.refs[from];
+        if instruction.dispatch == Dispatch::MixedTuple {
+            // Construction consumes the sole staged root. Moves and
+            // argument snapshots leave their sources available to aliases.
+            self.refs[from] = GcSlot::NULL;
+        }
+    }
+
     /// A failed native or interpreted check preserves every destination.
     #[inline]
     pub(super) fn group_payload(&mut self, instruction: &PreparedInstruction) -> Result<(), Fault> {
@@ -608,7 +648,9 @@ impl Registers<'_> {
         let actual = u16::try_from(self.scalars[src]).map_err(|_| Fault::InvalidAggregateLayout)?;
         require_variant(instruction.c() as u16, actual)?;
         let dst = instruction.b() as usize;
-        if instruction.index() == 1 {
+        if instruction.dispatch == Dispatch::GroupRoot {
+            self.refs[dst] = self.refs[instruction.index() as usize];
+        } else if instruction.index() == 1 {
             self.scalars[dst] = self.scalars[src + 1];
         } else {
             self.scalars.copy_within(src + 1..src + 3, dst);

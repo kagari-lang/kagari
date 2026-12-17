@@ -1,5 +1,7 @@
 use core::option::{Option, None, Some};
 
+use core::result::{Result, Err, Ok};
+
 fn identity<T>(value: T) -> T {
     value
 }
@@ -39,6 +41,7 @@ pub fn retained(first: bool) -> i64 {
 
 pub async fn observed() -> i64 {
     coord(1.0, 2.0, false);
+    retained_report(-1i64);
     direct(11i64, true)
 }
 
@@ -138,6 +141,43 @@ static val RECEIVE: fn(i64) -> i64 = receiver();
 
 pub fn retained_packet(n: i64) -> i64 {
     RECEIVE(n)
+}
+
+struct Owner {
+    var value: i64,
+}
+
+fn report(pair: (i64, Owner)) -> Result<i64, Owner> {
+    val entry = pair;
+    val answer = if entry[0] < 0i64 {
+        Err(entry[1])
+    } else {
+        Ok(entry[0])
+    };
+    answer
+}
+
+fn read_report(result: Result<i64, Owner>, increment: i64) -> i64 {
+    val bump = increment + 1i64;
+    match result {
+        Err(owner) => owner.value + bump,
+        Ok(points) => points,
+    }
+}
+
+fn receive_report() -> fn(i64) -> i64 {
+    |n| {
+        val player = Owner { value: 3i64 };
+        val result = report((n, player));
+        player.value = n;
+        read_report(result, 0i64)
+    }
+}
+
+static val REPORT: fn(i64) -> i64 = receive_report();
+
+pub fn retained_report(n: i64) -> i64 {
+    REPORT(n)
 }
 
 fn index(x: Option<i64>, first: bool) -> u64 {

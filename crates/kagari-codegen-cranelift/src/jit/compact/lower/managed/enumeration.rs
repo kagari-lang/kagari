@@ -5,9 +5,11 @@ use kagari_exec::{
     abi::representation::ValueType,
     heap,
     jit::{EnumOp, EnumPayload, TagStorage},
+    layout::transport::ScalarGroup,
 };
 
 use super::BodyLowering;
+use crate::internal_error;
 
 impl BodyLowering<'_> {
     pub(in crate::jit::compact::lower) fn enumeration(
@@ -19,7 +21,9 @@ impl BodyLowering<'_> {
         let (miss, inputs, output) = match op {
             // The ordinal and payload are scalar SSA values even on targets
             // where direct inspection of managed storage is unavailable.
-            EnumOp::PairTag { receiver, expected } => {
+            EnumOp::PairTag {
+                receiver, expected, ..
+            } => {
                 let ordinal = self.read_as(receiver, ValueType::U64)?;
                 if let Some(tag) = expected {
                     let matches =
@@ -34,22 +38,38 @@ impl BodyLowering<'_> {
                 receiver,
                 payload,
                 tag,
+            }
+            | EnumOp::GroupRoot {
+                receiver,
+                payload,
+                tag,
             } => {
-                let [(_, ordinal), (ty, value)] = self.flow.pair(receiver, payload)?;
+                let ordinal = self.read_as(receiver, ValueType::U64)?;
                 let miss =
                     (!self.operation_plan().summary.guards.selected(pc)).then(|| self.miss_block());
                 if let Some(miss) = miss {
-                    let ordinal = self.builder.use_var(ordinal);
                     let valid =
                         self.builder
                             .ins()
                             .icmp_imm_u(IntCC::Equal, ordinal, i64::from(tag));
                     self.require(valid, miss);
                 }
-                let value = self.builder.use_var(value);
-                self.write(dst, ty, value)?;
-                // Runtime diagnoses a mismatch from the original scalar homes.
-                (miss, [Some(receiver), Some(payload)], Some(dst))
+                if matches!(op, EnumOp::GroupRoot { .. }) {
+                    // The root may be vacant on other variants. No earlier
+                    // object admission can follow this guarded projection.
+                    let word = self.load_root(payload)?;
+                    self.store_root(dst, word)?;
+                    (miss, [Some(receiver), None], None)
+                } else {
+                    self.flow
+                        .group_types(ScalarGroup::Two([receiver, payload]))?;
+                    let (ty, value) = self.read(payload)?;
+                    if !matches!(ty, ValueType::I32 | ValueType::I64 | ValueType::U64) {
+                        return Err(internal_error("non-integer group payload"));
+                    }
+                    self.write(dst, ty, value)?;
+                    (miss, [Some(receiver), Some(payload)], Some(dst))
+                }
             }
             EnumOp::Construct { payload, .. } if !self.plan.direct_heap => {
                 self.prepare_outgoing()?;

@@ -8,14 +8,14 @@ use kagari_bytecode::word::{
 };
 use kagari_exec::{
     ids::FunctionRef,
-    layout::transport::{GroupLayout, ScalarGroup, WideEnum},
+    layout::transport::{GroupLayout, WideEnum},
 };
 
 use super::{CallHandoff, ScriptCall};
 use crate::{
     code::PreparedFunc,
     heap::GcSlot,
-    vm::{CallFrame, Execution, Fault, ReturnTo, Returned},
+    vm::{CallFrame, Execution, Fault, ReturnTo, Returned, group::GroupValue},
 };
 
 impl Execution<'_> {
@@ -45,6 +45,9 @@ impl Execution<'_> {
         }
         let after = current.group_params();
         if before.is_empty() == after.is_empty() {
+            if before != after {
+                return Err(Fault::InvalidEntry);
+            }
             return self.admit_script_call(handoff, target, result, from_native);
         }
 
@@ -67,7 +70,9 @@ impl Execution<'_> {
             {
                 return Err(Fault::InvalidEntry);
             }
-            handoff.arguments[0] = handoff.outgoing[0];
+            if original.ref_param_count == 0 {
+                handoff.arguments[0] = handoff.outgoing[0];
+            }
         }
         let reserved =
             handoff.reserve(self.scratch, target, ReturnTo::Caller(result), self.limits)?;
@@ -86,9 +91,11 @@ impl Execution<'_> {
         } else {
             let dst = reserved.frame.ref_base as usize;
             let end = self.scratch.refs.len();
-            // The split caller has no reference arguments. Retire unused
-            // staged roots before the first allocation, exactly as entry would.
-            self.scratch.reset_ref_tail(dst, dst + before.len());
+            // Mixed parameters already occupy this exact outgoing window.
+            // Keep every source rooted until replaced by its checked box.
+            if original.ref_param_count == 0 {
+                self.scratch.reset_ref_tail(dst, dst + before.len());
+            }
             if let Err(fault) =
                 self.box_arguments(before, scalars + current.scalar_param_count, dst)
             {
@@ -108,7 +115,10 @@ impl Execution<'_> {
         for (i, &shape) in shapes.iter().enumerate() {
             self.check_cancel()?;
             let words = self.split_group(shape, self.scratch.refs[refs + i])?;
-            self.scratch.scalars[dst..dst + words.width()].copy_from_slice(words.as_slice());
+            if let Some(root) = words.root() {
+                self.scratch.refs[refs + i] = root;
+            }
+            words.write_scalars(&mut self.scratch.scalars[dst..]);
             dst += words.width();
         }
         Ok(())
@@ -122,9 +132,10 @@ impl Execution<'_> {
     ) -> Result<(), Fault> {
         for (i, &shape) in shapes.iter().enumerate() {
             self.check_cancel()?;
-            let words = shape
-                .read(&self.scratch.scalars[src..])
-                .ok_or(Fault::InvalidEntry)?;
+            let words = GroupValue::read(shape, &self.scratch.scalars[src..], || {
+                self.scratch.refs[dst + i]
+            })
+            .ok_or(Fault::InvalidEntry)?;
             src += words.width();
             // The caller still owns this entire outgoing root window.
             // Publish each result before the next allocation can collect.
@@ -176,25 +187,41 @@ impl Execution<'_> {
     pub(in crate::vm) fn box_group(
         &mut self,
         shape: GroupLayout,
-        words: ScalarGroup<u64>,
+        words: GroupValue,
     ) -> Result<GcSlot, Fault> {
         // Both a returning frame and an adapted argument supplied a
         // complete, checked value. Validate the destination layout too.
-        if shape.width() != words.width() {
+        if shape.width() != words.width() || shape.has_root() != words.root().is_some() {
             return Err(Fault::InvalidAggregateLayout);
         }
         match (shape, words) {
-            (GroupLayout::Enum(layout), ScalarGroup::Two([tag, bits])) => {
+            (GroupLayout::Enum(layout), GroupValue::Pair([tag, bits])) => {
                 let tag = u16::try_from(tag).map_err(|_| Fault::InvalidAggregateLayout)?;
                 self.enum_leaf(tag, layout.has_payload(tag).then_some(bits), false)
             }
-            (GroupLayout::Nested { outer, inner }, ScalarGroup::Three([tag, child, bits])) => {
+            (GroupLayout::Nested { outer, inner }, GroupValue::Triple([tag, child, bits])) => {
                 let tag = u16::try_from(tag).map_err(|_| Fault::InvalidAggregateLayout)?;
                 if !outer.has_payload(tag) {
                     return self.enum_leaf(tag, None, false);
                 }
                 let child = u16::try_from(child).map_err(|_| Fault::InvalidAggregateLayout)?;
                 self.wrapped_enum_leaf(tag, child, inner.has_payload(child).then_some(bits))
+            }
+            (GroupLayout::RootTuple { .. }, GroupValue::RootOne(scalars, root)) => {
+                self.poll_tail([1, 1])?;
+                // SAFETY: the original argument, watched local or returning
+                // frame still protects this edge through the allocation.
+                Ok(unsafe { self.heap.alloc_tuple(&[root], &scalars) }?)
+            }
+            (GroupLayout::RootEnum { root_tag, .. }, GroupValue::RootTwo([tag, bits], root)) => {
+                let tag = u16::try_from(tag).map_err(|_| Fault::InvalidAggregateLayout)?;
+                if tag != root_tag {
+                    return self.enum_leaf(tag, Some(bits), false);
+                }
+                self.poll_tail([1, 0])?;
+                // SAFETY: the checked struct component is protected by its
+                // original bank. No collection intervenes before publication.
+                Ok(unsafe { self.heap.alloc_edge(tag, root) }?)
             }
             (GroupLayout::Tuple(_), words) => {
                 self.poll_tail([0, words.width()])?;
@@ -205,9 +232,10 @@ impl Execution<'_> {
         }
     }
 
-    fn split_group(&self, shape: GroupLayout, value: GcSlot) -> Result<ScalarGroup<u64>, Fault> {
+    fn split_group(&self, shape: GroupLayout, value: GcSlot) -> Result<GroupValue, Fault> {
+        let invalid = Fault::InvalidAggregateLayout;
         let words = match shape {
-            GroupLayout::Enum(layout) => ScalarGroup::Two(self.split_wide(layout, value)?),
+            GroupLayout::Enum(layout) => GroupValue::Pair(self.split_wide(layout, value)?),
             GroupLayout::Nested { outer, inner } => {
                 let mut inline = 0;
                 // SAFETY: the argument window or returning frame roots the
@@ -226,26 +254,43 @@ impl Execution<'_> {
                     Some(&edge) => self.split_wide(inner, edge)?,
                     None => [0, 0],
                 };
-                ScalarGroup::Three([u64::from(tag), child, bits])
+                GroupValue::Triple([u64::from(tag), child, bits])
             }
-            GroupLayout::Tuple(_) => {
+            GroupLayout::RootEnum { root_tag, .. } => {
+                // SAFETY: the checked wrapper is live in the staged window
+                // or returning frame. Neither alternative is immediate.
+                let (tag, edges, fields) = unsafe {
+                    (
+                        self.heap.layout_tag(value)?,
+                        self.heap.refs(value)?,
+                        self.heap.scalars(value)?,
+                    )
+                };
+                let (bits, root) = match (tag == root_tag, edges, fields) {
+                    (true, [edge], []) => (0, *edge),
+                    (false, [], [bits]) => (*bits, GcSlot::NULL),
+                    _ => return Err(invalid),
+                };
+                return GroupValue::read(shape, &[u64::from(tag), bits], || root).ok_or(invalid);
+            }
+            GroupLayout::Tuple(_) | GroupLayout::RootTuple { .. } => {
                 // SAFETY: the managed argument or returning frame keeps the
                 // tuple live through both reads. No collection intervenes.
-                let fields = unsafe {
-                    if !matches!(self.heap.tuple_refs(value), Some([])) {
-                        return Err(Fault::InvalidAggregateLayout);
-                    }
-                    self.heap.scalars(value)?
+                let (edges, fields) = unsafe {
+                    (
+                        self.heap
+                            .tuple_refs(value)
+                            .ok_or(Fault::InvalidAggregateLayout)?,
+                        self.heap.scalars(value)?,
+                    )
                 };
-                if fields.len() != shape.width() {
-                    return Err(Fault::InvalidAggregateLayout);
+                if edges.len() != usize::from(shape.has_root()) || fields.len() != shape.width() {
+                    return Err(invalid);
                 }
-                return shape.read(fields).ok_or(Fault::InvalidAggregateLayout);
+                return GroupValue::read(shape, fields, || edges[0]).ok_or(invalid);
             }
         };
-        shape
-            .read(words.as_slice())
-            .ok_or(Fault::InvalidAggregateLayout)
+        GroupValue::read(shape, words.as_slice(), || GcSlot::NULL).ok_or(invalid)
     }
 
     fn split_wide(&self, layout: WideEnum, value: GcSlot) -> Result<[u64; 2], Fault> {

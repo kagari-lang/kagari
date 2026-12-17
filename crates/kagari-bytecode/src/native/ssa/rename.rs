@@ -32,7 +32,10 @@ fn operand(value: &mut ScalarOperand, names: &mut impl Rename) {
 
 fn input(value: &mut JitSlot, names: &mut impl Rename) {
     match value {
-        JitSlot::Group(ids) => {
+        JitSlot::Group(ids, root) => {
+            if let Some(r) = root {
+                names.root(r);
+            }
             for id in ids.as_mut_slice() {
                 names.read(id);
             }
@@ -45,7 +48,10 @@ fn input(value: &mut JitSlot, names: &mut impl Rename) {
 
 fn output(value: &mut JitSlot, names: &mut impl Rename) {
     match value {
-        JitSlot::Group(ids) => {
+        JitSlot::Group(ids, root) => {
+            if let Some(r) = root {
+                names.write_root(r);
+            }
             for id in ids.as_mut_slice() {
                 names.write(id);
             }
@@ -139,6 +145,13 @@ pub(super) fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
                 names.read(receiver);
                 names.write(dst);
             }
+            EnumOp::GroupRoot {
+                receiver, payload, ..
+            } => {
+                names.read(receiver);
+                names.root(payload);
+                names.write_root(dst);
+            }
             EnumOp::PairPayload {
                 receiver, payload, ..
             } => {
@@ -222,6 +235,7 @@ pub(super) fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
         JitInstruction::Literal { dst, .. } | JitInstruction::StaticRoot { dst, .. } => {
             names.write_root(dst)
         }
+        JitInstruction::ClearRoot { dst } => names.write_root(dst),
         JitInstruction::CopyRoot { src, dst } => {
             names.root(src);
             names.write_root(dst);

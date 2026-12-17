@@ -40,8 +40,9 @@ use kagari_exec::{
     exec_types::GeneratedEntry,
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, JitBlock, JitBody, JitInstruction, JitSlot, JumpKind,
-        NativeEffect, NativeSsa, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
+        CallArgs, CallSite, CallTarget, GroupResult, JitBlock, JitBody, JitInstruction, JitSlot,
+        JumpKind, NativeEffect, NativeSsa, ScalarCondition, ScalarOperand, ScalarTerminator,
+        Selection,
     },
     protocol_exec::hashing::ScalarHash,
 };
@@ -221,9 +222,10 @@ fn project_with(
     };
     check(cancel)?;
     Ok(Some(JitBody {
-        group_result: groups
-            .and_then(Groups::result)
-            .map(|layout| layout.types().map(builtin_representation)),
+        group_result: groups.and_then(Groups::result).map(|layout| GroupResult {
+            words: layout.types().map(builtin_representation),
+            root: layout.has_root(),
+        }),
         export_leaf: None,
         scalar_receiver: scalar_receiver(function),
         ssa,
@@ -370,7 +372,11 @@ impl Projection<'_> {
                                 .groups(FunctionRef::new(target as usize))
                                 .and_then(Groups::result)
                                 .expect("verified call layout");
-                            groups::slot(start, layout)
+                            let root = match self.flow.operands.operations[index].write {
+                                Some(Slot::Root(r)) => Some(u32::from(r)),
+                                _ => None,
+                            };
+                            groups::slot(start, layout, root)
                         })
                     }
                     Some(action) => {
@@ -584,11 +590,12 @@ impl Projection<'_> {
             (Opcode::ReturnRef, Operands::A { a }) => ScalarTerminator::Return {
                 pc,
                 value: match self.groups.and_then(|plan| plan.action(index)) {
-                    Some(Action::Return { src }) => groups::slot(
+                    Some(Action::Return { src, root }) => groups::slot(
                         src,
                         self.groups
                             .and_then(Groups::result)
                             .expect("verified return layout"),
+                        root,
                     ),
                     _ => JitSlot::Root(a),
                 },

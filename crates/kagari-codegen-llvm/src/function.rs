@@ -163,7 +163,10 @@ impl<'a> Function<'a> {
             }
             JitInstruction::Enum {
                 dst,
-                operation: EnumOp::PairTag { receiver, expected },
+                operation:
+                    EnumOp::PairTag {
+                        receiver, expected, ..
+                    },
                 ..
             } => self.pair_tag(dst, receiver, expected)?,
             JitInstruction::Enum {
@@ -176,6 +179,20 @@ impl<'a> Function<'a> {
                         tag,
                     },
             } => self.pair_payload(pc, dst, receiver, payload, tag)?,
+            JitInstruction::Enum {
+                pc,
+                dst,
+                operation:
+                    EnumOp::GroupRoot {
+                        receiver,
+                        payload,
+                        tag,
+                    },
+            } => {
+                self.select_payload(pc, receiver, JitSlot::Root(payload), tag)?;
+                let value = self.load_root(payload)?;
+                self.define_root(dst, &value)?;
+            }
             JitInstruction::Numeric {
                 pc,
                 op,
@@ -225,6 +242,7 @@ impl<'a> Function<'a> {
                 let value = self.load_root(src)?;
                 self.define_root(dst, &value)?;
             }
+            JitInstruction::ClearRoot { dst } => self.define_root(dst, "null")?,
             JitInstruction::StageRoot { dst, src } => self.copy_root(dst, src)?,
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
             JitInstruction::Call(site) => self.callback(site, cancel)?,

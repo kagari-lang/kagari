@@ -160,15 +160,16 @@ success:
         Ok(())
     }
 
-    // Entry callers check the complete width as well as the return PC.
+    // Entry callers check width and root presence as well as the return PC.
     // This word is outside the private result area and its snapshot.
     fn publish(&mut self, label: impl Display, pc: impl Display) {
         if let Some(group) = self.body.group_result {
-            let count = group.width();
+            let count = group.words.width();
+            let marker = group.marker();
             writeln!(
                 self.ir,
                 "  %complete{label} = getelementptr i64, ptr %out, i64 {count}
-  store i64 {count}, ptr %complete{label}"
+  store i64 {marker}, ptr %complete{label}"
             )
             .unwrap();
         }
@@ -207,11 +208,23 @@ success:
         owner: Option<&JitBody>,
     ) -> Result<(), BackendCompileError> {
         let actual = match value {
-            JitSlot::Group(ids) => Some(self.group_types(ids)?),
+            JitSlot::Group(ids, root) => {
+                if let Some(id) = root {
+                    self.root_home(id)?;
+                    if self.convention == Convention::Core {
+                        return Err(invalid("private scalar body requires a root bank"));
+                    }
+                }
+                Some((self.group_types(ids)?, root.is_some()))
+            }
             _ => None,
         };
         if let Some(body) = owner
-            && body.group_result.as_ref().map(ScalarGroup::as_slice) != actual
+            && body
+                .group_result
+                .as_ref()
+                .map(|group| (group.words.as_slice(), group.root))
+                != actual
         {
             return Err(invalid("inconsistent scalar group result"));
         }
@@ -225,21 +238,20 @@ success:
         value: JitSlot,
     ) -> Result<(), BackendCompileError> {
         self.check_result(value, Some(self.body))?;
+        // Only an entry without callbacks holds roots in SSA. Publish the
+        // verified home before completing the scalar part of the same result.
+        if self.convention == Convention::Entry
+            && let JitSlot::Root(id) | JitSlot::Group(_, Some(id)) = value
+        {
+            self.store_root(self.root_home(id)?, &format!("%v{id}"));
+        }
         let value = match value {
-            // ReturnRef leaves ownership in its verified bank slot until
-            // Runtime validates the Return word and transfers the result.
-            JitSlot::Empty => "0".to_owned(),
-            JitSlot::Root(id) => {
-                if self.convention == Convention::Entry {
-                    self.store_root(self.root_home(id)?, &format!("%v{id}"));
-                }
-                "0".to_owned()
-            }
+            JitSlot::Empty | JitSlot::Root(_) => "0".to_owned(),
             JitSlot::Scalar(id) => {
                 self.scalar_result = true;
                 self.pack(id, &format!("%result{n}"))?
             }
-            JitSlot::Group(ids) => {
+            JitSlot::Group(ids, _) => {
                 for (index, &id) in ids.as_slice().iter().enumerate() {
                     let bits = self.pack(id, &format!("%result{n}_{index}"))?;
                     writeln!(
@@ -319,7 +331,9 @@ error{pc}:"
         match result {
             JitSlot::Empty | JitSlot::Root(_) => {}
             JitSlot::Scalar(id) => self.unpack_word(id, format_args!("%payload{pc}"))?,
-            JitSlot::Group(ids) => {
+            // A successful callback already committed any root into its
+            // physical bank. Subsequent root reads use the refreshed base.
+            JitSlot::Group(ids, _) => {
                 for (index, &id) in ids.as_slice().iter().enumerate() {
                     writeln!(
                         self.ir,

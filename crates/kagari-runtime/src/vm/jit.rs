@@ -60,7 +60,8 @@ use crate::{
 };
 
 use super::{
-    Execution, Fault, FaultOrigin, Location, Returned, Vm, text::compare_utf8, valid_scalar,
+    Execution, Fault, FaultOrigin, Location, Returned, Vm, group::GroupValue, text::compare_utf8,
+    valid_scalar,
 };
 
 // Leave room for the Rust helper/GC chain even when generated code fills its
@@ -346,7 +347,7 @@ impl Execution<'_> {
             context.capacity = JitCapacity::available(0, 0, [0, 0]);
         }
         // All payload bits may be valid. An external group entry publishes
-        // its width after the last payload word, leaving zero on failure.
+        // its marker after the last payload word, leaving zero on failure.
         let mut result = [0; 4];
         #[cfg(feature = "jit-dump")]
         let _metrics = if active && state.execution.scratch.frames.len() == 1 {
@@ -422,7 +423,7 @@ impl Execution<'_> {
         result: [u64; 4],
     ) -> Result<Returned, Fault> {
         if let Some(shape) = body.group_result()
-            && (result[shape.width()] != shape.width() as u64
+            && (result[shape.width()] != shape.marker()
                 || result[shape.width() + 1..].iter().any(|&word| word != 0))
         {
             return Err(Fault::InvalidEntry);
@@ -449,7 +450,18 @@ impl Execution<'_> {
                 return Err(Fault::InvalidEntry);
             }
             debug_assert!(body.symbols.origin(pc).is_some());
-            let result = shape.read(result).ok_or(Fault::InvalidEntry)?;
+            let result = GroupValue::read(shape, result, || {
+                self.scratch.refs[frame.ref_base as usize + instruction.b() as usize]
+            })
+            .ok_or(Fault::InvalidEntry)?;
+            // SAFETY: a successful entry must publish a live same-actor
+            // root in the verified bank, never a pointer in the scalar reply.
+            if let Some(root) = result.root()
+                && !root.is_null()
+                && unsafe { self.heap.struct_tag(root) }.is_none()
+            {
+                return Err(Fault::InvalidEntry);
+            }
             self.publish_pc(site);
             return Ok(Returned::Group(result));
         }

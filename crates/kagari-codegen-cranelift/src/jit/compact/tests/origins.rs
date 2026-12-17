@@ -3,11 +3,12 @@ use crate::jit::compact::plan::REGION_BUDGET;
 use kagari_exec::{
     ids::FunctionRef,
     jit::{
-        DirectCall, JIT_LEAF_PAGE_SIZE,
+        DirectCall, GroupResult, JIT_LEAF_PAGE_SIZE,
         JitInstruction::{Direct, Equal},
         JitLeafBinding, JitTrapOrigin,
         origins::Part,
     },
+    layout::transport::ScalarGroup,
 };
 
 // Stop without publishing. This leaves the triggering child's live
@@ -763,38 +764,67 @@ fn leaf_adapter_publishes_only_the_selected_reference_home() {
             exit(7, 2, 4),
         ],
     };
+    // A group adds a reply address without displacing either root input.
+    // Only the leaf adapter can decode the selected home from the high word.
+    let mut mixed = body.clone();
+    mixed.export_leaf = Some(1);
+    mixed.group_result = Some(GroupResult {
+        words: ScalarGroup::One([I32]),
+        root: true,
+    });
+    let bits = (-17i32) as u64;
+    mixed.slots.push(I32);
+    mixed.ssa.homes = Box::new([Scalar(0), Root(0), Root(1), Root(3), Root(2), Scalar(1)]);
+    mixed.blocks[0].instructions.push(Constant { dst: 5, bits });
+    for block in &mut mixed.blocks {
+        if let Return { value, .. } = &mut block.terminator
+            && let JitSlot::Root(id) = *value
+        {
+            *value = JitSlot::Group(ScalarGroup::One([5]), Some(id));
+        }
+    }
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body)], &CancellationToken::default())
+        .compile_jit(&[Some(body), Some(mixed)], &CancellationToken::default())
         .unwrap();
-    let entry = image.entry(0).unwrap();
-    if !EXECUTION_CANCELLATION {
-        assert!(entry.leaf().is_some());
-    }
     let left = ptr::without_provenance_mut(5);
     let right = ptr::without_provenance_mut(9);
     let empty = ptr::null_mut();
-    for (flag, pc, expected) in [(1, 4, [empty, left]), (0, 7, [right, empty])] {
-        let mut roots = [left, right, empty, empty];
-        let mut banks = JitBanks {
-            roots: roots.as_mut_ptr(),
-            ..JitBanks::default()
-        };
-        let mut ctx = JitVmCtx::new(
-            ptr::from_mut(&mut banks).cast(),
-            unexpected_poll,
-            unexpected_call,
-            unexpected_effect,
-        );
-        let mut out = UNWRITTEN;
-        // SAFETY: four live slots hold the two immediate inputs and both
-        // destinations. The scalar input and output are disjoint.
-        let status = unsafe {
-            entry
-                .select(true)
-                .invoke(&mut ctx, [flag].as_ptr(), &mut out)
-        };
-        assert_eq!((status, ctx.return_pc, out), (JIT_STATUS_OK, pc, UNWRITTEN));
-        assert_eq!(roots[2..], expected);
+    for index in 0..2 {
+        let entry = image.entry(index).unwrap();
+        if !EXECUTION_CANCELLATION {
+            assert!(entry.leaf().is_some());
+        }
+        for (flag, pc, expected) in [(1, 4, [empty, left]), (0, 7, [right, empty])] {
+            let mut roots = [left, right, empty, empty];
+            let mut banks = JitBanks {
+                roots: roots.as_mut_ptr(),
+                ..JitBanks::default()
+            };
+            let mut ctx = JitVmCtx::new(
+                ptr::from_mut(&mut banks).cast(),
+                unexpected_poll,
+                unexpected_call,
+                unexpected_effect,
+            );
+            let mut out = [UNWRITTEN; 3];
+            // SAFETY: four slots hold both inputs and destinations. The
+            // disjoint reply covers one scalar and the completion marker.
+            let status = unsafe {
+                entry
+                    .select(true)
+                    .invoke(&mut ctx, [flag].as_ptr(), out.as_mut_ptr())
+            };
+            assert_eq!((status, ctx.return_pc), (JIT_STATUS_OK, pc));
+            assert_eq!(
+                out,
+                if index == 0 {
+                    [UNWRITTEN; 3]
+                } else {
+                    [bits, 5, UNWRITTEN]
+                }
+            );
+            assert_eq!(roots[2..], expected);
+        }
     }
 }

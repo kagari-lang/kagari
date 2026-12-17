@@ -2,6 +2,8 @@ use core::cmp::PartialOrd;
 
 use core::option::{Option, None, Some};
 
+use core::result::{Result, Err, Ok};
+
 fn increment(x: i32) -> i32 {
     x + 1
 }
@@ -192,4 +194,62 @@ pub fn nested(n: i32) -> i32 {
         i += 1;
     }
     total as i32
+}
+
+struct Player {
+    var value: i32,
+}
+
+fn snapshot(player: Player, i: i32) ->(Player, i32) {
+    (player, i)
+}
+
+fn outcome(input: (Player, i32)) -> Result<i32, Player> {
+    if (input[1] & 1) == 0 {
+        Ok(input[1])
+    } else {
+        Err(input[0])
+    }
+}
+
+pub fn mixed(n: i32) -> i32 {
+    val player = Player { value: 0 };
+    var total = 0;
+    var i = 0;
+    while i < n {
+        val event = identity(outcome(snapshot(player, i)));
+        player.value = i;
+        total += match event {
+            Ok(value) => value,
+            Err(owner) => owner.value,
+        };
+        i += 1;
+    }
+    total
+}
+
+trait Scoring {
+    fn points(self, i: i32) -> i32;
+}
+
+impl Scoring for Player {
+    fn points(self, i: i32) -> i32 {
+        val event = outcome((self, i));
+        self.value = i;
+        match event {
+            Ok(value) => value,
+            Err(owner) => owner.value,
+        }
+    }
+}
+
+pub fn scoring(n: i32) -> i32 {
+    val player: Scoring = Player { value: 0 };
+    var total = 0;
+    var i = 0;
+    while i < n {
+        total += player.points(i);
+        i += 1;
+    }
+    total
 }

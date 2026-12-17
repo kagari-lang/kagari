@@ -843,6 +843,94 @@ heap loop. Focused VM, cancellation, reentry, effect, LLVM and local
 checks cover shared machinery. Mixed roots, remaining lifecycle probes,
 Windows execution and CI remain open.
 
+#### VL2 rooted fields, 2026-12-17
+
+In the [mixed control](../benchmarks/tests/fixtures/jit-calls.kgr)
+a player and score travel through a tuple, a Result and generic identity.
+On odd ticks the caller mutates the original player and reads the new
+score through Err. The old scalar-only assignment needed a managed
+wrapper even when no observer could see it. Reuse the same whole-value
+assignment as for wide integers. Keep the original reference home for
+one struct handle and append the necessary scalar words. A tuple may
+use either field order. A binary enum gets a distinct tag, zero inactive
+integer and vacant inactive root. No handles enter scalar storage.
+Only contiguous snapshots qualify for constructor forwarding. The
+verifier keeps ordinary reference liveness through the outgoing window.
+
+- A private call returns the handle and status plus the existing
+  caller-owned scalar reply. At entry boundaries publish the root
+  presence bit with the scalar width only after both banks are complete.
+  Reject partial replies and check the selected tag before projection.
+  Rebuild projected code, entry adapters and prepared images together.
+  KBC and persistent storage are unchanged.
+- The VM checks the complete reply directly in a bounded carrier. The
+  original bank stays live across conversion, including allocation
+  during reentry or a retained caller's transfer to a new generation.
+  Watches check retention before creating a managed snapshot. The
+  optional per-body group descriptor owns local destination information
+  separately from the comparable signature. Each mixed result mapping
+  costs four bytes. Prepared instructions, call frames and returned
+  values stay within 12, 24 and 32 bytes respectively.
+- The first grouped game still took 50,003 Runtime interface calls.
+  A failed test of Ok did not prove Err, so the last projection retained
+  a fault edge and excluded the enclosing tick from the leaf route.
+  Verified binary layouts now supply this fact to the existing NativeSsa
+  guard proof. Require the same value and proof on every incoming edge.
+  The three-way and disagreeing predecessor controls keep the check.
+  Both arm orders now use private calls. No change to target selection.
+
+**Measurement.** Same local machine, serial release workers and warm
+file caches as the nested checkpoint. Compare 277a193d2 with this
+change in four alternating pairs, six warmups and eleven samples per
+worker. Use the mixed loop for 10,000 iterations (49,995,000) and the
+independent powers game for 50,003 ticks (572,371). Return Ok(power
+plus pulse) at energy >= 200, otherwise Err(owner) and update energy
+through the returned alias. No formal workload edits.
+
+| Metric | Mixed before / after | Game before / after |
+| --- | ---: | ---: |
+| Heap objects | 20,001 / 1 | 50,007 / 4 |
+| Allocated bytes | 480,016 / 16 | 800,176 / 128 |
+| Private calls, expansion off | 10,000 / 30,000 | 100,006 / 150,009 |
+| Outer entries including setup, off | 20,002 / 2 | 50,005 / 2 |
+| Native bytes, off | 4,788 / 3,388 | 14,384 / 13,416 |
+| Warm JIT µs | 998 / 11.00 | 6,320 / 235.45 |
+| Warm JIT µs, off | 999 / 34.26 | 6,191 / 360.18 |
+| Source to KBC ratio | 1.005 | .966 |
+| Verification ratio, off | .995 | 1.008 |
+| Binding including JIT ratio, off | .816 | .951 |
+
+The swapped tuple, extra storage caller and 4 KiB heap retained the
+.034 mixed JIT ratio off. The reversed game match measured .060.
+The [handwritten control](../benchmarks/examples/raw_cranelift/groups.rs)
+(`raw_cranelift none --mixed`) uses a stationary stack player, matching
+checked operations and three private calls, without heap setup. The
+median ratio was 1.225 (1.204–1.226). The diagnostic arm64 loop has
+three BLs, three status tests, stack replies and one tag branch. It
+also spills and reloads the returned root on Err and reloads the
+original player across calls. Exclude counter updates from timing.
+Carry the gap to P0's root placement review. No attribution of the
+entire difference to spills or claim of equivalent allocator work.
+
+The initial VM regressed integer pairs to 1.262 and tuples to 1.152.
+Disassembly exposed a spilled intermediate group, repeated caller
+lookups and repeated opcode decoding. Reuse the selected frame and
+parked PC on ordinary returns, reacquire the lease on a parked return,
+check fixed-width tuple lanes directly and bind the decoded operation
+in dispatch. Keep both destination checks and original fault PCs.
+Final VM ratios were 1.013 for pairs, 1.012 for tuples, 1.022 for the
+scalar control, 1.010 for powers, 1.017 for nested options, .659 for
+mixed (.646 at 4 KiB) and .918 for the game. No RSS claim.
+
+All 44 call controls passed. Focused checks covered malformed branch
+selection at the original word PC, debugger retention of a live Err,
+both reload directions, collection during synchronous Host reentry
+with the only surviving player in a tuple, partial native results,
+cancellation builds and the existing LLVM entry and reply checks.
+Local structure, formatting, workspace Clippy and diff checks passed.
+CI and Windows execution are pending. Propagation, larger layouts and
+the remaining lifecycle cases stay open.
+
 ### VL3. Eliminate temporary aggregates
 
 - Preserve component facts in MIR, verified Compact and native SSA.

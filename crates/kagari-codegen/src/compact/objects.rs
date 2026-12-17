@@ -284,6 +284,7 @@ fn transfer_pc(op: &JitInstruction) -> Option<u32> {
         | JitInstruction::BindArrayLength { .. }
         | JitInstruction::Copy { .. }
         | JitInstruction::CopyRoot { .. }
+        | JitInstruction::ClearRoot { .. }
         | JitInstruction::Constant { .. }
         | JitInstruction::Hash { .. } => return None,
     })

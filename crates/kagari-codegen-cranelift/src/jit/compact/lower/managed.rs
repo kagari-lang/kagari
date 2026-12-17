@@ -72,7 +72,7 @@ impl BodyLowering<'_> {
         if inputs
             .iter()
             .chain([&output])
-            .any(|slot| matches!(slot, JitSlot::Group(_)))
+            .any(|slot| matches!(slot, JitSlot::Group(..)))
         {
             return Err(internal_error("group in single-word frame effect"));
         }

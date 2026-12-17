@@ -1,0 +1,19 @@
+struct Actor {
+    val score: i32
+}
+
+enum Entry {
+    Score(i32),
+    Tracked(Actor)
+}
+
+fn choose() -> Entry {
+    Entry::Tracked(Actor { score: 37 })
+}
+
+pub fn read() -> i32 {
+    match choose() {
+        Entry::Score(value) => value,
+        Entry::Tracked(actor) => actor.score,
+    }
+}

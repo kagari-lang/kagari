@@ -103,7 +103,7 @@ impl Retained {
                     .map(|slot| {
                         let target = active[slot.index()].body.index() as usize;
                         projected[target].as_ref()?;
-                        (source.function(*slot)?.transport == prepared[target].transport)
+                        (source.function(*slot)?.transport() == prepared[target].transport())
                             .then_some(target)
                     })
                     .collect::<Option<Vec<_>>>();

@@ -32,6 +32,7 @@ use super::{
     call::{CallHandoff, CallPrefix, ScriptCall},
     debug::DebugDispatch,
     futures::PendingAwait,
+    group::GroupValue,
     interfaces::{InterfaceDispatch, InterfaceMode},
     roots::RootSite,
 };
@@ -194,7 +195,6 @@ impl Execution<'_> {
                     registers = self.scratch.registers(frame);
                 }
                 let (instruction, remaining) = suffix.split_first().expect("verified cursor");
-                let op = instruction.opcode();
                 // The scalar bank as the straight-line arms reach it.
                 macro_rules! scalars {
                     ($slot:expr) => {
@@ -274,6 +274,8 @@ impl Execution<'_> {
                         scalars!(instruction.a()) = scalars!(instruction.b());
                     }
                     Dispatch::GroupMake => registers.make_group(instruction),
+                    Dispatch::MixedMake => registers.make_mixed(instruction),
+                    Dispatch::MixedTuple | Dispatch::MixedCopy => registers.copy_mixed(instruction),
                     Dispatch::GroupCopy => {
                         let src = instruction.b() as usize;
                         registers.scalars.copy_within(
@@ -289,7 +291,7 @@ impl Execution<'_> {
                             tag
                         };
                     }
-                    Dispatch::GroupPayload => {
+                    Dispatch::GroupPayload | Dispatch::GroupRoot => {
                         if let Err(fault) = registers.group_payload(instruction) {
                             self.publish_pc(pc);
                             return Err(fault);
@@ -357,10 +359,10 @@ impl Execution<'_> {
                     }
                     Word(Opcode::RemI32Imm) => integer!(Rem, instruction.imm()),
                     Word(
-                        Opcode::NumericUnary
+                        op @ (Opcode::NumericUnary
                         | Opcode::NumericConvert
                         | Opcode::NumericBinary
-                        | Opcode::NumericBinaryImm,
+                        | Opcode::NumericBinaryImm),
                     ) => {
                         let lhs = scalars!(instruction.b());
                         // Only register binaries read C as a slot. Unary and
@@ -386,7 +388,7 @@ impl Execution<'_> {
                         suffix = body.suffix(ExecPc::branch(instruction));
                         continue;
                     }
-                    Word(JumpIfTrue | JumpIfTrueLong | JumpIfFalse | JumpIfFalseLong) => {
+                    Word(op @ (JumpIfTrue | JumpIfTrueLong | JumpIfFalse | JumpIfFalseLong)) => {
                         let when = matches!(op, JumpIfTrue | JumpIfTrueLong);
                         if (scalars!(instruction.a()) != 0) == when {
                             suffix = body.suffix(ExecPc::branch(instruction));
@@ -400,7 +402,7 @@ impl Execution<'_> {
                             continue;
                         }
                     }
-                    Word(Opcode::JumpIfLtI32 | Opcode::JumpIfLtI32Imm) => {
+                    Word(op @ (Opcode::JumpIfLtI32 | Opcode::JumpIfLtI32Imm)) => {
                         let rhs = if op == Opcode::JumpIfLtI32 {
                             scalars!(instruction.b()) as i32
                         } else {
@@ -413,10 +415,10 @@ impl Execution<'_> {
                         }
                     }
                     Word(
-                        Opcode::ForLoopI32
+                        op @ (Opcode::ForLoopI32
                         | Opcode::ForLoopI64
                         | Opcode::ForLoopNeI32
-                        | Opcode::ForLoopNeI64,
+                        | Opcode::ForLoopNeI64),
                     ) => {
                         let (width, predicate) = op.loop_control().expect("counted loop");
                         // A wrapping step can change the edge. Read the limit
@@ -602,7 +604,10 @@ impl Execution<'_> {
                             Dispatch::ReturnGroup => {
                                 let first = instruction.a() as usize;
                                 if let Some(shape) = body.group_result()
-                                    && let Some(words) = shape.read(&registers.scalars[first..])
+                                    && let Some(words) =
+                                        GroupValue::read(shape, &registers.scalars[first..], || {
+                                            registers.refs[instruction.b() as usize]
+                                        })
                                 {
                                     Returned::Group(words)
                                 } else {
@@ -643,7 +648,12 @@ impl Execution<'_> {
                             };
                             // Boxing can collect. Publish the returning PC and
                             // finish through the rooted handoff in that case.
-                            if !self.try_commit_return(caller, result, returned) {
+                            if !self.scratch.registers(caller).try_commit_return(
+                                caller_body,
+                                caller.pc,
+                                result,
+                                returned,
+                            ) {
                                 break 'returned None;
                             }
                             let scratch = &mut self.scratch;

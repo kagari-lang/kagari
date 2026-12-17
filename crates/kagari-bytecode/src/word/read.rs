@@ -339,7 +339,8 @@ pub enum Dispatch {
     RangeOpenUnsigned,
     /// Apply the pending step to cursor B and yield its current item into A.
     RangeYield,
-    /// Commit the complete scalar result starting at A.
+    /// Commit the complete scalar result starting at A and, when the
+    /// signature has a reference component, its original home B.
     ReturnGroup,
     /// Construct C in A, taking its active field from B when present.
     /// No path to this operation has a staged reference to retire.
@@ -350,6 +351,15 @@ pub enum Dispatch {
     GroupTag,
     /// Require ordinal C at A before copying the active words from A + 1 to B.
     GroupPayload,
+    /// Construct tag C at A. B supplies the active scalar or reference.
+    /// The payload names the destination root and the active bank.
+    MixedMake,
+    /// Copy one scalar and consume one staged reference into a tuple.
+    MixedTuple,
+    /// Transfer C scalar words and one reference, possibly vacant.
+    MixedCopy,
+    /// Check tag C at A before transferring the active root to B.
+    GroupRoot,
     /// A managed argument window calling a split direct ingress.
     SplitDirect,
     /// Select the managed view of the current declaration when available.
@@ -407,8 +417,10 @@ impl PreparedInstruction {
             | Dispatch::ManagedDirect => Opcode::CallDirect,
             Dispatch::ReuseScalarField => Opcode::GetStructFieldScalar,
             Dispatch::ReturnGroup => Opcode::ReturnScalar,
-            Dispatch::GroupCopy => Opcode::MoveScalar,
-            Dispatch::GroupMake => Opcode::MakeEnum,
+            Dispatch::GroupCopy | Dispatch::MixedCopy => Opcode::MoveScalar,
+            Dispatch::GroupMake | Dispatch::MixedMake => Opcode::MakeEnum,
+            Dispatch::MixedTuple => Opcode::MakeTuple,
+            Dispatch::GroupRoot => Opcode::GetEnumPayloadRef,
             Dispatch::GroupTag if self.payload == 0 => Opcode::EnumTag,
             Dispatch::GroupTag => Opcode::TestEnumVariant,
             Dispatch::GroupPayload => Opcode::GetEnumPayloadScalar,
@@ -557,10 +569,13 @@ impl PreparedInstruction {
     }
 
     /// Set a linked direct call's scalar argument base and an optional
-    /// paired result. The relocated function target remains unchanged.
-    pub fn group_call(&mut self, scalars: Option<u16>, result: Option<u16>) {
+    /// grouped result. Mixed arguments still consume the original root
+    /// window. The relocated function target remains unchanged.
+    pub fn group_call(&mut self, scalars: Option<u16>, result: Option<u16>, keep_refs: bool) {
         if let Some(base) = scalars {
-            self.a = 0;
+            if !keep_refs {
+                self.a = 0;
+            }
             self.b = base;
         }
         if let Some(tag) = result {
