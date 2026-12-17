@@ -2,10 +2,19 @@ use super::*;
 use kagari_exec::{
     heap::ArrayKind,
     jit::{
-        BlockParams, CallArgs, JitBlock, JitSlot, Join, JumpKind, NativeSsa, ScalarSnapshot,
-        Transfer,
+        BlockParams, CallArgs, InstalledOp, Intrinsic, JitBlock, JitSlot, Join, JumpKind,
+        NativeSsa, ScalarSnapshot, Transfer,
     },
     layout::storage::{ArrayStorage, PackedEnum},
+    numeric_exec::payload::comparison::{Comparison, ComparisonDomain},
+    operations::LoopPredicate,
+};
+use kagari_types::{
+    arithmetic::{
+        IntegerBinaryOp::{Add, Mul, Sub},
+        OverflowPolicy,
+    },
+    scalar::IntegerType,
 };
 
 fn block(instructions: Vec<JitInstruction>, terminator: ScalarTerminator) -> JitBlock {
@@ -79,7 +88,6 @@ fn guarded_loop() -> JitBody {
     };
     let access = JitInstruction::Array {
         pc: 10,
-        bounds: ArrayBounds::Dynamic,
         receiver: 8,
         index: 9,
         storage: ArrayStorage::plain(ArrayKind::I32),
@@ -280,7 +288,6 @@ fn a_signed_loop_needs_nonnegative_indices_and_the_same_widened_extent() {
         widen(7, 6),
         JitInstruction::Array {
             pc: 10,
-            bounds: ArrayBounds::Dynamic,
             receiver: 4,
             index: 7,
             storage: ArrayStorage::plain(ArrayKind::I32),
@@ -449,7 +456,6 @@ fn a_signed_loop_needs_nonnegative_indices_and_the_same_widened_extent() {
             widen(13, 12),
             JitInstruction::Array {
                 pc: 15,
-                bounds: ArrayBounds::Dynamic,
                 receiver: 4,
                 index: 13,
                 storage: ArrayStorage::plain(ArrayKind::I32),
@@ -480,6 +486,10 @@ fn a_signed_loop_needs_nonnegative_indices_and_the_same_widened_extent() {
     assert_eq!(reverse(&body), (true, false));
     body.blocks[2].instructions[2] = step(6);
     body.blocks[5].terminator = positive(11);
+    // Testing the previous value admits one extra trip at zero.
+    // Its subtraction produces -1 without overflow, but the read can trap.
+    assert_eq!(reverse(&body), (true, false));
+    body.blocks[5].terminator = positive(1);
     assert_eq!(reverse(&body), (false, false));
 }
 
@@ -555,10 +565,12 @@ fn an_unknown_unsigned_limit_excludes_max_only_on_the_strict_edge() {
     );
     // Unrelated copies must not compete for guard slots.
     let mut copies = vec![JitInstruction::Copy { dst: 4, src: 1 }];
-    copies.extend((0..GUARDS_PER_BLOCK as u32).map(|i| JitInstruction::Copy {
-        dst: 14 + i,
-        src: 1,
-    }));
+    copies.extend(
+        (0..OptConfig::default().edge_facts as u32).map(|i| JitInstruction::Copy {
+            dst: 14 + i,
+            src: 1,
+        }),
+    );
     copies.push(JitInstruction::Copy { dst: 5, src: 4 });
     let init = block(
         copies,
@@ -602,6 +614,13 @@ fn an_unknown_unsigned_limit_excludes_max_only_on_the_strict_edge() {
     };
     assert_eq!(fits(&body), [false, true]);
     *body.blocks[1].instructions.last_mut().unwrap() = JitInstruction::Copy { dst: 5, src: 13 };
+    // Reaching the latch requires a successful checked increment of
+    // input 13 on the first visit. Only the other column can reuse that.
+    assert_eq!(fits(&body), [true, false]);
+    *body.blocks[1].instructions.last_mut().unwrap() = JitInstruction::Copy {
+        dst: 5,
+        src: 14 + OptConfig::default().edge_facts as u32,
+    };
     assert_eq!(fits(&body), [false, false]);
     *body.blocks[1].instructions.last_mut().unwrap() = JitInstruction::Copy { dst: 5, src: 4 };
     // The false edge of limit < next admits equality.
@@ -659,7 +678,7 @@ fn a_repeated_test_on_one_path_cannot_cover_another_predecessor() {
 
 #[test]
 fn a_deep_guard_chain_retains_the_nearest_proof_and_checks_the_rest() {
-    let count = GUARDS_PER_BLOCK as u32 + 1;
+    let count = OptConfig::default().edge_facts as u32 + 1;
     let mut blocks: Vec<_> = (0..count)
         .map(|i| {
             block(
@@ -703,10 +722,14 @@ fn a_literal_limit_bounds_the_access_and_the_step_independently() {
     let header = &mut body.blocks[1].instructions;
     header[1] = JitInstruction::Constant { dst: 6, bits: 4 };
     let set_extent = |body: &mut JitBody, count| {
-        let JitInstruction::Array { bounds, .. } = &mut body.blocks[1].instructions[0] else {
-            unreachable!()
-        };
-        *bounds = ArrayBounds::Exact(count);
+        for (i, block) in body.blocks.iter_mut().take(2).enumerate() {
+            let code = &mut block.instructions;
+            code.retain(|op| !matches!(op, JitInstruction::BindArrayLength { .. }));
+            code.push(JitInstruction::BindArrayLength {
+                root: i as u32,
+                length: ScalarOperand::Immediate(count),
+            });
+        }
     };
     header.extend([
         JitInstruction::Constant {
@@ -738,4 +761,39 @@ fn a_literal_limit_bounds_the_access_and_the_step_independently() {
     let wide = Guards::derive(&body, &cancel).unwrap();
     assert!(wide.in_range(10));
     assert!(!wide.fits(13));
+}
+
+#[test]
+fn mathematical_bounds_cover_negative_products_remainders_and_both_machine_limits() {
+    let full = Interval::domain(IntegerType::I64);
+    let unsigned = Interval::domain(IntegerType::U64);
+    assert_eq!(
+        full.arithmetic(Mul, Interval::exact(-3)).unwrap(),
+        Interval {
+            lo: -3 * i128::from(i64::MAX),
+            hi: -3 * i128::from(i64::MIN)
+        }
+    );
+    assert!(unsigned.arithmetic(Mul, unsigned).is_none());
+    assert_eq!(
+        full.remainder(Interval::exact(-127)),
+        Interval { lo: -126, hi: 126 }
+    );
+    assert_eq!(
+        unsigned.remainder(Interval::exact(127)),
+        Interval { lo: 0, hi: 126 }
+    );
+    for (ty, op, unit) in [
+        (IntegerType::I8, Sub, 1),
+        (IntegerType::U8, Add, 1),
+        (IntegerType::I64, Add, -1),
+        (IntegerType::U64, Sub, 1),
+    ] {
+        let domain = Interval::domain(ty);
+        let math = domain.arithmetic(op, Interval::exact(unit)).unwrap();
+        let success = math.result(domain, OverflowPolicy::Checked);
+        assert!(success.inside(domain));
+        assert_ne!(success, domain);
+        assert_eq!(math.result(domain, OverflowPolicy::Wrapping), domain);
+    }
 }

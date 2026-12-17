@@ -3,7 +3,7 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{CompactFunction, SwitchTable},
-    verify::{KnownReceiver, ParkLiveness, effects::FieldReuse, iteration::Action},
+    verify::{KnownReceiver, ParkLiveness, iteration::Action},
     word::{
         CompactOp, DecodedInstruction, MAX_FUNCTION_WORDS, Opcode, Operands,
         read::{Dispatch, InstructionWords, PreparedInstruction},
@@ -226,7 +226,6 @@ pub(super) fn select_calls(
     bodies: &mut [PreparedFunc],
     slots: &[ActiveSlot],
     receivers: &[KnownReceiver],
-    reuses: &[FieldReuse],
     interfaces: &InterfaceTables,
     cancel: &CancellationToken,
 ) -> Result<(), LinkError> {
@@ -275,15 +274,6 @@ pub(super) fn select_calls(
                 }
             }
         }
-    }
-    for site in reuses {
-        poll(cancel)?;
-        let records = &mut bodies[site.function.index()].projection.records;
-        let call = site.call as usize;
-        if records[call].dispatch == Dispatch::InlineCall {
-            records[call].dispatch = Dispatch::InlineCallAndCopy;
-        }
-        records[call + 1].specialize_field_read(site.source);
     }
     Ok(())
 }

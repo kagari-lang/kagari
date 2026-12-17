@@ -1,11 +1,11 @@
 //! Map product-local summaries to the checked caller windows. The
-//! original call remains the only fallback, including for a getter miss.
+//! original call remains the only fallback, including for a binding miss.
 use super::{
     CallPolicy, DISPATCH_LIMIT, Projection, managed::Layouts, scalar_receiver, scalar_type,
 };
 use crate::{
     program::CompactTarget,
-    verify::{ReferenceFact, Supplier, VerifiedCompactProgram, inline::InlineTarget},
+    verify::{Supplier, VerifiedCompactProgram, inline::InlineTarget},
     word::Operands,
 };
 use kagari_exec::{
@@ -13,9 +13,8 @@ use kagari_exec::{
     ids::FunctionRef,
     inline::ScalarExpr,
     jit::{
-        BankArgs, CallArgs, CallSite, CallTarget, ClosureInputs, Constructor, ConstructorKind,
-        DirectCall, FieldLayout, FieldShape, InlineArgs, InlineBody, InlineCall, JitInstruction,
-        JitSlot, Prefix, Transfer,
+        BankArgs, CallArgs, CallSite, CallTarget, ClosureInputs, DirectCall, FieldLayout,
+        FieldShape, InlineArgs, InlineBody, InlineCall, JitInstruction, JitSlot, Prefix, Transfer,
     },
 };
 
@@ -32,10 +31,9 @@ pub(super) const EXPANSION_LIMIT: usize = 128;
 /// Preserve both banks even if the caller exhausts its expansion budget.
 /// A dispatch group shares the evaluation and the publication decision.
 #[derive(Clone, Copy)]
-struct Site<'a> {
+struct Site {
     index: usize,
     call: CallSite,
-    block: &'a [JitInstruction],
 }
 
 impl Projection<'_> {
@@ -43,19 +41,15 @@ impl Projection<'_> {
         &self,
         index: usize,
         call: CallSite,
-        block: &mut Vec<JitInstruction>,
         budget: &mut usize,
     ) -> JitInstruction {
         if call.self_tail || matches!(call.target, CallTarget::Native(_) | CallTarget::Helper(_)) {
             return JitInstruction::Call(call);
         }
-        let site = Site { index, call, block };
+        let site = Site { index, call };
         if self.calls == CallPolicy::Inline
             && let Some(site) = self.inline_call(site, budget)
         {
-            if matches!(site.body, InlineBody::Fresh { .. }) {
-                block.pop();
-            }
             JitInstruction::Inline(Box::new(site))
         } else {
             let candidate = match call.target {
@@ -77,8 +71,8 @@ impl Projection<'_> {
         }
     }
 
-    fn inline_call(&self, site: Site<'_>, budget: &mut usize) -> Option<InlineCall> {
-        let Site { index, call, block } = site;
+    fn inline_call(&self, site: Site, budget: &mut usize) -> Option<InlineCall> {
+        let Site { index, call } = site;
         // The image planner sees the complete scalar callee with its
         // original PCs. Preserve that edge even in a caller with roots.
         // The poll-aware leaf and managed receiver summaries still carry
@@ -114,19 +108,12 @@ impl Projection<'_> {
             } else {
                 InlineArgs::Snapshot(call.args.scalars)
             };
-            // Preserve ordinary call identity for the image planner, including
-            // old callers which must import the adopted implementation. Only
-            // a forwarded producer carries facts absent from the callee.
-            let body = match self.forward_getter(&body, &args, block) {
-                Some(producer) => producer,
-                None if !EXECUTION_CANCELLATION
-                    && matches!(call.target, CallTarget::Current(_))
-                    && result.is_some() =>
-                {
-                    return None;
-                }
-                None => body,
-            };
+            if !EXECUTION_CANCELLATION
+                && matches!(call.target, CallTarget::Current(_))
+                && result.is_some()
+            {
+                return None;
+            }
             Some(InlineCall {
                 pc: call.pc,
                 target: call.target,
@@ -144,63 +131,6 @@ impl Projection<'_> {
         };
         *budget = budget.checked_sub(cost)?;
         Some(site)
-    }
-
-    /// A scalar getter can reuse the previous producer only through an
-    /// uninterrupted, reconstructible copy of this exact receiver.
-    fn forward_getter(
-        &self,
-        body: &InlineBody,
-        args: &InlineArgs,
-        block: &[JitInstruction],
-    ) -> Option<InlineBody> {
-        let InlineBody::Field {
-            receiver,
-            layout,
-            transfer: Transfer::ReadScalar(result),
-        } = *body
-        else {
-            return None;
-        };
-        let args = direct_sources(args)?;
-        let operands = self.definitions.operands();
-        let sources = args.inputs.deferred_roots(operands);
-        let root = *sources.get(receiver as usize)?;
-        if let Some(src) = stored_scalar(block.last()?, root, layout, operands) {
-            return Some(InlineBody::Forward { src, result });
-        }
-
-        // A one-word direct root map proves the removed suffix is exactly
-        // StageRoot. Only a scalar-only constructor can skip storage checks.
-        if receiver != 0
-            || sources.len() != 1
-            || args.inputs.scalars.count != 0
-            || !matches!(layout.shape, FieldShape::Struct { .. })
-            || layout.refs != 0
-        {
-            return None;
-        }
-        let JitInstruction::Construct(Constructor {
-            pc,
-            dst,
-            kind: ConstructorKind::Struct,
-            requires_host_check: false,
-            args,
-        }) = *block.last()?
-        else {
-            return None;
-        };
-        if dst != root || self.program.reference_fact(self.id, pc) != Some(ReferenceFact::Outgoing)
-        {
-            return None;
-        }
-        Some(InlineBody::Fresh {
-            pc,
-            scalars: args.scalars,
-            ordinal: layout.ordinal,
-            root,
-            result,
-        })
     }
 
     fn body_at(&self, target: Target, result: Option<u32>) -> Option<(InlineBody, u32)> {
@@ -462,55 +392,4 @@ fn placement(users: u16, wire: u16, locals: usize) -> Option<u16> {
     let locals = u16::try_from(locals).ok()?;
     let base = if users == 0 { locals } else { wire };
     (base >= locals).then_some(base)
-}
-
-/// Both calls require the active installation. On a fast getter
-/// the adopted image is current, so even a slow setter has performed the
-/// very same write. No instruction can intervene or change either local.
-fn stored_scalar(
-    previous: &JitInstruction,
-    root: u32,
-    layout: FieldLayout,
-    operands: &[u32],
-) -> Option<u32> {
-    let src = match previous {
-        JitInstruction::Field {
-            receiver,
-            layout: stored,
-            transfer: Transfer::WriteScalar(src),
-            ..
-        } if *receiver == root && *stored == layout => *src,
-        JitInstruction::Inline(setter) => {
-            let InlineBody::Field {
-                receiver,
-                layout: stored,
-                transfer: Transfer::WriteScalar(src),
-            } = setter.body
-            else {
-                return None;
-            };
-            let args = direct_sources(&setter.args)?;
-            if layout != stored
-                || *args
-                    .inputs
-                    .deferred_roots(operands)
-                    .get(receiver as usize)?
-                    != root
-            {
-                return None;
-            }
-            *operands.get(args.inputs.scalars.first as usize + src as usize)?
-        }
-        _ => return None,
-    };
-    Some(src)
-}
-
-fn direct_sources(args: &InlineArgs) -> Option<&BankArgs> {
-    match args {
-        InlineArgs::Banks(args) if args.prefix == Prefix::None && args.inputs.deferred => {
-            Some(args)
-        }
-        _ => None,
-    }
 }

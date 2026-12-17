@@ -447,14 +447,17 @@ The surviving-call, shared binding, [VL1](#general-value-layout),
 integer iteration, VL2 and [inline budget](native-execution-architecture-design.md#na05-c-jit-inline-budget-allocation)
 controls remain regression checks. Resume with the following work.
 
-1. **[P0 — Shared native SSA (`P0-1` → `P0-5`, Option A)](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation).**
+1. **[P0 — Shared native SSA (`P0-1` → `P0-5`, Option A+)](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation).**
    P0-1 delivered the baseline, editable checked graph, explicit polls and
    independent observation. P0-2 separated [logical values, transport and
    storage](value-layout-design.md#layout-consistency-review-2026-12-17).
    Each VM frame now keeps canonical slots. Mixed-demand body copies and
    interpreter group dispatch have been removed. The first independent
-   review is closed. P0-3 owns shared range, alias and effect
-   proofs and retirement of the previous solvers. P0-4 owns the
+   review is closed. P0-3 moved range, alias and effect proofs onto the
+   graph and removed the previous solvers. Resume at the separate
+   [P0-2A checkpoint](value-layout-design.md#canonical-vm-frame-layout) installs
+   one type-driven canonical VM layout per application, including eligible
+   multiword values, with the P0-2 deletions intact. P0-4 owns the
    shared inliner + escape/SROA (retiring `recursion.rs`/`objects/guard.rs`/
    `InlineLoop`/`InlineAction`). `P0-5`: shared representation lowering +
    2-ABI convergence for Cranelift and LLVM, lifting remaining cancellation

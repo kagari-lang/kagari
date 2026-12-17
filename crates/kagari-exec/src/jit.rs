@@ -191,6 +191,26 @@ impl BlockParams {
         self.0.checked_sub(1).map(|index| &joins[index as usize])
     }
 
+    /// Replace a predecessor with a newly appended edge block. Keep
+    /// each argument paired with its source as the new row moves last.
+    pub fn split_predecessor(self, joins: &mut [Join], from: u32, new: u32) {
+        let Some(index) = self.0.checked_sub(1) else {
+            return;
+        };
+        let join = &mut joins[index as usize];
+        let row = join
+            .predecessors()
+            .binary_search(&from)
+            .expect("split a live edge");
+        let width = join.width;
+        assert!(new > join.words[width - 1]);
+        join.words[row..width].rotate_left(1);
+        join.words[width - 1] = new;
+        for column in join.words[width..].chunks_exact_mut(width + 1) {
+            column[1 + row..].rotate_left(1);
+        }
+    }
+
     /// Add one definition with its incoming values. Predecessors are
     /// unique, sorted block IDs, with ENTRY last when present. Supply
     /// the same predecessor order for all parameters of this block.
@@ -270,16 +290,6 @@ pub struct JitBlock {
     pub terminator: ScalarTerminator,
 }
 
-/// Verification-derived bounds at one indexed use. An exact length
-/// still requires the full unsigned comparison. Only an in-range proof
-/// discharges it. Neither case changes element or store validation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArrayBounds {
-    Dynamic,
-    Exact(u16),
-    InRange,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JitInstruction {
     Constant {
@@ -347,8 +357,6 @@ pub enum JitInstruction {
     /// of the transfer bank. Even a packed enum uses a root immediate.
     Array {
         pc: usize,
-        /// The live root supplies the base regardless of this proof.
-        bounds: ArrayBounds,
         receiver: u32,
         index: u32,
         storage: ArrayStorage,
@@ -361,9 +369,6 @@ pub enum JitInstruction {
         receiver: u32,
         layout: FieldLayout,
         transfer: Transfer,
-        /// Earlier scalar definition available only if the preceding
-        /// direct call executes its exact product-local implementation.
-        prior: Option<u32>,
     },
     /// Define a new local reference from the current value of another.
     CopyRoot {
@@ -440,6 +445,30 @@ pub enum NativeEffect {
 }
 
 impl JitInstruction {
+    /// Original array definition and its successful element count. A fused
+    /// concatenation creates a parts array before it defines the string.
+    pub fn array_length(&self) -> Option<(u32, ScalarOperand)> {
+        match *self {
+            JitInstruction::ArrayRepeat { dst, count, .. } => {
+                Some((dst, ScalarOperand::Slot(count)))
+            }
+            JitInstruction::Allocate(ref plan) => Self::Construct(plan.site).array_length(),
+            JitInstruction::Construct(site) => {
+                let n = match site.kind {
+                    ConstructorKind::RefArray => site.args.roots,
+                    ConstructorKind::ScalarArray => site.args.scalars.count,
+                    ConstructorKind::WideArray => site.args.scalars.count / 2,
+                    _ => return None,
+                };
+                Some((site.dst, ScalarOperand::Immediate(n.into())))
+            }
+            JitInstruction::Concat {
+                temporary, args, ..
+            } => Some((temporary, ScalarOperand::Immediate(args.roots.into()))),
+            _ => None,
+        }
+    }
+
     /// Classify a single operation before eliminating any calls. A verified
     /// array bounds failure terminates at its own word. A variant guard
     /// can resume through Runtime even when it only reads a field.
@@ -1022,20 +1051,6 @@ pub struct BankArgs {
 /// Reads name the caller destination. Writes name a callee parameter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InlineBody {
-    /// A fresh scalar-only receiver has no other use. On a miss,
-    /// replay its complete constructor before the original call.
-    Fresh {
-        pc: u32,
-        scalars: ScalarSnapshot,
-        ordinal: u16,
-        root: u32,
-        result: u32,
-    },
-    /// A preceding scalar write supplied this getter's result in the caller.
-    Forward {
-        src: u32,
-        result: u32,
-    },
     Scalar {
         result: u32,
         value: ScalarExpr,
@@ -1061,9 +1076,7 @@ pub struct InlineCall {
 impl InlineCall {
     pub fn result(&self) -> Option<u32> {
         match self.body {
-            InlineBody::Fresh { result, .. }
-            | InlineBody::Forward { result, .. }
-            | InlineBody::Scalar { result, .. }
+            InlineBody::Scalar { result, .. }
             | InlineBody::Field {
                 transfer: Transfer::ReadScalar(result),
                 ..

@@ -16,10 +16,10 @@ use kagari_exec::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Bind the caller's unique home to the fields of the returned struct.
-/// The producer ID comes from the caller's complete expansion list.
+/// Bind a unique local home to the fields initialized by a constructor.
+/// A returned structure also names its complete factory expansion.
 pub struct Replacement {
-    pub producer: usize,
+    pub producer: Option<usize>,
     pub home: u16,
     pub words: usize,
 }
@@ -27,6 +27,7 @@ pub struct Replacement {
 struct Candidate {
     replacement: Replacement,
     remaining: u32,
+    consumed: bool,
 }
 
 /// Select single-writer local homes after expansion. Supply only complete
@@ -47,6 +48,32 @@ pub fn promote<'a>(
         return Ok(selected);
     };
     let mut candidates = BTreeMap::new();
+    // A terminal expansion can consume a locally initialized tail exactly
+    // as it consumes a returned one. Require a full accounting of its
+    // accesses and a last-use handoff, independently of staging order.
+    for op in body.blocks.iter().flat_map(|block| &block.instructions) {
+        cancel.check()?;
+        if let JitInstruction::Allocate(plan) = op
+            && plan.site.kind == ConstructorKind::Struct
+            && !plan.site.requires_host_check
+            && let Some(home) = body.ssa.unique_root(body.ref_count, plan.site.dst)
+        {
+            let args = plan.site.args;
+            let words = usize::from(args.roots) + usize::from(args.scalars.count);
+            candidates.insert(
+                plan.site.dst,
+                Candidate {
+                    replacement: Replacement {
+                        producer: None,
+                        home,
+                        words,
+                    },
+                    remaining: roots.usage[home as usize].reads,
+                    consumed: false,
+                },
+            );
+        }
+    }
     for (producer, call) in factories {
         cancel.check()?;
         if let JitSlot::Root(id) = call.result
@@ -57,11 +84,12 @@ pub fn promote<'a>(
                 id,
                 Candidate {
                     replacement: Replacement {
-                        producer,
+                        producer: Some(producer),
                         home,
                         words: count,
                     },
                     remaining: roots.usage[usize::from(home)].reads,
+                    consumed: true,
                 },
             );
         }
@@ -88,7 +116,22 @@ pub fn promote<'a>(
                     .enumerate()
                 {
                     cancel.check()?;
-                    if candidates.contains_key(&id) && field_parameter(bodies, site.target, slot) {
+                    if let Some(candidate) = candidates.get_mut(&id)
+                        && field_parameter(bodies, site.target, slot)
+                    {
+                        if candidate.replacement.producer.is_none() {
+                            let home = candidate.replacement.home as usize;
+                            let live = roots
+                                .map
+                                .masks(Point::after(site.pc as u32))
+                                .nth(home / 64)
+                                .unwrap_or_default();
+                            if live & (1 << (home % 64)) != 0 {
+                                candidates.remove(&id);
+                                continue;
+                            }
+                            candidate.consumed = true;
+                        }
                         consume(&mut candidates, id);
                     }
                 }
@@ -104,7 +147,10 @@ pub fn promote<'a>(
     for candidate in candidates.into_values() {
         cancel.check()?;
         let home = usize::from(candidate.replacement.home);
-        if candidate.remaining == 0 && exposed[home / 64] & (1 << (home % 64)) == 0 {
+        if candidate.consumed
+            && candidate.remaining == 0
+            && exposed[home / 64] & (1 << (home % 64)) == 0
+        {
             selected.push(candidate.replacement);
         }
     }

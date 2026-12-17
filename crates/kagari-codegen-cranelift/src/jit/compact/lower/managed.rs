@@ -6,14 +6,14 @@ mod substitute;
 use std::mem::offset_of;
 
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
-use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_codegen::{compact::guards::ArrayBounds, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::representation::{ValueType, builtin_representation},
     heap::{self, ArrayKind},
     jit::{
-        ArrayBounds, CallArgs, ClosureInputs, FieldLayout, FieldShape, InstalledOp, Intrinsic,
-        JitBanks, JitSlot, JitTrap, JitVmCtx, NativeEffect, ScalarOperand, ScalarSnapshot,
-        Transfer, origins::Transition,
+        CallArgs, ClosureInputs, FieldLayout, FieldShape, InstalledOp, Intrinsic, JitBanks,
+        JitSlot, JitTrap, JitVmCtx, NativeEffect, ScalarOperand, ScalarSnapshot, Transfer,
+        origins::Transition,
     },
     layout::{
         storage::ArrayStorage,
@@ -22,7 +22,7 @@ use kagari_exec::{
     numeric_exec::payload::operation::FloatType,
 };
 
-use super::{BodyLowering, Captures, Exit, Expansion, Guard, Root, abi, invariants::Load};
+use super::{BodyLowering, Captures, Exit, Expansion, Guard, Root, abi};
 use crate::{
     internal_error,
     jit::compact::banks::{bank_word, offset},
@@ -202,7 +202,7 @@ impl BodyLowering<'_> {
             if self.region.is_some() {
                 // The same typed parameter may now name a different fixed array.
                 if let Some(&count) = self.array_lengths.get(&dst) {
-                    let length = self.physical_length(value, None);
+                    let length = self.physical_length(value);
                     self.builder.def_var(count, length);
                 }
             }
@@ -274,7 +274,6 @@ impl BodyLowering<'_> {
     pub(super) fn copy_root(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
         let value = self.load_root(src)?;
         self.store_root(dst, value)?;
-        self.flow.inherit_admission(dst, src);
         if let Some(&value) = self.flow.enums.get(&src) {
             self.flow.enums.insert(dst, value);
         }
@@ -334,44 +333,19 @@ impl BodyLowering<'_> {
         Ok(self.pack_scalar(ty, value))
     }
 
-    fn field_load(
-        &mut self,
-        shape: FieldShape,
-        ptr: ir::Value,
-        offset: i32,
-        admitted: Option<ir::Block>,
-    ) -> ir::Value {
+    fn field_load(&mut self, shape: FieldShape, ptr: ir::Value, offset: i32) -> ir::Value {
         if matches!(shape, FieldShape::Variant(_)) {
             return self.payload_load(types::I64, ptr, offset);
         }
-        let value = self.managed_load(types::I64, ptr, offset, admitted, shape.stable());
+        let value = self
+            .builder
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), ptr, offset);
         if shape.stable() {
             value
         } else {
             self.forward_payload(value, ptr, offset)
         }
-    }
-
-    fn managed_load(
-        &mut self,
-        ty: ir::Type,
-        ptr: ir::Value,
-        offset: i32,
-        admitted: Option<ir::Block>,
-        stable: bool,
-    ) -> ir::Value {
-        let value = self
-            .builder
-            .ins()
-            .load(ty, MemFlagsData::trusted(), ptr, offset);
-        if let Some(loads) = &mut self.loop_loads {
-            loads.push(Load {
-                inst: self.builder.func.dfg.value_def(value).unwrap_inst(),
-                stable,
-                admitted,
-            });
-        }
-        value
     }
 
     pub(super) fn field(
@@ -394,7 +368,6 @@ impl BodyLowering<'_> {
             return match transfer {
                 Transfer::ReadRoot(dst) => {
                     let value = self.builder.use_var(var);
-                    self.flow.inherit_admission(dst, receiver);
                     self.store_root(dst, value)
                 }
                 Transfer::ReadScalar(dst) => {
@@ -416,22 +389,28 @@ impl BodyLowering<'_> {
         }
         let offset = heap::HEADER + 8 * index;
         let ptr = self.load_root(receiver)?;
-        let admitted = self.flow.admission(receiver);
-        let miss = self.variant_guard(ptr, layout);
+        let selected = matches!(layout.shape, FieldShape::Variant(_))
+            && self.operation_plan().summary.guards.selected(pc);
+        let miss = if selected {
+            None
+        } else {
+            self.variant_guard(ptr, layout)
+        };
         match transfer {
             Transfer::WriteRoot(src) => {
                 let child = self.load_root(src)?;
                 self.payload_store(ptr, offset, child);
             }
             Transfer::ReadRoot(dst) => {
-                let value = self.field_load(layout.shape, ptr, offset, admitted);
+                let value = self.field_load(layout.shape, ptr, offset);
                 self.store_root(dst, value)?;
-                if layout.shape.stable() {
-                    self.flow.inherit_admission(dst, receiver);
-                }
             }
             Transfer::ReadScalar(dst) => {
-                let bits = self.field_load(layout.shape, ptr, offset, admitted);
+                let bits = if selected && layout.refs == 0 && layout.scalars == 1 {
+                    self.selected_scalar(ptr, offset)
+                } else {
+                    self.field_load(layout.shape, ptr, offset)
+                };
                 self.write_bits(dst, bits)?;
             }
             Transfer::WriteScalar(src) => {
@@ -440,7 +419,7 @@ impl BodyLowering<'_> {
             }
             Transfer::ReadGroup(words) => {
                 for (i, &dst) in words.as_slice().iter().enumerate() {
-                    let bits = self.field_load(layout.shape, ptr, offset + 8 * i as i32, admitted);
+                    let bits = self.field_load(layout.shape, ptr, offset + 8 * i as i32);
                     self.write_bits(dst, bits)?;
                 }
             }
@@ -533,7 +512,6 @@ impl BodyLowering<'_> {
         index: u32,
         storage: ArrayStorage,
         transfer: Transfer,
-        bounds: ArrayBounds,
     ) -> Result<(), BackendCompileError> {
         if !transfer.matches_array(storage) {
             return Err(internal_error("invalid managed array transfer"));
@@ -551,13 +529,14 @@ impl BodyLowering<'_> {
         let position = self.read_bits(index)?;
         let home = self.flow.root(receiver)?;
         let ptr = self.load_root_at(home)?;
-        if bounds != ArrayBounds::InRange && !self.operation_plan().summary.guards.in_range(pc) {
+        let bounds = self.operation_plan().summary.guards.bounds(pc);
+        if bounds != ArrayBounds::InRange {
             let length = if let ArrayBounds::Exact(n) = bounds {
                 self.builder.ins().iconst(types::I64, i64::from(n))
             } else if let Some(&count) = self.array_lengths.get(&home) {
                 self.builder.use_var(count)
             } else {
-                self.physical_length(ptr, self.flow.admission(receiver))
+                self.physical_length(ptr)
             };
             // Projected reference writes exclude Host and tuple carriers.
             // The original effect retains their storage check and fault order.
@@ -657,8 +636,11 @@ impl BodyLowering<'_> {
 
     // An admitted String owns exactly this many UTF-8 bytes. For
     // arrays and Buffer the same field counts physical elements.
-    fn physical_length(&mut self, ptr: ir::Value, admitted: Option<ir::Block>) -> ir::Value {
-        let length = self.managed_load(types::I32, ptr, heap::AUX as i32, admitted, true);
+    fn physical_length(&mut self, ptr: ir::Value) -> ir::Value {
+        let length =
+            self.builder
+                .ins()
+                .load(types::I32, MemFlagsData::trusted(), ptr, heap::AUX as i32);
         self.builder.ins().uextend(types::I64, length)
     }
 
@@ -789,11 +771,6 @@ impl BodyLowering<'_> {
                 this.replay(pc, args, result, false, this.cancel)
             })?;
         }
-        if let InstalledOp::NativeLeaf { dst: Some(dst), .. } = kind {
-            // Both the installed leaf and a successful replay have
-            // returned a complete value of the declared type.
-            self.flow.set_admission(dst, self.builder.current_block());
-        }
         Ok(())
     }
 
@@ -823,7 +800,7 @@ impl BodyLowering<'_> {
                     self.builder.use_var(count)
                 } else {
                     let ptr = self.load_root_at(home)?;
-                    self.physical_length(ptr, None)
+                    self.physical_length(ptr)
                 };
                 self.write_bits(dst, value)?;
             }
@@ -884,11 +861,7 @@ impl BodyLowering<'_> {
             let length = if let Some(&count) = self.array_lengths.get(&home) {
                 self.builder.use_var(count)
             } else {
-                let admitted = args
-                    .deferred_roots(&self.flow.body.ssa.operands)
-                    .first()
-                    .and_then(|&id| self.flow.admission(id));
-                self.physical_length(ptr, admitted)
+                self.physical_length(ptr)
             };
             self.check_index(position, length, exit)?;
         }
@@ -1047,7 +1020,7 @@ impl BodyLowering<'_> {
     }
 
     fn text_equal(&mut self, a: ir::Value, b: ir::Value, miss: ir::Block) -> ir::Value {
-        let [alen, blen] = [a, b].map(|ptr| self.physical_length(ptr, None));
+        let [alen, blen] = [a, b].map(|ptr| self.physical_length(ptr));
         let done = self.builder.create_block();
         self.builder.append_block_param(done, types::I8);
         let compare = self.builder.create_block();

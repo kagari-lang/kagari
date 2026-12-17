@@ -2,20 +2,20 @@
 use super::{Budget, invalid};
 use crate::diagnostic::BackendCompileError;
 use kagari_exec::jit::{
-    CallArgs, EnumOp, EnumPayload, InlineArgs, InlineBody, JitBody, JitInstruction as Op,
-    ScalarSnapshot, ScalarTerminator,
+    CallArgs, EnumOp, EnumPayload, InlineArgs, JitBody, JitInstruction as Op, ScalarSnapshot,
+    ScalarTerminator,
     rename::{self, Rename},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Bank {
+pub(in crate::compact) enum Bank {
     Root,
     Scalar,
     Window,
 }
 
 #[derive(Default)]
-pub(super) struct Values {
+pub(in crate::compact) struct Values {
     pub reads: Vec<(u32, Bank)>,
     pub writes: Vec<(u32, Bank)>,
 }
@@ -82,32 +82,7 @@ impl Values {
     ) -> Result<Self, BackendCompileError> {
         let mut values = Self::default();
         rename::instruction(&mut op.clone(), &mut values);
-        if let Op::Inline(site) = op {
-            match site.body {
-                InlineBody::Forward { .. } => {
-                    values.reads.last_mut().expect("forwarded value").1 = Bank::Scalar
-                }
-                InlineBody::Fresh { scalars, .. } => {
-                    // The constructor was folded into this operation. Its
-                    // recovery home is defined here, never read on entry.
-                    let (root, _) = values.reads.pop().expect("fresh root");
-                    values.writes.push((root, Bank::Root));
-                    values.arguments(
-                        CallArgs {
-                            scalars,
-                            ..CallArgs::default()
-                        },
-                        body,
-                        budget,
-                    )?;
-                }
-                _ => {}
-            }
-        }
-        if let Some(mut args) = snapshot(op) {
-            if matches!(op, Op::Inline(site) if matches!(site.body,InlineBody::Fresh{..})) {
-                args.roots = 0;
-            }
+        if let Some(args) = snapshot(op) {
             values.arguments(args, body, budget)?;
         }
         Ok(values)

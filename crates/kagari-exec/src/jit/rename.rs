@@ -104,15 +104,7 @@ fn inline(body: &mut InlineBody, args: &mut InlineArgs, names: &mut impl Rename)
         }
     }
     match body {
-        InlineBody::Fresh { root, result, .. } => {
-            names.forwarded(root);
-            names.write(result);
-        }
         InlineBody::Scalar { result, .. } => names.write(result),
-        InlineBody::Forward { src, result } => {
-            names.forwarded(src);
-            names.write(result);
-        }
         // A setter indexes the callee's arguments. A getter names
         // the caller's result directly.
         InlineBody::Field { transfer, .. } => match transfer {
@@ -191,15 +183,9 @@ pub fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
             access(transfer, names);
         }
         JitInstruction::Field {
-            receiver,
-            transfer,
-            prior,
-            ..
+            receiver, transfer, ..
         } => {
             names.root(receiver);
-            if let Some(source) = prior {
-                names.read(source);
-            }
             access(transfer, names);
         }
         JitInstruction::Call(site) => {

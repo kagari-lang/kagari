@@ -1,11 +1,11 @@
 //! Schedule only complete, fixed, unframed scalar subgraphs for private calls.
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
-    compact::{check_cancel, effects, guards::Guards},
+    compact::{check_cancel, effects, graph::Graph, guards::Guards},
     diagnostic::BackendCompileError,
 };
 use kagari_exec::jit::{JitBody, NativeEffect};
-use std::{collections::VecDeque, ops::Range};
+use std::{collections::VecDeque, ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Convention {
@@ -22,16 +22,17 @@ pub(super) struct Plan {
     remaining: Vec<usize>,
     ready: VecDeque<usize>,
     conventions: Vec<Convention>,
-    guards: Vec<Guards>,
+    guards: Vec<Arc<Guards>>,
     pending: Range<usize>,
 }
 
 impl Plan {
     pub(super) fn new(
-        bodies: &[Option<JitBody>],
+        graph: &Graph<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
-        let effects = effects::summarize(bodies, cancel)?;
+        let bodies = graph.bodies();
+        let effects = effects::summarize(graph, cancel)?;
         let (mut conventions, guards): (Vec<_>, Vec<_>) = effects
             .bodies
             .into_iter()

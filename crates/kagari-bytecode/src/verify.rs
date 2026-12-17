@@ -1,7 +1,6 @@
 //! Independent admission for compact executable products.
 
 pub(super) mod closures;
-pub mod effects;
 pub(crate) mod flow;
 pub mod groups;
 pub mod inline;
@@ -209,17 +208,6 @@ pub struct KnownReceiver {
     pub constructor: u32,
 }
 
-/// Private facts keyed by the verified body and exact operation PC.
-/// No fact permits skipping an observed operation or assuming immutable contents.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReferenceFact {
-    /// The only read is an adjacent outgoing move. Elision also needs
-    /// a single unsplit block and an admitted getter.
-    Outgoing,
-    /// A single fixed-array constructor with direct indexed uses.
-    Array,
-}
-
 /// Short-lived projection inputs. Only native selection touches these
 /// maps. The linker consumes the canonical banks, PCs and root liveness.
 #[derive(Debug)]
@@ -241,8 +229,7 @@ pub struct VerifiedCompactProgram {
     layouts: Vec<ModuleLayout>,
     decoded: Vec<Vec<DecodedInstruction>>,
     known_receivers: Vec<KnownReceiver>,
-    field_reuses: Vec<effects::FieldReuse>,
-    reference_facts: Vec<(u32, u32, ReferenceFact)>,
+    length_bindings: Vec<(u32, u32)>,
     flow: Vec<flow::VerifiedFlow>,
     owners: Vec<ModuleRef>,
     vtable_abis: Vec<Vec<VerifiedVTableAbi>>,
@@ -270,8 +257,6 @@ pub struct VerifiedCompactParts {
     pub decoded: Vec<Vec<DecodedInstruction>>,
     /// Receiver sources in function and instruction order. No wire metadata.
     pub known_receivers: Vec<KnownReceiver>,
-    /// Conditional scalar forwarding in function and decoded call order.
-    pub field_reuses: Vec<effects::FieldReuse>,
     /// Owning module of each program-wide `FunctionRef`.
     pub owners: Vec<ModuleRef>,
     /// Per module and vtable index, the exact checked interface application.
@@ -359,7 +344,7 @@ impl VerifiedCompactProgram {
         let mut product = Product::new(graph, &closures, &vtable_abis, &budget)?;
         let mut decoded = Vec::with_capacity(program.functions.len());
         let mut known_receivers = Vec::new();
-        let mut reference_facts = Vec::new();
+        let mut length_bindings = Vec::new();
         let mut flow = Vec::with_capacity(program.functions.len());
         let mut owners = Vec::with_capacity(program.functions.len());
         let mut park_liveness = Vec::with_capacity(program.functions.len());
@@ -368,11 +353,11 @@ impl VerifiedCompactProgram {
             budget.check()?;
             let verified = verify_function(&mut product, index, &mut budget)?;
             known_receivers.extend(verified.calls);
-            reference_facts.extend(
+            length_bindings.extend(
                 verified
-                    .reference_facts
+                    .length_bindings
                     .into_iter()
-                    .map(|(pc, usage)| (index as u32, pc, usage)),
+                    .map(|pc| (index as u32, pc)),
             );
             flow.push(verified.flow);
             decoded.push(verified.decoded);
@@ -413,7 +398,6 @@ impl VerifiedCompactProgram {
             .collect::<Result<_, _>>()
             .map_err(|_| VerifyError::Cancelled)?;
         let inline_targets = inline::derive(&program, &owners, &decoded, &closures, &flow, cancel)?;
-        let field_reuses = effects::field_reuses(&flow, &decoded, cancel)?;
         budget.check()?;
         checks.commit();
         Ok(Self {
@@ -421,14 +405,13 @@ impl VerifiedCompactProgram {
             iterations: HashMap::new(),
             groups: HashMap::new(),
             native_inputs: HashMap::new(),
-            field_reuses,
             applications,
             packed_enums,
             layouts,
             program,
             decoded,
             known_receivers,
-            reference_facts,
+            length_bindings,
             flow,
             owners,
             vtable_abis,
@@ -470,35 +453,10 @@ impl VerifiedCompactProgram {
             .or_else(|| self.iterations.get(&id))
     }
 
-    pub(crate) fn reused_scalar(&self, id: FunctionRef, read: usize) -> Option<u32> {
-        let index = self
-            .field_reuses
-            .binary_search_by_key(&(id.index(), read), |site| {
-                (site.function.index(), site.call as usize + 1)
-            })
-            .ok()?;
-        let source = self.field_reuses[index].source;
-        let extra = self.groups(id).map_or(0, |plan| {
-            let prefix = plan
-                .capture_at()
-                .map_or(self.flow[id.index()].inputs[1], u32::from);
-            if u32::from(source) >= prefix {
-                plan.param_words()
-            } else {
-                0
-            }
-        });
-        Some(u32::from(source) + u32::from(extra))
-    }
-
-    pub(crate) fn reference_fact(&self, id: FunctionRef, pc: u32) -> Option<ReferenceFact> {
-        let i = self
-            .reference_facts
-            .binary_search_by_key(&(id.index() as u32, pc), |&(function, word, _)| {
-                (function, word)
-            })
-            .ok()?;
-        Some(self.reference_facts[i].2)
+    pub(crate) fn binds_length(&self, id: FunctionRef, pc: u32) -> bool {
+        self.length_bindings
+            .binary_search(&(id.index() as u32, pc))
+            .is_ok()
     }
 
     pub(crate) fn layout(&self, module: ModuleRef) -> &ModuleLayout {
@@ -561,7 +519,6 @@ impl VerifiedCompactProgram {
             layouts: self.layouts,
             decoded: self.decoded,
             known_receivers: self.known_receivers,
-            field_reuses: self.field_reuses,
             owners: self.owners,
             vtable_abis: self.vtable_abis,
             closures: self.closures,

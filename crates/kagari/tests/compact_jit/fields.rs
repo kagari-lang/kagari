@@ -9,11 +9,15 @@ use kagari_bytecode::{
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot, encode},
 };
-use kagari_codegen::compact::{effects, objects::guard};
+use kagari_codegen::compact::{
+    effects,
+    graph::{Binding, Graph},
+    objects::guard,
+};
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     ids::FunctionRef,
-    jit::{CallTarget, JitInstruction, Transfer},
+    jit::{CallTarget, JitBody, JitInstruction, Transfer},
     layout::transport::ScalarGroup,
 };
 use kagari_runtime::{
@@ -831,30 +835,49 @@ fn field_reuse_requires_the_live_value_and_the_same_receiver() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///selected-effects.kgr", SOURCE, &cancel);
     let id = function_ref(&product, "score");
-    let check = |product: &VerifiedCompactProgram, id, eligible: bool| {
+    let check = |product: &VerifiedCompactProgram, id: FunctionRef, eligible: bool| {
         for policy in [CallPolicy::Canonical, CallPolicy::Inline] {
-            let body = jit::project(product, id, policy, &cancel).unwrap().unwrap();
-            let reads = body
-                .blocks
-                .iter()
-                .flat_map(|b| &b.instructions)
-                .filter_map(|op| match op {
-                    JitInstruction::Field {
-                        transfer: Transfer::ReadScalar(dst),
-                        prior,
-                        ..
-                    } => Some((*dst, *prior)),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            let [(first, None), (_, prior)] = reads[..] else {
-                panic!("both field reads must remain available")
+            let image = jit::project_image(product, policy, &cancel).unwrap();
+            let reads = |body: &JitBody| {
+                body.blocks
+                    .iter()
+                    .flat_map(|b| &b.instructions)
+                    .filter_map(|op| match op {
+                        JitInstruction::Field {
+                            transfer: Transfer::ReadScalar(dst),
+                            ..
+                        } => Some(*dst),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
             };
-            assert_eq!(prior, eligible.then_some(first));
+            let body = image[id.index()].as_ref().unwrap();
+            let [first, second] = reads(body)[..] else {
+                panic!("both original field accesses must remain available")
+            };
+            for binding in [Binding::Current, Binding::Rebindable] {
+                let graph = Graph::optimized(&image, Default::default(), binding, &cancel).unwrap();
+                let active = graph.bodies()[id.index()].as_ref().unwrap();
+                if eligible && binding == Binding::Current {
+                    assert_eq!(reads(active), [first]);
+                    assert!(active.blocks.iter().flat_map(|b|&b.instructions).any(|op|matches!(op,JitInstruction::Copy{dst,src} if (*dst,*src)==(second,first))));
+                    assert_eq!(graph.fallback(id.index()), Some(body));
+                } else {
+                    assert_eq!(reads(active), [first, second]);
+                }
+            }
         }
     };
     check(&product, id, true);
     check(&product, function_ref(&product, "indirect"), true);
+    let mutation = SOURCE.replacen("    x + 1\n", "    enemy.hp = x;\n    x + 1\n", 1);
+    let mutation = compile("memory:///selected-effects.kgr", &mutation, &cancel);
+    check(&mutation, id, false);
+    let program = link_jit(mutation, &cancel);
+    let run = program.bind::<(bool, i32), i32>("run").unwrap();
+    let mut actor = program.runtime(Default::default());
+    assert_eq!(actor.call(run, (false, 2)).unwrap(), 7 + 7 + 3);
+    assert_eq!(actor.call(run, (true, 2)).unwrap(), 7 + 2 + 3);
     let ops = product.instructions(id).unwrap();
     let [first, _, _, call, after, add, ..] = ops else {
         panic!("missing score sequence")
@@ -881,7 +904,7 @@ fn field_reuse_requires_the_live_value_and_the_same_receiver() {
     assert_eq!(b, dst);
     assert_eq!(after.opcode, Opcode::GetStructFieldScalar);
     // The first read may legally target the result home if the sum
-    // consumes x instead. The call now kills that previously read value.
+    // consumes x instead. Its distinct SSA definition still survives the call.
     let mut recycled = product.program().clone();
     let words = &mut recycled.functions[id.index()].words;
     let read = encode(
@@ -900,8 +923,8 @@ fn field_reuse_requires_the_live_value_and_the_same_receiver() {
         .as_words()[0];
     project_evidence(&mut recycled, &cancel).unwrap();
     let recycled = VerifiedCompactProgram::new(recycled, &cancel).unwrap();
-    check(&recycled, id, false);
-    // A calculation before staging can also overwrite the first read.
+    check(&recycled, id, true);
+    // A reused Compact home before staging also leaves the SSA value intact.
     let overwritten = SOURCE.replacen("val before = p.hp;", "val before = p.hp * x;", 1);
     let overwritten = compile("memory:///selected-effects.kgr", &overwritten, &cancel);
     let [read, multiply, ..] = overwritten.instructions(id).unwrap() else {
@@ -911,7 +934,7 @@ fn field_reuse_requires_the_live_value_and_the_same_receiver() {
         (read.operands, multiply.operands),
         (Operands::AggregateRead { dst, .. }, Operands::Abc { a, .. }) if a == dst
     ));
-    check(&overwritten, id, false);
+    check(&overwritten, id, true);
     let other = SOURCE.replace("val after = p.hp;", "val after = enemy.hp;");
     let other = compile("memory:///selected-effects.kgr", &other, &cancel);
     check(&other, id, false);
@@ -1010,7 +1033,8 @@ fn checked_uses_survive_the_call_expansion_budget() {
             CallPolicy::Canonical => assert_eq!(expanded, 0),
             CallPolicy::Inline => assert!((1..129).contains(&expanded)),
         }
-        let summaries = effects::summarize(&image, &cancel).unwrap().bodies;
+        let graph = Graph::new(&image, Default::default(), &cancel).unwrap();
+        let summaries = effects::summarize(&graph, &cancel).unwrap().bodies;
         let guards = &summaries[id.index()].guards;
         assert!(guards.in_range(guarded));
         assert!(!guards.in_range(unguarded));

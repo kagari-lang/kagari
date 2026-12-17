@@ -1,6 +1,6 @@
 //! Bound a scalar recurrence once at its ordinary entry. The private
 //! implementation cannot trap, call Runtime, or expose a pending frame.
-use super::{BodyLowering, call, numeric, ranges::Interval};
+use super::{BodyLowering, call, numeric};
 use crate::{
     internal_error,
     jit::compact::{
@@ -20,7 +20,9 @@ use cranelift_codegen::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::Module;
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
+use kagari_codegen::{
+    compact::guards::interval::Interval, diagnostic::BackendCompileError, object::ObjectBody,
+};
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     jit::{
@@ -289,36 +291,41 @@ impl Tree<'_> {
     // At height h every call must reach a leaf or the prefix proved at
     // height h-1. A fixed scan limit bounds compiler work even at a fixpoint.
     fn span(&self) -> u32 {
-        let lo = i64::from(self.cut);
-        let constant = |n| Interval::constant(I32, i64::from(n));
-        let mut prior = Interval::EMPTY;
+        let lo = i128::from(self.cut);
+        let constant = |n| Interval::exact(i128::from(n));
+        let mut prior: Option<Interval> = None;
         for i in 0..i32::BITS {
-            let hi = lo + i64::from(i);
-            if hi > i64::from(i32::MAX) {
+            let hi = lo + i128::from(i);
+            if hi > i128::from(i32::MAX) {
                 return i;
             }
             let result = self.fold(Interval { lo, hi }, |step| match step {
                 Step::Constant(n) => Some(constant(n)),
-                Step::Binary(op, x, y) => x.exact_i32(op, y),
+                Step::Binary(op, x, y) => x
+                    .arithmetic(op, y)
+                    .filter(|s| s.inside(Interval::domain(IntegerType::I32))),
                 Step::Child(arg) if arg.hi >= hi => None,
                 Step::Child(arg) => {
-                    let mut value = Interval::EMPTY;
-                    if arg.lo < lo {
-                        value = self.leaf.map(constant).unwrap_or(Interval {
+                    let value = if arg.lo < lo {
+                        let leaf = self.leaf.map(constant).unwrap_or(Interval {
                             lo: arg.lo,
                             hi: arg.hi.min(lo - 1),
                         });
-                    }
-                    if arg.hi >= lo {
-                        value.merge(prior);
-                    }
+                        if arg.hi >= lo {
+                            leaf.union(prior?)
+                        } else {
+                            leaf
+                        }
+                    } else {
+                        prior?
+                    };
                     Some(value)
                 }
             });
             let Some(value) = result else {
                 return i;
             };
-            prior.merge(value);
+            prior = Some(prior.map_or(value, |p| p.union(value)));
         }
         i32::BITS
     }
@@ -412,7 +419,7 @@ impl Kernel {
         b.finalize(module.target_config());
         check_cancel(cancel)?;
         if module.isa().flags().opt_level() == OptLevel::None {
-            super::optimize_graph(&mut ctx, module.isa(), &[], true)
+            super::optimize_graph(&mut ctx, module.isa())
                 .map_err(|e| internal_error(format!("optimize recursive computation: {e}")))?;
             check_cancel(cancel)?;
         }

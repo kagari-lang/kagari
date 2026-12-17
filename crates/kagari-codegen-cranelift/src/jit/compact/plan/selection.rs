@@ -253,7 +253,7 @@ pub(super) fn select_sites<'a>(
         };
         plan.calls.push(((site.pc, site.target), route));
     }
-    if !factories.is_empty() {
+    if !plans[i].calls.is_empty() {
         let mut terminal = BTreeSet::new();
         for &((pc, _), ref route) in &plans[i].calls {
             check_cancel(cancel)?;
@@ -273,7 +273,9 @@ pub(super) fn select_sites<'a>(
         .map_err(|_| internal_error("Compact native compilation cancelled"))?;
         for object in replacements {
             check_cancel(cancel)?;
-            plans[i].calls[object.producer].1 = Call::Terminal(Box::default());
+            if let Some(producer) = object.producer {
+                plans[i].calls[producer].1 = Call::Terminal(Box::default());
+            }
             plans[i].fields.insert(object.home, object.words);
         }
     }

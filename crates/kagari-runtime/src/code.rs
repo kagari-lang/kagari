@@ -653,7 +653,6 @@ impl StagedProgram {
             owners,
             vtable_abis,
             known_receivers,
-            field_reuses,
             closures,
             park_liveness,
             self_tail_calls,
@@ -819,7 +818,6 @@ impl StagedProgram {
             &mut bodies,
             &active_funcs,
             &known_receivers,
-            &field_reuses,
             &interfaces,
             cancel,
         )?;

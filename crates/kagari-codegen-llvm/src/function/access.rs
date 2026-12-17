@@ -2,11 +2,11 @@
 //! owns storage eligibility. No interior address survives a callback.
 use super::{Function, width};
 use crate::{invalid, numeric::cast};
-use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_codegen::{compact::guards::ArrayBounds, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::representation::{ValueType, builtin_representation},
     heap::{self, ArrayKind},
-    jit::{ArrayBounds, FieldLayout, FieldShape, JitSlot, JitTrap, ScalarOperand, Transfer},
+    jit::{FieldLayout, FieldShape, JitSlot, JitTrap, ScalarOperand, Transfer},
     layout::{
         storage::ArrayStorage,
         transport::{GroupLayout, ScalarGroup, WideEnum},
@@ -77,7 +77,6 @@ impl Function<'_> {
         index: u32,
         storage: ArrayStorage,
         transfer: Transfer,
-        bounds: ArrayBounds,
     ) -> Result<(), BackendCompileError> {
         if !transfer.matches_array(storage) {
             return Err(invalid("invalid managed array transfer"));
@@ -85,7 +84,8 @@ impl Function<'_> {
         let kind = storage.physical();
         let base = self.load_root(receiver)?;
         let position = self.pack(index, &format!("%position{pc}"))?;
-        if bounds != ArrayBounds::InRange && !self.guards.in_range(pc) {
+        let bounds = self.guards.bounds(pc);
+        if bounds != ArrayBounds::InRange {
             let limit = if let ArrayBounds::Exact(count) = bounds {
                 count.to_string()
             } else if let Some(&length) = self.lengths.get(&receiver) {

@@ -3,7 +3,6 @@
 //! the exact Value or Cell type, independent of the reaching definition.
 
 pub(super) mod definitions;
-pub(super) mod extent;
 mod joins;
 
 use super::{check, scalar::ProjectionError};

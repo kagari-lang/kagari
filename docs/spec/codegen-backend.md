@@ -58,14 +58,19 @@ uses the projected successors and the last definition written by each
 block to a local or outgoing position. A synthetic control block has
 no original writes. The selected value is defined only on the lookup's
 hit edge. A miss preserves both incoming locals, even if both arms
-immediately join. An indexed access carries either a dynamic extent, an exact
+immediately join. The working graph assigns each indexed use a dynamic extent, an exact
 length for comparison or a proof that the full index is in range.
-[Range analysis](../../crates/kagari-bytecode/src/native/ssa/extent.rs)
+[Range analysis](../../crates/kagari-codegen/src/compact/guards.rs)
 follows the same local and block parameter definitions as lowering.
 The successful repeat length comes from its evaluated count.
 Concatenation defines an intermediate array with one element per
 part before defining its result. A late loop input may weaken a
-bound. Never use a partially solved interval as a proof.
+bound. Never use a partially solved interval as a proof. SSA edits
+recompute dominance, liveness and per-use guard facts. A depleted
+budget preserves the original operation and check. A wrapping result
+can cross both ends of its domain. Checked arithmetic restricts only
+the successful continuation. Neither case removes an independent
+zero-divisor or invalid shift guard.
 
 An installed length intrinsic can use the same captured count.
 A [guarded access](../../crates/kagari-codegen/src/compact/guards.rs)
@@ -83,8 +88,10 @@ The same incoming-edge rule permits local enum extraction. For
 `Some(x)` the true branch must select the exact scalar ordinal or
 the sole nonempty direct variant of the receiver used at extraction.
 All predecessors must agree after binding block parameters. Keep
-the wrong-variant fault when the proof is missing. A header tag alone
-does not prove either representation.
+the wrong-variant fault when the proof is missing. A proven header tag
+can exclude an ordinal mismatch. A single-scalar payload might still be
+an immediate returned through a residual conversion. Inspect the word
+before reading a tail in that case.
 
 Capture declarations initialize entry values once. A backedge
 to the first executable word does not reload captures. Block numbers

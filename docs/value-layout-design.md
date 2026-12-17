@@ -11,6 +11,7 @@ is required. [User-declared value structs](#future-value-structs) remain deferre
 now owns the checked graph and explicit polls (P0-1), and the
 [layout correction](#layout-consistency-review-2026-12-17) and canonical
 interpreter frames (P0-2). Their independent review is complete.
+After P0-3, complete [P0-2A](#canonical-vm-frame-layout) before P0-4.
 Apply the [target architecture](#target-architecture) and
 [layout acceptance criteria](#layout-acceptance-criteria)
 to existing consumers before adding more types or call paths. Keep
@@ -309,13 +310,53 @@ Keep existing managed immediates unless moving a proven reference-free
 value to scalar transport demonstrably reduces scans or execution cost.
 That experiment saves no wrapper on `Some(i32)`. Measure it independently.
 
+### Canonical VM frame layout
+
+**P0-2A target (Option A+).** One logical value has one checked
+destination. Its physical span can cover multiple words. Exec derives
+the ordered components and active roots from the exact applied type.
+Verification or installation assigns offsets in the scalar and root banks.
+All VM callers in the same execution environment use the same layout for
+that type, including when a native entry is unavailable.
+
+These examples illustrate eligible layouts on a 64-bit target. They
+describe placement, not separate dispatch cases.
+
+| Applied type | Scalar bank | Root bank |
+| --- | --- | --- |
+| `i64` | Value | — |
+| `Option<i32>` | — | One VL1 immediate |
+| `Option<Player>` | — | Player or null when the niche is available |
+| `Option<i64>` | Tag and payload | — |
+| `(i64, i64)` | Both fields | — |
+| `(Player, i64)` | Second field | First field |
+| `Result<Player, Enemy>` | Tag | One shared position for the selected reference |
+| `(Player, Enemy)` | — | Two simultaneous references |
+| `Option<(i64, i64)>` | Tag and both payload fields | — |
+
+Keep the initial three-word budget across both banks. Use the managed
+fallback for larger values or incomplete layout proofs. A native carrier
+limit alone does not determine VM placement. Prepare copies, projections,
+argument windows and result destinations once. Do not allocate a
+descriptor or rediscover the type on every transfer.
+
+For example, replacing `Some((player, enemy))` with `None` retires both
+edges. Keep the previous value and incoming roots protected until all
+fallible work succeeds. Commit the new tag and components together,
+clearing inactive roots before the next collection or observation.
+Debugger watches and parked frames must reconstruct the same logical
+value. A retained caller uses its own layout until the checked handoff
+to the selected body. Convert compatible representations at the boundary
+and reject incompatible changes under the existing reload rules.
+
 ### Frames, calls and returns
 
 An execution component is one independently held scalar or managed word.
 Keep the two existing banks. Do not widen every local, argument or array
 element to the largest supported value. The portable
 [ResultSlot](../crates/kagari-bytecode/src/word.rs) names one logical
-result. [Returned](../crates/kagari-runtime/src/vm.rs) carries Unit,
+result. In the P0-2 single-slot baseline,
+[Returned](../crates/kagari-runtime/src/vm.rs) carries Unit,
 one scalar or one canonical reference. A complete component result
 travels in [Reply::Components](../crates/kagari-runtime/src/vm/jit.rs)
 until a VM or heap boundary requires materialization. The group must
@@ -504,7 +545,14 @@ array tags cannot also encode vacancy. Existing 64-bit immediate and
 null-niche rules are unchanged. Rebuild linked images and their machine
 code. No new Compact hints or persistent identifiers are needed.
 
-**Option A supersedes the historical interpreter paths below.** Ordinary
+**Option A+ supersedes the single-word limit after P0-3.** P0-2A will
+select one canonical VM layout per instantiated type and execution
+environment. VM frame, heap and native transport choices each use the
+same logical components and branch-specific root needs. Keep the initial
+three-word limit, VL1 and a managed fallback when a proof is incomplete.
+The two timing controls below remain reference measurements.
+
+**P0-2 reference implementation.** Ordinary
 VM calls, debugger watches and parked Futures use one canonical slot per
 managed value. A synchronous native activation may transport a group.
 Only the [C boundary](../crates/kagari-runtime/src/vm/jit/boundary.rs)
@@ -1925,8 +1973,8 @@ This was lost producer information in CLIF lowering.
   signed or widened indices on the proven nonnegative edge. This removed
   redundant checks but left 1.078× on the unexpanded control.
 * The remaining predicate selected true and false after producing a
-  canonical comparison result. [Choice folding](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges/choices.rs)
-  forwards such a result only for equal widths and the exact 1/0 arms.
+  canonical comparison result. The historical CLIF choice fold, retired at P0-3,
+  forwarded such a result only for equal widths and the exact 1/0 arms.
   An arbitrary nonzero condition still needs a select. All 22,000
   unexpanded calls remain private.
 
@@ -2196,16 +2244,12 @@ that evidence after ordinary guards, with the same all-input rule and
 remaining per-block capacity. Only a positive operand licenses the
 unit decrement here. No unchecked inference from a backedge alone.
 
-[Countdown](../crates/kagari-codegen/src/compact/guards/countdown.rs)
-follows demanded definitions from such reads. A zero, an immutable
-input `n` and a proved increment bounded by that input all satisfy
-`x <= max(0, n)`. A proved decrement preserves this upper bound.
-Copies use their original definition. Joins monotonically merge
-zero, one named bound or unknown, with at most three changes per
-demanded edge. Conflicting inputs, unsupported definitions or an
-unseeded cycle cannot discharge a check. Positive `x` then implies
-`0 <= x - 1 < n`, only for the original widened extent. A changed
-capacity, unrelated value or stale staged receiver keeps its check.
+The [shared difference domain](../crates/kagari-codegen/src/compact/guards/state.rs)
+now replaces the separate countdown walk. At the guard a positive
+`x` and a bound `x <= n` give `0 <= x - 1 < n`. The use must still name
+the same widened extent. An unrelated column or stale staged receiver
+keeps the dynamic check. A decrement from zero can be representable
+while the resulting negative index fails.
 A loop starting at one can still attempt a read from a zero-length
 array. In particular keep that check in the seating trial.
 
@@ -2288,8 +2332,7 @@ two-entry phi. [InstCombine](https://github.com/llvm/llvm-project/blob/llvmorg-2
 uses the weight of a tested bit to simplify a choice of constants.
 Kagari has no reliable branch weights here. Keep the original early
 constant fold for graphs without e-graph cleanup. After cleanup,
-[one postorder traversal](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges/choices.rs)
-reuses the same single-result transfer rule for exclusive, non-cold
+the pre-P0-3 postorder traversal reused the same single-result transfer rule for exclusive, non-cold
 arms. Allow at most the work of a mask, test, widening, adjustment and
 selection on the path previously skipped. Bound total movement to two
 additional constants per operation plus a constant result. Recount
@@ -3280,6 +3323,7 @@ inliner and escape analysis. CI owns the full platform matrix.
 
 | Decision under review | Evidence required |
 | --- | --- |
+| P0-2A VM frames | Compare the same applied type in VM-only execution and with a declined native entry. Check complete copies and returns, overlapping destinations, inactive root cleanup, debugger and parked values, and failure before commit. Count wrappers at two iteration counts with payloads prepared. Include a managed fallback beyond the budget. |
 | Logical derivation | Show field paths, valid projections, scalar and root demands for a multi-field case, a multi-root value and a nested application. Check a recursive boundary and an uninhabited case. Preserve the facts when transport stays managed. |
 | VL2 transport | Distinguish mutually exclusive reference alternatives from simultaneous tuple roots. Follow the same applied value through an eligible group, a forced managed call and separate storage. Compare `(Player, i32, i32)` with the [three-to-four-word boundary](#vl2-scalar-tuple-calls-2026-12-17). Identify the exact reason for fallback. Verify both complete and rejected partial replies. |
 | VL3 elimination | Show which construction or projection disappears before backend selection. Keep a surviving call with expansion disabled and an escaping or observable use as controls. Verify evaluation count, trap order and alias visibility. |

@@ -8,7 +8,7 @@ use function::Function;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::check_cancel,
-    compact::graph::{Graph, OptConfig},
+    compact::graph::{Binding, Graph, OptConfig},
     diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind},
 };
 use kagari_exec::{jit::JitBody, native_bundle::TARGET};
@@ -42,7 +42,7 @@ pub fn emit_ir(
             "Windows x64 context layout required",
         ));
     }
-    let graph = Graph::new(bodies, OptConfig::default(), cancel)?;
+    let graph = Graph::optimized(bodies, OptConfig::default(), Binding::Rebindable, cancel)?;
     if unsupported == Unsupported::Reject {
         graph.require_all()?;
     }
@@ -69,7 +69,7 @@ target triple = "{TARGET}"
     );
     let mut selected = vec![false; bodies.len()];
     let mut floats = false;
-    let mut plan = Plan::new(bodies, cancel)?;
+    let mut plan = Plan::new(&graph, cancel)?;
     while let Some((index, convention, guards)) = plan.next() {
         check_cancel(cancel)?;
         if bodies[index].is_some() {

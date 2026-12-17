@@ -94,10 +94,7 @@ fn pure(op: &Op) -> bool {
                 | ScalarOperation::BoolNot
         ),
         Op::Field {
-            layout,
-            transfer,
-            prior: None,
-            ..
+            layout, transfer, ..
         } => {
             matches!(layout.shape, FieldShape::Struct { .. })
                 && matches!(transfer, Transfer::ReadRoot(_) | Transfer::ReadScalar(_))

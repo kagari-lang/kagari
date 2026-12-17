@@ -210,12 +210,11 @@ impl<'a> Function<'a> {
             } => self.field(pc, receiver, layout, transfer)?,
             JitInstruction::Array {
                 pc,
-                bounds,
                 receiver,
                 index,
                 storage,
                 transfer,
-            } => self.array(pc, receiver, index, storage, transfer, bounds)?,
+            } => self.array(pc, receiver, index, storage, transfer)?,
             JitInstruction::CopyRoot { dst, src } => {
                 let value = self.load_root(src)?;
                 self.define_root(dst, &value)?;

@@ -245,10 +245,13 @@ impl BodyLowering<'_> {
             let valid = self.has_tag(word, TagStorage::Immediate, tag);
             self.require(valid, miss);
         }
-        Ok(self
-            .builder
+        Ok(self.inline_payload(word))
+    }
+
+    fn inline_payload(&mut self, word: ir::Value) -> ir::Value {
+        self.builder
             .ins()
-            .sshr_imm_u(word, i64::from(heap::PAYLOAD_SHIFT)))
+            .sshr_imm_u(word, i64::from(heap::PAYLOAD_SHIFT))
     }
 
     // Code zero denotes vacancy. Only a direct Char interval also contains
@@ -486,7 +489,15 @@ impl BodyLowering<'_> {
         let inline_tag = self.builder.ins().band_imm_u(shifted, i64::from(u16::MAX));
         match storage {
             TagStorage::Immediate => inline_tag,
-            TagStorage::Header => self.boxed_tag(word, inline_tag),
+            TagStorage::Header => self.enum_word(word, inline_tag, |this| {
+                let ordinal = this.builder.ins().load(
+                    types::I16,
+                    MemFlagsData::trusted(),
+                    word,
+                    heap::TAG as i32,
+                );
+                this.builder.ins().uextend(types::I64, ordinal)
+            }),
             TagStorage::Direct(ordinal) => {
                 let object = self.is_direct(word);
                 let tag = self.builder.ins().iconst(types::I64, i64::from(ordinal));
@@ -495,21 +506,32 @@ impl BodyLowering<'_> {
         }
     }
 
-    fn boxed_tag(&mut self, word: ir::Value, tag: ir::Value) -> ir::Value {
+    // An active nonempty variant with references or multiple fields
+    // always has a tail. A single scalar can also arrive as a forwarded
+    // immediate Err. Never dereference that word, even on a selected edge.
+    pub(super) fn selected_scalar(&mut self, word: ir::Value, offset: i32) -> ir::Value {
+        let bits = self.inline_payload(word);
+        self.enum_word(word, bits, |this| {
+            this.payload_load(types::I64, word, offset)
+        })
+    }
+
+    fn enum_word(
+        &mut self,
+        word: ir::Value,
+        immediate: ir::Value,
+        load: impl FnOnce(&mut Self) -> ir::Value,
+    ) -> ir::Value {
         let inline = self.builder.ins().band_imm_u(word, heap::INLINE as i64);
         let boxed = self.builder.create_block();
         let join = self.builder.create_block();
         self.builder.append_block_param(join, types::I64);
         self.builder
             .ins()
-            .brif(inline, join, &[tag.into()], boxed, &[]);
+            .brif(inline, join, &[immediate.into()], boxed, &[]);
         self.builder.switch_to_block(boxed);
-        let ordinal =
-            self.builder
-                .ins()
-                .load(types::I16, MemFlagsData::trusted(), word, heap::TAG as i32);
-        let wide = self.builder.ins().uextend(types::I64, ordinal);
-        self.builder.ins().jump(join, &[wide.into()]);
+        let value = load(self);
+        self.builder.ins().jump(join, &[value.into()]);
         self.builder.switch_to_block(join);
         self.builder.block_params(join)[0]
     }

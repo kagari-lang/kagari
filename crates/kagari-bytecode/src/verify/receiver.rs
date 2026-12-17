@@ -3,8 +3,8 @@
 use kagari_exec::ids::FunctionRef;
 
 use super::{
-    Budget, KnownReceiver, ReferenceFact, VerifyError,
-    flow::{Cfg, Step, Window},
+    Budget, KnownReceiver, VerifyError,
+    flow::{Cfg, Step},
 };
 use crate::word::{DecodedInstruction, Opcode, Operands};
 use kagari_exec::abi::representation::SlotType;
@@ -23,22 +23,16 @@ enum Definition {
 #[derive(Clone, Copy, Default)]
 struct Local {
     writer: Definition,
-    reads: u8,
     accessed: bool,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Receivers {
     pub(super) calls: Vec<KnownReceiver>,
-    pub(super) creates_arrays: bool,
-    pub(super) reference_facts: Vec<(u32, ReferenceFact)>,
+    pub(super) length_bindings: Vec<u32>,
 }
 
 pub(super) fn constructor(op: Opcode) -> bool {
-    op == Opcode::MakeStruct || constructs_array(op)
-}
-
-fn constructs_array(op: Opcode) -> bool {
     matches!(
         op,
         Opcode::StrConcatN
@@ -66,30 +60,6 @@ fn array_receiver(op: DecodedInstruction) -> Option<u32> {
     }
 }
 
-impl Local {
-    fn constructor_use(
-        self,
-        code: &[DecodedInstruction],
-        ordinal: usize,
-        local_ranges: bool,
-    ) -> Option<ReferenceFact> {
-        if let (Opcode::MakeStruct, Operands::Construct { dst, .. }) =
-            (code[ordinal].opcode, code[ordinal].operands)
-            && !local_ranges
-            && self.reads == 1
-            && let Some(next) = code.get(ordinal + 1)
-            && next.opcode == Opcode::MoveToOutRef
-            && matches!(next.operands, Operands::Ab {b, ..} if b == dst)
-        {
-            return Some(ReferenceFact::Outgoing);
-        }
-        // A copy made on a previous iteration can still name an older
-        // object. Bind only the destination itself, never such a copy.
-        (self.accessed && matches!(self.writer, Definition::Single(i) if i as usize == ordinal))
-            .then_some(ReferenceFact::Array)
-    }
-}
-
 /// Definite initialization proves every reachable read has an incoming value.
 /// Count writes over the entire reachable CFG, including late backedges.
 /// Re-executing a sole writer in a loop preserves its constructor site, never
@@ -110,24 +80,11 @@ pub(super) fn collect(
     for local in &mut locals[..incoming] {
         local.writer = Definition::Unknown;
     }
-    let mut local_ranges = false;
     let mut known = Receivers::default();
-    for (_, range, reachable) in flow.blocks() {
+    for (_, range) in flow.reachable() {
         for ordinal in range {
             budget.check()?;
             let effect = &steps[ordinal].effect;
-            // For elision, count even dead reads and decline range inputs
-            // wholesale rather than expanding them a second time.
-            local_ranges |= matches!(effect.window, Window::LocalRefs(_));
-            for slot in effect.reads.into_iter().flatten() {
-                if let Some(local) = locals.get_mut(slot as usize) {
-                    local.reads = local.reads.saturating_add(1);
-                }
-            }
-            if !reachable {
-                continue;
-            }
-            known.creates_arrays |= constructs_array(code[ordinal].opcode);
             if let Some(root) = array_receiver(code[ordinal]) {
                 locals[root as usize].accessed = true;
             }
@@ -155,10 +112,10 @@ pub(super) fn collect(
             let op = code[ordinal];
             if constructor(op.opcode)
                 && let Some(dst) = steps[ordinal].effect.write
-                && let Some(usage) =
-                    locals[dst as usize].constructor_use(code, ordinal, local_ranges)
+                && locals[dst as usize].accessed
+                && matches!(locals[dst as usize].writer,Definition::Single(i) if i as usize==ordinal)
             {
-                known.reference_facts.push((op.start_pc as u32, usage));
+                known.length_bindings.push(op.start_pc as u32);
                 continue;
             }
             let (receiver, expected) = match op.operands {

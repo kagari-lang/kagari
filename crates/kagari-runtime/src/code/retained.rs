@@ -165,9 +165,8 @@ fn independent(body: &JitBody) -> bool {
         .any(|op| matches!(op, JitInstruction::Direct(_) | JitInstruction::Dispatch(_)))
 }
 
-// An installed substitution may have consumed its producer. Such a body
-// needs canonical projection before it can be rebound. A prior field
-// value across an ordinary call is also a defining-image proof.
+// A body with a product-local substitution needs canonical projection
+// before rebinding. Memory proofs are derived only after slot selection.
 fn ordinary_slots(
     body: &mut JitBody,
     cancel: &CancellationToken,
@@ -192,7 +191,6 @@ fn ordinary_slots(
                 | JitInstruction::Inline(_)
                 | JitInstruction::Primitive { .. }
                 | JitInstruction::Allocate(_) => return Ok(None),
-                JitInstruction::Field { prior, .. } => *prior = None,
                 _ => {}
             }
         }

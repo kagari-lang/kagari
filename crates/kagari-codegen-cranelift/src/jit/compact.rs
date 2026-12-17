@@ -25,7 +25,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::default_libcall_names;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
-    compact::graph::{Graph, OptConfig},
+    compact::graph::{Binding, Graph, OptConfig},
     compact::{CompactJitCompiler, check_cancel},
     diagnostic::BackendCompileError,
 };
@@ -50,7 +50,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         check_cancel(cancel)?;
         #[cfg(feature = "jit-call-controls")]
         let started = env::var_os("KAGARI_JIT_PLAN_TIMES").map(|_| Instant::now());
-        let graph = Graph::new(bodies, OptConfig::default(), cancel)?;
+        let graph = Graph::optimized(bodies, OptConfig::default(), Binding::Current, cancel)?;
         let bodies = graph.bodies();
         let isa = compact_isa(&self.isa)?;
         let jit = JITBuilder::with_isa(isa, default_libcall_names());
@@ -109,8 +109,10 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     .collect::<Vec<_>>();
                 // Expansions and calls reserved in the caller's bound
                 // require a current binding even with no spare capacity.
-                let general =
-                    plan.expansion != Expansion::None || plan.reserved_children().next().is_some();
+                let fallback = graph.fallback(i);
+                let general = fallback.is_some()
+                    || plan.expansion != Expansion::None
+                    || plan.reserved_children().next().is_some();
                 maps.body = i as u32;
                 let current = lower::define_linked(
                     module,
@@ -127,7 +129,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                         lower::define_linked(
                             module,
                             Output::Image(&mut maps),
-                            body,
+                            fallback.unwrap_or(body),
                             cancel,
                             &Plan::new(plan.direct_heap, plan.polls.clone()),
                             bodies,

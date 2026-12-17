@@ -3,11 +3,9 @@ mod allocation;
 mod call;
 mod direct;
 mod flow;
-mod invariants;
 mod managed;
 mod numeric;
 mod operands;
-mod ranges;
 mod recursion;
 mod region;
 mod roots;
@@ -30,7 +28,7 @@ use crate::internal_error;
 use cranelift_codegen::{
     CodegenResult, Context,
     control::ControlPlane,
-    ir::{self, InstBuilder, MemFlagsData, Opcode, SourceLoc, condcodes::IntCC, types},
+    ir::{self, InstBuilder, MemFlagsData, SourceLoc, condcodes::IntCC, types},
     isa::TargetIsa,
     settings::OptLevel,
 };
@@ -46,7 +44,7 @@ use kagari_exec::{
     heap::ArrayKind,
     jit::{
         CallArgs, JitBody, JitInstruction, JitSlot, JitTrap, JitTrapOrigin, JitVmCtx, PollSite,
-        ScalarCondition, ScalarOperand, ScalarTerminator, Transfer,
+        ScalarCondition, ScalarOperand, ScalarTerminator,
         origins::{Part, Position, Transition},
     },
     layout::transport::ScalarGroup,
@@ -210,8 +208,6 @@ pub(super) fn define_linked(
         direct_calls,
         region: None,
         array_lengths: BTreeMap::new(),
-        loop_loads: (symbol.is_none() && (expansion == Expansion::Loop || body.has_loop()))
-            .then(Vec::new),
         bodies,
         module,
         compilation,
@@ -221,12 +217,13 @@ pub(super) fn define_linked(
     };
     lower.emit_body(body, ingress, kernel.as_ref(), cancel)?;
     lower.builder.finalize(target);
-    let loads = lower.loop_loads;
-    ranges::simplify(&mut context.func, cancel)?;
     check_cancel(cancel)?;
-    if symbol.is_none() {
-        optimize_managed(expansion, loads.as_deref(), &mut context, module.isa())
-            .map_err(|e| internal_error(format!("optimize managed operations: {e}")))?;
+    if symbol.is_none()
+        && module.isa().flags().opt_level() == OptLevel::None
+        && (expansion != Expansion::None || body.has_loop())
+    {
+        optimize_graph(&mut context, module.isa())
+            .map_err(|e| internal_error(format!("Cranelift e-graph: {e}")))?;
         check_cancel(cancel)?;
     }
     let signature = &context.func.signature;
@@ -262,56 +259,7 @@ pub(super) fn define_linked(
     })
 }
 
-// A substituted region can introduce loops and repeated guards even
-// when the original caller has no back edge or also calls other bodies.
-fn optimize_managed(
-    expansion: Expansion,
-    loop_loads: Option<&[invariants::Load]>,
-    context: &mut Context,
-    isa: &dyn TargetIsa,
-) -> CodegenResult<()> {
-    let expanded = expansion != Expansion::None;
-    let has_loop = loop_loads.is_some();
-    let egraph = isa.flags().opt_level() == OptLevel::None
-        && (expanded || has_loop)
-        && needs_egraph(&context.func, expanded, has_loop);
-    let loads = loop_loads.unwrap_or_default();
-    if !egraph && loads.is_empty() {
-        return Ok(());
-    }
-    optimize_graph(context, isa, loads, egraph)
-}
-
-fn needs_egraph(func: &ir::Function, expanded: bool, has_loop: bool) -> bool {
-    let mut guards = 0;
-    let mut word_test = false;
-    for block in &func.layout {
-        for inst in func.layout.block_insts(block) {
-            let data = &func.dfg.insts[inst];
-            match data.opcode() {
-                // Do not introduce reciprocal expansion on hot remainders.
-                Opcode::Urem | Opcode::Srem | Opcode::Udiv | Opcode::Sdiv => return false,
-                Opcode::Call if !expanded => return false,
-                Opcode::Brif => {
-                    let condition = func.dfg.inst_args(inst)[0];
-                    word_test |= matches!(func.dfg.value_type(condition), types::I32 | types::I64);
-                }
-                Opcode::Icmp if data.cond_code() == Some(IntCC::UnsignedLessThan) => guards += 1,
-                _ => {}
-            }
-        }
-    }
-    // Loops can also repeat expanded capacity tests or reuse arithmetic
-    // across word-sized sign guards, e.g. both uses of i + 1 in a sum.
-    guards >= 2 || (expanded || word_test) && has_loop
-}
-
-fn optimize_graph(
-    context: &mut Context,
-    isa: &dyn TargetIsa,
-    loads: &[invariants::Load],
-    egraph: bool,
-) -> CodegenResult<()> {
+fn optimize_graph(context: &mut Context, isa: &dyn TargetIsa) -> CodegenResult<()> {
     // Follow Cranelift 0.137's e-graph preconditions. JITModule still
     // owns code emission and all relocations.
     context.flowgraph();
@@ -319,15 +267,7 @@ fn optimize_graph(
     context.remove_constant_phis(isa)?;
     context.func.dfg.resolve_all_aliases();
     context.compute_loop_analysis();
-    invariants::place(context, loads);
-    if !egraph {
-        return Ok(());
-    }
-    ranges::order_exits(context);
-    context.egraph_pass(isa, &mut ControlPlane::default())?;
-    ranges::fold_proven_edges(context);
-    invariants::move_guards(context);
-    Ok(())
+    context.egraph_pass(isa, &mut ControlPlane::default())
 }
 
 /// A failed guard either reports its exact word or replays the untouched call.
@@ -356,8 +296,6 @@ struct BodyLowering<'a> {
     cancel_flag: Option<ir::Value>,
     maps: Option<&'a mut Maps>,
     plan: &'a Plan,
-    // Collect lifetime-scoped loads only in bodies that can contain loops.
-    loop_loads: Option<Vec<invariants::Load>>,
     cancel: &'a CancellationToken,
     flow: Flow<'a>,
     builder: FunctionBuilder<'a>,
@@ -538,7 +476,6 @@ impl<'a> BodyLowering<'a> {
         ops: &[JitInstruction],
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        let mut previous = None;
         let mut remaining = ops.iter().peekable();
         while let Some(instruction) = remaining.next() {
             check_cancel(cancel)?;
@@ -549,11 +486,9 @@ impl<'a> BodyLowering<'a> {
             {
                 let next = remaining.next().expect("paired consumer");
                 self.consumed(next);
-                previous = Some(next);
                 continue;
             }
-            self.instruction(instruction, previous, cancel)?;
-            previous = Some(instruction);
+            self.instruction(instruction, cancel)?;
             self.consumed(instruction);
         }
         Ok(())
@@ -562,7 +497,6 @@ impl<'a> BodyLowering<'a> {
     fn instruction(
         &mut self,
         instruction: &JitInstruction,
-        previous: Option<&JitInstruction>,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         match *instruction {
@@ -575,15 +509,6 @@ impl<'a> BodyLowering<'a> {
                 self.write(dst, ty, value)?;
             }
             JitInstruction::Copy { dst, src } => self.copy_scalar(dst, src)?,
-            // A nested direct call in an expanded region always executes
-            // the selected child. Top-level misses may call a successor.
-            JitInstruction::Field {
-                transfer: Transfer::ReadScalar(dst),
-                prior: Some(src),
-                ..
-            } if self.plan.binds_direct(previous, self.region.is_some()) => {
-                self.copy_scalar(dst, src)?;
-            }
             JitInstruction::Hash { dst, src, kind } => {
                 let tag = self.builder.ins().iconst(types::I64, kind as i64);
                 let bits = self.read_bits(src)?;
@@ -606,12 +531,11 @@ impl<'a> BodyLowering<'a> {
             }
             JitInstruction::Array {
                 pc,
-                bounds,
                 receiver,
                 index,
                 storage,
                 transfer,
-            } => self.array(pc, receiver, index, storage, transfer, bounds)?,
+            } => self.array(pc, receiver, index, storage, transfer)?,
             JitInstruction::Equal {
                 pc,
                 dst,

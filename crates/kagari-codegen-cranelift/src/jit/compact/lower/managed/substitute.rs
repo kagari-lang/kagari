@@ -2,7 +2,7 @@
 //! clearing any staged roots and resume at the caller's original call PC.
 use super::{BodyLowering, displacement};
 use crate::{internal_error, jit::compact::abi};
-use cranelift_codegen::ir::{self, InstBuilder};
+use cranelift_codegen::ir;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
@@ -16,24 +16,7 @@ impl BodyLowering<'_> {
         args: &BankArgs,
         miss: ir::Block,
     ) -> Result<(), BackendCompileError> {
-        if let InlineBody::Fresh {
-            scalars,
-            ordinal,
-            root,
-            result,
-            ..
-        } = site.body
-        {
-            let operand = self.scalar_input(scalars, ordinal)?;
-            let (ty, value) = self.argument(operand)?;
-            // Elision kills one local, independent of outgoing staging.
-            let null = self.builder.ins().iconst(self.pointer, 0);
-            self.store_root(root, null)?;
-            self.write(result, ty, value)?;
-        } else if let InlineBody::Forward { src, result } = site.body {
-            let (ty, value) = self.read(src)?;
-            self.write(result, ty, value)?;
-        } else if let InlineBody::Field {
+        if let InlineBody::Field {
             receiver,
             layout,
             transfer,
@@ -65,7 +48,7 @@ impl BodyLowering<'_> {
             };
             match transfer {
                 Transfer::ReadScalar(dst) => {
-                    let bits = self.field_load(layout.shape, object, offset, None);
+                    let bits = self.field_load(layout.shape, object, offset);
                     self.write_bits(dst, bits)?;
                 }
                 Transfer::WriteScalar(src) => {

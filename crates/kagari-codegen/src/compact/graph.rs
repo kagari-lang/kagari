@@ -1,22 +1,26 @@
 //! Compilation-local SSA. A transaction owns all instruction, CFG, operand
 //! and join edits. No mutable view escapes into the projection or a backend.
 mod check;
-mod flow;
-mod values;
+pub(super) mod flow;
+mod memory;
+pub(super) mod values;
 
 use self::{flow::Dominance, values::Values};
-use super::check_cancel;
+use super::{check_cancel, guards::Guards};
 use crate::diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     jit::{InlineArgs, JitBlock, JitBody, JitInstruction, JumpKind, PollSite, ScalarTerminator},
 };
-use std::{collections::BTreeMap, mem::size_of};
+use std::{collections::BTreeMap, mem::size_of, sync::Arc};
 
 /// Limits are per candidate. Optional work never borrows another body's quota.
 #[derive(Clone, Copy, Debug)]
 pub struct OptConfig {
+    /// Retain this many independent ranges, selectors and twice as
+    /// many difference limits per control-flow edge.
+    pub edge_facts: usize,
     pub growth: usize,
     pub inline_depth: usize,
     pub analysis_steps: usize,
@@ -26,6 +30,7 @@ pub struct OptConfig {
 impl Default for OptConfig {
     fn default() -> Self {
         Self {
+            edge_facts: 24,
             growth: 256,
             inline_depth: 3,
             analysis_steps: 2_000_000,
@@ -148,25 +153,28 @@ impl Polls {
 pub struct Analysis {
     pub dominance: Dominance,
     pub polls: Polls,
+    pub guards: Arc<Guards>,
     pub live_roots: BTreeMap<(usize, usize), Vec<u32>>,
 }
 
-struct Budget {
+pub(super) struct Budget {
+    pub(super) edge_facts: usize,
     steps: usize,
     bytes: usize,
     growth: usize,
 }
 
 impl Budget {
-    fn new(config: OptConfig) -> Self {
+    pub(super) fn new(config: OptConfig) -> Self {
         Self {
+            edge_facts: config.edge_facts.min(128),
             steps: config.analysis_steps,
             bytes: config.temporary_bytes,
             growth: config.growth,
         }
     }
 
-    fn spend(&mut self, steps: usize, bytes: usize) -> Result<(), BackendCompileError> {
+    pub(super) fn spend(&mut self, steps: usize, bytes: usize) -> Result<(), BackendCompileError> {
         self.steps = self.steps.checked_sub(steps).ok_or_else(exhausted)?;
         self.bytes = self.bytes.checked_sub(bytes).ok_or_else(exhausted)?;
         Ok(())
@@ -246,12 +254,21 @@ fn footprint(body: &JitBody) -> (usize, usize) {
     (units, bytes)
 }
 
+/// Whether a caller is guaranteed to use this installation for its
+/// ordinary calls, including a miss that reaches the interpreter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Binding {
+    Current,
+    Rebindable,
+}
+
 /// The original map remains attached to the immutable input for recovery.
 /// Working bodies retain their wire indices even for sparse tiered images.
 pub struct Graph<'a> {
     input: &'a [Option<JitBody>],
     bodies: Vec<Option<JitBody>>,
     facts: Vec<Option<Analysis>>,
+    requires_current: Vec<bool>,
     budgets: Vec<Budget>,
     config: OptConfig,
 }
@@ -266,6 +283,7 @@ impl<'a> Graph<'a> {
             input,
             bodies: Vec::with_capacity(input.len()),
             facts: Vec::with_capacity(input.len()),
+            requires_current: vec![false; input.len()],
             budgets: Vec::with_capacity(input.len()),
             config,
         };
@@ -292,6 +310,23 @@ impl<'a> Graph<'a> {
             graph.budgets.push(budget);
         }
         Ok(graph)
+    }
+
+    /// Run shared transformations. A current-only proof requires the
+    /// original body at the public fallback for a different installation.
+    pub fn optimized(
+        input: &'a [Option<JitBody>],
+        config: OptConfig,
+        binding: Binding,
+        cancel: &CancellationToken,
+    ) -> Result<Self, BackendCompileError> {
+        let mut graph = Self::new(input, config, cancel)?;
+        graph.memory(binding, cancel)?;
+        Ok(graph)
+    }
+
+    pub fn fallback(&self, index: usize) -> Option<&'a JitBody> {
+        self.requires_current[index].then(|| self.input[index].as_ref().expect("bound body"))
     }
 
     /// Required offline images must reject a declined candidate before

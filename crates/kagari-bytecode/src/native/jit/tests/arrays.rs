@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::word::numeric::{NumericBinaryOp, NumericOp};
-use kagari_exec::jit::{ArrayBounds, Transfer};
+use kagari_codegen::compact::guards::{ArrayBounds, Guards};
+use kagari_exec::jit::Transfer;
 use kagari_types::scalar::BuiltinType::U64;
 
 #[test]
@@ -210,6 +211,7 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
         })
         .collect::<Vec<_>>();
     assert_eq!(bindings, [(fixed, ScalarOperand::Immediate(1))]);
+    let proofs = Guards::derive(&body, &cancel).unwrap();
     let uses = body
         .blocks
         .iter()
@@ -217,10 +219,10 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
         .filter_map(|op| match *op {
             JitInstruction::Array {
                 receiver,
-                bounds,
+                pc,
                 transfer: Transfer::ReadRoot(dst),
                 ..
-            } => Some((receiver, bounds, dst)),
+            } => Some((receiver, proofs.bounds(pc), dst)),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -347,12 +349,13 @@ fn jit_projection_proves_only_indices_below_every_incoming_length() {
     let body = project(&sealed, FunctionRef::new(0), CallPolicy::Inline, &cancel)
         .unwrap()
         .unwrap();
+    let proofs = Guards::derive(&body, &cancel).unwrap();
     let bounds = body
         .blocks
         .iter()
         .flat_map(|block| &block.instructions)
         .filter_map(|op| match op {
-            JitInstruction::Array { bounds, .. } => Some(*bounds),
+            JitInstruction::Array { pc, .. } => Some(proofs.bounds(*pc)),
             _ => None,
         })
         .collect::<Vec<_>>();

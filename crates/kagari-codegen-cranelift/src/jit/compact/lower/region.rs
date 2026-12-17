@@ -32,7 +32,7 @@ enum Destination {
     Scalar(ValueType, Variable),
     Group(ScalarGroup<u32>, Option<(u32, Variable)>),
     Root(u32, Variable),
-    Fields(Option<u32>, usize),
+    Fields(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -291,11 +291,6 @@ impl<'a> BodyLowering<'a> {
             let input = if let Some(&word) = captures.refs.get(index) {
                 Some(word)
             } else if let Some(&src) = sources.get(index - captures.refs.len()) {
-                // Expansion preserves an earlier proof for the exact input.
-                // Captures and guarded projections still start at this call.
-                if let Some(at) = self.flow.admission(src) {
-                    flow.set_admission((body.param_count + index) as u32, Some(at));
-                }
                 if let Some(&value) = self.flow.enums.get(&src) {
                     flow.enums.insert((body.param_count + index) as u32, value);
                 }
@@ -340,7 +335,7 @@ impl<'a> BodyLowering<'a> {
                         return Err(internal_error("missing expanded object result"));
                     };
                     root_bindings[flow.root(src)? as usize] = Root::Fields(group);
-                    Destination::Fields(project.is_none().then_some(dst), group)
+                    Destination::Fields(group)
                 } else {
                     Destination::Root(dst, self.builder.declare_var(self.pointer))
                 }
@@ -406,10 +401,6 @@ impl<'a> BodyLowering<'a> {
         if let Destination::Root(dst, var) | Destination::Group(_, Some((dst, var))) = destination {
             let word = self.builder.use_var(var);
             self.store_root(dst, word)?;
-        } else if let Destination::Fields(Some(dst), _) = destination {
-            // The private reference fields are initialized on this edge
-            // and the field-use proof excludes later reference stores.
-            self.flow.set_admission(dst, self.builder.current_block());
         }
         self.retire_staged()
     }
@@ -461,7 +452,7 @@ impl<'a> BodyLowering<'a> {
                         resolved
                     }
                     _ => {
-                        self.instruction(op, block.instructions[..position].last(), cancel)?;
+                        self.instruction(op, cancel)?;
                         continue;
                     }
                 };
@@ -527,7 +518,7 @@ impl<'a> BodyLowering<'a> {
                             self.builder.def_var(var, value);
                         }
                     }
-                    (Destination::Fields(_, group), JitSlot::Root(src))
+                    (Destination::Fields(group), JitSlot::Root(src))
                         if self.field_group(src)? == Some(group) => {}
                     (Destination::Root(_, var), JitSlot::Root(src)) => {
                         let value = self.load_root(src)?;

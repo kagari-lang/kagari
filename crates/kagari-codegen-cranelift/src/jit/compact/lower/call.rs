@@ -221,10 +221,6 @@ impl BodyLowering<'_> {
         site: &InlineCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        if let InlineBody::Fresh { pc, scalars, .. } = site.body {
-            self.consumer_inputs(scalars)?;
-            self.effect(pc as usize, [None, None], None)?;
-        }
         let inputs = match &site.args {
             InlineArgs::Snapshot(scalars) => CallArgs {
                 scalars: *scalars,

@@ -320,10 +320,6 @@ pub enum Dispatch {
     DivF64,
     /// Substitution is available under the current image only.
     InlineCall,
-    /// On successful scalar substitution also execute the next field copy.
-    InlineCallAndCopy,
-    /// The current image proves a prior scalar is still the field value.
-    ReuseScalarField,
     /// Immediate variant with its tag in the unused reference lane.
     EnumTagOnly,
     /// Immediate variant with one scalar and its tag in the unused reference lane.
@@ -389,8 +385,7 @@ impl PreparedInstruction {
         match self.dispatch {
             Dispatch::Word(op) => op,
             Dispatch::WideField => self.original_opcode(),
-            Dispatch::InlineCall | Dispatch::InlineCallAndCopy => Opcode::CallDirect,
-            Dispatch::ReuseScalarField => Opcode::GetStructFieldScalar,
+            Dispatch::InlineCall => Opcode::CallDirect,
             Dispatch::RangeBounds => Opcode::MoveScalar,
             Dispatch::RangeYield => Opcode::NumericBinaryImm,
             Dispatch::EnumTagOnly
@@ -540,14 +535,6 @@ impl PreparedInstruction {
     pub fn direct_result(self) -> Option<ResultSlot> {
         let extension = Extension(CompactOp(self.payload & !PREPARED_SELF_TAIL));
         result_slot(extension.function_flags(), self.c())
-    }
-
-    /// Keep the original read available for retained and observed frames.
-    /// Its reserved C lane names the prior result in the proving image.
-    pub fn specialize_field_read(&mut self, source: u16) {
-        debug_assert_eq!(self.opcode(), Opcode::GetStructFieldScalar);
-        self.dispatch = Dispatch::ReuseScalarField;
-        self.c = source;
     }
 
     /// Attach the verifier's self-tail certificate at link time.

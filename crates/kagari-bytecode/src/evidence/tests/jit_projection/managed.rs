@@ -1,8 +1,9 @@
 //! Root-bank effects and transfers across a recursive call.
 use super::*;
+use kagari_codegen::compact::guards::{ArrayBounds, Guards};
 use kagari_exec::{
     heap::ArrayKind,
-    jit::{ArrayBounds, Constructor, ConstructorKind, Transfer},
+    jit::{Constructor, ConstructorKind, Transfer},
     layout::storage::ArrayStorage,
 };
 
@@ -154,6 +155,16 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     };
     assert_eq!(loaded, recursive_input);
     assert_eq!((field, head, tail), (text, item, other));
+    let proofs = Guards::derive(&body, &cancel).unwrap();
+    assert_eq!(
+        [5, 6, 9, 10].map(|pc| proofs.bounds(pc)),
+        [
+            ArrayBounds::InRange,
+            ArrayBounds::InRange,
+            ArrayBounds::Dynamic,
+            ArrayBounds::Dynamic
+        ]
+    );
     definitions(&body, [0, 1, index, loaded, comparison], [0, 1, 3, 0, 2]);
     assert_eq!(
         entry.instructions,
@@ -183,7 +194,6 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
                 },
             }),
             JitInstruction::Array {
-                bounds: ArrayBounds::InRange,
                 pc: 5,
                 storage: ArrayStorage::plain(ArrayKind::I32),
                 receiver: array,
@@ -191,7 +201,6 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
                 transfer: Transfer::WriteScalar(0),
             },
             JitInstruction::Array {
-                bounds: ArrayBounds::InRange,
                 pc: 6,
                 storage: ArrayStorage::plain(ArrayKind::I32),
                 receiver: array,
@@ -218,7 +227,6 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
                 length: ScalarOperand::Slot(1)
             },
             JitInstruction::Array {
-                bounds: ArrayBounds::Dynamic,
                 pc: 9,
                 storage: ArrayStorage::plain(ArrayKind::Ref),
                 receiver: texts,
@@ -226,7 +234,6 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
                 transfer: Transfer::WriteRoot(other),
             },
             JitInstruction::Array {
-                bounds: ArrayBounds::Dynamic,
                 pc: 10,
                 storage: ArrayStorage::plain(ArrayKind::Ref),
                 receiver: texts,

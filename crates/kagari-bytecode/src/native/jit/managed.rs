@@ -7,8 +7,8 @@ use kagari_exec::{
     heap::ArrayKind,
     ids::FunctionRef,
     jit::{
-        ArrayBounds, CallArgs, Constructor, ConstructorKind, EnumOp, EnumPayload, FieldLayout,
-        FieldShape, JitInstruction, JitSlot, TagStorage, Transfer,
+        CallArgs, Constructor, ConstructorKind, EnumOp, EnumPayload, FieldLayout, FieldShape,
+        JitInstruction, JitSlot, TagStorage, Transfer,
     },
     layout::{StructLayout, storage::ArrayStorage, transport::ScalarGroup},
 };
@@ -170,7 +170,6 @@ impl<'a> Layouts<'a> {
         }
         JitInstruction::Array {
             pc: op.start_pc,
-            bounds: ArrayBounds::Dynamic,
             receiver: a,
             index: b,
             storage,
@@ -242,7 +241,6 @@ impl<'a> Layouts<'a> {
                     receiver,
                     layout,
                     transfer,
-                    prior: None,
                 })
             }
             (Opcode::LoadString | Opcode::LoadStringWide, Operands::Index { reg: dst, index }) => {
@@ -341,7 +339,6 @@ impl<'a> Layouts<'a> {
                 };
                 Some(JitInstruction::Array {
                     pc,
-                    bounds: ArrayBounds::Dynamic,
                     receiver,
                     index,
                     storage,
@@ -436,6 +433,5 @@ fn access(
         receiver,
         layout,
         transfer,
-        prior: None,
     })
 }

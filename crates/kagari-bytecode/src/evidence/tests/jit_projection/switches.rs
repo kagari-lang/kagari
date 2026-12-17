@@ -1,6 +1,6 @@
 use super::*;
 use crate::program::{SwitchCase, SwitchTable};
-use kagari_exec::jit::ArrayBounds;
+use kagari_codegen::compact::guards::{ArrayBounds, Guards};
 use kagari_types::scalar::BuiltinType::Char;
 
 #[test]
@@ -298,6 +298,7 @@ fn jit_projection_merges_selected_and_unchanged_indices_at_the_same_join() {
     let ScalarTerminator::Select(select) = &body.blocks[0].terminator else {
         panic!("expected one folded selection");
     };
+    let proofs = Guards::derive(&body, &cancel).unwrap();
     let accesses = body
         .blocks
         .iter()
@@ -306,9 +307,9 @@ fn jit_projection_merges_selected_and_unchanged_indices_at_the_same_join() {
             JitInstruction::Array {
                 receiver,
                 index,
-                bounds,
+                pc,
                 ..
-            } => Some((body.ssa.homes[receiver as usize], index, bounds)),
+            } => Some((body.ssa.homes[receiver as usize], index, proofs.bounds(pc))),
             _ => None,
         })
         .collect::<Vec<_>>();

@@ -642,6 +642,7 @@ dependencies = [
  "bincode",
  "blake3",
  "kagari-base",
+ "kagari-codegen",
  "kagari-exec",
  "kagari-image-data",
  "kagari-types",

@@ -307,7 +307,6 @@ fn edits_cannot_reinterpret_another_live_root_or_grow_unbudgeted_banks() {
                     shape: FieldShape::Cell,
                 },
                 transfer: Transfer::ReadScalar(3),
-                prior: None,
             }],
             terminator: ScalarTerminator::Return {
                 pc: 2,
@@ -340,4 +339,116 @@ fn edits_cannot_reinterpret_another_live_root_or_grow_unbudgeted_banks() {
             .unwrap()
     );
     assert_eq!(graph.bodies(), source);
+}
+
+#[test]
+fn motion_uses_the_entered_edge_preserves_join_rows_and_rejects_alias_writes() {
+    let cancel = CancellationToken::default();
+    let mut params = BlockParams::default();
+    let mut joins = Vec::new();
+    params.push(&mut joins, &[0, 2], 4, [1, 5]);
+    let field = |pc, receiver, transfer| JitInstruction::Field {
+        pc,
+        receiver,
+        transfer,
+        layout: FieldLayout {
+            refs: 0,
+            scalars: 1,
+            ordinal: 0,
+            shape: FieldShape::Cell,
+        },
+    };
+    let branch = |yes, no| ScalarTerminator::Branch {
+        condition: ScalarCondition::Truthy(0),
+        yes,
+        no,
+    };
+    let block = |instructions, terminator| JitBlock {
+        parameters: BlockParams::default(),
+        staged_entry: 0,
+        instructions,
+        terminator,
+    };
+    let cell = SlotType::Cell(Ty::builtin(BuiltinType::I32));
+    let mut body = JitBody {
+        overflow: Default::default(),
+        group_result: None,
+        export_leaf: None,
+        scalar_receiver: false,
+        slots: vec![ValueType::Bool, ValueType::I32, ValueType::I32],
+        param_count: 2,
+        refs: Box::new([cell.clone(), cell]),
+        ref_count: 2,
+        outgoing_refs: 0,
+        outgoing_scalars: 0,
+        ssa: NativeSsa {
+            joins: joins.into_boxed_slice(),
+            homes: Box::new([
+                Home::Scalar(0),
+                Home::Scalar(1),
+                Home::Root(0),
+                Home::Root(1),
+                Home::Scalar(1),
+                Home::Scalar(2),
+            ]),
+            ..Default::default()
+        },
+        blocks: vec![
+            block(vec![], branch(1, 4)),
+            block(vec![field(2, 2, Transfer::ReadScalar(5))], branch(2, 3)),
+            block(
+                vec![],
+                ScalarTerminator::Jump {
+                    target: 1,
+                    kind: JumpKind::BackEdge(6),
+                },
+            ),
+            block(
+                vec![],
+                ScalarTerminator::Return {
+                    pc: 7,
+                    value: JitSlot::Scalar(4),
+                },
+            ),
+            block(
+                vec![],
+                ScalarTerminator::Return {
+                    pc: 8,
+                    value: JitSlot::Scalar(1),
+                },
+            ),
+        ],
+    };
+    body.blocks[1].parameters = params;
+    let source = [Some(body.clone())];
+    let graph =
+        Graph::optimized(&source, OptConfig::default(), Binding::Rebindable, &cancel).unwrap();
+    let result = graph.bodies()[0].as_ref().unwrap();
+    let ScalarTerminator::Branch { yes, no: 4, .. } = result.blocks[0].terminator else {
+        panic!("changed zero-trip edge")
+    };
+    assert_eq!(result.blocks[yes].instructions, body.blocks[1].instructions);
+    assert!(result.blocks[1].instructions.is_empty());
+    let join = params.get(&result.ssa.joins).unwrap();
+    assert_eq!(
+        join.inputs(yes as u32).unwrap().collect::<Vec<_>>(),
+        [(4, 1)]
+    );
+    assert_eq!(join.inputs(2).unwrap().collect::<Vec<_>>(), [(4, 5)]);
+    assert_eq!(
+        graph.analysis(0).unwrap().polls.edge(2),
+        Poll::Jump(6).enabled()
+    );
+    // A distinct parameter can alias the input. A store on the latch
+    // must prevent reusing the entry value in subsequent iterations.
+    body.blocks[2]
+        .instructions
+        .push(field(5, 3, Transfer::WriteScalar(1)));
+    let source = [Some(body)];
+    assert_eq!(
+        Graph::optimized(&source, OptConfig::default(), Binding::Current, &cancel)
+            .unwrap()
+            .bodies(),
+        source
+    );
 }

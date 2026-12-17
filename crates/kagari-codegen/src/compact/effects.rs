@@ -1,5 +1,5 @@
 //! Effect bounds of complete expansions in one installed image.
-use super::guards::Guards;
+use super::{graph::Graph, guards::Guards};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
@@ -9,7 +9,7 @@ use kagari_exec::{
     },
     layout::storage::PackedEnum,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// The complete effect and its local branch proofs share a binding lifetime.
 #[derive(Default)]
@@ -18,7 +18,7 @@ pub struct Summary {
     required: Requirements,
     /// Exact definitions supplied by generated closure constructors.
     pub closures: Closures,
-    pub guards: Guards,
+    pub guards: Arc<Guards>,
     /// Join parameters consumed as packed codes, with an immediate
     /// constructor on every edge. The original roots remain authoritative.
     pub packed_joins: BTreeMap<u32, PackedEnum>,
@@ -176,10 +176,8 @@ pub struct Image {
 /// heap layout. Recompute on rebinding. Missing bodies, indirect calls
 /// and unresolved guards conservatively require Runtime. A surviving
 /// machine call still needs independent stack and frame admission.
-pub fn summarize(
-    bodies: &[Option<JitBody>],
-    cancel: &CancellationToken,
-) -> Result<Image, Cancelled> {
+pub fn summarize(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<Image, Cancelled> {
+    let bodies = graph.bodies();
     let mut summaries = Vec::with_capacity(bodies.len());
     let mut callers = vec![Vec::new(); bodies.len()];
     let mut work = Vec::new();
@@ -187,7 +185,7 @@ pub fn summarize(
         cancel.check()?;
         let mut summary = Summary::default();
         if let Some(body) = body {
-            summary.guards = Guards::derive(body, cancel)?;
+            summary.guards = Arc::clone(&graph.analysis(i).expect("active SSA body").guards);
             local(body, i, &mut summary, &mut callers, cancel)?;
         }
         if summary.effect() != NativeEffect::Local {

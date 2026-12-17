@@ -201,16 +201,6 @@ impl Execution<'_> {
                         registers.scalars[$slot as usize]
                     };
                 }
-                macro_rules! copy_field {
-                    ($read:ident) => {{
-                        scalars!($read.b()) = scalars!($read.c());
-                        #[cfg(test)]
-                        {
-                            self.scratch.field_copies += 1;
-                            registers = self.scratch.registers(frame);
-                        }
-                    }};
-                }
                 // Register, immediate and fused forms commit to A only on success.
                 macro_rules! integer {
                     ($binary:ident, $op:ident, $lhs:expr, $rhs:expr) => {
@@ -426,7 +416,7 @@ impl Execution<'_> {
                             body.suffix(body.switch_target(instruction, scalars!(instruction.a())));
                         continue;
                     }
-                    Dispatch::InlineCall | Dispatch::InlineCallAndCopy | Word(CallDirect) => {
+                    Dispatch::InlineCall | Word(CallDirect) => {
                         let caller = self.publish_site(pc, call);
                         poll!({});
                         let slot =
@@ -462,17 +452,7 @@ impl Execution<'_> {
                                         ) {
                                             registers = self.scratch.registers(frame);
                                             registers.scalars[dst as usize] = bits;
-                                            suffix = if instruction.dispatch
-                                                == Dispatch::InlineCallAndCopy
-                                            {
-                                                let (read, rest) = remaining
-                                                    .split_first()
-                                                    .expect("proved field read");
-                                                copy_field!(read);
-                                                rest
-                                            } else {
-                                                remaining
-                                            };
+                                            suffix = remaining;
                                             continue 'dispatch;
                                         }
                                     }
@@ -633,12 +613,6 @@ impl Execution<'_> {
                         self.publish_pc(pc);
                         return Err(Fault::Trap);
                     }
-                    // The verified block reaches this read only through a
-                    // successful nonwriting call. It cannot park or reenter.
-                    // A retained caller can select a different implementation.
-                    Dispatch::ReuseScalarField if substitute && frame.image == 0 => {
-                        copy_field!(instruction);
-                    }
                     Word(Opcode::GetEnumPayloadRef) if instruction.flags_c() != 0 => {
                         if let Err(fault) = registers.project_enum_ref(body, instruction, self.heap)
                         {
@@ -646,8 +620,7 @@ impl Execution<'_> {
                             return Err(fault);
                         }
                     }
-                    Dispatch::ReuseScalarField
-                    | Word(
+                    Word(
                         Opcode::GetStructFieldScalar
                         | Opcode::GetStructFieldRef
                         | Opcode::GetEnumPayloadScalar
@@ -677,7 +650,6 @@ impl Execution<'_> {
                         if registers.try_make_enum(body, instruction, needs_host_checks) => {}
                     Word(_)
                     | Dispatch::WideField
-                    | Dispatch::ReuseScalarField
                     | Dispatch::EnumPortable
                     | Dispatch::EnumTagOnly
                     | Dispatch::EnumScalar

@@ -1,12 +1,61 @@
 //! Reverse postorder, immediate dominators and edge-specific root liveness.
 use super::{Analysis, Budget, Polls, Values, check, check_cancel, invalid, origin};
-use crate::diagnostic::BackendCompileError;
+use crate::{compact::guards::Guards, diagnostic::BackendCompileError};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{BlockParams, Home, JitBody, ScalarTerminator};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ptr,
+    sync::Arc,
 };
+
+pub(in crate::compact) fn reverse_postorder(
+    body: &JitBody,
+    cancel: &CancellationToken,
+) -> Result<Vec<usize>, BackendCompileError> {
+    let n = body.blocks.len();
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let mut stack = vec![(0usize, false)];
+    let mut seen = vec![false; n];
+    let mut order = Vec::with_capacity(n);
+    while let Some((id, done)) = stack.pop() {
+        check_cancel(cancel)?;
+        if done {
+            order.push(id);
+        } else if !seen[id] {
+            seen[id] = true;
+            stack.push((id, true));
+            stack.extend(
+                body.blocks[id]
+                    .terminator
+                    .successors()
+                    .map(|to| (to, false)),
+            );
+        }
+    }
+    order.reverse();
+    Ok(order)
+}
+
+pub(in crate::compact) fn operands(
+    body: &JitBody,
+    budget: &mut Budget,
+    cancel: &CancellationToken,
+) -> Result<Vec<Vec<Values>>, BackendCompileError> {
+    let mut values = Vec::with_capacity(body.blocks.len());
+    for block in &body.blocks {
+        check_cancel(cancel)?;
+        let mut nodes = Vec::with_capacity(block.instructions.len() + 1);
+        for op in &block.instructions {
+            nodes.push(Values::instruction(op, body, budget)?);
+        }
+        nodes.push(Values::terminator(&block.terminator));
+        values.push(nodes);
+    }
+    Ok(values)
+}
 
 pub struct Dominance {
     pub predecessors: Vec<Vec<u32>>,
@@ -48,27 +97,10 @@ impl Dominance {
             }
         }
         predecessors[0].push(BlockParams::ENTRY);
-        let mut stack = vec![(0usize, false)];
-        let mut seen = vec![false; n];
-        let mut order = Vec::with_capacity(n);
-        while let Some((id, done)) = stack.pop() {
-            if done {
-                order.push(id);
-            } else if !seen[id] {
-                seen[id] = true;
-                stack.push((id, true));
-                stack.extend(
-                    body.blocks[id]
-                        .terminator
-                        .successors()
-                        .map(|to| (to, false)),
-                );
-            }
-        }
+        let order = reverse_postorder(body, cancel)?;
         if order.len() != n {
             return Err(invalid("unreachable SSA block"));
         }
-        order.reverse();
         let mut rank = vec![0; n];
         for (r, &id) in order.iter().enumerate() {
             rank[id] = r;
@@ -111,7 +143,7 @@ impl Dominance {
             children[parent[id]].push(id);
         }
         let mut interval = vec![(0, 0); n];
-        stack.push((0, false));
+        let mut stack = vec![(0, false)];
         let mut time = 0;
         while let Some((id, done)) = stack.pop() {
             if done {
@@ -142,16 +174,7 @@ impl Analysis {
     ) -> Result<Self, BackendCompileError> {
         let dominance = Dominance::derive(body, budget, cancel)?;
         let polls = Polls::collect(body);
-        let mut values = Vec::with_capacity(body.blocks.len());
-        for block in &body.blocks {
-            check_cancel(cancel)?;
-            let mut nodes = Vec::with_capacity(block.instructions.len() + 1);
-            for op in &block.instructions {
-                nodes.push(Values::instruction(op, body, budget)?);
-            }
-            nodes.push(Values::terminator(&block.terminator));
-            values.push(nodes);
-        }
+        let values = operands(body, budget, cancel)?;
         if cfg!(debug_assertions)
             || !ptr::eq(body, input[index].as_ref().expect("present original"))
         {
@@ -160,11 +183,19 @@ impl Analysis {
         let mut facts = Self {
             dominance,
             polls,
+            guards: Arc::default(),
             live_roots: BTreeMap::new(),
         };
         if !body.refs.is_empty() {
             facts.liveness(body, &values, budget, cancel)?;
         }
+        facts.guards = Arc::new(Guards::analyze(
+            body,
+            &facts.dominance.order,
+            &values,
+            budget,
+            cancel,
+        )?);
         Ok(facts)
     }
 

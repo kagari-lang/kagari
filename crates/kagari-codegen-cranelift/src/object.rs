@@ -14,7 +14,7 @@ use cranelift_object::{ObjectBuilder, ObjectModule, ObjectProduct};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::check_cancel,
-    compact::graph::{Graph, OptConfig},
+    compact::graph::{Binding, Graph, OptConfig},
     diagnostic::BackendCompileError,
     object::{NativeObjectProduct, ObjectBody},
 };
@@ -50,7 +50,7 @@ impl CraneliftBackend {
                 "Compact AOT requires for_aot baseline Windows x64 configuration",
             ));
         }
-        let graph = Graph::new(bodies, OptConfig::default(), cancel)?;
+        let graph = Graph::optimized(bodies, OptConfig::default(), Binding::Rebindable, cancel)?;
         graph.require_all()?;
         let bodies = graph.bodies();
         let builder = ObjectBuilder::new(self.isa.clone(), "kagari", default_libcall_names())

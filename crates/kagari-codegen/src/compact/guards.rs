@@ -1,180 +1,113 @@
-//! Transfer branch facts across all inputs of a checked SSA block.
-mod countdown;
+//! Language proofs on one revision of the checked SSA graph. The only
+//! inputs are exact declarations, immutable construction and bound uses.
+//! Publish no fact until all loop entries have reached a fixed point.
+pub mod interval;
+mod state;
+mod transfer;
+
 #[cfg(test)]
 mod tests;
 
-use self::countdown::Steps;
-use super::graph;
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use self::{interval::Interval, state::State};
+use super::{
+    check_cancel,
+    graph::{self, Budget, OptConfig, flow, values::Values},
+};
+use crate::diagnostic::BackendCompileError as Error;
+use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     jit::{
-        ArrayBounds, EnumOp, InstalledOp, Intrinsic, JitBody, JitInstruction, JitSlot,
-        NativeEffect, ScalarCondition, ScalarOperand, ScalarTerminator, TagStorage,
+        EnumOp, FieldLayout, FieldShape, Home, JitBody, JitInstruction, JitSlot, NativeEffect,
+        ScalarCondition, ScalarOperand, ScalarTerminator, TagStorage, Transfer,
     },
-    numeric_exec::payload::{
-        comparison::{Comparison, ComparisonDomain},
-        operation::ScalarOperation,
-    },
-    operations::LoopPredicate,
+    numeric_exec::payload::operation::ScalarOperation,
 };
-use kagari_types::{
-    arithmetic::{IntegerBinaryOp, OverflowPolicy},
-    scalar::IntegerType,
-};
+use kagari_types::arithmetic::IntegerBinaryOp;
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     mem,
 };
 
-/// Proven operations in a single checked graph. A length supplied by
-/// an installed intrinsic is valid only for the current image.
-#[derive(Default)]
-pub struct Guards(BTreeMap<usize, Proof>);
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Proof {
+/// Graph-derived bounds at one indexed use. An exact length
+/// still requires the full unsigned comparison. Only an in-range proof
+/// discharges it. Neither case changes element or store validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrayBounds {
+    Dynamic,
+    Exact(u16),
     InRange,
-    Fits,
-    Selected,
-    Branch(VariantBranch),
 }
 
-/// Branch immediately consuming the returned variant. Both successors
-/// start with an empty outgoing window.
+/// All issuers at one Compact PC must agree. A word can project more
+/// than one operation, especially in a lowered iteration.
+#[derive(Clone, Default)]
+pub struct Guards {
+    accesses: BTreeMap<usize, ArrayBounds>,
+    arithmetic: BTreeMap<usize, bool>,
+    selected: BTreeMap<usize, bool>,
+    branches: BTreeMap<usize, VariantBranch>,
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct VariantBranch {
     pub tag: u16,
-    /// SSA definition of the boolean test in the caller.
     pub condition: u32,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Limit {
-    Constant(u64),
-    Length(u32),
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Fact {
-    Below(Limit),
-    /// Both signed operands are nonnegative on this edge.
-    IndexBelow(u32),
-    Positive,
-    // next < limit after a positive step. The lower bound is conditional
-    // until next feeds the exact parameter that was stepped.
-    Advance {
-        previous: u32,
-        limit: u32,
-    },
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Tag {
     Scalar(u16),
+    Header(u16),
     Direct,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-struct Guard {
-    subject: u32,
-    fact: Fact,
-}
-
-// Bound the number of facts propagated across each edge independently of
-// nesting depth. A dropped fact leaves the consumer's original check.
-const GUARDS_PER_BLOCK: usize = 8;
-
-#[derive(Clone, Default)]
-struct Incoming {
-    edges: usize,
-    guards: Vec<(Guard, BTreeSet<(usize, usize)>)>,
-}
-
-impl Incoming {
-    // The same fact may arrive both from an enclosing branch and from
-    // the edge's own predicate. Count each arm only once after renaming.
-    fn admit(&mut self, guard: Guard, from: usize, arm: usize) -> bool {
-        if let Some((_, seen)) = self.guards.iter_mut().find(|(g, _)| *g == guard) {
-            return self.edges > 1 && seen.insert((from, arm)) && seen.len() == self.edges;
-        }
-        if self.guards.len() == GUARDS_PER_BLOCK {
-            return false;
-        }
-        // Most blocks have one incoming edge and a single relevant fact.
-        // No edge set needs to allocate in that case.
-        let mut seen = BTreeSet::new();
-        if self.edges > 1 {
-            seen.insert((from, arm));
-        }
-        if self.guards.is_empty() {
-            self.guards.reserve_exact(1);
-        }
-        self.guards.push((guard, seen));
-        self.edges == 1
-    }
-}
-
-// Scalar and root definitions share one SSA namespace. Record only
-// definitions consumed by an edge or a guarded operation.
-enum Definition<'a> {
-    Limit(Limit),
-    Copy(u32),
-    Widened(u32),
-    Add(ScalarOperand, ScalarOperand),
-    Count(u32),
-    Test(&'a JitInstruction),
-}
-
-type Definitions<'a> = BTreeMap<u32, Definition<'a>>;
-
-// Scalar SSA copies have one dominating source. A block parameter
-// terminates the chain even when all its inputs happen to agree. Flatten
-// after collection so block order and copy depth do not affect the proof.
-fn flatten_copies(
-    defs: &mut Definitions,
-    copies: Vec<u32>,
-    cancel: &CancellationToken,
-) -> Result<(), Cancelled> {
-    for mut id in copies {
-        let mut root = id;
-        while let Some(Definition::Copy(next)) = defs.get(&root) {
-            cancel.check()?;
-            root = *next;
-        }
-        while let Some(Definition::Copy(next)) = defs.get_mut(&id) {
-            cancel.check()?;
-            id = mem::replace(next, root);
-        }
-    }
-    Ok(())
-}
-
-fn original(id: u32, defs: &Definitions) -> u32 {
-    match defs.get(&id) {
-        Some(Definition::Copy(src)) => *src,
-        _ => id,
-    }
-}
-
 impl Guards {
-    /// Whether the original array access at this word needs no bounds branch.
+    pub fn bounds(&self, pc: usize) -> ArrayBounds {
+        self.accesses
+            .get(&pc)
+            .copied()
+            .unwrap_or(ArrayBounds::Dynamic)
+    }
+
     pub fn in_range(&self, pc: usize) -> bool {
-        self.0.get(&pc) == Some(&Proof::InRange)
+        self.bounds(pc) == ArrayBounds::InRange
     }
 
-    /// The exact arithmetic at this word fits its declared domain.
     pub fn fits(&self, pc: usize) -> bool {
-        self.0.get(&pc) == Some(&Proof::Fits)
+        self.arithmetic.get(&pc) == Some(&true)
     }
 
-    /// Every incoming edge selected this exact enum payload.
     pub fn selected(&self, pc: usize) -> bool {
-        self.0.get(&pc) == Some(&Proof::Selected)
+        self.selected.get(&pc) == Some(&true)
     }
 
-    /// A call followed only by a test of its own immediate result and a
-    /// branch on that test. The yes and no edges need no staged arguments.
     pub fn variant_branch(&self, pc: usize) -> Option<VariantBranch> {
-        match self.0.get(&pc)? {
-            Proof::Branch(branch) => Some(*branch),
-            _ => None,
-        }
+        self.branches.get(&pc).copied()
+    }
+
+    fn payload(&mut self, pc: usize, ok: bool) {
+        self.selected
+            .entry(pc)
+            .and_modify(|known| *known &= ok)
+            .or_insert(ok);
+    }
+
+    fn checked(&mut self, pc: usize, ok: bool) {
+        self.arithmetic
+            .entry(pc)
+            .and_modify(|fits| *fits &= ok)
+            .or_insert(ok);
+    }
+
+    fn access(&mut self, pc: usize, bounds: ArrayBounds) {
+        self.accesses
+            .entry(pc)
+            .and_modify(|entry| {
+                if *entry != bounds {
+                    *entry = ArrayBounds::Dynamic
+                }
+            })
+            .or_insert(bounds);
     }
 
     /// Original site of a possible Runtime transfer after installation
@@ -188,683 +121,344 @@ impl Guards {
 
     /// Effect at an original operation after applying its checked guards.
     pub fn effect(&self, op: &JitInstruction) -> NativeEffect {
-        if let JitInstruction::Enum {
-            pc,
-            operation:
-                EnumOp::Scalar { .. }
-                | EnumOp::Direct { .. }
-                | EnumOp::Nested { .. }
-                | EnumOp::PairPayload { .. }
-                | EnumOp::GroupRoot { .. },
-            ..
-        } = op
-            && self.selected(*pc)
-        {
-            return NativeEffect::Local;
-        }
-        op.effect()
-    }
-
-    /// Join branch predicates after simultaneous edge renaming.
-    /// A missing predecessor proof leaves the original checked access.
-    pub fn derive(body: &JitBody, cancel: &CancellationToken) -> Result<Self, Cancelled> {
-        let mut proven = Self::default();
-        let mut checked_add = false;
-        let mut comparison = false;
-        for block in &body.blocks {
-            cancel.check()?;
-            for op in &block.instructions {
-                cancel.check()?;
-                match op {
-                    JitInstruction::Numeric { pc, fits: true, .. } => {
-                        proven.0.insert(*pc, Proof::Fits);
-                    }
-                    JitInstruction::Primitive { kind, .. } if kind.indexed() => {
-                        return Self::solve(body, cancel);
-                    }
-                    JitInstruction::Array { .. }
-                    | JitInstruction::Enum {
-                        operation:
-                            EnumOp::Scalar { .. }
-                            | EnumOp::Direct { .. }
-                            | EnumOp::Nested { .. }
-                            | EnumOp::PairPayload { .. }
-                            | EnumOp::GroupRoot { .. }
-                            | EnumOp::Tag {
-                                expected: Some(_), ..
-                            },
-                        ..
-                    } => return Self::solve(body, cancel),
-                    JitInstruction::Numeric {
-                        op:
-                            ScalarOperation::Integer {
-                                domain: IntegerType::U64,
-                                op: IntegerBinaryOp::Add,
-                            },
-                        ..
-                    } if body.overflow == OverflowPolicy::Checked => checked_add = true,
-                    JitInstruction::Numeric {
-                        op:
-                            ScalarOperation::Compare {
-                                domain: ComparisonDomain::U64,
-                                condition:
-                                    Comparison::Lt | Comparison::Gt | Comparison::Le | Comparison::Ge,
-                            },
-                        ..
-                    } => comparison = true,
-                    _ => continue,
-                }
-                if checked_add && comparison {
-                    return Self::solve(body, cancel);
-                }
-            }
-        }
-        Ok(proven)
-    }
-
-    fn solve(body: &JitBody, cancel: &CancellationToken) -> Result<Self, Cancelled> {
-        let mut proven = Self::default();
-        let mut defs = Definitions::default();
-        let mut copies = Vec::new();
-        let mut descending = false;
-        let mut incoming = vec![Incoming::default(); body.blocks.len()];
-        for block in &body.blocks {
-            cancel.check()?;
-            for to in block.terminator.successors() {
-                cancel.check()?;
-                incoming[to].edges += 1;
-            }
-            for op in &block.instructions {
-                cancel.check()?;
-                if let JitInstruction::Numeric { pc, fits: true, .. } = op {
-                    proven.0.insert(*pc, Proof::Fits);
-                }
-                descending |= matches!(
-                    op,
-                    JitInstruction::Numeric {
-                        op: ScalarOperation::Integer {
-                            domain: IntegerType::I32,
-                            op: IntegerBinaryOp::Sub
-                        },
-                        ..
-                    }
-                );
-                if let Some((id, definition)) = Definition::from_op(op, &body.ssa.operands) {
-                    if matches!(definition, Definition::Copy(_)) {
-                        copies.push(id);
-                    }
-                    defs.insert(id, definition);
-                }
-            }
-        }
-
-        flatten_copies(&mut defs, copies, cancel)?;
-
-        // Seed direct predicates before propagating more distant facts.
-        let mut edges = VecDeque::new();
-        let mut positive = VecDeque::new();
-        for (from, block) in body.blocks.iter().enumerate() {
-            cancel.check()?;
-            if let ScalarTerminator::Branch {
-                condition: ScalarCondition::Truthy(id),
-                yes,
-                no,
-            } = block.terminator
-                && let Some(Definition::Test(test)) = defs.get(&id)
-                && let Some((arm, guard)) = Guard::branch(test, &defs)
-            {
-                if let Fact::Scalar(tag) = guard.fact
-                    && let [
-                        ..,
-                        JitInstruction::Direct(site),
-                        JitInstruction::Enum { dst, .. },
-                    ] = block.instructions.as_slice()
-                    && *dst == id
-                    && site.result == JitSlot::Root(guard.subject)
-                    && body.blocks[yes].staged_entry == 0
-                    && body.blocks[no].staged_entry == 0
-                {
-                    proven
-                        .0
-                        .insert(site.pc, Proof::Branch(VariantBranch { tag, condition: id }));
-                }
-                edges.push_back((from, arm, [yes, no][arm], guard));
-                // Only a closed binary domain proves the complementary
-                // ordinal. Keep the edge identity even at a shared target.
-                if let JitInstruction::Enum {
-                    operation:
-                        EnumOp::PairTag {
-                            binary: true,
-                            expected: Some(tag @ (0 | 1)),
-                            ..
-                        },
-                    ..
-                } = **test
-                {
-                    edges.push_back((
-                        from,
-                        1,
-                        no,
-                        Guard {
-                            fact: Fact::Scalar(tag ^ 1),
-                            ..guard
-                        },
-                    ));
-                }
-            } else if let Some((to, guard)) =
-                Guard::counted_edge(&block.terminator, body.overflow, &defs)
-            {
-                edges.push_back((from, 0, to, guard));
-                // A nonnegative seed below the limit also proves the
-                // limit positive. It can flow into a different column.
-                if descending && let Fact::IndexBelow(limit) = guard.fact {
-                    positive.push_back((
-                        from,
-                        0,
-                        to,
-                        Guard {
-                            subject: original(limit, &defs),
-                            fact: Fact::Positive,
-                        },
-                    ));
-                }
-            }
-        }
-
-        // Entry has an implicit ABI edge. A cycle cannot prove itself.
-        let mut steps = descending.then(Steps::default);
-        let mut subjects = Vec::new();
-        // A new subtraction must not displace an independent guard
-        // when a block reaches its propagation budget.
-        for mut edges in [edges, positive] {
-            while let Some((from, arm, to, guard)) = edges.pop_front() {
-                cancel.check()?;
-                if to == 0 {
-                    continue;
-                }
-                let block = &body.blocks[to];
-                subjects.clear();
-                let Some(fact) = guard.rename(body, from, to, &defs, &mut subjects, cancel)? else {
-                    continue;
-                };
-                for &subject in &subjects {
-                    let guard = Guard { subject, fact };
-                    if !incoming[to].admit(guard, from, arm) {
-                        continue;
-                    }
-                    for op in &block.instructions {
-                        cancel.check()?;
-                        proven.record(guard, op, &defs, &body.ssa.operands, steps.as_mut());
-                    }
-                    if matches!(
-                        block.terminator,
-                        ScalarTerminator::Jump { .. } | ScalarTerminator::Branch { .. }
-                    ) {
-                        for (arm, target) in block.terminator.successors().enumerate() {
-                            edges.push_back((to, arm, target, guard));
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(steps) = steps {
-            steps.discharge(body, &defs, &mut proven, cancel)?;
-        }
-        Ok(proven)
-    }
-
-    fn record(
-        &mut self,
-        guard: Guard,
-        op: &JitInstruction,
-        defs: &Definitions,
-        operands: &[u32],
-        steps: Option<&mut Steps>,
-    ) {
-        match *op {
-            JitInstruction::Array { .. } | JitInstruction::Primitive { .. } => {
-                if let Some(access) = Access::of(op, operands)
-                    && guard.covers(access.receiver, access.index, access.bounds, defs)
-                {
-                    self.0.insert(access.pc, Proof::InRange);
-                }
-            }
-            JitInstruction::Numeric {
+        match op {
+            JitInstruction::Enum {
                 pc,
-                dst,
-                lhs,
-                rhs: Some(rhs),
-                op:
-                    ScalarOperation::Integer {
-                        domain: IntegerType::I32,
-                        op,
-                    },
+                operation:
+                    EnumOp::Scalar { .. }
+                    | EnumOp::Direct { .. }
+                    | EnumOp::Nested { .. }
+                    | EnumOp::PairPayload { .. }
+                    | EnumOp::GroupRoot { .. },
                 ..
-            } => {
-                let unit_step = |src, step| {
-                    matches!(src, ScalarOperand::Slot(id) if original(id, defs) == guard.subject)
-                        && resolve(step, defs) == Some(Limit::Constant(1))
-                };
-                match (op, guard.fact) {
-                    (IntegerBinaryOp::Add, Fact::IndexBelow(limit))
-                        if unit_step(lhs, rhs) || unit_step(rhs, lhs) =>
-                    {
-                        self.0.insert(pc, Proof::Fits);
-                        if let Some(steps) = steps {
-                            steps.up.insert(dst, original(limit, defs));
-                        }
+            }
+            | JitInstruction::Field {
+                pc,
+                layout:
+                    FieldLayout {
+                        shape: FieldShape::Variant(_),
+                        ..
+                    },
+                transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                ..
+            } if self.selected(*pc) => NativeEffect::Local,
+            _ => op.effect(),
+        }
+    }
+
+    /// Inspect a standalone projected body under the default analysis budget.
+    pub fn derive(body: &JitBody, cancel: &CancellationToken) -> Result<Self, Error> {
+        let mut budget = Budget::new(OptConfig::default());
+        let order = flow::reverse_postorder(body, cancel)?;
+        let nodes = flow::operands(body, &mut budget, cancel)?;
+        Self::analyze(body, &order, &nodes, &mut budget, cancel)
+    }
+
+    pub(super) fn analyze(
+        body: &JitBody,
+        order: &[usize],
+        nodes: &[Vec<Values>],
+        budget: &mut Budget,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Error> {
+        if body.blocks.is_empty() || budget.edge_facts == 0 {
+            return Ok(Self::default());
+        }
+        match Solver::solve(body, order, nodes, budget, cancel) {
+            Err(e) if e.is_unsupported() => Ok(Self::default()),
+            other => other,
+        }
+    }
+}
+
+struct Solver<'a> {
+    body: &'a JitBody,
+    nodes: &'a [Vec<Values>],
+    aliases: BTreeMap<u32, u32>,
+    tests: BTreeMap<u32, &'a JitInstruction>,
+    proofs: Guards,
+}
+
+impl<'a> Solver<'a> {
+    fn id(&self, v: u32) -> u32 {
+        self.aliases.get(&v).copied().unwrap_or(v)
+    }
+
+    fn same_type(&self, a: u32, b: u32) -> bool {
+        let root = |id| match self.body.ssa.homes.get(id as usize) {
+            Some(Home::Root(h)) => self.body.refs.get(*h as usize),
+            _ => None,
+        };
+        root(a).is_some() && root(a) == root(b)
+    }
+
+    fn definitions(
+        &mut self,
+        budget: &mut Budget,
+        cancel: &CancellationToken,
+    ) -> Result<(), Error> {
+        for block in &self.body.blocks {
+            check_cancel(cancel)?;
+            budget.spend(block.instructions.len(), block.instructions.len() * 32)?;
+            for op in &block.instructions {
+                match *op {
+                    JitInstruction::Copy { dst, src } => {
+                        self.aliases.insert(dst, src);
                     }
-                    (IntegerBinaryOp::Sub, Fact::Positive) if unit_step(lhs, rhs) => {
-                        self.0.insert(pc, Proof::Fits);
-                        if let Some(steps) = steps {
-                            steps.down.insert(dst, guard.subject);
-                        }
+                    JitInstruction::CopyRoot { dst, src } if self.same_type(dst, src) => {
+                        self.aliases.insert(dst, src);
+                    }
+                    JitInstruction::Numeric {
+                        dst,
+                        op: ScalarOperation::Compare { .. },
+                        ..
+                    }
+                    | JitInstruction::Enum {
+                        dst,
+                        operation: EnumOp::Tag { .. } | EnumOp::PairTag { .. },
+                        ..
+                    } => {
+                        self.tests.insert(dst, op);
                     }
                     _ => {}
                 }
             }
-            JitInstruction::Numeric {
-                pc,
-                op:
-                    ScalarOperation::Integer {
-                        domain: IntegerType::U64,
-                        op: IntegerBinaryOp::Add,
-                    },
-                lhs,
-                rhs: Some(rhs),
-                ..
-            } if guard.permits_sum(lhs, rhs, defs) => {
-                self.0.insert(pc, Proof::Fits);
-            }
-            JitInstruction::Enum { pc, operation, .. } if guard.selects(operation) => {
-                self.0.insert(pc, Proof::Selected);
-            }
-            _ => {}
         }
-    }
-}
-
-struct Access {
-    pc: usize,
-    receiver: u32,
-    index: u32,
-    bounds: ArrayBounds,
-}
-
-impl Access {
-    // A staged bank position is not a receiver identity. Only evaluated
-    // SSA operands can use the same proof as a fixed array.
-    fn of(op: &JitInstruction, operands: &[u32]) -> Option<Self> {
-        Some(match *op {
-            JitInstruction::Array {
-                pc,
-                receiver,
-                index,
-                bounds,
-                ..
-            } => Self {
-                pc,
-                receiver,
-                index,
-                bounds,
-            },
-            JitInstruction::Primitive { pc, kind, args } if kind.indexed() => Self {
-                pc,
-                receiver: *args.deferred_roots(operands).first()?,
-                index: operands[args.scalars.first as usize],
-                bounds: ArrayBounds::Dynamic,
-            },
-            _ => return None,
-        })
-    }
-}
-
-impl<'a> Definition<'a> {
-    fn from_op(op: &'a JitInstruction, operands: &[u32]) -> Option<(u32, Self)> {
-        match *op {
-            JitInstruction::Copy { dst, src } => Some((dst, Self::Copy(src))),
-            JitInstruction::Constant { dst, bits } => {
-                Some((dst, Self::Limit(Limit::Constant(bits))))
+        // Flatten copies once. Phi definitions remain distinct even when
+        // a particular incoming edge carries the same value twice.
+        for mut id in self.aliases.keys().copied().collect::<Vec<_>>() {
+            let mut root = id;
+            while let Some(&next) = self.aliases.get(&root) {
+                budget.spend(1, 0)?;
+                check_cancel(cancel)?;
+                root = next;
             }
-            JitInstruction::Primitive {
-                kind: InstalledOp::Intrinsic(Intrinsic::Length, dst),
-                args,
-                ..
-            } => {
-                let &[receiver] = args.deferred_roots(operands) else {
-                    return None;
-                };
-                Some((dst, Self::Limit(Limit::Length(receiver))))
+            while let Some(next) = self.aliases.get_mut(&id) {
+                id = mem::replace(next, root);
             }
-            JitInstruction::Numeric {
-                op:
-                    ScalarOperation::Integer {
-                        domain: IntegerType::I32,
-                        op: IntegerBinaryOp::Add,
-                    },
-                dst,
-                lhs,
-                rhs: Some(rhs),
-                ..
-            } => Some((dst, Self::Add(lhs, rhs))),
-            JitInstruction::Numeric {
-                op:
-                    ScalarOperation::IntegerConvert {
-                        source: IntegerType::I32,
-                        target: IntegerType::U64,
-                    },
-                dst,
-                lhs: ScalarOperand::Slot(src),
-                ..
-            } => Some((dst, Self::Widened(src))),
-            JitInstruction::BindArrayLength {
-                root,
-                length: ScalarOperand::Slot(count),
-            } => Some((root, Self::Count(count))),
-            JitInstruction::Numeric {
-                op: ScalarOperation::Compare { .. },
-                dst,
-                ..
-            }
-            | JitInstruction::Enum {
-                operation: EnumOp::Tag { .. } | EnumOp::PairTag { .. },
-                dst,
-                ..
-            } => Some((dst, Self::Test(op))),
-            _ => None,
         }
-    }
-}
-
-fn resolve(value: ScalarOperand, defs: &Definitions) -> Option<Limit> {
-    match value {
-        ScalarOperand::Immediate(n) => Some(Limit::Constant(u64::try_from(n).ok()?)),
-        ScalarOperand::Slot(id) => match defs.get(&original(id, defs))? {
-            Definition::Limit(limit) => Some(*limit),
-            _ => None,
-        },
-    }
-}
-
-impl Limit {
-    fn covers(self, receiver: u32, bounds: ArrayBounds) -> bool {
-        match (self, bounds) {
-            (_, ArrayBounds::InRange) => false,
-            (Self::Length(id), _) => receiver == id,
-            (Self::Constant(n), ArrayBounds::Exact(count)) => n <= u64::from(count),
-            (Self::Constant(_), ArrayBounds::Dynamic) => false,
-        }
+        Ok(())
     }
 
-    // Only the successful comparison refines this particular index.
-    // No recurrence, progress or non-wrapping backedge is assumed.
-    fn permits_add(self, step: u64) -> bool {
-        let exclusive = match self {
-            Self::Constant(n) => n,
-            Self::Length(_) => u64::from(u32::MAX),
-        };
-        exclusive.saturating_sub(1).checked_add(step).is_some()
-    }
-}
-
-impl Guard {
-    fn permits_sum(self, lhs: ScalarOperand, rhs: ScalarOperand, defs: &Definitions) -> bool {
-        let Fact::Below(limit) = self.fact else {
-            return false;
-        };
-        let matches =
-            |v| matches!(v, ScalarOperand::Slot(id) if original(id, defs) == self.subject);
-        let other = if matches(lhs) {
-            rhs
-        } else if matches(rhs) {
-            lhs
-        } else {
-            return false;
-        };
-        matches!(resolve(other, defs), Some(Limit::Constant(step)) if limit.permits_add(step))
-    }
-
-    fn covers(self, receiver: u32, index: u32, bounds: ArrayBounds, defs: &Definitions) -> bool {
-        match self.fact {
-            Fact::Below(limit) => {
-                self.subject == original(index, defs) && limit.covers(receiver, bounds)
-            }
-            Fact::IndexBelow(limit) => {
-                let Some(Definition::Count(count)) = defs.get(&receiver) else {
-                    return false;
-                };
-                // Either a direct signed index or a widened copy has
-                // the same bits after the proven nonnegative edge.
-                let index = original(index, defs);
-                let source = match defs.get(&index) {
-                    Some(Definition::Widened(i)) => original(*i, defs),
-                    _ => index,
-                };
-                source == self.subject
-                    && matches!(defs.get(count), Some(Definition::Widened(n)) if *n == limit)
-            }
-            _ => false,
-        }
-    }
-
-    // Base edges prove 0 <= i < n. A successful positive checked step
-    // preserves the lower bound. In wrapping mode only a unit step follows
-    // from i < n <= MAX. The backedge itself proves next < n.
-    fn counted_edge(
-        term: &ScalarTerminator,
-        overflow: OverflowPolicy,
-        defs: &Definitions,
-    ) -> Option<(usize, Guard)> {
-        let permitted = |step| step == 1 || (step > 0 && overflow == OverflowPolicy::Checked);
-        let (to, subject, fact) = match *term {
-            ScalarTerminator::Branch {
-                condition:
-                    ScalarCondition::LessI32 {
-                        lhs,
-                        rhs: ScalarOperand::Slot(limit),
-                    },
-                yes,
-                ..
-            } => {
-                let fact = match *defs.get(&original(lhs, defs))? {
-                    Definition::Limit(Limit::Constant(bits)) => {
-                        i32::try_from(bits).ok()?;
-                        Fact::IndexBelow(limit)
-                    }
-                    Definition::Add(a, b) => {
-                        let step = |src, delta| {
-                            let ScalarOperand::Slot(id) = src else {
-                                return None;
-                            };
-                            let Limit::Constant(n) = resolve(delta, defs)? else {
-                                return None;
-                            };
-                            permitted(i32::try_from(n).ok()?).then_some(original(id, defs))
-                        };
-                        let previous = step(a, b).or_else(|| step(b, a))?;
-                        Fact::Advance { previous, limit }
-                    }
-                    _ => return None,
-                };
-                (yes, original(lhs, defs), fact)
-            }
-            ScalarTerminator::ForLoop {
-                predicate: LoopPredicate::Less,
-                index,
-                next,
-                limit,
-                step,
-                back,
-                ..
-            } if permitted(step) => (
-                back,
-                next,
-                Fact::Advance {
-                    previous: index,
-                    limit,
-                },
-            ),
-            _ => return None,
-        };
-        Some((to, Guard { subject, fact }))
-    }
-
-    fn branch(test: &JitInstruction, defs: &Definitions) -> Option<(usize, Self)> {
-        let guard = match *test {
-            JitInstruction::Numeric {
-                op:
-                    ScalarOperation::Compare {
-                        domain: ComparisonDomain::U64,
-                        condition,
-                    },
-                lhs,
-                rhs: Some(rhs),
-                ..
-            } => {
-                // Only the strict edge excludes MAX. This remains true when
-                // the bound is a parameter or a sign-extended negative i32.
-                let (arm, value, bound) = match condition {
-                    Comparison::Lt => (0, lhs, rhs),
-                    Comparison::Gt => (0, rhs, lhs),
-                    Comparison::Ge => (1, lhs, rhs),
-                    Comparison::Le => (1, rhs, lhs),
-                    _ => return None,
-                };
-                let ScalarOperand::Slot(subject) = value else {
-                    return None;
-                };
-                let limit = resolve(bound, defs).unwrap_or(Limit::Constant(u64::MAX));
-                return Some((
-                    arm,
-                    Self {
-                        subject: original(subject, defs),
-                        fact: Fact::Below(limit),
-                    },
-                ));
-            }
-            JitInstruction::Enum {
-                operation:
-                    EnumOp::PairTag {
-                        receiver,
-                        expected: Some(tag),
-                        ..
-                    },
-                ..
-            } => Self {
-                subject: receiver,
-                fact: Fact::Scalar(tag),
-            },
-            JitInstruction::Enum {
-                operation:
-                    EnumOp::Tag {
-                        receiver,
-                        storage,
-                        expected: Some(tag),
-                    },
-                ..
-            } => {
-                let fact = match storage {
-                    TagStorage::Immediate => Fact::Scalar(tag),
-                    // Only one variant carries the forwarded reference.
-                    TagStorage::Direct(payload) if tag == payload => Fact::Direct,
-                    _ => return None,
-                };
-                Self {
-                    subject: receiver,
-                    fact,
-                }
-            }
-            _ => return None,
-        };
-        Some((0, guard))
-    }
-
-    fn selects(self, op: EnumOp) -> bool {
-        match op {
-            EnumOp::Scalar { receiver, tag }
-            | EnumOp::Nested { receiver, tag, .. }
-            | EnumOp::PairPayload { receiver, tag, .. }
-            | EnumOp::GroupRoot { receiver, tag, .. } => {
-                self.subject == receiver && self.fact == Fact::Scalar(tag)
-            }
-            EnumOp::Direct { receiver } => self.subject == receiver && self.fact == Fact::Direct,
-            _ => false,
-        }
-    }
-
-    fn rename(
-        self,
-        body: &JitBody,
-        from: usize,
-        to: usize,
-        defs: &Definitions,
-        subjects: &mut Vec<u32>,
+    fn solve(
+        body: &'a JitBody,
+        order: &[usize],
+        nodes: &'a [Vec<Values>],
+        budget: &mut Budget,
         cancel: &CancellationToken,
-    ) -> Result<Option<Fact>, Cancelled> {
-        let Some(join) = body.blocks[to].parameters.get(&body.ssa.joins) else {
-            subjects.push(self.subject);
-            return Ok(Some(self.fact));
+    ) -> Result<Guards, Error> {
+        let mut solver = Self {
+            body,
+            nodes,
+            aliases: BTreeMap::new(),
+            tests: BTreeMap::new(),
+            proofs: Guards::default(),
         };
-        let Some(inputs) = join.inputs(from as u32) else {
-            return Ok(None);
-        };
-        if let Fact::Advance { previous, limit } = self.fact {
-            // A separate latch may carry the conditional step to its
-            // header. Never apply it to a sibling column or a new limit.
-            let mut returned = false;
-            for (param, value) in inputs {
-                cancel.check()?;
-                if param == limit || param == self.subject {
-                    return Ok(None);
+        solver.definitions(budget, cancel)?;
+        let n = body.blocks.len();
+        budget.spend(n, n * 128)?;
+        let mut incoming = vec![None; n];
+        let mut changes = vec![0usize; n];
+        let mut rank = vec![0; n];
+        for (r, &id) in order.iter().enumerate() {
+            rank[id] = r;
+        }
+        let mut widened = false;
+        incoming[0] = Some(State::new(budget.edge_facts));
+        let mut queue = VecDeque::from([0usize]);
+        let mut queued = vec![false; n];
+        while let Some(id) = queue.pop_front() {
+            check_cancel(cancel)?;
+            queued[id] = false;
+            let entry = incoming[id].as_ref().expect("queued state");
+            entry.charge(budget)?;
+            let mut state = entry.clone();
+            solver.block(id, &mut state, false, budget, cancel)?;
+            let term = &body.blocks[id].terminator;
+            for (arm, to) in term.successors().enumerate() {
+                check_cancel(cancel)?;
+                if to == 0 {
+                    continue;
                 }
-                if param == previous {
-                    if original(value, defs) != original(self.subject, defs) {
-                        return Ok(None);
+                let edge = solver.edge(&state, id, arm, to, budget)?;
+                if let Some(current) = &mut incoming[to] {
+                    current.charge(budget)?;
+                    let widen = rank[id] >= rank[to] && changes[to] >= 2;
+                    widened |= widen;
+                    if !current.join(&edge, widen) {
+                        continue;
                     }
-                    returned = true;
+                    changes[to] += 1;
+                } else {
+                    incoming[to] = Some(edge);
+                }
+                if !queued[to] {
+                    queue.push_back(to);
+                    queued[to] = true;
                 }
             }
-            if returned {
-                subjects.push(previous);
-                return Ok(Some(Fact::IndexBelow(limit)));
-            }
-            subjects.push(self.subject);
-            return Ok(Some(self.fact));
         }
-        // Passing an index to another parameter does not consume its
-        // original proof. Invalidate both on a conflicting redefinition.
-        let preserve_index = matches!(self.fact, Fact::Below(_) | Fact::Positive);
-        if preserve_index {
-            subjects.push(self.subject);
+        if widened {
+            solver.narrow(order, &rank, &mut incoming, budget, cancel)?;
         }
-        let mut fact = self.fact;
-        for (param, value) in inputs {
-            cancel.check()?;
-            // A loop can overwrite the very parameter tested last time.
-            // Compare against both original IDs, never a partially renamed pair.
-            if self.fact == Fact::IndexBelow(param) {
-                return Ok(None);
+        for (id, state) in incoming.into_iter().enumerate() {
+            if let Some(mut state) = state {
+                check_cancel(cancel)?;
+                solver.block(id, &mut state, true, budget, cancel)?;
             }
-            if self.fact == Fact::Below(Limit::Length(value)) {
-                fact = Fact::Below(Limit::Length(param));
-            } else if value == self.subject
-                || matches!(
-                    self.fact,
-                    Fact::Below(_) | Fact::IndexBelow(_) | Fact::Positive
-                ) && original(value, defs) == self.subject
-            {
-                // Two columns may copy the same guarded seed but advance
-                // independently. Each must meet its own backedge proofs.
-                if !preserve_index || param != self.subject {
-                    subjects.push(param);
+        }
+        Ok(solver.proofs)
+    }
+
+    fn edge(
+        &self,
+        state: &State,
+        id: usize,
+        arm: usize,
+        to: usize,
+        budget: &mut Budget,
+    ) -> Result<State, Error> {
+        state.charge(budget)?;
+        let mut edge = state.clone();
+        self.refine(&self.body.blocks[id].terminator, arm, &mut edge);
+        if let Some(join) = self.body.blocks[to].parameters.get(&self.body.ssa.joins) {
+            let args = join
+                .inputs(id as u32)
+                .ok_or_else(|| Error::unsupported("missing join inputs"))?;
+            edge.rename(args.map(|(dst, src)| (dst, self.id(src))), budget)?;
+        }
+        Ok(edge)
+    }
+
+    /// One bounded narrowing sweep. Seed every cyclic cut with its
+    /// post-fixpoint transfer, then recompute forward edges in topological
+    /// order. This restores e.g. a strict upper bound at a loop entry
+    /// without assuming the first iteration runs or constraining its exit.
+    fn narrow(
+        &mut self,
+        order: &[usize],
+        rank: &[usize],
+        incoming: &mut Vec<Option<State>>,
+        budget: &mut Budget,
+        cancel: &CancellationToken,
+    ) -> Result<(), Error> {
+        let body = self.body;
+        let mut next = vec![None; incoming.len()];
+        next[0] = Some(State::new(budget.edge_facts));
+        for backward in [true, false] {
+            for &id in order {
+                check_cancel(cancel)?;
+                let edges = || {
+                    body.blocks[id]
+                        .terminator
+                        .successors()
+                        .enumerate()
+                        .filter(|&(_, to)| to != 0 && (rank[id] >= rank[to]) == backward)
+                };
+                if edges().next().is_none() {
+                    continue;
                 }
-            } else if self.fact == Fact::Below(Limit::Length(param)) || param == self.subject {
-                return Ok(None);
+                let input = if backward { &incoming[id] } else { &next[id] };
+                let Some(input) = input else {
+                    return Err(Error::unsupported("absent narrowing entry"));
+                };
+                input.charge(budget)?;
+                let mut state = input.clone();
+                self.block(id, &mut state, false, budget, cancel)?;
+                for (arm, to) in edges() {
+                    check_cancel(cancel)?;
+                    let edge = self.edge(&state, id, arm, to, budget)?;
+                    if let Some(other) = &mut next[to] {
+                        other.charge(budget)?;
+                        other.join(&edge, false);
+                    } else {
+                        next[to] = Some(edge);
+                    }
+                }
             }
         }
-        if subjects.is_empty() {
-            subjects.push(self.subject);
+        *incoming = next;
+        Ok(())
+    }
+
+    fn block(
+        &mut self,
+        id: usize,
+        state: &mut State,
+        record: bool,
+        budget: &mut Budget,
+        cancel: &CancellationToken,
+    ) -> Result<(), Error> {
+        let block = &self.body.blocks[id];
+        budget.spend(block.instructions.len() + 1, 0)?;
+        // Values defined by this visit must not inherit an earlier
+        // iteration's constraints, including implicit equalities.
+        for node in &self.nodes[id] {
+            for &(dst, _) in &node.writes {
+                state.forget(dst);
+            }
         }
-        Ok(Some(fact))
+        for op in &block.instructions {
+            check_cancel(cancel)?;
+            self.transfer(op, state, record);
+        }
+        if let ScalarTerminator::ForLoop {
+            pc,
+            index,
+            next,
+            step,
+            ..
+        } = block.terminator
+        {
+            let ty = self.loop_type(index);
+            let lhs = ScalarOperand::Slot(index);
+            let rhs = ScalarOperand::Immediate(step);
+            let fits = self.binary(state, next, ty, IntegerBinaryOp::Add, [lhs, rhs]);
+            if record {
+                self.proofs.checked(pc as usize, fits);
+            }
+        }
+        if record {
+            self.returned_branch(id);
+        }
+        Ok(())
+    }
+
+    // Keep the existing returned-tag handoff until representation
+    // lowering replaces it. This is not required for any bounds proof.
+    fn returned_branch(&mut self, id: usize) {
+        let block = &self.body.blocks[id];
+        if let ScalarTerminator::Branch {
+            condition: ScalarCondition::Truthy(condition),
+            yes,
+            no,
+        } = block.terminator
+            && let [
+                ..,
+                JitInstruction::Direct(site),
+                JitInstruction::Enum {
+                    dst,
+                    operation:
+                        EnumOp::Tag {
+                            storage: TagStorage::Immediate,
+                            receiver,
+                            expected: Some(tag),
+                        },
+                    ..
+                },
+            ] = block.instructions.as_slice()
+            && *dst == condition
+            && site.result == JitSlot::Root(*receiver)
+            && self.body.blocks[yes].staged_entry == 0
+            && self.body.blocks[no].staged_entry == 0
+        {
+            self.proofs.branches.insert(
+                site.pc,
+                VariantBranch {
+                    tag: *tag,
+                    condition,
+                },
+            );
+        }
     }
 }

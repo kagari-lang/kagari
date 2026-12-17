@@ -78,10 +78,6 @@ impl Definitions {
         self.block = block as u32;
     }
 
-    pub(in crate::native) fn operands(&self) -> &[u32] {
-        &self.operands
-    }
-
     fn allocate(&mut self, home: Home) -> u32 {
         let id = self.homes.len() as u32;
         self.homes.push(home);

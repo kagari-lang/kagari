@@ -138,7 +138,6 @@ impl Projection<'_> {
                     receiver,
                     layout,
                     transfer,
-                    prior: None,
                 });
             }
             Action::Cell { home, layout } => {
@@ -174,7 +173,6 @@ impl Projection<'_> {
                             shape: FieldShape::Cell,
                         },
                         transfer,
-                        prior: None,
                     });
                 }
             }

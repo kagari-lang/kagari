@@ -38,9 +38,6 @@ enum Binding {
     },
     Root {
         home: u32,
-        // A typed input or stable projection chain is valid from the
-        // point its outer receiver was admitted. A guarded cast is not.
-        admitted: Option<ir::Block>,
         payload: Option<Variable>,
     },
     // StageRoot already preserved the incoming value in the outgoing
@@ -129,7 +126,6 @@ impl<'a> Flow<'a> {
         mut values: Vec<Binding>,
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
-        let inputs = body.param_count..body.param_count + body.ref_count;
         for &home in &body.ssa.homes[values.len()..] {
             check_cancel(cancel)?;
             let binding = match home {
@@ -147,11 +143,6 @@ impl<'a> Flow<'a> {
                 Home::Root(home) if usize::from(home) < body.refs.len() => Binding::Root {
                     home: home.into(),
                     payload: None,
-                    admitted: if inputs.contains(&values.len()) {
-                        builder.current_block()
-                    } else {
-                        None
-                    },
                 },
                 Home::RootWindow(ty) if usize::from(ty) < body.refs.len() => Binding::RootWindow,
                 Home::Root(_) | Home::RootWindow(_) => {
@@ -335,23 +326,6 @@ impl<'a> Flow<'a> {
         match self.values[id as usize] {
             Binding::Root { payload, .. } => payload,
             _ => None,
-        }
-    }
-
-    pub(super) fn admission(&self, id: u32) -> Option<ir::Block> {
-        match self.values[id as usize] {
-            Binding::Root { admitted, .. } => admitted,
-            _ => None,
-        }
-    }
-
-    pub(super) fn inherit_admission(&mut self, dst: u32, src: u32) {
-        self.set_admission(dst, self.admission(src));
-    }
-
-    pub(super) fn set_admission(&mut self, dst: u32, source: Option<ir::Block>) {
-        if let Binding::Root { admitted, .. } = &mut self.values[dst as usize] {
-            *admitted = source;
         }
     }
 

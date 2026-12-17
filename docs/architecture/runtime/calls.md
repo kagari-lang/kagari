@@ -345,17 +345,21 @@ original call only when reached. Cancellation keeps the original
 poll and admission boundary.
 
 For `before = p.hp`, `d = calculate(enemy, x)`, `after = p.hp`,
-[Compact verification](../../../crates/kagari-bytecode/src/verify/effects.rs)
-can prove the first value survives every returning path through the
-direct call chain. The receiver and scalar slots must survive staging
-and result placement. A possible store, lazy static initializer, dynamic
-call, suspension or Host reentry blocks this proof. A trap still stops
-at the original instruction. The [interpreter](../../../crates/kagari-runtime/src/vm/dispatch.rs)
-can copy the scalar at the second read after an ordinary return or fuse
-the copy with a successful substitution. Retained and observed frames
-execute the original read. Cranelift consumes the renamed SSA value only
-where [call selection](../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
-guarantees the same product. Retained templates discard the proof.
+[shared native memory analysis](../../../crates/kagari-codegen/src/compact/graph/memory.rs)
+can replace the second read with the first SSA result on a normal return.
+The Compact slot can be overwritten in between. The defining value must
+dominate the reread and every path between them must preserve the field.
+A possible alias write, lazy static initializer, dynamic call, suspension
+or Host reentry blocks reuse of mutable fields. Traps still terminate at
+the original operation. Immutable fields make no assertion about objects
+reachable through their contents.
+
+A negative write summary from an ordinary callee is valid only under
+its selected installation. A JIT entry using it keeps an independent
+general entry for callers with other bindings. Retained compilation
+recomputes the proof after adopting slots. A closure created before
+`calculate` acquired an assignment to `enemy.hp` therefore sees the new
+value when `enemy` aliases `p`. The VM executes the original reads.
 
 An [inline call](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs)
 or expanded region uses the caller's values. Its private temporaries
@@ -374,7 +378,7 @@ the verified displacement charge after its full ends have passed.
 An eligible invocation can have zero available in every lane.
 `INACTIVE` encodes a different decision. Every lane starts at 0xffff,
 so subtracting even the largest valid demand leaves every guard bit set.
-This excludes even a zero-storage substitution in a retained or observed
+This excludes even a zero-storage substitution in a retained
 body, an excluded activation or one with a sticky reentry failure.
 With an admitted table a retained general entry can instead receive
 one machine credit. Its publication lane stays at 0xffff, so every

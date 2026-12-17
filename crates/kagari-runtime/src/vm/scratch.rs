@@ -27,9 +27,6 @@ pub(super) struct Scratch {
     /// Count fallback work without stepping or changing dispatch eligibility.
     #[cfg(test)]
     pub(super) general_enum_effects: usize,
-    /// Count completed field substitutions without enabling observation.
-    #[cfg(test)]
-    pub(super) field_copies: usize,
 }
 
 /// Initialized scalar storage and the current frame's visible end.

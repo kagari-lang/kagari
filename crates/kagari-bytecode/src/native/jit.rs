@@ -13,12 +13,12 @@ use self::{managed::Layouts, substitute::EXPANSION_LIMIT};
 use super::{
     check,
     scalar::{ProjectionError, constant},
-    ssa::{definitions::Definitions, extent},
+    ssa::definitions::Definitions,
 };
 use crate::{
     program::{CompactFunction, SwitchTable, TypedConstant},
     verify::{
-        ReferenceFact, SelfTailCall, Supplier, VerifiedCompactProgram,
+        SelfTailCall, Supplier, VerifiedCompactProgram,
         flow::VerifiedFlow,
         groups::{Action, Groups},
         iteration::Iteration,
@@ -323,8 +323,9 @@ impl Projection<'_> {
     }
 
     fn binding(&self, pc: usize, op: &JitInstruction) -> Option<JitInstruction> {
-        let (root, length) = extent::length(op)?;
-        (self.program.reference_fact(self.id, pc as u32) == Some(ReferenceFact::Array))
+        let (root, length) = op.array_length()?;
+        self.program
+            .binds_length(self.id, pc as u32)
             .then_some(JitInstruction::BindArrayLength { root, length })
     }
 
@@ -339,7 +340,6 @@ impl Projection<'_> {
         };
         starts.include(0);
         let mut blocks = Vec::new();
-        let mut indexed = false;
         let mut budget = EXPANSION_LIMIT;
         while let Some(item) = starts.pending.pop_front() {
             check(self.cancel)?;
@@ -447,12 +447,8 @@ impl Projection<'_> {
                     return Ok(None);
                 };
                 if let JitInstruction::Call(call) = projected {
-                    projected = self.plan_call(index, call, &mut instructions, &mut budget);
+                    projected = self.plan_call(index, call, &mut budget);
                 }
-                if let JitInstruction::Field { ref mut prior, .. } = projected {
-                    *prior = self.program.reused_scalar(self.id, index);
-                }
-                indexed |= matches!(projected, JitInstruction::Array { .. });
                 self.definitions.instruction(&mut projected);
                 let binding = self.binding(instruction.start_pc, &projected);
                 instructions.push(projected);
@@ -498,9 +494,6 @@ impl Projection<'_> {
         let mut ssa = self.definitions.finish(&mut blocks, self.cancel)?;
         ssa.local_roots = roots::derive(self.flow, self.code, locals, true, self.cancel)
             .map_err(|_| ProjectionError::Cancelled)?;
-        if indexed && self.flow.creates_arrays {
-            extent::derive(&mut blocks, &ssa, self.flow.work, self.cancel)?;
-        }
         Ok(Some((blocks, ssa)))
     }
 

@@ -205,7 +205,6 @@ pub(super) fn verify(
     parameters: impl Iterator<Item = u32>,
     budget: &mut Budget<'_>,
 ) -> Result<Cfg, VerifyError> {
-    let before = budget.work;
     // Keep snapshots only at block entrances, not for every sequential instruction.
     let mut leader = vec![false; steps.len()];
     leader[0] = true;
@@ -245,7 +244,7 @@ pub(super) fn verify(
             cfg.propagate(cfg.indices[successor], &state, budget)?;
         }
     }
-    cfg.into_cfg(budget, before - budget.work)
+    cfg.into_cfg(budget)
 }
 
 #[derive(Default)]
@@ -287,7 +286,7 @@ impl Flow {
         }
     }
 
-    fn into_cfg(self, budget: &Budget<'_>, work: usize) -> Result<Cfg, VerifyError> {
+    fn into_cfg(self, budget: &Budget<'_>) -> Result<Cfg, VerifyError> {
         let mut blocks = Vec::with_capacity(self.entries.len());
         for entry in self.entries {
             budget.check()?;
@@ -296,7 +295,6 @@ impl Flow {
             blocks.push((entry.range, staged));
         }
         Ok(Cfg {
-            work,
             indices: self.indices,
             blocks,
         })
@@ -330,8 +328,6 @@ impl Flow {
 }
 
 pub(super) struct Cfg {
-    /// Work charged to this body alone by definite assignment.
-    work: usize,
     indices: Vec<usize>,
     blocks: Vec<(Range<usize>, Option<u32>)>,
 }
@@ -370,10 +366,6 @@ pub(crate) struct VerifiedFlow {
     /// Incoming reference and scalar prefixes, including captures.
     pub(crate) inputs: [u32; 2],
     pub(crate) operands: Operands,
-    /// A reachable operation constructs an array, including fused temporaries.
-    pub(crate) creates_arrays: bool,
-    /// Existing flow work available to bound optional predecessor walks.
-    pub(crate) work: usize,
     blocks: Box<[Block]>,
     targets: Box<[u32]>,
 }
@@ -395,7 +387,6 @@ impl Cfg {
         captures: usize,
         inputs: [usize; 2],
         roots: [u32; 2],
-        creates_arrays: bool,
         budget: &Budget<'_>,
     ) -> Result<VerifiedFlow, VerifyError> {
         let mut blocks = Vec::new();
@@ -425,8 +416,6 @@ impl Cfg {
         }
         Ok(VerifiedFlow {
             inputs: inputs.map(|n| n as u32),
-            creates_arrays,
-            work: self.work,
             operands: Operands::seal(steps, roots[0], roots[1], budget)?,
             blocks: blocks.into_boxed_slice(),
             targets: targets.into_boxed_slice(),
