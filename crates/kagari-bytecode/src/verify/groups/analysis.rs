@@ -128,16 +128,20 @@ pub(super) fn analyze(
         cancel.check()?;
         let id = FunctionRef::new(index);
         let flow = program.flow(id);
-        let frame = frames.get_mut(&index);
+        let mut fallback = Frame::default();
+        let frame = frames.get_mut(&index).unwrap_or(&mut fallback);
         discover(frame, flow, code, &signatures, graph, cancel)?;
+        if !fallback.sites.is_empty() {
+            frames.insert(index, fallback);
+        }
     }
     Ok(frames)
 }
 
-// Callers without pair locals still constrain callee signatures, e.g.
-// an unsupported async body or a closure constructor.
+// A caller without any pair locals can still need a managed-to-pair
+// adapter. Address-taking affects the function's own ingress contract.
 fn discover(
-    mut frame: Option<&mut Frame>,
+    frame: &mut Frame,
     flow: &VerifiedFlow,
     code: &[DecodedInstruction],
     signatures: &[Signature],
@@ -161,31 +165,21 @@ fn discover(
                     if matches!(op.outgoing, Outgoing::Consume { .. }) =>
                 {
                     let sig = signatures[target as usize];
-                    if let Some(f) = frame.as_deref_mut() {
-                        if sig.params != EXTERNAL
-                            && !f.stage(flow, code, range.start..i, sig.params, cancel)?
-                        {
-                            graph.join(sig.params, EXTERNAL);
-                        }
-                        if sig.result != EXTERNAL
-                            && let ResultSlot::Ref(dst) = result
-                        {
-                            if f.eligible(dst) {
-                                f.sites.entry(i).or_default().value = sig.result;
-                            } else {
-                                graph.join(sig.result, EXTERNAL);
-                            }
-                        }
-                    } else {
-                        graph.join(sig.params, EXTERNAL);
-                        graph.join(sig.result, EXTERNAL);
+                    if sig.params != EXTERNAL {
+                        let params = graph.node();
+                        frame.stage(flow, code, range.start..i, params, cancel)?;
+                        frame.sites.entry(i).or_default().target[0] = sig.params;
+                    }
+                    if sig.result != EXTERNAL
+                        && let ResultSlot::Ref(dst) = result
+                        && frame.eligible(dst)
+                    {
+                        let site = frame.sites.entry(i).or_default();
+                        site.value = graph.node();
+                        site.target[1] = sig.result;
                     }
                 }
-                _ => {
-                    if let Some(f) = frame.as_deref_mut() {
-                        f.local(flow, i, code[i].opcode, staged, graph);
-                    }
-                }
+                _ => frame.local(flow, i, code[i].opcode, staged, graph),
             }
             match op.outgoing {
                 Outgoing::Move(Slot::Root(_)) => staged = true,
@@ -195,10 +189,8 @@ fn discover(
         }
     }
 
-    if let Some(f) = frame
-        && (!f.sites.is_empty() || f.signature.params != EXTERNAL)
-    {
-        f.connect(flow, graph, cancel)?;
+    if !frame.shapes.is_empty() && (!frame.sites.is_empty() || frame.signature.params != EXTERNAL) {
+        frame.connect(flow, graph, cancel)?;
     }
     Ok(())
 }
@@ -302,10 +294,10 @@ impl Frame {
         block: Range<usize>,
         params: usize,
         cancel: &CancellationToken,
-    ) -> Result<bool, Cancelled> {
+    ) -> Result<(), Cancelled> {
         let call = block.end;
         let Outgoing::Consume { id, .. } = flow.operands.operations[call].outgoing else {
-            return Ok(false);
+            return Ok(());
         };
         let (window, _) = flow.operands.window(id);
         let [refs, scalars] = window.counts.map(usize::from);
@@ -313,7 +305,7 @@ impl Frame {
             .checked_sub(refs + scalars)
             .filter(|&s| s >= block.start)
         else {
-            return Ok(false);
+            return Ok(());
         };
         let Operands::CallDirect {
             ref_base,
@@ -329,7 +321,7 @@ impl Frame {
         for (ordinal, inst) in code[start..call].iter().enumerate() {
             cancel.check()?;
             let Operands::Ab { a, b } = inst.operands else {
-                return Ok(false);
+                return Ok(());
             };
             let index = match inst.opcode {
                 Opcode::MoveToOutRef
@@ -343,16 +335,16 @@ impl Frame {
                     let Outgoing::Move(Slot::Scalar(slot)) =
                         flow.operands.operations[ordinal + start].outgoing
                     else {
-                        return Ok(false);
+                        return Ok(());
                     };
                     let relative = (a - scalar_base) as usize;
                     offset = usize::from(slot) - relative;
                     refs + relative
                 }
-                _ => return Ok(false),
+                _ => return Ok(()),
             };
             if seen[index] {
-                return Ok(false);
+                return Ok(());
             }
             seen[index] = true;
         }
@@ -370,6 +362,6 @@ impl Frame {
         let site = self.sites.entry(call).or_default();
         site.arguments = params;
         site.offset = offset + scalars + 2 * refs;
-        Ok(true)
+        Ok(())
     }
 }

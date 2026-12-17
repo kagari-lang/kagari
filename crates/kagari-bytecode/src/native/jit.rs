@@ -111,7 +111,7 @@ pub fn project_image(
     } else {
         calls
     };
-    let mut image = (0..functions.len())
+    let mut image = (0..program.body_count())
         .map(|index| project_with(program, FunctionRef::new(index), calls, &targets, cancel))
         .collect::<Result<Vec<_>, _>>()?;
     if !targets.closures.is_empty() {
@@ -338,7 +338,7 @@ impl Projection<'_> {
             let limit = if explicit.is_some() { end } else { range.end };
             for index in range.start..limit {
                 check(self.cancel)?;
-                let instruction = self.code[index];
+                let mut instruction = self.code[index];
                 if let Some(action) = self.iteration.and_then(|plan| plan.action(index)) {
                     iteration::project(
                         action,
@@ -349,7 +349,18 @@ impl Projection<'_> {
                     continue;
                 }
                 let pair_result = match self.groups.and_then(|plan| plan.action(index)) {
-                    Some(Action::Call { result, .. }) => result,
+                    Some(Action::Call {
+                        result, managed, ..
+                    }) => {
+                        if let Some(view) = managed {
+                            let Operands::CallDirect { target, .. } = &mut instruction.operands
+                            else {
+                                unreachable!("managed direct view")
+                            };
+                            *target = view.index() as u32;
+                        }
+                        result
+                    }
                     Some(action) => {
                         let effect = self.project_group(index, action, &mut instructions);
                         if locals != 0 {

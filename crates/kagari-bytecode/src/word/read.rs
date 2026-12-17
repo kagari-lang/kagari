@@ -350,6 +350,10 @@ pub enum Dispatch {
     PairTag,
     /// Require ordinal C at A before reading A + 1 into B.
     PairPayload,
+    /// A managed argument window calling a split direct ingress.
+    SplitDirect,
+    /// Select the managed view of the current declaration when available.
+    ManagedDirect,
 }
 
 const _: () = assert!(size_of::<Dispatch>() == 1);
@@ -391,7 +395,10 @@ impl PreparedInstruction {
     pub fn opcode(self) -> Opcode {
         match self.dispatch {
             Dispatch::Word(op) => op,
-            Dispatch::InlineCall | Dispatch::InlineCallAndCopy => Opcode::CallDirect,
+            Dispatch::InlineCall
+            | Dispatch::InlineCallAndCopy
+            | Dispatch::SplitDirect
+            | Dispatch::ManagedDirect => Opcode::CallDirect,
             Dispatch::ReuseScalarField => Opcode::GetStructFieldScalar,
             Dispatch::ReturnPair => Opcode::ReturnScalar,
             Dispatch::PairCopy => Opcode::MoveScalar,

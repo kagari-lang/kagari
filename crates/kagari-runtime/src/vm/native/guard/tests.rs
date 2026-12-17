@@ -59,7 +59,7 @@ fn early_return_restores_only_the_child_and_preserves_the_scalar_handoff() {
         execution
             .admit_script_call(
                 execution.call_handoff(caller, [0, 0]),
-                ScriptCall::direct(execution.image, helper).unwrap(),
+                ScriptCall::direct(execution.image, helper, false).unwrap(),
                 ResultSlot::Scalar(0),
                 false,
             )

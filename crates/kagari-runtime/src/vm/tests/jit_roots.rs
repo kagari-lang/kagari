@@ -256,7 +256,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         execution
             .admit_script_call(
                 execution.call_handoff(caller, [call.a(), call.b()]),
-                ScriptCall::direct(image, repeat_ref).unwrap(),
+                ScriptCall::direct(image, repeat_ref, false).unwrap(),
                 ResultSlot::Ref(1),
                 false,
             )

@@ -189,15 +189,23 @@ fn retained_calls_adapt_the_current_wide_enum_transport_in_both_directions() {
             .to_bytes(&cancel)
             .unwrap()
     };
-    let split = compile(SOURCE);
+    // An old closure can resume in a current body that calls a new slot
+    // with a managed argument. No such slot exists on the original lease.
+    let split = compile(SOURCE.split_once("\nfn index(").unwrap().0);
     let (invalid, pc) = mismatch(&load(&split, &cancel), &cancel);
+    // The last generation drops the managed-to-managed caller of select.
+    // Older closures still name the same slot with a managed window.
+    let single = compile(&SOURCE.replace(
+        "select(saved[0u64], first, saved[1u64])",
+        "if first { saved[1u64] } else { saved[0u64] }",
+    ));
     // Array storage consumes both inputs and supplies the result through
     // the managed ABI. Reverse the choice to observe current-body selection.
     let boxed = compile(
         &SOURCE
             .replace(
                 "if first {\n        a\n    } else {\n        b\n    }",
-                "val values = [b, a]; values[if first { 0u64 } else { 1u64 }]",
+                "val values = [b, a]; values[index(values[0u64], first)]",
             )
             .replace(
                 "Some(n), first, Some(0i64)",
@@ -235,6 +243,7 @@ fn retained_calls_adapt_the_current_wide_enum_transport_in_both_directions() {
             .into_shared();
         let direct = program.bind::<(i64, bool), i64>("direct").unwrap();
         let retained = program.bind::<(bool,), i64>("retained").unwrap();
+        let prior = program.bind::<(bool,), i64>("prior").unwrap();
         let mut probe = program.runtime(RuntimeLimits {
             max_heap_bytes: 0,
             ..Default::default()
@@ -248,6 +257,18 @@ fn retained_calls_adapt_the_current_wide_enum_transport_in_both_directions() {
             assert_eq!(probe.call(direct, args).unwrap(), expected);
         }
         assert_eq!(probe.jit_entries() > 0, jit);
+        // The same generic application both consumes and produces managed
+        // storage here. Force reclamation while alternating the active tag.
+        let stored = program.bind::<(i64, bool), i64>("stored").unwrap();
+        let mut small = program.runtime(RuntimeLimits {
+            max_heap_bytes: 128,
+            ..Default::default()
+        });
+        for n in 0..12 {
+            assert_eq!(small.call(stored, (n, true)).unwrap(), n);
+            assert_eq!(small.call(stored, (n, false)).unwrap(), -1);
+        }
+        assert_eq!(small.jit_entries() > 0, jit);
         let observed = program.bind_async::<(), i64>("observed").unwrap();
         let mut debug = program.runtime(Default::default());
         let task = debug.submit(observed, ()).unwrap();
@@ -276,7 +297,10 @@ fn retained_calls_adapt_the_current_wide_enum_transport_in_both_directions() {
         };
         let mut old = program.runtime(Default::default());
         assert_eq!(old.call(retained, (true,)).unwrap(), i64::MAX);
+        assert_eq!(old.call(prior, (true,)).unwrap(), 19);
         publish(&boxed);
+        assert_eq!(old.call(prior, (true,)).unwrap(), 23);
+        assert_eq!(small.call(stored, (42, false)).unwrap(), 42);
         assert_eq!(
             probe.call(direct, (123, true)).unwrap_err().kind(),
             RuntimeErrorKind::ResourceLimitExceeded
@@ -285,7 +309,9 @@ fn retained_calls_adapt_the_current_wide_enum_transport_in_both_directions() {
         assert_eq!(old.call(retained, (false,)).unwrap(), i64::MAX);
         let mut middle = program.runtime(Default::default());
         assert_eq!(middle.call(retained, (false,)).unwrap(), 37);
-        publish(&split);
+        publish(&single);
+        assert_eq!(old.call(prior, (true,)).unwrap(), 19);
+        assert_eq!(middle.call(prior, (true,)).unwrap(), 23);
         assert_eq!(middle.call(retained, (true,)).unwrap(), 37);
         assert_eq!(middle.call(retained, (false,)).unwrap(), 0);
         assert_eq!(old.call(retained, (true,)).unwrap(), i64::MAX);

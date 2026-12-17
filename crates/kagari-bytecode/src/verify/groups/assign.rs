@@ -26,7 +26,8 @@ impl Frame {
         cancel: &CancellationToken,
     ) -> Result<Option<Groups>, Cancelled> {
         let index = id.index();
-        let body = &program.program.functions[index];
+        let body = program.function(id).expect("verified body");
+        let scalars = body.scalars.len();
         let mut plan = Groups {
             outgoing: body.max_out_scalars,
             ..Default::default()
@@ -46,9 +47,8 @@ impl Frame {
             plan.result = self.signature.shape;
         }
         let params = (2 * plan.params.len()) as u32;
-        let first = body.scalars.len()
-            + params as usize
-            + program.iteration(id).map_or(0, |p| p.locals().len());
+        let first =
+            scalars + params as usize + program.iteration(id).map_or(0, |p| p.locals().len());
         let flow = &mut program.flow[index];
         for (&i, site) in &mut self.sites {
             cancel.check()?;
@@ -66,9 +66,6 @@ impl Frame {
                     }
                 }
             }
-        }
-        if plan.result.is_none() && params == 0 && plan.locals.is_empty() {
-            return Ok(None);
         }
         for (&slot, &node) in &self.watches {
             cancel.check()?;
@@ -91,7 +88,7 @@ impl Frame {
                 .insert_params(ordinary as u16, params as u16, cancel)?;
             for inst in &mut *code {
                 cancel.check()?;
-                inst.shift_scalar_suffix(ordinary, body.scalars.len() as u32, params);
+                inst.shift_scalar_suffix(ordinary, scalars as u32, params);
             }
             if let Some(iteration) = program.iterations.get_mut(&id) {
                 iteration.insert_params(ordinary, params, cancel)?;
@@ -104,7 +101,8 @@ impl Frame {
         for (&i, site) in &self.sites {
             cancel.check()?;
             let grouped = site.value != EXTERNAL;
-            if !grouped && site.arguments == EXTERNAL {
+            let split_inputs = site.arguments == EXTERNAL && graph.root(site.target[0]) != EXTERNAL;
+            if !grouped && site.arguments == EXTERNAL && !split_inputs && site.managed.is_none() {
                 continue;
             }
             let base = if site.arguments != EXTERNAL {
@@ -130,7 +128,12 @@ impl Frame {
                     } else {
                         None
                     };
-                    Action::Call { base, result }
+                    Action::Call {
+                        managed: site.managed,
+                        split_inputs,
+                        base,
+                        result,
+                    }
                 }
                 _ => {
                     op.reads = [None; 3];
@@ -143,7 +146,7 @@ impl Frame {
             };
             plan.actions.insert(i, action);
         }
-        Ok(Some(plan))
+        Ok((params != 0 || plan.result.is_some() || !plan.actions.is_empty()).then_some(plan))
     }
 
     fn local_action(

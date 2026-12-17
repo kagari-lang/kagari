@@ -7,7 +7,7 @@ use crate::{
     heap::GcSlot,
     vm::{CallFrame, Execution, Fault, call::CallHandoff, roots::RootSite, scratch::ScalarBank},
 };
-use kagari_bytecode::word::Opcode;
+use kagari_bytecode::word::{Opcode, read::Dispatch};
 use kagari_exec::{
     abi::native_call::JIT_STATUS_OK,
     ids::FunctionRef,
@@ -55,7 +55,9 @@ pub(super) unsafe fn publish(
             Opcode::CallDirect => {
                 let target = FunctionRef::new(op.extension().function_target() as usize);
                 (
-                    e.image.body_index(target),
+                    owner
+                        .direct_target(target, op.dispatch == Dispatch::ManagedDirect)
+                        .map(|(index, _)| index),
                     [op.a(), op.b()],
                     op.direct_result(),
                 )

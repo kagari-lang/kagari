@@ -447,12 +447,18 @@ impl Execution<'_> {
                             body.suffix(body.switch_target(instruction, scalars!(instruction.a())));
                         continue;
                     }
-                    Dispatch::InlineCall | Dispatch::InlineCallAndCopy | Word(CallDirect) => {
+                    Dispatch::InlineCall
+                    | Dispatch::InlineCallAndCopy
+                    | Dispatch::ManagedDirect
+                    | Dispatch::SplitDirect
+                    | Word(CallDirect) => {
                         let caller = self.publish_site(pc, call);
                         poll!({});
                         let slot =
                             FunctionRef::new(instruction.extension().function_target() as usize);
-                        let target = ScriptCall::direct(image, slot).expect("linked direct target");
+                        let managed = instruction.dispatch == Dispatch::ManagedDirect;
+                        let target =
+                            ScriptCall::direct(image, slot, managed).expect("linked direct target");
                         let bases = [instruction.a(), instruction.b()];
                         if instruction.is_self_tail()
                             && debug.is_none()
@@ -466,7 +472,9 @@ impl Execution<'_> {
                         let result = instruction.direct_result().expect("verified direct result");
                         let handoff = CallHandoff::new(body, caller, bases);
                         let callee = target.body;
-                        if caller.image == 0
+                        let exact =
+                            caller.image == 0 && instruction.dispatch != Dispatch::SplitDirect;
+                        if exact
                             && !(native_enabled
                                 && self
                                     .select_native_entry(&image.code, target.index)
@@ -518,11 +526,26 @@ impl Execution<'_> {
                                 resume!(entered, entered.pc, callee);
                             }
                         }
-                        let entered = if caller.image == 0 {
+                        let entered = if exact {
                             self.admit_script_call(handoff, target, result, false)?
                         } else {
-                            let original = lease.function(slot).ok_or(Fault::InvalidEntry)?;
-                            self.admit_retained_direct(handoff, original, target, result, false)?
+                            // resume! can enter a current body from a retained
+                            // frame without restarting the outer lease loop.
+                            let original = if caller.image == 0 {
+                                callee
+                            } else {
+                                lease
+                                    .direct_target(slot, managed)
+                                    .ok_or(Fault::InvalidEntry)?
+                                    .1
+                            };
+                            self.admit_adapted_direct(
+                                handoff,
+                                original,
+                                target,
+                                instruction,
+                                false,
+                            )?
                         };
                         if !native_enabled && !observing {
                             resume!(entered, entered.pc, callee);
@@ -615,9 +638,10 @@ impl Execution<'_> {
                             let ReturnTo::Caller(result) = destination else {
                                 unreachable!("caller destination")
                             };
-                            if let Err(fault) = self.commit_return(caller, result, returned) {
-                                self.publish_pc(pc);
-                                return Err(fault);
+                            // Boxing can collect. Publish the returning PC and
+                            // finish through the rooted handoff in that case.
+                            if !self.try_commit_return(caller, result, returned) {
+                                break 'returned None;
                             }
                             let scratch = &mut self.scratch;
                             scratch.frames.pop();

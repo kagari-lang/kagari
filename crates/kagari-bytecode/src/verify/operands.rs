@@ -31,7 +31,7 @@ impl Slot {
 
 /// A consumer retires the entire window, even with no arguments.
 /// Local array construction reads a run of roots without consuming it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone)]
 pub(crate) enum Outgoing {
     Unchanged,
     Move(Slot),
@@ -44,7 +44,7 @@ pub(crate) enum Outgoing {
     Clean,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Operation {
     /// Missing operands retain their positions, e.g. an omitted lower bound.
     pub(crate) reads: [Option<Slot>; 3],
@@ -55,14 +55,14 @@ pub(crate) struct Operation {
 
 /// Only actual consumers need both absolute bases and bank counts.
 /// The ordered operands use positions relative to the outgoing windows.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct WindowRange {
     start: u32,
     pub(crate) bases: [u16; 2],
     pub(crate) counts: [u16; 2],
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Operands {
     pub(crate) operations: Box<[Operation]>,
     windows: Box<[WindowRange]>,

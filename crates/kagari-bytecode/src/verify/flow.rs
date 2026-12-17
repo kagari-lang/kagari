@@ -364,7 +364,7 @@ impl Cfg {
 /// Sealed, reachable control flow in decoded order. All targets are local
 /// block indices. The edge order is the verifier's `Control::successors`
 /// order, including repeated switch targets. Discarded on Runtime handoff.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct VerifiedFlow {
     /// Incoming reference and scalar prefixes, including captures.
     pub(crate) inputs: [u32; 2],
@@ -377,7 +377,7 @@ pub(crate) struct VerifiedFlow {
     targets: Box<[u32]>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Block {
     ops: Range<u32>,
     staged: u32,

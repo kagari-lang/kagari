@@ -9,8 +9,9 @@ use crate::{
     verify::VerifiedCompactProgram,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{
-    CallSite, CallTarget, ClosureDispatch, ConstructorKind, Home, JitBody, JitInstruction,
+use kagari_exec::{
+    ids::FunctionRef,
+    jit::{CallSite, CallTarget, ClosureDispatch, ConstructorKind, Home, JitBody, JitInstruction},
 };
 use kagari_types::ty::{Ty, TyKind};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -71,7 +72,11 @@ fn incoming_targets<'a>(
                     for (input, arg) in site.forwarded_roots(body, child) {
                         check(cancel)?;
                         let slot = input as usize - child.param_count;
-                        let ty = functions[site.target].refs[slot].semantic_type();
+                        let ty = program
+                            .function(FunctionRef::new(site.target))
+                            .expect("projected target")
+                            .refs[slot]
+                            .semantic_type();
                         if signature(ty).is_some_and(|key| requested.contains(&key)) {
                             edges
                                 .entry((index, arg))
@@ -126,7 +131,11 @@ pub(super) fn specialize(
     targets: &Targets<'_>,
     cancel: &CancellationToken,
 ) -> Result<(), ProjectionError> {
-    let functions = &program.program().functions;
+    let function = |index| {
+        program
+            .function(FunctionRef::new(index))
+            .expect("projected caller")
+    };
     let mut requested = HashSet::new();
     // A group of five fits alone, but two such sites cannot both
     // enumerate it. Compute demand before spending on the first site.
@@ -139,7 +148,7 @@ pub(super) fn specialize(
         let mut demand = 0;
         for op in body.blocks.iter().flat_map(|b| &b.instructions) {
             check(cancel)?;
-            if let Some((_, _, key)) = receiver(op, &body.ssa.homes, &functions[index])
+            if let Some((_, _, key)) = receiver(op, &body.ssa.homes, function(index))
                 && let Some(ids) = targets.closures.get(&key)
             {
                 if demand <= DISPATCH_LIMIT {
@@ -165,7 +174,7 @@ pub(super) fn specialize(
     for (index, pressure) in callers {
         check(cancel)?;
         let body = image[index].as_mut().expect("projected closure caller");
-        let function = &functions[index];
+        let function = function(index);
         let locals = [body.refs.len(), body.slots.len()];
         let mut remaining = DISPATCH_LIMIT;
         for op in body.blocks.iter_mut().flat_map(|b| &mut b.instructions) {

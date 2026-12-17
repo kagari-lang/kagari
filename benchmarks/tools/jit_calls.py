@@ -11,7 +11,7 @@ SOURCE = ROOT / "benchmarks/tests/fixtures/jit-calls.kgr"
 N = 50_003
 TOTAL = N * (N + 1) // 2
 # Count forwarding calls outside the loop separately.
-WRAPPERS = {"direct": 0, "getter": 0, "wide": 1, "forwarded": 2, "writer": 0, "pairs": 0}
+WRAPPERS = {"direct": 0, "getter": 0, "wide": 1, "forwarded": 2, "writer": 0, "pairs": 0, "storage": 0}
 
 
 def probe(worker, artifact, name, summaries, regions):
@@ -21,7 +21,7 @@ def probe(worker, artifact, name, summaries, regions):
             env.pop(key, None)
         else:
             env[key] = "1"
-    total = {"getter": N, "pairs": TOTAL - N}.get(name, TOTAL)
+    total = {"getter": N, "pairs": TOTAL - N, "storage": TOTAL - N}.get(name, TOTAL)
     calls = 3 * N if name == "pairs" else N
     result = subprocess.run(
         [worker, "jit-calls", artifact, name, str(N), str(total)],
@@ -38,6 +38,10 @@ def probe(worker, artifact, name, summaries, regions):
         raise SystemExit(f"{label}\n{result.stdout}\n{result.stderr}")
     if name == "pairs" and "JIT_HEAP,objects=0,bytes=0," not in warm:
         raise SystemExit(f"{label} allocated a wrapper\n{warm}")
+    # Two arrays and the original wide value. A managed round trip
+    # through the same generic application must reuse the stored box.
+    if name == "storage" and f"JIT_HEAP,objects={3 * N}," not in warm:
+        raise SystemExit(f"{label} reboxed a stored argument\n{warm}")
     actual = int(entries[2])
     if name == "getter":
         expected = 0 if summaries else N

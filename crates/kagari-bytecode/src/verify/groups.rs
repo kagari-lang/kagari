@@ -1,10 +1,11 @@
 //! Select by-value carriers from verified Compact after linking.
-//! A whole connected value, including every incoming edge of a parameter
-//! or result, must have a legal home. Other lifetimes in the same local
-//! may keep their managed representation.
+//! A local component needs a uniform home. Each direct caller can
+//! independently use the callee's physical shape, or keep its managed
+//! window and convert at the transfer. Only the latter edge pays.
 
 mod analysis;
 mod assign;
+mod views;
 
 use super::{
     VerifiedCompactProgram,
@@ -14,7 +15,7 @@ use crate::word::MAX_BANK;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{ids::FunctionRef, layout::transport::ScalarPair};
 use kagari_types::scalar::BuiltinType;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Each pair occupies adjacent scalar homes, ordinal first. Only a staging
 /// offset is relative to the outgoing bank. Call bases are absolute.
@@ -44,6 +45,8 @@ pub enum Action {
         tag: u16,
     },
     Call {
+        split_inputs: bool,
+        managed: Option<FunctionRef>,
         base: Option<u16>,
         result: Option<u32>,
     },
@@ -104,9 +107,13 @@ struct Site {
     // is independent of how the caller staged its operands.
     value: usize,
     arguments: usize,
+    // Required callee components for the argument window and result.
+    target: [usize; 2],
+    managed: Option<FunctionRef>,
     offset: usize,
 }
 
+#[derive(Default, Clone)]
 struct Frame {
     signature: Signature,
     shapes: Vec<Option<ScalarPair>>,
@@ -166,18 +173,61 @@ impl Frame {
     }
 }
 
+// Calls impose one-way requirements. If a callee must use managed
+// transport, keep its callers on that ABI too. A caller with a storage
+// constraint can never disable a sibling. Propagate each disabled node
+// once, even for mutually recursive calls and long forwarding chains.
+fn propagate(
+    frames: &BTreeMap<usize, Frame>,
+    graph: &mut Components,
+    cancel: &CancellationToken,
+) -> Result<(), Cancelled> {
+    let mut users = HashMap::<usize, Vec<usize>>::new();
+    for frame in frames.values() {
+        cancel.check()?;
+        for site in frame.sites.values() {
+            cancel.check()?;
+            for (source, dest) in site.target.into_iter().zip([site.arguments, site.value]) {
+                if source != EXTERNAL && dest != EXTERNAL {
+                    let source = graph.root(source);
+                    let dest = graph.root(dest);
+                    if source != dest && dest != EXTERNAL {
+                        users.entry(source).or_default().push(dest);
+                    }
+                }
+            }
+        }
+    }
+    let mut pending = vec![EXTERNAL];
+    while let Some(id) = pending.pop() {
+        cancel.check()?;
+        if let Some(edges) = users.remove(&id) {
+            for user in edges {
+                cancel.check()?;
+                if graph.root(user) != EXTERNAL {
+                    graph.join(user, EXTERNAL);
+                    pending.push(user);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn bind(
     program: &mut VerifiedCompactProgram,
     named: &HashSet<FunctionRef>,
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
     let mut graph = Components::new();
-    let frames = analysis::analyze(program, named, &mut graph, cancel)?;
+    let mut frames = analysis::analyze(program, named, &mut graph, cancel)?;
     for (&id, frame) in &frames {
         let id = FunctionRef::new(id);
         cancel.check()?;
         frame.budget(program, id, &mut graph, cancel)?;
     }
+    propagate(&frames, &mut graph, cancel)?;
+    views::select(program, &mut frames, &mut graph, cancel)?;
     for (id, frame) in frames {
         let id = FunctionRef::new(id);
         cancel.check()?;

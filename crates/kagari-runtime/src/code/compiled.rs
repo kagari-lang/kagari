@@ -194,10 +194,11 @@ impl CodePreparation<'_> {
         projected: &[Option<JitBody>],
         cancel: &CancellationToken,
     ) -> Result<Vec<Option<Arc<LocalRoots>>>, LinkError> {
-        let mut maps = Vec::with_capacity(product.program().functions.len());
-        for (i, body) in product.program().functions.iter().enumerate() {
+        let mut maps = Vec::with_capacity(product.body_count());
+        for i in 0..product.body_count() {
             poll(cancel)?;
             let wire = FunctionRef::new(i);
+            let body = product.function(wire).expect("prepared declaration");
             if body.refs.is_empty() || body.is_async {
                 maps.push(None);
                 continue;
@@ -270,7 +271,11 @@ impl CodePreparation<'_> {
         let tiered = matches!(self, Self::Jit(config) if config.worker().is_some());
         for (wire, (body, prepared)) in projected.iter_mut().zip(bodies).enumerate() {
             let Some(body) = body else { continue };
-            body.export_leaf = slots.wire_to_stable[wire]
+            body.export_leaf = slots
+                .wire_to_stable
+                .get(wire)
+                .copied()
+                .flatten()
                 .filter(|slot| {
                     active[slot.index()].uniform_transport
                         && (tiered || slot.index() < slots.inherited)
@@ -316,7 +321,9 @@ impl CodePreparation<'_> {
                         // Only ordinary direct calls select the adopted slot.
                         // Even a zero-capture closure has a defining image.
                         JitInstruction::Direct(ref mut site) if site.captures.is_none() => {
-                            site.slot = slots.wire_to_stable[site.target];
+                            // Alternate views have no independent slot. Only
+                            // their defining image can call them directly.
+                            site.slot = slots.wire_to_stable.get(site.target).copied().flatten();
                         }
                         JitInstruction::Dispatch(ref mut group) => {
                             for site in &mut group.arms {

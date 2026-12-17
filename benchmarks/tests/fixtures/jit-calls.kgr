@@ -131,3 +131,26 @@ pub fn pairs(n: i32) -> i32 {
     }
     total
 }
+
+pub fn store(n: i64) -> i64 {
+    val values = [identity(Some(n))];
+    match values[0u64] {
+        Some(x) => x,
+        None => -1i64,
+    }
+}
+
+pub fn storage(n: i32) -> i32 {
+    var i = 0;
+    var total = 0;
+    while i < n {
+        val saved = [Some(i as i64), None];
+        val values = [identity(saved[0u64])];
+        total += match values[0u64] {
+            Some(x) => x as i32,
+            None => -1,
+        };
+        i += 1;
+    }
+    total
+}

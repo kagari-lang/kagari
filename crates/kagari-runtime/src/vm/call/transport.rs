@@ -1,8 +1,11 @@
-//! Retained direct callers keep the physical signature of their own image.
-//! A newer implementation can make a different decision for the same nominal
-//! value. Only the transfer between those two images needs conversion.
+//! A direct caller pins its own argument and result placement. A managed
+//! consumer or a newer implementation can require a different carrier.
+//! Only that edge converts, after selecting the current body.
 
-use kagari_bytecode::word::{Opcode, ResultSlot};
+use kagari_bytecode::word::{
+    Opcode, ResultSlot,
+    read::{Dispatch, PreparedInstruction},
+};
 use kagari_exec::{ids::FunctionRef, layout::transport::ScalarPair};
 
 use super::{CallHandoff, ScriptCall};
@@ -16,16 +19,27 @@ impl Execution<'_> {
     /// The ordinary scalar prefix keeps its order. A split ingress appends
     /// one pair per reference parameter, in the original reference order.
     #[inline(never)]
-    pub(in crate::vm) fn admit_retained_direct(
+    pub(in crate::vm) fn admit_adapted_direct(
         &mut self,
         mut handoff: CallHandoff,
         original: &PreparedFunc,
         target: ScriptCall<'_, '_>,
-        result: ResultSlot,
+        instruction: &PreparedInstruction,
         from_native: bool,
     ) -> Result<CallFrame, Fault> {
         let current = target.body;
-        let before = original.pair_params();
+        let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;
+        let mut before = original.pair_params();
+        let mut inputs = [original.ref_param_count, original.scalar_param_count];
+        if instruction.dispatch == Dispatch::SplitDirect {
+            // This site already uses managed arguments, even in its own
+            // image. The current generation may now accept them directly.
+            if before.is_empty() {
+                return Err(Fault::InvalidEntry);
+            }
+            inputs = [before.len(), inputs[1] - 2 * before.len()];
+            before = &[];
+        }
         let after = current.pair_params();
         if before.is_empty() == after.is_empty() {
             return self.admit_script_call(handoff, target, result, from_native);
@@ -35,12 +49,11 @@ impl Execution<'_> {
         // that outgoing bank when the new implementation needs it.
         let [refs, scalars] = handoff.arguments;
         if before.is_empty() {
-            if original.ref_param_count != after.len()
-                || original.scalar_param_count + 2 * after.len() != current.scalar_param_count
+            if inputs[0] != after.len() || inputs[1] + 2 * after.len() != current.scalar_param_count
             {
                 return Err(Fault::InvalidEntry);
             }
-            if original.scalar_param_count == 0 {
+            if inputs[1] == 0 {
                 handoff.arguments[1] = handoff.outgoing[1];
             }
         } else {
@@ -56,7 +69,7 @@ impl Execution<'_> {
         self.check_reserved_call_stack(&reserved, from_native)?;
 
         if before.is_empty() {
-            let dst = reserved.frame.scalar_base as usize + original.scalar_param_count;
+            let dst = reserved.frame.scalar_base as usize + inputs[1];
             let end = self.scratch.scalars.len();
             self.scratch.scalars.expose(end.max(dst + 2 * after.len()));
             if let Err(fault) = self.split_arguments(after, refs, dst) {
@@ -113,40 +126,38 @@ impl Execution<'_> {
 
     /// The callee still owns its live result. Complete any allocation before
     /// writing the caller's first lane or retiring the returning frame.
-    pub(super) fn retained_result(
+    pub(super) fn adapt_result(
         &mut self,
         frame: CallFrame,
         caller: CallFrame,
         result: ResultSlot,
         returned: Returned,
     ) -> Result<Returned, Fault> {
-        if !matches!(
-            (returned, result),
-            (Returned::Pair(_), ResultSlot::Ref(_)) | (Returned::Ref(_), ResultSlot::Scalar(_))
-        ) {
-            return Ok(returned);
-        }
         let call = self.body(caller).record(caller.pc);
         if call.opcode() != Opcode::CallDirect || call.direct_result() != Some(result) {
             return Err(Fault::InvalidEntry);
         }
         let slot = FunctionRef::new(call.extension().function_target() as usize);
-        if self.image.body_index(slot) != Some(frame.body) {
+        let managed = call.dispatch == Dispatch::ManagedDirect;
+        let (index, current) = self
+            .image
+            .code
+            .direct_target(slot, managed)
+            .ok_or(Fault::InvalidEntry)?;
+        if frame.image != 0 || index != frame.body {
             return Err(Fault::InvalidEntry);
         }
-        let original = self
+        let (_, original) = self
             .frame_lease(caller)
-            .function(slot)
+            .direct_target(slot, managed)
             .ok_or(Fault::InvalidEntry)?;
-        match (
-            returned,
-            original.pair_result(),
-            self.body(frame).pair_result(),
-        ) {
-            (Returned::Pair(words), None, Some(shape)) => {
+        match (returned, original.pair_result(), current.pair_result()) {
+            (Returned::Pair(words), _, Some(shape)) if matches!(result, ResultSlot::Ref(_)) => {
                 self.box_pair(shape, words).map(Returned::Ref)
             }
-            (Returned::Ref(value), Some(shape), None) => {
+            (Returned::Ref(value), Some(shape), None)
+                if caller.image != 0 && matches!(result, ResultSlot::Scalar(_)) =>
+            {
                 self.split_pair(shape, value).map(Returned::Pair)
             }
             _ => Err(Fault::InvalidEntry),

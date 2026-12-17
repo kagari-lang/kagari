@@ -44,3 +44,42 @@ pub async fn observed() -> i64 {
 fn main() -> i64 {
     direct(17i64, false)
 }
+
+pub fn stored(n: i64, first: bool) -> i64 {
+    val saved = [Some(n), None];
+    val a = saved[0u64];
+    val b = saved[1u64];
+    val copied = [identity(select(a, first, b)), identity(a)];
+    match copied[0u64] {
+        Some(x) => x,
+        None => -1i64,
+    }
+}
+
+fn keep() -> fn(bool) -> i64 {
+    val saved = [Some(19i64), Some(23i64)];
+    |first| {
+        val result = [select(saved[0u64], first, saved[1u64])];
+        match result[0u64] {
+            Some(x) => x,
+            None => -1i64,
+        }
+    }
+}
+
+static val PRIOR: fn(bool) -> i64 = keep();
+
+pub fn prior(first: bool) -> i64 {
+    PRIOR(first)
+}
+
+fn index(x: Option<i64>, first: bool) -> u64 {
+    match x {
+        Some(_) => if first {
+            0u64
+        } else {
+            1u64
+        },
+        None => 1u64,
+    }
+}

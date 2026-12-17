@@ -68,11 +68,15 @@ pub(super) struct ScriptCall<'body, 'prefix> {
 impl<'body> ScriptCall<'body, '_> {
     /// Ordinary calls always select the current body, including in a retained caller.
     #[inline]
-    pub(super) fn direct(image: &'body ProgramImage, slot: FunctionRef) -> Option<Self> {
-        let index = image.body_index(slot)?;
+    pub(super) fn direct(
+        image: &'body ProgramImage,
+        slot: FunctionRef,
+        managed: bool,
+    ) -> Option<Self> {
+        let (index, body) = image.code.direct_target(slot, managed)?;
         Some(Self {
             index,
-            body: image.code.body(index)?,
+            body,
             retained: None,
             prefix: CallPrefix::None,
         })
@@ -181,13 +185,14 @@ impl Execution<'_> {
 
     /// Caller locals precede both overlapping banks. Commit a complete result
     /// while the callee's roots and lease are still live, before popping either.
+    /// A mismatch leaves all banks unchanged for the checked adapter.
     #[inline]
-    pub(super) fn commit_return(
+    pub(super) fn try_commit_return(
         &mut self,
         caller: CallFrame,
         result: ResultSlot,
         returned: Returned,
-    ) -> Result<(), Fault> {
+    ) -> bool {
         match (returned, result) {
             (Returned::Unit, ResultSlot::Unit) => {}
             (Returned::Scalar(bits), ResultSlot::Scalar(slot)) => {
@@ -203,14 +208,14 @@ impl Execution<'_> {
                     || call.direct_result() != Some(result)
                     || slot as usize + words.len() > body.local_scalars
                 {
-                    return Err(Fault::InvalidEntry);
+                    return false;
                 }
                 let first = caller.scalar_base as usize + slot as usize;
                 self.scratch.scalars[first..first + words.len()].copy_from_slice(&words);
             }
-            _ => return Err(Fault::InvalidEntry),
+            _ => return false,
         }
-        Ok(())
+        true
     }
 
     /// Retire `frame` and return the value in the caller's physical format.
@@ -229,10 +234,12 @@ impl Execution<'_> {
         match destination {
             ReturnTo::Static(slot) => self.finish_static(slot, returned)?,
             ReturnTo::Caller(result) => {
-                if caller.image != 0 && frame.image == 0 {
-                    returned = self.retained_result(frame, caller, result, returned)?;
+                if !self.try_commit_return(caller, result, returned) {
+                    returned = self.adapt_result(frame, caller, result, returned)?;
+                    if !self.try_commit_return(caller, result, returned) {
+                        return Err(Fault::InvalidEntry);
+                    }
                 }
-                self.commit_return(caller, result, returned)?;
             }
         }
         self.scratch.frames.pop();

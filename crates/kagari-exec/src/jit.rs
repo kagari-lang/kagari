@@ -1382,7 +1382,7 @@ extern "C" fn rem_f64(lhs: f64, rhs: f64) -> f64 {
 /// arguments and results stay in Runtime-owned slots. The entry consumes
 /// its ingress prefix before a nested call can relocate that bank.
 /// The disjoint, aligned output holds two consecutive u64 words for
-/// [JitBody::pair_result()] and one otherwise. Success writes the scalar
+/// [JitBody::pair_result] and one otherwise. Success writes the scalar
 /// or both words (tag then payload) and sets [JitVmCtx::return_pc] to
 /// the exact Compact return word without invoking a return helper.
 /// Unit, managed references and nonzero statuses leave the output untouched.
@@ -1402,7 +1402,7 @@ pub struct JitCode {
 /// scalar parameters in bank order (Unit and Bool i8, Char i32, other
 /// numerics at slot width). With [JitBody::scalar_receiver], pass scalar
 /// zero as an i64 carrier before the references. A reference receiver
-/// already occupies that position. Only a body with [JitBody::pair_result()]
+/// already occupies that position. Only a body with [JitBody::pair_result]
 /// takes a final pointer after all ordinary parameters. The caller lends
 /// a disjoint, aligned area of two consecutive u64 words for this call.
 /// On success write the tag and full payload there and return zero in
@@ -1535,7 +1535,7 @@ impl JitCode {
     /// supply its readable parameter prefix and keep the invocation context
     /// valid until control returns. For the full invocation, `out` must point
     /// to disjoint, aligned writable storage for two consecutive u64 words
-    /// if [JitBody::pair_result()] is true, one otherwise. This includes bodies
+    /// if [JitBody::pair_result] is true, one otherwise. This includes bodies
     /// with no successful exit. Only a successful scalar or pair return
     /// initializes an answer, in the order specified by [JitEntryFn].
     /// Scalar inputs and callback results must be canonical for their

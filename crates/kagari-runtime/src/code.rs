@@ -340,6 +340,22 @@ impl CodeLease {
         self.body(self.active_funcs.get(slot.index())?.body)
     }
 
+    /// Resolve the logical slot in this lease before choosing the physical
+    /// view. An older caller may request a view this image no longer needs.
+    pub(super) fn direct_target(
+        &self,
+        slot: FunctionRef,
+        managed: bool,
+    ) -> Option<(BodyIndex, &PreparedFunc)> {
+        let active = self.active_funcs.get(slot.index())?;
+        let index = if managed {
+            active.managed.unwrap_or(active.body)
+        } else {
+            active.body
+        };
+        Some((index, self.body(index)?))
+    }
+
     pub(super) fn body(&self, index: BodyIndex) -> Option<&PreparedFunc> {
         self.bodies.get(index.0 as usize)
     }
@@ -348,6 +364,7 @@ impl CodeLease {
 #[derive(Debug)]
 struct ActiveSlot {
     body: BodyIndex,
+    managed: Option<BodyIndex>,
     // The native leaf directory carries only a slot. Every live caller
     // from this lineage must agree on its physical calling convention.
     uniform_transport: bool,
@@ -639,6 +656,7 @@ impl StagedProgram {
             mut program,
             iterations,
             groups,
+            managed_views,
             layouts,
             decoded,
             owners,
@@ -715,6 +733,15 @@ impl StagedProgram {
             epoch,
             documents,
         });
+        // Body linking consumes and relocates the original words. Each
+        // additional view uses the same literals, declarations and slot.
+        let declared = program.functions.len();
+        for source in &managed_views {
+            poll(cancel)?;
+            program
+                .functions
+                .push(program.functions[source.index()].clone());
+        }
         let mut bodies = Vec::with_capacity(program.functions.len());
         for (i, ((body, owner), parks)) in program
             .functions
@@ -753,7 +780,14 @@ impl StagedProgram {
             )?);
         }
         let closure_tags = ClosureTags::link(previous, &projected, &mut bodies, cancel)?;
-        let active_funcs = slots.active_slots(previous, image_id, &bodies, &named, cancel)?;
+        let mut active_funcs = slots.active_slots(previous, image_id, &bodies, &named, cancel)?;
+        for (offset, source) in managed_views.iter().enumerate() {
+            poll(cancel)?;
+            let slot = slots.wire_to_stable[source.index()].expect("named ordinary target");
+            let active = &mut active_funcs[slot.index()];
+            active.managed = Some(BodyIndex::new((declared + offset) as u32));
+            active.uniform_transport = false;
+        }
         code.specialize(
             &mut projected,
             &bodies,

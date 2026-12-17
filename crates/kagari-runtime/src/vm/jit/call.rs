@@ -3,7 +3,10 @@
 use crate::jit_metrics;
 use std::{slice, sync::Arc};
 
-use kagari_bytecode::word::{Opcode, ResultSlot, read::PreparedInstruction};
+use kagari_bytecode::word::{
+    Opcode, ResultSlot,
+    read::{Dispatch, PreparedInstruction},
+};
 use kagari_exec::ids::FunctionRef;
 
 use crate::{
@@ -81,15 +84,23 @@ impl Execution<'_> {
         let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;
         let target = instruction.extension().function_target();
         let bases = [instruction.a(), instruction.b()];
-        let original = if caller.image != 0 && instruction.opcode() == Opcode::CallDirect {
+        let managed = instruction.dispatch == Dispatch::ManagedDirect;
+        let original = if instruction.dispatch == Dispatch::SplitDirect
+            || (caller.image != 0 && instruction.opcode() == Opcode::CallDirect)
+        {
             let slot = FunctionRef::new(target as usize);
-            Some(caller_lease.function(slot).ok_or(Fault::InvalidEntry)?)
+            Some(
+                caller_lease
+                    .direct_target(slot, managed)
+                    .ok_or(Fault::InvalidEntry)?
+                    .1,
+            )
         } else {
             None
         };
         let target = if instruction.opcode() == Opcode::CallDirect {
             let slot = FunctionRef::new(target as usize);
-            ScriptCall::direct(self.image, slot).ok_or(Fault::InvalidEntry)?
+            ScriptCall::direct(self.image, slot, managed).ok_or(Fault::InvalidEntry)?
         } else {
             let index = BodyIndex::new(target);
             ScriptCall {
@@ -101,6 +112,10 @@ impl Execution<'_> {
         };
         let handoff = CallHandoff::new(caller_body, caller, bases);
         if !args.is_null() {
+            // A managed window can never arrive as a scalar snapshot.
+            if instruction.dispatch == Dispatch::SplitDirect {
+                return Err(Fault::InvalidEntry);
+            }
             let source = original.unwrap_or(target.body);
             // SAFETY: the native snapshot has the caller's sealed width,
             // including any split parameters in that exact image.
@@ -125,7 +140,7 @@ impl Execution<'_> {
         }
         let floor = self.scratch.frames.len();
         if let Some(original) = original {
-            self.admit_retained_direct(handoff, original, target, result, true)?;
+            self.admit_adapted_direct(handoff, original, target, &instruction, true)?;
         } else {
             self.admit_script_call(handoff, target, result, true)?;
         }

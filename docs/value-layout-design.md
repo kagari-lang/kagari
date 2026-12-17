@@ -23,9 +23,9 @@ fn find(id: i64) -> Option<i64> {
 
 On the current 64-bit implementation a present value needs all 64 bits of
 `id` plus a way to distinguish absence. Even `Some(0i64)` is valid for
-this type. The current call contract carries the
-constructed value through one managed slot. In the target model the returning body produces presence
-and payload. An independent caller can receive both in its frame. Inlining
+this type. Compact names one managed result. At binding, eligible
+private calls produce presence and payload. An independent caller can
+receive both in its frame. Managed storage can still require a box. Inlining
 can leave just the test and the live payload. An array can store the same
 values using a fixed element stride. These locations need different
 physical representations of the same logical value.
@@ -566,15 +566,113 @@ removed 10,033 wrappers and 40 publications, and left four setup objects.
 Code changed from 12864 to 12900 bytes. No formal application changed.
 
 **Limits.** Keep the shared placement and direct result area even with
-expansion disabled. The all-use constraint does not scale to unrelated
+expansion disabled. The first all-use constraint did not scale to unrelated
 callers. Adding an uncalled export that stores `identity(Some(n))` in an
-array reinstated all 10,000 boxes on the original loop. Separate actual
-materialization edges before extending this mechanism. Mixed roots,
+array reinstated all 10,000 boxes on the original loop. The following
+slice addresses that failure. Mixed roots,
 tuples, nesting, pressure, reentry, suspension, cold costs, tail and
 platform gates remain open. The local sample covers stripped bidirectional
 reload, wrong-variant PC and recovery, watches, heap quota, named handles,
 cancellation builds, JIT variants and calls, and LLVM IR. Native LLVM
 execution and the CI matrices remain unverified here.
+
+#### VL2 storage callers and shared declarations, 2026-12-17
+
+The uncalled store above made every caller of the same concrete
+`identity` use its managed ABI. A second experiment separated caller
+and callee choices but converted every incompatible edge. This fixed
+the first loop and broke the reverse case. Passing an array element to
+`identity` and storing its return now allocated 40,000 objects instead
+of 30,000 over 10,000 iterations. It also replaced all 10,000 private
+calls with Runtime transfers. An adapter that unpacks and immediately
+repacks an already stored value is unnecessary work.
+
+Keep local lifetime constraints. Propagate a required managed ABI from
+the callee to callers, including through cycles, without merging callers.
+[View selection](../crates/kagari-bytecode/src/verify/groups/views.rs)
+follows actual argument and result demand. If a function can split both,
+an entirely managed call uses a managed view. One mode needs just one
+body. Mixed demand adds at most one physical body per declaration,
+including recursive and transitive calls. Only signature-connected
+components change placement. No new KBC body, callable identity, stable
+slot, public entry or cache is introduced. A one-sided conversion still
+uses the checked transfer. This limit avoids a product of parameter
+choices. It costs a second set of flow and projection tables and, when
+compiled, machine code for the mixed declarations. Revisit that cost
+when VL4 removes the need to materialize at storage.
+
+[LLVM 20.1.8 function specialization](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/IPO/FunctionSpecialization.cpp#L682-L756)
+also redirects known calls to shared implementations and revisits
+recursive calls. Its module budget ranks constant specializations.
+Here the two representations follow physical storage obligations.
+A global ranking would couple unrelated calls again. A slot retains its
+declaration across publications. Only the owning image can address the
+extra body directly. VM and native frame publication resolve the same
+view. An older caller remembers its managed preference even if it
+originally had just one body. If a view disappears, use the current
+implementation and adapt the actual mismatch. Never use the preceding
+retained frame's lease to interpret an active frame's new slot. The
+three-generation test reproduced `InvalidEntry` at the first new call
+before this correction.
+
+**Evidence against 818665527.** Same machine, release settings, stripped
+KBC, measurement order, workers and units as the preceding slice. Cold
+here means the added export never executes. The game adds an uncalled
+export storing `reward(energy, 8, 12)` in an array. Storage reads a
+wide value from a two-element array, forwards it through identity, then
+stores it in a one-element array. Mixed adds the unrelated pairs loop
+to that program. Both scalar and storage loops check 49995000.
+
+| Case | Before | After | Ratio (range) |
+| --- | --- | --- | --- |
+| Cold store JIT | 51.78/51.82/51.74/51.84 | 9.43/9.44/9.45/9.72 | .182 (.182–.188) |
+| Cold store off | 63.40/63.02/62.98/63.09 | 28.12/28.04/28.04/28.05 | .445 (.443–.445) |
+| Game JIT | 5774/5772/5788/5780 | 229.35/236.21/229.27/229.92 | .040 (.040–.041) |
+| Game off | 5768/5766/5943/5766 | 301.14/301.14/300.87/300.53 | .052 (.051–.052) |
+| Storage off | 83.84/81.41/81.17/81.56 | 81.06/80.68/80.87/80.52 | .989 (.967–.996) |
+| Mixed off | 82.61/81.70/81.44/81.61 | 80.84/80.59/80.37/80.79 | .987 (.979–.990) |
+| Unchanged pairs off | 28.08/28.03/28.09/28.04 | 28.05/28.10/28.29/28.03 | 1.001 (.999–1.007) |
+| Cold store VM | 1353/1367/1354/1355 | 1057/1048/1052/1054 | .777 (.766–.781) |
+| Game VM | 7226/7177/7158/7217 | 6972/6979/6987/6948 | .969 (.963–.976) |
+| Mixed VM | 1559/1555/1556/1542 | 1537/1533/1531/1550 | .986 (.984–1.005) |
+| Storage VM | 1555/1556/1545/1541 | 1535/1536/1533/1534 | .990 (.987–.996) |
+| Unchanged pairs VM | 1012/1012/1013/996 | 1065/1055/1050/1050 | 1.048 (1.037–1.055) |
+
+The first VM build regressed unchanged pairs to 1.167 (1.149–1.192).
+The arm64 interpreter checked return shape before calling a fallible
+commit routine which matched the shape again. A single checked
+commit now handles exact returns. A mismatch publishes the
+return PC before attempting conversion, including collection. The
+first recheck gave 1.018 (1.011–1.019). The table includes the final
+cross-generation fix and leaves little margin on the 5% median control.
+Keep this control for the next shape. The JIT sample predates the VM
+return and lease fixes. Final counters agree on all ten JIT comparisons.
+
+Off, the isolated cold-store and game loops again lose 10,000 and
+10,033 boxes respectively. The storage paths keep 30,000 objects,
+640,000 requested bytes and 10,000 private calls with or without
+the other caller. Native code bytes off changed from 4792 to 2976
+(cold store), 13668 to 13380 (game), 5224 to 4316 (mixed) and stayed
+at 2916 (storage alone) and 2508 (unchanged pairs). Across ten JIT
+comparisons, verification ratios were .984–1.005 and combined link
+and eager preparation .801–1.014. Peak RSS median deltas stayed within
+.53 MiB. These are warmed process comparisons, not a cold-load gate.
+
+[Automated checks](../benchmarks/tools/jit_calls.py) cover both uses
+of one application with each combination of expansion controls. Separate
+diagnostic runs added 1, 10 and 100 identical storage callers or inserted
+as many private forwarders on both routes. At depth 100 the two warmed
+loops kept 1,010,000 and 1,030,000 private calls with one outer entry
+each. The allocation counts stayed at 30,000 and zero throughout.
+With counters, code grew from 4464 bytes to 98864 at depth 100,
+and to 154864 for 100 additional callers. There is no clone per caller.
+
+The focused sample covers VM and JIT at a 128-byte heap limit,
+three generations including removal of a view and introduction of a
+new slot, cancellation, nested guard unwinding, native root publication
+and LLVM IR. No new offline or async ABI. Persistent arrays still
+materialize, including one-sided transfers. Native LLVM execution,
+non-arm64 machines and the CI matrix remain pending.
 
 ### VL3. Eliminate temporary aggregates
 

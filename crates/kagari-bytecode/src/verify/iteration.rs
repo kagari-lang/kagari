@@ -53,7 +53,7 @@ pub enum Action {
 
 /// Extra private locals precede the outgoing window. Both execution engines
 /// see the same replacement ordinals and scalar positions.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Iteration {
     locals: Vec<BuiltinType>,
     actions: BTreeMap<usize, Action>,

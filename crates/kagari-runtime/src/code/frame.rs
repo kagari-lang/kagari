@@ -116,7 +116,17 @@ impl FrameLayout {
             Action::Payload { src, dst, tag } => {
                 (Dispatch::PairPayload, [src, dst, u32::from(tag)], 0)
             }
-            Action::Call { base, result } => {
+            Action::Call {
+                split_inputs,
+                managed,
+                base,
+                result,
+            } => {
+                if split_inputs {
+                    record.dispatch = Dispatch::SplitDirect;
+                } else if managed.is_some() {
+                    record.dispatch = Dispatch::ManagedDirect;
+                }
                 record.group_call(
                     base,
                     result.map(|slot| u16::try_from(slot).expect("verified pair destination")),

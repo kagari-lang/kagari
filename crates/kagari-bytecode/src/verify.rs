@@ -225,6 +225,7 @@ pub struct VerifiedCompactProgram {
     program: CompactProgram,
     iterations: HashMap<FunctionRef, Iteration>,
     groups: HashMap<FunctionRef, groups::Groups>,
+    managed_views: Vec<FunctionRef>,
     layouts: Vec<ModuleLayout>,
     decoded: Vec<Vec<DecodedInstruction>>,
     known_receivers: Vec<KnownReceiver>,
@@ -250,6 +251,9 @@ pub struct VerifiedCompactParts {
     pub iterations: HashMap<FunctionRef, Iteration>,
     /// Linked by-value homes and call windows, keyed by verified wire body.
     pub groups: HashMap<FunctionRef, groups::Groups>,
+    /// Additional physical bodies in preparation order, each naming its
+    /// original wire declaration. They never introduce a callable identity.
+    pub managed_views: Vec<FunctionRef>,
     pub layouts: Vec<ModuleLayout>,
     /// Each entry is in word-PC order and indexed by program-wide `FunctionRef`.
     pub decoded: Vec<Vec<DecodedInstruction>>,
@@ -390,6 +394,7 @@ impl VerifiedCompactProgram {
             inline_targets,
             iterations: HashMap::new(),
             groups: HashMap::new(),
+            managed_views: Vec::new(),
             field_reuses,
             layouts,
             program,
@@ -403,6 +408,12 @@ impl VerifiedCompactProgram {
             park_liveness,
             self_tail_calls,
         })
+    }
+
+    /// Execution bodies after binding. Extra views share the original
+    /// declaration but have their own flow, liveness and native projection.
+    pub fn body_count(&self) -> usize {
+        self.flow.len()
     }
 
     pub(crate) fn flow(&self, id: FunctionRef) -> &flow::VerifiedFlow {
@@ -493,6 +504,7 @@ impl VerifiedCompactProgram {
             program: self.program,
             iterations: self.iterations,
             groups: self.groups,
+            managed_views: self.managed_views,
             layouts: self.layouts,
             decoded: self.decoded,
             known_receivers: self.known_receivers,
@@ -523,7 +535,12 @@ impl VerifiedCompactProgram {
 
     /// Read a body by its program-wide function ID.
     pub fn function(&self, function: FunctionRef) -> Option<&CompactFunction> {
-        self.program.functions.get(function.index())
+        let index = function.index();
+        let functions = &self.program.functions;
+        if index < functions.len() {
+            return functions.get(index);
+        }
+        functions.get(self.managed_views.get(index - functions.len())?.index())
     }
 
     /// Instructions in word-PC order, excluding prefix and extension words.
