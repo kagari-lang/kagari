@@ -241,6 +241,7 @@ impl Projection<'_> {
                 }
             }
             Action::Call { .. }
+            | Action::WideBuffer { .. }
             | Action::Return { .. }
             | Action::WideArray { .. }
             | Action::WideLiteral { .. } => {

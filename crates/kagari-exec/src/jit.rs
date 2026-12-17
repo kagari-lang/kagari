@@ -543,6 +543,10 @@ pub enum InstalledOp {
     Intrinsic(Intrinsic, u32),
     ReadScalar(ArrayKind, u32),
     ReadRoot(u32),
+    /// Two independent scalar destinations for an occupied ordinal and payload.
+    ReadWide([u32; 2]),
+    /// The index precedes both the ordinal and its full-width payload.
+    WriteWide,
     /// The destination is an immediate in the root bank. Zero in storage
     /// denotes vacancy and must fault before publishing the destination.
     ReadPacked(PackedEnum, u32),
@@ -563,7 +567,9 @@ impl InstalledOp {
         match self {
             Self::ReadScalar(..)
             | Self::ReadRoot(_)
+            | Self::ReadWide(_)
             | Self::ReadPacked(..)
+            | Self::WriteWide
             | Self::Write(_)
             | Self::WritePacked(_) => true,
             Self::Intrinsic(..) | Self::NativeLeaf { .. } => false,
@@ -577,9 +583,10 @@ impl InstalledOp {
             Self::Intrinsic(..)
             | Self::ReadScalar(..)
             | Self::ReadRoot(_)
+            | Self::ReadWide(_)
             | Self::ReadPacked(..) => NativeEffect::Local,
             Self::Write(ArrayKind::Ref) | Self::NativeLeaf { .. } => NativeEffect::Runtime,
-            Self::Write(_) | Self::WritePacked(_) => NativeEffect::Store,
+            Self::Write(_) | Self::WriteWide | Self::WritePacked(_) => NativeEffect::Store,
         }
     }
 }

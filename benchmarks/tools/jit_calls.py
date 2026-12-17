@@ -58,22 +58,29 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
     call_helpers = [line for line in warm.splitlines() if line.startswith("JIT_HELPER,Call")]
     expected_helpers = []
     replays = 0
-    if name in ("flags", "fixed", "niche", "plain", "seating", "readings", "intervals"):
+    wide_array = name in ("readings", "intervals")
+    wide_buffer = name in ("buffered", "latency")
+    if wide_array or wide_buffer or name in ("flags", "fixed", "niche", "plain", "seating"):
         # Only allocation crosses the Native boundary. At these aligned
         # capacities the entire owner charge is the header plus the tail.
-        stride = {"plain": 4, "readings": 9, "intervals": 9}.get(name, 1)
-        capacity = n // 2 if name == "intervals" else n
+        stride = 9 if wide_array or wide_buffer else (4 if name == "plain" else 1)
+        capacity = n // 2 if name in ("intervals", "latency") else n
         owners = 2 if name == "seating" else 1
         if f"JIT_HEAP,objects={owners},bytes={owners * (8 + capacity * stride)}," not in warm:
             raise SystemExit(f"{label} unexpected array storage\n{warm}")
-        if name in ("fixed", "niche", "seating", "readings", "intervals"):
+        if name in ("fixed", "niche", "seating"):
             if "JIT_HELPER,ArrayRepeatRef,1" not in warm.splitlines():
                 raise SystemExit(f"{label} expected one repeat constructor\n{warm}")
-        if name in ("readings", "intervals"):
-            if re.findall(r"^JIT_HELPER,.*$", warm, re.MULTILINE) != ["JIT_HELPER,ArrayRepeatRef,1"]:
-                raise SystemExit(f"{label} unexpected wide array helper\n{warm}")
-        elif name not in ("fixed", "niche"):
+        if not wide_array and name not in ("fixed", "niche"):
             expected_helpers = ["JIT_HELPER,CallNative,1"]
+        if wide_array or wide_buffer:
+            allocation = "CallNative" if wide_buffer else "ArrayRepeatRef"
+            if re.findall(r"^JIT_HELPER,.*$", warm, re.MULTILINE) != [f"JIT_HELPER,{allocation},1"]:
+                raise SystemExit(f"{label} expected only the wide tail allocation\n{warm}")
+        # These tails exceed the largest existing-slot class. Only the
+        # constructor tries the noncollecting callback before its miss.
+        if wide_buffer and not re.search(r"^JIT_HEAP,.*leaf=1$", warm, re.MULTILINE):
+            raise SystemExit(f"{label} expected one Buffer leaf attempt\n{warm}")
     if name == "catalog":
         # Each query visits the same ordered keys. Only the two arrays
         # survive as heap objects. Every comparison still enters its leaf.
@@ -251,10 +258,11 @@ def main():
                   n=10_000, total=40_000, observed=0, expected=0)
 
         readings = compile_source(worker, SOURCE.with_name("jit-readings.kgr"), base)
-        for name in ("readings", "intervals"):
+        for name in ("readings", "intervals", "buffered", "latency"):
+            total = 49_995_000 if name == "buffered" else 25_000_000
             for enabled in (True, False):
                 probe(worker, readings, name, enabled, enabled,
-                      n=10_000, total=25_000_000, observed=0, expected=0)
+                      n=10_000, total=total, observed=0, expected=0)
 
         # Per row, 19 checks of the left seat, 9 of its neighbour and
         # 16 against the original reservation list after the trial.

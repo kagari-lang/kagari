@@ -884,6 +884,9 @@ impl Qualification<'_, '_> {
                     JitInstruction::Array {
                         transfer: Transfer::ReadWide(_) | Transfer::WriteWide(_),
                         ..
+                    } | JitInstruction::Primitive {
+                        kind: InstalledOp::ReadWide(_) | InstalledOp::WriteWide,
+                        ..
                     }
                 ) {
                     *budget = budget.checked_sub(1)?;
@@ -943,7 +946,7 @@ impl Qualification<'_, '_> {
                         ..
                     }
                     | JitInstruction::Primitive {
-                        kind: InstalledOp::ReadScalar(..) | InstalledOp::ReadRoot(_) | InstalledOp::ReadPacked(..),
+                        kind: InstalledOp::ReadScalar(..) | InstalledOp::ReadRoot(_) | InstalledOp::ReadPacked(..) | InstalledOp::ReadWide(_),
                         ..
                     } => {
                         // Charge every pending write, even when its width differs.
@@ -959,7 +962,7 @@ impl Qualification<'_, '_> {
                         ..
                     }
                     | JitInstruction::Primitive {
-                        kind: InstalledOp::Write(_) | InstalledOp::WritePacked(_),
+                        kind: InstalledOp::Write(_) | InstalledOp::WritePacked(_) | InstalledOp::WriteWide,
                         ..
                     } if commit == Commit::OnReturn => {
                         if order.is_none() && !returning {

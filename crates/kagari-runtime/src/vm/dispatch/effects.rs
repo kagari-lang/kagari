@@ -188,7 +188,17 @@ impl Execution<'_> {
             }
             Opcode::CallNative => {
                 let linked = self.image.native_call(ext.function_target());
-                self.call_native(frame, body, instruction, linked)?;
+                if instruction.dispatch == Dispatch::GroupBuffer {
+                    self.scratch.registers(frame).group_buffer(
+                        self.heap,
+                        linked,
+                        instruction,
+                        body.local_refs,
+                        self.cancel,
+                    )?;
+                } else {
+                    self.call_native(frame, body, instruction, linked)?;
+                }
             }
             Opcode::MakeRange => {
                 self.make_range(

@@ -1,3 +1,5 @@
+use alloc::buffer::Buffer;
+
 use core::option::{Option, Some, None};
 
 pub fn readings(n: i32) -> i32 {
@@ -37,6 +39,48 @@ pub fn intervals(n: i32) -> i32 {
         last[sensor] = Some(tick);
         total += match prior {
             Some(t) => (tick - t) as i32,
+            None => 0,
+        };
+        i += 1;
+    }
+    total
+}
+
+pub fn buffered(n: i32) -> i32 {
+    val samples: Buffer<Option<i64>> = Buffer::new(n as u64);
+    var i = 0;
+    while i < n {
+        samples.write(i as u64, Some(i as i64));
+        i += 1;
+    }
+    var sum = 0;
+    while i > 0 {
+        i -= 1;
+        sum += match samples.read(i as u64) {
+            Some(x) => x as i32,
+            None => 0,
+        };
+    }
+    sum
+}
+// Every request gets two replies. Only the first contributes elapsed time.
+pub fn latency(n: i32) -> i32 {
+    val requests = n / 2;
+    val start: Buffer<Option<u64>> = Buffer::new(requests as u64);
+    var i = 0;
+    while i < requests {
+        start.write(i as u64, Some(1700000000000000000u64 + i as u64));
+        i += 1;
+    }
+    var total = 0;
+    i = 0;
+    while i < n {
+        val slot = (i % requests) as u64;
+        val reply = 1700000000000000000u64 + requests as u64 + i as u64;
+        val sent = start.read(slot);
+        start.write(slot, None);
+        total += match sent {
+            Some(t) => (reply - t) as i32,
             None => 0,
         };
         i += 1;

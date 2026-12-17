@@ -369,6 +369,8 @@ pub enum Dispatch {
     SplitDirect,
     /// Select the managed view of the current declaration when available.
     ManagedDirect,
+    /// A sealed Buffer method with a two-word element and a rooted receiver.
+    GroupBuffer,
 }
 
 const _: () = assert!(size_of::<Dispatch>() == 1);
@@ -416,6 +418,7 @@ impl PreparedInstruction {
     pub fn opcode(self) -> Opcode {
         match self.dispatch {
             Dispatch::Word(op) => op,
+            Dispatch::GroupBuffer => Opcode::CallNative,
             Dispatch::GroupArray => self.original_opcode(),
             Dispatch::GroupArrayGet => Opcode::ArrayGetRef,
             Dispatch::GroupArraySet => Opcode::ArraySetRef,

@@ -11,7 +11,7 @@ pub fn snapshot(values: [Option<i64>], retire: bool) -> [Option<i64>] {
     slots.write(0u64, values.index(1u64));
     slots.write(1u64, values.index(2u64));
     slots.write(2u64, values.index(3u64));
-    slots.shift_right(1u64, 2u64, values.index(0u64));
+    slots.shift_right(1u64, 2u64, values[0]);
     if retire {
         slots.release(0u64, 1u64);
     }

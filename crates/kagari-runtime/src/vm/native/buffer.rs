@@ -2,7 +2,7 @@
 //! window and must publish the returned carrier before another safepoint.
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::read::PreparedInstruction;
+use kagari_bytecode::word::{ResultSlot, read::PreparedInstruction};
 use kagari_exec::{declarations::native::BufferMethod as BufferOperation, heap::ArrayKind};
 
 use crate::{
@@ -15,11 +15,51 @@ use crate::{
         Execution, Fault, Returned,
         arrays::{array_fault, tail_index},
         check_execution_cancel,
+        group::GroupValue,
         scratch::Registers,
     },
 };
 
 impl Registers<'_> {
+    /// The grouped site keeps its receiver in the outgoing root bank.
+    /// Publish both words to the frame even when a machine caller also
+    /// consumes them through its disjoint return area.
+    #[inline]
+    pub(in crate::vm) fn group_buffer(
+        &mut self,
+        heap: &mut GcHeap,
+        linked: &PreparedNativeCall,
+        instruction: &PreparedInstruction,
+        locals: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Returned, Fault> {
+        let NativeInvoker::Buffer(buffer) = &linked.invoker else {
+            return Err(Fault::InvalidEntry);
+        };
+        if buffer.storage.physical() != ArrayKind::Wide {
+            return Err(Fault::InvalidEntry);
+        }
+        check_execution_cancel(cancel)?;
+        let receiver = self.refs[instruction.a() as usize];
+        let scalars = &self.scalars[instruction.b() as usize..];
+        // SAFETY: only a verified grouped site supplies this window. The
+        // active adapter has the same element layout and cannot reenter.
+        let value = unsafe { buffer.transfer_group(heap, receiver, scalars) };
+        self.refs[locals..].fill(GcSlot::NULL);
+        match (instruction.direct_result(), value?) {
+            (Some(ResultSlot::Scalar(dst)), Some(pair)) => {
+                let start = dst as usize;
+                self.scalars[start..start + 2].copy_from_slice(&pair);
+                // Preserve the logical reference result's exit poll. A
+                // destructive transfer must not poll after committing.
+                check_execution_cancel(cancel)?;
+                Ok(Returned::Group(GroupValue::Pair(pair)))
+            }
+            (Some(ResultSlot::Unit), None) => Ok(Returned::Unit),
+            _ => Err(Fault::InvalidEntry),
+        }
+    }
+
     /// The active image selected this sealed operation. A successful
     /// transfer cannot grow the banks, collect, suspend or call script.
     #[inline]
@@ -55,6 +95,34 @@ impl Registers<'_> {
 }
 
 impl PreparedBuffer {
+    /// # Safety
+    /// The caller roots a live wide Buffer. A write or insertion supplies
+    /// an admitted ordinal and payload after the ordinary scalar arguments.
+    #[inline]
+    unsafe fn transfer_group(
+        self,
+        heap: &mut GcHeap,
+        receiver: GcSlot,
+        scalars: &[u64],
+    ) -> Result<Option<[u64; 2]>, Fault> {
+        let at = tail_index(scalars[0])?;
+        let (count, offset) = match self.operation {
+            BufferOperation::Read => {
+                return unsafe { heap.array_wide(receiver, at) }
+                    .map(Some)
+                    .map_err(buffer_fault);
+            }
+            BufferOperation::Write => (0, 1),
+            BufferOperation::ShiftRight => (tail_index(scalars[1])?, 2),
+            _ => return Err(Fault::InvalidEntry),
+        };
+        let value =
+            ArrayValue::wide([scalars[offset], scalars[offset + 1]]).map_err(buffer_fault)?;
+        // The heap validates the complete span before moving even one slot.
+        unsafe { heap.array_shift_right(receiver, at, count, value) }.map_err(buffer_fault)?;
+        Ok(None)
+    }
+
     /// Only reads requiring a managed conversion and writes that need
     /// Host retention checks or a split need access to the full execution.
     #[inline]

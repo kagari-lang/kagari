@@ -636,6 +636,150 @@ fn installed_packed_buffer_preserves_a_committed_write_on_later_read_fault() {
 }
 
 #[test]
+fn wide_buffer_copy_replays_both_words_through_the_retained_entry() {
+    const PAYLOAD: u64 = 0x9234_5678_90ab_cdef;
+
+    #[repr(C)]
+    struct Buffer {
+        header: u64,
+        bytes: [u8; 36],
+    }
+
+    unsafe extern "C" fn replay(
+        runtime: *mut c_void,
+        pc: usize,
+        args: *const u64,
+        out: *mut u64,
+    ) -> i32 {
+        // SAFETY: the caller lends two root slots and seven scalar words.
+        let banks = unsafe { &mut *runtime.cast::<JitBanks>() };
+        let [local, staged] = unsafe { banks.roots.cast::<[*mut c_void; 2]>().read() };
+        if !args.is_null() || local.is_null() || local != staged {
+            return JIT_STATUS_ENGINE_FAULT;
+        }
+        match pc {
+            3 if unsafe { *banks.scalars.add(4) } == 1 => {
+                // SAFETY: consume the staged receiver and fill the successful
+                // two-word reply. The second call must stage the receiver again.
+                unsafe {
+                    banks.roots.add(1).write(ptr::null_mut());
+                    out.cast::<[u64; 2]>().write([0, PAYLOAD]);
+                }
+                JIT_STATUS_OK
+            }
+            5 => JIT_STATUS_CANCELLED,
+            _ => JIT_STATUS_ENGINE_FAULT,
+        }
+    }
+
+    let access = |pc, kind, first, count| Primitive {
+        pc,
+        kind,
+        args: CallArgs {
+            deferred: true,
+            ref_base: 1,
+            roots: 1,
+            scalars: ScalarSnapshot {
+                base: 4,
+                first,
+                count,
+            },
+        },
+    };
+    let element = binding::option(Ty::builtin(BuiltinType::I64));
+    let body = JitBody {
+        group_result: None,
+        scalar_receiver: false,
+        export_leaf: None,
+        ssa: NativeSsa {
+            // The tag and payload occupy adjacent homes in reverse SSA order.
+            homes: Box::new([Scalar(0), Scalar(1), Root(0), Scalar(3), Scalar(2)]),
+            operands: Box::new([0, 2, 1, 4, 3, 2]),
+            ..NativeSsa::default()
+        },
+        overflow: Default::default(),
+        slots: vec![U64, U64, U64, I64],
+        param_count: 2,
+        ref_count: 1,
+        refs: Box::new([SlotType::Value(buffer(element))]),
+        outgoing_refs: 1,
+        outgoing_scalars: 3,
+        blocks: vec![JitBlock {
+            parameters: Default::default(),
+            staged_entry: 0,
+            instructions: vec![
+                access(3, InstalledOp::ReadWide([4, 3]), 0, 1),
+                access(5, InstalledOp::WriteWide, 2, 3),
+            ],
+            terminator: Return {
+                pc: 7,
+                value: JitSlot::Scalar(3),
+            },
+        }],
+    };
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(body)], &CancellationToken::default())
+        .unwrap();
+    let entry = image.entry(0).unwrap();
+    for (current, from, status) in [
+        (true, 1, JIT_STATUS_OK),
+        (true, 0, JitTrap::Trap.status(3).unwrap()),
+        (false, 1, JIT_STATUS_CANCELLED),
+    ] {
+        let mut object = Buffer {
+            header: (4u64 << 32) | ((ArrayKind::Wide as u64) << 16) | (u64::from(heap::ARRAY) << 8),
+            bytes: [0; 36],
+        };
+        object.bytes[9..17].copy_from_slice(&PAYLOAD.to_ne_bytes());
+        object.bytes[17] = 1;
+        let mut roots = [ptr::from_mut(&mut object).cast(), ptr::null_mut()];
+        let mut scalars = [
+            from, 3, UNWRITTEN, UNWRITTEN, UNWRITTEN, UNWRITTEN, UNWRITTEN,
+        ];
+        let mut banks = JitBanks {
+            roots: roots.as_mut_ptr(),
+            scalars: scalars.as_mut_ptr(),
+            ..JitBanks::default()
+        };
+        let mut ctx = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_poll,
+            replay,
+            unexpected_effect,
+        );
+        ctx.capacity = if current {
+            JitCapacity::available(0, 0, [0, 0])
+        } else {
+            JitCapacity::RETAINED
+        };
+        let mut out = UNWRITTEN;
+        // SAFETY: both entries have complete banks and a live four-slot Buffer.
+        let actual = unsafe {
+            entry
+                .select(current)
+                .invoke(&mut ctx, [from, 3].as_ptr(), &mut out)
+        };
+        assert_eq!(actual, status);
+        if status == JIT_STATUS_OK {
+            assert_eq!(out, PAYLOAD);
+            assert_eq!(object.bytes[27..], object.bytes[9..18]);
+        } else {
+            assert_eq!(out, UNWRITTEN);
+            assert_eq!(object.bytes[27..], [0; 9]);
+        }
+        assert_eq!(
+            scalars[4..],
+            if current {
+                [UNWRITTEN; 3]
+            } else {
+                [3, 0, PAYLOAD]
+            }
+        );
+    }
+}
+
+#[test]
 fn installed_buffer_checks_retention_before_committing_a_reference() {
     let mut owner = host_module();
     let element = Ty::array(Box::new(Ty::builtin(BuiltinType::String)));

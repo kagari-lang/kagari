@@ -875,8 +875,8 @@ unsafe extern "C" fn native_call(
                 Ok(JIT_STATUS_OK)
             }
             Some(Returned::Group(words)) => {
-                // SAFETY: a successful direct or helper call owns a disjoint
-                // result area of the selected width until this callback returns.
+                // SAFETY: the selected call site, including a grouped Buffer
+                // read, owns a disjoint result area of the selected width.
                 unsafe { out.copy_from_nonoverlapping(words.as_slice().as_ptr(), words.width()) };
                 Ok(JIT_STATUS_OK)
             }

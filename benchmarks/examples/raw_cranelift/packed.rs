@@ -27,7 +27,8 @@ pub(super) enum Storage {
     Vacant,
     Initialized,
     Nested,
-    Wide,
+    WideArray,
+    WideBuffer,
 }
 
 impl Storage {
@@ -36,7 +37,8 @@ impl Storage {
             Self::Vacant => "packed",
             Self::Initialized => "fixed",
             Self::Nested => return ("niche", CAPACITY, CAPACITY * 2),
-            Self::Wide => return ("wide_array", CAPACITY, 25_000_000),
+            Self::WideArray => return ("wide_array", CAPACITY, 25_000_000),
+            Self::WideBuffer => return ("wide_buffer", CAPACITY, 49_995_000),
         };
         (name, CAPACITY, CAPACITY)
     }
@@ -57,7 +59,19 @@ fn wide_address(b: &mut FunctionBuilder, data: Value, position: Value) -> Value 
     b.ins().iadd(data, offset)
 }
 
-fn write_wide(b: &mut FunctionBuilder, data: Value, i: Value, none: Value) {
+fn write_wide(b: &mut FunctionBuilder, data: Value, i: Value, absent: Option<Value>) {
+    let position = b.ins().sextend(I64, i);
+    let address = wide_address(b, data, position);
+    let (payload, code) = match absent {
+        Some(none) => (b.ins().iconst(I64, 0), none),
+        None => (position, b.ins().iconst(I8, 1)),
+    };
+    b.ins()
+        .store(MemFlagsData::new().with_notrap(), payload, address, 0);
+    b.ins().store(MemFlagsData::trusted(), code, address, 8);
+}
+
+fn update_readings(b: &mut FunctionBuilder, data: Value, i: Value, none: Value) {
     let even = b.create_block();
     let odd = b.create_block();
     let clear = b.create_block();
@@ -68,37 +82,35 @@ fn write_wide(b: &mut FunctionBuilder, data: Value, i: Value, none: Value) {
     // At 3 mod 4 the original Some(i64::MIN) must survive untouched.
     let second = b.ins().band_imm_u(i, 2);
     b.ins().brif(second, next, &[], clear, &[]);
-    for (block, some) in [(even, true), (clear, false)] {
+    for (block, absent) in [(even, None), (clear, Some(none))] {
         b.switch_to_block(block);
-        let position = b.ins().sextend(I64, i);
-        let address = wide_address(b, data, position);
-        let payload = if some {
-            position
-        } else {
-            b.ins().iconst(I64, 0)
-        };
-        let code = if some { b.ins().iconst(I8, 1) } else { none };
-        b.ins()
-            .store(MemFlagsData::new().with_notrap(), payload, address, 0);
-        b.ins().store(MemFlagsData::trusted(), code, address, 8);
+        write_wide(b, data, i, absent);
         b.ins().jump(next, &[]);
     }
     b.switch_to_block(next);
 }
 
-fn wide_points(b: &mut FunctionBuilder, data: Value, position: Value) -> Value {
+fn wide_points(b: &mut FunctionBuilder, data: Value, position: Value, storage: Storage) -> Value {
     // Both lanes are initialized, even for None. Only the tag is aligned.
     let address = wide_address(b, data, position);
     let payload = b
         .ins()
         .load(I64, MemFlagsData::new().with_notrap(), address, 0);
     let code = b.ins().load(I8, MemFlagsData::trusted(), address, 8);
+    if storage == Storage::WideBuffer {
+        let vacant = b.ins().icmp_imm_u(IntCC::Equal, code, 0);
+        fault(b, vacant, JitTrap::Trap, 37);
+    }
     let present = b.ins().icmp_imm_u(IntCC::Equal, code, 1);
-    let sentinel = b.ins().icmp_imm_s(IntCC::Equal, payload, i64::MIN);
     let narrowed = b.ins().ireduce(I32, payload);
-    let two = b.ins().iconst(I32, 2);
     let zero = b.ins().iconst(I32, 0);
-    let score = b.ins().select(sentinel, two, narrowed);
+    let score = if storage == Storage::WideArray {
+        let sentinel = b.ins().icmp_imm_s(IntCC::Equal, payload, i64::MIN);
+        let two = b.ins().iconst(I32, 2);
+        b.ins().select(sentinel, two, narrowed)
+    } else {
+        narrowed
+    };
     b.ins().select(present, score, zero)
 }
 
@@ -108,7 +120,8 @@ pub(super) fn define<const LATCH: bool>(module: &mut impl Module, storage: Stora
         Storage::Vacant => 59,
         Storage::Initialized => 52,
         Storage::Nested => 72,
-        Storage::Wide => 62,
+        Storage::WideArray => 62,
+        Storage::WideBuffer => 48,
     };
     define_control(
         module,
@@ -124,15 +137,19 @@ pub(super) fn define<const LATCH: bool>(module: &mut impl Module, storage: Stora
             let zero = b.ins().iconst(I32, 0);
             let one = b.ins().iconst(I32, 1);
             let none = match storage {
-                Storage::Wide => b.ins().iconst(I8, 2),
+                Storage::WideArray | Storage::WideBuffer => b.ins().iconst(I8, 2),
                 Storage::Nested => b.ins().iconst(I32, 4),
                 Storage::Vacant | Storage::Initialized => b.ins().iconst(I32, 3),
             };
             counted::<LATCH, _>(b, n, [], |b, i, []| {
                 // An admitted count is in 0..=CAPACITY. Thus i < n proves
                 // both the store index and the following i32 increment.
-                if storage == Storage::Wide {
-                    write_wide(b, data, i, none);
+                if storage == Storage::WideArray {
+                    update_readings(b, data, i, none);
+                    return [];
+                }
+                if storage == Storage::WideBuffer {
+                    write_wide(b, data, i, None);
                     return [];
                 }
                 let code = if storage == Storage::Nested {
@@ -181,8 +198,8 @@ pub(super) fn define<const LATCH: bool>(module: &mut impl Module, storage: Stora
             // before reading. Retain vacancy and checked addition.
             let index = b.ins().isub(i, one);
             let position = b.ins().sextend(I64, index);
-            let points = if storage == Storage::Wide {
-                wide_points(b, data, position)
+            let points = if matches!(storage, Storage::WideArray | Storage::WideBuffer) {
+                wide_points(b, data, position, storage)
             } else {
                 let address = b.ins().iadd(data, position);
                 let raw = b.ins().load(I8, MemFlagsData::trusted(), address, 0);
@@ -213,12 +230,12 @@ pub(super) fn define<const LATCH: bool>(module: &mut impl Module, storage: Stora
     )
 }
 
-fn exercise<T: Copy + Debug + PartialEq>(
+fn exercise<T: Copy + Default + Debug + PartialEq>(
     storage: Storage,
     check: bool,
     entry: Entry,
     kind: ArrayKind,
-    initial: T,
+    initialize: impl Fn(&mut [T]),
     expected: impl Fn(usize) -> T,
 ) {
     assert_eq!(kind.width(), size_of::<T>());
@@ -227,11 +244,11 @@ fn exercise<T: Copy + Debug + PartialEq>(
         |n: i32| ((n as u64) << 32) | ((kind as u64) << 16) | (u64::from(heap::ARRAY) << 8);
     let mut buffer = Buffer {
         header: 0,
-        tail: [initial; CAPACITY as usize],
+        tail: [T::default(); CAPACITY as usize],
     };
     measure(storage.case(), check, |n| {
         buffer.header = header(n);
-        buffer.tail[..n as usize].fill(initial);
+        initialize(&mut buffer.tail[..n as usize]);
         // SAFETY: the initialized prefix covers the full advertised capacity.
         unsafe { entry(n, (&raw mut buffer).cast()) }
     });
@@ -250,14 +267,26 @@ fn wide_element(payload: i64, code: u8) -> [u8; 9] {
 
 pub(super) fn run(storage: Storage, check: bool, entry: Entry) {
     let initial = match storage {
-        Storage::Wide => {
+        Storage::WideBuffer => {
+            // Match the heap's byte clear. Filling one nine-byte element at
+            // a time would charge a second store loop to the control.
+            return exercise(
+                storage,
+                check,
+                entry,
+                ArrayKind::Wide,
+                |tail: &mut [[u8; 9]]| tail.as_flattened_mut().fill(0),
+                |i| wide_element(i as i64, 1),
+            );
+        }
+        Storage::WideArray => {
             let sentinel = wide_element(i64::MIN, 1);
             return exercise(
                 storage,
                 check,
                 entry,
                 ArrayKind::Wide,
-                sentinel,
+                |tail| tail.fill(sentinel),
                 |i| match i % 4 {
                     1 => wide_element(0, 2),
                     3 => sentinel,
@@ -274,7 +303,12 @@ pub(super) fn run(storage: Storage, check: bool, entry: Entry) {
     } else {
         [1, 3, 2, 3]
     };
-    exercise(storage, check, entry, ArrayKind::U8, initial, |i| {
-        expected[i % 4]
-    });
+    exercise(
+        storage,
+        check,
+        entry,
+        ArrayKind::U8,
+        |tail| tail.fill(initial),
+        |i| expected[i % 4],
+    );
 }

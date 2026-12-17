@@ -18,7 +18,7 @@ use kagari_base::{
 };
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
-    declarations::callable::CallableImplementation,
+    declarations::{callable::CallableImplementation, native::BufferMethod},
     exec_types::{ConcreteFunctionIdentity, named::NamedContract},
     ids::FunctionRef,
     layout::transport::{GroupLayout, WideEnum},
@@ -119,6 +119,7 @@ impl<'a> Ingress<'a> {
 pub(super) fn analyze(
     program: &VerifiedCompactProgram,
     named: &HashSet<FunctionRef>,
+    has_buffer: bool,
     graph: &mut Components,
     cancel: &CancellationToken,
 ) -> Result<BTreeMap<usize, Frame>, Cancelled> {
@@ -219,20 +220,12 @@ pub(super) fn analyze(
             );
         }
     }
-    for (index, code) in program.decoded.iter().enumerate() {
+    for index in 0..program.decoded.len() {
         cancel.check()?;
         let id = FunctionRef::new(index);
-        let flow = program.flow(id);
         let mut fallback = Frame::default();
         let frame = frames.get_mut(&index).unwrap_or(&mut fallback);
-        let body = &program.program.functions[index];
-        let array = |receiver: u32| {
-            let ty = body.refs[receiver as usize]
-                .array_element()
-                .expect("verified array");
-            program.packed_enums().array(ty).wide()
-        };
-        discover(frame, flow, code, &signatures, graph, array, cancel)?;
+        discover(program, id, frame, &signatures, graph, has_buffer, cancel)?;
         if !fallback.sites.is_empty() {
             frames.insert(index, fallback);
         }
@@ -243,14 +236,23 @@ pub(super) fn analyze(
 // A caller without any group locals can still need a managed-to-group
 // adapter. Address-taking affects the function's own ingress contract.
 fn discover(
+    program: &VerifiedCompactProgram,
+    id: FunctionRef,
     frame: &mut Frame,
-    flow: &VerifiedFlow,
-    code: &[DecodedInstruction],
     signatures: &[Signature],
     graph: &mut Components,
-    array: impl Fn(u32) -> Option<WideEnum>,
+    has_buffer: bool,
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
+    let flow = program.flow(id);
+    let code = &program.decoded[id.index()];
+    let body = &program.program.functions[id.index()];
+    let array = |receiver: u32| {
+        let ty = body.refs[receiver as usize]
+            .array_element()
+            .expect("verified array");
+        program.packed_enums().array(ty).wide()
+    };
     for block in 0..flow.len() {
         cancel.check()?;
         let range = flow.operations(block);
@@ -281,7 +283,7 @@ fn discover(
                         }
                         Outgoing::Consume { .. } if staged == Some(count as usize) => {
                             let node = graph.node();
-                            frame.stage(flow, code, range.start..i, node, cancel)?;
+                            frame.stage(flow, code, range.start..i, node, None, cancel)?;
                         }
                         _ => {}
                     }
@@ -306,6 +308,46 @@ fn discover(
                         frame.sites.entry(i).or_default().value = graph.node();
                     }
                 }
+                Operands::CallNative { import, result, .. }
+                    if has_buffer && !frame.shapes.is_empty() =>
+                {
+                    // Only a verified sealed import can fix the element bank.
+                    // Installation still checks the selected provider before
+                    // publishing any prepared body.
+                    let module = &program.program.modules[program.owners[id.index()].index()];
+                    let native = &module.native_imports[import as usize];
+                    match (BufferMethod::for_id(&native.instance.declaration), result) {
+                        (Some(BufferMethod::Read), ResultSlot::Ref(dst)) => {
+                            let layout = program
+                                .packed_enums()
+                                .array(&native.signature.result)
+                                .wide();
+                            if let Some(Some(GroupLayout::Enum(shape))) =
+                                frame.shapes.get(dst as usize)
+                                && layout == Some(*shape)
+                            {
+                                frame.sites.entry(i).or_default().value = graph.node();
+                            }
+                        }
+                        (
+                            Some(BufferMethod::Write | BufferMethod::ShiftRight),
+                            ResultSlot::Unit,
+                        ) if staged == Some(2) => {
+                            let item = native.signature.params.last().expect("verified element");
+                            if let Some(layout) = program.packed_enums().array(item).wide() {
+                                frame.stage(
+                                    flow,
+                                    code,
+                                    range.start..i,
+                                    graph.node(),
+                                    Some(layout),
+                                    cancel,
+                                )?;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 Operands::MakeClosure { target, .. } | Operands::MakeFuture { target, .. } => {
                     let sig = signatures[target as usize];
                     graph.join(sig.params, EXTERNAL);
@@ -317,7 +359,7 @@ fn discover(
                     let sig = signatures[target as usize];
                     if sig.params != EXTERNAL {
                         let params = graph.node();
-                        frame.stage(flow, code, range.start..i, params, cancel)?;
+                        frame.stage(flow, code, range.start..i, params, None, cancel)?;
                         frame.sites.entry(i).or_default().target[0] = sig.params;
                     }
                     if sig.result != EXTERNAL
@@ -340,7 +382,7 @@ fn discover(
                     ) =>
                 {
                     let node = graph.node();
-                    frame.stage(flow, code, range.start..i, node, cancel)?;
+                    frame.stage(flow, code, range.start..i, node, None, cancel)?;
                     if let Some(site) = frame.sites.get_mut(&i) {
                         site.value = node;
                     }
@@ -521,6 +563,7 @@ impl Frame {
         code: &[DecodedInstruction],
         block: Range<usize>,
         params: usize,
+        buffer: Option<WideEnum>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         let call = block.end;
@@ -542,6 +585,11 @@ impl Frame {
                 scalar_base,
                 ..
             }
+            | Operands::CallNative {
+                ref_base,
+                scalar_base,
+                ..
+            }
             | Operands::Construct {
                 ref_base,
                 scalar_base,
@@ -553,7 +601,8 @@ impl Frame {
         // Stages may appear in a different order from the declared inputs.
         // Compute the physical prefix in reference-bank order only after
         // checking that the snapshot is a permutation of the whole window.
-        let mut keep_refs = false;
+        let prefix = usize::from(buffer.is_some());
+        let mut retained_roots = prefix as u16;
         let mut moves = vec![(0, 0); refs];
         let mut offset = 0;
         for (ordinal, inst) in code[start..call].iter().enumerate() {
@@ -562,13 +611,22 @@ impl Frame {
                 return Ok(());
             };
             let index = match inst.opcode {
-                Opcode::MoveToOutRef
-                    if self.eligible(b) && (a.wrapping_sub(ref_base) as usize) < refs =>
-                {
+                Opcode::MoveToOutRef if (a.wrapping_sub(ref_base) as usize) < refs => {
                     let relative = (a - ref_base) as usize;
-                    let shape = self.shapes[b as usize].expect("eligible argument");
-                    keep_refs = shape.has_root();
-                    moves[relative] = (ordinal + start, shape.width());
+                    if relative >= prefix {
+                        let Some(Some(shape)) = self.shapes.get(b as usize).copied() else {
+                            return Ok(());
+                        };
+                        if let Some(layout) = buffer
+                            && shape != GroupLayout::Enum(layout)
+                        {
+                            return Ok(());
+                        }
+                        if shape.has_root() {
+                            retained_roots = refs as u16;
+                        }
+                        moves[relative] = (ordinal + start, shape.width());
+                    }
                     relative
                 }
                 Opcode::MoveToOutScalar if (a.wrapping_sub(scalar_base) as usize) < scalars => {
@@ -589,7 +647,7 @@ impl Frame {
             seen[index] = true;
         }
         let mut next = offset + scalars;
-        for (ordinal, width) in moves {
+        for &(ordinal, width) in &moves[prefix..] {
             cancel.check()?;
             self.sites.insert(
                 ordinal,
@@ -602,7 +660,7 @@ impl Frame {
             next += width;
         }
         let site = self.sites.entry(call).or_default();
-        site.keep_refs = keep_refs;
+        site.retained_roots = retained_roots;
         site.arguments = params;
         site.window_start = offset;
         site.offset = next;

@@ -551,26 +551,9 @@ impl BodyLowering<'_> {
             Transfer::WriteWide([tag, payload]) => {
                 let bits = self.read_bits(payload)?;
                 let tag = self.read_bits(tag)?;
-                let byte = self.occupied_tag(tag);
-                // A nine-byte element preserves every payload bit but only
-                // the tag is naturally aligned. No guard splits this commit.
-                self.store_payload_with_flags(base, 0, bits, MemFlagsData::new().with_notrap());
-                self.payload_store(base, 8, byte);
+                self.store_wide_element(base, tag, bits);
             }
-            Transfer::ReadWide([tag, payload]) => {
-                // Fixed arrays are published fully initialized. Forward both
-                // physical lanes before removing the vacancy bias.
-                let raw =
-                    self.builder
-                        .ins()
-                        .load(types::I64, MemFlagsData::new().with_notrap(), base, 0);
-                let bits = self.forward_payload(raw, base, 0);
-                let byte = self.payload_load(types::I8, base, 8);
-                let code = self.builder.ins().uextend(types::I64, byte);
-                let ordinal = self.builder.ins().iadd_imm_s(code, -1);
-                self.write_bits(tag, ordinal)?;
-                self.write_bits(payload, bits)?;
-            }
+            Transfer::ReadWide(dst) => self.load_wide_element(base, dst, None)?,
             Transfer::WriteRoot(src) => {
                 if let Some(layout) = storage.packed() {
                     let code = self.pack_enum(layout, src)?;
@@ -602,6 +585,36 @@ impl BodyLowering<'_> {
     pub(super) fn occupied_tag(&mut self, ordinal: ir::Value) -> ir::Value {
         let code = self.builder.ins().iadd_imm_u(ordinal, 1);
         self.builder.ins().ireduce(types::I8, code)
+    }
+
+    fn store_wide_element(&mut self, base: ir::Value, tag: ir::Value, bits: ir::Value) {
+        let byte = self.occupied_tag(tag);
+        // Only the tag is naturally aligned. No guard splits this commit.
+        self.store_payload_with_flags(base, 0, bits, MemFlagsData::new().with_notrap());
+        self.payload_store(base, 8, byte);
+    }
+
+    fn load_wide_element(
+        &mut self,
+        base: ir::Value,
+        [tag, payload]: [u32; 2],
+        vacancy: Option<Exit>,
+    ) -> Result<(), BackendCompileError> {
+        // Even vacant slots have initialized bytes. Forward both physical
+        // lanes before checking occupancy or publishing either result.
+        let raw = self
+            .builder
+            .ins()
+            .load(types::I64, MemFlagsData::new().with_notrap(), base, 0);
+        let bits = self.forward_payload(raw, base, 0);
+        let byte = self.payload_load(types::I8, base, 8);
+        if let Some(exit) = vacancy {
+            self.check_occupied(byte, exit)?;
+        }
+        let code = self.builder.ins().uextend(types::I64, byte);
+        let ordinal = self.builder.ins().iadd_imm_s(code, -1);
+        self.write_bits(tag, ordinal)?;
+        self.write_bits(payload, bits)
     }
 
     pub(super) fn check_wide_array(
@@ -706,16 +719,19 @@ impl BodyLowering<'_> {
         mut args: CallArgs,
     ) -> Result<(), BackendCompileError> {
         let guarded = kind.effect() == NativeEffect::Runtime;
+        // Replays publish roots through the banks. Reserve the full scalar
+        // reply even if only one of its components is subsequently read.
+        let result = match kind {
+            InstalledOp::Intrinsic(_, dst) | InstalledOp::ReadScalar(_, dst) => {
+                JitSlot::Scalar(dst)
+            }
+            InstalledOp::ReadWide(ids) => JitSlot::Group(ScalarGroup::Two(ids), None),
+            _ => JitSlot::Empty,
+        };
         if !guarded && self.plan.expansion == Expansion::None {
             // A general entry cannot assume the installed operation.
-            let scalar = match kind {
-                InstalledOp::Intrinsic(_, dst) | InstalledOp::ReadScalar(_, dst) => {
-                    JitSlot::Scalar(dst)
-                }
-                _ => JitSlot::Empty,
-            };
             self.prepare_outgoing()?;
-            return self.replay(pc, args, scalar, false, self.cancel);
+            return self.replay(pc, args, result, false, self.cancel);
         }
         if let InstalledOp::Intrinsic(op, dst) = kind {
             self.intrinsic(op, args, dst)?;
@@ -749,7 +765,7 @@ impl BodyLowering<'_> {
         self.retire_staged()?;
         if let Some(miss) = miss {
             self.recover(miss, |this| {
-                this.replay(pc, args, JitSlot::Empty, false, this.cancel)
+                this.replay(pc, args, result, false, this.cancel)
             })?;
         }
         if let InstalledOp::NativeLeaf { dst: Some(dst), .. } = kind {
@@ -874,6 +890,17 @@ impl BodyLowering<'_> {
                 let word = self.unpack_enum(dst, layout, raw);
                 self.store_root(dst, word)
             }
+            InstalledOp::ReadWide(dst) => {
+                let base = self.element_address(ptr, position, ArrayKind::Wide);
+                self.load_wide_element(base, dst, Some(exit))
+            }
+            InstalledOp::WriteWide => {
+                let base = self.element_address(ptr, position, ArrayKind::Wide);
+                let tag = self.argument_bits(self.scalar_input(args.scalars, 1)?)?;
+                let bits = self.argument_bits(self.scalar_input(args.scalars, 2)?)?;
+                self.store_wide_element(base, tag, bits);
+                Ok(())
+            }
             InstalledOp::WritePacked(layout) => {
                 let base = self.element_address(ptr, position, layout.kind());
                 let code = self.packed_input(layout, args, 1)?;
@@ -911,9 +938,13 @@ impl BodyLowering<'_> {
     ) -> Result<ir::Value, BackendCompileError> {
         let base = self.element_address(ptr, position, kind);
         let raw = self.payload_load(element_type(kind)?, base, 0);
-        let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, raw, 0);
-        self.guard(JitTrap::Trap, exit, Guard::Require(valid))?;
+        self.check_occupied(raw, exit)?;
         Ok(raw)
+    }
+
+    fn check_occupied(&mut self, code: ir::Value, exit: Exit) -> Result<(), BackendCompileError> {
+        let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, code, 0);
+        self.guard(JitTrap::Trap, exit, Guard::Require(valid))
     }
 
     fn extend_element(&mut self, kind: ArrayKind, raw: ir::Value, ty: ir::Type) -> ir::Value {

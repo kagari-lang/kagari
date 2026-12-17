@@ -123,7 +123,7 @@ impl Frame {
                 Some(flow.operands.group_window(
                     id,
                     site.window_start as u16..site.offset as u16,
-                    site.keep_refs,
+                    site.retained_roots,
                     locals,
                     cancel,
                 )?)
@@ -163,6 +163,17 @@ impl Frame {
                         home: home(element),
                     }
                 }
+                Operands::CallNative { result, .. } => {
+                    let result = match result {
+                        ResultSlot::Ref(slot) => {
+                            op.write = None;
+                            Some(home(slot) as u16)
+                        }
+                        ResultSlot::Unit => None,
+                        ResultSlot::Scalar(_) => unreachable!("verified Buffer transfer"),
+                    };
+                    Action::WideBuffer { base, result }
+                }
                 Operands::CallDirect { result, .. } => {
                     let result = if grouped {
                         let ResultSlot::Ref(slot) = result else {
@@ -178,7 +189,7 @@ impl Frame {
                         None
                     };
                     Action::Call {
-                        keep_refs: site.keep_refs,
+                        keep_refs: site.retained_roots != 0,
                         managed: site.managed,
                         split_inputs,
                         base,

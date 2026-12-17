@@ -16,9 +16,11 @@ use kagari_exec::{
     heap::ArrayKind,
     ids::FunctionRef,
     jit::{
-        Allocation, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp, Intrinsic,
-        JitBody, JitEntry, JitImage, JitInstruction, JitSlot, LeafExport, ScalarTerminator,
+        Allocation, CallArgs, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp,
+        Intrinsic, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, LeafExport,
+        ScalarTerminator,
     },
+    layout::transport::ScalarGroup,
     roots::LocalRoots,
 };
 
@@ -376,7 +378,9 @@ impl CodePreparation<'_> {
                                 failure = Some(ScalarTerminator::NativeFailure { pc, trap_pc });
                             } else {
                                 lengths.record(index, end - offset, site, &linked.invoker);
-                                if let Some(kind) = linked.primitive(slot, result, &mut leaves) {
+                                if let Some(kind) =
+                                    linked.primitive(slot, result, args, &mut leaves)
+                                {
                                     *op = JitInstruction::Primitive { pc, kind, args };
                                 }
                             }
@@ -399,7 +403,13 @@ impl CodePreparation<'_> {
 }
 
 impl PreparedNativeCall {
-    fn primitive(&self, slot: u32, result: JitSlot, leaves: &mut usize) -> Option<InstalledOp> {
+    fn primitive(
+        &self,
+        slot: u32,
+        result: JitSlot,
+        args: CallArgs,
+        leaves: &mut usize,
+    ) -> Option<InstalledOp> {
         Some(match (&self.invoker, result) {
             (
                 NativeInvoker::StringSlice(_)
@@ -467,7 +477,18 @@ impl PreparedNativeCall {
                     (BufferMethod::Read | BufferMethod::Write, _, _)
                         if buffer.storage.physical() == ArrayKind::Wide =>
                     {
-                        return None;
+                        return match (buffer.operation, result, args.roots, args.scalars.count) {
+                            (
+                                BufferMethod::Read,
+                                JitSlot::Group(ScalarGroup::Two(words), None),
+                                1,
+                                1,
+                            ) => Some(InstalledOp::ReadWide(words)),
+                            (BufferMethod::Write, JitSlot::Empty, 1, 3) => {
+                                Some(InstalledOp::WriteWide)
+                            }
+                            _ => None,
+                        };
                     }
                     (BufferMethod::Read, ArrayKind::Ref, JitSlot::Root(dst)) => {
                         match buffer.storage.packed() {

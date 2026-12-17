@@ -44,6 +44,7 @@ use kagari_exec::{
         JitBody, JitInstruction, JitSlot, JumpKind, NativeSsa, ScalarCondition, ScalarOperand,
         ScalarTerminator, Selection,
     },
+    layout::transport::ScalarGroup,
     protocol_exec::hashing::ScalarHash,
 };
 use kagari_types::{
@@ -350,6 +351,10 @@ impl Projection<'_> {
                 let action = self.groups.and_then(|plan| plan.action(index));
                 let group_result = match action {
                     Some(Action::WideArray { .. } | Action::WideLiteral { .. }) => None,
+                    Some(Action::WideBuffer { result, .. }) => result.map(|home| {
+                        let tag = u32::from(home);
+                        JitSlot::Group(ScalarGroup::Two([tag, tag + 1]), None)
+                    }),
                     Some(Action::Call {
                         result, managed, ..
                     }) => {

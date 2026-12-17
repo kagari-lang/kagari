@@ -6617,8 +6617,9 @@ concurrent builds or tracing. Keep historical Windows results separate.
    1.124, 1.104 and 1.069× their tightened CLIF controls.
    [Full-width integer arrays](value-layout-design.md#vl4-full-width-integers-in-arrays-2026-12-17)
    retain both words through construction and indexed access. The
-   sensor table saves 62.5% rooted bytes. Continue with sealed Buffer
-   operations, small private arrays missing the time gate and other
+   sensor table saves 62.5% rooted bytes. [Sealed Buffer transfers](value-layout-design.md#vl4-sealed-transfers-of-whole-integer-payloads-2026-12-17)
+   keep the rooted receiver and eliminate both per-element wrappers.
+   Continue with small private arrays missing the time gate and other
    persistent groups, then retained storage accounting. Apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
 8. **P2 — remaining allocation and GC costs.** Recount necessary

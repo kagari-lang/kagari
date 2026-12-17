@@ -142,6 +142,11 @@ impl FrameLayout {
         // indices, including nonzero bases in the outgoing root window.
         let roots = |dst: u32, src: u32| dst | (src << 16);
         let (dispatch, lanes, payload) = match action {
+            Action::WideBuffer { base, result } => {
+                record.dispatch = Dispatch::GroupBuffer;
+                record.group_call(base, result, true);
+                return;
+            }
             Action::WideLiteral { base } => (
                 Dispatch::GroupArray,
                 [record.a(), u32::from(base), 0],

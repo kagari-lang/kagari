@@ -57,8 +57,26 @@ impl Execution<'_> {
         );
         if instruction.opcode() == Opcode::CallNative {
             let ext = instruction.extension();
-            let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;
             let linked = self.image.native_call(ext.function_target());
+            if instruction.dispatch == Dispatch::GroupBuffer {
+                // The caller must have staged the live receiver. A scalar
+                // snapshot cannot represent this operation.
+                if !args.is_null() {
+                    return Err(Fault::InvalidEntry);
+                }
+                return self
+                    .scratch
+                    .registers(caller)
+                    .group_buffer(
+                        self.heap,
+                        linked,
+                        &instruction,
+                        caller_body.local_refs,
+                        self.cancel,
+                    )
+                    .map(Some);
+            }
+            let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;
             let handoff = CallHandoff::new(caller_body, caller, [instruction.a(), instruction.b()]);
             if !args.is_null() {
                 let [refs, scalars] = linked.argument_counts;

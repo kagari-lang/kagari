@@ -503,7 +503,7 @@ impl VerifiedCompactProgram {
             }
         }
         if group_values {
-            groups::bind(&mut self, named, cancel)?;
+            groups::bind(&mut self, named, has_buffer, cancel)?;
         }
         let prepared = prepare(&self)?;
         Ok((self.into_parts(), prepared))

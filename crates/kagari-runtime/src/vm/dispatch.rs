@@ -689,6 +689,19 @@ impl Execution<'_> {
                     }
 
                     // The current image selects the adapter.
+                    Dispatch::GroupBuffer => {
+                        let linked = image.native_call(instruction.extension().function_target());
+                        if let Err(fault) = registers.group_buffer(
+                            self.heap,
+                            linked,
+                            instruction,
+                            body.local_refs,
+                            self.cancel,
+                        ) {
+                            self.publish_site(pc, call);
+                            return Err(fault);
+                        }
+                    }
                     Word(Opcode::CallNative) => {
                         let linked = image.native_call(instruction.extension().function_target());
                         match registers.try_native(

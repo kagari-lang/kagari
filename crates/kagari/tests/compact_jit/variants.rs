@@ -1,5 +1,7 @@
 //! Immediate, direct and propagated variants across native call boundaries.
-use super::{MIXED, MIXED_URI, compile, counted_entries, function_ref, link_jit, opcode_pc};
+use super::{
+    MIXED, MIXED_URI, compile, counted_entries, function_ref, instructions, link_jit, opcode_pc,
+};
 use kagari::engine::{
     core_engine,
     source::{SourceSession, export},
@@ -46,6 +48,11 @@ fn linked_buffer_variants_share_the_original_allocation_across_calls() {
         } else {
             engine
         };
+        let read_pc = instructions(&product, "shifted")
+            .iter()
+            .rfind(|op| op.opcode == Opcode::CallNative)
+            .unwrap()
+            .start_pc;
         let prefix_pc = opcode_pc(&product, "snapshot", Opcode::CallNative);
         let program = engine.link(product, &cancel).unwrap();
         let update = program.bind::<(bool, i32), i32>("update").unwrap();
@@ -71,6 +78,25 @@ fn linked_buffer_variants_share_the_original_allocation_across_calls() {
         let mut actor = program.runtime(Default::default());
         assert!(actor.call(fresh, ()).unwrap());
         check_buffer_elements(&program, prefix_pc, jit, &cancel);
+
+        // Two wide slots fill the owner's 32-byte allocation class. No
+        // wrapper can survive even briefly while the receiver is live.
+        let shifted = program.bind::<(u64, u64, bool), u64>("shifted").unwrap();
+        let mut tight = program.runtime(RuntimeLimits {
+            max_heap_bytes: if usize::BITS == 64 { 32 } else { 256 },
+            ..Default::default()
+        });
+        assert_eq!(tight.call(shifted, (9, 0, false)).unwrap(), 7);
+        assert_eq!(tight.jit_entries(), u64::from(jit));
+        for (index, kind) in [
+            (1, RuntimeErrorKind::ScriptTrap),
+            (1u64 << 32, RuntimeErrorKind::IndexOutOfBounds),
+        ] {
+            let fault = tight.call(shifted, (9, index, true)).unwrap_err();
+            assert_eq!(fault.kind(), kind);
+            assert_eq!(fault.location().unwrap().word_pc(), read_pc);
+        }
+        assert_eq!(tight.call(shifted, (u64::MAX, 1, false)).unwrap(), u64::MAX);
     }
 }
 

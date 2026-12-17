@@ -2005,6 +2005,92 @@ odd offsets, 135 work probes and repository gates. CI owns remaining
 platform and feature combinations. Next remove element wrappers at
 sealed Buffer operations and measure other persistent owners.
 
+#### VL4. Sealed transfers of whole integer payloads (2026-12-17)
+
+With d1c5b21ef the occupied slot was already nine bytes, but writing
+Some(i) staged a managed leaf and a subsequent read constructed another.
+The two roots at a write had distinct jobs. The receiver protects the
+tail and the element carried two ordinary words through a single
+instruction. Retiring either the entire window or none of it kept
+both allocations and both Runtime round trips.
+
+- [Group discovery](../crates/kagari-bytecode/src/verify/groups/analysis.rs)
+  checks a sealed Buffer declaration, installed storage and agreement
+  between transport and tail at the concrete element. A complete
+  adjacent snapshot preserves the receiver prefix and appends both
+  words after scalar arguments in verified order. A grouped read has
+  two scalar destinations. Opaque or split uses keep their managed
+  representation independently. Use the existing lifetime graph,
+  frame budget, staging permutation and current provider selection.
+  No new KBC hints, per-target dispatch table or retained analysis.
+- The interpreter keeps the receiver rooted and implements read,
+  write and overlapping insertion through the linked storage contract.
+  A read distinguishes a cleared slot from None before publishing
+  either word and observing cancellation. ShiftRight validates its
+  entire range before moving any elements. It still crosses Runtime
+  from native code. The installer recognizes simple indexed operations
+  only on the admitted adapter with the matching physical signature.
+  Cancellation builds keep the actual call. A retained general entry
+  replays through the same transfer into a disjoint two-word reply.
+- Cranelift uses the physical fixed-array accessors with an additional
+  vacancy check on reads, charged pair stores and separate SSA result
+  IDs. This follows the [array ownership decision](#vl4-full-width-integers-in-arrays-2026-12-17).
+  The ARM64 loop contains no calls. The read keeps a byte test at PC 37
+  and overflow at 48. Each direction still emits both mul and madd.
+  Offline LLVM keeps its current managed import path. These installed
+  primitives belong to the JIT projection.
+
+**Measurements.** Same machine, compiler, profiles, process order,
+warmup, sample counts and GC modes as the fixed-array comparison
+above, against d1c5b21ef. Compile the updated
+[readings source](../benchmarks/tests/fixtures/jit-readings.kgr)
+once. Run `jit-calls PATH buffered 10000 49995000` and
+`jit-calls PATH latency 10000 25000000`. Latency records timestamps for
+5,000 requests and ignores duplicate replies after storing None.
+Ratios show median and range over four pairs.
+
+| Probe | Normal | Small heap |
+| --- | --- | --- |
+| Buffered JIT | .0164 (.0163–.0166) | .0165 (.0161–.0165) |
+| Buffered VM | .398 (.395–.403) | .394 (.388–.400) |
+| Latency JIT | .0256 (.0255–.0257) | .0260 (.0255–.0262) |
+| Latency VM | .503 (.496–.504) | .500 (.493–.546) |
+
+Buffered JIT process medians in µs were 906.54/906.33/902.84/906.01
+to 15.07/14.88/14.79/14.77. Median worst sample fell 910.34→15.07.
+Disabling both summaries and regions gave .0164 (.0161–.0166).
+Source compile took 198.02→198.53 ms, verification 5.60→5.68 ms,
+planning 55→59 µs and inclusive JIT setup 4.23→4.60 ms. Compiling
+both native entries costs more, 3.05→3.39 ms and 4,272→5,092 B of
+machine text. Peak RSS was 46.21→46.34 MiB. VM setup took 1.08→1.07 ms.
+Packed Buffer, fixed array, direct scalar pairs and integer Buffer VM
+gave 1.035, .999, 1.000 and 1.002 respectively with unchanged strides.
+
+Separate diagnostics count 20,001→1 objects and 410,008→90,008 B
+for buffered, 10,001→1 and 205,008→45,008 B for latency. The only
+remaining callback is creation, down from 20,001 and 25,001. With
+192/128 KiB quotas, collections fell from three and one to zero.
+Rooted storage was already compact. No further saving per live slot.
+
+The first [raw control](../benchmarks/examples/raw_cranelift/packed.rs)
+initialized a zero slot at a time. Disassembly showed a nine-byte loop
+with separate word and byte stores in the driver. Clearing the same
+pre-reserved bytes together as in the heap lowered the best control
+from 17.28 to 14.70 µs. With vacancy, checked sum and both loops intact,
+`none --wide-buffer --latch` won the two-order level and latch screen.
+Paired 14.69/14.72/14.70/14.71 vs 15.45/14.78/14.79/14.79 µs gives
+1.006× (1.004–1.052).
+
+Four Buffer integration cases, the cancellation build of the source-free
+variant test, provider snapshots, three backend probes, 139 work routes
+and local repository gates passed. Two elements fit the 32-byte owner
+with no room for temporary wrappers. Check initialized None, overlapping
+insertion, release, vacancy vs bounds at the original read PC and a
+subsequent maximum u64. The backend witness replays an odd-position
+pair with reversed SSA IDs and cancels a later write. Full feature and
+platform matrices remain in CI. Revisit private literals before more
+persistent owners.
+
 ### Future value structs
 
 VL5 is a deferred language decision after NA09. A user-defined value

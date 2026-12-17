@@ -433,7 +433,7 @@ fn oracle(name: &str, n: i32) -> i32 {
         "packed" | "fixed" => return (0..n).step_by(2).map(|i| 1 + (i & 2)).sum(),
         "joined" => return 7 + (n / 2) * 11 + (n & 1) * 6,
         "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
-        "integer_ranges" | "wide_pairs" | "mixed" => return (0..n).sum(),
+        "integer_ranges" | "wide_pairs" | "wide_buffer" | "mixed" => return (0..n).sum(),
         "nested_option" | "flow" => return (0..n as u64).sum::<u64>() as i32,
         "increment_direct" | "wide_tuples" | "pressure26" | "pressure27" | "dynamic" => {
             return (1..=n).sum();
@@ -645,7 +645,8 @@ fn main() {
             "--packed" => Kernels::Packed(Storage::Vacant),
             "--niche" => Kernels::Packed(Storage::Nested),
             "--fixed" => Kernels::Packed(Storage::Initialized),
-            "--wide-array" => Kernels::Packed(Storage::Wide),
+            "--wide-array" => Kernels::Packed(Storage::WideArray),
+            "--wide-buffer" => Kernels::Packed(Storage::WideBuffer),
             "--joined" => Kernels::Joined,
             "--wide-pairs" => Kernels::Groups(Workload::Pairs),
             "--wide-tuples" => Kernels::Groups(Workload::Tuples),
@@ -758,7 +759,7 @@ fn main() {
         // address live, aligned storage or finalized functions of the exact
         // signature. No address escapes its call or outlives the module.
         match kernel {
-            "packed" | "fixed" | "niche" | "wide_array" => {
+            "packed" | "fixed" | "niche" | "wide_array" | "wide_buffer" => {
                 let entry: unsafe extern "C" fn(i32, *mut u8) -> i32 =
                     unsafe { mem::transmute(ptr) };
                 let Kernels::Packed(storage) = group else {

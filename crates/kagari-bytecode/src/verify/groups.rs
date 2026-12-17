@@ -25,6 +25,11 @@ pub enum Action {
     WideArray {
         home: u32,
     },
+    /// A sealed read defines both words. A store consumes both after the index.
+    WideBuffer {
+        base: Option<u16>,
+        result: Option<u16>,
+    },
     /// A contiguous sequence of tag and integer pairs in the scalar bank.
     WideLiteral {
         base: u16,
@@ -164,7 +169,7 @@ struct Site {
     managed: Option<FunctionRef>,
     offset: usize,
     window_start: usize,
-    keep_refs: bool,
+    retained_roots: u16,
 }
 
 #[derive(Default, Clone)]
@@ -279,10 +284,11 @@ fn propagate(
 pub(super) fn bind(
     program: &mut VerifiedCompactProgram,
     named: &HashSet<FunctionRef>,
+    has_buffer: bool,
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
     let mut graph = Components::new();
-    let mut frames = analysis::analyze(program, named, &mut graph, cancel)?;
+    let mut frames = analysis::analyze(program, named, has_buffer, &mut graph, cancel)?;
     for (&id, frame) in &frames {
         let id = FunctionRef::new(id);
         cancel.check()?;
