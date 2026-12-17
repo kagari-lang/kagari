@@ -4,10 +4,7 @@ use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::{ArtifactKind, CompactArtifact},
-    native::{
-        bundle,
-        jit::{CallPolicy, project_image},
-    },
+    native::{bundle, jit::project_image},
     verify::ClosureEntry,
 };
 use kagari_codegen::{
@@ -85,8 +82,8 @@ impl AotBuild {
             return Err(AotError("AOT bundle requires a bytecode package".into()));
         }
         let program = artifact.program();
-        let projected = project_image(program, CallPolicy::Canonical, cancel)
-            .map_err(|error| AotError(error.to_string()))?;
+        let projected =
+            project_image(program, cancel).map_err(|error| AotError(error.to_string()))?;
         if projected.iter().all(Option::is_none) {
             return Ok(None);
         }

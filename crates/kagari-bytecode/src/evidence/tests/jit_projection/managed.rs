@@ -105,7 +105,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     }
     project_evidence(&mut program, &cancel).unwrap();
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
-    let body = project(&program, FunctionRef::new(0), Canonical, &cancel)
+    let body = project(&program, FunctionRef::new(0), &cancel)
         .unwrap()
         .unwrap();
     assert_eq!((body.param_count, body.ref_count), (2, 2));
@@ -334,11 +334,4 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             value: JitSlot::Root(text)
         }
     );
-
-    let inline = project(&program, FunctionRef::new(0), Inline, &cancel)
-        .unwrap()
-        .unwrap();
-    assert_eq!(inline.ssa, body.ssa);
-    assert_eq!(inline.blocks[0].instructions, entry.instructions);
-    assert_eq!(inline.blocks[1].instructions, base.instructions);
 }

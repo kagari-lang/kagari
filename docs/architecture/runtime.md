@@ -63,29 +63,14 @@ preserving feature-controlled call cancellation and current-code selection.
 No execution transfer budget, GC pressure query or implicit scheduling yield is
 attached to a call or back edge.
 
-After independent product admission the [verifier](../../crates/kagari-bytecode/src/verify/inline.rs)
-can reduce moves, scalar parameters and nested direct calls to a single
-[expression](../../crates/kagari-exec/src/inline.rs). Each step names parameters and earlier
-results. Even discarded checked operations stay in source order. The
-[VM action](../../crates/kagari-runtime/src/code/inline.rs) selects common
-single operations at link time. The proof retains nesting depth for
-bounded expansion and poll eligibility. No proof is serialized. A getter
-uses the original declaring body's relocated field instruction and access.
-The [linker](../../crates/kagari-runtime/src/code/control.rs) marks eligible
-sites but retains their exact slots, result and coordinates. After
-relocation it can also mark a terminal scalar field store or a field
-comparison that branches directly to a unit return. The VM re-reads
-the receiver each time. A non-returning edge runs the original body.
-All admission and receiver checks precede a terminal write. No later
-miss can replay that write.
-
-[CallHandoff](../../crates/kagari-runtime/src/vm/call.rs) can use staged
-arguments after ordinary target selection and polling. Eliminated calls
-use the existing caller storage. Require an active-image
-interpreter activation outside Host, debugger, Native and observation.
-With cancellation enabled the substitution must cover a single call.
-A miss leaves the original call intact. Success clears the complete
-outgoing reference suffix before publishing the result.
+After [admission](../../crates/kagari-bytecode/src/verify.rs) the
+interpreter executes the original calls, including getters and setters.
+[CallHandoff](../../crates/kagari-runtime/src/vm/call.rs) uses evaluated
+arguments after ordinary target selection and polling. A frame owns
+one checked [layout](../value-layout-design.md#canonical-vm-frame-layout).
+Admission protects the input window and previous result until the child
+can enter. Success transfers the whole result before retiring its roots.
+Dynamic selection, debugger entry and observation all use this contract.
 
 The [layout pass](../../crates/kagari-bytecode/src/verify/layout.rs) assigns
 each verified nominal field its offset in the reference or scalar bank.
@@ -104,11 +89,12 @@ the edge-store projection at this boundary.
 
 The [JIT projection](../../crates/kagari-bytecode/src/native/jit.rs)
 can defer a complete adjacent run of distinct argument stores, including
-root copies, to a cold fallback. [Substitution](../../crates/kagari-bytecode/src/native/jit/substitute.rs)
-maps user arguments after any capture or interface prefix. Layouts still
-come from the declaring body. A terminal scalar setter commits once after
-checking the receiver. An adjacent getter on that same local and field can
-reuse the written scalar. The caller needs no spare frame for this substitution.
+root copies, to a cold fallback. The [shared inliner](../../crates/kagari-codegen/src/compact/graph/inline.rs)
+maps user arguments after any capture or interface prefix. Layouts
+still come from the declaring body. A field store commits once at its
+original position. [Dominating facts](../../crates/kagari-codegen/src/compact/graph/memory.rs)
+can reuse a scalar across intervening instructions only while no alias
+or operation can invalidate it.
 
 [Linking](../../crates/kagari-runtime/src/code/compiled.rs) finishes the
 projection with exact adapters for eligible reads, writes and square
@@ -116,34 +102,26 @@ roots. The active invocation authorizes these primitives independently of
 spare frames. The heap computes the class and header for eligible fixed
 allocations. A [successful reservation](../spec/jit.md#non-collecting-reservation)
 must be initialized and rooted before control can transfer. Retained
-code keeps the call and selects through the actor's current installation. No provider pointer is embedded in generated code.
+code selects ordinary calls through the actor's current installation.
 
-Only unobserved active JIT entries without exclusions or sticky failure
-can authorize substitution. With execution cancellation enabled,
-a single direct scalar leaf retains one explicit call poll. Its
-uncommitted miss takes the original polling call. Nested, dynamic and
-provider calls retain their own boundaries. An eligible fixed allocation
-may reserve a slot in either mode. A private machine call checks
+Only a current entry without exclusions or sticky failure can use
+its installation's call proofs. An expanded call carries the original
+poll even inside a nested loop. A surviving framed machine call checks
 one publication slot, thread stack headroom and both bank ends. A
-shortfall selects the ordinary call at that site. Other sites can still
-expand even with no spare Scratch. Success clears the outgoing roots.
-Each invocation retains its exact code owner. AOT uses canonical calls.
-See [calls](runtime/calls.md#selection-and-frame-entry) and
-[adoption](../simplified-hot-reload-design.md#publication-and-adoption).
+shortfall selects the ordinary call at that site. Entry counters do
+not change that choice. Each invocation pins its exact code owner.
+AOT uses canonical calls. See [calls](runtime/calls.md#selection-and-frame-entry)
+and [adoption](../simplified-hot-reload-design.md#publication-and-adoption).
 
 [Unique receiver origins](../../crates/kagari-bytecode/src/verify/receiver.rs)
-can bind a generated closure body or an interface implementation in
-that same image. A repeated constructor in a loop can produce different
-captures on each iteration. Read the actual rooted receiver and its
-current prefix at every call. Multiple reaching writes and parameters
-do not identify a unique constructor. The whole-image JIT may still
-substitute a common action for an exact interface view if every
-physical supplier has an identical plan. Missing, over-budget, mixed,
-Native or view-adjusting sets keep ordinary selection. This proof
-expires with active-image admission. A shared VM interface contract must match
-the original call site and boxed application before using its selected
-Script target. Either route can consume an admitted scalar expression
-after selecting the current target.
+can bind an interface implementation in that same image. A closure
+constructor reached through SSA copies can supply its exact body.
+Repeated construction in a loop can produce different captures on
+each iteration. Read the actual rooted receiver and its current prefix
+on every call. Multiple reaching writes and parameters do not identify
+a unique constructor. A shared VM interface contract must match the
+original call site and boxed application before using its selected
+Script target.
 
 The verified interface local names a live box with one immutable word
 after its header. A scalar receiver can have any valid bits, including zero.

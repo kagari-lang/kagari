@@ -19,7 +19,6 @@ use super::{
     ActiveSlot, BodyFacts, ClosureTarget, ExecPc, LinkError, PreparedFunc,
     aggregate::{AggregateSite, NESTED_PAYLOAD},
     frame::FrameLayout,
-    inline::InlineAction,
     interfaces::InterfaceTables,
     numeric, poll,
 };
@@ -220,8 +219,7 @@ pub(super) struct Projection {
     parks: Box<[ParkLiveness]>,
 }
 
-/// Keep stable slot and original operands. Only a frame of this image
-/// may use the substituted operation after ordinary slot selection.
+/// Bind dynamic receivers whose origin was proved by the verifier.
 pub(super) fn select_calls(
     bodies: &mut [PreparedFunc],
     slots: &[ActiveSlot],
@@ -254,25 +252,6 @@ pub(super) fn select_calls(
                 interfaces.bind_script(caller, pc, constructor.extension().bits(), slots);
             }
             _ => unreachable!("verified dynamic call"),
-        }
-    }
-    // Classify once per stable slot, after constant and field relocation.
-    // Discard the eligibility bitmap once the records are marked.
-    let mut eligible = Vec::with_capacity(slots.len());
-    for slot in slots {
-        poll(cancel)?;
-        let body = &bodies[slot.body.index() as usize];
-        eligible.push(body.inline_action.is_some());
-    }
-    for body in bodies.iter_mut() {
-        for call in &mut body.projection.records {
-            poll(cancel)?;
-            if call.dispatch == Dispatch::Word(Opcode::CallDirect) && !call.is_self_tail() {
-                let slot = call.extension().function_target() as usize;
-                if eligible[slot] {
-                    call.dispatch = Dispatch::InlineCall;
-                }
-            }
         }
     }
     Ok(())
@@ -398,37 +377,6 @@ impl Projection {
             switches: switches.into_boxed_slice(),
             parks: facts.parks,
         })
-    }
-
-    // A conditional exit can leave the rest of the function entirely opaque.
-    // Inline just the successful return edge. The other edge retains its
-    // original PC, calls, cleanups and diagnostics.
-    pub(super) fn conditional_exit(&self) -> Option<InlineAction> {
-        // The first field receiver must be a parameter:
-        // no instruction has yet defined another local. Verification also
-        // proves the return type and the comparison's boolean destination.
-        let code = self.records.as_ref();
-        match code {
-            [load, constant, compare, branch, ..]
-                if load.opcode() == Opcode::GetStructFieldScalar
-                    && matches!(constant.opcode(), Opcode::LoadConst | Opcode::LoadConstWide)
-                    && compare.dispatch == Dispatch::Word(Opcode::NumericBinary)
-                    && matches!(branch.opcode(), Opcode::JumpIfTrue | Opcode::JumpIfFalse)
-                    && branch.branch_target() > 3
-                    && code[branch.branch_target()].opcode() == Opcode::ReturnUnit
-                    && load.b() != constant.a()
-                    && compare.b() == load.b()
-                    && compare.c() == constant.a()
-                    && branch.a() == compare.a() =>
-            {
-                Some(InlineAction::Conditional {
-                    constant: constant.index(),
-                    operation: compare.extension().bits(),
-                    expected: branch.opcode() == Opcode::JumpIfTrue,
-                })
-            }
-            _ => None,
-        }
     }
 
     pub(super) fn start(&self, word: usize) -> ExecPc {

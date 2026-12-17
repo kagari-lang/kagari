@@ -4,7 +4,6 @@ pub(super) mod closures;
 pub(crate) mod flow;
 pub mod frame;
 pub mod groups;
-pub mod inline;
 pub mod iteration;
 pub mod layout;
 mod lifetimes;
@@ -237,7 +236,6 @@ pub struct VerifiedCompactProgram {
     vtable_abis: Vec<Vec<VerifiedVTableAbi>>,
     closures: Vec<Option<ClosureEntry>>,
     park_liveness: Vec<Box<[ParkLiveness]>>,
-    inline_targets: Vec<Option<inline::InlineTarget>>,
     self_tail_calls: Vec<Box<[SelfTailCall]>>,
 }
 
@@ -272,8 +270,6 @@ pub struct VerifiedCompactParts {
     pub park_liveness: Vec<Box<[ParkLiveness]>>,
     /// Frame-reuse candidates indexed by program-wide `FunctionRef`.
     pub self_tail_calls: Vec<Box<[SelfTailCall]>>,
-    /// Exact-product substitutions, indexed by wire function.
-    pub inline_targets: Vec<Option<inline::InlineTarget>>,
 }
 
 /// Exact, substituted types of one independently checked module-local vtable.
@@ -401,11 +397,9 @@ impl VerifiedCompactProgram {
             .map(|m| ModuleLayout::derive(m, &applications, &packed_enums, cancel))
             .collect::<Result<_, _>>()
             .map_err(|_| VerifyError::Cancelled)?;
-        let inline_targets = inline::derive(&program, &owners, &decoded, &closures, &flow, cancel)?;
         budget.check()?;
         checks.commit();
         Ok(Self {
-            inline_targets,
             iterations: HashMap::new(),
             groups: HashMap::new(),
             native_inputs: HashMap::new(),
@@ -533,7 +527,6 @@ impl VerifiedCompactProgram {
             closures: self.closures,
             park_liveness: self.park_liveness,
             self_tail_calls: self.self_tail_calls,
-            inline_targets: self.inline_targets,
         }
     }
 
@@ -656,21 +649,6 @@ impl VerifiedCompactProgram {
         self.program.modules[owner]
             .native_imports
             .get(index as usize)
-    }
-
-    /// In module order. A foreign alias has no physical row of its own.
-    pub(crate) fn suppliers(&self) -> impl Iterator<Item = Option<Supplier<'_>>> {
-        self.program
-            .modules
-            .iter()
-            .zip(&self.vtable_abis)
-            .flat_map(|(module, abis)| {
-                abis.iter().enumerate().map(move |(index, abi)| {
-                    abi.supplier
-                        .is_none()
-                        .then_some(Supplier { module, index, abi })
-                })
-            })
     }
 
     pub(crate) fn supplier(&self, function: FunctionRef, index: u32) -> Option<Supplier<'_>> {

@@ -6,7 +6,7 @@ use kagari::engine::source::{self, SourceSession};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{
     artifact::CompactArtifact,
-    native::jit::{CallPolicy, project_image},
+    native::jit::project_image,
     verify::{VerifiedCompactParts, VerifiedCompactProgram, groups::Action},
     word::{Opcode, Operands, ResultSlot},
 };
@@ -153,7 +153,7 @@ fn linked_groups(
             true,
             &Default::default(),
             cancel,
-            |linked| Ok(project_image(linked, CallPolicy::Canonical, cancel).unwrap()),
+            |linked| Ok(project_image(linked, cancel).unwrap()),
         )
         .unwrap()
 }
@@ -171,7 +171,7 @@ fn offline_buffer_reads_use_the_installed_layout_at_the_original_pc() {
         .iter()
         .position(|f| f.identity.declaration.name() == Some("update"))
         .unwrap();
-    let mut bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
+    let mut bodies = project_image(&verified, &cancel).unwrap();
     for (id, body) in bodies.iter_mut().enumerate() {
         if id != wire {
             *body = None;
@@ -239,7 +239,7 @@ fn rooted_calls_refresh_both_banks() {
     let Operands::A { a: result } = ret.operands else {
         panic!("reference result")
     };
-    let bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
+    let bodies = project_image(&verified, &cancel).unwrap();
     let body = bodies[wire].as_ref().unwrap();
     let module = emit_ir(&bodies, Unsupported::Interpret, &cancel).unwrap();
     assert!(module.selected[wire]);
@@ -412,7 +412,7 @@ fn checked_heap_access() {
         include_str!("../../../tests/fixtures/llvm/access.kgr"),
         &cancel,
     );
-    let bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
+    let bodies = project_image(&verified, &cancel).unwrap();
     let module = emit_ir(&bodies, Unsupported::Reject, &cancel).unwrap();
     let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
     let (library, _, _) = windows::compile(dir.path(), &module, &cancel);
@@ -533,7 +533,7 @@ fn effect_entry(ir: &str, wire: usize) -> &str {
 fn offline_scalar_enum_constructors_remain_selected() {
     let cancel = CancellationToken::default();
     let verified = stripped(EFFECTS, &cancel);
-    let bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
+    let bodies = project_image(&verified, &cancel).unwrap();
     let module = emit_ir(&bodies, Unsupported::Interpret, &cancel).unwrap();
     for name in ["wrap", "code", "retain", "paint", "seal"] {
         let wire = effect_wire(&verified, name);
@@ -594,7 +594,7 @@ fn offline_packed_array_uses_the_declared_stride_without_a_constructor() {
     let cancel = CancellationToken::default();
     let verified = stripped(EFFECTS, &cancel);
     let wire = effect_wire(&verified, "replace");
-    let bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
+    let bodies = project_image(&verified, &cancel).unwrap();
     let module = emit_ir(&bodies, Unsupported::Reject, &cancel).unwrap();
     let entry = effect_entry(&module.ir, wire);
     // Both elements use integer memory even though the argument and result
@@ -647,7 +647,7 @@ fn effects_renew_local_results_and_constructor_arguments() {
     else {
         panic!("expected repeat, static read, construction and return")
     };
-    let bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
+    let bodies = project_image(&verified, &cancel).unwrap();
     let body = bodies[wire].as_ref().unwrap();
     let module = emit_ir(&bodies, Unsupported::Reject, &cancel).unwrap();
     let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();

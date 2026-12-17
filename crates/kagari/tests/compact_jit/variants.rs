@@ -8,11 +8,7 @@ use kagari::engine::{
     with_jit,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{
-    artifact::CompactArtifact,
-    native::jit::{self, CallPolicy},
-    word::Opcode,
-};
+use kagari_bytecode::{artifact::CompactArtifact, native::jit, word::Opcode};
 use kagari_codegen::compact::{effects, graph::Graph};
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
@@ -253,7 +249,7 @@ fn native_result_propagation_and_explicit_protocol_preserve_the_payload() {
             "memory:///reference-result-protocol.kgr",
             RESULT_PROTOCOL,
             4,
-            2,
+            3,
         ),
     ] {
         let product = compile(uri, source, &cancel);
@@ -268,8 +264,6 @@ fn native_result_propagation_and_explicit_protocol_preserve_the_payload() {
             let expected = if observed {
                 actor.set_public_jit_entries(false);
                 assert_eq!(actor.take_backend_observation().unwrap().jit, entries);
-                entries
-            } else if EXECUTION_CANCELLATION {
                 entries
             } else {
                 counted_entries(1, physical)
@@ -334,8 +328,8 @@ fn returned_variants_keep_checked_effects_before_selecting_the_caller_edge() {
     let product = compile(MIXED_URI, MIXED, &cancel);
     let call = opcode_pc(&product, "choose_number", Opcode::CallDirect);
     let divide = opcode_pc(&product, "picked", Opcode::NumericBinary);
-    for policy in [CallPolicy::Canonical, CallPolicy::Inline] {
-        let image = jit::project_image(&product, policy, &cancel).unwrap();
+    {
+        let image = jit::project_image(&product, &cancel).unwrap();
         let graph = Graph::new(&image, Default::default(), &cancel).unwrap();
         let summaries = effects::summarize(&graph, &cancel).unwrap().bodies;
         let facts = |name| &summaries[function_ref(&product, name).index()];
@@ -370,10 +364,7 @@ fn returned_variants_keep_checked_effects_before_selecting_the_caller_edge() {
     let before = actor.jit_entries();
     assert_eq!(actor.call(pick, args(-1)).unwrap(), i64::from(u32::MAX));
     assert_eq!(actor.call(pick, args(4)).unwrap(), i64::from(i32::MIN));
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 4 } else { 2 }
-    );
+    assert_eq!(actor.jit_entries() - before, 2);
     assert_eq!(actor.call(read, (&items,)).unwrap(), 8);
     let err = actor.call(pick, args(0)).unwrap_err();
     assert_eq!(err.kind(), RuntimeErrorKind::ScriptTrap);

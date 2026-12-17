@@ -90,7 +90,7 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     let op = &sealed.flow(FunctionRef::new(0)).operands.operations[ordinal];
     assert_eq!(op.outgoing, Outgoing::LocalRefs(1..2));
     assert_eq!((op.temporary, op.write), (Some(Root(6)), Some(Root(1))));
-    let body = project(&sealed, FunctionRef::new(0), CallPolicy::Inline, &cancel)
+    let body = project(&sealed, FunctionRef::new(0), &cancel)
         .unwrap()
         .unwrap();
     let [entry, header, ret, back] = body.blocks.as_slice() else {
@@ -279,10 +279,6 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
         assert!(inputs.contains(&(varying, a)));
         assert!(inputs.contains(&(same_length, b)));
     }
-    let canonical = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
-        .unwrap()
-        .unwrap();
-    assert_eq!(canonical, body);
 }
 
 #[test]
@@ -346,7 +342,7 @@ fn jit_projection_proves_only_indices_below_every_incoming_length() {
     fixture.body(body, vec![]);
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
-    let body = project(&sealed, FunctionRef::new(0), CallPolicy::Inline, &cancel)
+    let body = project(&sealed, FunctionRef::new(0), &cancel)
         .unwrap()
         .unwrap();
     let proofs = Guards::derive(&body, &cancel).unwrap();

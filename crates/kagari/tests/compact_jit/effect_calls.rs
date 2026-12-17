@@ -12,7 +12,7 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{
-    native::jit::{self, CallPolicy},
+    native::jit,
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands},
 };
@@ -344,9 +344,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         // A Runtime-only call would report the same PC without exercising publication.
         for (name, expected) in [("trace_entry", 1), ("trace_parent", 2)] {
             let id = function_ref(&product, name);
-            let body = jit::project(&product, id, CallPolicy::Inline, &cancel)
-                .unwrap()
-                .unwrap();
+            let body = jit::project(&product, id, &cancel).unwrap().unwrap();
             let direct = body
                 .blocks
                 .iter()
@@ -872,8 +870,9 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
         3.25
     );
     assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 41);
-    // The original closure and both equivalent getters can expand together.
-    let entries = warm_inline_call(&mut actor, saved, &cancel, "saved", 41, 3);
+    // Reloadable closure and interface targets retain physical entries.
+    warm_inline_call(&mut actor, saved, &cancel, "saved", 41, 3);
+    let entries = counted_entries(1, 3);
     let before = actor.jit_entries();
     assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 41);
     assert_eq!(actor.jit_entries() - before, entries);
@@ -892,10 +891,7 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
         actor.call_with_cancel(selected, (false,), &cancel).unwrap(),
         19
     );
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 2 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 2));
 
     // The interface box is immutable. Its receiver can change through an alias.
     assert_eq!(actor.call_with_cancel(reread, (true,), &cancel).unwrap(), 0);
@@ -904,10 +900,7 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
         actor.call_with_cancel(reread, (false,), &cancel).unwrap(),
         24
     );
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 3 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 3));
 
     let mut shallow = program.runtime(limits);
     shallow.set_public_jit_entries(true);
@@ -921,7 +914,7 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
     assert_eq!(error.location().unwrap().word_pc(), pc);
     if !EXECUTION_CANCELLATION {
         assert_eq!(shallow.call(selected, (false,)).unwrap(), 19);
-        assert_eq!(shallow.jit_entries(), 2);
+        assert_eq!(shallow.jit_entries(), counted_entries(2, 3));
     }
 
     let publish = |text: &str| {
@@ -1043,7 +1036,12 @@ fn j05_dynamic_and_string_micro_workloads_take_the_jit_path() {
                     | "closure_captured_read"
                     | "closure_captured_cell"
             ) {
-                warm_inline_call(&mut actor, function, &cancel, name, value, entries)
+                warm_inline_call(&mut actor, function, &cancel, name, value, entries);
+                if name == "interface_poly" {
+                    counted_entries(1, entries)
+                } else {
+                    1
+                }
             } else {
                 entries
             };
@@ -1148,7 +1146,9 @@ fn j05_unchanged_source_forms_stage_native_calls_and_hot_effects() {
     ] {
         let function = program.bind::<(), i32>(name).unwrap();
         let entries = if matches!(name, "interface" | "string_calls" | "capture_cell") {
-            warm_inline_call(&mut actor, function, &cancel, name, expected, entries)
+            warm_inline_call(&mut actor, function, &cancel, name, expected, entries);
+            // The installed implementation and the capture are both exact.
+            1
         } else {
             entries
         };

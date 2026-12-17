@@ -274,7 +274,9 @@ impl<'a> Graph<'a> {
             let id = match self.bindings.home(pos) {
                 Some(Home::Scalar(slot)) => u32::from(slot),
                 Some(Home::Root(slot)) => self.bindings.scalar_inputs + u32::from(slot),
-                Some(Home::RootWindow(_)) | None => unreachable!("verified clean entry"),
+                Some(Home::RootWindow(_) | Home::Value(_) | Home::Local(_)) | None => {
+                    unreachable!("verified clean entry")
+                }
             };
             return Input::Definition(id);
         }

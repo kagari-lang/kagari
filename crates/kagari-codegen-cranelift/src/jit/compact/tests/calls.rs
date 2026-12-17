@@ -441,6 +441,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
+                working: Default::default(),
                 applications: Default::default(),
                 local_roots: None,
                 homes: Box::new([0, 1, 2, 3, 0, 0, 0, 0, 0, 3, 0, 3, 1, 0, 3, 1].map(Scalar)),
@@ -837,6 +838,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
+                working: Default::default(),
                 applications: Default::default(),
                 local_roots: None,
                 homes: Box::new([
@@ -1142,6 +1144,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
+                working: Default::default(),
                 applications: Default::default(),
                 local_roots: None,
                 homes: Box::new([0, 1, 2, 2, 2, 0, 2].map(Scalar)),

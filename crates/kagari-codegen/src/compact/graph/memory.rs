@@ -46,10 +46,7 @@ struct Search<'a> {
 
 impl Search<'_> {
     fn identify(&mut self) -> Result<(), Error> {
-        let ty = |id: u32| match self.body.ssa.homes[id as usize] {
-            Home::Root(home) => self.body.refs.get(home as usize),
-            _ => None,
-        };
+        let ty = |id| self.body.root_type(id);
         let n = self.body.ssa.homes.len();
         self.budget.spend(n, n * 4)?;
         self.aliases = (0..n as u32).collect();

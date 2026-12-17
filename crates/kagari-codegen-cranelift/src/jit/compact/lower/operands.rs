@@ -91,7 +91,6 @@ impl BodyLowering<'_> {
     }
 
     fn scalar_bank(&mut self) -> ir::Value {
-        debug_assert!(self.region.is_none());
         let physical = self.physical_scalars();
         if self.out.is_some() {
             return physical;

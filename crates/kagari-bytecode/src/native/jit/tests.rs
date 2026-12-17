@@ -1,6 +1,6 @@
 mod arrays;
 
-use super::{CallPolicy, effect, frame_effect, project};
+use super::{effect, frame_effect, project};
 use crate::{
     evidence::project_evidence,
     program::{
@@ -21,10 +21,7 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_exec::{
-    abi::{
-        native_call::EXECUTION_CANCELLATION,
-        representation::{SlotType, ValueType},
-    },
+    abi::representation::{SlotType, ValueType},
     declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
     exec_types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,
@@ -33,7 +30,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         BlockParams, CallArgs, CallSite, CallTarget, ClosureInputs, Constructor, ConstructorKind,
-        DirectCall, Home, InlineArgs, JitBody, JitInstruction, JitSlot, JumpKind, ScalarCondition,
+        DirectCall, Home, JitBody, JitInstruction, JitSlot, JumpKind, ScalarCondition,
         ScalarOperand, ScalarSnapshot, ScalarTerminator,
     },
     native_import::NativeImport,
@@ -107,23 +104,17 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
     for (target, extent) in [(1, 2), (2, 32770)] {
-        let body = project(
-            &sealed,
-            FunctionRef::new(target),
-            CallPolicy::Canonical,
-            &cancel,
-        )
-        .unwrap()
-        .unwrap();
+        let body = project(&sealed, FunctionRef::new(target), &cancel)
+            .unwrap()
+            .unwrap();
         assert_eq!(body.slots.len() + body.outgoing_scalars, extent);
         assert!(!body.banked());
     }
-    for policy in [CallPolicy::Canonical, CallPolicy::Inline] {
-        let projected = project(&sealed, FunctionRef::new(0), policy, &cancel)
+    {
+        let projected = project(&sealed, FunctionRef::new(0), &cancel)
             .unwrap()
             .unwrap();
         let ops = &projected.blocks[0].instructions;
-        let mut expanded = 0;
         let mut private = 0;
         let args = projected.ssa;
         assert_eq!(args.operands.len(), 2 * 257);
@@ -137,11 +128,6 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
                 first: 2 * i as u32,
             };
             match op {
-                JitInstruction::Inline(site) => {
-                    assert_eq!(site.target, CallTarget::Current(1));
-                    assert_eq!(site.args, InlineArgs::Snapshot(inputs));
-                    expanded += 1;
-                }
                 JitInstruction::Direct(site) => {
                     assert_eq!(site.target, if i == 256 { 2 } else { 1 });
                     assert_eq!(site.pc, i * 4 + 2);
@@ -173,12 +159,7 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
         replaced.dedup();
         assert_eq!(replaced.len(), 257);
         assert_eq!(args.homes.len(), 259);
-        if EXECUTION_CANCELLATION && policy == CallPolicy::Inline {
-            assert!(expanded > 0 && expanded < 256);
-        } else {
-            assert_eq!(expanded, 0);
-        }
-        assert_eq!(expanded + private, 257);
+        assert_eq!(private, 257);
     }
 }
 
@@ -216,7 +197,7 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
 
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
-    let body = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
+    let body = project(&sealed, FunctionRef::new(0), &cancel)
         .unwrap()
         .unwrap();
     assert_eq!(body.outgoing_scalars, 2);
@@ -320,7 +301,7 @@ fn pending_calls_preserve_loop_inputs_and_drop_replaced_destinations() {
     fixture.body(identity, vec![]);
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
-    let projected = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
+    let projected = project(&sealed, FunctionRef::new(0), &cancel)
         .unwrap()
         .unwrap();
     let roots = projected.ssa.local_roots.unwrap().map;
@@ -466,7 +447,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
     assert_eq!(arguments(4), [Root(0), Scalar(0)]);
     assert_eq!(operands.operations[6].reads, [Some(Root(1)), None, None]);
     assert_eq!(arguments(6), [Scalar(0)]);
-    let creator = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
+    let creator = project(&sealed, FunctionRef::new(0), &cancel)
         .unwrap()
         .unwrap();
     assert_eq!((creator.param_count, creator.ref_count), (2, 1));
@@ -573,7 +554,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
             })),
         ]
     );
-    let closure = project(&sealed, FunctionRef::new(1), CallPolicy::Canonical, &cancel)
+    let closure = project(&sealed, FunctionRef::new(1), &cancel)
         .unwrap()
         .unwrap();
     assert_eq!((closure.param_count, closure.ref_count), (2, 1));
@@ -693,7 +674,7 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
     fixture.body(body, vec![]);
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
-    let body = project(&sealed, FunctionRef::new(0), CallPolicy::Inline, &cancel)
+    let body = project(&sealed, FunctionRef::new(0), &cancel)
         .unwrap()
         .unwrap();
     let ScalarTerminator::Select(select) = &body.blocks[0].terminator else {
@@ -833,7 +814,7 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
     fixture.body(body, vec![]);
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
-    let projected = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
+    let projected = project(&sealed, FunctionRef::new(0), &cancel)
         .unwrap()
         .unwrap();
     let args = &projected.ssa;

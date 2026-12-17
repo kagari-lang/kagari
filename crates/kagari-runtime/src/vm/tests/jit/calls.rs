@@ -2,7 +2,7 @@ use std::{cell::Cell, sync::Arc};
 
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_bytecode::{
-    native::jit::{CallPolicy, project},
+    native::jit::project,
     program::{CompactProgram, ModuleRef},
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot},
@@ -400,14 +400,9 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         let old = checked_fixture(true);
         let replacement = checked_fixture(false);
         let expected = |product: &VerifiedCompactProgram, index| {
-            project(
-                product,
-                FunctionRef::new(index),
-                CallPolicy::Inline,
-                &cancel,
-            )
-            .unwrap()
-            .unwrap()
+            project(product, FunctionRef::new(index), &cancel)
+                .unwrap()
+                .unwrap()
         };
         let backend = RetainedCallShim {
             old: expected(&old, CALLER),

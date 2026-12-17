@@ -12,7 +12,6 @@ pub mod exports;
 pub mod heap;
 pub mod host;
 pub mod ids;
-pub mod inline;
 pub mod jit;
 pub mod layout;
 pub mod native_bundle;

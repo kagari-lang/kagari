@@ -875,8 +875,8 @@ A missed optimization can leave execution work on each visit.
 | Aliases and memory order. [MIR memory pass](../crates/kagari-mir/src/passes/memory.rs). P/D | Exact locations reuse proved values. Potential aliasing stores kill affected facts. Calls and suspension are barriers. Compact encodes the operations, losing the dependence relation. [Native regions](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs) check pending stores against later reads again. | Snapshot above 32 facts drops the entire edge summary. Native checks scale with reads times pending writes within a budget. Share affected location classes, require fresh proof after expansion. Readonly access does not exclude mutation via another alias. |
 | Escape and observability. MIR use graph plus observable effects. P/D | Private promotion survives as removed work. The verifier's adjacent, single-read outgoing constructor case is narrower and drops out for an unrelated local array range, even in dead code. | Whole-body scan misses independent lifetimes. A reference slice can preserve use counts and range membership per definition. A value transferred to a host, closure, static, watch or Future requires separate escape and recovery reasoning. |
 | Field and array effects. Typed MIR operation. P/I/D | Exact read, write, element or ordinal survives in a verified opcode. Native field and array operations retain access kind. Generic Effect reduces the operation to PC and scalar carriers. | Runtime can recover the operation by PC at link or callback. Other optimization consumers see a barrier. Retain operand roles until selecting helpers, including temporary writes, aliasable stores and fault order. |
-| Function purity and call effects. [MIR effects](../crates/kagari-mir/src/instruction.rs) and [effect domain](../crates/kagari-exec/src/effects.rs). P/I/D | These are conservative operation effects. No stable general purity summary follows an ordinary function identity through reload. [Restricted inline expressions](../crates/kagari-bytecode/src/verify/inline.rs) prove a subset from executable instructions. | Up to four depth sweeps. A failed proof keeps the call. Summaries of substituted bodies require exact selected dependencies, actual storage bounds and precise trap behavior. Do not infer purity from a signature. |
-| Direct call target. Sema selects an item, MIR closes an instance. S/P/I | The checked target and signature survive. [Substitution](../crates/kagari-bytecode/src/native/jit/substitute.rs) tests the image and calling constraints. Runtime resolves ordinary calls against current implementations. | Keep the exact source body, requested target and selection rule independent. Residual [callbacks](../crates/kagari-runtime/src/vm/jit/call.rs) pay frame and selection work per execution. A retained caller need not target a retained callee. |
+| Function purity and call effects. [MIR effects](../crates/kagari-mir/src/instruction.rs) and [effect domain](../crates/kagari-exec/src/effects.rs). P/I/D | These are conservative operation effects. No stable general purity summary follows an ordinary function identity through reload. [Selected effects](../crates/kagari-codegen/src/compact/graph/memory/effects.rs) follow executable calls under a binding. | Bound analysis per compilation. A failed proof keeps the call. Summaries of substituted bodies require exact selected dependencies, actual storage bounds and precise trap behavior. Do not infer purity from a signature. |
+| Direct call target. Sema selects an item, MIR closes an instance. S/P/I | The checked target and signature survive. [Expansion](../crates/kagari-codegen/src/compact/graph/inline.rs) tests the image and calling constraints. Runtime resolves ordinary calls against current implementations. | Keep the exact source body, requested target and selection rule independent. Residual [callbacks](../crates/kagari-runtime/src/vm/jit/call.rs) pay frame and selection work per execution. A retained caller need not target a retained callee. |
 | Interface and closure targets. Checked contract, verified receiver origin, image candidate set and live tag. P/I/D | Projection groups eligible closures by signature and interface suppliers by interface. An extra entry detects overflow past eight candidates. A single-function projection lacks the image index. | One image scan plus bounded dispatch. Adding an unused matching implementation can defeat specialization. Preserve exact origin where proved. Require guard and fallback for dynamic receivers and old captures. A bounded list cannot silently become exhaustive. |
 | Runtime intervention. MIR requests a semantic operation. [Linked specialization](../crates/kagari-runtime/src/code/compiled.rs) knows the installed implementation. P/I/D | Layout and target may allow a native operation. Authenticated primitives and allocator classes depend on the installation. A reachable unsupported instruction can reject an entire body. | One preparation walk plus any surviving helper on every visit. Distinguish always-required callbacks, guarded native operations and cold repair. Preserve host ownership, borrowing and reentry. No portable assumption about an installed provider. |
 | Allocation, collection, traps, cancellation and suspension. MIR effects and control edges. P/I/D | Compact retains allocation, call, await, trap and taken back-edge sites. Async bodies decline synchronous projection. Allocation success, collection, storage exhaustion, cancellation requests and pending Futures are dynamic. | Keep each continuation kind separate. Charge actual polls and slow paths. A check-free successful path does not remove its miss behavior. A no-allocation fast path can still call or poll. Restrict assumptions to the execution configuration. |
@@ -1092,7 +1092,7 @@ At `911b55711` the new 16- and 17-element literals both exceed
 the [fixed constructor](../crates/kagari-runtime/src/code/compiled.rs)
 limit of twelve input words. Either compiles to one cold effect.
 The difference on the hot path comes from three conflated decisions
-(C, D, G). The [projector](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+(C, D, G). The [projector](../crates/kagari-bytecode/src/native/jit/calls.rs)
 and linker use the caller's maximum for unrelated sites. The
 [planner](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
 uses one surviving cold copy to suppress private suffixes. Both banks
@@ -1400,8 +1400,7 @@ elimination for the Update record within the compiled tick.
 Kagari's [MIR promotion](../crates/kagari-mir/src/passes/memory/constructors/private.rs)
 requires local field-only uses. The constructor in `resolve` ends in
 `ReturnRef`. The caller sees three field reads but no constructor.
-The verified [getter substitution](../crates/kagari-bytecode/src/native/jit/substitute.rs)
-handles the opposite direction. The projected `tick` at PC 12 fully
+Before P0-4 the getter substitution handled the opposite direction. The projected `tick` at PC 12 fully
 expands `resolve`, then asks for a 32-byte slot **after** checked
 arithmetic. The generated arm64 code tests the reservation callback,
 calls it indirectly, writes the header, three fields and a root,
@@ -1666,10 +1665,10 @@ preparation share one native tier. The [JIT](spec/jit.md), [AOT](spec/aot.md),
 | Owner | Facts and lifetime |
 |---|---|
 | MIR | Optimize typed SSA before Compact emission. An ordinary inner call must still select the current implementation when a retained body runs. |
-| Bytecode | Verify source and source-free products independently. Derive bounded [expressions](../crates/kagari-exec/src/inline.rs) and [receiver origins](../crates/kagari-bytecode/src/verify/receiver.rs) on the seal. [Project](../crates/kagari-bytecode/src/native/jit.rs) body slots, unsupported entries, bank operands, access, width, control flow and exact word PCs. No producer can serialize an inline proof or a native address. |
+| Bytecode | Verify source and source-free products independently. Derive [receiver origins](../crates/kagari-bytecode/src/verify/receiver.rs) on the seal. [Project](../crates/kagari-bytecode/src/native/jit.rs) body slots, unsupported entries, bank operands, access, width, control flow and exact word PCs. No producer can serialize an inline proof or a native address. |
 | Runtime | Consume the seal into [prepared functions](../crates/kagari-runtime/src/code.rs), authenticate [installed operations](../crates/kagari-runtime/src/code/compiled.rs) at link and own the actor's leases, roots, admission and fallback. |
-| Exec and Codegen | Define the [projected input and execution ABI](../crates/kagari-exec/src/jit.rs) and the [native compiler boundary](../crates/kagari-codegen/src/compact.rs). [Offline AOT](../crates/kagari-bytecode/src/native/bundle.rs) requests canonical calls. |
-| Cranelift | [Compile](../crates/kagari-codegen-cranelift/src/jit/compact.rs) an immutable batch. A per-caller [plan](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs) selects expansions and machine edges before [lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs). Drop the plan after the body. Final machine bounds, code and immutable [selection data](../crates/kagari-codegen-cranelift/src/jit/compact/column.rs) stay with the image. |
+| Exec and Codegen | Define the [projected input and execution ABI](../crates/kagari-exec/src/jit.rs) and the [native compiler boundary](../crates/kagari-codegen/src/compact.rs). The [working graph](../crates/kagari-codegen/src/compact/graph.rs) owns call expansion and object elimination. [Offline AOT](../crates/kagari-bytecode/src/native/bundle.rs) requests canonical calls. |
+| Cranelift | [Compile](../crates/kagari-codegen-cranelift/src/jit/compact.rs) an immutable batch. A per-caller [plan](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs) maps surviving machine edges before [lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs). Drop the plan after the body. Final machine bounds, code and immutable [selection data](../crates/kagari-codegen-cranelift/src/jit/compact/column.rs) stay with the image. |
 | SDK | Select [preparation policy](../crates/kagari/src/engine/jit.rs). A required entry needs eager validation at link or update. The interpreter, the compiler-free AOT loader and the bounded [ARM64 segment](../crates/kagari-runtime/src/vm/dispatch/arm64.rs) remain independent. |
 
 ### Admission and observable effects
@@ -2268,14 +2267,14 @@ flowchart TD
     S[Checked source] --> M[MIR SSA and bounded passes]
     M --> K[Compact product]
     D[Source-free package or application] --> K
-    K --> V[VerifiedCompactProgram and InlineTarget]
-    V --> P[PreparedFunc and VM InlineAction]
+    K --> V[VerifiedCompactProgram and typed frame layouts]
+    V --> P[PreparedFunc and ordinary VM calls]
     V --> J[JitBody projections]
     P --> L[Link installed operations in place]
     J --> L
-    L --> B[Temporary call plans, root copies and entry obligations]
-    B --> F[CLIF with scalar and root SSA, guarded expansions and recovery edges]
-    F --> C[Bounded SSA proofs, selective optimization and native image]
+    L --> B[Shared SSA proofs, expansion and escape analysis]
+    B --> F[Machine call plans, root copies and entry obligations]
+    F --> C[Target IR and native image]
     P --> I[Portable VM with bounded ARM64 segments]
     I --> R[Runtime admission, roots and version selection]
     C --> R
@@ -2290,7 +2289,7 @@ do not need native preparation.
 | Fact or representation | Owner and lifetime | Boundary to keep |
 | --- | --- | --- |
 | [Verified MIR](../crates/kagari-mir/src/passes.rs) | Compiler, one checked transformation sequence | Existing promotion, memory, CSE and loop passes can use permanent local proofs. Reverify results and preserve source and update obligations. |
-| [InlineTarget](../crates/kagari-bytecode/src/verify/inline.rs) | Verifier, exact sealed product | One checked expression plus nesting information serves two consumers. A new implementation can invalidate the choice of callee. |
+| [Graph](../crates/kagari-codegen/src/compact/graph.rs) | Codegen, one compilation | Keep mutable SSA and call proofs local. A new implementation can invalidate the choice of callee. |
 | [PreparedFunc](../crates/kagari-runtime/src/code.rs) and [JitBody](../crates/kagari-exec/src/jit.rs) | Runtime installation, selected code image | VM actions and native projections have different consumers. Installed provider identity and layout belong at link. Do not push backend policy into the wire format. |
 | [JitBanks and Scratch](architecture/runtime/calls.md#same-image-machine-calls) | Running activation and suspended native parents | Publish loop copies before any observer. Preserve fault PCs and completed effects. Reborrow banks after successful helpers. |
 | [CLIF](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs) | Backend, one compilation | Choose instructions, registers and cold paths from supplied proofs. No type resolution or independent reload policy. |
@@ -2330,7 +2329,7 @@ fast-call capacity and withholds several hooks. [Inline admission](../crates/kag
 sends the helper to the original call. The separate canonical probe
 recorded 5,001 JIT frames and zero VM/AOT in every helper case. Using that
 probe for timing would hide the difference. Cancellation also changes
-[projection](../crates/kagari-bytecode/src/native/jit/substitute.rs) and
+[projection](../crates/kagari-bytecode/src/native/jit/calls.rs) and
 link specialization, so its cost cannot be assigned entirely to polling.
 
 **Actual access.** A separate scoped package uses the same signature for

@@ -254,6 +254,9 @@ impl Walk<'_> {
                     let id = canonical(&mut self.entries, group[0].1) as usize;
                     match self.graph.homes[id] {
                         Home::Scalar(slot) => Home::Scalar(slot),
+                        Home::Local(_) | Home::Value(_) => {
+                            unreachable!("projection has no temporaries")
+                        }
                         // A representative declaration supplies the type,
                         // not a location from which to reload this root.
                         Home::Root(slot) | Home::RootWindow(slot) => Home::RootWindow(slot),

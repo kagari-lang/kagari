@@ -1,10 +1,7 @@
 use super::{AotBuild, AotError, Export, Product};
 use crate::aot::TestDirectory;
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{
-    artifact::CompactArtifact,
-    native::jit::{CallPolicy, project_image},
-};
+use kagari_bytecode::{artifact::CompactArtifact, native::jit::project_image};
 use kagari_codegen::object::{NativeObjectProduct, ObjectBody};
 use kagari_codegen_llvm::{Unsupported, emit_ir};
 use kagari_exec::native_bundle::IMAGE_FILE;
@@ -19,7 +16,7 @@ impl AotBuild {
         cancel: &CancellationToken,
     ) -> Self {
         let program = artifact.program();
-        let mut bodies = project_image(program, CallPolicy::Canonical, cancel).unwrap();
+        let mut bodies = project_image(program, cancel).unwrap();
         for (function, body) in program.program().functions.iter().zip(&mut bodies) {
             if let Some(name) = function.identity.declaration.name()
                 && omitted.contains(&name)

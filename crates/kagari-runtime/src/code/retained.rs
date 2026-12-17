@@ -12,7 +12,10 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
-    jit::{JitBody, JitEntry, JitInstruction, LeafExport, ScalarTerminator},
+    jit::{
+        CallTarget, ConstructorKind, JitBody, JitEntry, JitInstruction, LeafExport,
+        ScalarTerminator,
+    },
 };
 use std::sync::{Arc, Weak};
 
@@ -185,10 +188,19 @@ fn ordinary_slots(
                     };
                     calls.push(slot);
                 }
+                JitInstruction::Call(site) => {
+                    if let CallTarget::Interface { implementation, .. } = &mut site.target {
+                        *implementation = None;
+                    }
+                }
+                JitInstruction::Construct(site)
+                    if matches!(site.kind, ConstructorKind::Closure(_)) =>
+                {
+                    return Ok(None);
+                }
                 // Even an empty arm list can carry a signature ID
                 // meaningful only in the defining image.
                 JitInstruction::Dispatch(_)
-                | JitInstruction::Inline(_)
                 | JitInstruction::Primitive { .. }
                 | JitInstruction::Allocate(_) => return Ok(None),
                 _ => {}

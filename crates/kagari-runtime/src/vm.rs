@@ -592,6 +592,7 @@ enum FaultOrigin {
     /// the scalar child's instruction until the execution boundary exits.
     PrivateScalar {
         body: BodyIndex,
+        offset: u32,
         word: u32,
     },
 }
@@ -948,9 +949,13 @@ impl<'a> Execution<'a> {
                 let origin_pc = body.record(frame.pc).next_pc(pc) - 1;
                 Location::at(image, frame.body, pc, origin_pc, frame.tail_calls_elided())
             }
-            FaultOrigin::PrivateScalar { body, word } => {
-                Location::at(&self.image.code, body, word as usize, word as usize, false)
-            }
+            FaultOrigin::PrivateScalar { body, word, offset } => Location::at(
+                &self.image.code,
+                body,
+                word as usize,
+                (word + offset) as usize,
+                false,
+            ),
         })
     }
 }

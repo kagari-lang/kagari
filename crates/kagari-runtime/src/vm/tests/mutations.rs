@@ -1,5 +1,4 @@
 use crate::vm::FaultOrigin;
-use kagari_bytecode::verify::inline::InlineTarget;
 use kagari_mir::passes::OptLevel;
 use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
 
@@ -332,10 +331,6 @@ fn conditional_call_checks_storage_after_the_store_and_reports_the_failing_leaf(
     let call_pc = pc(calculate.0, Opcode::CallDirect);
     let nested_pc = pc(next.0, Opcode::CallDirect);
     let add_pc = pc(increment.0, Opcode::AddI32Imm);
-    assert!(matches!(
-        product.inline_target(next.0),
-        Some(InlineTarget::Scalar { depth: 2, .. })
-    ));
     let divide_pc = pc(divide.0, Opcode::NumericBinary);
     let image = StagedProgram::link(product, &cancel).unwrap();
     let [item, count, calculate, divide, increment, next] =
@@ -380,8 +375,7 @@ fn conditional_call_checks_storage_after_the_store_and_reports_the_failing_leaf(
         (full, max, increment, add_pc, "x + 1", 7),
         (full, u64::MAX, divide, divide_pc, "x / y", 8),
     ] {
-        // Observation forces ordinary calls on the successful arithmetic path.
-        // Checked arithmetic faults require replay even without observation.
+        // Observation reports only admitted frames, even on a failed call.
         vm.limits.bytes = bytes;
         if x == 1 {
             vm.start_backend_observation();
@@ -423,16 +417,15 @@ fn terminal_store_commits_only_after_admission_and_survives_a_later_fault() {
     );
     let target = reference(&mut vm, item, &[Argument::Scalar(0)]);
     let args = |x| [Argument::Ref(&target), Argument::Scalar(x)];
-    // Substituted stores, an untaken conditional and a checked add need no child.
-    vm.limits.bytes = entry_bytes(&vm.active, write);
     assert!(matches!(
         vm.run(write, &args(7), &cancel),
         Ok(Value::Scalar(8))
     ));
     assert_eq!(field(&mut vm, inspect, &target), 130);
+    vm.limits.bytes = entry_bytes(&vm.active, write);
     vm.start_backend_observation();
     let Err(denied) = vm.run(write, &args(9), &cancel) else {
-        panic!("observing the setter requires storage for another frame")
+        panic!("the setter requires storage for another frame")
     };
     assert_eq!(vm.take_backend_observation().unwrap().interpreted, 1);
     assert!(matches!(denied.fault, Fault::StackOverflow));
@@ -442,9 +435,9 @@ fn terminal_store_commits_only_after_admission_and_survives_a_later_fault() {
         "assign(target, value)"
     );
     assert_idle(vm.dedicated.as_ref().unwrap());
+    vm.limits = RuntimeLimits::default();
     assert_eq!(field(&mut vm, count, &target), 7);
 
-    vm.limits = RuntimeLimits::default();
     let Err(failed) = vm.run(write, &args(i32::MAX as u64), &cancel) else {
         panic!("the increment must overflow")
     };

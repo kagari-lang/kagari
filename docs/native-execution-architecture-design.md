@@ -536,12 +536,11 @@ callbacks. Recheck proofs on adoption if a selected implementation changes.
 Reuse [existing MIR constructor elimination](../crates/kagari-mir/src/passes/memory/constructors.rs)
 first. Then handle new local objects exposed by inlining, especially
 iterators and wrappers. Defer a general connection graph until escapes in
-real workloads justify it. Preserve the [interpreter consumer](../crates/kagari-runtime/src/vm/call.rs)
-of `InlineAction` until its replacement is proven.
+real workloads justify it. P0-4 retired the VM micro-evaluator. Preserve
+the canonical [frame handoff](../crates/kagari-runtime/src/vm/call.rs).
 
-For Cranelift 0.137.1, compare global Speed independently of
-[custom exit ordering and range folding](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs),
-which it currently bypasses. [Pure e-graph loads](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/inst_predicates.rs#L45-L57)
+For Cranelift 0.137.1, measure target optimization independently
+of the shared proofs. [Pure e-graph loads](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/inst_predicates.rs#L45-L57)
 require `readonly`, `notrap` and `can_move`. Prove speculative movement
 separately. A load safe only after an index or representation guard must
 stay dominated by that guard.
@@ -1244,7 +1243,7 @@ in ms. Ratios are the median and range of within-pair ratios.
 The rare scalar probe now reads every argument and checks the first leaf.
 Nine locals move the boundary to 23/24. At 25, 26 and 64 all three
 already take the slow route (145.94, 145.37 and 146.11 ms). The
-[projection](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+[projection](../crates/kagari-bytecode/src/native/jit/calls.rs)
 compares locals plus maximum outgoing scalars to the 32-word stage when
 choosing a recursive target. Increasing an untaken arm from 26 to 27
 removed all 1,092,163 private entries in the cold invocation. The recursive
@@ -1346,7 +1345,7 @@ updates and final deployment remain unverified.
 [CallSite](../crates/kagari-exec/src/jit.rs) retains the binding, word PC,
 evaluated window and exact destination in both canonical and eager input.
 A current function, retained helper, module import, live closure and
-interface contract name different owners. [Selection](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+interface contract name different owners. [Selection](../crates/kagari-bytecode/src/native/jit/calls.rs)
 now consumes that information directly. The linker still resolves the
 installed slot. Only actual expression copies spend expression budget.
 Dynamic alternatives have their own bound. A shared machine edge spends
@@ -1564,7 +1563,7 @@ actual typed arguments and continuations. NA02 owns removing the common
 physical signature and separating diagnostics. The remaining gap needs
 controls for failure delivery, argument placement and counting.
 
-The [two-level machine test](../crates/kagari-codegen-cranelift/src/jit/compact/tests/substitute.rs)
+The [two-level machine test](../crates/kagari-codegen-cranelift/src/jit/compact/tests/bindings.rs)
 overwrites each argument after staging, checks untouched spare PC storage
 on success and both pending PCs plus the exact overflow on failure.
 It passed with and without cancellation. Three further Cranelift cases
@@ -1924,7 +1923,7 @@ spill when required. Keep the original PC for diagnostics and the
 physical base for recovery. A U16 count is exact by the verified
 bank bound. The verifier also bounds the sum of input counts.
 
-[Expansion and direct calls](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+[Expansion and direct calls](../crates/kagari-bytecode/src/native/jit/calls.rs)
 now share the same complete-copy decision. Writing position 1 before
 position 0 does not change declaration order. Overwrites, intervening
 instructions and partial groups still require the evaluated values.
@@ -2156,7 +2155,7 @@ scalar call but lacks this tree and its GC. Use the matched tree
 pair for route attribution.
 
 **From scratch.** Keep original targets through placement. Both
-[projections](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+[projections](../crates/kagari-bytecode/src/native/jit/calls.rs)
 carry surviving exact synchronous candidates, including across a
 32,770-word demand that the current credit lanes cannot encode.
 Keep the checked user input order distinct from any capture prefix.
@@ -3184,7 +3183,7 @@ ancestry and native PC maps remain NA03 work.
 before declaring machine targets. Join the actual nested effects.
 A surviving call, partial path, managed miss or enabled poll
 still requires recoverable state. For a complete scalar expansion
-execute even the instructions before an explicit trap. The [cold exit](../crates/kagari-codegen-cranelift/src/jit/compact/lower/region.rs)
+execute even the instructions before an explicit trap. The former cold exit
 restores the physical caller's roots. Carry the innermost body
 and word with the nearest physical call PC, including through
 an unframed parent and through the public adapter. Rebuild native
@@ -3194,7 +3193,7 @@ A wrapper with only its own space now reports overflow at the
 expanded add, with one native entry. Observation still fails
 admission at the call. The poll-aware miss still owns its poll and
 needs storage. Three SDK assertions expecting replay were changed
-after reproducing these distinctions. The [two-machine-edge test](../crates/kagari-codegen-cranelift/src/jit/compact/tests/substitute.rs)
+after reproducing these distinctions. The [two-machine-edge test](../crates/kagari-codegen-cranelift/src/jit/compact/tests/bindings.rs)
 now distinguishes faults in body 2 word 13 and expanded body 3 word
 21 at parent word 8. Public admission of body 2 instead preserves
 call word 14. The wide pending Unit test now also reports body 6
@@ -3537,7 +3536,7 @@ From scratch keep a sparse parent chain in the defining image.
 [Go 1.27.3](https://github.com/golang/go/blob/go1.27.3/src/runtime/symtabinl.go#L12-L46)
 walks from a PC to the inline tree via parent PCs. Kagari already
 has verified body indices and parent call words. Carry these through
-[expansion](../crates/kagari-codegen-cranelift/src/jit/compact/lower/region.rs)
+[expansion](../crates/kagari-codegen/src/compact/graph/inline/splice.rs)
 and label only terminal guards and their cold exits. A replay miss
 still belongs to the original uncommitted call. Use local
 [Cranelift 0.137.1 source labels](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/ir/sourceloc.rs#L8-L18)
@@ -3613,7 +3612,7 @@ Hand Cranelift 0.137.1 `speed_and_size` with a prebound address,
 the same two-word return, status check and checked sum took 4.72 µs
 in one warm run (4,096 calls per sample, same warmups and samples).
 It returns a sentinel on error and omits SDK setup. Its Arm64 loop
-passed the object in x1. The old [projection](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+passed the object in x1. The old [projection](../crates/kagari-bytecode/src/native/jit/calls.rs)
 substituted a getter before linking. The cold CLIF edge stored the
 object in Scratch and called Runtime at word 6 on every retained
 iteration (blr at 0xd8). Keep producer forwarding when it contributes
@@ -4778,7 +4777,7 @@ the common getter and prevented expansion through the closure.
 Ordinary entry counts alone hide both surviving machine calls.
 
 **From scratch** keep the exact operation and intersect its guarantees
-across suppliers. [Projection](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+across suppliers. [Projection](../crates/kagari-bytecode/src/native/jit/calls.rs)
 now merges mutability for scalar struct reads before comparing the
 entire plans. `reread(false)` must see the alias write from 7 to 31
 and return 24. A change of ordinal on reload still breaks agreement.
@@ -5072,7 +5071,7 @@ chain and layout with subsequent effect changes. The collection image
 shrank from 142,356 to 141,252 bytes. vec_iter still has replay edges
 through check_read and check_revision and a material cursor.
 
-**Local checks.** Strengthened the [staged Buffer case](../crates/kagari-codegen-cranelift/src/jit/compact/tests/substitute.rs)
+**Local checks.** Strengthened the [staged Buffer case](../crates/kagari-codegen-cranelift/src/jit/compact/tests/bindings.rs)
 with current and retained entries. Index 2^32 + 1 traps at word three
 without preparing a call on current code. Retained code transfers all
 bits. Only success retires the high root. Backend origin, substitution,
@@ -5196,7 +5195,7 @@ of accounting for every read. OpenJDK 17.0.7+7 C2 separates
 [escape and replacement](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/escape.cpp#L227-L302)
 and [records fields at safepoints](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/macro.cpp#L680-L810).
 Kagari has no reconstruction of an object at a collecting transfer.
-The [shared analysis](../crates/kagari-codegen/src/compact/objects.rs)
+The [shared analysis](../crates/kagari-codegen/src/compact/graph/escape.rs)
 intersects original live runs with remaining transfer points. A
 single-writer result may feed exact field operations and unchanged
 inputs of complete terminal expansions. Reject any unaccounted use,
@@ -5437,7 +5436,7 @@ been selected. Moving one write from advance to add_sample reproduced
 a quota failure at make_meter with 48 bytes.
 
 **From scratch** follow the exact arguments of complete expansions.
-[Shared replacement](../crates/kagari-codegen/src/compact/objects.rs)
+[Shared replacement](../crates/kagari-codegen/src/compact/graph/escape.rs)
 accounts for each original read through an unchanged parameter until
 it reaches a field. The selected graph bounds this walk. One unaccounted
 use, including a nested identity comparison, retains the object. The
@@ -5823,16 +5822,9 @@ the repeated terminal store classification at VM link and projection.
 
 ### NA05 shared terminal store classification
 
-**Decision.** From scratch classify a complete setter once at verification.
-For `store(c, n)` the VM used to inspect the instruction pair at link and
-the native projector inspected it again at each eligible call. Both now
-consume [the same body summary](../crates/kagari-bytecode/src/verify/inline.rs).
-A store cannot seed a nested scalar expression, another analysis sweep or
-a field reuse proof. The caller still selects the current body and admits
-the call before writing. Native projection still binds field layout and
-requires an ordinary entry without a prefix. The VM's partial conditional
-exit uses relocated branches and makes no whole-body effect claim.
-It remains local to VM preparation. There is no new wire data.
+**Superseded by P0-4.** The VM admits the setter call. The shared
+inliner can expose its original store. A later trap preserves that
+store, and storage denial on the physical path precedes it.
 
 **Checks.** Compiler wire round trip with private getter, VM storage
 denial, observed execution, conditional exit, committed mutation and fault
@@ -6505,8 +6497,8 @@ retained entry costs, platform checks and final scorecard remain open.
 | [Tiered JIT](#na05-p0-tiered-jit-publication) | Incremental publication and bounded scheduling implemented. Measured queue pressure, executable mappings and mixed execution separately. |
 | [NA05-A](#na05-a-nonallocating-enum-construction) | Isolated Host eligibility and added linked enum execution. Track the boxed control and JSON build sensitivity under E. |
 | [NA05-B](#na05-b-mir-value-and-loop-simplification) | Pruned proven dead edges before promotion. Added scalar reuse, comparison normalization, return reconstruction and loop controls. |
-| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). **Resume at [P0-4](#na05-p0-mid-end-ssa-and-specialization-consolidation)** (Option A+, one type-driven VM layout, immediate retirement per step), then migrate [Route B](#na05-c-concrete-iterator-types-through-adapters). |
-| [NA05-D](#na05-d-guarded-vm-inlining) | Adopted guarded scalar choices. Defer general VM inlining. |
+| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). **Resume at [P0-5](#na05-p0-mid-end-ssa-and-specialization-consolidation)** (Option A+, one type-driven VM layout, immediate retirement per step), then migrate [Route B](#na05-c-concrete-iterator-types-through-adapters). |
+| [NA05-D](#na05-d-guarded-vm-inlining) | Retired at P0-4 under Option A+. |
 | [NA05-E](#na05-e-workload-and-regression-acceptance) | Ran the checked screen. Adopted hash hit changes, retained string materialization and rejected the loop-only division filter. |
 
 Apply the [fast path review](#na05-fast-path-review) within A–E.
@@ -6586,13 +6578,10 @@ concurrent builds or tracing. Keep historical Windows results separate.
    Indistinguishable loops still depend on placement under pressure.
 7. **P0 — [shared native SSA](#na05-p0-mid-end-ssa-and-specialization-consolidation).**
    The P0-1 and P0-2 review is closed. P0-3 retired the separate solvers.
-   P0-2A installed typed VM frames. Resume at P0-4. Deliver the checked working
-   graph + explicit poll/observation decoupling, layout separation + canonical
-   VM cleanup, shared proofs, shared inliner/SROA, and shared representation
-   lowering + 2-ABI convergence—retiring each superseded specialization
-   immediately inside its owning step instead of deferring cleanup to a
-   separate tail phase. Keep the earlier surviving-call, tiering and binding
-   controls throughout.
+   P0-2A installed typed VM frames. P0-4 retired the VM evaluator and
+   moved expansion, virtual fields and materialization to shared SSA.
+   Resume at P0-5. Consolidate representation lowering and the two calling
+   conventions. Keep the surviving-call, tiering and binding controls.
 8. **P2b — [Iterator Route B](#na05-c-concrete-iterator-types-through-adapters) and W2.**
    P0-2 covers the former P2a layout work. Before cutover record current
    RangeCursor and collection costs, generic instances, words and KBC size.
@@ -6689,7 +6678,7 @@ concurrent builds or tracing. Keep historical Windows results separate.
 
 #### NA05 P0 mid-end SSA and specialization consolidation
 
-**Resume at P0-4 (Option A+, 2026-12-18).** The audit at `00a7a4fc7`
+**Resume at P0-5 (Option A+, 2026-12-18).** The audit at `00a7a4fc7`
 found >7,000 LOC of repeated inference, single-benchmark matchers, dual
 backend lowering and Runtime fast-path duplication. Follow two binding rules
 throughout `P0-1`–`P0-5`:
@@ -6700,7 +6689,7 @@ throughout `P0-1`–`P0-5`:
 2. **Option A+ keeps a single type-driven VM layout.** One logical
    value may occupy several words. P0-2 removed interpreter group
    instructions, split call paths and duplicate executable bodies. Keep
-   those deletions and retire interpreter `InlineAction` at P0-4. Select
+   those deletions and the P0-4 retirement of `InlineAction`. Select
    one VM layout per exact application and environment, independently
    of native transport and heap storage. Use checked boundary conversions
    on a version mismatch. Preserve the public C entry. Retire each
@@ -7241,20 +7230,138 @@ with 14 affected transfer probes repeated after final changes. The four
 repository checks passed. Workspace tests and other platforms remain CI
 work.
 
-**P0-4 — Shared inliner + escape/SROA & retire bespoke matchers and interpreter `InlineAction`.**
-Migrate target selection, cost-bounded mid-end inlining (including bounded
-self-recursion), escape analysis, scalar replacement and guarded allocation
-sinking onto the shared graph, rerunning P0-3 on changed regions. Preserve
-observable identity, allocation-failure order, side effects and fault order.
-Compare expansion on and off, both [recurrences](#na05-fast-path-review), W5
-hits/misses, CD and an independent game workload.
-**Immediately retire inside P0-4** once matched controls pass:
-[recursion.rs](../crates/kagari-codegen-cranelift/src/jit/compact/lower/recursion.rs),
-[objects/guard.rs](../crates/kagari-codegen/src/compact/objects/guard.rs),
-`plan/placement.rs`, `direct/placement.rs`, `InlineLoop`, Cranelift's
-overlapping `plan.rs`/`region.rs` machinery, `ScalarExpr`, `Field.prior`, and
-(per **Option A+**) `verify/inline.rs` + interpreter
-[code/inline.rs](../crates/kagari-runtime/src/code/inline.rs) (`InlineAction`).
+**P0-4 — Expansion, escape and allocation sinking (2026-12-18).**
+The [working graph](../crates/kagari-codegen/src/compact/graph.rs)
+owns one candidate per wire body. The [inliner](../crates/kagari-codegen/src/compact/graph/inline.rs)
+uses the canonical batch for every expansion. A unique closing definition
+through copies or an exact supplier can expose a callee after a factory
+returns. Dynamic joins keep ordinary dispatch. Rank loop sites and
+aggregate inputs before smaller costs. Bound depth at four, recursive
+unfolding at two levels, and total growth at 256 by default. Charge
+snapshots, edges, joins, temporary bytes and analysis work separately.
+Discard an unsupported edit. Missing targets and rebindable calls keep
+their original operator. A current-only proof retains the original
+body for the general entry.
+
+[Go 1.25.5](https://github.com/golang/go/blob/go1.25.5/src/cmd/compile/internal/inline/inl.go#L169-L266)
+bounds inline work by traversing the callee.
+[Rust 1.91](https://github.com/rust-lang/rust/blob/1.91.0/compiler/rustc_mir_transform/src/inline.rs#L1104-L1158)
+remaps MIR blocks, locals and source scopes when cloning a call.
+Kagari [splits the caller](../crates/kagari-codegen/src/compact/graph/inline/splice.rs)
+and connects every normal exit with typed join arguments. Keep the
+actual Compact word, caller chain and independent arguments for each
+scope. Native cancellation keeps call and latch polls, including the
+distinct increment and taken-edge origins for a fused loop. Retire a
+staged window only on successful return. A nested terminal failure
+can unwind a private scope. A collecting operation needs a physical
+frame and publishable live roots. Verify these conditions after edits.
+
+[Graal VM 25.0.1](https://github.com/oracle/graal/blob/vm-25.0.1/compiler/src/jdk.graal.compiler/src/jdk/graal/compiler/virtual/phases/ea/PartialEscapeClosure.java#L630-L643)
+tracks virtual state and limits [merge work](https://github.com/oracle/graal/blob/vm-25.0.1/compiler/src/jdk.graal.compiler/src/jdk/graal/compiler/virtual/phases/ea/PartialEscapeClosure.java#L1210-L1247).
+Kagari has no deoptimization snapshots. Follow one [fresh identity](../crates/kagari-codegen/src/compact/graph/escape.rs)
+through copies. Initialize fields in argument order, replace reads and
+writes with SSA definitions, and carry independently mutable fields
+around loops. Keep separate object identities physical at joins. Reject
+Host checks, unresolved uses and unpublished roots across collection.
+Recompute flow, intervals and guards on the changed body. Field reuse
+and loop motion use the resulting graph and selected call effects.
+
+For example, the [index](../benchmarks/tests/fixtures/jit-keys.kgr)
+can test two coordinates before storing a key in two places. A
+[total prefix](../crates/kagari-codegen/src/compact/graph/inline/prefix.rs)
+can bypass the consumer only under its frame check and only if an
+[allocation moves](../crates/kagari-codegen/src/compact/graph/escape/sink.rs)
+to the corresponding residual path. On rejection the graph runs the
+matching polls and clears the unused physical home. On acceptance
+the original producer and consumer own the allocation, publication,
+identity, collection, faults and polls. Evaluated arguments are reused.
+This conservative scheme can repeat total field reads and arithmetic.
+It cannot cross a write, fault, observable call or another allocation.
+
+**Deletion.** Removed the verifier expression builder, `ScalarExpr`,
+`InlineAction`, interpreter action dispatch and conditional exits. The
+VM admits each ordinary child. Removed the old projection substitution
+pass, object/guard proofs, Cranelift selection, placement, speculative
+region emitter, recursion worker, `InlineLoop` and specialized field and
+guard entries. P0-3 already removed `Field.prior`. No equivalent VM
+instructions or private argument conventions replace them.
+
+**Matched controls.** Same Apple M1 Max, Rust 1.100.0, Cranelift 0.137.1,
+default Cargo release parallelism, `jit-call-controls`, warm file cache,
+checked arithmetic, default GC. Compare `af800cc6c` (A+), P0-4 with
+`KAGARI_JIT_NO_INLINE=1`, and P0-4 ordinary. Release worker SHA-256
+`881f592b4165ff006bd7f0f3e7fd90f1efc44e964fc4821a1c919d6586cc5c57`.
+Four serial fresh processes per arm in varying order. Medians of process
+medians. [jit-calls](../benchmarks/README.md#surviving-jit-calls) used
+the same stripped public functions, six warmups and eleven samples.
+The [two recurrences](#na05-fast-path-review) expose the recursive body
+directly as the public entry. Times in µs, link includes eager JIT
+after verification, text in bytes. Counts include the outer entry from
+a separate `jit-dump` build.
+
+| Input | A+ warm | Off warm | On warm | Off/on link | Off/on text | Off/on entries |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib(23) | 72.99 | 524.35 | 269.65 | 935/3592 | 1080/4232 | 92735/30965 |
+| leaves(32) | 11.09 | 70.00 | 34.88 | 939/3545 | 1088/4264 | 11683/4247 |
+| keys(50003) | 266.51 | 559.66 | 234.53 | 2901/4293 | 3660/4504 | 150010/25001 |
+| keys(-50003) | 134.54 | 514.65 | 101.13 | 2835/4227 | 3660/4504 | 150010/1 |
+
+The recursive expansions still admit each surviving call and preserve
+checked operations and status edges in the copies. They cost more text
+and preparation than the retired scalar tree worker. The general policy
+cuts execution time relative to off on both inputs. Verification took
+139–159 µs for the recurrences and 385–428 µs for keys. Mixed keys
+used 62,506/25,003 objects off/on. All rejected used 50,006/3. Only
+original constructors needed Runtime. In the [game tick](../benchmarks/examples/game_tick/main.rs)
+`jit 2 512 2000 42` all scores and final states matched Rust. Discard
+200 ticks. A+/off/on medians were 12.10/12.19/5.75 µs per pair, with
+load and bind 10.41/10.47/11.38 ms. Full-size `awfy jit full 3 7 10`
+gave List 44.08/48.53/43.99 and CD 60.76/84.68/70.69 ms.
+
+CD still makes physical calls to twelve coordinate factories and eight
+recursive sites. The expanded predicate spans 39 blocks at approximately
+194 growth units. Copying it at eight consumers exceeds the shared
+budget. The [previous field ABI](native-runtime-workloads-plan.md#w5-guarded-direct-arguments-2026-12-17)
+could pass those coordinates to a different signature. Do not restore it.
+With inlining off/on a checked metrics run reported 26,427,580/6,496,468
+private calls, 3,337,072/3,282,844 allocations and 664/654 collections.
+Under a 4096 B heap mixed keys still had 62,506/25,003 objects and
+505/201 collections. This leaves observable space and execution costs
+for workloads with repeated large predicates.
+
+The P0-1 light screen (two warmups, three samples per full input)
+remained fully native on all 14 JIT cases. With expansion disabled,
+direct took 62.17 µs against called CLIF 46.59 µs. Eager installation
+of the shared call fixture took 22.36 ms with expansion and 19.48 ms
+without. The retained and fresh handler took 4439/4186 ns (1.060×).
+Plain before-update 5000-call loops took 2480/5174 ns with cancellation
+off/on. Remaining physical cancellation exclusions are P0-5 work.
+
+Four paired stripped VM controls against the P0-1 input worker with
+its original multiword paths gave direct 2.700×, pairs 1.963×, tuples
+2.327× and mixed 2.587×. The P0-2 single-word reference was
+1.037/1.330/1.977/1.748×. The VM now admits 50,004 or 150,010 frames
+including the outer call, even for tiny helpers. Verification and
+link medians were 7.12–7.16 and 1.30–1.31 ms. At 101 and 50,003
+iterations there were zero allocations (one 16 B player for mixed),
+including with the exact heap allowance. The separate dynamic array
+control allocated 1000 arrays and took 7–8 collections at 4096 B.
+The direct VM regression thus includes the newly mandatory handoff
+and return. Keep typed frames and the retirement of the evaluator.
+
+**Local coverage.** Shared graph, authenticated projection, compiler
+field checks, VM mutations, nested cancellation, actual JIT in default,
+cancellable and counted modes, stripped input, async retained reads
+and the existing LLVM IR, execution and cross-link samples. All 112
+[call probes](../benchmarks/tools/jit_calls.py) checked their requested
+routes. Known forwarded captures now eliminate storage. Joined closures
+and a mutable captured cell returned by a factory keep the dynamic
+call. The disabled-inline arm requires the ordinary machine calls.
+Both cancellation builds passed 26 Cranelift checks, 76 SDK checks
+and 22 LLVM samples each. Structure, formatting, workspace Clippy and
+diff checks passed. Across Rust and Python sources, including tests,
+this step removed 2,669 net lines. Full workspace tests and other
+operating systems remain CI scope.
 
 **P0-5 — Share representation lowering, converge to 2 ABIs & finish gate/table cleanup.**
 Share lowering of surviving enum operations, unified indexed accesses
@@ -7585,7 +7692,7 @@ one instruction. Kagari can use verified operations and activation state.
 [Branch fusion](../crates/kagari-compiler/src/bytecode/compact_emit/fusion/branches.rs)
 turns `n <= 1` into an inverted register comparison against 1. Both
 `n < 2` and `2 > n` use `JumpIfLtI32Imm`. [Projection](../crates/kagari-bytecode/src/native/jit.rs)
-preserves the distinction. The [Cranelift worker](../crates/kagari-codegen-cranelift/src/jit/compact/lower/recursion.rs)
+preserves the distinction. The former Cranelift worker
 requires an empty entry and a right-hand immediate. For `n <= 1`, Compact
 and NativeSsa retain the definition of 1, the operands and the branch
 polarity. Together they still prove the base case `!(1 < n)`. The worker's
@@ -7615,7 +7722,7 @@ decrease, overflow, stack and cancellation requirements. [HotSpot 25 C2](https:/
 limits recursive inline depth. Kagari additionally needs its proof before
 omitting managed frames.
 
-**NA05-E decision on the private worker.** Compare the worker against
+**Former private worker control, resolved in P0-4.** Compare the worker against
 ordinary recursive calls with the same range facts and general inlining
 budget. Measure surviving calls, warm time, preparation and text size on
 both recurrences above. Retain the worker only for a repeatable benefit
@@ -7629,15 +7736,11 @@ controls and E for the measured selector decision.
 
 - C/D should test an independent instruction between field reads and an
   equivalent guard with reversed arms. [Field reuse](../crates/kagari-codegen/src/compact/graph/memory.rs)
-  now uses dominance and selected call effects. The [VM conditional exit](../crates/kagari-runtime/src/code/control.rs)
-  matches a four-record prefix. Prefer reuse from verified effects and
-  reaching values. A partial exit proves nothing about the other arm.
-- E varied a cold division or call and a second loop helper.
-  [E-graph selection](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs)
-  can reject a whole function on a division or remainder.
-  [InlineLoop](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
-  isolates recovery for one scalar substitution. Measure warm execution,
-  preparation and growth before changing these [cost controls](jit-v2-architecture-design.md#selective-cranelift-optimization).
+  now uses dominance and selected call effects. P0-4 retired the
+  VM conditional exit and the dedicated loop expansion route.
+- E varied a cold division or call and a second loop helper. Measure
+  warm execution, preparation and growth before changing the shared
+  [expansion budget](#na05-p0-mid-end-ssa-and-specialization-consolidation).
 - Keep representation-based enum storage, [shared bounds proofs](../crates/kagari-codegen/src/compact/guards.rs)
   consumed by [LLVM](../crates/kagari-codegen-llvm/src/function/access.rs)
   and class-based heap reservation. Go 1.24 [nextFreeFast](https://github.com/golang/go/blob/go1.24.0/src/runtime/malloc.go#L881-L906)
@@ -8296,7 +8399,7 @@ Run [vec_each](../benchmarks/suites/matched/micro_ops/abstraction.kgr) with
 one-argument unit closures. Change only the last closure's parameter from
 i64 to i32. Both return 225036. The nine Compact instructions of `for_each`
 are unchanged. [Image indexing](../crates/kagari-bytecode/src/native/jit.rs)
-counts eight then nine matching closures. [Projection](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+counts eight then nine matching closures. [Projection](../crates/kagari-bytecode/src/native/jit/calls.rs)
 drops the whole dispatch group at nine. [Expansion](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
 then loses the chance to select the known argument. The generic closure
 route goes through Runtime. Both JIT probes recorded zero VM entries.
@@ -8445,8 +8548,8 @@ the correct distinct cutoffs and equal eligibility at equal recursion
 depth. A conflicting definition at a join or a skipped effect must still
 force ordinary execution.
 
-**Recursive cutoff checkpoint 2026-12-16.** Keep the existing private
-worker. Before changing recognition, disable only worker preparation
+**Recursive cutoff checkpoint 2026-12-16, superseded by P0-4.** The
+former private worker had the following costs. Before changing recognition, disable only worker preparation
 in a diagnostic Release build. On the exact same stripped strict inputs,
 with unchanged expansion budgets and the Host checkpoint setup, six
 processes per arm in balanced order, medians of five warm groups of 24
@@ -8627,7 +8730,7 @@ available before effects and cannot rely on JVM frame deoptimization.
 Extend the existing [private ABI](#entry-and-private-calls) in this order.
 
 1. Keep verified PC, evaluated inputs, result home, target evidence and
-   effects available through [projection](../crates/kagari-bytecode/src/native/jit/substitute.rs).
+   effects available through [projection](../crates/kagari-bytecode/src/native/jit/calls.rs).
    Plan the legal surviving route independently of spending either budget.
    Reuse [machine admission](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
    and recompute frame exposure and stack bounds over the final surviving
@@ -9536,7 +9639,7 @@ uses call-site frequency and separately checks
 scores sites with a static loop adjustment and argument properties.
 Kagari eager compilation has no branch profile. Function heat cannot
 resolve sites. Keep profitability private to
-[Cranelift selection](../crates/kagari-codegen-cranelift/src/jit/compact/plan/selection.rs).
+former Cranelift selection (now [shared](../crates/kagari-codegen/src/compact/graph/inline.rs)).
 
 - Qualify each complete candidate once with the full cap, even after an
   earlier rejection. This replaces two traversal passes and diagnostic
@@ -9690,71 +9793,10 @@ after correcting two qualified paths. Full matrices remain CI-owned.
 
 #### NA05-D Guarded VM inlining
 
-After A–C, measure surviving calls against the current [VM substitutions](../crates/kagari-runtime/src/code/inline.rs)
-and [direct handoff](../crates/kagari-runtime/src/vm/call.rs). First isolate
-one small, nonrecursive direct helper with branches. Compare ordinary calls,
-existing summary hits and a bounded expansion in VM execution preparation.
-Use the same verified target and effects as native planning. Keep code size,
-link time, live roots and recovery costs in the decision. Exhausting the
-budget at one site must leave other calls eligible.
-
-Keep ordinary calls in portable KBC. Guard the selected body and dependencies
-before executing the expansion. On a miss use the original call with already
-evaluated arguments. After a committed store or callback, continue at the
-exact operation or report the original fault. Never restart the function.
-Preserve cancellation, cleanup, source PCs and [actual storage limits](#call-depth-and-storage).
-Skip candidates without a proven continuation or root map. Use ordinary
-execution for observation when required.
-
-**Exit.** Check replacement by a writing or collecting body, retained
-closures, suspended tasks, failures following a write and storage exhaustion.
-Compare unobserved call counts and time against the existing route. Adopt
-only if E supports the added complexity. Otherwise remove the prototype
-and record the limiting cost. General VM inlining is not an LLVM prerequisite.
-
-**Decision 2026-12-16.** Adopt a bounded [verified choice](../crates/kagari-bytecode/src/verify/inline.rs).
-Keep the existing ordinary call and field dependency rules. Require a
-boolean input at entry and two complete forward scalar paths, possibly
-sharing a return. Both must pass the existing expression proof without
-calls, references, loops or writes. Reuse the 16-operation body and
-eight-step expression limits. No callee lookup during evaluation.
-The selected body's action computes only the chosen arm. A failed
-checked evaluation has committed nothing. Fall back at the original
-call with its evaluated arguments and normal storage admission. A
-replacement that allocates or writes follows ordinary execution.
-
-For [select](../crates/kagari-runtime/tests/fixtures/compact-kernel.kgr)
-choosing `a * b` or `b - a`, ordinary execution used a second frame
-and 8/9 Compact instructions including the caller. The caller alone
-needs 80 bytes on this host. With only that space, both successful
-branches now finish, even when the other arm would overflow. Observation
-and a selected overflow still need the helper frame. With enough space,
-overflow reports the multiplication. A separate poll test cancels after
-entry. After replacement a collecting call precedes a write and possible
-overflow. The resumed task, old closure, failing call and fresh call
-advance the stored value exactly once each. Both VM cancellation
-configurations, SDK VM and counted JIT scheduler tests and the shared
-field fixture passed.
-
-Use the E Release setup, VM only. Sum 50,003 calls with `a = i % 31 + 1`
-and `b = 2`. Compare ordinary execution against a diagnostic switch on
-the same expression builder. Four processes per arm, balanced order,
-one warm and five timed groups of six. Median µs for true, false and
-alternating inputs were 1610/1231, 1615/1269 and 1739/1378. Reversing
-polarity gave 1715/1349. Scoring triple damage every fifth hit plus
-`i % 8` on every hit gave 1894/1560. Existing straight additions and
-subtractions stayed near 955 µs. With the switch removed and a reusable
-verification buffer, alternating and scoring took 1355 and 1574 µs
-(1348–1361 and 1560–1589). The repeat's false control was noisy
-(1614–4429 µs). VM link medians were 85–97 µs in the original comparison.
-
-On this target verification reuses at most 896 bytes of instruction
-scratch per product plus the expression builder. Each selected body
-owns 48 bytes for two expressions plus any step storage. Prepared
-function and action sizes remain 408 and 32 bytes. No per-site copy,
-extra roots, new KBC section or native inline rule. Keep general VM CFG
-expansion deferred. Fixture formatting, structure, formatting, workspace
-Clippy and diff checks passed locally.
+**Retired by [P0-4](#na05-p0-mid-end-ssa-and-specialization-consolidation).**
+Option A+ uses [ordinary handoff](../crates/kagari-runtime/src/vm/call.rs)
+with one typed VM layout. Compare interpreter costs with the original
+grouped and P0-2 controls. There is no separate VM expansion project.
 
 #### NA05-E Workload and regression acceptance
 

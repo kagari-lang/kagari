@@ -13,7 +13,8 @@ now owns the checked graph and explicit polls (P0-1), and the
 interpreter frames (P0-2). Their independent review is complete.
 P0-3 moved proofs to shared SSA. [P0-2A](#canonical-vm-frame-layout)
 replaced the one-word reference implementation with typed component
-spans. Resume at P0-4.
+spans. P0-4 brought inlining and scalar replacement to the same
+[working graph](../crates/kagari-codegen/src/compact/graph.rs). Resume at P0-5.
 Apply the [target architecture](#target-architecture) and
 [layout acceptance criteria](#layout-acceptance-criteria)
 to existing consumers before adding more types or call paths. Keep
@@ -3361,11 +3362,22 @@ Keep the official AWFY vectors as ordinary shared structs throughout.
 
 ## Acceptance and evidence
 
+[P0-4](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation)
+removes private factory results in the shared graph. Scalar and rooted
+fields retain their types through aliases, mutable joins and successful
+exits. A virtual reference cannot outlive a transfer without a shadow
+home. The typed VM retains its own physical frame on each call. At
+50,003 iterations, direct, Option and scalar tuple controls used no
+heap objects. The mixed case used the one original player (16 B).
+Their execution ratios against the pre-P0 multiword VM were
+2.700/1.963/2.327/2.587×. The direct handoff now includes the child
+frame even for a one-operation callee.
+
 ### Layout acceptance criteria
 
 Apply these checks within VL1–VL4. The [consistency review](#layout-consistency-review-2026-12-17)
-records the P0-2 consumers. VL3 elimination still needs the P0-4
-inliner and escape analysis. CI owns the full platform matrix.
+records the P0-2 consumers. P0-4 supplies the inliner and escape
+analysis. Keep VL3's separate cursor controls and full platform CI.
 
 | Decision under review | Evidence required |
 | --- | --- |

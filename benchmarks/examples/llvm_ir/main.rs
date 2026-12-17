@@ -3,10 +3,7 @@
 mod tests;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{
-    artifact::CompactArtifact,
-    native::jit::{CallPolicy, project_image},
-};
+use kagari_bytecode::{artifact::CompactArtifact, native::jit::project_image};
 use kagari_codegen_llvm::{Unsupported, emit_ir};
 use std::{env, fs};
 
@@ -21,8 +18,7 @@ fn main() -> Result<(), String> {
 }
 
 fn module(artifact: &CompactArtifact, cancel: &CancellationToken) -> Result<String, String> {
-    let bodies = project_image(artifact.program(), CallPolicy::Canonical, cancel)
-        .map_err(|error| error.to_string())?;
+    let bodies = project_image(artifact.program(), cancel).map_err(|error| error.to_string())?;
     if bodies.iter().all(Option::is_none) {
         return Err("no native projection".into());
     }

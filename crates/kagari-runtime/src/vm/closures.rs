@@ -166,7 +166,6 @@ impl Execution<'_> {
         CallHandoff::new(caller_body, caller, [instruction.b(), instruction.c()])
             .try_enter_active(
                 self.scratch,
-                self.heap,
                 ScriptCall {
                     index,
                     body,

@@ -17,7 +17,7 @@ use crate::diagnostic::BackendCompileError as Error;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     jit::{
-        EnumOp, FieldLayout, FieldShape, Home, JitBody, JitInstruction, JitSlot, NativeEffect,
+        EnumOp, FieldLayout, FieldShape, JitBody, JitInstruction, JitSlot, NativeEffect,
         ScalarCondition, ScalarOperand, ScalarTerminator, TagStorage, Transfer,
     },
     numeric_exec::payload::operation::ScalarOperation,
@@ -185,10 +185,7 @@ impl<'a> Solver<'a> {
     }
 
     fn same_type(&self, a: u32, b: u32) -> bool {
-        let root = |id| match self.body.ssa.homes.get(id as usize) {
-            Some(Home::Root(h)) => self.body.refs.get(*h as usize),
-            _ => None,
-        };
+        let root = |id| self.body.root_type(id);
         root(a).is_some() && root(a) == root(b)
     }
 

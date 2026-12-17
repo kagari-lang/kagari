@@ -28,14 +28,17 @@ use kagari_exec::{
         representation::{SlotType, ValueType},
     },
     declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
+    decode_limits::MAX_INSTRUCTIONS,
     exec_types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,
         named::{NamedContract, NamedDeclaration},
     },
     ids::FunctionRef,
     jit::{
-        Home::Scalar, JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitTrap,
-        JitVmCtx, NativeSsa, PollSite, ScalarTerminator,
+        Home::Scalar,
+        JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitTrap, JitVmCtx,
+        NativeSsa, PollSite, ScalarTerminator,
+        working::{InlineScope, WorkingSet},
     },
     native_import::{NativeImport, binding_id},
     updates::{BodyClassification, SourceRecord},
@@ -71,7 +74,7 @@ use crate::{
     },
 };
 
-use super::{assert_idle, control, core_native, function, parameter};
+use super::{assert_idle, async_execution, core_native, function, parameter};
 
 const ENTRY_PC: usize = 0;
 const RETURN_PC: usize = 0;
@@ -81,7 +84,7 @@ const INJECTED_COMPILE_ERROR: &str = "injected JIT compile failure";
 thread_local! {
     static ABI_CALLS: Cell<u32> = const { Cell::new(0) };
     static CANCEL_AT_RETURN: Cell<Option<CancellationToken>> = const { Cell::new(None) };
-    static LOOP_FAULT: Cell<Option<(usize, Option<CancellationToken>)>> = const { Cell::new(None) };
+    static LOOP_FAULT: Cell<Option<LoopFault>> = const { Cell::new(None) };
 }
 
 #[derive(Debug)]
@@ -658,8 +661,15 @@ fn native_scalar_return_records_its_pc_without_checking_cancellation() {
     assert_vm_idle(&vm, scoped_base);
 }
 
+struct LoopFault {
+    pc: usize,
+    interrupt: Option<(CancellationToken, usize)>,
+}
+
 struct ForLoopFaultShim {
     target: FunctionRef,
+    parent: FunctionRef,
+    call: usize,
     pc: usize,
 }
 
@@ -683,24 +693,31 @@ unsafe impl JitPreparation for ForLoopFaultShim {
                 "unexpected counted loop fixture".into(),
             ));
         }
+        if !bodies[self.parent.index()].as_ref().is_some_and(|parent| {
+            parent.param_count == 2 && parent.slots.starts_with(&[ValueType::I32, ValueType::I32])
+                && parent.blocks.iter().flat_map(|b| &b.instructions).any(|op|
+                    matches!(op, JitInstruction::Direct(site) if site.pc == self.call && site.target == self.target.index()))
+        }) {
+            return Err(JitPreparationError::Compile("missing counted caller".into()));
+        }
         let mut entries: Vec<_> = (0..bodies.len()).map(|_| None).collect();
-        // SAFETY: The shim reads the projected two-argument prefix and uses the
-        // checked poll and loop PCs. It has no dynamic stack storage.
-        entries[self.target.index()] =
-            Some(unsafe { JitEntry::new(first_loop_fault, SHIM_STACK_BYTES, 0) });
+        for function in [self.target, self.parent] {
+            // SAFETY: Both entries read the same verified two-argument
+            // prefix. Only their physical frames differ on the taken edge.
+            entries[function.index()] =
+                Some(unsafe { JitEntry::new(first_loop_fault, SHIM_STACK_BYTES, 0) });
+        }
         // SAFETY: The table is in verified function order and the shim is static.
         Ok(unsafe { JitImage::new(entries, Arc::new(StaticCode)) })
     }
 }
 
 unsafe extern "C" fn first_loop_fault(ctx: *mut JitVmCtx, args: *const u64, _: *mut u64) -> i32 {
-    let Some((pc, cancel_at_edge)) = LOOP_FAULT.with(Cell::take) else {
+    let Some(LoopFault { pc, interrupt }) = LOOP_FAULT.with(Cell::take) else {
         return JIT_STATUS_INVALID_RUNTIME;
     };
     // SAFETY: Admission supplies the live context and two readable scalar arguments.
     let (ctx, [index, limit]) = unsafe { (&*ctx, args.cast::<[u64; 2]>().read()) };
-    // SAFETY: The back edge uses its verified word PC and this invocation's context.
-    let poll = |site: PollSite| unsafe { (ctx.poll)(ctx.runtime, site.encode()) };
 
     // The first accumulation (0 + index) cannot overflow. The step can.
     let Some(next) = (index as i32).checked_add(1) else {
@@ -710,10 +727,11 @@ unsafe extern "C" fn first_loop_fault(ctx: *mut JitVmCtx, args: *const u64, _: *
     };
     if EXECUTION_CANCELLATION
         && next < limit as i32
-        && let Some(cancel) = cancel_at_edge
+        && let Some((cancel, site)) = interrupt
     {
         cancel.cancel();
-        let status = poll(PollSite::ForLoopBackEdge(pc));
+        // SAFETY: The shim supplied the checked edge and its actual caller.
+        let status = unsafe { (ctx.poll)(ctx.runtime, site) };
         if status != JIT_STATUS_OK {
             return status;
         }
@@ -723,8 +741,17 @@ unsafe extern "C" fn first_loop_fault(ctx: *mut JitVmCtx, args: *const u64, _: *
 
 #[test]
 fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
-    let product = control::compile(OptLevel::Release);
+    let cancel = CancellationToken::default();
+    let product = async_execution::compile_control(&cancel);
     let (target, identity) = function(&product, "counted");
+    let (parent, caller) = function(&product, "subchain");
+    let call = product
+        .instructions(parent)
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::CallDirect)
+        .unwrap()
+        .start_pc;
     let pc = product
         .instructions(target)
         .unwrap()
@@ -752,31 +779,60 @@ fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
 
     let jit = JitPreparationConfig {
         queue: None,
-        backend: Some(Arc::new(ForLoopFaultShim { target, pc })),
+        backend: Some(Arc::new(ForLoopFaultShim {
+            target,
+            parent,
+            call,
+            pc,
+        })),
         require_entry: false,
     };
     let staged = StagedProgram::link_initial(
         product,
-        Bindings::default(),
+        Bindings {
+            native: Some(Arc::new(core_native(&cancel))),
+            ..Bindings::default()
+        },
         &jit,
-        &CancellationToken::default(),
+        &cancel,
     )
     .unwrap();
     let entry = staged.function_ref(&identity).unwrap();
+    let outer = staged.function_ref(&caller).unwrap();
     let body = staged.image.body_index(entry).unwrap();
     let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
     let scoped_base = vm.heap.scoped_base();
-    for (args, at_back_edge, expected_span) in [
-        ([1, 30], true, edge_span),
-        ([i32::MAX as u64; 2], false, step_span),
+    let edge = PollSite::ForLoopBackEdge(pc).encode();
+    let working = WorkingSet {
+        scopes: vec![InlineScope {
+            target: target.index(),
+            call,
+            inputs: None,
+            operands: 0,
+        }],
+        ..Default::default()
+    };
+    let (_, nested) = PollSite::ForLoopBackEdge(MAX_INSTRUCTIONS + pc)
+        .in_frame(&working)
+        .unwrap();
+    for (entry, args, site, expected_span) in [
+        (entry, [1, 30], Some(edge), edge_span.clone()),
+        (outer, [1, 30], Some(nested), edge_span),
+        (entry, [i32::MAX as u64; 2], None, step_span),
     ] {
+        let at_back_edge = site.is_some();
         if at_back_edge && !EXECUTION_CANCELLATION {
             // This shim only models failed first iterations; actual backend
             // loop tests cover successful non-cancelling back edges.
             continue;
         }
         let cancel = CancellationToken::default();
-        LOOP_FAULT.with(|slot| slot.set(Some((pc, at_back_edge.then(|| cancel.clone())))));
+        LOOP_FAULT.with(|slot| {
+            slot.set(Some(LoopFault {
+                pc,
+                interrupt: site.map(|raw| (cancel.clone(), raw)),
+            }))
+        });
         let result = vm.run(entry, &args.map(Argument::Scalar), &cancel);
         assert!(LOOP_FAULT.with(Cell::take).is_none(), "expected ABI entry");
         let Err(error) = result else {

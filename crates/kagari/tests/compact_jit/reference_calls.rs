@@ -86,11 +86,7 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
         let spare = actor.call_with_cancel(make, (20,), &cancel).unwrap();
         // A terminal trap takes the same private route as a return.
         // The mixed route still crosses the formatting helper.
-        let entries = if mixed || EXECUTION_CANCELLATION {
-            2
-        } else {
-            1
-        };
+        let entries = if mixed { 2 } else { 1 };
         let before = actor.jit_entries();
         let Err(error) = actor.call_with_cancel(caller, (&values, &spare, 0, mixed), &cancel)
         else {
@@ -467,7 +463,8 @@ fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
                 name,
                 "call_multi_arg_ref" | "enum_match" | "option_chain" | "result_chain"
             ) {
-                warm_inline_call(&mut actor, function, &cancel, name, expected, entries)
+                warm_inline_call(&mut actor, function, &cancel, name, expected, entries);
+                1
             } else {
                 entries
             };
@@ -574,13 +571,9 @@ fn repeated_closure_construction_reads_new_captures_and_preserves_dynamic_dispat
         actor.call_with_cancel(routed, (true,), &cancel).unwrap(),
         77
     );
-    // Each iteration expands bump and calls two selected methods.
-    // With cancellation all six calls retain their Runtime polls.
-    let expected = if EXECUTION_CANCELLATION {
-        7
-    } else {
-        counted_entries(1, 5)
-    };
+    // Bump and the stable view are exact. The loop-carried cursor
+    // still makes one dispatch per iteration, including the first.
+    let expected = counted_entries(1, 3);
     assert_eq!(actor.jit_entries() - before, expected);
 }
 
@@ -649,18 +642,12 @@ fn array_fault_preserves_the_prior_write_and_exact_call_across_both_routes() {
             .unwrap(),
         3
     );
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 3 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, 1);
     let before = actor.jit_entries();
     let bounds = actor
         .call_with_cancel(attempt, (&items, 1 << 32, -3, true), &cancel)
         .unwrap_err();
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 3 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, 1);
     assert_eq!(bounds.kind(), RuntimeErrorKind::IndexOutOfBounds);
     let at = bounds.location().unwrap();
     assert_eq!(at.function().declaration.name(), Some("select_value"));
@@ -701,14 +688,7 @@ fn closure_reads_live_cell_and_array_before_its_terminal_commit() {
                 .unwrap(),
             53
         );
-        assert_eq!(
-            actor.jit_entries() - before,
-            if observed || EXECUTION_CANCELLATION {
-                3
-            } else {
-                1
-            }
-        );
+        assert_eq!(actor.jit_entries() - before, if observed { 3 } else { 1 });
         if observed {
             actor.set_public_jit_entries(false);
             let counts = actor.take_backend_observation().unwrap();
@@ -827,10 +807,7 @@ fn nested_terminal_buffer_store_cannot_replay_after_a_parent_miss() {
         2
     );
     // fill may finish with store_item. Its parent still has a fallible read.
-    assert_eq!(
-        actor.jit_entries() - before,
-        counted_entries(1, if EXECUTION_CANCELLATION { 4 } else { 2 })
-    );
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 4));
     for (put, pick, name, pc, saved) in [
         (1, 1u64 << 32, "filled_at", read, 3),
         (1u64 << 32, 1, "store_item", write, 4),
@@ -855,10 +832,7 @@ fn nested_terminal_buffer_store_cannot_replay_after_a_parent_miss() {
         .unwrap();
     let before = actor.jit_entries();
     assert_eq!(actor.call(same, (&items, 1, 1)).unwrap(), 5);
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 2 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 2));
     let error = actor.call(same, (&items, 1, 0)).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
     let at = error.location().unwrap();
@@ -902,7 +876,7 @@ fn nested_substitutions_share_the_outer_miss_and_preserve_both_commits() {
     );
     assert_eq!(
         actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 3 } else { 1 }
+        if EXECUTION_CANCELLATION { 2 } else { 1 }
     );
 
     // The caller's increment precedes both failures. Only the logical
@@ -1136,10 +1110,7 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
             .unwrap(),
         13
     );
-    assert_eq!(
-        actor.jit_entries() - before,
-        counted_entries(1, if EXECUTION_CANCELLATION { 3 } else { 1 })
-    );
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 1));
     let error = actor
         .call_with_cancel(choose, (&items, 11, 0, true), &cancel)
         .unwrap_err();
@@ -1186,10 +1157,7 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
     assert_eq!((counts.jit, counts.interpreted), (6, 0));
     let before = actor.jit_entries();
     let error = actor.call(ratio, (&items, 7, 0)).unwrap_err();
-    assert_eq!(
-        actor.jit_entries() - before,
-        counted_entries(1, if EXECUTION_CANCELLATION { 6 } else { 1 })
-    );
+    assert_eq!(actor.jit_entries() - before, 1);
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
     assert_eq!(
         mixed_expression(error.location().unwrap().source().unwrap()),
@@ -1210,8 +1178,5 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
     let before = actor.jit_entries();
     // 2 -> 4 -> 10, then 10 -> 21 -> 52.
     assert_eq!(actor.call(steps, (2,)).unwrap(), 52);
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 11 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, 1);
 }

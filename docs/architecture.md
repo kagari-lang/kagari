@@ -573,13 +573,14 @@ specialize authenticated adapters for its installation. Offline compilation
 uses canonical calls. [Backend contracts](spec/codegen-backend.md) specify
 the shared representation, machine code ownership and lifetime.
 
-The verifier already derives [small call summaries](../crates/kagari-bytecode/src/verify/inline.rs)
-for both [VM preparation](../crates/kagari-runtime/src/code/inline.rs) and
-[native substitution](../crates/kagari-bytecode/src/native/jit/substitute.rs).
-The interpreter consumes prepared Compact records. Only native projection
-builds [SSA definitions and joins](../crates/kagari-bytecode/src/native/ssa.rs).
-The [NA05 plan](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance)
-extends this sharing to stable loop reads and effects of selected callees.
+The interpreter consumes prepared Compact records with the verified
+[frame layout](value-layout-design.md#canonical-vm-frame-layout).
+Only native projection constructs [SSA definitions and joins](../crates/kagari-bytecode/src/native/ssa.rs).
+Each compilation derives its own [working graph](../crates/kagari-codegen/src/compact/graph.rs).
+It owns call expansion, escape analysis, field reuse, loop motion and
+checked arithmetic proofs. The original projection supplies type and
+recovery coordinates. No optimization decision crosses an installation
+boundary without validating the binding it depends on.
 
 Graph admission first validates every module's local structure, then builds one
 operation-owned set of proof resources and module/declaration/receiver indexes.

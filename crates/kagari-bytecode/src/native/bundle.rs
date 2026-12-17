@@ -1,9 +1,6 @@
 //! Wire codec and pre-load admission for multi-body Compact bundles.
 
-use super::{
-    jit::{CallPolicy, project},
-    scalar::ProjectionError,
-};
+use super::{jit::project, scalar::ProjectionError};
 use crate::{
     verify::{ClosureEntry, VerifiedCompactProgram},
     word::MAX_FUNCTION_WORDS,
@@ -232,7 +229,7 @@ pub fn verify_bodies(
                 actual: body.entry_pc,
             });
         }
-        match project(program, id, CallPolicy::Canonical, cancel) {
+        match project(program, id, cancel) {
             Ok(Some(projected)) => verified.push(VerifiedBody {
                 metadata: body,
                 local_roots: projected.ssa.local_roots.map(|facts| facts.map),

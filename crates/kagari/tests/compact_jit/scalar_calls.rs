@@ -11,10 +11,10 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::CompactArtifact,
     evidence::project_evidence,
-    verify::{VerifiedCompactProgram, inline::InlineTarget},
+    verify::VerifiedCompactProgram,
     word::{Opcode, Operands, encode},
 };
-use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
+use kagari_exec::ids::FunctionRef;
 use kagari_runtime::{
     compact::{DriveStatus, RuntimeLimits},
     error::RuntimeErrorKind,
@@ -62,13 +62,8 @@ fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {
         let error = actor
             .call_with_cancel(caller, (first, second, 0, through_middle), &cancel)
             .unwrap_err();
-        // A complete expansion reports the leaf trap in the same
-        // activation. A poll-aware summary still recovers the call.
-        let fault_entries = if through_middle || EXECUTION_CANCELLATION {
-            2
-        } else {
-            1
-        };
+        // An expanded callee reports its own trap in the caller's frame.
+        let fault_entries = if through_middle { 2 } else { 1 };
         assert_eq!(
             actor.jit_entries() - before,
             fault_entries,
@@ -182,20 +177,14 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     assert_eq!(shallow.take_backend_observation().unwrap().jit, 1);
     assert_eq!(shallow.jit_entries(), 1);
 
-    // A terminal arithmetic fault needs no storage for an expanded
-    // callee. A poll-aware miss still needs a real child.
+    // Expansion polls before entry and faults without a child frame.
     let fault = shallow
         .call_with_cancel(wrapper, args, &cancel)
         .unwrap_err();
     let at = fault.location().unwrap();
-    if EXECUTION_CANCELLATION {
-        assert_eq!(fault.kind(), RuntimeErrorKind::StackOverflow);
-        assert_eq!((at.function(), at.word_pc()), (&through, call_pc));
-    } else {
-        assert_eq!(fault.kind(), RuntimeErrorKind::ScriptTrap);
-        assert_eq!(fault.to_string(), "integer overflow");
-        assert_eq!((at.function(), at.word_pc()), (&combine, overflow_pc));
-    }
+    assert_eq!(fault.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(fault.to_string(), "integer overflow");
+    assert_eq!((at.function(), at.word_pc()), (&combine, overflow_pc));
     assert_eq!(shallow.jit_entries(), 2);
     assert_eq!(
         shallow.call_with_cancel(wrapper, (7, 2), &cancel).unwrap(),
@@ -234,12 +223,8 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 6, 0));
     let before = pinned.jit_entries();
     assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 9);
-    // The region now composes the scalar action inside the current closure.
-    // Cancellation preserves the ordinary closure and through entries.
-    assert_eq!(
-        pinned.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 3 } else { 1 }
-    );
+    // The current closure expands both through and combine.
+    assert_eq!(pinned.jit_entries() - before, counted_entries(1, 2));
 
     // Warm a pinned two-trip loop with a bounded scalar result.
     let saved_loop = program.bind::<(), i32>("saved_loop").unwrap();
@@ -310,13 +295,8 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
         &second[span.start as usize..span.end as usize],
         "left - right"
     );
-    // The current through body expands combine. A polled arithmetic
-    // summary must recover the original call to report a fault.
-    let entries = if EXECUTION_CANCELLATION {
-        4
-    } else {
-        counted_entries(2, 3)
-    };
+    // The retained closure calls current through, which expands combine.
+    let entries = counted_entries(2, 3);
     assert_eq!(pinned.jit_entries() - before, entries);
     let before = pinned.jit_entries();
     assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 5);
@@ -394,17 +374,6 @@ fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
     let product = compile("memory:///jit-mixed-calls.kgr", MIXED, &cancel);
     let index = function_ref(&product, "checked");
     let leaf = product.function(index).unwrap().identity.clone();
-    // Six checked operations fit. The ninth exceeds the flattened budget
-    // even though both wrappers and their call chains are short.
-    let twice = product
-        .inline_target(function_ref(&product, "twice"))
-        .unwrap();
-    assert!(matches!(twice, InlineTarget::Scalar { depth: 2, .. }));
-    assert!(
-        product
-            .inline_target(function_ref(&product, "thrice"))
-            .is_none()
-    );
     let multiply = opcode_pc(&product, "checked", Opcode::MulI32Imm);
     let remainder = opcode_pc(&product, "checked", Opcode::NumericBinary);
     let outer_storage = scratch_for(&product, &["outer", "checked"]);
@@ -440,7 +409,7 @@ fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
             assert_eq!(at.function(), &leaf);
             assert_eq!(at.word_pc(), pc);
         }
-        let fault_entries = if EXECUTION_CANCELLATION { 2 } else { 1 };
+        let fault_entries = 1;
         assert_eq!(actor.jit_entries() - before, fault_entries);
         assert_eq!(
             actor.call_with_cancel(outer, (-12, 3), &cancel).unwrap(),
@@ -456,14 +425,10 @@ fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
     assert_eq!(actor.call_with_cancel(thrice, (5, 11), &cancel).unwrap(), 4);
     actor.set_public_jit_entries(false);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 5);
-    // With cancellation, twice must keep its nested call sites. Each of
-    // the three checked leaves still has a single precise poll.
+    // Each expanded leaf retains its own poll and exact fault site.
     let before = actor.jit_entries();
     assert_eq!(actor.call_with_cancel(thrice, (5, 11), &cancel).unwrap(), 4);
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 2 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, 1);
 }
 
 #[test]
@@ -603,29 +568,21 @@ fn stripped_recursive_cutoffs_ignore_encoding_but_preserve_entry_effects() {
         (-2, true),
     ] {
         let product = variant(cut, left, false);
-        let limits = if EXECUTION_CANCELLATION {
-            RuntimeLimits::default()
-        } else {
-            scratch_for(&product, &["amplify"])
-        };
+        let limits = scratch_for(&product, &["amplify"; 2]);
         let program = link_jit(product, &cancel);
         let tree = program.bind::<(i32,), i32>("amplify").unwrap();
         let mut actor = program.runtime(limits);
         assert_eq!(actor.call(tree, (cut - 1,)).unwrap(), 100_000_000);
-        let before = actor.jit_entries();
         assert_eq!(
             actor.call(tree, (cut + 3,)).unwrap(),
             1_600_000_000,
             "cut={cut}, left={left}"
         );
-        assert_eq!(
-            actor.jit_entries() - before,
-            if EXECUTION_CANCELLATION {
-                31
-            } else {
-                counted_entries(1, 17)
-            }
-        );
+        // The first recursive call grows scratch. Subsequent calls
+        // to the same body can enter privately.
+        let before = actor.jit_entries();
+        assert_eq!(actor.call(tree, (cut + 3,)).unwrap(), 1_600_000_000);
+        assert_eq!(actor.jit_entries() - before, counted_entries(1, 9));
     }
     let program = link_jit(variant(2, true, true), &cancel);
     let tree = program.bind::<(i32,), i32>("amplify").unwrap();
@@ -665,12 +622,13 @@ fn a_checked_tree_preserves_the_first_fault_and_counts_only_machine_calls() {
     tight.set_public_jit_entries(false);
     assert_eq!(tight.take_backend_observation().unwrap().jit, 31 + 5);
 
-    // The bounded recursive worker keeps its safe subtrees on the machine stack.
-    if !EXECUTION_CANCELLATION {
-        let mut single = program.runtime(entry_only);
-        assert_eq!(single.call(tree, (4,)).unwrap(), 1_600_000_000);
-        assert_eq!(single.jit_entries(), counted_entries(1, 1 + 16));
-    }
+    // The same inliner expands two levels. Visits at depth three still
+    // need an ordinary admitted frame even when all arithmetic is safe.
+    let mut single = program.runtime(entry_only);
+    assert_eq!(single.call(tree, (2,)).unwrap(), 400_000_000);
+    let error = single.call(tree, (3,)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
+    assert_eq!(error.location().unwrap().word_pc(), call_pc);
     let mut actor = program.runtime(RuntimeLimits::default());
     actor.set_public_jit_entries(true);
     actor.start_backend_observation();
@@ -685,13 +643,9 @@ fn a_checked_tree_preserves_the_first_fault_and_counts_only_machine_calls() {
             let counts = actor.take_backend_observation().unwrap();
             assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 63, 0));
         }
-        // The failing parent enters normally. Each safe subtree enters its
-        // own core plus sixteen calls at depth four.
-        let entries = if observed || EXECUTION_CANCELLATION {
-            63
-        } else {
-            counted_entries(1, 1 + 2 * (1 + 16))
-        };
+        // Eight physical children at depth three, including both
+        // subtrees that complete before the outer overflow.
+        let entries = if observed { 63 } else { counted_entries(1, 9) };
         assert_eq!(actor.jit_entries() - before, entries);
     }
     assert_eq!(
@@ -714,12 +668,12 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
         .unwrap()
         .into_shared();
     let recur = program.bind::<(i32,), i32>("non_tail").unwrap();
-    // Fill the storage budget. One more recursive step then
-    // publishes the admitted chain before rejecting the next call.
+    // Two expanded levels per admission. The 49th visit has to publish
+    // the full chain before reporting denial at the original call.
     let mut tight = program.runtime(limits);
-    assert_eq!(tight.call_with_cancel(recur, (15,), &cancel).unwrap(), 17);
+    assert_eq!(tight.call_with_cancel(recur, (47,), &cancel).unwrap(), 49);
     let before = tight.jit_entries();
-    let denied = tight.call_with_cancel(recur, (16,), &cancel).unwrap_err();
+    let denied = tight.call_with_cancel(recur, (48,), &cancel).unwrap_err();
     assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
     assert_eq!(denied.location().unwrap().word_pc(), call_pc);
     assert_eq!(tight.jit_entries() - before, counted_entries(1, 16));
@@ -779,7 +733,7 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
                     assert_eq!(actor.take_backend_observation().unwrap().jit, 4);
                     4
                 } else {
-                    counted_entries(1, 4)
+                    counted_entries(1, 2)
                 };
                 assert_eq!(actor.jit_entries() - before, expected);
             }

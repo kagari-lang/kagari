@@ -2,7 +2,10 @@
 use super::{Analysis, Budget, Polls, Values, check, check_cancel, invalid, origin};
 use crate::{compact::guards::Guards, diagnostic::BackendCompileError};
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{BlockParams, Home, JitBody, ScalarTerminator};
+use kagari_exec::{
+    decode_limits::MAX_INSTRUCTIONS,
+    jit::{BlockParams, Home, JitBody, JitInstruction as Op, NativeEffect, ScalarTerminator},
+};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ptr,
@@ -186,7 +189,7 @@ impl Analysis {
             guards: Arc::default(),
             live_roots: BTreeMap::new(),
         };
-        if !body.refs.is_empty() {
+        if !body.refs.is_empty() || !body.ssa.working.roots.is_empty() {
             facts.liveness(body, &values, budget, cancel)?;
         }
         facts.guards = Arc::new(Guards::analyze(
@@ -197,6 +200,57 @@ impl Analysis {
             cancel,
         )?);
         Ok(facts)
+    }
+
+    /// A working-only root has no shadow slot. Poll failure only
+    /// unwinds, but any collecting transfer needs a physical owner for
+    /// every live reference. Check again after changing guard proofs.
+    pub(super) fn recoverable(&self, body: &JitBody, index: usize) -> bool {
+        let working = &body.ssa.working;
+        if working.roots.is_empty() && working.scopes.is_empty() {
+            return true;
+        }
+        for (&(b, i), roots) in &self.live_roots {
+            let block = &body.blocks[b];
+            if let Some(op) = block.instructions.get(i) {
+                let collecting = if working.scopes.is_empty() {
+                    // A public entry may have no installed guards.
+                    op.effect() == NativeEffect::Runtime || matches!(op, Op::Primitive { .. })
+                } else {
+                    self.guards.effect(op) == NativeEffect::Runtime
+                };
+                if !collecting {
+                    continue;
+                }
+            } else if !working.scopes.is_empty()
+                || !matches!(block.terminator, ScalarTerminator::NativeFailure { .. })
+            {
+                // The installed target of a sealed Never provider is
+                // a terminal fault. Only a rebindable entry can replay.
+                continue;
+            }
+            if roots
+                .iter()
+                .any(|&id| matches!(body.ssa.homes[id as usize], Home::Local(_)))
+            {
+                return false;
+            }
+        }
+        // Scalar-only bodies have no root map, but a later change
+        // must not turn a local nested instruction back into a miss.
+        working.scopes.is_empty()
+            || !body
+                .blocks
+                .iter()
+                .flat_map(|b| &b.instructions)
+                .any(|op| self.needs_frame(body, index, op))
+    }
+
+    pub(super) fn needs_frame(&self, body: &JitBody, index: usize, op: &Op) -> bool {
+        self.guards.effect(op) == NativeEffect::Runtime
+            && origin(op).is_some_and(|key| key >= MAX_INSTRUCTIONS)
+            && !matches!(op, Op::Direct(s) if s.target == index && !body.banked()
+                && body.ssa.working.scope(s.pc).is_some_and(|scope| scope.target == index))
     }
 
     fn liveness(
@@ -212,7 +266,7 @@ impl Analysis {
         let root = |id: &u32| {
             matches!(
                 body.ssa.homes[*id as usize],
-                Home::Root(_) | Home::RootWindow(_)
+                Home::Root(_) | Home::RootWindow(_) | Home::Local(_)
             )
         };
         while let Some(id) = pending.pop_front() {

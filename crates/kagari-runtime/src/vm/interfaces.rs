@@ -210,7 +210,7 @@ impl Execution<'_> {
         if !batch
             || self
                 .call_handoff(caller, bases)
-                .try_enter_active(self.scratch, self.heap, script(), result, &image.code)
+                .try_enter_active(self.scratch, script(), result, &image.code)
                 .is_none()
         {
             self.admit_script_call(

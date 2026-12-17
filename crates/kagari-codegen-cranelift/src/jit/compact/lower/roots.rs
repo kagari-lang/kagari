@@ -9,17 +9,14 @@ mod placement;
 use super::{BodyLowering, Ingress, check_cancel};
 use crate::{
     internal_error,
-    jit::compact::{
-        abi::Entry,
-        banks::{bank_word, clear_words},
-    },
+    jit::compact::banks::{bank_word, clear_words},
 };
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData};
 use cranelift_frontend::Variable;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
-    jit::{EnumOp, JitBanks, JitBody, JitInstruction, ScalarTerminator},
+    jit::{JitBanks, JitBody, ScalarTerminator},
     roots::Point,
 };
 use std::mem::offset_of;
@@ -30,8 +27,6 @@ pub(super) enum Root {
     Local(Variable),
     Input(ir::Value),
     Capture(ir::Value),
-    /// Index into this machine function's field variables. No root word exists.
-    Fields(usize),
 }
 
 impl BodyLowering<'_> {
@@ -62,7 +57,6 @@ impl BodyLowering<'_> {
     }
 
     pub(super) fn roots(&mut self) -> ir::Value {
-        debug_assert!(self.region.is_none());
         if self.pending.is_none() && !self.flow.body.banked() {
             return self.physical_roots();
         }
@@ -167,33 +161,6 @@ impl BodyLowering<'_> {
         });
     }
 
-    pub(super) fn field_group(&self, id: u32) -> Result<Option<usize>, BackendCompileError> {
-        let home = self.flow.root(id)?;
-        Ok(match self.root_bindings.get(home as usize) {
-            Some(&Root::Fields(group)) => Some(group),
-            _ => None,
-        })
-    }
-
-    // Locally promoted constructors define these variables at allocation.
-    // A predicate instead receives the same raw words at private ingress.
-    fn field_root(&mut self, words: usize, input: Option<(ir::Block, usize, usize)>) -> Root {
-        let vars = (0..words)
-            .map(|i| {
-                let var = self.builder.declare_var(self.pointer);
-                if let Some((block, root, tail)) = input {
-                    let index = if i == 0 { 1 + root } else { tail + i };
-                    let value = self.builder.block_params(block)[index];
-                    self.builder.def_var(var, value);
-                }
-                var
-            })
-            .collect();
-        let group = self.fields.len();
-        self.fields.push(vars);
-        Root::Fields(group)
-    }
-
     pub(super) fn enter_roots(
         &mut self,
         body: &JitBody,
@@ -208,21 +175,9 @@ impl BodyLowering<'_> {
         if self.root_base.is_some() {
             self.sync_masks.resize(body.refs.len().div_ceil(64), 0);
         }
-        let mut tail = body.ref_count;
         for slot in 0..body.refs.len() {
             check_cancel(self.cancel)?;
-            let binding = if let Entry::Fields(groups) = &self.plan.entry
-                && let Some(&words) = groups.get(&slot)
-            {
-                let Ingress::Core { block, .. } = *ingress else {
-                    return Err(internal_error("missing private field ingress"));
-                };
-                let binding = self.field_root(words, Some((block, slot, tail)));
-                tail += words - 1;
-                binding
-            } else if let Some(&words) = self.plan.fields.get(&(slot as u16)) {
-                self.field_root(words, None)
-            } else if self.root_base.is_none() {
+            let binding = if self.root_base.is_none() {
                 let Ingress::Core {
                     block,
                     receiver,
@@ -268,6 +223,14 @@ impl BodyLowering<'_> {
                 Root::Bank
             };
             self.root_bindings.push(binding);
+        }
+        if !body.ssa.working.roots.is_empty() {
+            self.root_bindings
+                .resize(body.refs.len() + body.outgoing_refs, Root::Bank);
+            for _ in &body.ssa.working.roots {
+                self.root_bindings
+                    .push(Root::Local(self.builder.declare_var(self.pointer)));
+            }
         }
         if self.root_base.is_none() {
             return Ok(());
@@ -324,7 +287,7 @@ impl BodyLowering<'_> {
     }
 
     pub(super) fn publish_roots(&mut self, pc: usize) -> Result<(), BackendCompileError> {
-        if self.root_base.is_none() || self.root_bindings.is_empty() {
+        if self.root_base.is_none() || self.flow.body.refs.is_empty() {
             return Ok(());
         }
         let base = self.roots();
@@ -352,8 +315,7 @@ impl BodyLowering<'_> {
     }
 
     fn reload_roots(&mut self, point: Point) -> Result<(), BackendCompileError> {
-        debug_assert!(self.region.is_none());
-        if self.root_bindings.is_empty() {
+        if self.flow.body.refs.is_empty() {
             return Ok(());
         }
         let base = self.roots();
@@ -402,37 +364,9 @@ impl BodyLowering<'_> {
         if !self.outgoing_refs.contains(&dst) {
             return Err(internal_error("invalid outgoing root destination"));
         }
-        if self.region.is_some() {
-            return Ok(());
-        }
         self.initialize_to(dst)?;
         self.staged_end = self.staged_end.max(dst + 1);
         Ok(())
-    }
-
-    // Record consumption only after both the hit and miss have been
-    // lowered from the same pre-operation state. An opaque effect may
-    // preserve partial arguments. Its callback initialized the full bank.
-    pub(super) fn consumed(&mut self, op: &JitInstruction) {
-        if self.region.is_none()
-            && matches!(
-                op,
-                JitInstruction::Call(_)
-                    | JitInstruction::Direct(_)
-                    | JitInstruction::Dispatch(_)
-                    | JitInstruction::Inline(_)
-                    | JitInstruction::Allocate(_)
-                    | JitInstruction::Construct(_)
-                    | JitInstruction::Concat { .. }
-                    | JitInstruction::Primitive { .. }
-                    | JitInstruction::Enum {
-                        operation: EnumOp::Construct { .. },
-                        ..
-                    }
-            )
-        {
-            self.staged_end = self.outgoing_refs.start;
-        }
     }
 
     pub(super) fn initialize_to(&mut self, end: u32) -> Result<(), BackendCompileError> {
@@ -452,7 +386,7 @@ impl BodyLowering<'_> {
     // No child borrowed the suffix. Only the caller's staged prefix
     // can hold roots to retire, even after an actual scalar call.
     pub(super) fn retire_staged(&mut self) -> Result<(), BackendCompileError> {
-        if self.region.is_none() && self.staged_end > self.outgoing_refs.start {
+        if self.staged_end > self.outgoing_refs.start {
             let roots = self.roots();
             clear_words(
                 &mut self.builder,

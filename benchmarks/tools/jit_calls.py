@@ -34,20 +34,19 @@ CASES = {
 }
 
 
-def probe(worker, artifact, name, summaries, regions, *, n, total, observed, expected, limit=None):
+def probe(worker, artifact, name, inline, *, n, total, observed, expected, limit=None):
     env = dict(os.environ, KAGARI_JIT_METRICS="1")
     if name == "many":
         dump = artifact.with_suffix(".dump")
         env["KAGARI_JIT_DUMP"] = str(dump)
     if limit is None:
-        env.pop("KAGARI_JIT_REGION_LIMIT", None)
+        env.pop("KAGARI_JIT_INLINE_BUDGET", None)
     else:
-        env["KAGARI_JIT_REGION_LIMIT"] = str(limit)
-    for key, enabled in (("KAGARI_JIT_NO_SUMMARY", summaries), ("KAGARI_JIT_NO_REGIONS", regions)):
-        if enabled:
-            env.pop(key, None)
-        else:
-            env[key] = "1"
+        env["KAGARI_JIT_INLINE_BUDGET"] = str(limit)
+    if inline:
+        env.pop("KAGARI_JIT_NO_INLINE", None)
+    else:
+        env["KAGARI_JIT_NO_INLINE"] = "1"
     result = subprocess.run(
         [worker, "jit-calls", artifact, name, str(n), str(total)],
         capture_output=True, env=env, text=True,
@@ -56,12 +55,11 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
     # Scratch. Only the final invocation represents warmed dispatch.
     warm = result.stderr.rpartition("JIT_ENTRIES,")[2]
     entries = re.match(r"outer=(\d+),direct=(\d+),", warm)
-    label = f"{artifact.stem}/{name}({n}) summaries={summaries} regions={regions}"
+    label = f"{artifact.stem}/{name}({n}) inline={inline}"
     if limit is not None:
         label += f" limit={limit}"
     call_helpers = [line for line in warm.splitlines() if line.startswith("JIT_HELPER,Call")]
     expected_helpers = []
-    outer_calls = 0
     wide_array = name in ("readings", "intervals")
     wide_buffer = name in ("buffered", "latency", "receipts")
     if wide_array or wide_buffer or name in ("flags", "fixed", "niche", "plain", "seating"):
@@ -86,8 +84,8 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
         if wide_buffer and not re.search(r"^JIT_HEAP,.*leaf=1$", warm, re.MULTILINE):
             raise SystemExit(f"{label} expected one Buffer leaf attempt\n{warm}")
     if name in ("filtered", "push", "update"):
-        # Keep the receiver, including ordinary Vec growth and Guard costs.
-        owners, helpers = {"filtered": (1, 0), "push": (18, 13), "update": (4, 2)}[name]
+        # The filtered receiver is private. Vec growth and Guard storage survive.
+        owners, helpers = {"filtered": (int(not inline), 0), "push": (18, 13), "update": (4, 2)}[name]
         if f"JIT_HEAP,objects={owners}," not in warm:
             raise SystemExit(f"{label} unexpected receiver or element allocation\n{warm}")
         if helpers:
@@ -102,8 +100,9 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
                 or any(kind != op or int(count) >= n for kind, count in helpers)):
             raise SystemExit(f"{label} unexpected construction work\n{warm}")
     if name == "history":
-        if "JIT_HEAP,objects=2,bytes=80," not in warm or "JIT_HELPER," in warm:
-            raise SystemExit(f"{label} expected the sample and its sensor only\n{warm}")
+        owners, size = (1, 16) if inline else (2, 80)
+        if f"JIT_HEAP,objects={owners},bytes={size}," not in warm or "JIT_HELPER," in warm:
+            raise SystemExit(f"{label} unexpected sample or sensor storage\n{warm}")
     if name == "archive":
         if (f"JIT_HEAP,objects={n + 3},bytes={64 * n + 128}," not in warm
                 or re.search(r"^JIT_HELPER,(?!MakeStruct,)", warm, re.MULTILINE)):
@@ -120,35 +119,21 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
                 or re.findall(r"^JIT_HELPER,.*$", warm, re.MULTILINE) != ["JIT_HELPER,MakeCellRef,1"]):
             raise SystemExit(f"{label} unexpected cell storage or transfer\n{warm}")
     if name in ("copied", "quotes"):
-        if (f"JIT_HEAP,objects={n},bytes={32 * n}," not in warm
-                or re.search(r"^JIT_HELPER,(?!Call|MakeClosure,)", warm, re.MULTILINE)):
+        objects = 0 if inline else n
+        if (f"JIT_HEAP,objects={objects},bytes={32 * objects}," not in warm
+                or inline and "JIT_HELPER," in warm
+                or re.search(r"^JIT_HELPER,(?!MakeClosure,)", warm, re.MULTILINE)):
             raise SystemExit(f"{label} unexpected immutable capture storage\n{warm}")
-        if name == "quotes" and regions:
-            # Only a failed reservation in the expanded snapshot may
-            # replay the factory. Every retry must construct one closure.
-            slow = re.search(r"^JIT_SITE,1,9,11,MakeClosure,(\d+)$", warm, re.MULTILINE)
-            if slow:
-                outer_calls = int(slow[1])
-                if not 0 < outer_calls <= n or f"JIT_SITE,1,10,6,CallDirect,{outer_calls}" not in warm.splitlines():
-                    raise SystemExit(f"{label} inconsistent factory recovery\n{warm}")
-                expected_helpers = [f"JIT_HELPER,CallDirect,{outer_calls}"]
     if name == "catalog":
         # Each query visits the same ordered keys. Only the two arrays
         # survive as heap objects. Every comparison still enters its leaf.
         if not re.search(r"JIT_HEAP,objects=2,.*leaf=28750$", warm, re.MULTILINE):
             raise SystemExit(f"{label} expected 28750 comparisons and two arrays\n{warm}")
-    if name == "keys" and n > 0 and regions:
-        # A failed reservation may replay only keys -> offset (wire 3,
-        # PC 38). Every replay must reach offset's original MakeStruct.
-        slow = re.search(r"^JIT_SITE,1,0,16,MakeStruct,(\d+)$", warm, re.MULTILINE)
-        if slow:
-            outer_calls = int(slow[1])
-            site = f"JIT_SITE,1,3,38,CallDirect,{outer_calls}"
-            if not 0 < outer_calls <= n // 4 or site not in warm.splitlines():
-                raise SystemExit(f"{label} inconsistent factory recovery\n{warm}")
-            expected_helpers = [f"JIT_HELPER,CallDirect,{outer_calls}"]
+    if name == "keys" and re.search(r"^JIT_HELPER,(?!MakeStruct,)", warm, re.MULTILINE):
+        # Only surviving allocations can miss. Neither call should replay.
+        raise SystemExit(f"{label} unexpected guarded transfer\n{warm}")
     if (result.returncode or not entries or call_helpers != expected_helpers
-            or int(entries[1]) != 1 + outer_calls
+            or int(entries[1]) != 1
             or f"PUBLIC,{1 + observed}" not in result.stdout.splitlines()):
         raise SystemExit(f"{label}\n{result.stdout}\n{result.stderr}")
     if name in ("pairs", "tuples", "nested", "flow", "storage") and "JIT_HEAP,objects=0,bytes=0," not in warm:
@@ -163,14 +148,14 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
         raise SystemExit(f"{label} materialized a rejected point\n{warm}")
     if name == "keys":
         # Origin, initial receipt and index. Each accepted key is published
-        # twice and adds one receipt. Only region expansion can defer keys.
+        # twice and adds one receipt. Only inlining can defer keys.
         accepted = max(n, 0) // 4
-        keys = accepted if regions else abs(n)
+        keys = accepted if inline else abs(n)
         objects = 3 + accepted + keys
         if f"JIT_HEAP,objects={objects}," not in warm:
             raise SystemExit(f"{label} expected {keys} keys and {objects} total objects\n{warm}")
     actual = int(entries[2])
-    if actual != expected or f"PHYSICAL,{actual + 1 + outer_calls}" not in result.stdout.splitlines():
+    if actual != expected or f"PHYSICAL,{actual + 1}" not in result.stdout.splitlines():
         raise SystemExit(f"{label} expected {expected} private calls\n{result.stdout}\n{warm}")
     if name == "many":
         width = int(artifact.stem.removeprefix("many")) + 2
@@ -178,17 +163,13 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
                 or re.findall(r"^JIT_HELPER,.*$", warm, re.MULTILINE) != ["JIT_HELPER,MakeClosure,1"]):
             raise SystemExit(f"{label} unexpected environment\n{warm}")
         check_environment(dump, width)
-    print(f"{label} private={actual} outer_calls={outer_calls}")
+    print(f"{label} private={actual}")
 
 
 def modes(worker, artifact, name, n, total, calls, expanded):
-    for summaries in (True, False):
-        for regions in (True, False):
-            expected = expanded if regions else calls
-            if name == "getter":
-                expected = 0 if summaries else calls
-            probe(worker, artifact, name, summaries, regions, n=n, total=total,
-                  observed=calls, expected=expected)
+    for enabled in (True, False):
+        probe(worker, artifact, name, enabled, n=n, total=total,
+              observed=calls, expected=expanded if enabled else calls)
 
 
 def check_environment(dump, width):
@@ -252,7 +233,7 @@ fn main() -> i32 {{ {name}(100) }}
 
 def dynamic_source(count, route):
     # Every caller supplies a different constructor to the same formal.
-    # A factory also hides the selected constructor from region expansion.
+    # A factory also hides the selected constructor from inlining.
     loop = """use core::cmp::PartialOrd;
 fn walk(n: i32, f: fn(i32) -> i32) -> i32 {
     var i = 0;
@@ -332,13 +313,13 @@ def main():
             if name == "flow":
                 # Odd iterations also dispatch FromResidual.
                 calls += N // 2
-            # The forwarding chain retains both outer calls. The writer
-            # and scoring method retain a physical call each iteration.
-            expanded = {"forwarded": 2, "chosen": 2, "writer": N, "scoring": N}.get(name, 0)
+            # A joined or loop-carried closure still needs dispatch.
+            # Directly proven receivers and forwarded captures are exact.
+            expanded = calls if name in ("chosen", "switched") else 0
             modes(worker, artifact, name, N, total, calls, expanded)
 
         # Projection is a MIR decision. Check the result on stripped
-        # programs without either native substitution mechanism.
+        # programs without native inlining.
         components = compile_source(
             worker, ROOT / "crates/kagari-compiler/tests/fixtures/private-components.kgr", base)
         shipping = compile_source(worker, SOURCE.with_name("jit-shipping.kgr"), base)
@@ -347,47 +328,47 @@ def main():
             (components, "joined", 275_024),
             (shipping, "quote", 36_945_455),
         ):
-            probe(worker, product, name, False, False, n=N, total=total, observed=0, expected=0)
+            probe(worker, product, name, False, n=N, total=total, observed=0, expected=0)
 
         # Eight corner heights precede seven interpolations per sample.
-        # At 128 the loop must displace three one-time initializers.
+        # At 128 the loop must displace five one-time initializers.
         terrain = compile_source(worker, SOURCE.with_name("jit-terrain.kgr"), base)
         calls = 8 + 7 * N
         modes(worker, terrain, "run", N, 5_096_623, calls, 0)
-        probe(worker, terrain, "run", True, True, n=N, total=5_096_623,
-              observed=calls, expected=3, limit=128)
+        probe(worker, terrain, "run", True, n=N, total=5_096_623,
+              observed=calls, expected=5, limit=128)
 
         elements = compile_source(worker, SOURCE.with_name("jit-flags.kgr"), base)
         for n in (1_000, 10_000):
-            probe(worker, elements, "flags", True, True, n=n, total=n, observed=0, expected=0)
-            probe(worker, elements, "fixed", True, True, n=n, total=n, observed=0, expected=0)
-        probe(worker, elements, "flags", False, False, n=n, total=n, observed=0, expected=0)
-        probe(worker, elements, "fixed", False, False, n=n, total=n, observed=0, expected=0)
-        probe(worker, elements, "plain", True, True, n=n, total=n * (n - 1) // 2,
+            probe(worker, elements, "flags", True, n=n, total=n, observed=0, expected=0)
+            probe(worker, elements, "fixed", True, n=n, total=n, observed=0, expected=0)
+        probe(worker, elements, "flags", False, n=n, total=n, observed=0, expected=0)
+        probe(worker, elements, "fixed", False, n=n, total=n, observed=0, expected=0)
+        probe(worker, elements, "plain", True, n=n, total=n * (n - 1) // 2,
               observed=0, expected=0)
 
         nested = compile_source(worker, SOURCE.with_name("jit-niche.kgr"), base)
         for enabled in (True, False):
-            probe(worker, nested, "niche", enabled, enabled,
+            probe(worker, nested, "niche", enabled,
                   n=10_000, total=20_000, observed=0, expected=0)
-            probe(worker, nested, "catalog", enabled, enabled,
+            probe(worker, nested, "catalog", enabled,
                   n=10_000, total=40_000, observed=0, expected=0)
 
         readings = compile_source(worker, SOURCE.with_name("jit-readings.kgr"), base)
         for name in ("readings", "intervals", "buffered", "latency", "receipts"):
             total = 49_995_000 if name == "buffered" else 25_000_000
             for enabled in (True, False):
-                probe(worker, readings, name, enabled, enabled,
+                probe(worker, readings, name, enabled,
                       n=10_000, total=total, observed=0, expected=0)
 
         weekly = sum(i + i % 7 for i in range(10_000) if i % 7 not in (2, 5))
-        probe(worker, readings, "weekly", True, True, n=10_000,
+        probe(worker, readings, "weekly", True, n=10_000,
               total=weekly, observed=0, expected=0)
         for count in (10, 11):
             path = base / f"snapshots{count}.kgr"
             path.write_text(capture_source(count, "snapshots"))
             artifact = compile_source(worker, path, base)
-            probe(worker, artifact, "snapshots", False, False, n=10_000,
+            probe(worker, artifact, "snapshots", False, n=10_000,
                   total=49_995_000, observed=10_000, expected=10_000)
 
         # Saturate dispatch predictions at the formal. The actual argument
@@ -397,41 +378,41 @@ def main():
             f"pub fn extra{i}(n: i32) -> i32 {{ relay(|x| x + {i}, n) }}\n" for i in range(10)
         ))
         forwarded = compile_source(worker, path, base)
-        probe(worker, forwarded, "forward", True, True, n=100, total=10_000,
+        probe(worker, forwarded, "forward", True, n=100, total=10_000,
               observed=101, expected=0)
         history = compile_source(worker, SOURCE.with_name("jit-history.kgr"), base)
-        probe(worker, history, "archive", True, True, n=10_000,
+        probe(worker, history, "archive", True, n=10_000,
               total=49_995_000, observed=0, expected=0)
         for enabled in (True, False):
-            probe(worker, history, "history", enabled, enabled, n=10_000,
+            probe(worker, history, "history", enabled, n=10_000,
                   total=49_995_000, observed=10_000, expected=0 if enabled else 10_000)
-            probe(worker, history, "cursor", enabled, enabled, n=10_000,
+            probe(worker, history, "cursor", enabled, n=10_000,
                   total=50_005_000, observed=20_007, expected=10_007 if enabled else 20_007)
         captures = compile_source(worker, SOURCE.with_name("jit-capture.kgr"), base)
         for enabled in (True, False):
             for name, calls in (("copied", 10_000), ("quotes", 20_000)):
-                probe(worker, captures, name, enabled, enabled, n=10_000,
+                probe(worker, captures, name, enabled, n=10_000,
                       total=49_995_000, observed=calls, expected=0 if enabled else calls)
         for count in (253, 254):
             path = base / f"many{count}.kgr"
             path.write_text(capture_source(count))
             many = compile_source(worker, path, base)
-            probe(worker, many, "many", False, False, n=100, total=10_000,
+            probe(worker, many, "many", False, n=100, total=10_000,
                   observed=100, expected=100)
 
         cell = compile_source(worker, SOURCE.with_name("jit-cell.kgr"), base)
         for enabled in (True, False):
             for name, total, factory in (("running", 49_995_000, 0), ("gaps", 169_983, 1)):
                 calls = 10_000 + factory
-                probe(worker, cell, name, enabled, enabled, n=10_000,
-                      total=total, observed=calls, expected=factory if enabled else calls)
+                probe(worker, cell, name, enabled, n=10_000,
+                      total=total, observed=calls, expected=0 if enabled and not factory else calls)
 
         receiver = compile_source(worker, SOURCE.with_name("jit-receiver.kgr"), base)
         for name, observed, expanded in (
-            ("filtered", 10_000, 0), ("push", 50_032, 46), ("update", 50_002, 1),
+            ("filtered", 10_000, 0), ("push", 50_032, 20_017), ("update", 50_002, 2),
         ):
             for enabled in (True, False):
-                probe(worker, receiver, name, enabled, enabled, n=10_000,
+                probe(worker, receiver, name, enabled, n=10_000,
                       total=49_995_000, observed=observed,
                       expected=expanded if enabled else observed)
 
@@ -439,29 +420,29 @@ def main():
         # 16 against the original reservation list after the trial.
         seats = compile_source(worker, SOURCE.with_name("jit-seating.kgr"), base)
         for enabled in (True, False):
-            probe(worker, seats, "seating", enabled, enabled, n=10_000, total=8_000,
-                  observed=44 * 500, expected=0 if enabled else 44 * 500)
+            probe(worker, seats, "seating", enabled, n=10_000, total=8_000,
+                  observed=44 * 500, expected=44 * 500)
 
         # Every sample evaluates the predicate. The framed consumer only
         # needs to run on success when its factory can defer materialization.
         keys = compile_source(worker, SOURCE.with_name("jit-keys.kgr"), base)
-        modes(worker, keys, "keys", N, N // 4, 3 * N, N + N // 4)
+        modes(worker, keys, "keys", N, N // 4, 3 * N, 2 * (N // 4))
         # Negative input masks out the second coordinate for the same
         # number of samples. No candidate can reach the first publication.
-        probe(worker, keys, "keys", True, True, n=-N, total=0, observed=3 * N, expected=N)
+        probe(worker, keys, "keys", True, n=-N, total=0, observed=3 * N, expected=0)
 
         # A single predicate receives scalar-only factories on opposite
         # parameters. No call order can give both sites the same parameter.
         positions = compile_source(
             worker, ROOT / "crates/kagari/tests/fixtures/embedding/jit/key-positions.kgr", base)
-        probe(worker, positions, "positions", True, True, n=N, total=N,
-              observed=6 * N, expected=2 * N)
+        probe(worker, positions, "positions", True, n=N, total=N,
+              observed=6 * N, expected=0)
 
         for count, route in ((8, "early"), (9, "early"), (90, "late"), (9, "factory")):
             source = base / f"{route}{count}.kgr"
             source.write_text(dynamic_source(count, route), encoding="utf-8")
             artifact = compile_source(worker, source, base)
-            modes(worker, artifact, "run", N, TOTAL, N + 2, N + 1 if route == "factory" else 1)
+            modes(worker, artifact, "run", N, TOTAL, N + 2, N + 2 if route == "factory" else 0)
 
         for width in (26, 27):
             source = base / f"pressure{width}.kgr"
@@ -474,7 +455,7 @@ def main():
             # Original Storage boundary. No leaf takes the wide arm.
             source = base / f"storage{width}.kgr"
             source.write_text(storage_windows.source(width, False, True), encoding="utf-8")
-            modes(worker, compile_source(worker, source, base), "run", 1, 1, 9560, 5462)
+            modes(worker, compile_source(worker, source, base), "run", 1, 1, 9560, 5463)
 
 
 if __name__ == "__main__":

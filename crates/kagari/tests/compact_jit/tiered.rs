@@ -516,7 +516,7 @@ fn retained_loop_rebinds_only_ordinary_edges_and_retires_their_proofs() {
 }
 
 #[test]
-fn unrelated_publication_keeps_interpreted_calls_in_their_caller() {
+fn unrelated_publication_preserves_interpreter_frame_admission() {
     let cancel = CancellationToken::default();
     let product = compile(
         "memory:///mixed-tier.kgr",
@@ -549,17 +549,23 @@ fn unrelated_publication_keeps_interpreted_calls_in_their_caller() {
         release.send(true).unwrap();
         until(|| program.tiered_stats().unwrap().entries == count);
     };
-    // Only enough space for the caller. A second physical frame would fail.
+    // A VM caller always admits its callee, including after publishing
+    // unrelated native code. Only installing helper changes the route.
     let check = |program: &Program| {
         for ((name, expected), limit) in cases.into_iter().zip(limits) {
             let root = program.bind::<(i32,), i32>(name).unwrap();
-            let mut actor = program.runtime(limit);
+            let mut shallow = program.runtime(limit);
+            let denial = shallow.call(root, (41,)).unwrap_err();
+            assert_eq!(denial.kind(), RuntimeErrorKind::StackOverflow, "{name}");
             assert_eq!(
-                actor
-                    .call(root, (41,))
-                    .unwrap_or_else(|err| panic!("{name}: {err:?}")),
-                expected
+                denial.location().unwrap().function().declaration.name(),
+                Some(name)
             );
+            let mut actor = program.runtime(Default::default());
+            actor.start_backend_observation();
+            assert_eq!(actor.call(root, (41,)).unwrap(), expected);
+            let seen = actor.take_backend_observation().unwrap();
+            assert_eq!((seen.interpreted, seen.jit, seen.aot), (2, 0, 0), "{name}");
         }
     };
     check(&program);

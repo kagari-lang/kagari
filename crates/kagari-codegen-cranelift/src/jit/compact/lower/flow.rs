@@ -1,5 +1,4 @@
-//! One instantiation of a projected body. Inlining the same function twice
-//! needs distinct blocks, definitions and incoming arguments.
+//! Translate one shared SSA graph to CLIF variables and block parameters.
 use super::{BodyLowering, Ingress, abi};
 use crate::{internal_error, jit::compact::check_cancel};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, types};
@@ -8,7 +7,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
-    jit::{BlockParams, DirectCall, GroupResult, Home, JitBody, JitSlot, Join},
+    jit::{BlockParams, GroupResult, Home, JitBody, JitSlot, Join},
     layout::{storage::PackedEnum, transport::ScalarGroup},
 };
 use std::collections::BTreeMap;
@@ -17,13 +16,6 @@ use std::collections::BTreeMap;
 /// the current collector-maintained root, never a saved object address.
 #[derive(Clone, Copy)]
 enum Binding {
-    // An expanded region reads the exact snapshot at its call. Only a
-    // new SSA definition can overwrite the same physical home.
-    Input {
-        ty: ValueType,
-        value: ir::Value,
-        home: u16,
-    },
     // Only a core which cannot publish or collect borrows this immutable
     // prefix. Cold branches pay for their own loads at the point of use.
     Capture {
@@ -34,11 +26,10 @@ enum Binding {
     Scalar {
         ty: ValueType,
         var: Variable,
-        home: u16,
+        home: Option<u16>,
     },
     Root {
         home: u32,
-        payload: Option<Variable>,
     },
     // StageRoot already preserved the incoming value in the outgoing
     // window. The type witness has no address the consumer can load.
@@ -96,29 +87,6 @@ impl<'a> Flow<'a> {
         Self::declare(builder, body, packed, values, cancel)
     }
 
-    pub(super) fn expanded(
-        lower: &mut BodyLowering<'a>,
-        body: &'a JitBody,
-        site: &DirectCall,
-        captures: &[ir::Value],
-        cancel: &CancellationToken,
-    ) -> Result<Self, BackendCompileError> {
-        let mut values = Vec::with_capacity(body.ssa.homes.len());
-        lower.bind_scalars(site, body, 0, captures, |ty, value| {
-            let index = values.len();
-            let Some(&Home::Scalar(home)) = body.ssa.homes.get(index) else {
-                return Err(internal_error("missing expanded scalar input"));
-            };
-            if usize::from(home) != index {
-                return Err(internal_error("incorrect expanded scalar home"));
-            }
-            values.push(Binding::Input { ty, value, home });
-            Ok(())
-        })?;
-        let packed = &lower.compilation.plans[site.target].summary.packed_joins;
-        Self::declare(&mut lower.builder, body, packed, values, cancel)
-    }
-
     fn declare(
         builder: &mut FunctionBuilder<'_>,
         body: &'a JitBody,
@@ -137,13 +105,20 @@ impl<'a> Flow<'a> {
                     Binding::Scalar {
                         ty,
                         var: builder.declare_var(abi::scalar_type(ty)?),
-                        home,
+                        home: Some(home),
                     }
                 }
-                Home::Root(home) if usize::from(home) < body.refs.len() => Binding::Root {
-                    home: home.into(),
-                    payload: None,
+                Home::Value(ty) => Binding::Scalar {
+                    ty,
+                    var: builder.declare_var(abi::scalar_type(ty)?),
+                    home: None,
                 },
+                Home::Local(slot) => Binding::Root {
+                    home: (body.refs.len() + body.outgoing_refs + usize::from(slot)) as u32,
+                },
+                Home::Root(home) if usize::from(home) < body.refs.len() => {
+                    Binding::Root { home: home.into() }
+                }
                 Home::RootWindow(ty) if usize::from(ty) < body.refs.len() => Binding::RootWindow,
                 Home::Root(_) | Home::RootWindow(_) => {
                     return Err(internal_error("unknown root declaration"));
@@ -253,7 +228,6 @@ impl<'a> Flow<'a> {
                     MemFlagsData::trusted().with_readonly().with_can_move(),
                 )?,
             )),
-            Binding::Input { ty, value, .. } => Ok((ty, value)),
             Binding::Scalar { ty, var, .. } => Ok((ty, builder.use_var(var))),
             _ => Err(internal_error("expected scalar operand")),
         }
@@ -266,20 +240,18 @@ impl<'a> Flow<'a> {
         }
     }
 
-    // A join can give each component a fresh SSA name. Runtime reconstructs
-    // the group from adjacent physical homes, whose types Flow::new checked.
     pub(super) fn group_types(
         &self,
         ids: ScalarGroup<u32>,
-    ) -> Result<&[ValueType], BackendCompileError> {
-        let first = self.scalar_home(ids.as_slice()[0])?;
-        for (index, &id) in ids.as_slice().iter().enumerate().skip(1) {
-            if first.checked_add(index as u16) != Some(self.scalar_home(id)?) {
-                return Err(internal_error("noncontiguous scalar group"));
-            }
+    ) -> Result<ScalarGroup<ValueType>, BackendCompileError> {
+        let mut types = ids.map(|_| ValueType::Unit);
+        for (id, ty) in ids.as_slice().iter().zip(types.as_mut_slice()) {
+            *ty = self
+                .body
+                .value_type(*id)
+                .ok_or_else(|| internal_error("invalid scalar component"))?;
         }
-        let start = usize::from(first);
-        Ok(&self.body.slots[start..start + ids.width()])
+        Ok(types)
     }
 
     pub(super) fn check_group(
@@ -289,8 +261,7 @@ impl<'a> Flow<'a> {
     ) -> Result<(), BackendCompileError> {
         match (slot, expected) {
             (JitSlot::Group(ids, root), Some(shape))
-                if root.is_some() == shape.root
-                    && self.group_types(ids)? == shape.words.as_slice() =>
+                if root.is_some() == shape.root && self.group_types(ids)? == shape.words =>
             {
                 if let Some(id) = root {
                     self.root(id)?;
@@ -306,26 +277,13 @@ impl<'a> Flow<'a> {
 
     pub(super) fn scalar_home(&self, id: u32) -> Result<u16, BackendCompileError> {
         match self.binding(id)? {
-            Binding::Input { home, .. }
-            | Binding::Capture { home, .. }
-            | Binding::Scalar { home, .. } => Ok(home),
-            Binding::Root { .. } | Binding::RootWindow => {
+            Binding::Capture { home, .. }
+            | Binding::Scalar {
+                home: Some(home), ..
+            } => Ok(home),
+            Binding::Scalar { home: None, .. } | Binding::Root { .. } | Binding::RootWindow => {
                 Err(internal_error("missing scalar home"))
             }
-        }
-    }
-
-    pub(super) fn bind_payload(&mut self, dst: u32, value: Variable) {
-        let Binding::Root { payload, .. } = &mut self.values[dst as usize] else {
-            unreachable!()
-        };
-        *payload = Some(value);
-    }
-
-    pub(super) fn payload(&self, id: u32) -> Option<Variable> {
-        match self.values[id as usize] {
-            Binding::Root { payload, .. } => payload,
-            _ => None,
         }
     }
 

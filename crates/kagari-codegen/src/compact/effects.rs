@@ -4,8 +4,8 @@ use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
-        CallSite, CallTarget, ClosureInputs, ConstructorKind, DirectCall, EnumOp, EnumPayload,
-        InstalledOp, JitBody, JitInstruction, JitSlot, NativeEffect, ScalarTerminator, Transfer,
+        EnumOp, EnumPayload, InstalledOp, JitBody, JitInstruction, JitSlot, NativeEffect,
+        ScalarTerminator, Transfer,
     },
     layout::storage::PackedEnum,
 };
@@ -14,10 +14,7 @@ use std::{collections::BTreeMap, sync::Arc};
 /// The complete effect and its local branch proofs share a binding lifetime.
 #[derive(Default)]
 pub struct Summary {
-    // Without a binding, any unresolved callback requires Runtime.
-    required: Requirements,
-    /// Exact definitions supplied by generated closure constructors.
-    pub closures: Closures,
+    required: NativeEffect,
     pub guards: Arc<Guards>,
     /// Join parameters consumed as packed codes, with an immediate
     /// constructor on every edge. The original roots remain authoritative.
@@ -28,139 +25,10 @@ pub struct Summary {
     pub returned_variants: BTreeMap<u32, u16>,
 }
 
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
-struct Requirements {
-    unconditional: NativeEffect,
-    callbacks: bool,
-}
-
 impl Summary {
-    /// Effect without caller-specific knowledge of closure arguments.
+    /// All remaining indirect edges conservatively require Runtime.
     pub fn effect(&self) -> NativeEffect {
-        if self.required.callbacks {
-            NativeEffect::Runtime
-        } else {
-            self.required.unconditional
-        }
-    }
-}
-
-/// Generated bodies known from exact reference definitions in one
-/// invocation. Never keep a receiver address or a captured value.
-#[derive(Default)]
-pub struct Closures(BTreeMap<u32, Closure>);
-
-#[derive(Clone, Copy)]
-struct Closure {
-    target: usize,
-    // Keep the definition in the expansion's outermost caller, even
-    // when several forwarding bodies give it different local names.
-    inputs: ClosureInputs,
-}
-
-// Dispatch arms share the verified call. Their targets and tags are
-// speculation for unbound calls, never evidence of an exact receiver.
-fn callback(op: &JitInstruction) -> Option<CallSite> {
-    match op {
-        JitInstruction::Call(
-            site @ CallSite {
-                target: CallTarget::Closure(_),
-                self_tail: false,
-                ..
-            },
-        ) => Some(*site),
-        JitInstruction::Dispatch(group) => Some(group.call),
-        _ => None,
-    }
-}
-
-impl Closures {
-    // CopyRoot preserves identity but changes the physical home. Only
-    // follow exact SSA copies. A join or a load can change the selected
-    // body, even if the prediction group currently has one member.
-    fn follow_copies(
-        &mut self,
-        copies: Vec<(u32, u32)>,
-        cancel: &CancellationToken,
-    ) -> Result<(), Cancelled> {
-        if copies.is_empty() || self.0.is_empty() {
-            return Ok(());
-        }
-        let mut uses = BTreeMap::<u32, Vec<u32>>::new();
-        for (src, dst) in copies {
-            cancel.check()?;
-            uses.entry(src).or_default().push(dst);
-        }
-        let mut work: Vec<_> = self.0.values().copied().collect();
-        while let Some(closure) = work.pop() {
-            cancel.check()?;
-            let Some(dests) = uses.remove(&closure.inputs.receiver) else {
-                continue;
-            };
-            for dst in dests {
-                cancel.check()?;
-                // The original constructor slot may have been reused.
-                // Read the actual argument, including all live captures.
-                let mut alias = closure;
-                alias.inputs.receiver = dst;
-                self.0.insert(dst, alias);
-                work.push(alias);
-            }
-        }
-        Ok(())
-    }
-
-    /// Whether at least one SSA definition pins a generated body.
-    fn has_bindings(&self) -> bool {
-        !self.0.is_empty()
-    }
-
-    /// Start an ordered expansion if all unconditional effects allow it.
-    /// Forward only explicit SSA arguments. A conditional expansion must
-    /// still resolve every dispatch and admit each selected body.
-    pub fn bind(
-        &self,
-        caller: &JitBody,
-        site: &DirectCall,
-        child: &JitBody,
-        summary: &Summary,
-    ) -> Option<Self> {
-        if summary.required.unconditional == NativeEffect::Runtime {
-            return None;
-        }
-        if !summary.required.callbacks {
-            return Some(Self::default());
-        }
-        if !site.args.deferred || !self.has_bindings() {
-            return None;
-        }
-        let mut inputs = BTreeMap::new();
-        for (input, src) in site.forwarded_roots(caller, child) {
-            if let Some(&closure) = self.0.get(&src) {
-                inputs.insert(input, closure);
-            }
-        }
-        (!inputs.is_empty()).then_some(Self(inputs))
-    }
-
-    /// Resolve a callback for a complete expansion, independent of the
-    /// dynamic target budget. Only the capture receiver refers to the
-    /// outer caller. Arguments, result and origin stay in the inner body.
-    pub fn select(&self, op: &JitInstruction) -> Option<DirectCall> {
-        let site = callback(op)?;
-        let CallTarget::Closure(local) = site.target else {
-            return None;
-        };
-        let closure = self.0.get(&local)?;
-        Some(DirectCall {
-            slot: None,
-            scalar_receiver: false,
-            captures: Some(closure.inputs),
-            pc: site.pc as usize,
-            target: closure.target,
-            result: site.result,
-            args: site.args,
-        })
+        self.required
     }
 }
 
@@ -194,9 +62,7 @@ pub fn summarize(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<Image,
         summaries.push(summary);
     }
 
-    // Propagate increases only. Each effect can rise twice and the
-    // callback requirement once, even in a recursive group. A cycle
-    // alone does not imply a heap effect.
+    // Each effect can rise twice. A cycle alone implies no heap effect.
     while let Some(child) = work.pop() {
         cancel.check()?;
         for &caller in &callers[child] {
@@ -204,8 +70,7 @@ pub fn summarize(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<Image,
             let inherited = summaries[child].required;
             let parent = &mut summaries[caller].required;
             let old = *parent;
-            parent.unconditional = parent.unconditional.max(inherited.unconditional);
-            parent.callbacks |= inherited.callbacks;
+            *parent = old.max(inherited);
             if old != *parent {
                 work.push(caller);
             }
@@ -225,14 +90,13 @@ fn local(
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
     let required = &mut summary.required;
-    required.unconditional = NativeEffect::Local;
+    *required = NativeEffect::Local;
     let mut constructors = BTreeMap::new();
     let mut packed = BTreeMap::new();
-    let mut copies = Vec::new();
     for block in &body.blocks {
         cancel.check()?;
         if EXECUTION_CANCELLATION && block.terminator.is_latch() {
-            required.unconditional = NativeEffect::Runtime;
+            *required = NativeEffect::Runtime;
             return Ok(());
         }
         for op in &block.instructions {
@@ -251,34 +115,7 @@ fn local(
             {
                 packed.insert(src, layout);
             }
-            if let JitInstruction::CopyRoot { src, dst } = op {
-                copies.push((*src, *dst));
-            }
-            // A generated body is pinned even when its tail is too large
-            // for a native reservation. Named values never pin a body.
-            let constructor = match op {
-                JitInstruction::Allocate(plan) => Some(&plan.site),
-                JitInstruction::Construct(site) => Some(site),
-                _ => None,
-            };
-            if let Some(site) = constructor
-                && let ConstructorKind::Closure(wire) = site.kind
-            {
-                let receiver = site.dst;
-                summary.closures.0.insert(
-                    receiver,
-                    Closure {
-                        target: wire.index(),
-                        inputs: ClosureInputs {
-                            receiver,
-                            refs: site.args.roots,
-                            scalars: site.args.scalars.count,
-                            dispatch_tag: 0,
-                        },
-                    },
-                );
-            }
-            if required.unconditional == NativeEffect::Runtime {
+            if *required == NativeEffect::Runtime {
                 continue;
             }
             if let JitInstruction::Direct(site) = op
@@ -287,14 +124,13 @@ fn local(
                 && let Some(edges) = callers.get_mut(site.target)
             {
                 edges.push(caller);
-            } else if !EXECUTION_CANCELLATION && callback(op).is_some() {
-                required.callbacks = true;
+            } else if EXECUTION_CANCELLATION && matches!(op, JitInstruction::Poll { .. }) {
+                *required = NativeEffect::Runtime;
             } else {
-                required.unconditional = required.unconditional.max(summary.guards.effect(op));
+                *required = (*required).max(summary.guards.effect(op));
             }
         }
     }
-    summary.closures.follow_copies(copies, cancel)?;
     if !packed.is_empty() && !constructors.is_empty() {
         for (id, inputs) in body.ssa.joins.iter().flat_map(|join| join.columns()) {
             cancel.check()?;

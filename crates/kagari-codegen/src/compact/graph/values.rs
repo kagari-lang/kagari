@@ -2,8 +2,7 @@
 use super::{Budget, invalid};
 use crate::diagnostic::BackendCompileError;
 use kagari_exec::jit::{
-    CallArgs, EnumOp, EnumPayload, InlineArgs, JitBody, JitInstruction as Op, ScalarSnapshot,
-    ScalarTerminator,
+    CallArgs, EnumOp, EnumPayload, JitBody, JitInstruction as Op, ScalarSnapshot, ScalarTerminator,
     rename::{self, Rename},
 };
 
@@ -55,10 +54,6 @@ pub(super) fn snapshot(op: &Op) -> Option<CallArgs> {
         Op::Call(site) => site.args,
         Op::Direct(site) => site.args,
         Op::Dispatch(group) => group.call.args,
-        Op::Inline(site) => match &site.args {
-            InlineArgs::Snapshot(s) => scalars(*s),
-            InlineArgs::Banks(b) => b.inputs,
-        },
         Op::Primitive { args, .. } | Op::Concat { args, .. } => *args,
         Op::Allocate(plan) => plan.site.args,
         Op::Construct(site) => site.args,

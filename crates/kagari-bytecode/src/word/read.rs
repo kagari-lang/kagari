@@ -318,8 +318,6 @@ pub enum Dispatch {
     MulF64,
     SubF64,
     DivF64,
-    /// Substitution is available under the current image only.
-    InlineCall,
     /// Immediate variant with its tag in the unused reference lane.
     EnumTagOnly,
     /// Immediate variant with one scalar and its tag in the unused reference lane.
@@ -385,7 +383,6 @@ impl PreparedInstruction {
         match self.dispatch {
             Dispatch::Word(op) => op,
             Dispatch::WideField => self.original_opcode(),
-            Dispatch::InlineCall => Opcode::CallDirect,
             Dispatch::RangeBounds => Opcode::MoveScalar,
             Dispatch::RangeYield => Opcode::NumericBinaryImm,
             Dispatch::EnumTagOnly

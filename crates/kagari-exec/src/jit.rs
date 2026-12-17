@@ -2,6 +2,9 @@
 mod image;
 pub mod origins;
 pub mod rename;
+pub mod working;
+
+use self::working::WorkingSet;
 
 use kagari_types::arithmetic::OverflowPolicy;
 use std::{
@@ -18,7 +21,6 @@ use crate::{
     decode_limits::MAX_INSTRUCTIONS,
     heap::ArrayKind,
     ids::FunctionRef,
-    inline::ScalarExpr,
     layout::{
         logical::Applications,
         storage::{ArrayStorage, PackedEnum},
@@ -95,6 +97,23 @@ pub struct JitBody {
 }
 
 impl JitBody {
+    /// Scalar types survive inlining even without a recovery address.
+    pub fn value_type(&self, id: u32) -> Option<ValueType> {
+        match *self.ssa.homes.get(id as usize)? {
+            Home::Scalar(index) => self.slots.get(index as usize).copied(),
+            Home::Value(ty) => Some(ty),
+            _ => None,
+        }
+    }
+
+    pub fn root_type(&self, id: u32) -> Option<&SlotType> {
+        match *self.ssa.homes.get(id as usize)? {
+            Home::Root(index) | Home::RootWindow(index) => self.refs.get(index as usize),
+            Home::Local(index) => self.ssa.working.roots.get(index as usize),
+            _ => None,
+        }
+    }
+
     /// Whether any reachable block carries a verified backedge.
     pub fn has_loop(&self) -> bool {
         self.blocks.iter().any(|block| block.terminator.is_latch())
@@ -116,6 +135,11 @@ pub enum Home {
     /// A merged outgoing reference. The declaration supplies its type
     /// only. The consumer's window supplies the physical position.
     RootWindow(u16),
+    /// A typed SSA temporary without a Runtime scalar bank address.
+    Value(ValueType),
+    /// Non-publishing root local in an expanded scope. It must not
+    /// outlive a collecting operation.
+    Local(u16),
 }
 
 /// Logical declarations for this body. A grouped scalar home still names
@@ -141,6 +165,8 @@ pub struct ComponentHome {
 /// `ref_count` reference inputs. Window bases remain adapter coordinates.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NativeSsa {
+    /// Empty in the immutable projection. Owned by the compilation unit.
+    pub working: WorkingSet,
     /// Exact component paths and case demands, even when all current
     /// transfers of an aggregate use an ordinary managed home.
     pub applications: Option<Arc<BodyLayouts>>,
@@ -203,11 +229,12 @@ impl BlockParams {
             .binary_search(&from)
             .expect("split a live edge");
         let width = join.width;
-        assert!(new > join.words[width - 1]);
-        join.words[row..width].rotate_left(1);
-        join.words[width - 1] = new;
+        let end = width - usize::from(join.words[width - 1] == Self::ENTRY);
+        assert!(row < end && new > join.words[end - 1]);
+        join.words[row..end].rotate_left(1);
+        join.words[end - 1] = new;
         for column in join.words[width..].chunks_exact_mut(width + 1) {
-            column[1 + row..].rotate_left(1);
+            column[1 + row..=end].rotate_left(1);
         }
     }
 
@@ -391,8 +418,20 @@ pub enum JitInstruction {
     /// A bounded group of exact-signature generated bodies. Dispatch
     /// requires a live closure in the current image on every execution.
     Dispatch(Box<ClosureDispatch>),
-    /// A bounded substitution in the exact image, with its original call on a miss.
-    Inline(Box<InlineCall>),
+    /// Successful completion of an expanded call with a live outgoing
+    /// prefix. The prefix stays visible to fault recovery until this point.
+    ReleaseWindow,
+    /// Test available call storage without consuming it. A miss goes
+    /// through the ordinary call and its original fault location.
+    FrameFits {
+        pc: usize,
+        dst: u32,
+        need: u64,
+    },
+    /// A script call removed from the working graph still polls before entry.
+    Poll {
+        pc: usize,
+    },
     /// An installed, non-reentrant operation on evaluated arguments.
     Primitive {
         pc: usize,
@@ -445,6 +484,26 @@ pub enum NativeEffect {
 }
 
 impl JitInstruction {
+    /// Operations which retire all staged arguments on success. In
+    /// particular, the poll at entry to an expanded call preserves them.
+    pub fn consumes_window(&self) -> bool {
+        matches!(
+            self,
+            Self::Call(_)
+                | Self::Direct(_)
+                | Self::Dispatch(_)
+                | Self::ReleaseWindow
+                | Self::Allocate(_)
+                | Self::Construct(_)
+                | Self::Concat { .. }
+                | Self::Primitive { .. }
+                | Self::Enum {
+                    operation: EnumOp::Construct { .. },
+                    ..
+                }
+        )
+    }
+
     /// Original array definition and its successful element count. A fused
     /// concatenation creates a parts array before it defines the string.
     pub fn array_length(&self) -> Option<(u32, ScalarOperand)> {
@@ -491,11 +550,18 @@ impl JitInstruction {
             | Self::Constant { .. }
             | Self::Copy { .. }
             | Self::Numeric { .. }
+            | Self::Poll { .. }
+            | Self::ReleaseWindow
+            | Self::FrameFits { .. }
             | Self::Hash { .. } => NativeEffect::Local,
             Self::Field {
                 layout:
                     FieldLayout {
-                        shape: FieldShape::Struct { .. } | FieldShape::Tuple | FieldShape::Cell,
+                        shape:
+                            FieldShape::Struct { .. }
+                            | FieldShape::Tuple
+                            | FieldShape::Prefix
+                            | FieldShape::Cell,
                         ..
                     },
                 transfer,
@@ -527,7 +593,6 @@ impl JitInstruction {
             | Self::Call(_)
             | Self::Direct(_)
             | Self::Dispatch(_)
-            | Self::Inline(_)
             | Self::Construct(_)
             | Self::Allocate(_)
             | Self::ArrayRepeat { .. }
@@ -701,6 +766,9 @@ pub enum CallTarget {
     /// Receiver definition and verified position in its applied ancestry.
     Interface {
         receiver: u32,
+        /// Current-image implementation proved by the verified supplier
+        /// and unique writer. An adopted call must look up its live table.
+        implementation: Option<FunctionRef>,
         /// Zero selects the boxed view. Positive positions select its
         /// distinct applied ancestors in declaration traversal order.
         ancestor: u16,
@@ -889,6 +957,8 @@ pub enum FieldShape {
         mutable: bool,
     },
     Tuple,
+    /// Immutable leading words of a selected call's receiver.
+    Prefix,
     Cell,
     Variant(u16),
 }
@@ -897,7 +967,10 @@ impl FieldShape {
     /// An initialized field of this receiver cannot change. The proof
     /// ends with the object lifetime and grants no access to its contents.
     pub fn stable(self) -> bool {
-        matches!(self, Self::Struct { mutable: false } | Self::Tuple)
+        matches!(
+            self,
+            Self::Struct { mutable: false } | Self::Tuple | Self::Prefix
+        )
     }
 }
 
@@ -984,8 +1057,7 @@ pub enum TagStorage {
     Direct(u16),
 }
 
-/// Ordinary transfers name scalar or reference definitions. A substituted
-/// setter instead names the corresponding callee parameter.
+/// Transfers name the scalar components or root of an evaluated definition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transfer {
     ReadScalar(u32),
@@ -1017,76 +1089,6 @@ impl Transfer {
         let kind = storage.logical();
         kind != ArrayKind::Never && (kind == ArrayKind::Ref) == self.is_root()
     }
-}
-
-/// Already evaluated inputs. Complete adjacent staging runs in either
-/// representation can be reconstructed on a miss.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InlineArgs {
-    Snapshot(ScalarSnapshot),
-    Banks(Box<BankArgs>),
-}
-
-/// Hidden arguments of a verified inline call. For an interface the
-/// caller's exact view names a live one-word box. With active-image
-/// admission, one verified constructor or all possible suppliers prove
-/// the receiver bank and the selected method's argument layout.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Prefix {
-    None,
-    Closure { receiver: u32, scalars: u8 },
-    Interface { receiver: u32, scalar: bool },
-}
-
-/// A verified argument map. All bank slots are relative to the caller.
-/// Deferred slots name caller locals that remain live until admission.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BankArgs {
-    pub inputs: CallArgs,
-    pub prefix: Prefix,
-    pub types: Box<[ValueType]>,
-}
-
-/// A field transfer keeps the original callee's checked layout.
-/// Reads name the caller destination. Writes name a callee parameter.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InlineBody {
-    Scalar {
-        result: u32,
-        value: ScalarExpr,
-    },
-    Field {
-        receiver: u32,
-        layout: FieldLayout,
-        transfer: Transfer,
-    },
-}
-
-/// Depth bounds expansion work and identifies calls with nested polls.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InlineCall {
-    /// Original binding, including the receiver for a guarded substitution.
-    pub target: CallTarget,
-    pub pc: u32,
-    pub args: InlineArgs,
-    pub depth: u8,
-    pub body: InlineBody,
-}
-
-impl InlineCall {
-    pub fn result(&self) -> Option<u32> {
-        match self.body {
-            InlineBody::Scalar { result, .. }
-            | InlineBody::Field {
-                transfer: Transfer::ReadScalar(result),
-                ..
-            } => Some(result),
-            _ => None,
-        }
-    }
-
-    /// Bound cold snapshot expansion even when most parameters are ignored.
-    pub const MAX_ARGS: usize = 8;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1218,29 +1220,6 @@ impl ScalarTerminator {
 pub enum PollSite {
     Instruction(usize),
     ForLoopBackEdge(usize),
-}
-
-impl PollSite {
-    const BACK_EDGE: usize = 1 << (usize::BITS - 1);
-
-    pub fn encode(self) -> usize {
-        match self {
-            Self::Instruction(pc) => pc,
-            Self::ForLoopBackEdge(pc) => pc | Self::BACK_EDGE,
-        }
-    }
-
-    pub fn decode(site: usize) -> Option<Self> {
-        let pc = site & !Self::BACK_EDGE;
-        if pc >= MAX_INSTRUCTIONS {
-            return None;
-        }
-        Some(if site == pc {
-            Self::Instruction(pc)
-        } else {
-            Self::ForLoopBackEdge(pc)
-        })
-    }
 }
 
 /// Negative native statuses preserve both the trap kind and its exact word PC.
@@ -1424,6 +1403,35 @@ impl JitCapacity {
     pub fn available(frames: u32, machine: u32, banks: [u32; 2]) -> Self {
         let lanes = [frames, machine, banks[0], banks[1]].map(|n| n.min(Self::LIMIT));
         Self(Self::encode(lanes))
+    }
+
+    /// Required capacity and debit for a surviving call. Both direct
+    /// transfer and partial inlining use the installed frame layout.
+    pub fn frame(caller: &JitBody, site: &DirectCall, child: &JitBody) -> Option<(u64, u64)> {
+        // Only the selected child's locals displace its descendants.
+        // Its outgoing windows must fit but remain available to them.
+        let bank = |base: u16, locals: usize, prefix: usize, outgoing: usize| {
+            let start = usize::from(base).checked_sub(locals)?;
+            let used = start.checked_add(prefix)?;
+            let end = used.checked_add(outgoing)?;
+            Some((u32::try_from(used).ok()?, u32::try_from(end).ok()?))
+        };
+        let (refs, rend) = bank(
+            site.args.ref_base,
+            caller.refs.len(),
+            child.refs.len(),
+            child.outgoing_refs,
+        )?;
+        let (scalars, send) = bank(
+            site.args.scalars.base,
+            caller.slots.len(),
+            child.slots.len(),
+            child.outgoing_scalars,
+        )?;
+        Some((
+            Self::demand(1, 1, [rend, send])?,
+            Self::demand(1, 1, [refs, scalars])?,
+        ))
     }
 
     pub fn demand(frames: u32, machine: u32, banks: [u32; 2]) -> Option<u64> {

@@ -1,12 +1,14 @@
 //! Compare edited effects to the immutable projection. An operation owns
 //! both its recovery site and its typed inputs, even for a sparse callee.
 use super::{Op, Result, Term, Ty, Values, invalid, terminal, ty};
-use crate::compact::graph::{Budget, Poll, check_cancel, origin};
+use crate::compact::graph::{Budget, Poll, check_cancel, inline::splice::relocate, origin};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{
-    JitBody, JitSlot,
+    CallTarget, FieldShape, JitBody, JitCapacity, JitSlot, Transfer,
     rename::{self, Rename},
+    working::WorkingSet,
 };
+use kagari_exec::{abi::representation::ValueType, decode_limits::MAX_INSTRUCTIONS};
 use std::{
     collections::{BTreeMap, HashSet},
     ptr,
@@ -85,7 +87,10 @@ fn same_site(actual: &Term, expected: &Term) -> bool {
             },
         ) => a == b && x == y,
         (Term::Select(a), Term::Select(b)) => {
-            a.site == b.site && a.low == b.low && a.values == b.values
+            a.site.0 == b.site.0
+                && WorkingSet::word(a.site.1) == b.site.1
+                && a.low == b.low
+                && a.values == b.values
         }
         (Term::NativeFailure { trap_pc: a, .. }, Term::NativeFailure { trap_pc: b, .. }) => a == b,
         (Term::Return { value: a, .. }, Term::Return { value: b, .. }) => matches!(
@@ -137,35 +142,139 @@ fn cycles(body: &JitBody, cancel: &CancellationToken) -> Result<()> {
 
 pub(super) fn verify(
     body: &JitBody,
-    source: &JitBody,
+    input: &[Option<JitBody>],
+    index: usize,
     nodes: &[Vec<Values>],
     budget: &mut Budget,
     cancel: &CancellationToken,
 ) -> Result<()> {
+    let source = input[index].as_ref().expect("present owner");
     cycles(body, cancel)?;
     if ptr::eq(body, source) {
         return Ok(());
     }
-    let mut ops = BTreeMap::<_, Vec<_>>::new();
+    let mut ops = BTreeMap::<usize, Vec<(&JitBody, &Op)>>::new();
     let mut exits = BTreeMap::new();
     let mut polls = Vec::new();
     let mut casts = HashSet::new();
-    for block in &source.blocks {
-        check_cancel(cancel)?;
-        for op in &block.instructions {
-            polls.extend(Poll::before(op));
-            if let Some(pc) = origin(op) {
-                ops.entry(pc).or_default().push(op);
-            }
-            if let Op::CopyRoot { src, dst } = *op
-                && let (Ty::Root(a), Ty::Root(b)) = (ty(source, src)?, ty(source, dst)?)
+    let work = &body.ssa.working;
+    let mut entries = BTreeMap::new();
+    let mut fragments = BTreeMap::new();
+    for fragment in &work.fragments {
+        if fragments.insert(fragment.call, fragment).is_some()
+            || fragment.blocks.first() != Some(&0)
+            || !fragment.blocks.is_sorted()
+            || !body.blocks.get(fragment.residual).is_some_and(|b| {
+                b.instructions
+                    .iter()
+                    .any(|op| matches!(op,Op::Direct(site) if site.pc==fragment.call))
+            })
+            || !body.blocks.get(fragment.success).is_some_and(|b| {
+                b.instructions
+                    .iter()
+                    .any(|op| matches!(op,Op::Poll{pc} if *pc==fragment.call))
+            })
+        {
+            return Err(invalid("invalid SSA partial call exits"));
+        }
+        // The original call and the bypass own disjoint polls.
+        polls.push(Poll::Call(fragment.call));
+        // A sunk producer keeps its own poll on the successful path
+        // and its ordinary physical call on the other one.
+        for op in &body.blocks[fragment.success].instructions {
+            if let Op::Poll { pc } = *op
+                && pc != fragment.call
+                && work.scope(pc).is_none()
+                && body.blocks[fragment.residual]
+                    .instructions
+                    .iter()
+                    .any(|op| matches!(op,Op::Direct(s) if s.pc==pc))
             {
-                casts.insert((a, b));
+                polls.push(Poll::Call(pc));
             }
         }
-        polls.extend(Poll::edge(&block.terminator));
-        if let Some(pc) = terminal(&block.terminator) {
-            exits.insert(pc, &block.terminator);
+    }
+    for number in 0..=work.scopes.len() {
+        let base = number * MAX_INSTRUCTIONS;
+        let source = if number == 0 {
+            source
+        } else {
+            let scope = work.scopes[number - 1];
+            if scope.call >= base || entries.insert(scope.call, scope).is_some() {
+                return Err(invalid("invalid SSA scope tree"));
+            }
+            let valid = ops
+                .get(&scope.call)
+                .into_iter()
+                .flatten()
+                .any(|&(_, op)| match op {
+                    Op::Direct(site) => {
+                        site.target == scope.target
+                            && site.captures.map(|c| (c.refs, c.scalars))
+                                == scope.inputs.map(|c| (c.refs, c.scalars))
+                    }
+                    Op::Call(call) => match call.target {
+                        CallTarget::Closure(_) => scope.inputs.is_some(),
+                        CallTarget::Interface {
+                            implementation: Some(target),
+                            ..
+                        } if target.index() == scope.target => input
+                            .get(scope.target)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|body| {
+                                scope.inputs.is_some_and(|i| {
+                                    i.refs == u16::from(!body.scalar_receiver)
+                                        && i.scalars == u16::from(body.scalar_receiver)
+                                })
+                            }),
+                        _ => false,
+                    },
+                    Op::Dispatch(_) => scope.inputs.is_some(),
+                    _ => false,
+                });
+            if !valid {
+                return Err(invalid("invalid SSA inline binding"));
+            }
+            input
+                .get(scope.target)
+                .and_then(Option::as_ref)
+                .ok_or_else(|| invalid("missing SSA inline target"))?
+        };
+        let region = number
+            .checked_sub(1)
+            .and_then(|i| fragments.get(&work.scopes[i].call));
+        for (id, block) in source.blocks.iter().enumerate() {
+            check_cancel(cancel)?;
+            if region.is_some_and(|r| r.blocks.binary_search(&id).is_err()) {
+                continue;
+            }
+            budget.spend(
+                block.instructions.len() + 1,
+                (block.instructions.len() + 1) * 64,
+            )?;
+            for op in &block.instructions {
+                if let Some(Poll::Call(pc)) = Poll::before(op) {
+                    polls.push(Poll::Call(base + pc));
+                }
+                if let Some(pc) = origin(op) {
+                    ops.entry(base + pc).or_default().push((source, op));
+                }
+                if let Op::CopyRoot { src, dst } = *op
+                    && let (Ty::Root(a), Ty::Root(b)) = (ty(source, src)?, ty(source, dst)?)
+                {
+                    casts.insert((a, b));
+                }
+            }
+            if let Some(poll) = Poll::edge(&block.terminator) {
+                polls.push(match poll {
+                    Poll::Taken(pc) => Poll::Taken(base + pc),
+                    Poll::Jump(pc) => Poll::Jump(base + pc),
+                    Poll::Call(_) => unreachable!(),
+                });
+            }
+            if let Some(pc) = terminal(&block.terminator) {
+                exits.insert(base + pc, (source, &block.terminator));
+            }
         }
     }
     let mut remaining = Vec::new();
@@ -181,11 +290,68 @@ pub(super) fn verify(
                 return Err(invalid("SSA root conversion signature"));
             }
             let Some(pc) = origin(op) else { continue };
+            if let Op::FrameFits { dst, need, .. } = *op {
+                if !fragments.contains_key(&pc)
+                    || body.value_type(dst) != Some(ValueType::Bool)
+                    || !ops.get(&pc).into_iter().flatten().any(|&(_, op)| {
+                        let Op::Direct(site) = op else { return false };
+                        input
+                            .get(site.target)
+                            .and_then(Option::as_ref)
+                            .and_then(|child| JitCapacity::frame(body, site, child))
+                            .is_some_and(|(n, _)| n == need)
+                    })
+                {
+                    return Err(invalid("invalid SSA call admission"));
+                }
+                continue;
+            }
+            if let Op::Poll { .. } = op {
+                if !entries.contains_key(&pc) {
+                    return Err(invalid("unbound SSA call poll"));
+                }
+                continue;
+            }
+            if let Op::Field {
+                layout,
+                transfer,
+                receiver,
+                ..
+            } = *op
+                && layout.shape == FieldShape::Prefix
+            {
+                let scope = entries
+                    .get(&pc)
+                    .ok_or_else(|| invalid("receiver outside inline scope"))?;
+                let inputs = scope
+                    .inputs
+                    .ok_or_else(|| invalid("receiver on ordinary call"))?;
+                let child = input[scope.target].as_ref().expect("present child");
+                let (dst, index) = match transfer {
+                    Transfer::ReadRoot(dst) => {
+                        (dst, child.param_count + usize::from(layout.ordinal))
+                    }
+                    Transfer::ReadScalar(dst) => (dst, usize::from(layout.ordinal)),
+                    _ => return Err(invalid("invalid hidden input")),
+                };
+                if (layout.refs, layout.scalars, receiver)
+                    != (inputs.refs, inputs.scalars, inputs.receiver)
+                    || layout.word(transfer).is_none()
+                    || ty(body, dst)? != ty(child, index as u32)?
+                {
+                    return Err(invalid("invalid SSA receiver prefix"));
+                }
+                continue;
+            }
             let key = identity(op);
             let mut matched = false;
-            for &original in ops.get(&pc).into_iter().flatten() {
+            for &(source, original) in ops.get(&pc).into_iter().flatten() {
                 budget.spend(1, 0)?;
-                if identity(original) == key
+                let mut expected = identity(original);
+                if let Some(scope) = work.scope(pc) {
+                    relocate(&mut expected, pc - WorkingSet::word(pc), scope.operands);
+                }
+                if expected == key
                     && same_types(
                         body,
                         actual,
@@ -206,7 +372,7 @@ pub(super) fn verify(
         let term = &block.terminator;
         remaining.extend(Poll::edge(term));
         if let Some(pc) = terminal(term) {
-            let expected = exits
+            let &(source, expected) = exits
                 .get(&pc)
                 .ok_or_else(|| invalid("SSA terminal origin"))?;
             if !same_site(term, expected) {

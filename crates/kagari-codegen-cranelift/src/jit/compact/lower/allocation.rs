@@ -12,25 +12,12 @@ impl BodyLowering<'_> {
     pub(super) fn allocate(&mut self, plan: &Allocation) -> Result<(), BackendCompileError> {
         let site = plan.site;
         let args = site.args;
-        if let Some(group) = self.field_group(site.dst)? {
-            for i in 0..args.roots {
-                let word = self.root_input(args, i)?;
-                self.builder
-                    .def_var(self.fields[group][usize::from(i)], word);
-            }
-            for (i, operand) in self.arguments(args.scalars)?.enumerate() {
-                let word = self.argument_bits(operand)?;
-                self.builder
-                    .def_var(self.fields[group][usize::from(args.roots) + i], word);
-            }
-            return self.retire_staged();
-        }
         if !self.plan.may_reserve {
             return self.window_effect(site.pc as usize, args);
         }
         let miss = self.miss_block();
         let flags = MemFlagsData::trusted();
-        let slot = self.reserve_slot(plan, miss, self.region.is_none());
+        let slot = self.reserve_slot(plan, miss);
         // Reservation cannot collect or move either bank. Read the verified
         // inputs once on success, with no failure edge until publication.
         let header = self
@@ -100,29 +87,7 @@ impl BodyLowering<'_> {
         self.recover(miss, |this| this.effect(pc, [Some(count), None], None))
     }
 
-    pub(super) fn materialize_fields(
-        &mut self,
-        plan: &Allocation,
-        dst: u32,
-        words: &[Value],
-        miss: Block,
-    ) -> Result<(), BackendCompileError> {
-        let slot = self.reserve_slot(plan, miss, false);
-        let flags = MemFlagsData::trusted();
-        let header = self
-            .builder
-            .ins()
-            .iconst(types::I64, plan.layout.header as i64);
-        self.builder.ins().store(flags, header, slot, 0);
-        for (i, &word) in words.iter().enumerate() {
-            self.builder
-                .ins()
-                .store(flags, word, slot, heap::HEADER + i as i32 * 8);
-        }
-        self.store_root(dst, slot)
-    }
-
-    fn reserve_slot(&mut self, plan: &Allocation, miss: Block, inline_bitmap: bool) -> Value {
+    fn reserve_slot(&mut self, plan: &Allocation, miss: Block) -> Value {
         let reserve = self.header_word(self.vmctx, offset_of!(JitVmCtx, reserve));
         self.require(reserve, miss);
         if plan.site.requires_host_check {
@@ -131,9 +96,7 @@ impl BodyLowering<'_> {
 
         let ready = self.builder.create_block();
         self.builder.append_block_param(ready, self.pointer);
-        // Keep the bitmap sequence at the defining site. Expanded
-        // constructors share the leaf instead of cloning it into callers.
-        if inline_bitmap && let Some(layout) = plan.layout.bitmap {
+        if let Some(layout) = plan.layout.bitmap {
             self.take_bit(layout, ready, miss);
         }
         let sig = abi::import_callback(

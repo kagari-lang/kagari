@@ -568,6 +568,7 @@ impl Execution<'_> {
             let (_, op) = self.image.code.body(body)?.checked_instruction(word)?;
             *origin = FaultOrigin::PrivateScalar {
                 body,
+                offset: 0,
                 word: word as u32,
             };
             (pc, *op)
@@ -873,7 +874,7 @@ fn leaf(
 unsafe extern "C" fn native_poll(runtime: *mut c_void, raw_site: usize) -> i32 {
     #[cfg(feature = "jit-dump")]
     jit_metrics::record(|c| c.polls += 1);
-    let Some(site) = PollSite::decode(raw_site) else {
+    let Some((site, inlined)) = PollSite::inlined(raw_site) else {
         return JIT_STATUS_INVALID_RUNTIME;
     };
     // SAFETY: the trusted entry passes its own invocation pointer and calls
@@ -892,8 +893,21 @@ unsafe extern "C" fn native_poll(runtime: *mut c_void, raw_site: usize) -> i32 {
             PollSite::Instruction(pc) => (pc, FaultOrigin::Instruction),
             PollSite::ForLoopBackEdge(pc) => (pc, FaultOrigin::ForLoopBackEdge),
         };
-        execution.advance(pc);
-        *origin = poll_origin;
+        if let Some(at) = inlined {
+            let raw = JitTrapOrigin::encode(at.body as usize, at.caller_pc as usize)
+                .ok_or(Fault::InvalidEntry)?;
+            let op = execution
+                .trap_instruction(pc, raw, origin)
+                .ok_or(Fault::InvalidEntry)?;
+            if let FaultOrigin::PrivateScalar { offset, .. } = origin
+                && matches!(site, PollSite::ForLoopBackEdge(_))
+            {
+                *offset = (op.next_pc(pc) - pc - 1) as u32;
+            }
+        } else {
+            execution.advance(pc);
+            *origin = poll_origin;
+        }
         Err(fault)
     })
 }

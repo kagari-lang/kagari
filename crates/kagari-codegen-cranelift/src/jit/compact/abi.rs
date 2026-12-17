@@ -21,13 +21,12 @@ use kagari_exec::{
         native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
         representation::ValueType,
     },
-    heap,
     jit::{
         JitBanks, JitBody, JitSlot, JitVmCtx, LeafExport, ScalarTerminator,
         origins::{Part, Transition},
     },
 };
-use std::{collections::BTreeMap, iter, mem::offset_of};
+use std::{iter, mem::offset_of};
 
 /// An unframed closure reads its capture prefixes through two borrowed
 /// pointers. Only the explicit arguments affect the indirect signature.
@@ -37,19 +36,11 @@ pub(super) struct Environment {
     pub(super) scalars: usize,
 }
 
-/// A private call may supply field words to a predicate or carry its
-/// successful guard into a framed consumer. Public entries stay material.
 #[derive(Default)]
 pub(super) enum Entry {
     #[default]
     Ordinary,
     Closure(Environment),
-    Fields(BTreeMap<usize, usize>),
-    Guarded {
-        successor: usize,
-        test: u32,
-        on_true: bool,
-    },
 }
 
 /// A private declaration in one JIT module. The platform ABI assigns
@@ -85,91 +76,6 @@ pub(super) fn inputs(
     values.push(ctx);
     values.extend(credit);
     values
-}
-
-fn adapt_signature(
-    sig: &mut Signature,
-    entry: &Entry,
-    child: &JitBody,
-    exposure: FrameExposure,
-) -> Result<(), BackendCompileError> {
-    if matches!(entry, Entry::Fields(_) | Entry::Guarded { .. })
-        && (child.param_count != 0
-            || child.scalar_receiver
-            || child.group_result.is_some()
-            || matches!(child.export_leaf, Some(LeafExport::Closure { .. })))
-    {
-        return Err(internal_error("incompatible private entry parameters"));
-    }
-    match entry {
-        Entry::Ordinary | Entry::Closure(_) => {}
-        Entry::Fields(groups) => {
-            for (&root, &words) in groups {
-                // An exported leaf must keep the signature used by indirect calls.
-                if exposure != FrameExposure::Never
-                    || child.export_leaf.is_some()
-                    || root >= child.ref_count
-                    || words == 0
-                    || words - 1 > (i32::MAX - heap::HEADER) as usize / size_of::<u64>()
-                {
-                    return Err(internal_error("invalid private field parameters"));
-                }
-                sig.params
-                    .extend(iter::repeat_n(AbiParam::new(types::I64), words - 1));
-            }
-        }
-        Entry::Guarded { .. } => {
-            if exposure != FrameExposure::DuringCall {
-                return Err(internal_error("guarded entry requires a frame"));
-            }
-            sig.params.push(AbiParam::new(types::I8));
-        }
-    }
-    Ok(())
-}
-
-pub(super) enum Supply<'a> {
-    Material(Option<ir::Value>),
-    Fields(usize, &'a [ir::Value]),
-}
-
-/// Adapt material arguments at the call, after all argument evaluation.
-/// The first field occupies the replaced root's position, preserving
-/// every other root index. Extra fields follow the ordinary parameters.
-pub(super) fn adapt_inputs(
-    b: &mut FunctionBuilder,
-    entry: &Entry,
-    inputs: &mut Vec<ir::Value>,
-    supply: Supply,
-) {
-    match entry {
-        Entry::Ordinary | Entry::Closure(_) => {}
-        Entry::Fields(groups) => {
-            for (&root, &words) in groups {
-                if let Supply::Fields(index, fields) = supply
-                    && root == index
-                {
-                    assert_eq!(fields.len(), words);
-                    inputs.extend_from_slice(&fields[1..]);
-                    continue;
-                }
-                let owner = inputs[1 + root];
-                let mut loaded = (0..words).map(|index| {
-                    let offset = heap::HEADER + (index * size_of::<u64>()) as i32;
-                    b.ins()
-                        .load(types::I64, MemFlagsData::trusted(), owner, offset)
-                });
-                inputs[1 + root] = loaded.next().expect("nonempty predicate fields");
-                inputs.extend(loaded);
-            }
-        }
-        Entry::Guarded { .. } => {
-            inputs.push(match supply {
-                Supply::Material(Some(passed)) => passed,
-                _ => b.ins().iconst(types::I8, 0),
-            });
-        }
-    }
 }
 
 pub(super) fn scalar_type(ty: ValueType) -> Result<ir::Type, BackendCompileError> {
@@ -335,7 +241,6 @@ pub(super) fn declare_core(
         sig.params
             .push(AbiParam::new(module.target_config().pointer_type()));
     }
-    adapt_signature(&mut sig, entry, child, exposure)?;
     let id = module
         .declare_anonymous_function(&sig)
         .map_err(|e| internal_error(e.to_string()))?;
@@ -446,7 +351,6 @@ pub(super) fn adapter(
     module: &mut impl Module,
     body: &JitBody,
     core: Target,
-    adaptation: &Entry,
     inner: ObjectBody,
     output: &mut Output<'_>,
     cancel: &CancellationToken,
@@ -518,7 +422,6 @@ pub(super) fn adapter(
     if body.group_result.is_some() {
         inputs.push(out);
     }
-    adapt_inputs(&mut b, adaptation, &mut inputs, Supply::Material(None));
     let call = b.ins().call(function, &inputs);
     if let Some(maps) = output.maps() {
         maps.tag(b.func, call, Transition::Adapter);

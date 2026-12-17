@@ -1,5 +1,5 @@
 use super::*;
-use crate::jit::compact::plan::REGION_BUDGET;
+use kagari_codegen::compact::graph::OptConfig;
 use kagari_exec::{
     ids::FunctionRef,
     jit::{
@@ -54,6 +54,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
+                working: Default::default(),
                 applications: Default::default(),
                 local_roots: None,
                 homes: vec![Scalar(0); instructions.len() + 1].into_boxed_slice(),
@@ -148,8 +149,11 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             (i32::MAX - 2, Route::Retained),
         ]);
     }
-    leaf.extend((leaf.len() as u32..=REGION_BUDGET as u32).map(|src| Copy { src, dst: src + 1 }));
-    let leaf = body(leaf, outgoing, 17 + REGION_BUDGET);
+    leaf.extend(
+        (leaf.len() as u32..=OptConfig::default().growth as u32)
+            .map(|src| Copy { src, dst: src + 1 }),
+    );
+    let leaf = body(leaf, outgoing, 17 + OptConfig::default().growth);
     // Forward the original argument over two additional calls. The
     // deepest trap must include each suspended expansion in order.
     let inner = body(vec![add(21, 2), call(22, 4)], 1, 24);
@@ -542,6 +546,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     parameters.push(&mut joins, &predecessors, 3, [8, 0]);
     parameters.push(&mut joins, &predecessors, 4, [7, 2]);
     outer.ssa = NativeSsa {
+        working: Default::default(),
         applications: Default::default(),
         local_roots: None,
         homes: Box::new([

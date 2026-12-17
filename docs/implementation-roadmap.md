@@ -456,10 +456,11 @@ controls remain regression checks. Resume with the following work.
    alias and effect proofs onto the graph and removed the previous solvers.
    [P0-2A](value-layout-design.md#canonical-vm-frame-layout) installs one
    type-driven VM layout per application, including eligible multiword
-   values. It preserves the P0-2 deletions. Resume at P0-4 with the
-   shared inliner + escape/SROA (retiring `recursion.rs`/`objects/guard.rs`/
-   `InlineLoop`/`InlineAction`). `P0-5`: shared representation lowering +
-   2-ABI convergence for Cranelift and LLVM, lifting remaining cancellation
+   values. P0-4 moved inlining, escape analysis, scalar replacement
+   and allocation sinking to shared SSA. It retired the interpreter
+   evaluator, recursive worker and specialized field/guard entries.
+   Resume at P0-5 with shared representation lowering and two logical
+   calling conventions for Cranelift and LLVM, lifting remaining cancellation
    exclusions and finishing with the 14-case three-way baseline. Keep
    independent MIR and debugger changes off this critical path.
 2. **P2b — [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters) and W2.**

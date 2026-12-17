@@ -2,7 +2,6 @@
 //! homes. Calls still synchronize live roots and returns publish the result home.
 
 use super::{BodyLowering, check_cancel};
-use crate::jit::compact::lower::Expansion;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     jit::{JitBody, JitInstruction},
@@ -21,9 +20,7 @@ pub(super) fn costs(
         check_cancel(lower.cancel)?;
         let site = match op {
             // General entries replay even sealed operations.
-            JitInstruction::Primitive { pc, .. } if lower.plan.expansion == Expansion::None => {
-                Some(*pc as u32)
-            }
+            JitInstruction::Primitive { pc, .. } if !lower.plan.installed => Some(*pc as u32),
             _ => lower.plan.summary.guards.transfer_pc(op),
         };
         if let Some(pc) = site {

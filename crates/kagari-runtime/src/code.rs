@@ -19,8 +19,7 @@ use kagari_bytecode::{
     program::{CompactFunction, CompactModule, CompactProgram, DebugLocal},
     verify::{
         ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactParts, VerifiedCompactProgram,
-        VerifyError, frame::Frame, groups::Groups, inline::InlineTarget, iteration::Iteration,
-        layout::ModuleLayout,
+        VerifyError, frame::Frame, groups::Groups, iteration::Iteration, layout::ModuleLayout,
     },
     word::{
         CompactOp, DecodedInstruction, Opcode, Operands,
@@ -57,7 +56,6 @@ use self::{
     frame::FrameLayout,
     hashing::HashPlan,
     host::{BodyHostFields, HostFields, HostInstallation, ModuleHostFields},
-    inline::InlineAction,
     interfaces::{
         InterfaceCall, InterfaceLink, InterfaceSlots, InterfaceTables, InterfaceTarget, ViewId,
         methods::MethodTable,
@@ -92,7 +90,6 @@ mod fixed;
 mod frame;
 pub(super) mod hashing;
 mod host;
-pub(super) mod inline;
 pub(super) mod interfaces;
 mod native;
 pub(super) mod numeric;
@@ -657,7 +654,6 @@ impl StagedProgram {
             closures,
             park_liveness,
             self_tail_calls,
-            mut inline_targets,
             ..
         } = parts;
         let fixed_bodies = fixed.take(&mut program, cancel)?;
@@ -749,7 +745,6 @@ impl StagedProgram {
                     iteration: iterations.get(&FunctionRef::new(i)),
                     groups: groups.get(&FunctionRef::new(i)),
                     values: frames.remove(&FunctionRef::new(i)),
-                    inline_target: inline_targets[i].take(),
                     decoded: &decoded[i],
                     closure: closures[i].as_ref(),
                     parks,
@@ -903,7 +898,6 @@ struct BodyFacts<'a> {
     groups: Option<&'a Groups>,
     values: Option<Box<Frame>>,
     native_roots: Option<Arc<LocalRoots>>,
-    inline_target: Option<InlineTarget>,
     decoded: &'a [DecodedInstruction],
     closure: Option<&'a ClosureEntry>,
     parks: Box<[ParkLiveness]>,
@@ -953,7 +947,6 @@ pub(super) struct ClosureSite {
 #[derive(Debug)]
 pub(super) struct PreparedFunc {
     pub(super) values: Option<Box<Frame>>,
-    pub(super) inline_action: Option<InlineAction>,
     pub(super) local_refs: usize,
     pub(super) local_roots: Option<Arc<LocalRoots>>,
     pub(super) local_scalars: usize,
@@ -999,7 +992,6 @@ impl PreparedFunc {
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let wire = facts.wire;
-        let inline_target = facts.inline_target.take();
         let local_roots = facts.roots.take();
         let closure = facts.closure;
         let entry_pc = closure.map_or(0, |entry| entry.entry_pc());
@@ -1216,8 +1208,7 @@ impl PreparedFunc {
             });
         }
 
-        let mut prepared = Self {
-            inline_action: None,
+        let prepared = Self {
             values,
             local_refs: body.refs.len(),
             local_roots,
@@ -1260,13 +1251,6 @@ impl PreparedFunc {
 
             host_fields: host_fields.finish(),
         };
-        prepared.inline_action = inline_target.and_then(InlineAction::prepare).or_else(|| {
-            if prepared.is_async || closure.is_some() {
-                None
-            } else {
-                prepared.projection.conditional_exit()
-            }
-        });
         Ok(prepared)
     }
 

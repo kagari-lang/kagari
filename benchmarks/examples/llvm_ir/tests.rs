@@ -3,7 +3,7 @@ mod banks;
 mod numeric;
 mod windows;
 
-use super::{CallPolicy, Unsupported, emit_ir, project_image};
+use super::{Unsupported, emit_ir, project_image};
 use kagari::engine::{
     core_engine,
     source::{self, ArtifactOptions, SourceSession},
@@ -110,7 +110,7 @@ fn scalar_bodies(cancel: &CancellationToken) -> Vec<Option<JitBody>> {
         .compile_source(SourceFile::new("memory:///scalar.kgr", SCALAR))
         .unwrap();
     let verified = source::prepare(&checked, &Default::default()).unwrap();
-    project_image(&verified, CallPolicy::Canonical, cancel).unwrap()
+    project_image(&verified, cancel).unwrap()
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn stripped_scalar_execution() {
             .unwrap();
         let artifact = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
         let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
-        let selected = project_image(artifact.program(), CallPolicy::Canonical, &cancel).unwrap();
+        let selected = project_image(artifact.program(), &cancel).unwrap();
         let module = emit_ir(&selected, Unsupported::Reject, &cancel).unwrap();
         assert_eq!(
             module.ir.matches("load atomic i8").count(),
@@ -262,7 +262,7 @@ fn private_scalar_calls() {
         .unwrap()
         .into_parts();
     assert!(text.is_none());
-    let bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
+    let bodies = project_image(&verified, &cancel).unwrap();
     let mut module = emit_ir(&bodies, Unsupported::Interpret, &cancel).unwrap();
     let wire = |name| {
         verified
@@ -384,7 +384,7 @@ fn admitted_scalar_restarts() {
         ))
         .unwrap();
     let verified = source::prepare(&checked, &Default::default()).unwrap();
-    let bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
+    let bodies = project_image(&verified, &cancel).unwrap();
     let module = emit_ir(&bodies, Unsupported::Interpret, &cancel).unwrap();
     let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
     let (library, _, _) = windows::compile(dir.path(), &module, &cancel);

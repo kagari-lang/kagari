@@ -13,7 +13,6 @@ use kagari_bytecode::word::{
         LoadConstWide, LoadImmI, LtI32, LtI64, MoveRef, MoveScalar, MoveToOutRef, MoveToOutScalar,
         MulI32, MulI32Imm, ReturnRef, ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Trap,
     },
-    ResultSlot,
     read::Dispatch::{self, Word},
 };
 use kagari_exec::{
@@ -30,7 +29,7 @@ use kagari_types::{
 
 use super::{
     Execution, Fault, FaultOrigin, Returned, RunOutcome,
-    call::{CallHandoff, CallPrefix, ScriptCall},
+    call::{CallHandoff, ScriptCall},
     debug::DebugDispatch,
     futures::PendingAwait,
     interfaces::{InterfaceDispatch, InterfaceMode},
@@ -129,7 +128,7 @@ impl Execution<'_> {
             eligible
         };
         let needs_host_checks = !self.no_host_handles();
-        let substitute = batch && !observing && self.scratch.reentry_failure.is_none();
+        let batch_dynamic = batch && !observing && self.scratch.reentry_failure.is_none();
         'frame: loop {
             // Only the bank bases of this snapshot survive a step. Read the
             // live frame for the current PC and return or guard metadata.
@@ -256,13 +255,12 @@ impl Execution<'_> {
                 if let Some(access) = body.access(pc)
                     && !matches!(
                         instruction.dispatch,
-                        Dispatch::InlineCall
-                            | Word(
-                                CallDirect
-                                    | Opcode::CallClosure
-                                    | Opcode::CallInterface
-                                    | Opcode::CallHelper
-                            )
+                        Word(
+                            CallDirect
+                                | Opcode::CallClosure
+                                | Opcode::CallInterface
+                                | Opcode::CallHelper
+                        )
                     )
                 {
                     match registers.local_value(body, instruction, access, |roots| {
@@ -476,7 +474,7 @@ impl Execution<'_> {
                             body.suffix(body.switch_target(instruction, scalars!(instruction.a())));
                         continue;
                     }
-                    Dispatch::InlineCall | Word(CallDirect) => {
+                    Word(CallDirect) => {
                         let caller = self.publish_site(pc, call);
                         poll!({});
                         let slot =
@@ -503,46 +501,18 @@ impl Execution<'_> {
                                 && self
                                     .select_native_entry(&image.code, target.index)
                                     .is_some())
-                        {
-                            if instruction.dispatch != Word(CallDirect) && substitute {
-                                match result {
-                                    ResultSlot::Scalar(dst) => {
-                                        if let Some(bits) = handoff.try_inline(
-                                            self.scratch,
-                                            self.heap,
-                                            callee,
-                                            &CallPrefix::None,
-                                        ) {
-                                            registers = self.scratch.registers(frame);
-                                            registers.scalars[dst as usize] = bits;
-                                            suffix = remaining;
-                                            continue 'dispatch;
-                                        }
-                                    }
-                                    ResultSlot::Unit
-                                        if handoff
-                                            .try_unit(self.scratch, self.heap, callee)
-                                            .is_some() =>
-                                    {
-                                        registers = self.scratch.registers(frame);
-                                        suffix = remaining;
-                                        continue 'dispatch;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            if let Some(entered) = handoff.try_enter_direct(
+                            && let Some(entered) = handoff.try_enter_direct(
                                 self.scratch,
                                 target.index,
                                 callee,
                                 result,
                                 &image.code,
-                            ) {
-                                if observing {
-                                    self.observe_interpreted();
-                                }
-                                resume!(entered, entered.pc, callee);
+                            )
+                        {
+                            if observing {
+                                self.observe_interpreted();
                             }
+                            resume!(entered, entered.pc, callee);
                         }
                         let entered = self.admit_script_call(handoff, target, result, false)?;
                         if !native_enabled && !observing {
@@ -555,7 +525,7 @@ impl Execution<'_> {
                     }
                     Word(Opcode::CallInterface) => {
                         let caller = self.publish_site(pc, call);
-                        let mode = if substitute && caller.image == 0 {
+                        let mode = if batch_dynamic && caller.image == 0 {
                             InterfaceMode::Batch { native_enabled }
                         } else {
                             InterfaceMode::Interpreter
@@ -583,7 +553,7 @@ impl Execution<'_> {
                             self.publish_pc(pc);
                         });
                         self.publish_site(pc, call);
-                        if substitute
+                        if batch_dynamic
                             && self.try_call_active_closure(body, instruction, native_enabled)
                         {
                             let entered = current!();

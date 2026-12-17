@@ -7,7 +7,7 @@ license.workspace = true
 [features]
 default = []
 jit-dump = []
-jit-call-controls = []
+jit-call-controls = ["kagari-codegen/jit-call-controls"]
 cancellation = ["kagari-codegen/cancellation", "kagari-exec/cancellation"]
 
 [dependencies]

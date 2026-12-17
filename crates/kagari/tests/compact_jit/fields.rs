@@ -5,20 +5,18 @@ use super::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     evidence::project_evidence,
-    native::jit::{self, CallPolicy},
+    native::jit,
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot, encode},
 };
 use kagari_codegen::compact::{
     effects,
     graph::{Binding, Graph},
-    objects::guard,
 };
 use kagari_exec::{
-    abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
+    abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
     jit::{CallTarget, JitBody, JitInstruction, Transfer},
-    layout::transport::ScalarGroup,
 };
 use kagari_runtime::{
     compact::{ExecutionError, Program, Runtime, RuntimeLimits},
@@ -67,10 +65,7 @@ fn admitted_private_store_precedes_a_later_trap_and_rejects_a_shallow_call() {
         .unwrap_err();
     assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
     assert_eq!(trap.location().unwrap().word_pc(), divide_pc);
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 3 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, 1);
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), -21);
 
     let apply = program.bind::<(i32, i32), i32>("apply").unwrap();
@@ -81,11 +76,8 @@ fn admitted_private_store_precedes_a_later_trap_and_rejects_a_shallow_call() {
     assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
     let before = actor.jit_entries();
     assert_eq!(actor.call_with_cancel(apply, (-11, 5), &cancel).unwrap(), 3);
-    // Both expansions select ordinal zero in different views.
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 3 } else { 1 }
-    );
+    // Both statically known views use ordinal zero, with distinct callees.
+    assert_eq!(actor.jit_entries() - before, 1);
     check_retained_parent(program, &cancel);
 }
 
@@ -114,7 +106,7 @@ fn check_retained_parent(program: Program, cancel: &CancellationToken) {
 }
 
 #[test]
-fn only_an_admitted_single_use_getter_can_skip_physical_storage() {
+fn private_objects_can_serve_multiple_reads_without_heap_storage() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
     let pc = opcode_pc(&product, "fresh", Opcode::MakeStruct);
@@ -137,22 +129,12 @@ fn only_an_admitted_single_use_getter_can_skip_physical_storage() {
     assert_eq!(actor.take_backend_observation().unwrap().jit, 1);
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
     assert_eq!(error.location().unwrap().word_pc(), pc);
-    let result = actor.call_with_cancel(fresh, (-82,), &cancel);
-    if EXECUTION_CANCELLATION {
-        assert_eq!(
-            result.unwrap_err().kind(),
-            RuntimeErrorKind::ResourceLimitExceeded
-        );
-    } else {
-        assert_eq!(result.unwrap(), -82);
-    }
-    assert_eq!(
-        actor
-            .call_with_cancel(twice, (42,), &cancel)
-            .unwrap_err()
-            .kind(),
-        RuntimeErrorKind::ResourceLimitExceeded
-    );
+    actor.set_public_jit_entries(true);
+    let error = actor.call_with_cancel(twice, (42,), &cancel).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    actor.set_public_jit_entries(false);
+    assert_eq!(actor.call_with_cancel(fresh, (-82,), &cancel).unwrap(), -82);
+    assert_eq!(actor.call_with_cancel(twice, (42,), &cancel).unwrap(), 84);
     let mut roomy = program.runtime(RuntimeLimits::default());
     assert_eq!(roomy.call_with_cancel(fresh, (71,), &cancel).unwrap(), 71);
     assert_eq!(roomy.call_with_cancel(twice, (-12,), &cancel).unwrap(), -24);
@@ -166,10 +148,8 @@ fn only_an_admitted_single_use_getter_can_skip_physical_storage() {
     assert_eq!(shallow.take_backend_observation().unwrap().jit, 1);
     assert_eq!(failure.kind(), RuntimeErrorKind::StackOverflow);
     assert_eq!(failure.location().unwrap().word_pc(), call);
-    if !EXECUTION_CANCELLATION {
-        assert_eq!(shallow.call(fresh, (37,)).unwrap(), 37);
-        assert_eq!(shallow.jit_entries(), 2);
-    }
+    assert_eq!(shallow.call(fresh, (37,)).unwrap(), 37);
+    assert_eq!(shallow.jit_entries(), 2);
 }
 
 #[test]
@@ -234,10 +214,7 @@ fn expanded_root_return_selects_the_outer_float_exit_and_recovers_on_a_late_miss
         let before = actor.jit_entries();
         let result = actor.call(call, (second, 1, -0.0f32)).unwrap();
         assert_eq!(result.to_bits(), if second { negative } else { 0 });
-        assert_eq!(
-            actor.jit_entries() - before,
-            if EXECUTION_CANCELLATION { 3 } else { 1 }
-        );
+        assert_eq!(actor.jit_entries() - before, 1);
     }
     let error = actor.call(call, (false, 0, -0.0f32)).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
@@ -281,10 +258,7 @@ fn terminal_writes_observe_aliases_and_preserve_the_prefix_on_a_nested_fault() {
                 .unwrap(),
             saved
         );
-        assert_eq!(
-            actor.jit_entries() - before,
-            if EXECUTION_CANCELLATION { 2 } else { 1 }
-        );
+        assert_eq!(actor.jit_entries() - before, 1);
         assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), after);
     }
 
@@ -312,11 +286,7 @@ fn terminal_writes_observe_aliases_and_preserve_the_prefix_on_a_nested_fault() {
     ] {
         let before = actor.jit_entries();
         assert_eq!(actor.call(conditional, args).unwrap(), stored);
-        let physical = if args.0 == 0 { 2 } else { 3 };
-        assert_eq!(
-            actor.jit_entries() - before,
-            if EXECUTION_CANCELLATION { physical } else { 1 }
-        );
+        assert_eq!(actor.jit_entries() - before, 1);
         assert_eq!(actor.call(inspect, ()).unwrap(), after);
     }
     // Only the entry increment survives the failed store. An early commit
@@ -329,10 +299,7 @@ fn terminal_writes_observe_aliases_and_preserve_the_prefix_on_a_nested_fault() {
     let at = error.location().unwrap();
     assert_eq!(at.function().declaration.name(), Some("update_then_store"));
     assert_eq!(at.word_pc(), late_pc);
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 2 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, 1);
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 63);
 
     // The alias sees MAX only after the entry increment. The nested
@@ -341,10 +308,7 @@ fn terminal_writes_observe_aliases_and_preserve_the_prefix_on_a_nested_fault() {
     assert_eq!(actor.call(write, (i32::MAX - 1, 1)).unwrap(), i32::MAX - 1);
     let before = actor.jit_entries();
     let error = actor.call(conditional, (1, true)).unwrap_err();
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 3 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, 1);
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
     let at = error.location().unwrap();
     assert_eq!(at.function().declaration.name(), Some("add_two"));
@@ -384,10 +348,7 @@ fn packed_stores_preserve_alias_order_before_a_late_bounds_trap() {
             actor.call(indexed, args).unwrap(),
             (seen + first) * 100 + first
         );
-        assert_eq!(
-            actor.jit_entries() - before,
-            if EXECUTION_CANCELLATION { 2 } else { 1 }
-        );
+        assert_eq!(actor.jit_entries() - before, 1);
     }
 
     let previous = actor.call(inspect, ()).unwrap();
@@ -433,10 +394,7 @@ fn packed_stores_preserve_alias_order_before_a_late_bounds_trap() {
     assert_eq!(actor.call(indexed, (false, 0, 2)).unwrap(), 4003);
     let before = actor.jit_entries();
     assert_eq!(actor.call(indexed, (false, 0, 2)).unwrap(), 4003);
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 2 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, 1);
 }
 
 #[test]
@@ -458,10 +416,7 @@ fn a_recursive_exit_materializes_only_the_visits_that_cannot_expand() {
     assert_eq!(actor.call(inspect, ()).unwrap(), 29);
     let before = actor.jit_entries();
     actor.call(walk, (1,)).unwrap();
-    assert_eq!(
-        actor.jit_entries() - before,
-        counted_entries(1, if EXECUTION_CANCELLATION { 3 } else { 2 })
-    );
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 3));
     assert_eq!(actor.call(inspect, ()).unwrap(), 41);
 
     // Both materialized visits increment. Neither resumes after the denied child.
@@ -471,11 +426,14 @@ fn a_recursive_exit_materializes_only_the_visits_that_cannot_expand() {
     assert_eq!(at.function().declaration.name(), Some("walk"));
     assert_eq!(at.word_pc(), recursive);
     assert_eq!(actor.call(inspect, ()).unwrap(), 43);
-    if !EXECUTION_CANCELLATION {
-        // The leaf fits in the same budget when its call is eliminated.
-        actor.call(walk, (2,)).unwrap();
-        assert_eq!(actor.call(inspect, ()).unwrap(), 66);
-    }
+    // A prior mutation rules out replay on the residual recursive call.
+    let denied = actor.call(walk, (2,)).unwrap_err();
+    assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
+    assert_eq!(denied.location().unwrap().word_pc(), recursive);
+    assert_eq!(actor.call(inspect, ()).unwrap(), 45);
+    let mut roomy = program.runtime(RuntimeLimits::default());
+    roomy.call(walk, (2,)).unwrap();
+    assert_eq!(roomy.call(inspect, ()).unwrap(), 40);
 }
 
 #[test]
@@ -507,16 +465,11 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
     let seen = actor.take_backend_observation().unwrap();
     assert_eq!((seen.interpreted, seen.jit, seen.aot), (0, 4, 0));
 
-    // The common route reaches the array store through the other alias.
-    // The conditional arm reads a linked static for add_eight, so
-    // its possible initializer must re-enter both omitted calls.
+    // A possible initializer after a committed write keeps both frames.
+    // The extra arm reads the linked static for add_eight.
     for (extra, expected, entries) in [
-        (false, 29, if EXECUTION_CANCELLATION { 3 } else { 1 }),
-        (
-            true,
-            40,
-            counted_entries(1, if EXECUTION_CANCELLATION { 4 } else { 3 }),
-        ),
+        (false, 29, counted_entries(1, 3)),
+        (true, 40, counted_entries(1, 3)),
     ] {
         let before = actor.jit_entries();
         assert_eq!(
@@ -540,8 +493,7 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
     assert_eq!(at.word_pc(), store);
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 41);
 
-    // A public caller can end at a second forwarder. Only the last
-    // edge into the guarded body should avoid retrying its caller's path.
+    // The terminal forwarder must not replay the write on a miss.
     let finish = program.bind::<(u64, bool), ()>("finish_stage").unwrap();
     actor.set_public_jit_entries(true);
     actor.start_backend_observation();
@@ -550,10 +502,7 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
     assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
     let before = actor.jit_entries();
     actor.call_with_cancel(finish, (0, false), &cancel).unwrap();
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 3 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 3));
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 43);
 
     // A miss at the store forces a real call. If only the forwarder fits,
@@ -565,7 +514,7 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
         let mut shallow = program.runtime(limits);
         assert_eq!(shallow.call_with_cancel(inspect, (), &cancel).unwrap(), 17);
         if args.1 {
-            // Warm the common route and require it to stay expanded.
+            // Warm the common route and check its physical calls.
             shallow.set_public_jit_entries(true);
             shallow.start_backend_observation();
             assert_eq!(
@@ -583,10 +532,7 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
                     .unwrap(),
                 19
             );
-            assert_eq!(
-                shallow.jit_entries() - before,
-                if EXECUTION_CANCELLATION { 3 } else { 1 }
-            );
+            assert_eq!(shallow.jit_entries() - before, counted_entries(1, 3));
             shallow.set_public_jit_entries(true);
             shallow.start_backend_observation();
         }
@@ -610,14 +556,9 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
 fn field_stability_follows_each_declaration_and_receiver() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
-    let body = jit::project(
-        &product,
-        function_ref(&product, "sum_fields"),
-        CallPolicy::Canonical,
-        &cancel,
-    )
-    .unwrap()
-    .unwrap();
+    let body = jit::project(&product, function_ref(&product, "sum_fields"), &cancel)
+        .unwrap()
+        .unwrap();
     let mut accesses = [false; 4];
     for op in body.blocks.iter().flat_map(|block| &block.instructions) {
         if let JitInstruction::Field {
@@ -691,14 +632,10 @@ fn expanded_meter_requires_private_field_uses_without_a_stateful_transfer() {
     check_denied(actor.call(across, (3,)).unwrap_err());
     // Forwarding to same_meter exposes identity even below match_meter.
     check_denied(actor.call(identity, (3,)).unwrap_err());
-    if EXECUTION_CANCELLATION {
-        check_denied(actor.call(run, (3, 2)).unwrap_err());
-    } else {
-        let before = actor.jit_entries();
-        // add_sample writes through one argument and advance reads the alias.
-        assert_eq!(actor.call(run, (3, 2)).unwrap(), 9 + 12 + 15);
-        assert_eq!(actor.jit_entries() - before, 1);
-    }
+    let before = actor.jit_entries();
+    // add_sample writes through one argument and advance reads the alias.
+    assert_eq!(actor.call(run, (3, 2)).unwrap(), 9 + 12 + 15);
+    assert_eq!(actor.jit_entries() - before, 1);
     let mut roomy = program.runtime(Default::default());
     assert_eq!(roomy.call(across, (3,)).unwrap(), 9 + 17 + 12);
     assert_eq!(roomy.call(identity, (3,)).unwrap(), 7);
@@ -734,44 +671,53 @@ fn guarded_publication_preserves_one_key_across_collection_and_failure() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///guarded-key.kgr", SOURCE, &cancel);
     let allocation = opcode_pc(&product, "publish", Opcode::ArrayRepeatScalar);
-    let image = jit::project_image(&product, CallPolicy::Inline, &cancel).unwrap();
+    let image = jit::project_image(&product, &cancel).unwrap();
     let index = |name| function_ref(&product, name).index();
-    let caller = image[index("submit")].as_ref().unwrap();
-    // Both routes must reach the same argument proof. Only the pure
-    // predicate may inspect fields before the object exists.
-    for (offer, predicate, eligible) in [
-        ("offer", "inside", true),
-        ("offer_adjusted", "adjusted", false),
-    ] {
-        let target = index(offer);
-        let child = image[target].as_ref().unwrap();
-        let [JitInstruction::Direct(test)] = child.blocks[0].instructions.as_slice() else {
-            panic!("expected a direct predicate in {offer}")
-        };
-        assert_eq!(test.target, index(predicate));
-        let key = caller
-            .blocks
-            .iter()
-            .flat_map(|b| b.instructions.windows(2))
-            .find_map(|pair| {
-                let [
-                    JitInstruction::Direct(factory),
-                    JitInstruction::Direct(call),
-                ] = pair
-                else {
-                    return None;
-                };
-                if factory.target == index("shift") && call.target == target {
-                    guard::argument(caller, factory, call)
-                } else {
-                    None
-                }
-            })
-            .expect("one deferred key from the preceding factory");
-        let fields = ScalarGroup::Two([ValueType::F64; 2]);
-        let proof = guard::consumer(child, &image, key, fields, &cancel).unwrap();
-        assert_eq!(proof.is_some(), eligible, "{predicate}");
-    }
+    let graph = Graph::optimized(&image, Default::default(), Binding::Current, &cancel).unwrap();
+    let caller = graph.bodies()[index("submit")].as_ref().unwrap();
+    let offers = caller
+        .ssa
+        .working
+        .fragments
+        .iter()
+        .map(|f| {
+            let targets = caller.blocks[f.residual]
+                .instructions
+                .iter()
+                .filter_map(|op| match op {
+                    JitInstruction::Direct(site) => Some(site.target),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let polls = caller.blocks[f.success]
+                .instructions
+                .iter()
+                .filter_map(|op| match op {
+                    JitInstruction::Poll { pc } => caller
+                        .ssa
+                        .working
+                        .scopes
+                        .iter()
+                        .find(|s| s.call == *pc)
+                        .map(|s| s.target),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            (targets, polls)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        offers,
+        [(
+            vec![index("shift"), index("offer")],
+            vec![index("shift"), index("offer"), index("inside")]
+        )]
+    );
+    // The callback can both observe and change the key. Its call must
+    // retain a fully materialized argument.
+    assert!(caller.blocks.iter().flat_map(|b| &b.instructions).any(
+        |op| matches!(op,JitInstruction::Direct(site) if site.target==index("offer_adjusted"))
+    ));
     let program = link_jit(product, &cancel);
     let submit = program.bind::<(f64, u64, bool), ()>("submit").unwrap();
     let writes = program.bind::<(), i32>("writes").unwrap();
@@ -801,11 +747,10 @@ fn guarded_publication_preserves_one_key_across_collection_and_failure() {
     assert_eq!((seen.jit, seen.interpreted), (4, 0));
     let before = actor.jit_entries();
     actor.call(submit, (-2.0, 65_536, false)).unwrap();
-    let expected = if EXECUTION_CANCELLATION {
-        4
-    } else {
-        counted_entries(1, 2)
-    };
+    // With private credit, rejection needs no materialized key or
+    // physical child. Until private admission is enabled, the ordinary
+    // path still expands inside but enters shift and offer.
+    let expected = if EXECUTION_CANCELLATION { 3 } else { 1 };
     assert_eq!(actor.jit_entries() - before, expected);
     assert_eq!(state(&mut actor), (1, 4.0, 4.0, true));
 
@@ -836,35 +781,35 @@ fn field_reuse_requires_the_live_value_and_the_same_receiver() {
     let product = compile("memory:///selected-effects.kgr", SOURCE, &cancel);
     let id = function_ref(&product, "score");
     let check = |product: &VerifiedCompactProgram, id: FunctionRef, eligible: bool| {
-        for policy in [CallPolicy::Canonical, CallPolicy::Inline] {
-            let image = jit::project_image(product, policy, &cancel).unwrap();
-            let reads = |body: &JitBody| {
-                body.blocks
-                    .iter()
-                    .flat_map(|b| &b.instructions)
-                    .filter_map(|op| match op {
-                        JitInstruction::Field {
-                            transfer: Transfer::ReadScalar(dst),
-                            ..
-                        } => Some(*dst),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let body = image[id.index()].as_ref().unwrap();
-            let [first, second] = reads(body)[..] else {
-                panic!("both original field accesses must remain available")
-            };
-            for binding in [Binding::Current, Binding::Rebindable] {
-                let graph = Graph::optimized(&image, Default::default(), binding, &cancel).unwrap();
-                let active = graph.bodies()[id.index()].as_ref().unwrap();
-                if eligible && binding == Binding::Current {
-                    assert_eq!(reads(active), [first]);
-                    assert!(active.blocks.iter().flat_map(|b|&b.instructions).any(|op|matches!(op,JitInstruction::Copy{dst,src} if (*dst,*src)==(second,first))));
-                    assert_eq!(graph.fallback(id.index()), Some(body));
-                } else {
-                    assert_eq!(reads(active), [first, second]);
-                }
+        let image = jit::project_image(product, &cancel).unwrap();
+        let reads = |body: &JitBody| {
+            body.blocks
+                .iter()
+                .flat_map(|b| &b.instructions)
+                .filter_map(|op| match op {
+                    JitInstruction::Field {
+                        transfer: Transfer::ReadScalar(dst),
+                        ..
+                    } => Some(*dst),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let body = image[id.index()].as_ref().unwrap();
+        let [first, second] = reads(body)[..] else {
+            panic!("both original field accesses must remain available")
+        };
+        for binding in [Binding::Current, Binding::Rebindable] {
+            let graph = Graph::optimized(&image, Default::default(), binding, &cancel).unwrap();
+            let active = graph.bodies()[id.index()].as_ref().unwrap();
+            if eligible && binding == Binding::Current {
+                assert_eq!(reads(active), [first]);
+                assert!(active.blocks.iter().flat_map(|b| &b.instructions).any(
+                    |op| matches!(op,JitInstruction::Copy{dst,src} if (*dst,*src)==(second,first))
+                ));
+                assert_eq!(graph.fallback(id.index()), Some(body));
+            } else {
+                assert_eq!(reads(active), [first, second]);
             }
         }
     };
@@ -963,7 +908,6 @@ fn field_reuse_requires_the_live_value_and_the_same_receiver() {
 #[test]
 fn checked_uses_survive_the_call_expansion_budget() {
     // Each pair has one poll-aware scalar leaf and one terminal store.
-    // The two policies can pick different bodies without changing the uses.
     let source = format!(
         "use core::cmp::PartialOrd;
          use core::option::{{Option, None, Some}};
@@ -1009,10 +953,9 @@ fn checked_uses_survive_the_call_expansion_budget() {
     let &[guarded, unguarded] = reads.as_slice() else {
         panic!("two indexed reads")
     };
-    for policy in [CallPolicy::Canonical, CallPolicy::Inline] {
-        let image = jit::project_image(&product, policy, &cancel).unwrap();
+    {
+        let image = jit::project_image(&product, &cancel).unwrap();
         let body = image[id.index()].as_ref().unwrap();
-        let mut expanded = 0;
         let calls = body
             .blocks
             .iter()
@@ -1021,18 +964,10 @@ fn checked_uses_survive_the_call_expansion_budget() {
                 JitInstruction::Direct(call) => {
                     Some((call.pc, CallTarget::Current(call.target as u32)))
                 }
-                JitInstruction::Inline(call) => {
-                    expanded += 1;
-                    Some((call.pc as usize, call.target))
-                }
                 _ => None,
             })
             .collect::<Vec<_>>();
         assert_eq!(calls, expected);
-        match policy {
-            CallPolicy::Canonical => assert_eq!(expanded, 0),
-            CallPolicy::Inline => assert!((1..129).contains(&expanded)),
-        }
         let graph = Graph::new(&image, Default::default(), &cancel).unwrap();
         let summaries = effects::summarize(&graph, &cancel).unwrap().bodies;
         let guards = &summaries[id.index()].guards;
@@ -1051,12 +986,9 @@ fn checked_uses_survive_the_call_expansion_budget() {
     assert_eq!((seen.jit, seen.interpreted), (259, 0));
     let before = actor.jit_entries();
     assert_eq!(actor.call(run, (3, true)).unwrap(), 140);
-    // The graph planner can still expand the surviving direct edge.
-    // With polls, all stores and the last step retain their own entries.
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 131 } else { 1 }
-    );
+    // 64 of the 258 sites fit the shared growth budget, including
+    // ingress and CFG edges. The rest stay direct, even when polled.
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 195));
     assert_eq!(actor.call(run, (1, false)).unwrap(), 2);
     let err = actor.call(run, (4, false)).unwrap_err();
     assert_eq!(err.kind(), RuntimeErrorKind::IndexOutOfBounds);
@@ -1104,7 +1036,7 @@ fn forwarded_closure_keeps_its_constructor_after_dispatch_budget() {
         assert_eq!(actor.call(run, (5, 8, true)).unwrap(), 13);
         assert_eq!(
             actor.jit_entries() - before,
-            if EXECUTION_CANCELLATION { 3 } else { 1 },
+            1,
             "candidates={count} earlier={earlier}"
         );
         assert_eq!(
@@ -1133,10 +1065,7 @@ fn surviving_loop_predicts_each_closure_input_separately() {
     assert_eq!(actor.call(run, (-1, 3)).unwrap(), -2);
     let before = actor.jit_entries();
     assert_eq!(actor.call(extra, ()).unwrap(), 132);
-    assert_eq!(
-        actor.jit_entries() - before,
-        counted_entries(1, if EXECUTION_CANCELLATION { 15 } else { 2 })
-    );
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 15));
     // Expanding the factory callback no longer grows Scratch for the
     // distinct, allocating callback. Warm that frame independently.
     actor.set_public_jit_entries(true);
@@ -1188,7 +1117,7 @@ fn dynamic_join_uses_incoming_closures_without_excluding_other_callers() {
         assert_eq!(actor.call(run, (5,)).unwrap(), 42);
         assert_eq!(
             actor.jit_entries() - before,
-            counted_entries(1, if EXECUTION_CANCELLATION { 14 } else { 2 }),
+            counted_entries(1, 14),
             "candidates={count}"
         );
     }
@@ -1197,7 +1126,7 @@ fn dynamic_join_uses_incoming_closures_without_excluding_other_callers() {
 #[test]
 fn forwarded_closure_across_the_expansion_budget() {
     let cancel = CancellationToken::default();
-    // Each step grows a complete expansion by one operation. No dynamic
+    // The callback competes with many small scalar calls. No dynamic
     // target group can save the callback if the exact argument is lost.
     for (count, hot_then) in [
         (128, true),
@@ -1228,7 +1157,7 @@ fn forwarded_closure_across_the_expansion_budget() {
         );
         let product = compile("memory:///forwarded-budget.kgr", &source, &cancel);
         let apply = function_ref(&product, "apply");
-        let image = jit::project_image(&product, CallPolicy::Inline, &cancel).unwrap();
+        let image = jit::project_image(&product, &cancel).unwrap();
         let calls = image[function_ref(&product, "run").index()]
             .as_ref()
             .unwrap()
@@ -1237,7 +1166,6 @@ fn forwarded_closure_across_the_expansion_budget() {
             .flat_map(|b| &b.instructions)
             .filter_map(|op| match op {
                 JitInstruction::Direct(call) => Some(CallTarget::Current(call.target as u32)),
-                JitInstruction::Inline(call) => Some(call.target),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -1253,7 +1181,7 @@ fn forwarded_closure_across_the_expansion_budget() {
         assert_eq!(actor.call(run, (5, 8, hot_then)).unwrap(), 13);
         assert_eq!(
             actor.jit_entries() - before,
-            if EXECUTION_CANCELLATION { 3 } else { 1 },
+            1,
             "calls={count} hot_then={hot_then}"
         );
         let before = actor.jit_entries();
@@ -1261,20 +1189,19 @@ fn forwarded_closure_across_the_expansion_budget() {
             actor.call(run, (5, 7, !hot_then)).unwrap(),
             (5 + count as i32 - 1) % 97
         );
-        if !EXECUTION_CANCELLATION {
-            // At 257 sites the remaining step needs a private machine
-            // entry. The shared growth budget still caps the caller.
-            assert_eq!(
-                actor.jit_entries() - before,
-                counted_entries(1, if count == 257 { 2 } else { 1 })
-            );
-        }
+        // Step includes the parameter, two checked operations and exit.
+        // The forwarded closure consumes part of the same caller budget.
+        assert_eq!(
+            actor.jit_entries() - before,
+            counted_entries(1, count as u64 - 62),
+            "count={count}"
+        );
     }
 }
 
 #[test]
 fn repeated_region_precedes_equal_cost_callbacks_on_either_exit() {
-    // Each region costs 129. All three call the same target with the
+    // All three call the same target with the
     // same copied closure. Only the middle site is on a cycle.
     const SOURCE: &str = include_str!("../fixtures/embedding/jit/competing-regions.kgr");
     let cancel = CancellationToken::default();
@@ -1291,13 +1218,7 @@ fn repeated_region_precedes_equal_cost_callbacks_on_either_exit() {
         assert_eq!((seen.jit, seen.interpreted), (calls, 0));
         let before = actor.jit_entries();
         assert_eq!(actor.call(run, (n, 3)).unwrap(), expected);
-        let entries = if EXECUTION_CANCELLATION {
-            calls
-        } else if n > 0 {
-            1
-        } else {
-            2
-        };
+        let entries = if n > 0 { 1 } else { 3 };
         assert_eq!(
             actor.jit_entries() - before,
             counted_entries(1, entries),

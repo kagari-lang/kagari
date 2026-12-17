@@ -113,80 +113,32 @@ cancellation or GC checkpoint. All context fields, including the poll hook and
 See [native ingress and return validation](../../crates/kagari-runtime/src/vm/jit.rs)
 and [direct Return lowering](../../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs).
 
-A verified pure scalar call can use a bounded sequence of typed operations
-when current dispatch is guaranteed. A retained caller
-cannot use this route. An eligible activation needs no spare frame or
-additional bank capacity for eliminated calls. A complete scalar
-expansion reports terminal arithmetic faults directly, including
-those in discarded computations. Preserve the innermost body and word,
-and leave the nearest physical caller at its original call. A speculative
-miss instead discards private intermediates and transfers the evaluated
-arguments to the original call. With execution cancellation enabled, only a single
-direct, pure scalar leaf is eligible. After private computation succeeds,
-poll once at its call PC before committing the result or clearing roots.
-On a miss the original call owns the poll. A successful poll does not
-publish a frame or touch either bank. A failed poll reports the original
-PC and origin, including the distinct counted-loop back edge.
+The [shared working graph](../../crates/kagari-codegen/src/compact/graph.rs)
+can expand calls only when the installation fixes the selected target.
+Use the verified body, the exact interface supplier or the live closure's
+unique constructing definition. A parameter, changing view or coincident
+signature supplies no such proof. Capture and receiver fields come from
+the actual instance. Access keeps the declaring body's authority.
+Only a complete run of argument copies from live locals into distinct
+outgoing slots can be deferred to a physical call.
 
-The same selection rules apply to verified getters and terminal scalar
-setters, to known generated closures with live captures and to exact
-interface implementations. An exact interface view can share one action
-only when every admissible supplier in the active image proves the same
-operation and parameter shifts. A partial list cannot
-establish this. Body selection must agree with current dispatch. Read
-any used capture or receiver from the live instance.
-Field access retains the declaring body's authority. A setter must finish
-all fallible checks before committing its store. A later trap cannot
-undo it. Only a complete run of argument copies from live locals into
-distinct outgoing slots can be moved to the miss path. A call that never
-executes cannot raise a storage fault.
+An eliminated call needs no spare Script frame. Preserve the original
+call poll before any observable callee operation and poll only taken
+back edges. Every expanded operation executes in program order,
+including discarded arithmetic and stores. A later failure preserves
+completed writes and reports the innermost body and word. The closest
+materialized caller stays at its original call. A counted loop's taken
+back edge and checked step have different source origins even when
+both execute inside a parent frame.
 
-A bounded region can compose these scalar and getter actions with
-verified reads from the installed provider. Nested operations keep private
-temporaries. In a region with speculative guards they share the
-outer call's miss edge. Such a region leaves a block ending in a trap
-to the original call, including all preceding effects in that block.
-A complete scalar expansion executes those instructions in order,
-so an earlier checked failure can precede the terminal trap.
-Only a returning path can commit. It cannot precede such a transfer.
-
-Small branches may substitute a whole chain under this guard. A
-verified loop can participate when its repeated part cannot commit,
-collect or require a cancellation poll. Identify a back edge from the
-verified transfer, independent of block numbering. Expansion depth
-bounds compilation work and determines whether nested polls are required.
-Read-only intermediate roots can live in registers only until the end of
-the non-collecting region. A miss must resume the original outer call
-with the exact already evaluated inputs. A successful substitution
-counts no physical callee entry. A block can stage ordinary
-field, scalar Cell, array and installed Buffer writes using the same
-access and storage checks as the original operations. A nested body
-may do this only when every substituted ancestor returns immediately
-after that call with no staged writes of its own. Preserve the value
-and address at each store. Subsequent field, array and installed Buffer
-element reads observe the latest matching write, including through another
-alias. Establish full index validity first. Forward the actual stored bits before
-extending a packed element or testing Buffer vacancy. Unit still requires
-a valid index and occupies no bytes. No unmodeled reader, managed call, poll or
-collection can intervene.
-Commit the block's writes in program order only if every continuation
-must return without a miss, poll, call or trap. For example, a branch
-selecting a constant scalar store on each arm is safe. If either arm
-can fail a bounds check, the preceding store cannot commit at the branch.
-An acyclic full expansion may keep an ordered prefix from its entry
-because the same values dominate every exit. Only the returning block
-can extend this prefix. Each successful exit commits the prefix before
-its own writes. No fallback may follow the first visible store. On any
-earlier miss the original call owns the entire sequence, including
-effects before a trap.
-
-An expanded [reservation](#non-collecting-reservation) can commit only
-as the final instruction before a return, without pending writes. Every
-expanded caller on the path must also return immediately. On a miss
-before acquiring storage, resume the outer call. On success, fill the
-entire object before returning through the private results. No poll,
-callback or recovery edge can intervene between commitment and return
-to the original caller.
+A normal exit commits the complete result and retires staged roots.
+No collector or reentrant callback can observe an unrepresented
+activation or an unpublishable live root. Keep the ordinary call when
+an expansion might need such a transfer. Its evaluated arguments and
+admission checks remain intact. A read-only prefix can bypass a call
+under the [guarded allocation rule](#non-collecting-reservation). Its
+predicates must be total. The same dynamic polls run on either path
+before any visible effect. A miss cannot follow a committed store.
 
 A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-calls)
 may share the invocation context and overlap the caller's outgoing
@@ -258,16 +210,10 @@ physical caller. The public entry conveys that origin in `JitVmCtx::trap_origin`
 on a native trap. Initialize it to zero for each invocation. A fault
 in the physical frame needs no separate origin.
 
-A pure self-recursion can [prepay a bounded subtree](../architecture/runtime/calls.md#same-image-machine-calls)
-when every operation and return is proved total. Check private permission,
-the input and the worker's machine stack requirement before entry. This
-worker uses no additional Scratch, frame slots or pending PCs.
-It cannot observe, poll, collect, trap or change shared state. Preserve
-both child evaluations. Count recursive machine entries only in the
-diagnostic build. Insufficient machine stack or an unproved input keeps
-ordinary execution from the start.
-The ordinary route owns any failure, including the first failing call
-or arithmetic PC.
+A scalar recursive edge can use the same [bounded expansion](../architecture/runtime/calls.md#same-image-machine-calls).
+Preserve operand order and checked failures in both children. Each
+surviving call requires ordinary admission and a physical parent PC.
+The diagnostic count includes only the machine entries actually taken.
 
 For generated closures a bounded group of code targets can share the
 call site. Resolve the rooted callable against the active image on
@@ -346,8 +292,8 @@ of the allocation epoch. Wider layouts stay with Runtime. This proves
 neither a field's contents nor the absence of aliases. A boxed variant
 still needs the live discriminator and shape. An interface receiver
 still needs the selected implementation and checked carrier. For an
-admitted substitution a unique verified constructor or agreement by
-all suppliers establishes the hidden receiver's bank. Read the current
+admitted expansion a unique verified supplier establishes the
+hidden receiver's bank. Read the current
 word of the rooted interface box. A field access additionally requires
 the verified concrete layout of the method parameter. An old image
 cannot reuse this selection after publication.
@@ -606,43 +552,27 @@ in that actor. Untagged bindings expire before individual address reuse.
 Named callables keep ordinary current-body selection. A build with
 cooperative cancellation retains the full capture walk and its polls.
 
-An admitted getter may consume the scalar value of a fresh
-object without allocating it if no other use can observe the object or
-its identity. Preserve checked argument evaluation, the exact declaring
-field, call polls and current call selection. A guard miss
-must restore construction before the call, including its original fault
-location. Heap quotas charge actual storage only.
+[Scalar replacement](../../crates/kagari-codegen/src/compact/graph/escape.rs)
+can represent a fresh struct, tuple or closure by its private fields.
+Check every use of the same definition and its aliases. Preserve
+left-to-right initialization, writes, loop-carried values and faults.
+A field lane can acquire a join parameter. Identities with different
+definitions cannot merge. An identity comparison, unknown use or
+publication still needs storage. A rooted child cannot lose its last
+owner across a possible collection. Host-checked construction keeps
+the physical path. Heap quotas charge actual storage only.
 
-Complete direct expansions can also return a fresh struct into
-private field variables. The [shared proof](../../crates/kagari-codegen/src/compact/objects.rs)
-requires a verified struct constructor with no Host check, a unique
-result definition, and all original uses accounted for as field
-accesses. A deferred argument must bind an unchanged input of a
-complete terminal expansion with the same use restrictions. Keep the
-object for identity, reference stores, unknown uses or any possible
-stateful transfer while live. Even a nonescaping object can hold the
-only reference to a child needed after collection.
-
-Each execution initializes the fields in evaluated argument order.
-The caller owns them across branches, loop iterations and expanded
-returns. They have no physical object word. Preserve checked effects
-and terminal failure locations, including before construction.
-Cancellable calls keep their ordinary material route.
-Recompute the proof for each installation.
-
-A fresh, scalar-only struct may also be the unique argument of an
-immediately following direct call that returns Unit on a failed test.
-The [argument proof](../../crates/kagari-codegen/src/compact/objects/guard.rs)
-requires a total predicate that observes only fields of this formal,
-a dead caller value after handoff and no intervening exposure. Admit the
-consumer even on rejection. The current private entry may supply those
-field words before allocation and forward the successful boolean after
-a noncollecting reservation. Publish exactly one ordinary object before
-the continuation, including when more than one destination retains it.
-A collecting or binding miss must use the original construction and
-ordinary test. No proof survives reentry, suspension or replacement.
-Cancellation polls and material arguments retain their
-original behavior.
+A [guarded allocation](../../crates/kagari-codegen/src/compact/graph/escape/sink.rs)
+can move to the first observation that dominates all escapes. No
+intervening fault, mutation, other allocation, unknown call or loop
+may reorder effects. For example, an index can reject a candidate key
+using two coordinates before publishing it. Check the consumer's
+capacity before bypassing it. When a key survives, the original
+constructor or factory runs at its own PC with the same evaluated
+arguments. Two destinations retaining it see one identity. The bypass
+preserves each call poll and clears the unused home. The physical path
+can repeat only total reads and calculations without observable effects.
+No proof survives a change of the selected implementation.
 
 A linked Buffer operation must preserve vacant-slot faults, full-width
 bounds, storage and parking checks. Publish a loaded reference before

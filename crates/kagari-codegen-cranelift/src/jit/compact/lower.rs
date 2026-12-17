@@ -6,23 +6,19 @@ mod flow;
 mod managed;
 mod numeric;
 mod operands;
-mod recursion;
-mod region;
+mod payload;
 mod roots;
 
 use self::{
     call::CallLowering,
     direct::DirectCalls,
     flow::{Edge, Flow, SwitchEdges},
-    recursion::Kernel,
-    region::{Failure, Region},
     roots::Root,
 };
 use super::{
-    abi::{self, Entry},
-    banks, check_cancel,
+    abi, banks, check_cancel,
     origins::{Maps, Output},
-    plan::{self, Compilation, Expansion, InlineLoop, Plan},
+    plan::{Compilation, Plan},
 };
 use crate::internal_error;
 use cranelift_codegen::{
@@ -46,6 +42,7 @@ use kagari_exec::{
         CallArgs, JitBody, JitInstruction, JitSlot, JitTrap, JitTrapOrigin, JitVmCtx, PollSite,
         ScalarCondition, ScalarOperand, ScalarTerminator,
         origins::{Part, Position, Transition},
+        working::WorkingSet,
     },
     layout::transport::ScalarGroup,
     operations::LoopPredicate,
@@ -99,7 +96,6 @@ pub(super) fn define_linked(
         return Err(internal_error("Compact JIT parameters exceed slot count"));
     }
     let symbol = output.symbol();
-    let expansion = plan.expansion;
     let declared = plan.core;
     let target = module.target_config();
     let pointer = target.pointer_type();
@@ -112,9 +108,7 @@ pub(super) fn define_linked(
             .clone(),
         None => abi::signature(module),
     };
-    let kernel = Kernel::prepare(module, &mut context.func, body, plan, &mut output, cancel)?;
-    let direct_calls =
-        DirectCalls::new(plan, &compilation.plans, module, &mut context.func, cancel)?;
+    let direct_calls = DirectCalls::new(plan, module, &mut context.func, cancel)?;
     let mut frontend = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
     let prologue = builder.create_block();
@@ -191,7 +185,6 @@ pub(super) fn define_linked(
         )?,
         root_base,
         root_bindings: Vec::new(),
-        fields: Vec::new(),
         sync_masks: Vec::new(),
         outgoing_refs: banks::root_window(body, pointer)?,
         private_outgoing: declared.is_some_and(|core| core.framed())
@@ -206,7 +199,6 @@ pub(super) fn define_linked(
         calls,
         site_signature: None,
         direct_calls,
-        region: None,
         array_lengths: BTreeMap::new(),
         bodies,
         module,
@@ -215,12 +207,12 @@ pub(super) fn define_linked(
         group_out,
         error,
     };
-    lower.emit_body(body, ingress, kernel.as_ref(), cancel)?;
+    lower.emit_body(body, ingress, cancel)?;
     lower.builder.finalize(target);
     check_cancel(cancel)?;
     if symbol.is_none()
         && module.isa().flags().opt_level() == OptLevel::None
-        && (expansion != Expansion::None || body.has_loop())
+        && (plan.installed || body.has_loop() || !body.ssa.working.scopes.is_empty())
     {
         optimize_graph(&mut context, module.isa())
             .map_err(|e| internal_error(format!("Cranelift e-graph: {e}")))?;
@@ -241,14 +233,11 @@ pub(super) fn define_linked(
     } else {
         Part::Entry
     };
-    let mut bounds = abi::emit(module, context, id, &mut output, part)?;
-    if let Some(kernel) = kernel {
-        kernel.include(&mut bounds)?;
-    }
+    let bounds = abi::emit(module, context, id, &mut output, part)?;
     let core_stack = declared.map(|_| bounds.stack_bytes);
     let (id, bounds) = if let Some(core) = declared {
         check_cancel(cancel)?;
-        abi::adapter(module, body, core, &plan.entry, bounds, &mut output, cancel)?
+        abi::adapter(module, body, core, bounds, &mut output, cancel)?
     } else {
         (id, bounds)
     };
@@ -303,7 +292,6 @@ struct BodyLowering<'a> {
     root_base: Option<Variable>,
     pending: Option<Variable>,
     root_bindings: Vec<Root>,
-    fields: Vec<Box<[Variable]>>,
     sync_masks: Vec<u64>,
     outgoing_refs: Range<u32>,
     private_outgoing: bool,
@@ -314,7 +302,6 @@ struct BodyLowering<'a> {
     calls: CallLowering,
     site_signature: Option<ir::SigRef>,
     direct_calls: DirectCalls,
-    region: Option<Region>,
     array_lengths: BTreeMap<u32, Variable>,
     bodies: &'a [Option<JitBody>],
     module: &'a dyn Module,
@@ -329,7 +316,6 @@ impl<'a> BodyLowering<'a> {
         &mut self,
         body: &JitBody,
         ingress: Ingress,
-        kernel: Option<&Kernel>,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         self.enter_roots(body, &ingress)?;
@@ -367,51 +353,14 @@ impl<'a> BodyLowering<'a> {
             };
             self.builder.def_var(var, value);
         }
-        if let Some(kernel) = kernel {
-            self.enter_tree(kernel)?;
-        }
-        // The ABI arguments may point into Scratch, which helpers can grow.
-        // Back edges and self-tail restarts bypass these ingress loads.
-        if let Entry::Guarded {
-            successor,
-            test,
-            on_true,
-        } = self.plan.entry
-        {
-            let Ingress::Core { block, .. } = ingress else {
-                return Err(internal_error("missing guarded core"));
-            };
-            let passed = self.builder.block_params(block)[4];
-            // A successful predicate also defines its ordinary SSA result.
-            // Later uses, including join columns, see the same boolean.
-            let (_, var) = self.flow.value(test)?;
-            let value = self.builder.ins().iconst(types::I8, i64::from(on_true));
-            self.builder.def_var(var, value);
-            self.builder.ins().brif(
-                passed,
-                self.flow.block(successor)?,
-                &[],
-                self.flow.block(0)?,
-                &[],
-            );
-        } else {
-            self.entry()?;
-        }
-        let mut recovery_budget = plan::RECOVERY_BUDGET;
+        // Loop edges and self-tail restarts bypass the ingress loads.
+        self.entry()?;
         for (index, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
             self.flow
                 .enter(&mut self.builder, index, self.flow.blocks[index], cancel)?;
             self.staged_end = self.staged_limit(block.staged_entry)?;
             let outgoing = self.successor_limit(body, &block.terminator, cancel)?;
-            if self.plan.direct_heap
-                && block.staged_entry == 0
-                && outgoing == self.outgoing_refs.start
-                && let Some(path) = InlineLoop::select(body, index, &mut recovery_budget)
-            {
-                self.inline_loop(body, index, path, cancel)?;
-                continue;
-            }
             self.instructions(&block.instructions, cancel)?;
             self.initialize_to(outgoing)?;
             self.terminator(index, &block.terminator, cancel)?;
@@ -476,20 +425,13 @@ impl<'a> BodyLowering<'a> {
         ops: &[JitInstruction],
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        let mut remaining = ops.iter().peekable();
-        while let Some(instruction) = remaining.next() {
+        for instruction in ops {
             check_cancel(cancel)?;
-            if let JitInstruction::Direct(factory) = instruction
-                && let Some(placement) = self.plan.placements.get(&factory.pc)
-                && let Some(JitInstruction::Direct(consumer)) = remaining.peek().copied()
-                && self.placed(factory, consumer, placement, cancel)?
-            {
-                let next = remaining.next().expect("paired consumer");
-                self.consumed(next);
-                continue;
-            }
             self.instruction(instruction, cancel)?;
-            self.consumed(instruction);
+            // Both hit and miss use the same pre-operation prefix.
+            if instruction.consumes_window() {
+                self.staged_end = self.outgoing_refs.start;
+            }
         }
         Ok(())
     }
@@ -526,7 +468,7 @@ impl<'a> BodyLowering<'a> {
             } => {
                 let lhs = self.operand(lhs)?;
                 let rhs = rhs.map(|operand| self.operand(operand)).transpose()?;
-                let (ty, value) = self.numeric(self.guard_exit(pc), op, lhs, rhs)?;
+                let (ty, value) = self.numeric(Exit::Trap(pc), op, lhs, rhs)?;
                 self.write(dst, ty, value)?;
             }
             JitInstruction::Array {
@@ -563,8 +505,18 @@ impl<'a> BodyLowering<'a> {
             JitInstruction::Call(site) => self.ordinary_call(site, cancel)?,
 
             JitInstruction::Dispatch(ref group) => self.dispatch(group, cancel)?,
-            JitInstruction::Direct(ref site) => self.direct(site, None, cancel)?,
-            JitInstruction::Inline(ref site) => self.inline_call(site, cancel)?,
+            JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
+            JitInstruction::FrameFits { dst, need, .. } => {
+                let ready = call::capacity(&mut self.builder, self.calls.credit()?, need);
+                self.write(dst, ValueType::Bool, ready)?;
+            }
+            JitInstruction::ReleaseWindow => self.retire_staged()?,
+            JitInstruction::Poll { pc } => {
+                if let Some(site) = self.plan.polls.call(pc) {
+                    self.poll(site)?;
+                }
+            }
+
             JitInstruction::Allocate(ref plan) => self.allocate(plan)?,
             JitInstruction::BindArrayLength { root, length } => {
                 self.bind_array_length(root, length)?
@@ -615,7 +567,7 @@ impl<'a> BodyLowering<'a> {
     ) -> Result<(), BackendCompileError> {
         match *terminator {
             ScalarTerminator::Jump { target, .. } => {
-                if let Some(site) = self.operation_plan().polls.edge(from) {
+                if let Some(site) = self.plan.polls.edge(from) {
                     self.poll(site)?;
                 }
                 self.edge(from, target)?.jump(&mut self.builder);
@@ -675,7 +627,7 @@ impl<'a> BodyLowering<'a> {
                 // taken backedge has a cancellation site.
                 let back = self.edge(from, back)?;
                 let exit = self.edge(from, exit)?;
-                if let Some(site) = self.operation_plan().polls.edge(from) {
+                if let Some(site) = self.plan.polls.edge(from) {
                     let taken = Edge::plain(self.builder.create_block());
                     Edge::branch(&mut self.builder, again, &taken, &exit);
                     self.builder.switch_to_block(taken.block);
@@ -686,9 +638,7 @@ impl<'a> BodyLowering<'a> {
                 }
             }
             ScalarTerminator::Return { pc, value } => self.return_value(pc, value)?,
-            ScalarTerminator::NativeFailure { pc, .. }
-                if self.plan.expansion != Expansion::None =>
-            {
+            ScalarTerminator::NativeFailure { pc, .. } if self.plan.installed => {
                 self.fault_label(JitTrap::NativeFailure, pc);
                 self.trap(JitTrap::NativeFailure, pc)?;
             }
@@ -774,21 +724,6 @@ impl<'a> BodyLowering<'a> {
         edges.finish(self)
     }
 
-    // An expansion keeps its original graph, definition IDs and word PCs.
-    fn operation_plan(&self) -> &Plan {
-        self.region
-            .as_ref()
-            .map_or(self.plan, |region| &self.compilation.plans[region.target])
-    }
-
-    // A private expansion can only recover at its original caller.
-    fn guard_exit(&self, pc: usize) -> Exit {
-        match self.region.as_ref().map(|region| region.failure) {
-            Some(Failure::Replay(miss)) => Exit::Miss(miss),
-            _ => Exit::Trap(pc),
-        }
-    }
-
     fn loop_step(
         &mut self,
         pc: usize,
@@ -806,7 +741,7 @@ impl<'a> BodyLowering<'a> {
             .builder
             .ins()
             .iconst(abi::scalar_type(ty)?, i64::from(step));
-        let next = self.arithmetic(self.guard_exit(pc), IntegerBinaryOp::Add, true, value, step)?;
+        let next = self.arithmetic(Exit::Trap(pc), IntegerBinaryOp::Add, true, value, step)?;
         self.write(dst, ty, next)?;
         let limit = self.read_as(limit, ty)?;
         let condition = match predicate {
@@ -818,15 +753,21 @@ impl<'a> BodyLowering<'a> {
 
     fn position(&mut self, pc: usize) -> Option<(&mut Maps, u32)> {
         let maps = self.maps.as_deref_mut()?;
-        let (body, caller) = self
-            .region
-            .as_ref()
-            .map_or((maps.body, None), |r| (r.target as u32, r.caller));
-        let index = maps.position(Position {
-            body,
-            word: pc as u32,
-            caller,
-        });
+        fn position(maps: &mut Maps, working: &WorkingSet, key: usize) -> u32 {
+            let (body, caller) = match working.scope(key) {
+                Some(scope) => (
+                    scope.target as u32,
+                    Some(position(maps, working, scope.call)),
+                ),
+                None => (maps.body, None),
+            };
+            maps.position(Position {
+                body,
+                word: WorkingSet::word(key) as u32,
+                caller,
+            })
+        }
+        let index = position(maps, &self.flow.body.ssa.working, pc);
         Some((maps, index))
     }
 
@@ -839,19 +780,16 @@ impl<'a> BodyLowering<'a> {
 
     fn trap(&mut self, trap: JitTrap, pc: usize) -> Result<(), BackendCompileError> {
         let status = trap
-            .status(pc)
+            .status(WorkingSet::word(pc))
             .ok_or_else(|| internal_error("Compact word PC exceeds native status range"))?;
         let status = self.builder.ins().iconst(types::I32, i64::from(status));
-        if let Some(region) = &self.region {
-            let Failure::Trap { exit, caller_pc } = region.failure else {
-                return Err(internal_error("terminal trap in speculative expansion"));
-            };
-            let origin = JitTrapOrigin::encode(region.target, caller_pc)
-                .ok_or_else(|| internal_error("invalid expanded trap origin"))?;
-            let origin = self.builder.ins().iconst(types::I64, origin as i64);
-            self.builder
-                .ins()
-                .jump(exit, &[status.into(), origin.into()]);
+        let working = &self.flow.body.ssa.working;
+        if let Some(scope) = working.scope(pc) {
+            let caller = working.physical(pc);
+            let raw = JitTrapOrigin::encode(scope.target, caller)
+                .ok_or_else(|| internal_error("invalid inlined trap origin"))?;
+            let origin = self.builder.ins().iconst(types::I64, raw as i64);
+            self.terminal_failure(caller, status, origin)?;
         } else {
             self.publish_roots(pc)?;
             self.prepare_outgoing()?;
@@ -959,17 +897,18 @@ impl<'a> BodyLowering<'a> {
         self.builder.ins().brif(requested, slow, &[], resume, &[]);
         self.builder.switch_to_block(slow);
         let (PollSite::Instruction(pc) | PollSite::ForLoopBackEdge(pc)) = site;
-        self.publish_roots(pc)?;
+        let working = &self.flow.body.ssa.working;
+        self.publish_roots(working.physical(pc))?;
+        let (site, encoded) = site
+            .in_frame(working)
+            .ok_or_else(|| internal_error("invalid inlined poll origin"))?;
         let signature = self.site_callback();
         let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, poll));
         let origin = match site {
             PollSite::Instruction(pc) => Transition::Poll(pc as u32),
             PollSite::ForLoopBackEdge(pc) => Transition::ForLoopBackEdge(pc as u32),
         };
-        let encoded = self
-            .builder
-            .ins()
-            .iconst(self.pointer, site.encode() as i64);
+        let encoded = self.builder.ins().iconst(self.pointer, encoded as i64);
         let saved = self.expose_poll();
         let status = self.transfer(origin, signature, callback, &[self.runtime, encoded]);
         self.check_status(status);

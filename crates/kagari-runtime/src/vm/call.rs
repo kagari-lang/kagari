@@ -1,20 +1,11 @@
 use std::{ops::Range, sync::Arc};
 
 use kagari_bytecode::word::{Opcode, ResultSlot, read::PreparedInstruction};
-use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
-    ids::FunctionRef,
-    inline::{Input, MAX_STEPS, Right, Step},
-};
-use kagari_types::arithmetic::{IntegerBinaryOp, OverflowPolicy, i32_binary};
+use kagari_exec::ids::FunctionRef;
 
 use crate::{
-    code::{
-        BodyIndex, CodeLease, ExecPc, PreparedFunc, ProgramImage,
-        aggregate::field_operand,
-        inline::{InlineAction, Operand, Value as InlineValue},
-    },
-    heap::{GcHeap, GcSlot, InterfaceReceiver},
+    code::{BodyIndex, CodeLease, ExecPc, PreparedFunc, ProgramImage},
+    heap::{GcSlot, InterfaceReceiver},
 };
 
 use super::{
@@ -291,125 +282,7 @@ impl Execution<'_> {
     }
 }
 
-// Callers supply a verified field operation from the selected callee
-// and its corresponding live, rooted receiver. No safepoint on this path.
-#[inline]
-fn scalar_field(heap: &GcHeap, receiver: GcSlot, op: &PreparedInstruction) -> Option<u64> {
-    let (_, offset) = field_operand(op);
-    // SAFETY: the checked receiver is rooted in the outgoing bank or
-    // dynamic prefix for the complete duration of this shared borrow.
-    let (_, fields) = unsafe { heap.fields(receiver, None) }?;
-    fields.get(offset).copied()
-}
-
 impl CallHandoff {
-    // The caller owns the staged windows until success. A setter commits
-    // only its terminal store, after every check. A conditional exit never
-    // writes memory. On a miss the original body owns the whole execution.
-    #[inline(never)]
-    pub(super) fn try_unit(
-        &self,
-        scratch: &mut Scratch,
-        heap: &mut GcHeap,
-        body: &PreparedFunc,
-    ) -> Option<()> {
-        let ([refs, scalars], _) = self.placement(body, &CallPrefix::None);
-        let first = body.record(body.entry_pc);
-        match *body.inline_action.as_ref()? {
-            InlineAction::Store => {
-                let mut registers = Registers {
-                    refs: &mut scratch.refs[refs..],
-                    scalars: &mut scratch.scalars[scalars..],
-                };
-                if !registers.try_field(first, heap) {
-                    return None;
-                }
-            }
-            InlineAction::Conditional {
-                constant,
-                operation,
-                expected,
-            } => {
-                let object = scratch.refs[refs + first.a() as usize];
-                let left = scalar_field(heap, object, first)?;
-                let right = body.constant_bits(constant)?;
-                let cond = body.evaluate_numeric(operation, left, right).ok()?;
-                if (cond != 0) != expected {
-                    return None;
-                }
-            }
-            InlineAction::Scalar { .. } => return None,
-        }
-        self.clear_arguments(scratch);
-        Some(())
-    }
-
-    /// On a miss the inputs and caller are intact. Let ordinary admission
-    /// grow the banks or report storage exhaustion. A failed checked
-    /// operation commits nothing and gets its exact location in the callee.
-    #[inline]
-    pub(super) fn try_inline(
-        &self,
-        scratch: &mut Scratch,
-        heap: &GcHeap,
-        body: &PreparedFunc,
-        prefix: &CallPrefix<'_>,
-    ) -> Option<u64> {
-        let InlineAction::Scalar { value, depth } = body.inline_action.as_ref()? else {
-            return None;
-        };
-        if EXECUTION_CANCELLATION && *depth > 1 {
-            return None;
-        }
-        let ([refs, scalars], _) = self.placement(body, prefix);
-        let (edges, values) = prefix.banks();
-        let bits = |slot: u16| {
-            let slot = usize::from(slot);
-            values
-                .get(slot)
-                .copied()
-                .unwrap_or_else(|| scratch.scalars[scalars + (slot - values.len())])
-        };
-        let value = match *value {
-            InlineValue::Param(i) => bits(i),
-            InlineValue::Constant(value) => value,
-            InlineValue::Add { lhs, rhs, subtract } => {
-                let left = bits(lhs) as i32;
-                let right = match rhs {
-                    Operand::Param(i) => bits(i) as i32,
-                    Operand::Immediate(n) => n,
-                };
-                let op = if subtract {
-                    IntegerBinaryOp::Sub
-                } else {
-                    IntegerBinaryOp::Add
-                };
-                i32_binary(op, left, right, body.overflow).ok()? as u64
-            }
-            InlineValue::Sequence { ref steps, result } => {
-                evaluate(steps, result, bits, body.overflow)?
-            }
-            InlineValue::Choice {
-                condition,
-                ref arms,
-            } => {
-                let (steps, result) = arms[usize::from(bits(condition) != 0)].computation()?;
-                evaluate(steps, result, bits, body.overflow)?
-            }
-            InlineValue::Field(ordinal) => {
-                let operation = &body.suffix(body.entry_pc)[usize::from(ordinal)];
-                let slot = operation.a() as usize;
-                let object = edges
-                    .get(slot)
-                    .copied()
-                    .unwrap_or_else(|| scratch.refs[refs + (slot - edges.len())]);
-                scalar_field(heap, object, operation)?
-            }
-        };
-        self.clear_arguments(scratch);
-        Some(value)
-    }
-
     /// The transfer out of `caller`, whose running body is `from`.
     #[inline]
     pub(super) fn new(from: &PreparedFunc, caller: CallFrame, bases: [u32; 2]) -> Self {
@@ -539,21 +412,12 @@ impl CallHandoff {
     pub(super) fn try_enter_active(
         self,
         scratch: &mut Scratch,
-        heap: &GcHeap,
         target: ScriptCall<'_, '_>,
         result: ResultSlot,
         active: &Arc<CodeLease>,
     ) -> Option<()> {
         if target.retained.is_some() {
             return None;
-        }
-        if let ResultSlot::Scalar(dst) = result
-            && let Some(bits) = self.try_inline(scratch, heap, target.body, &target.prefix)
-        {
-            let caller = scratch.frames.last_mut().expect("active dynamic caller");
-            scratch.scalars[caller.scalar_base as usize + dst as usize] = bits;
-            caller.pc = caller.pc.next();
-            return Some(());
         }
         let (mut bases, users) = self.placement(target.body, &target.prefix);
         if self.component_roots.is_some() {
@@ -833,33 +697,4 @@ fn bind_prefix<T: Copy>(bank: &mut [T], base: usize, users: usize, captures: &[T
         bank.copy_within(base..base + users, end);
         bank[base..end].copy_from_slice(captures);
     }
-}
-
-/// A numeric failure is a miss. The actual callee supplies the diagnostic.
-#[inline(never)]
-fn evaluate(
-    steps: &[Step],
-    result: Input,
-    argument: impl Fn(u16) -> u64,
-    overflow: OverflowPolicy,
-) -> Option<u64> {
-    let mut values = [0; MAX_STEPS];
-    let read = |input, values: &[u64; MAX_STEPS]| match input {
-        Input::Param(i) => argument(i),
-        Input::Step(i) => values[usize::from(i)],
-    };
-    for (i, &step) in steps.iter().enumerate() {
-        values[i] = match step {
-            Step::Constant { bits, .. } => bits,
-            Step::Numeric { op, lhs, rhs } => {
-                let right = match rhs {
-                    Some(Right::Input(input)) => read(input, &values),
-                    Some(Right::Immediate(n)) => n as u64,
-                    None => 0,
-                };
-                op.evaluate(read(lhs, &values), right, overflow).ok()?
-            }
-        };
-    }
-    Some(read(result, &values))
 }

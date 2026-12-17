@@ -74,7 +74,7 @@ fn warm_inline_call(
     name: &str,
     expected: i32,
     entries: u64,
-) -> u64 {
+) {
     actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(
@@ -89,7 +89,6 @@ fn warm_inline_call(
         (0, entries, 0),
         "{name}"
     );
-    if EXECUTION_CANCELLATION { entries } else { 1 }
 }
 
 fn release_lowering(cancel: &CancellationToken) -> MirLoweringOptions {

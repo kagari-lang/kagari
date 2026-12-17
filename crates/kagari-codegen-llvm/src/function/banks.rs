@@ -59,6 +59,9 @@ impl Function<'_> {
     }
 
     pub(super) fn load_root(&mut self, id: u32) -> Result<String, BackendCompileError> {
+        if matches!(self.body.ssa.homes.get(id as usize), Some(Home::Local(_))) {
+            return Ok(format!("%v{id}"));
+        }
         let src = self.root_home(id)?;
         if self.convention == Convention::Entry {
             return Ok(format!("%v{id}"));
@@ -74,11 +77,12 @@ impl Function<'_> {
     }
 
     pub(super) fn define_root(&mut self, id: u32, value: &str) -> Result<(), BackendCompileError> {
-        let dst = self.root_home(id)?;
-        if self.convention == Convention::Entry {
+        if self.convention == Convention::Entry
+            || matches!(self.body.ssa.homes.get(id as usize), Some(Home::Local(_)))
+        {
             writeln!(self.ir, "  %v{id} = getelementptr i8, ptr {value}, i64 0").unwrap();
         } else {
-            self.store_root(dst, value);
+            self.store_root(self.root_home(id)?, value);
         }
         Ok(())
     }

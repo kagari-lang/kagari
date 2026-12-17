@@ -36,10 +36,9 @@ handles cold, initializing and failed cells.
 
 A [field access](../../crates/kagari-bytecode/src/native/jit/managed.rs)
 carries the declaring module's verified mutability for that field.
-For a getter shared by several interface suppliers, retain stability
-only if every supplier proves it. A mutable and an immutable field can
-share the same read at a common offset when all other layout and call
-facts agree. This rule grants no write permission.
+An exact interface call uses its selected implementation and declaring
+layout. A shared byte offset across suppliers cannot establish the
+implementation, stability or permission to write.
 An initialized tuple element or stored `val` stays fixed for the life
 of its receiver. A reference in the slot can point to mutable storage.
 Preserve identity, guard ordering and root lifetimes. A collector can
@@ -144,20 +143,21 @@ These records belong to their body until compilation
 or disposal of a queued input. The tiered worker counts declarations,
 definitions, arguments and transfers against its existing work budget.
 
-Canonical and optimizing projections preserve surviving synchronous
-current calls as direct candidates, including their original recovery
-PC, inputs, result and complete window demands. With execution
-cancellation disabled, pass ordinary calls with no reference arguments
-directly to the image planner even when the caller has local roots.
-Keep the callee's own numeric operations and word PCs available until
-the planner chooses an expansion or machine entry. A known closure can
-carry the receiver and capture prefix when all user inputs can be
-replayed. Certified scalar restarts keep their own call operand.
-Candidate identity is independent of the build host, expansion credit,
-packed capacity and physical staging. The target planner chooses the
-entry. An absent target, an unlinked object or an admission miss uses
-the original Runtime operation. Reconstruct any deferred arguments in
-verified bank order before that transfer.
+The immutable projection preserves synchronous calls with their
+original word PCs, evaluated inputs, result and complete window
+demands. A known closure can carry the receiver and capture prefix
+when all user inputs can be replayed. Certified scalar restarts keep
+their own call operand. Candidate identity is independent of the
+build host, expansion credit, packed capacity and physical staging.
+
+A [compilation-local graph](../../crates/kagari-codegen/src/compact/graph.rs)
+clones definitions, joins and argument snapshots. Exact calls under
+current binding can become nested SSA scopes. A rebindable batch
+keeps those calls. Recompute proofs after object elimination and
+before exposing the resulting body to either translator. Unpublished
+working roots cannot survive a collecting operation. An absent target,
+an unlinked object or an admission miss uses the original Runtime
+operation. Reconstruct deferred inputs in verified order.
 
 Managed access candidates describe the 64-bit little-endian heap
 encoding. Verification classifies enum payloads from admitted types

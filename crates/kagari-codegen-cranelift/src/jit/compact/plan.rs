@@ -1,10 +1,5 @@
-//! Choose the outermost expansions before declaring private machine entries.
-//! The immutable plan belongs to this one image build. A site is identified
-//! by its original instruction PC and, for dispatch, its exact target.
-pub(super) mod placement;
-mod selection;
-
-use self::selection::select_sites;
+//! Declare and link the calls left by shared SSA optimization.
+//! Every site is keyed by its working instruction and exact target.
 use super::{
     abi::{self, Entry, Environment, Target},
     check_cancel,
@@ -17,30 +12,16 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::{
         FrameExposure,
-        effects::{self, Closures, Summary},
+        effects::{self, Summary},
         graph::{Graph, Polls},
     },
     diagnostic::BackendCompileError,
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
-    jit::{
-        DirectCall, EnumOp, FieldShape, Home, InlineBody, InlineCall, InstalledOp, JitBody,
-        JitCapacity, JitInstruction, JumpKind, NativeEffect, ScalarTerminator, Transfer,
-    },
+    jit::{DirectCall, JitBody, JitCapacity, JitInstruction, NativeEffect, ScalarTerminator},
 };
-#[cfg(feature = "jit-call-controls")]
-use std::env;
-use std::{borrow::Cow, collections::BTreeMap, mem};
-
-// Maximum net growth across whole and partial regions in one caller.
-// Recovery duplication and the recursion worker have separate bounds.
-pub(super) const REGION_BUDGET: usize = 256;
-pub(super) const RECOVERY_BUDGET: usize = 128;
-pub(super) const MAX_LEVELS: usize = 3;
-
-// Bound duplicated variables when expanding a region.
-const REGION_VARIABLES: usize = 32;
+use std::slice;
 
 #[derive(Clone, Copy)]
 pub(super) enum Admission {
@@ -54,66 +35,27 @@ pub(super) enum Admission {
 
 impl Admission {
     fn framed(caller: &JitBody, site: &DirectCall, child: &JitBody) -> Option<Self> {
-        // Only the selected child's locals displace its descendants.
-        // Its outgoing windows must fit but remain available to them.
-        let bank = |base: u16, locals: usize, prefix: usize, outgoing: usize| {
-            let start = usize::from(base).checked_sub(locals)?;
-            let used = start.checked_add(prefix)?;
-            let end = used.checked_add(outgoing)?;
-            Some((u32::try_from(used).ok()?, u32::try_from(end).ok()?))
-        };
-        let (refs, rend) = bank(
-            site.args.ref_base,
-            caller.refs.len(),
-            child.refs.len(),
-            child.outgoing_refs,
-        )?;
-        let (scalars, send) = bank(
-            site.args.scalars.base,
-            caller.slots.len(),
-            child.slots.len(),
-            child.outgoing_scalars,
-        )?;
+        let (need, cost) = JitCapacity::frame(caller, site, child)?;
         Some(Self::Check {
-            need: JitCapacity::demand(1, 1, [rend, send])?,
-            cost: Some(JitCapacity::demand(1, 1, [refs, scalars])?),
+            need,
+            cost: Some(cost),
         })
     }
 }
 
-pub(super) enum Call {
-    /// The entire region can only return or deliver a native trap.
-    Terminal(Box<[DirectCall]>),
-    Expand {
-        defer_entry: bool,
-    },
-    Machine(Target, Admission, Option<Box<Path>>),
-}
-
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
-pub(super) enum Expansion {
-    #[default]
-    None,
-    Acyclic,
-    Loop,
-}
+pub(super) struct Call(pub(super) Target, pub(super) Admission);
 
 #[derive(Default)]
 pub(super) struct Plan {
     pub(super) polls: Polls,
-    #[cfg(feature = "jit-dump")]
-    pub(super) remarks: Option<String>,
     pub(super) direct_heap: bool,
     /// Only a linked current entry can receive a reservation callback.
     pub(super) may_reserve: bool,
-    pub(super) expansion: Expansion,
+    pub(super) installed: bool,
     pub(super) summary: Summary,
     pub(super) entry: Entry,
-    pub(super) placements: BTreeMap<usize, placement::Placement>,
-    pub(super) fields: BTreeMap<u16, usize>,
     pub(super) core: Option<Target>,
     pub(super) calls: Vec<(Site, Call)>,
-    local_scalars: u8,
     literals: Option<u32>,
     exposure: FrameExposure,
 }
@@ -136,15 +78,6 @@ impl Plan {
         }
     }
 
-    // Only locals create fresh scalar variables. Captures also materialize
-    // new values on entry, whereas explicit inputs reuse the caller's SSA.
-    fn exceeds_scalar_limit(&self, site: &DirectCall) -> bool {
-        let captures = site
-            .captures
-            .map_or(0, |inputs| usize::from(inputs.scalars));
-        usize::from(self.local_scalars) + captures > REGION_VARIABLES
-    }
-
     fn scan(
         &mut self,
         module: &mut impl Module,
@@ -152,25 +85,12 @@ impl Plan {
         tables: &mut Tables,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        // Qualification can visit the same callee through many callers
-        // and nested paths. Reference definitions reuse their root homes.
-        if self.direct_heap && !EXECUTION_CANCELLATION && body.ssa.homes.len() > REGION_VARIABLES {
-            for home in body.ssa.homes.iter().skip(body.param_count) {
-                check_cancel(cancel)?;
-                if matches!(home, Home::Scalar(_)) {
-                    self.local_scalars += 1;
-                    if usize::from(self.local_scalars) > REGION_VARIABLES {
-                        break;
-                    }
-                }
-            }
-        }
         for block in &body.blocks {
             check_cancel(cancel)?;
             match &block.terminator {
                 ScalarTerminator::Select(select) => tables.define(module, select, cancel)?,
                 ScalarTerminator::NativeFailure { .. } if self.direct_heap => {
-                    self.expansion = Expansion::Acyclic;
+                    self.installed = true;
                 }
                 _ => {}
             }
@@ -187,12 +107,9 @@ impl Plan {
     }
 
     pub(super) fn reserved_children(&self) -> impl Iterator<Item = usize> + '_ {
-        self.calls
-            .iter()
-            .filter_map(|&((_, child), ref route)| {
-                matches!(route, Call::Machine(_, Admission::Reserved, _)).then_some(child)
-            })
-            .chain(self.placements.values().map(|p| p.predicate))
+        self.calls.iter().filter_map(|&((_, child), ref route)| {
+            matches!(route, Call(_, Admission::Reserved)).then_some(child)
+        })
     }
 
     fn declare(
@@ -229,15 +146,12 @@ pub(super) fn prepare(
     module: &mut impl Module,
     graph: &Graph<'_>,
     cancel: &CancellationToken,
-    #[cfg(feature = "jit-dump")] record: bool,
 ) -> Result<Compilation, BackendCompileError> {
     let bodies = graph.bodies();
     let mut tables = Tables::default();
     let direct_heap = Plan::direct_heap(module);
     let mut plans: Vec<_> = (0..bodies.len())
         .map(|index| Plan {
-            #[cfg(feature = "jit-dump")]
-            remarks: record.then(String::new),
             may_reserve: direct_heap,
             ..Plan::new(
                 direct_heap,
@@ -264,24 +178,13 @@ pub(super) fn prepare(
             stack_order: Vec::new(),
         });
     }
-    // Resolve complete expansions first. A surviving call may have to
+    // A surviving call may have to
     // publish even if the child itself needs no frame. Its declaration
     // can depend on a later body, including across a recursive cycle.
     let summaries = effects::summarize(graph, cancel)?.bodies;
     for (plan, summary) in plans.iter_mut().zip(summaries) {
         plan.summary = summary;
     }
-    let expand = !EXECUTION_CANCELLATION;
-    #[cfg(feature = "jit-call-controls")]
-    let expand = expand && env::var_os("KAGARI_JIT_NO_REGIONS").is_none();
-    let limit = REGION_BUDGET;
-    #[cfg(feature = "jit-call-controls")]
-    let limit = match env::var("KAGARI_JIT_REGION_LIMIT").as_deref() {
-        Ok("64") => 64,
-        Ok("128") => 128,
-        Ok("256") | Err(_) => limit,
-        Ok(_) => return Err(internal_error("invalid region limit")),
-    };
     let mut pending = Vec::new();
     for (i, body) in bodies.iter().enumerate() {
         check_cancel(cancel)?;
@@ -292,44 +195,40 @@ pub(super) fn prepare(
         if plans[i].summary.effect() != NativeEffect::Runtime {
             plans[i].exposure = FrameExposure::Never;
         }
-        let calls = select_expansions(i, body, bodies, &mut plans, expand, limit, cancel)?;
-        pending.push((i, body, calls));
-    }
-    // Select exact expansions across the image before spending any
-    // growth on predictions derived from those same incoming edges.
-    // Partial expansions retain a callable fallback.
-    if pending
-        .iter()
-        .any(|(_, _, calls)| !calls.predictions.is_empty())
-    {
-        let mut needed = vec![false; plans.len()];
-        for (_, _, calls) in &pending {
+        let mut calls = Vec::new();
+        for op in body.blocks.iter().flat_map(|b| &b.instructions) {
             check_cancel(cancel)?;
-            for &(site, _) in &calls.surviving {
-                check_cancel(cancel)?;
-                if site.args.roots != 0 {
-                    needed[site.target] = true;
+            let sites = match op {
+                JitInstruction::Direct(site) => slice::from_ref(site.as_ref()),
+                JitInstruction::Dispatch(group) => group.arms.as_ref(),
+                JitInstruction::Primitive { kind, .. }
+                    if kind.effect() != NativeEffect::Runtime =>
+                {
+                    plans[i].installed = true;
+                    continue;
+                }
+                JitInstruction::Literal { owner, .. } => {
+                    plans[i].literals = Some(*owner);
+                    continue;
+                }
+                _ => continue,
+            };
+            for site in sites {
+                if matches!(op, JitInstruction::Dispatch(_))
+                    && site.captures.is_none_or(|c| c.dispatch_tag == 0)
+                {
+                    continue;
+                }
+                if bodies.get(site.target).is_some_and(Option::is_some) {
+                    calls.push(site);
+                } else {
+                    plans[i].exposure = FrameExposure::DuringCall;
                 }
             }
         }
-        for (i, body, calls) in &mut pending {
-            check_cancel(cancel)?;
-            if needed[*i] && !calls.predictions.is_empty() {
-                let predictions = mem::take(&mut calls.predictions);
-                select_sites(
-                    *i,
-                    body,
-                    bodies,
-                    &mut plans,
-                    calls,
-                    predictions.into_iter(),
-                    cancel,
-                )?;
-            }
-        }
+        pending.push((i, body, calls));
     }
     let stack_order = resolve_exposure(&pending, &mut plans, cancel)?;
-    placement::select(module, &pending, bodies, &mut plans, cancel)?;
     for (i, body, calls) in pending {
         check_cancel(cancel)?;
         link_calls(module, i, body, calls, bodies, &mut plans, cancel)?;
@@ -341,49 +240,7 @@ pub(super) fn prepare(
     })
 }
 
-struct Pending<'a> {
-    // A zero growth allowance still admits shrinking and free expansions.
-    expand: bool,
-    limit: usize,
-    remaining: usize,
-    surviving: Vec<(&'a DirectCall, bool)>,
-    predictions: Vec<(usize, &'a JitInstruction)>,
-}
-
-/// Choose complete regions using installed effects, independent of declaration order.
-fn select_expansions<'a>(
-    i: usize,
-    body: &'a JitBody,
-    bodies: &[Option<JitBody>],
-    plans: &mut [Plan],
-    expand: bool,
-    limit: usize,
-    cancel: &CancellationToken,
-) -> Result<Pending<'a>, BackendCompileError> {
-    let mut pending = Pending {
-        expand,
-        limit,
-        remaining: limit,
-        surviving: Vec::new(),
-        predictions: Vec::new(),
-    };
-    let ops = body
-        .blocks
-        .iter()
-        .enumerate()
-        .flat_map(|(index, block)| block.instructions.iter().map(move |op| (index, op)));
-    let mut predictions = Vec::new();
-    let ordinary = ops.filter(|&(index, op)| {
-        if matches!(op, JitInstruction::Dispatch(group) if group.from_input) {
-            predictions.push((index, op));
-            return false;
-        }
-        true
-    });
-    select_sites(i, body, bodies, plans, &mut pending, ordinary, cancel)?;
-    pending.predictions = predictions;
-    Ok(pending)
-}
+type Pending<'a> = Vec<&'a DirectCall>;
 
 /// Close the unframed proof over surviving direct edges. Calls left by
 /// the expansion budget alone need no publication. A cycle has no finite
@@ -404,11 +261,11 @@ fn resolve_exposure(
         if plans[i].exposure == FrameExposure::DuringCall {
             continue;
         }
-        unresolved[i] = calls.surviving.len();
+        unresolved[i] = calls.len();
         if unresolved[i] == 0 {
             order.push(i);
         }
-        for (call, _) in &calls.surviving {
+        for call in calls {
             check_cancel(cancel)?;
             callers[call.target].push(i);
         }
@@ -430,7 +287,7 @@ fn resolve_exposure(
         check_cancel(cancel)?;
         // Choose the same borrowed environment for every surviving
         // edge before declaring any cores, including forward references.
-        for (site, _) in &calls.surviving {
+        for site in calls {
             check_cancel(cancel)?;
             if let Some(input) = site.captures
                 && (input.refs != 0 || input.scalars != 0)
@@ -461,22 +318,13 @@ fn link_calls(
     plans: &mut [Plan],
     cancel: &CancellationToken,
 ) -> Result<(), BackendCompileError> {
-    let Pending {
-        mut remaining,
-        surviving,
-        ..
-    } = pending;
-    // Keep the public result pointer out of an expanded loop.
-    // A different batch can still call a target fully expanded in this image.
     let export = body.export_leaf.is_some()
         && !EXECUTION_CANCELLATION
         && plans[i].exposure == FrameExposure::Never;
-    if plans[i].expansion == Expansion::Loop || export {
+    if export {
         plans[i].declare(module, body, cancel)?;
     }
-    let mut chains = Vec::new();
-    let mut branches = Vec::new();
-    for (site, dynamic) in surviving {
+    for site in pending {
         check_cancel(cancel)?;
         let child = bodies[site.target].as_ref().expect("available target");
         let need = match plans[site.target].exposure {
@@ -493,40 +341,10 @@ fn link_calls(
                 admission
             }
         };
-        if !dynamic && pending.expand {
-            let candidate = (plans[i].calls.len(), site);
-            if child.blocks.len() == 1 {
-                chains.push(candidate);
-            } else if forwarder(body).is_none_or(|next| next.pc != site.pc) {
-                // Skip only the final edge into the conditional
-                // body. Earlier links can bypass the whole chain.
-                branches.push(candidate);
-            }
-        }
         let target = plans[site.target].declare(module, child, cancel)?;
         plans[i]
             .calls
-            .push(((site.pc, site.target), Call::Machine(target, need, None)));
-    }
-    // Complete expansions keep priority. A failed partial expansion
-    // enters its existing machine edge before any effect can commit.
-    for (index, site) in chains.into_iter().chain(branches) {
-        check_cancel(cancel)?;
-        let mut budget = remaining;
-        if let Some(path) = Path::choose(bodies, site, budget)
-            && let Some(effects) = qualify(bodies, plans, site, None, &mut budget, Some(&path))
-            && !effects.has_loop
-        {
-            remaining = budget;
-            let plan = &mut plans[i];
-            if plan.expansion == Expansion::None {
-                plan.expansion = Expansion::Acyclic;
-            }
-            let Call::Machine(_, _, partial) = &mut plan.calls[index].1 else {
-                unreachable!()
-            };
-            *partial = Some(Box::new(path));
-        }
+            .push(((site.pc, site.target), Call(target, need)));
     }
     let calls = &mut plans[i].calls;
     calls.sort_unstable_by_key(|(key, _)| *key);
@@ -536,559 +354,4 @@ fn link_calls(
         ));
     }
     Ok(())
-}
-
-/// A successful fallback can return a value outside the inline computation's
-/// range. Isolate the rest of that loop when only scalar work would be copied.
-pub(super) struct InlineLoop<'a> {
-    pub(super) before: &'a [JitInstruction],
-    pub(super) site: &'a InlineCall,
-    pub(super) after: &'a [JitInstruction],
-    pub(super) latch: Option<usize>,
-}
-
-impl<'a> InlineLoop<'a> {
-    pub(super) fn select(body: &'a JitBody, head: usize, budget: &mut usize) -> Option<Self> {
-        let block = &body.blocks[head];
-        let ops = &block.instructions;
-        let mut left = budget.checked_sub(ops.len() + 1)?;
-        let scalar = |op: &JitInstruction| {
-            matches!(
-                op,
-                JitInstruction::Constant { .. }
-                    | JitInstruction::Copy { .. }
-                    | JitInstruction::Numeric { .. }
-            )
-        };
-        let back = |i: usize| {
-            matches!(
-                body.blocks.get(i).map(|b| &b.terminator),
-                Some(ScalarTerminator::Jump { target, kind: JumpKind::BackEdge(_) }) if *target == head
-            )
-        };
-        // A fused increment or a separate, polled latch. Keep every
-        // other entry and exit on the original blocks.
-        let latch = match block.terminator {
-            ScalarTerminator::ForLoop { back, exit, .. } if back == head && exit != head => None,
-            ScalarTerminator::Branch { yes, no, .. } => {
-                let index = match (back(yes), back(no)) {
-                    (true, false) => yes,
-                    (false, true) => no,
-                    _ => return None,
-                };
-                let end = &body.blocks[index];
-                left = left.checked_sub(end.instructions.len() + 1)?;
-                if !end.instructions.iter().all(scalar) {
-                    return None;
-                }
-                Some(index)
-            }
-            _ => return None,
-        };
-        let index = ops.iter().position(|op| !scalar(op))?;
-        let JitInstruction::Inline(site) = &ops[index] else {
-            return None;
-        };
-        let after = &ops[index + 1..];
-        if !matches!(site.body, InlineBody::Scalar { .. }) || !after.iter().all(scalar) {
-            return None;
-        }
-        *budget = left;
-        Some(Self {
-            before: &ops[..index],
-            site,
-            after,
-            latch,
-        })
-    }
-}
-
-fn forwarder(body: &JitBody) -> Option<&DirectCall> {
-    let [block] = &body.blocks[..] else {
-        return None;
-    };
-    let JitInstruction::Direct(site) = block.instructions.last()? else {
-        return None;
-    };
-    matches!(block.terminator, ScalarTerminator::Return { .. }).then_some(site.as_ref())
-}
-
-/// Follow a conditional call in the callee or its terminal forwarding chain.
-/// Select one acyclic sequence of blocks ending at a commit.
-pub(super) struct Path {
-    target: usize,
-    blocks: Box<[usize]>,
-}
-
-impl Path {
-    pub(super) fn blocks(&self, site: &DirectCall) -> Option<&[usize]> {
-        (self.target == site.target).then_some(&self.blocks)
-    }
-
-    // Seek an unambiguous route around a conditional call. Follow only
-    // terminal forwarders. Each rejected edge remains a pre-commit miss.
-    fn choose<'a>(
-        bodies: &'a [Option<JitBody>],
-        mut site: &'a DirectCall,
-        budget: usize,
-    ) -> Option<Self> {
-        for _ in 0..MAX_LEVELS {
-            let body = bodies.get(site.target)?.as_ref()?;
-            let blocks = &body.blocks;
-            if blocks.len() > budget {
-                return None;
-            }
-            if let Some(next) = forwarder(body) {
-                site = next;
-                continue;
-            }
-            let mut path = Vec::new();
-            let mut next = 0;
-            let mut bypass = false;
-            loop {
-                // Each successor is deterministic. A longer path repeats
-                // a block and therefore cannot reach a first return.
-                if path.len() == blocks.len() {
-                    return None;
-                }
-                path.push(next);
-                let block = blocks.get(next)?;
-                next = match block.terminator {
-                    ScalarTerminator::Return { .. } => break,
-                    ScalarTerminator::Jump {
-                        target,
-                        kind: JumpKind::Forward | JumpKind::Fallthrough,
-                    } => target,
-                    ScalarTerminator::Branch { yes, no, .. } => {
-                        // The selected path has no outgoing call. Prefer a
-                        // continuation over an empty return, then check the
-                        // complete path with the same budget and alias proof.
-                        let mut priority = |id: usize| {
-                            let block = blocks.get(id)?;
-                            if block.terminator.traps() {
-                                return Some(0);
-                            }
-                            if block.instructions.len() > budget {
-                                return None;
-                            }
-                            if block.instructions.iter().any(|op| {
-                                matches!(
-                                    op,
-                                    JitInstruction::Direct(_)
-                                        | JitInstruction::Dispatch(_)
-                                        | JitInstruction::Call(_)
-                                )
-                            }) {
-                                bypass = true;
-                                return Some(0);
-                            }
-                            let empty_exit = block.instructions.is_empty()
-                                && matches!(block.terminator, ScalarTerminator::Return { .. });
-                            Some(if empty_exit { 1 } else { 2 })
-                        };
-                        let (a, b) = (priority(yes)?, priority(no)?);
-                        if a == b {
-                            return None;
-                        }
-                        if a > b { yes } else { no }
-                    }
-                    _ => return None,
-                };
-            }
-            return bypass.then(|| Self {
-                target: site.target,
-                blocks: path.into(),
-            });
-        }
-        None
-    }
-}
-
-/// A selected path has a single successor before its return. Ordinary
-/// expansion emits every block with the original terminator.
-pub(super) fn block_order(
-    body: &JitBody,
-    path: Option<&[usize]>,
-) -> impl Iterator<Item = (usize, Option<usize>)> {
-    (0..path.map_or(body.blocks.len(), <[usize]>::len)).map(move |i| match path {
-        Some(indices) => (indices[i], indices.get(i + 1).copied()),
-        None => (i, None),
-    })
-}
-
-/// A nested region inherits the outer recovery point even when its
-/// own operations cannot miss.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Commit {
-    InOrder,
-    OnReturn,
-    Forbidden,
-}
-
-struct Visit<'a> {
-    // Only resolved callbacks need an edge absent from the original body.
-    site: Cow<'a, DirectCall>,
-    commit: Commit,
-    bindings: Closures,
-}
-
-#[derive(Default)]
-struct RegionEffects {
-    // One choice per callback in emission order. The same body may
-    // occur several times with different bindings in a single region.
-    selections: Vec<DirectCall>,
-    // Replay may omit a trap prefix. Such a region cannot become terminal.
-    skipped: bool,
-    has_loop: bool,
-    // Conservative cost. A Unit store checks its index but emits no store.
-    prefix: usize,
-}
-
-// Every nested edge costs at least its direct instruction. A cycle
-// therefore exhausts the same growth budget as any other expansion.
-// Walk pending bodies explicitly so compiler stack space is independent
-// of the number of forwarding layers.
-fn qualify(
-    bodies: &[Option<JitBody>],
-    plans: &[Plan],
-    site: &DirectCall,
-    bindings: Option<Closures>,
-    budget: &mut usize,
-    path: Option<&Path>,
-) -> Option<RegionEffects> {
-    let mut work = Qualification {
-        bodies,
-        plans,
-        budget,
-        path,
-        pending: Vec::new(),
-    };
-    let root = Visit {
-        site: Cow::Borrowed(site),
-        commit: if bindings.is_some() {
-            Commit::InOrder
-        } else {
-            Commit::OnReturn
-        },
-        bindings: bindings.unwrap_or_default(),
-    };
-    let mut effects = work.visit(&root, true)?;
-    while let Some(visit) = work.pending.pop() {
-        let nested = work.visit(&visit, false)?;
-        if let Cow::Owned(site) = visit.site {
-            effects.selections.push(site);
-        }
-        effects.has_loop |= nested.has_loop;
-        effects.skipped |= nested.skipped;
-    }
-    if effects.prefix != 0 && effects.has_loop {
-        return None;
-    }
-    Some(effects)
-}
-
-struct Qualification<'a, 'b> {
-    bodies: &'a [Option<JitBody>],
-    plans: &'b [Plan],
-    budget: &'b mut usize,
-    path: Option<&'b Path>,
-    pending: Vec<Visit<'a>>,
-}
-
-impl Qualification<'_, '_> {
-    fn visit(&mut self, visit: &Visit<'_>, outer: bool) -> Option<RegionEffects> {
-        let site = visit.site.as_ref();
-        let commit = visit.commit;
-        let bindings = &visit.bindings;
-        let start = self.pending.len();
-        let budget = &mut *self.budget;
-        let path = self.path;
-        let body = self.bodies.get(site.target)?.as_ref()?;
-        if body.refs.len().checked_add(body.outgoing_refs)? > REGION_VARIABLES
-            || self.plans[site.target].exceeds_scalar_limit(site)
-        {
-            return None;
-        }
-        if site.args.roots != 0 && !site.args.deferred {
-            return None;
-        }
-        let mut effects = RegionEffects::default();
-        let mut returns = false;
-        let order = path.and_then(|p| p.blocks(site));
-        let mut writes = 0;
-        for (index, _) in block_order(body, order) {
-            let block = &body.blocks[index];
-            // Splitting a straight-line sequence at a join copies no
-            // transfer. Charge the block itself if all its operations
-            // disappeared during staging. Only the first return can be
-            // completely free, since it binds SSA results directly.
-            match block.terminator {
-                ScalarTerminator::Jump {
-                    kind: JumpKind::Fallthrough,
-                    ..
-                } if !block.instructions.is_empty() => {}
-                ScalarTerminator::Return { .. } if !returns => {}
-                _ => *budget = budget.checked_sub(1)?,
-            }
-            // IDs track discovery order. A forward diamond can jump to an
-            // earlier ID. Only JumpBack carries a poll among these jumps.
-            let returning = match block.terminator {
-                ScalarTerminator::Branch { .. } => false,
-                // Every case is a verified forward edge, counted separately
-                // because one Compact instruction can own many destinations.
-                ScalarTerminator::Switch { ref cases, .. } => {
-                    *budget = budget.checked_sub(cases.len())?;
-                    false
-                }
-                // Rebase, unsigned guard, indexed read or extraction, then jump.
-                // The original row count still bounds compilation of the image.
-                ScalarTerminator::Select(_) => {
-                    *budget = budget.checked_sub(12)?;
-                    false
-                }
-                ScalarTerminator::Jump {
-                    kind: JumpKind::Forward | JumpKind::Fallthrough,
-                    ..
-                } => false,
-                ScalarTerminator::Jump {
-                    kind: JumpKind::BackEdge(_),
-                    ..
-                } if !EXECUTION_CANCELLATION => {
-                    effects.has_loop = true;
-                    false
-                }
-                ScalarTerminator::ForLoop { .. } if !EXECUTION_CANCELLATION => {
-                    // Count the fused arithmetic as well as the branch.
-                    *budget = budget.checked_sub(1)?;
-                    effects.has_loop = true;
-                    false
-                }
-                ScalarTerminator::Return { .. } => {
-                    // The entry already paid for the first copy of each store.
-                    if returns {
-                        *budget = budget.checked_sub(effects.prefix)?;
-                    }
-                    returns = true;
-                    commit != Commit::Forbidden
-                }
-                // A complete terminal expansion must preserve an earlier
-                // numeric failure even in a block ending with an explicit trap.
-                ref end if end.traps() => {
-                    if commit != Commit::InOrder {
-                        effects.skipped |= !block.instructions.is_empty();
-                        continue;
-                    }
-                    false
-                }
-                _ => return None,
-            };
-            *budget = budget.checked_sub(block.instructions.len())?;
-            // Float remainder and scalar hashing use pure leaves with no Runtime access.
-            // A selected path has no merge. Preserve all outstanding aliases
-            // until it returns, including through a guarded branch.
-            if order.is_none() {
-                writes = effects.prefix;
-            }
-            for (position, op) in block.instructions.iter().enumerate() {
-                // Charge each lane for emission, forwarding and copied commits.
-                let lanes = match op {
-                    JitInstruction::Allocate(plan) => {
-                        let args = plan.site.args;
-                        // Header plus every initialized tail word.
-                        1 + usize::from(args.roots) + usize::from(args.scalars.count)
-                    }
-                    JitInstruction::Array { transfer, .. }
-                    | JitInstruction::Field { transfer, .. } => match transfer {
-                        Transfer::ReadGroup(words) | Transfer::WriteGroup(words) => words.width(),
-                        _ => 1,
-                    },
-                    JitInstruction::Primitive {
-                        kind: InstalledOp::ReadWide(_) | InstalledOp::WriteWide,
-                        ..
-                    } => 2,
-                    _ => 1,
-                };
-                *budget = budget.checked_sub(lanes - 1)?;
-                // The complete graph already proved each non-call operation
-                // can finish or trap in place. Only growth and argument binding
-                // remain to be checked in nested bodies.
-                if commit == Commit::InOrder {
-                    let child = match op {
-                        JitInstruction::Direct(child) => Cow::Borrowed(child.as_ref()),
-                        JitInstruction::Dispatch(_) | JitInstruction::Call(_) => {
-                            Cow::Owned(bindings.select(op)?)
-                        }
-                        _ => continue,
-                    };
-                    let callee = self.bodies.get(child.target)?.as_ref()?;
-                    self.pending.push(Visit {
-                        commit,
-                        bindings: bindings.bind(
-                            body,
-                            &child,
-                            callee,
-                            &self.plans[child.target].summary,
-                        )?,
-                        site: child,
-                    });
-                    continue;
-                }
-                // In a replayable region a child or reservation can commit
-                // only when every ancestor returns with no pending writes.
-                let terminal = returning && position + 1 == block.instructions.len();
-                match op {
-                    JitInstruction::Constant { .. }
-                    | JitInstruction::Copy { .. }
-                    | JitInstruction::CopyRoot { .. }
-                    | JitInstruction::ClearRoot { .. }
-                    | JitInstruction::StageRoot { .. }
-                    | JitInstruction::Numeric { .. }
-                    // These operations read only carriers and immutable tags.
-                    // A guard can still miss before committing this block.
-                    | JitInstruction::Enum { .. }
-                    | JitInstruction::Equal { text: false, .. } => continue,
-                    JitInstruction::Field {
-                        layout,
-                        transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
-                        ..
-                    } if layout.shape.stable() => continue,
-                    JitInstruction::Field {
-                        transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_) | Transfer::ReadGroup(_),
-                        ..
-                    }
-                    | JitInstruction::Array {
-                        transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_) | Transfer::ReadGroup(_),
-                        ..
-                    }
-                    | JitInstruction::Primitive {
-                        kind: InstalledOp::ReadScalar(..) | InstalledOp::ReadRoot(_) | InstalledOp::ReadPacked(..) | InstalledOp::ReadWide(_),
-                        ..
-                    } => {
-                        // Charge every pending write, even when its width differs.
-                        *budget = budget.checked_sub(writes * lanes)?;
-                        continue;
-                    }
-                    JitInstruction::Field {
-                        transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_) | Transfer::WriteGroup(_),
-                        ..
-                    }
-                    | JitInstruction::Array {
-                        transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_) | Transfer::WriteGroup(_),
-                        ..
-                    }
-                    | JitInstruction::Primitive {
-                        kind: InstalledOp::Write(_) | InstalledOp::WritePacked(_) | InstalledOp::WriteWide,
-                        ..
-                    } if commit == Commit::OnReturn => {
-                        if order.is_none() && !returning {
-                            // Prefer the existing early commit. Otherwise only
-                            // the full outer entry dominates all exits. No
-                            // intermediate block may add a path-dependent write.
-                            let deferred = effects.prefix != 0
-                                || writes == 0
-                                    && infallible_suffix(body, &block.terminator, budget).is_none();
-                            if deferred {
-                                if index != 0 || !outer || path.is_some() {
-                                    return None;
-                                }
-                                effects.prefix += lanes;
-                            }
-                        }
-                        writes += lanes;
-                        continue;
-                    }
-                    // Calls and other readers could observe stale payloads.
-                    // Keep them behind the existing commit boundary.
-                    _ if writes != 0 => return None,
-                    // A reserve miss recovers at the original outer call. After
-                    // success, filling the object and returning cannot transfer.
-                    JitInstruction::Allocate(_) if terminal => continue,
-                    JitInstruction::Hash { .. }
-                    | JitInstruction::Primitive {
-                        kind: InstalledOp::Intrinsic(..),
-                        ..
-                    } => continue,
-                    JitInstruction::Direct(child) if order.is_none() => {
-                        self.pending.push(Visit {
-                            site: Cow::Borrowed(child),
-                            commit: if terminal { commit } else { Commit::Forbidden },
-                            bindings: Closures::default(),
-                        });
-                    }
-                    JitInstruction::Inline(child) if !EXECUTION_CANCELLATION => {
-                        match &child.body {
-                            InlineBody::Scalar { value, .. } => {
-                                // The instruction itself already paid for one step.
-                                let (steps, _) = value.computation()?;
-                                *budget = budget.checked_sub(steps.len().saturating_sub(1))?;
-                            }
-                            InlineBody::Field {
-                                transfer: Transfer::ReadScalar(_),
-                                ..
-                            } => {}
-                            _ => return None,
-                        }
-                    }
-                    _ => return None,
-                }
-            }
-        }
-        // The lowering suspends a parent at its first nested call.
-        self.pending[start..].reverse();
-        (returns && (order.is_none() || writes != 0)).then_some(effects)
-    }
-}
-
-/// Every path beyond the commit must finish without a miss, poll or trap.
-/// Visit actual outgoing edges, charging repeated joins to the same budget.
-/// No proof depends on block numbering or assumes a particular branch.
-fn infallible_suffix<'a>(
-    body: &'a JitBody,
-    from: &'a ScalarTerminator,
-    budget: &mut usize,
-) -> Option<()> {
-    let mut work = vec![from];
-    while let Some(end) = work.pop() {
-        let successors = match *end {
-            ScalarTerminator::Return { .. } => continue,
-            ScalarTerminator::Jump {
-                target,
-                kind: JumpKind::Forward | JumpKind::Fallthrough,
-            } => [Some(target), None],
-            ScalarTerminator::Branch { yes, no, .. } => [Some(yes), Some(no)],
-            _ => return None,
-        };
-        for target in successors.into_iter().flatten() {
-            let block = body.blocks.get(target)?;
-            *budget = budget.checked_sub(1 + block.instructions.len())?;
-            for op in &block.instructions {
-                match op {
-                    JitInstruction::Constant { .. }
-                    | JitInstruction::Copy { .. }
-                    | JitInstruction::CopyRoot { .. }
-                    | JitInstruction::ClearRoot { .. }
-                    | JitInstruction::StageRoot { .. }
-                    | JitInstruction::Equal { text: false, .. }
-                    | JitInstruction::Enum {
-                        operation: EnumOp::Immediate { .. } | EnumOp::Construct { .. },
-                        ..
-                    } => {}
-                    // Projected field stores commit without a miss.
-                    // Variant and array accesses still need their guards.
-                    JitInstruction::Field {
-                        layout,
-                        transfer:
-                            Transfer::WriteScalar(_) | Transfer::WriteRoot(_) | Transfer::WriteGroup(_),
-                        ..
-                    } if matches!(
-                        layout.shape,
-                        FieldShape::Struct { mutable: true } | FieldShape::Cell
-                    ) => {}
-                    _ => return None,
-                }
-            }
-            work.push(&block.terminator);
-        }
-    }
-    Some(())
 }

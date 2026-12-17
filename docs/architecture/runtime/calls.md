@@ -26,15 +26,11 @@ handles other script frame transitions, including growth, retained images
 and returns to static initializers. A frame or queued task retains that
 exact executable body.
 
-The interpreter can [substitute a verified scalar expression](../runtime.md#program-product-installation-and-publication)
-after current target selection and any required call poll. For
-`next(x) = inc(x)` and `inc(x) = x + 1`, a checked result can use
-the caller's evaluated argument even when no spare frame is available.
-Neither eliminated call needs new Scratch storage. On overflow the
-ordinary call takes the unchanged arguments. Each materialized call
-must fit before execution reaches the failing add. An observer sees
-the individual calls. Calls that could expose intermediate frames or
-roots remain explicit.
+For `next(x) = inc(x)` and `inc(x) = x + 1`, the VM admits both
+script frames and executes the checked add in `inc`. A storage
+shortfall stops at the corresponding call. Native compilation can
+eliminate both frames under current binding. The add still reports
+the body and word of `inc` on overflow.
 
 ## Same-image machine calls
 
@@ -46,13 +42,13 @@ array must survive another call to `consume`, even though it is absent
 from that call's arguments. A successful nested return makes the result
 reachable from the caller before the child disappears.
 
-[Direct projection](../../../crates/kagari-bytecode/src/native/jit/substitute.rs)
+[Direct projection](../../../crates/kagari-bytecode/src/native/jit/calls.rs)
 keeps the wire target, argument placement and result destination.
 Each projected return names its own source and exact PC. The
 [image compiler](../../../crates/kagari-codegen-cranelift/src/jit/compact.rs)
 declares local targets before emitting calls, including recursive edges.
 One finalized module owns the graph. The active invocation pins that
-module. A different image, exclusion, observer, enabled cancellation or
+module. A different image, exclusion, enabled cancellation or
 sticky reentry failure prevents these same-image calls. A Host scope does not by itself
 change script call admission. Host operations still publish pending
 callers and use the original field or Native adapter. A target requiring its own literal table
@@ -66,11 +62,11 @@ implementation. Prefer current code when eligible and its bound fits,
 otherwise use general code if it fits. The admitted image index and
 frozen publication determine eligibility. The local lease pins the
 selection across callbacks. Only a current JIT frame
-with no exclusions, observation or sticky reentry failure receives
+with no exclusions or sticky reentry failure receives
 active capacity. Active capacity can have zero spare storage.
 
 A body with a full or partial image expansion or a terminal call
-reserved in its stack bound has a distinct general entry. That entry keeps the original calls for retained and observed
+reserved in its stack bound has a distinct general entry. That entry keeps the original calls for retained and explicitly forced public
 execution. The current entry and its private callees can use the
 expansion without testing activation at each site. They still check
 dynamic receiver identity, physical admission for surviving machine
@@ -127,16 +123,15 @@ Propagate candidates separately for the two inputs. Pool them by
 signature for local choices. Stop propagating new IDs after one
 overflow witness. An overfull group cannot select an arbitrary prefix.
 The prediction survives argument staging, but exact expansion still
-requires access to the original definitions. Only summary substitution
-bounds its scalar snapshot by parameter count.
+requires access to the original definitions.
 
 Runtime
 [assigns a short identity](../../../crates/kagari-runtime/src/code/closure_tags.rs)
 to each projected target of a dynamic call before specialization.
 The interpreter and native constructor put the same value in the
-callable header. A match selects a region or private target and fixes
+callable header. A match selects a private target and fixes
 both capture prefixes. Each route checks its own physical requirements.
-Retained and observed callers cannot take either private route. A named value, an
+Retained callers preserve the selected closure lease. A named value, an
 untagged target or a closure from another lease takes the original call.
 
 The dispatch identity names a body in one exact lease. Successors
@@ -179,67 +174,27 @@ No collection or reentry can intervene from reservation through retirement
 of the outgoing roots. While the object is live, the ordinary graph keeps
 its captures reachable. The weak entry keeps only the code alive.
 
-Each immutable JIT batch has one short-lived
-[call plan](../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
-per caller. A word PC and target identify an edge, so two closure
-targets can make different choices at the same PC. A nested expansion
-uses the outer proof and recovery edge. A missing target retains the
-original Runtime call. Drop each plan after lowering that caller.
+The shared [inliner](../../../crates/kagari-codegen/src/compact/graph/inline.rs)
+chooses sites from the same frozen batch. It ranks loops and
+opportunities to expose aggregates before estimating relative growth.
+It clones SSA definitions, snapshots and joins, splits the caller and
+reconnects all successful returns. Every cloned instruction retains
+its original body and word and the full chain of caller coordinates.
+A loop carries its original back-edge poll. An expanded store executes
+in program order. A later trap cannot replay any completed work.
 
-For ordinary calls with scalar arguments only, the image planner owns
-expansion in builds without execution cancellation. Projection keeps
-the exact target instead of substituting a flattened expression first.
-The poll-aware leaf summary and managed receiver proofs still apply
-at their existing boundaries.
+A partial expansion may evaluate a total, read-only prefix before
+entering a guarded materialization path. It must actually defer an
+identity. A miss enters the original call with its evaluated arguments.
+A successful bypass performs the original polls before committing
+the result. Changes in binding, any intervening effect or an
+unrepresentable safepoint retain the ordinary route. See the
+[storage contract](../../spec/jit.md#non-collecting-reservation).
 
-Bound growth in projected operations. A complete outer expansion
-replaces one call. The first return binds its result at the join.
-Charge additional returns, nested operations and control flow.
-Shrinking one site cannot increase the budget available to later ones.
-A partial expansion keeps its original call.
-
-Expansion follows verified successors. Charge a multiway switch for
-its keys as well as the dispatch. A fused counted step has the same
-loop and arithmetic obligations as separate add, comparison and jump.
-A speculative region returns to the original call on overflow with its
-inputs intact. A complete read-only region has the original arithmetic
-word and no observable effects to recover. It reports the fault directly.
-Keep back edges requiring cancellation polls out of expansion.
-
-For a store followed by a branch, prefer committing before a proven
-infallible continuation. Otherwise the outer acyclic expansion can
-retain stores issued in its entry block. This block dominates every
-successor. Keep an ordered list of base, displacement and stored bits.
-Fields have positive word displacements. Each checked array or Buffer
-element supplies its full address with zero displacement. The verified
-layout fixes a single stride for that object. Distinct elements cannot
-partially overlap. Charge each payload read for every pending write,
-then compare bases only for equal displacements and raw widths.
-On each successful exit emit the prefix and the exit's
-own stores in order. Drop the exit-local stores before lowering the
-next block. The plan charges each possible copy, including checked
-Unit stores that emit no data. The lowerer retains only actual writes.
-
-If complete expansion fails, a direct machine edge can still carry one
-acyclic path around a conditional call. Spend remaining budget first on
-terminal forwarding chains and then on branching callees. This can include
-the return path of a recursive child. The selected path cannot recurse.
-It must pass the same selection, alias and commit checks. Any
-other successor resumes the uncommitted machine
-call once. No partial attempt runs with cancellation enabled.
-
-```mermaid
-flowchart LR
-    B[Verified batch] --> P[Select each outer call once]
-    P -->|Bounded region| X[Record nested loops and commit obligations]
-    P -->|Machine edge| M[Declare private target]
-    P -->|Outside batch| R[Original call]
-    X -->|Expands a loop| W[Private caller]
-    X --> G[Guard and expand in caller]
-    M --> E[Private code and C adapter]
-    W --> E
-    G -->|Miss before commit| R
-```
+After this step a short-lived [machine plan](../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+maps each surviving word PC and target to an entry and its admission
+cost. A missing target retains the original Runtime call. Drop the
+plan after lowering that caller.
 
 Rust sees only the [C entry](../../../crates/kagari-exec/src/jit.rs).
 The [image ABI](../../../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
@@ -361,8 +316,7 @@ recomputes the proof after adopting slots. A closure created before
 `calculate` acquired an assignment to `enemy.hp` therefore sees the new
 value when `enemy` aliases `p`. The VM executes the original reads.
 
-An [inline call](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs)
-or expanded region uses the caller's values. Its private temporaries
+An [expanded call](../../../crates/kagari-codegen/src/compact/graph/inline/splice.rs) uses the caller's values. Its private temporaries
 belong to the generated frame. It needs permission to substitute even
 when it consumes no spare Scratch space. A miss uses ordinary admission
 at the original site with the evaluated arguments.
@@ -408,26 +362,12 @@ flowchart LR
     G -->|Success| V[Refresh windows and complete published returns]
 ```
 
-One [private implementation](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/recursion.rs)
-can admit a pure scalar recursion tree at its root. The projection must
-resolve every child to the same compiled target. For input `x` and a
-leaf below `cut`, prove the interval `cut..=x` by increasing its upper
-bound one step at a time. Each child argument must fall strictly below
-that bound. Combine its possible leaf result with the already proved
-result interval. Stop at an unsupported operation, overflow or exhausted
-analysis budget. Only the extent of this proof reaches generated code.
-
-At height `h = x - cut + 1` with `k >= 2` expanded levels,
-admit `1 + floor(h / k)` additional machine frames. The proof rules
-out traps, collection and transfers to Runtime. Neither the scalar
-worker nor its descendants use extra Scratch or pending PCs. Include the worker
-in the image's frame bound. The worker takes and returns one integer.
-The [diagnostic build](../../spec/jit.md) threads an extra 64-bit count
-through its arguments, joins and results. Only physical child calls
-add entries. The worker for the current frame implements an already
-counted call.
-The guard requires both private permission and sufficient machine stack.
-Cancellation builds keep all polls on the ordinary route.
+[Bounded self-recursion](../../../crates/kagari-codegen/src/compact/graph/inline.rs)
+uses the same expansion and growth limits. A call that remains after
+unfolding is an ordinary machine call with the same capacity, stack and
+fault rules. With two levels expanded, a path of three recursive
+transfers needs one new physical activation. All three polls and both
+sides of a branching recurrence retain their evaluation order.
 
 The reference bank overlaps the caller's outgoing suffix. Empty user
 windows start at that same base even with captures. Read captures before

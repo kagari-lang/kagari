@@ -1,10 +1,7 @@
 //! Compact call ABI for native scalar staging, rooted banks, and self-tail restart.
 
-use super::{BodyLowering, Exit, abi, numeric::Operand};
-use crate::{
-    internal_error,
-    jit::compact::{check_cancel, plan::InlineLoop},
-};
+use super::{BodyLowering, abi};
+use crate::{internal_error, jit::compact::check_cancel};
 use cranelift_codegen::ir::{
     self, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, condcodes::IntCC, types,
 };
@@ -12,13 +9,9 @@ use cranelift_frontend::{FunctionBuilder, Variable};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
-use kagari_exec::{
-    abi::representation::ValueType,
-    inline::{Input, MAX_STEPS, Right, Step},
-    jit::{
-        CallArgs, CallSite, InlineArgs, InlineBody, InlineCall, JIT_STATUS_TAIL, JitBody,
-        JitCapacity, JitSlot, JitVmCtx, ScalarSnapshot, ScalarTerminator, origins::Transition,
-    },
+use kagari_exec::jit::{
+    CallArgs, JIT_STATUS_TAIL, JitBody, JitCapacity, JitSlot, JitVmCtx, ScalarSnapshot,
+    origins::Transition,
 };
 use std::mem::{offset_of, size_of};
 
@@ -172,135 +165,6 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
-    /// A miss stages the original snapshot before any result is published.
-    pub(super) fn inline_call(
-        &mut self,
-        site: &InlineCall,
-        cancel: &CancellationToken,
-    ) -> Result<(), BackendCompileError> {
-        if !self.plan.direct_heap && matches!(site.args, InlineArgs::Banks(_)) {
-            self.prepare_outgoing()?;
-            return self.original_call(site, cancel);
-        }
-        let miss = self.try_inline(site)?;
-        self.recover(miss, |this| this.original_call(site, cancel))
-    }
-
-    fn try_inline(&mut self, site: &InlineCall) -> Result<ir::Block, BackendCompileError> {
-        if site.depth == 0 {
-            return Err(internal_error("missing Compact JIT inline depth"));
-        }
-        let miss = self.miss_block();
-        if self.region.is_none() {
-            self.require_current(miss)?;
-        }
-        match &site.args {
-            InlineArgs::Snapshot(inputs) => {
-                let args = self.arguments(*inputs)?;
-                let (ty, value) = self.inline_value(site, miss, |this, index| {
-                    let operand = args
-                        .clone()
-                        .nth(usize::from(index))
-                        .ok_or_else(|| internal_error("unknown inline parameter"))?;
-                    this.argument(operand)
-                })?;
-                self.write(
-                    site.result()
-                        .ok_or_else(|| internal_error("missing scalar result"))?,
-                    ty,
-                    value,
-                )?;
-            }
-            InlineArgs::Banks(args) => self.bank_value(site, args, miss)?,
-        }
-        Ok(miss)
-    }
-
-    fn original_call(
-        &mut self,
-        site: &InlineCall,
-        cancel: &CancellationToken,
-    ) -> Result<(), BackendCompileError> {
-        let inputs = match &site.args {
-            InlineArgs::Snapshot(scalars) => CallArgs {
-                scalars: *scalars,
-                ..CallArgs::default()
-            },
-            InlineArgs::Banks(args) => args.inputs,
-        };
-        self.ordinary_call(
-            CallSite {
-                pc: site.pc,
-                args: inputs,
-                target: site.target,
-                result: site.result().map_or(JitSlot::Empty, JitSlot::Scalar),
-                self_tail: false,
-            },
-            cancel,
-        )
-    }
-
-    // Successful inline results stay on their own back edge. The first
-    // miss transfers at the call, with the current prefix already complete.
-    pub(super) fn inline_loop(
-        &mut self,
-        body: &JitBody,
-        head: usize,
-        path: InlineLoop<'_>,
-        cancel: &CancellationToken,
-    ) -> Result<(), BackendCompileError> {
-        let InlineLoop {
-            before,
-            site,
-            after,
-            latch,
-        } = path;
-        let block = &body.blocks[head];
-        self.instructions(before, cancel)?;
-        let miss = self.try_inline(site)?;
-        self.instructions(after, cancel)?;
-        self.terminator(head, &block.terminator, cancel)?;
-
-        // Enter at the call, not at the start of its iteration. Prepare
-        // before staging. The callback owns its original poll and PC.
-        self.builder.switch_to_block(miss);
-        self.prepare_outgoing()?;
-        self.original_call(site, cancel)?;
-        self.instructions(after, cancel)?;
-        let end = if let Some(index) = latch {
-            let end = &body.blocks[index];
-            self.redirect(head, &block.terminator, index, cancel)?;
-            self.instructions(&end.instructions, cancel)?;
-            end
-        } else {
-            block
-        };
-        self.redirect(latch.unwrap_or(head), &end.terminator, head, cancel)?;
-        self.instructions(before, cancel)?;
-        self.builder.ins().jump(miss, &[]);
-        Ok(())
-    }
-
-    // Reuse the normal branch and its poll. The clone takes exactly the
-    // original parameters. Even an empty prefix must bind them before
-    // joining the first miss, which already has the current iteration.
-    fn redirect(
-        &mut self,
-        from: usize,
-        end: &ScalarTerminator,
-        index: usize,
-        cancel: &CancellationToken,
-    ) -> Result<(), BackendCompileError> {
-        let clone = self.flow.create_block(&mut self.builder, index, cancel)?;
-        self.builder.set_cold_block(clone);
-        let original = self.flow.blocks[index];
-        self.flow.blocks[index] = clone;
-        let result = self.terminator(from, end, cancel);
-        self.flow.blocks[index] = original;
-        result?;
-        self.flow.enter(&mut self.builder, index, clone, cancel)
-    }
-
     pub(super) fn stage_sources(&mut self, args: CallArgs) -> Result<(), BackendCompileError> {
         let sources = args.deferred_roots(&self.flow.body.ssa.operands);
         let ref_base = u32::from(args.ref_base);
@@ -318,60 +182,6 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
-    pub(super) fn inline_value(
-        &mut self,
-        site: &InlineCall,
-        miss: ir::Block,
-        param: impl Fn(&mut Self, u16) -> Result<(ValueType, ir::Value), BackendCompileError>,
-    ) -> Result<(ValueType, ir::Value), BackendCompileError> {
-        let InlineBody::Scalar { value, .. } = &site.body else {
-            return Err(internal_error("field in numeric call"));
-        };
-        let (steps, result) = value
-            .computation()
-            .ok_or_else(|| internal_error("managed inline operation in scalar projection"))?;
-        let mut values = [None; MAX_STEPS];
-        if steps.len() > MAX_STEPS {
-            return Err(internal_error("too many inline operations"));
-        }
-        let resolve =
-            |this: &mut Self, values: &[Option<(ValueType, ir::Value)>], input| match input {
-                Input::Param(index) => param(this, index),
-                Input::Step(i) => values
-                    .get(usize::from(i))
-                    .copied()
-                    .flatten()
-                    .ok_or_else(|| internal_error("invalid inline use before definition")),
-            };
-        for (i, &step) in steps.iter().enumerate() {
-            let value = match step {
-                Step::Constant { ty, bits } => {
-                    (ty, abi::scalar_constant(&mut self.builder, ty, bits)?)
-                }
-                Step::Numeric { op, lhs, rhs } => {
-                    let lhs = Operand::Value(resolve(self, &values, lhs)?);
-                    let rhs = match rhs {
-                        Some(Right::Input(v)) => Some(Operand::Value(resolve(self, &values, v)?)),
-                        Some(Right::Immediate(n)) => Some(Operand::Immediate(n)),
-                        None => None,
-                    };
-                    self.numeric(Exit::Miss(miss), op, lhs, rhs)?
-                }
-            };
-            values[i] = Some(value);
-        }
-        let value = resolve(self, &values, result)?;
-        // Every guard and checked operation above can still miss to the
-        // original call, which polls for itself. Only the successful leaf
-        // polls here, before publishing its result or retiring any roots.
-        if let Some(poll) = self.operation_plan().polls.call(site.pc as usize) {
-            self.poll(poll)?;
-        }
-        Ok(value)
-    }
-
-    // All outgoing calls complete synchronously. Grow this single disjoint
-    // area to the widest surviving result before frame layout.
     pub(super) fn result_address(&mut self, result: JitSlot) -> ir::Value {
         let slot = *self
             .calls
@@ -460,7 +270,7 @@ impl BodyLowering<'_> {
         let restart = self.builder.create_block();
         let ordinary = self.builder.create_block();
         let resumed = self.builder.use_var(self.calls.restarted);
-        if let Some(site) = self.operation_plan().polls.call(pc) {
+        if let Some(site) = self.plan.polls.call(pc) {
             let poll = self.builder.create_block();
             self.builder.ins().brif(resumed, poll, &[], select, &[]);
             self.builder.switch_to_block(poll);

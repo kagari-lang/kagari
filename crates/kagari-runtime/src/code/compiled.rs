@@ -7,7 +7,7 @@ use std::env;
 
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{
-    native::jit::{CallPolicy, project_image},
+    native::jit::project_image,
     verify::{VerifiedCompactParts, VerifiedCompactProgram},
 };
 use kagari_exec::{
@@ -186,7 +186,7 @@ impl CodePreparation<'_> {
         if !matches!(self, Self::Jit(config) if config.backend.is_some()) {
             return Ok(Vec::new());
         }
-        let bodies = project_image(product, CallPolicy::Inline, cancel);
+        let bodies = project_image(product, cancel);
         cancel.check().map_err(|_| LinkError::Cancelled)?;
         bodies.map_err(|error| LinkError::Jit(JitPreparationError::Compile(error.to_string())))
     }

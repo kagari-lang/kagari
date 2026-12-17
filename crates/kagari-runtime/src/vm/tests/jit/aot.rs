@@ -1,10 +1,7 @@
 use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{
-    native::jit::{CallPolicy, project},
-    verify::VerifiedCompactProgram,
-};
+use kagari_bytecode::{native::jit::project, verify::VerifiedCompactProgram};
 use kagari_exec::{
     abi::{native_call::JIT_STATUS_OK, representation::ValueType},
     exec_types::GeneratedEntry,
@@ -70,14 +67,9 @@ fn image(
                 }
                 _ => continue,
             };
-        let projected = project(
-            product,
-            FunctionRef::new(index),
-            CallPolicy::Canonical,
-            &cancel,
-        )
-        .unwrap()
-        .unwrap();
+        let projected = project(product, FunctionRef::new(index), &cancel)
+            .unwrap()
+            .unwrap();
         assert_eq!((projected.param_count, projected.outgoing_scalars), (0, 0));
         assert_eq!((projected.ref_count, projected.outgoing_refs), (0, 0));
         assert!(projected.refs.is_empty());
@@ -191,15 +183,7 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
     let (draft, leaf) = jit_exclusion_fixture(37);
     let verified = VerifiedCompactProgram::new(draft, &cancel).unwrap();
     let bodies: Vec<_> = (0..verified.program().functions.len())
-        .map(|i| {
-            project(
-                &verified,
-                FunctionRef::new(i),
-                CallPolicy::Canonical,
-                &cancel,
-            )
-            .unwrap()
-        })
+        .map(|i| project(&verified, FunctionRef::new(i), &cancel).unwrap())
         .collect();
     let native = ScalarShim::new(leaf, SHIM_STACK_BYTES)
         .prepare(&bodies, &cancel)

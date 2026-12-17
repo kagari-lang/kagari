@@ -4,7 +4,7 @@ use super::{ArrayBounds, Interval, Solver, Tag, state::State};
 use kagari_exec::{
     abi::representation::ValueType,
     jit::{
-        EnumOp, FieldShape, Home, InstalledOp, Intrinsic, JitInstruction as Op, ScalarCondition,
+        EnumOp, FieldShape, InstalledOp, Intrinsic, JitInstruction as Op, ScalarCondition,
         ScalarOperand as Operand, ScalarTerminator as Term, TagStorage, Transfer,
     },
     numeric_exec::payload::{
@@ -20,10 +20,7 @@ use kagari_types::{
 
 impl Solver<'_> {
     fn slot(&self, id: u32) -> Option<ValueType> {
-        let Home::Scalar(h) = *self.body.ssa.homes.get(id as usize)? else {
-            return None;
-        };
-        self.body.slots.get(usize::from(h)).copied()
+        self.body.value_type(id)
     }
 
     pub(super) fn loop_type(&self, id: u32) -> IntegerType {

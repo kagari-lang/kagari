@@ -2,7 +2,7 @@
 //! exceed the caller's dispatch budget. These are candidates, never a
 //! proof. Every arm still checks the live tag and keeps the miss.
 
-use super::{DISPATCH_LIMIT, Targets, substitute::direct_call};
+use super::{DISPATCH_LIMIT, Targets, calls::direct_call};
 use crate::{
     native::{check, scalar::ProjectionError},
     program::CompactFunction,
@@ -108,7 +108,7 @@ fn incoming_targets<'a>(
         let relevant = |id: u32| {
             let slot = match body.ssa.homes[id as usize] {
                 Home::Root(slot) | Home::RootWindow(slot) => slot,
-                Home::Scalar(_) => return None,
+                Home::Scalar(_) | Home::Value(_) | Home::Local(_) => return None,
             };
             signature(function.refs[usize::from(slot)].semantic_type())
                 .filter(|key| requested.contains(key))

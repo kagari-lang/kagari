@@ -6,10 +6,7 @@ use kagari::engine::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
-use kagari_bytecode::{
-    artifact::CompactArtifact,
-    native::jit::{CallPolicy, project_image},
-};
+use kagari_bytecode::{artifact::CompactArtifact, native::jit::project_image};
 use kagari_exec::{
     abi::native_call::{EXECUTION_CANCELLATION, JIT_STATUS_CANCELLED, JIT_STATUS_OK},
     ids::FunctionRef,
@@ -42,7 +39,7 @@ impl Pair {
             .unwrap()
             .into_parts();
         assert!(text.is_none());
-        let selected = project_image(&verified, CallPolicy::Canonical, cancel).unwrap();
+        let selected = project_image(&verified, cancel).unwrap();
         let mut wires = BTreeMap::new();
         for (i, function) in verified.program().functions.iter().enumerate() {
             let name = function.identity.declaration.name().unwrap();

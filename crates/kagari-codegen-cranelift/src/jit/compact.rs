@@ -9,12 +9,10 @@ mod plan;
 #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod tests;
 
-#[cfg(feature = "jit-dump")]
-use self::plan::Call;
 use self::{
     lower::Definition,
     origins::{Maps, Output},
-    plan::{Compilation, Expansion, Plan},
+    plan::{Compilation, Plan},
 };
 use super::CodeMemory;
 #[cfg(feature = "jit-dump")]
@@ -25,7 +23,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::default_libcall_names;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
-    compact::graph::{Binding, Graph, OptConfig},
+    compact::graph::{Binding, Graph, OptConfig, Polls},
     compact::{CompactJitCompiler, check_cancel},
     diagnostic::BackendCompileError,
 };
@@ -66,17 +64,9 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let module = &mut unsafe { Recording::new(module) }
             .map_err(|e| internal_error(format!("open diagnostic image {e}")))?;
         let mut entries = vec![None; bodies.len()];
-        #[cfg(feature = "jit-dump")]
-        let record = module.enabled();
         #[cfg(feature = "jit-call-controls")]
         let planning = started.map(|_| Instant::now());
-        let compilation = plan::prepare(
-            module,
-            &graph,
-            cancel,
-            #[cfg(feature = "jit-dump")]
-            record,
-        )?;
+        let compilation = plan::prepare(module, &graph, cancel)?;
         #[cfg(feature = "jit-call-controls")]
         let planned = planning.map(|clock| clock.elapsed());
         let mut maps = Maps::default();
@@ -90,28 +80,15 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     .calls
                     .iter()
                     .map(|((pc, target), call)| {
-                        let (route, native) = match call {
-                            Call::Terminal(_) => ("terminal", None),
-                            Call::Expand { .. } => ("guarded", None),
-                            Call::Machine(target, _, path) => {
-                                let route = if path.is_some() {
-                                    "partial"
-                                } else if target.framed() {
-                                    "framed"
-                                } else {
-                                    "leaf"
-                                };
-                                (route, Some(target.id))
-                            }
-                        };
-                        (*pc, *target, route, native)
+                        let route = if call.0.framed() { "framed" } else { "leaf" };
+                        (*pc, *target, route, Some(call.0.id))
                     })
                     .collect::<Vec<_>>();
                 // Expansions and calls reserved in the caller's bound
                 // require a current binding even with no spare capacity.
                 let fallback = graph.fallback(i);
                 let general = fallback.is_some()
-                    || plan.expansion != Expansion::None
+                    || plan.installed
                     || plan.reserved_children().next().is_some();
                 maps.body = i as u32;
                 let current = lower::define_linked(
@@ -131,7 +108,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                             Output::Image(&mut maps),
                             fallback.unwrap_or(body),
                             cancel,
-                            &Plan::new(plan.direct_heap, plan.polls.clone()),
+                            &Plan::new(plan.direct_heap, Polls::collect(fallback.unwrap_or(body))),
                             bodies,
                             &compilation,
                         )
@@ -145,10 +122,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                         current.id,
                         base.as_ref().map(|e| e.id),
                         body,
-                        format_args!(
-                            "planned {routes:?}\n{}",
-                            plan.remarks.as_deref().unwrap_or_default()
-                        ),
+                        format_args!("planned {routes:?}"),
                     )
                     .map_err(|e| internal_error(format!("write projected body {e}")))?;
                 entries[i] = Some((current, base));

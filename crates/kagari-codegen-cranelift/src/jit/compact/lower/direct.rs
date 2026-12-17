@@ -1,12 +1,11 @@
 //! Private calls use machine arguments. Only a child that can expose
 //! its frame borrows the caller's outgoing Scratch area.
-mod placement;
 
-use super::{BodyLowering, call::capacity, check_cancel, region::Failure};
+use super::{BodyLowering, call::capacity, check_cancel};
 use crate::{
     internal_error,
     jit::compact::{
-        abi::{self, Supply},
+        abi,
         banks::clear_words,
         plan::{Admission, Call, Plan},
     },
@@ -21,7 +20,7 @@ use kagari_exec::{
     jit::{
         COUNT_PRIVATE_ENTRIES, CallArgs, CallSite, CallTarget, ClosureDispatch, DirectCall,
         JIT_LEAF_PAGE_SIZE, JitBanks, JitCapacity, JitLeafBinding, JitSlot, JitTrapOrigin,
-        JitVmCtx, origins::Transition,
+        JitVmCtx, origins::Transition, working::WorkingSet,
     },
 };
 use std::{collections::BTreeMap, mem::offset_of};
@@ -34,7 +33,6 @@ pub(super) struct DirectCalls {
 impl DirectCalls {
     pub(super) fn new(
         plan: &Plan,
-        plans: &[Plan],
         module: &mut impl Module,
         function: &mut ir::Function,
         cancel: &CancellationToken,
@@ -42,21 +40,9 @@ impl DirectCalls {
         let mut imports = BTreeMap::new();
         for (_, route) in &plan.calls {
             check_cancel(cancel)?;
-            if let Call::Machine(target, ..) = route {
-                imports
-                    .entry(target.id)
-                    .or_insert_with(|| module.declare_func_in_func(target.id, function));
-            }
-        }
-        for placement in plan.placements.values() {
-            check_cancel(cancel)?;
-            let id = plans[placement.predicate]
-                .core
-                .expect("declared predicate")
-                .id;
             imports
-                .entry(id)
-                .or_insert_with(|| module.declare_func_in_func(id, function));
+                .entry(route.0.id)
+                .or_insert_with(|| module.declare_func_in_func(route.0.id, function));
         }
         Ok(Self {
             imports,
@@ -142,6 +128,7 @@ impl BodyLowering<'_> {
                 receiver,
                 ancestor,
                 method,
+                ..
             } if self.plan.direct_heap && !EXECUTION_CANCELLATION => (receiver, ancestor, method),
             _ => {
                 self.prepare_outgoing()?;
@@ -422,7 +409,7 @@ impl BodyLowering<'_> {
                 .icmp_imm_u(IntCC::Equal, actual, i64::from(expected));
             self.builder.ins().brif(hit, matched, &[], next, &[]);
             self.builder.switch_to_block(matched);
-            if let Some(words) = self.route(site, route, miss, None, cancel)? {
+            if let Some(words) = self.route(site, route, miss, cancel)? {
                 // A verified group has one original caller, argument window
                 // and result. Only ingress and the callee depend on the arm.
                 let exit = *returned.get_or_insert_with(|| {
@@ -474,39 +461,30 @@ impl BodyLowering<'_> {
     pub(super) fn direct(
         &mut self,
         site: &DirectCall,
-        passed: Option<ir::Value>,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        debug_assert!(self.region.is_none());
-        let Some(route) = self.plan.route(site) else {
+        let route = self.plan.route(site);
+        // The shared graph keys different copies of a recursive call
+        // separately. Its physical frame still uses the original word.
+        let local;
+        let site = if self.flow.body.ssa.working.scope(site.pc).is_some() {
+            local = DirectCall {
+                pc: WorkingSet::word(site.pc),
+                ..site.clone()
+            };
+            &local
+        } else {
+            site
+        };
+        let Some(route) = route else {
             self.prepare_outgoing()?;
             return self.fallback_call(site, cancel);
         };
-        if let Call::Terminal(selections) = route {
-            return self.expand_terminal(site, selections, cancel);
-        }
         let miss = self.miss_block();
-        let call = |this: &mut Self| {
-            if let Some(words) = this.route(site, route, miss, passed, cancel)? {
-                this.complete_child(site.pc, site.result, words)?;
-            }
-            Ok(())
-        };
-        if let Call::Machine(_, _, Some(partial)) = route {
-            let slow = self.miss_block();
-            self.expand(
-                site,
-                Failure::Replay(slow),
-                Some(partial),
-                false,
-                &[],
-                cancel,
-            )?;
-            self.recover(slow, call)?;
-        } else {
-            call(self)?;
+        if let Some(words) = self.route(site, route, miss, cancel)? {
+            self.complete_child(site.pc, site.result, words)?;
         }
-        if matches!(route, Call::Machine(_, Admission::Reserved, _)) {
+        if matches!(route.1, Admission::Reserved) {
             return Ok(());
         }
         self.recover(miss, |this| this.fallback_call(site, cancel))
@@ -514,23 +492,14 @@ impl BodyLowering<'_> {
 
     /// No failure after a machine call can replay the original call.
     /// Only calls with a pending frame need the shared return path.
-    /// Expansions and unexposed children commit in their own arm.
     fn route(
         &mut self,
         site: &DirectCall,
         route: &Call,
         miss: ir::Block,
-        passed: Option<ir::Value>,
         cancel: &CancellationToken,
     ) -> Result<Option<[ir::Value; 2]>, BackendCompileError> {
-        let (target, demand) = match *route {
-            Call::Terminal(_) => return Err(internal_error("terminal expansion in dispatch")),
-            Call::Expand { defer_entry } => {
-                self.expand(site, Failure::Replay(miss), None, defer_entry, &[], cancel)?;
-                return Ok(None);
-            }
-            Call::Machine(target, demand, _) => (target, demand),
-        };
+        let Call(target, demand) = *route;
         let function = self.direct_calls.imports[&target.id];
         let flags = MemFlagsData::trusted();
         let credit = if let Admission::Check { need, cost } = demand {
@@ -561,13 +530,7 @@ impl BodyLowering<'_> {
                 .icmp_imm_u(IntCC::Equal, table, i64::from(owner));
             self.require(same, miss);
         }
-        let mut inputs = self.child_inputs(site, credit, target.environment, cancel)?;
-        abi::adapt_inputs(
-            &mut self.builder,
-            &self.compilation.plans[site.target].entry,
-            &mut inputs,
-            Supply::Material(passed),
-        );
+        let inputs = self.child_inputs(site, credit, target.environment, cancel)?;
         let call = self.builder.ins().call(function, &inputs);
         self.mark_call(call, Transition::Private(site.pc as u32));
         let [bits, terminal] = *self

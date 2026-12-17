@@ -4,13 +4,7 @@ mod switches;
 use super::{add_body, emit, module, program};
 use crate::{
     evidence::project_evidence,
-    native::{
-        jit::{
-            CallPolicy::{Canonical, Inline},
-            project,
-        },
-        scalar::ProjectionError,
-    },
+    native::{jit::project, scalar::ProjectionError},
     program::{CompactProgram, ConstantOperand, ModuleRef, Origin, PcOrigin, TypedConstant},
     verify::VerifiedCompactProgram,
     word::{
@@ -180,7 +174,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
     project_evidence(&mut program, &cancel).unwrap();
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
     let id = FunctionRef::new(0);
-    let body = project(&program, id, Canonical, &cancel).unwrap().unwrap();
+    let body = project(&program, id, &cancel).unwrap().unwrap();
     assert_eq!(
         body.slots,
         [
@@ -263,7 +257,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
             value: JitSlot::Scalar(result)
         }
     );
-    let caller = project(&program, FunctionRef::new(1), Canonical, &cancel)
+    let caller = project(&program, FunctionRef::new(1), &cancel)
         .unwrap()
         .unwrap();
     assert_eq!(caller.outgoing_scalars, 0);
@@ -284,7 +278,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
             value: JitSlot::Empty
         }
     ));
-    let unit = project(&program, FunctionRef::new(2), Canonical, &cancel)
+    let unit = project(&program, FunctionRef::new(2), &cancel)
         .unwrap()
         .unwrap();
     assert_eq!(unit.param_count, 0);
@@ -302,11 +296,11 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
 
     let unknown = FunctionRef::new(3);
     assert!(
-        matches!(project(&program, unknown, Canonical, &cancel), Err(ProjectionError::Function(actual)) if actual == unknown)
+        matches!(project(&program, unknown, &cancel), Err(ProjectionError::Function(actual)) if actual == unknown)
     );
     cancel.cancel();
     assert!(matches!(
-        project(&program, id, Canonical, &cancel),
+        project(&program, id, &cancel),
         Err(ProjectionError::Cancelled)
     ));
 }
@@ -414,7 +408,7 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
 
     project_evidence(&mut program, &cancel).unwrap();
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
-    let body = project(&program, FunctionRef::new(0), Canonical, &cancel)
+    let body = project(&program, FunctionRef::new(0), &cancel)
         .unwrap()
         .unwrap();
     assert_eq!(body.outgoing_scalars, 2);
@@ -448,7 +442,7 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
             && site.result == JitSlot::Scalar(argument)
             && site.args == (CallArgs{deferred:false,ref_base:0,roots:0,scalars:ScalarSnapshot{first:0,base:257,count:0}})
     ));
-    let mixed = project(&program, FunctionRef::new(1), Canonical, &cancel)
+    let mixed = project(&program, FunctionRef::new(1), &cancel)
         .unwrap()
         .unwrap();
     let [argument] = mixed.ssa.operands[..] else {
@@ -493,13 +487,9 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
     assert!(
         matches!(mixed.blocks[0].terminator, ScalarTerminator::Return { value: JitSlot::Scalar(id), .. } if id == source)
     );
-    let hash = project(&program, FunctionRef::new(2), Canonical, &cancel)
+    let hash = project(&program, FunctionRef::new(2), &cancel)
         .unwrap()
         .unwrap();
-    let optimized = project(&program, FunctionRef::new(2), Inline, &cancel)
-        .unwrap()
-        .unwrap();
-    assert_eq!(optimized, hash);
     if EXECUTION_CANCELLATION {
         assert_eq!(
             hash.blocks[0].instructions,
@@ -511,7 +501,7 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
         );
     } else {
         assert_eq!(
-            optimized.blocks[0].instructions,
+            hash.blocks[0].instructions,
             [JitInstruction::Hash {
                 dst: 1,
                 src: 0,
@@ -571,7 +561,7 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
     project_evidence(&mut program, &cancel).unwrap();
     let id = FunctionRef::new(0);
     let sealed = VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
-    let body = project(&sealed, id, Canonical, &cancel).unwrap().unwrap();
+    let body = project(&sealed, id, &cancel).unwrap().unwrap();
     let [_, _, recursive] = body.blocks.as_slice() else {
         panic!("expected entry, base case, and recursive block");
     };
@@ -617,7 +607,7 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
     .as_words()[0];
     project_evidence(&mut program, &cancel).unwrap();
     let sealed = VerifiedCompactProgram::new(program, &cancel).unwrap();
-    let body = project(&sealed, id, Canonical, &cancel).unwrap().unwrap();
+    let body = project(&sealed, id, &cancel).unwrap().unwrap();
     let [_, ret, recursive] = body.blocks.as_slice() else {
         panic!("expected entry, shared return, and recursive block");
     };
@@ -751,7 +741,7 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
     }
     project_evidence(&mut program, &cancel).unwrap();
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
-    let body = project(&program, FunctionRef::new(0), Canonical, &cancel)
+    let body = project(&program, FunctionRef::new(0), &cancel)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -927,7 +917,7 @@ fn jit_projection_compacts_raw_branches_and_skips_an_unreachable_effect() {
     }
     project_evidence(&mut program, &cancel).unwrap();
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
-    let body = project(&program, FunctionRef::new(0), Canonical, &cancel)
+    let body = project(&program, FunctionRef::new(0), &cancel)
         .unwrap()
         .unwrap();
     let [entry, header, ret, compare, immediate, back, step] = body.blocks.as_slice() else {
@@ -1100,7 +1090,7 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
     project_evidence(&mut program, &cancel).unwrap();
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
     let id = FunctionRef::new(0);
-    let body = project(&program, id, Canonical, &cancel).unwrap().unwrap();
+    let body = project(&program, id, &cancel).unwrap().unwrap();
     let [entry, loop_body, exit] = body.blocks.as_slice() else {
         panic!("expected the loop target to split entry");
     };

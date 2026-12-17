@@ -124,10 +124,12 @@ Keep these per-case controls separate from the AWFY score.
 ### Surviving JIT calls
 
 [Check dispatch](tools/jit_calls.py) on the same stripped checked images
-in four fresh process configurations. The direct loop needs region expansion
-to eliminate its call. The interface getter needs summary substitution.
-The wide closure and the two-step forwarding chain exercise guarded
-machine calls. A mutable interface method must commit once per call.
+in fresh processes with shared inlining enabled and disabled. The
+direct loop, exact interface getter and writer, wide closure and
+forwarding chain all use the same budget. Joined callbacks still
+exercise physical calls. The mutable receiver commits once per call.
+The diagnostic run checks public entries, actual machine entries,
+Runtime helpers, heap objects and checksums separately.
 
 ```sh
 cargo build --locked -p kagari-bench --bin kagari-bench --features jit-dump
@@ -135,20 +137,19 @@ uv run python benchmarks/tools/jit_calls.py target/debug/kagari-bench
 ```
 
 Only diagnostic builds with `jit-call-controls` (included by the benchmark's
-`jit-dump`) honor these presence switches. `KAGARI_JIT_NO_SUMMARY` disables
-summary substitution after indexing targets. `KAGARI_JIT_NO_REGIONS`
-disables complete and partial expansions including free ones. Set both
-to require surviving calls in these controls. Leave both unset for
-ordinary planning. Keep the settings fixed for the life of the process.
-Neither disables self-tail restart or the separate recursion worker.
+`jit-dump`) honor `KAGARI_JIT_NO_INLINE=1`. This disables expansion,
+including recursive unfolding and guarded prefixes. Scalar replacement
+of an already local identity and self-tail restart remain independent.
+Leave the variable unset for ordinary planning. Keep the policy fixed
+for the life of the process.
 
 For the [terrain workload](tests/fixtures/jit-terrain.kgr) compile and
-run `run 50003 5096623`. Compare both switches off (normal planning)
-with `raw_cranelift none --inline-terrain --latch`, and both switches
-set with `raw_cranelift speed --terrain`. The latter checks 15 machine
+run `run 50003 5096623`. Compare normal planning with
+`raw_cranelift none --inline-terrain --latch`, and with inlining
+disabled compare to `raw_cranelift speed --terrain`. The latter checks 15 machine
 call sites, eight in setup and seven per iteration. Use `--check` to
 exercise running-sum failure. With `jit-call-controls`, set
-`KAGARI_JIT_REGION_LIMIT` to 64, 128 or 256 (default) for the cap sweep.
+`KAGARI_JIT_INLINE_BUDGET` to 64, 128 or 256 (default) for the cap sweep.
 `KAGARI_JIT_PLAN_TIMES=1` reports preparation and total backend time
 in nanoseconds on stderr. Leave it unset for the raw comparison.
 
@@ -161,7 +162,7 @@ with and without `--latch`.
 cargo build --locked --release -p kagari-bench --bin kagari-bench --example raw_cranelift --features jit-call-controls
 worker=target/release/kagari-bench
 "$worker" jit-calls compile benchmarks/tests/fixtures/jit-calls.kgr target/calls.kbc
-KAGARI_JIT_NO_SUMMARY=1 KAGARI_JIT_NO_REGIONS=1 "$worker" jit-calls target/calls.kbc direct 50003 1250175006
+KAGARI_JIT_NO_INLINE=1 "$worker" jit-calls target/calls.kbc direct 50003 1250175006
 target/release/examples/raw_cranelift none --increment --latch
 ```
 
@@ -187,7 +188,7 @@ for width in (26, 27):
     pathlib.Path(f"target/pressure{width}.kgr").write_text(pressure_source(width), encoding="utf-8")'
 for width in 26 27; do
     "$worker" jit-calls compile "target/pressure$width.kgr" "target/pressure$width.kbc"
-    KAGARI_JIT_NO_SUMMARY=1 KAGARI_JIT_NO_REGIONS=1 "$worker" jit-calls "target/pressure$width.kbc" run 50003 1250175006
+    KAGARI_JIT_NO_INLINE=1 "$worker" jit-calls "target/pressure$width.kbc" run 50003 1250175006
 done
 target/release/examples/raw_cranelift speed_and_size --pressure --latch
 ```
@@ -223,7 +224,7 @@ with `quote 50003 36945455`. Set `KAGARI_CALL_VM=1` for uncounted
 interpreter timing and `KAGARI_CALL_HEAP_BYTES=4096` for pressure.
 
 For private literal arrays compare `storage 10000 49995000` with
-`raw_cranelift none --pair-identity` with summaries and regions off.
+`raw_cranelift none --pair-identity` with inlining disabled.
 Both retain a two-word call and checked sum. Use
 `sampled 10000 24990000` for a dynamic index that keeps the array.
 For [full-width elements](tests/fixtures/jit-readings.kgr) run

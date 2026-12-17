@@ -1,7 +1,7 @@
+mod bindings;
 mod calls;
 mod columns;
 mod origins;
-mod substitute;
 
 use super::{compact_isa, lower};
 use crate::{CraneliftBackend, jit::CodeMemory};
@@ -598,52 +598,54 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
     let mut owner = host_module();
     let (counted_params, counted_joins) = loop_inputs(0, 2, [3, 0]);
     let (aliased_params, aliased_joins) = loop_inputs(0, 1, [2, 0]);
+    let callee = JitBody {
+        group_result: None,
+        scalar_receiver: false,
+        export_leaf: None,
+        ssa: NativeSsa {
+            local_roots: None,
+            joins: counted_joins,
+            ..scalars(&[0, 1, 0, 0])
+        },
+        overflow: Default::default(),
+        slots: vec![I64, I64],
+        param_count: 2,
+        ref_count: 0,
+        refs: Box::new([]),
+        outgoing_refs: 0,
+        outgoing_scalars: 0,
+        blocks: vec![
+            JitBlock {
+                parameters: counted_params,
+                staged_entry: 0,
+                instructions: vec![],
+                terminator: ForLoop {
+                    predicate: LoopPredicate::Less,
+                    pc: 4,
+                    index: 2,
+                    next: 3,
+                    limit: 1,
+                    step: 1,
+                    back: 0,
+                    exit: 1,
+                },
+            },
+            JitBlock {
+                parameters: Default::default(),
+                staged_entry: 0,
+                instructions: vec![],
+                terminator: Return {
+                    pc: 6,
+                    value: JitSlot::Scalar(3),
+                },
+            },
+        ],
+    };
+    bindings::check_inlined_edge(callee.clone());
     let [counted, aliased] = compile(
         &mut owner,
         [
-            JitBody {
-                group_result: None,
-                scalar_receiver: false,
-                export_leaf: None,
-                ssa: NativeSsa {
-                    local_roots: None,
-                    joins: counted_joins,
-                    ..scalars(&[0, 1, 0, 0])
-                },
-                overflow: Default::default(),
-                slots: vec![I64, I64],
-                param_count: 2,
-                ref_count: 0,
-                refs: Box::new([]),
-                outgoing_refs: 0,
-                outgoing_scalars: 0,
-                blocks: vec![
-                    JitBlock {
-                        parameters: counted_params,
-                        staged_entry: 0,
-                        instructions: vec![],
-                        terminator: ForLoop {
-                            predicate: LoopPredicate::Less,
-                            pc: 4,
-                            index: 2,
-                            next: 3,
-                            limit: 1,
-                            step: 1,
-                            back: 0,
-                            exit: 1,
-                        },
-                    },
-                    JitBlock {
-                        parameters: Default::default(),
-                        staged_entry: 0,
-                        instructions: vec![],
-                        terminator: Return {
-                            pc: 6,
-                            value: JitSlot::Scalar(3),
-                        },
-                    },
-                ],
-            },
+            callee,
             JitBody {
                 group_result: None,
                 scalar_receiver: false,

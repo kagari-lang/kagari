@@ -10,7 +10,6 @@ use kagari_bytecode::{
     wire,
     word::{Opcode, Operands, encode},
 };
-use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
     compact::{ArrayRoot, RuntimeLimits},
     error::RuntimeErrorKind,
@@ -173,10 +172,7 @@ fn a_returning_constructor_preserves_the_outer_write_on_both_routes() {
     // allocation, so divide_saved must keep its own continuation.
     let before = actor.jit_entries();
     assert_eq!(actor.call(run, (&items, 3)).unwrap(), 7);
-    assert_eq!(
-        actor.jit_entries() - before,
-        counted_entries(1, if EXECUTION_CANCELLATION { 4 } else { 2 })
-    );
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 4));
     assert_eq!(actor.call(read, (&items,)).unwrap(), 21);
 
     // The held array uses 16 bytes. Saved needs another 32-byte slot.
@@ -301,10 +297,7 @@ fn pending_caller_releases_dead_locals_before_child_collection() {
     // the replacement allocates, even on a previously expanded edge.
     let before = actor.jit_entries();
     let alias = actor.call(replace, (3, 1)).unwrap();
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 2 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, 1);
     assert_eq!(actor.call(read, (&alias,)).unwrap(), 8);
     drop(alias);
     let product = compile(MIXED_URI, MIXED, &cancel);
@@ -327,11 +320,8 @@ fn pending_caller_releases_dead_locals_before_child_collection() {
     let before = actor.jit_entries();
     let held = actor.call(replace, (7, 2048)).unwrap();
     // repeat_then_call publishes at the allocation. Its leaf expands
-    // on the private route, while the polled route enters all three.
-    assert_eq!(
-        actor.jit_entries() - before,
-        counted_entries(1, if EXECUTION_CANCELLATION { 3 } else { 2 })
-    );
+    // with its own original poll inside the allocating caller.
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 2));
     assert_eq!(actor.call(read, (&held,)).unwrap(), 37);
 
     let Err(error) = actor.call(replace, (9, 2048)) else {

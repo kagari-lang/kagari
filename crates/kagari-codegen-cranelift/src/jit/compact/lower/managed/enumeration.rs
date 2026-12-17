@@ -45,12 +45,7 @@ impl BodyLowering<'_> {
                 payload,
                 tag,
             } => {
-                let home = self.flow.scalar_home(receiver)?;
-                if self.flow.body.slots[usize::from(home)] != ValueType::U64 {
-                    return Err(internal_error("invalid group tag type"));
-                }
-                let miss =
-                    (!self.operation_plan().summary.guards.selected(pc)).then(|| self.miss_block());
+                let miss = (!self.plan.summary.guards.selected(pc)).then(|| self.miss_block());
                 if let Some(miss) = miss {
                     let ordinal = self.read_as(receiver, ValueType::U64)?;
                     let valid =
@@ -59,16 +54,8 @@ impl BodyLowering<'_> {
                             .icmp_imm_u(IntCC::Equal, ordinal, i64::from(tag));
                     self.require(valid, miss);
                 }
-                if let EnumOp::PairPayload { offset, .. } = op {
-                    if !matches!(offset, 1 | 2)
-                        || home.checked_add(offset) != Some(self.flow.scalar_home(payload)?)
-                    {
-                        return Err(internal_error("invalid group payload home"));
-                    }
+                if let EnumOp::PairPayload { .. } = op {
                     let (ty, value) = self.read(payload)?;
-                    if !matches!(ty, ValueType::I32 | ValueType::I64 | ValueType::U64) {
-                        return Err(internal_error("non-integer group payload"));
-                    }
                     self.write(dst, ty, value)?;
                     (miss, [Some(receiver), Some(payload)], Some(dst))
                 } else {
@@ -148,8 +135,7 @@ impl BodyLowering<'_> {
                 return self.write(dst, ValueType::I64, ordinal);
             }
             EnumOp::Direct { receiver } => {
-                let miss =
-                    (!self.operation_plan().summary.guards.selected(pc)).then(|| self.miss_block());
+                let miss = (!self.plan.summary.guards.selected(pc)).then(|| self.miss_block());
                 let object = self.load_root(receiver)?;
                 // The exact layout has a sole nonempty variant. An empty
                 // immediate here is a genuine wrong-variant fault.
@@ -161,15 +147,14 @@ impl BodyLowering<'_> {
                 (miss, [None; 2], None)
             }
             EnumOp::Scalar { receiver, tag } | EnumOp::Nested { receiver, tag, .. } => {
-                let miss =
-                    (!self.operation_plan().summary.guards.selected(pc)).then(|| self.miss_block());
+                let miss = (!self.plan.summary.guards.selected(pc)).then(|| self.miss_block());
                 let bits = self.selected_payload(receiver, tag, miss)?;
                 if let EnumOp::Nested { child, .. } = op {
                     let code = self.child_code(child, bits);
                     // The emitted code must dominate every use of the fact.
                     // A local miss can rejoin via Runtime. In a region it
                     // leaves the entire expansion and cannot reach this SSA.
-                    let remember = (miss.is_none() || self.region.is_some()).then_some(dst);
+                    let remember = miss.is_none().then_some(dst);
                     let word = self.unpack_code(remember, child, code);
                     self.store_root(dst, word)?;
                     (miss, [None; 2], None)
@@ -227,9 +212,6 @@ impl BodyLowering<'_> {
         miss: Option<ir::Block>,
     ) -> Result<ir::Value, BackendCompileError> {
         if miss.is_none() {
-            if let Some(payload) = self.flow.payload(receiver) {
-                return Ok(self.builder.use_var(payload));
-            }
             match self.flow.enums.get(&receiver).copied() {
                 Some(EnumValue::Constructed {
                     bits: Some(bits), ..

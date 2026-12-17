@@ -712,38 +712,27 @@ requires an identity. Enlarging the region cannot inline the recursion.
 
 Graal 24.1.2 [tracks virtual state in the graph](https://github.com/oracle/graal/blob/graal-24.1.2/compiler/src/jdk.graal.compiler/src/jdk/graal/compiler/virtual/phases/ea/PartialEscapeClosure.java#L511-L535)
 and [commits before a fixed use](https://github.com/oracle/graal/blob/graal-24.1.2/compiler/src/jdk.graal.compiler/src/jdk/graal/compiler/virtual/phases/ea/PartialEscapeBlockState.java#L185-L226).
-Kagari has no deoptimization snapshots. Keep the decision local to an
-adjacent pair with no escaping state across a join, poll or callback.
-The [shared proof](../crates/kagari-codegen/src/compact/objects/guard.rs)
-uses linked Compact definitions, field layout, all reads of a stable
-predicate formal and the original suspended root map. One through three
-ordinary scalar fields fit the existing group analysis. Decline potential
-traps, identity use in the predicate, Host checks, writes and unknown
-calls in the prefix. An alias can change a field even through a read-only
-view. No intervening effect is legal.
+Kagari has no deoptimization snapshots. P0-4 replaced the earlier
+adjacent-pair proof, specialized predicate ABI and Cranelift placement
+paths with [partial inlining](../crates/kagari-codegen/src/compact/graph/inline/prefix.rs)
+and [allocation sinking](../crates/kagari-codegen/src/compact/graph/escape/sink.rs).
+A verified producer can expose a private object through SSA copies.
+A total prefix of the consumer can read the virtual fields and select
+a returning path. The graph checks that the residual call dominates
+all escaping uses. An allocation can move only across instructions
+that cannot write, throw, collect, call an unknown target or repeat it.
 
-The [image planner](../crates/kagari-codegen-cranelift/src/jit/compact/plan/placement.rs)
-requires a selected factory expansion and a surviving framed call. Cache
-proofs only during this build. Union proved predicate formals in parameter
-order before declaring one private signature. A competing cold site
-cannot displace a hot one. More eligible parameters add field words at
-ordinary calls, with platform stack costs included in the frame bound.
-Empty root windows have no deferred moves. Treating them as staged
-restored 50,003 unwanted allocations when moving field reads outside
-the factory. A two-position regression now checks both risks.
-
-The [caller](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct/placement.rs)
-checks capacity before the test. The leaf counts against its reserved
-stack. A rejection retires the arguments, with no managed key. On
-success the same noncollecting allocation leaf initializes a normal
-object and the child receives the original boolean at its SSA definition.
-A reservation miss still runs the factory at its original PC and calls
-the consumer with no proof. No completed effect is replayed. The
-[contract](spec/jit.md) preserves the public adapter, ordinary route,
-observable entry sequence and cancellation polls. No KBC, interpreter
-or LLVM change. Only the linked image owns the decision. LA owns
-additional LLVM lowering. Keep the ordinary direct route with expansion
-off and for nonadjacent producers, wider groups or observable predicates.
+On rejection the evaluated inputs suffice. Run the bypass polls before
+committing the result. The other arm keeps the original producer and
+consumer with standard admission and exact failure coordinates. A
+reservation miss needs only the original allocation path. No completed
+effect can replay. The [contract](spec/jit.md) preserves the physical
+fallback, ordinary call selection and cancellation. The same mechanism
+handles multiple positions without extending a
+target signature. A shared object, an unproved layout or a possibly
+observable predicate keeps the ordinary call. P0-4 evidence is in the
+[active plan](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation).
+The following measurements describe the earlier implementation.
 
 **Evidence.** Apple M1 Max, arm64 macOS 26.6.2, Rust 1.100.0,
 Cranelift 0.137.1. Release `kagari-bench` with `jit-call-controls`,

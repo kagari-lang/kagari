@@ -6,6 +6,7 @@ license.workspace = true
 
 [features]
 default = []
+jit-call-controls = []
 cancellation = ["kagari-exec/cancellation"]
 
 [dependencies]

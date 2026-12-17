@@ -1,7 +1,6 @@
 //! Short, non-collecting accesses to admitted Runtime banks.
 //! Never retain a bank base or interior pointer across a stateful callback.
 mod enumeration;
-mod substitute;
 
 use std::mem::offset_of;
 
@@ -22,7 +21,7 @@ use kagari_exec::{
     numeric_exec::payload::operation::FloatType,
 };
 
-use super::{BodyLowering, Captures, Exit, Expansion, Guard, Root, abi};
+use super::{BodyLowering, Captures, Exit, Guard, Root, abi};
 use crate::{
     internal_error,
     jit::compact::banks::{bank_word, offset},
@@ -46,7 +45,7 @@ impl BodyLowering<'_> {
         let count = self.builder.declare_var(types::I64);
         self.builder.def_var(count, length);
         let slot = self.flow.root(root)?;
-        if self.region.is_some() || self.array_lengths.insert(slot, count).is_some() {
+        if self.array_lengths.insert(slot, count).is_some() {
             return Err(internal_error("invalid Compact array binding"));
         }
         Ok(())
@@ -104,7 +103,6 @@ impl BodyLowering<'_> {
         inputs: [Option<ScalarGroup<u32>>; 2],
         output: Option<ScalarGroup<u32>>,
     ) -> Result<(), BackendCompileError> {
-        debug_assert!(self.region.is_none());
         self.publish_roots(pc)?;
         self.effect_inputs(inputs)?;
         let signature = self.site_callback();
@@ -157,7 +155,7 @@ impl BodyLowering<'_> {
     }
 
     fn private_roots(&self) -> bool {
-        self.region.is_some() || self.root_base.is_none()
+        self.root_base.is_none()
     }
 
     pub(super) fn load_root_at(&mut self, src: u32) -> Result<ir::Value, BackendCompileError> {
@@ -165,7 +163,6 @@ impl BodyLowering<'_> {
             Some(&Root::Capture(base)) => return bank_word(&mut self.builder, base, src),
             Some(&Root::Input(value)) => return Ok(value),
             Some(&Root::Local(var)) => return Ok(self.builder.use_var(var)),
-            Some(Root::Fields(_)) => return Err(internal_error("escaped scalarized object")),
             Some(Root::Bank) | None => {}
         }
         if self.private_roots() {
@@ -194,18 +191,8 @@ impl BodyLowering<'_> {
     }
 
     fn store_root_at(&mut self, dst: u32, value: ir::Value) -> Result<(), BackendCompileError> {
-        if matches!(self.root_bindings.get(dst as usize), Some(Root::Fields(_))) {
-            return Err(internal_error("overwritten scalarized object"));
-        }
         if let Some(&Root::Local(var)) = self.root_bindings.get(dst as usize) {
             self.builder.def_var(var, value);
-            if self.region.is_some() {
-                // The same typed parameter may now name a different fixed array.
-                if let Some(&count) = self.array_lengths.get(&dst) {
-                    let length = self.physical_length(value);
-                    self.builder.def_var(count, length);
-                }
-            }
             return Ok(());
         }
         if self.private_roots() {
@@ -333,19 +320,8 @@ impl BodyLowering<'_> {
         Ok(self.pack_scalar(ty, value))
     }
 
-    fn field_load(&mut self, shape: FieldShape, ptr: ir::Value, offset: i32) -> ir::Value {
-        if matches!(shape, FieldShape::Variant(_)) {
-            return self.payload_load(types::I64, ptr, offset);
-        }
-        let value = self
-            .builder
-            .ins()
-            .load(types::I64, MemFlagsData::trusted(), ptr, offset);
-        if shape.stable() {
-            value
-        } else {
-            self.forward_payload(value, ptr, offset)
-        }
+    fn field_load(&mut self, ptr: ir::Value, offset: i32) -> ir::Value {
+        self.payload_load(types::I64, ptr, offset)
     }
 
     pub(super) fn field(
@@ -363,34 +339,10 @@ impl BodyLowering<'_> {
         if let Transfer::ReadGroup(words) | Transfer::WriteGroup(words) = transfer {
             self.flow.group_types(words)?;
         }
-        if let Some(group) = self.field_group(receiver)? {
-            let var = self.fields[group][index as usize];
-            return match transfer {
-                Transfer::ReadRoot(dst) => {
-                    let value = self.builder.use_var(var);
-                    self.store_root(dst, value)
-                }
-                Transfer::ReadScalar(dst) => {
-                    let bits = self.builder.use_var(var);
-                    self.write_bits(dst, bits)
-                }
-                Transfer::WriteScalar(src) => {
-                    let bits = self.read_bits(src)?;
-                    self.builder.def_var(var, bits);
-                    Ok(())
-                }
-                Transfer::WriteRoot(_) => {
-                    Err(internal_error("unexpected scalarized reference store"))
-                }
-                Transfer::ReadGroup(_) | Transfer::WriteGroup(_) => {
-                    Err(internal_error("grouped transfer on a scalarized field"))
-                }
-            };
-        }
         let offset = heap::HEADER + 8 * index;
         let ptr = self.load_root(receiver)?;
-        let selected = matches!(layout.shape, FieldShape::Variant(_))
-            && self.operation_plan().summary.guards.selected(pc);
+        let selected =
+            matches!(layout.shape, FieldShape::Variant(_)) && self.plan.summary.guards.selected(pc);
         let miss = if selected {
             None
         } else {
@@ -402,14 +354,14 @@ impl BodyLowering<'_> {
                 self.payload_store(ptr, offset, child);
             }
             Transfer::ReadRoot(dst) => {
-                let value = self.field_load(layout.shape, ptr, offset);
+                let value = self.field_load(ptr, offset);
                 self.store_root(dst, value)?;
             }
             Transfer::ReadScalar(dst) => {
                 let bits = if selected && layout.refs == 0 && layout.scalars == 1 {
                     self.selected_scalar(ptr, offset)
                 } else {
-                    self.field_load(layout.shape, ptr, offset)
+                    self.field_load(ptr, offset)
                 };
                 self.write_bits(dst, bits)?;
             }
@@ -419,7 +371,7 @@ impl BodyLowering<'_> {
             }
             Transfer::ReadGroup(words) => {
                 for (i, &dst) in words.as_slice().iter().enumerate() {
-                    let bits = self.field_load(layout.shape, ptr, offset + 8 * i as i32);
+                    let bits = self.field_load(ptr, offset + 8 * i as i32);
                     self.write_bits(dst, bits)?;
                 }
             }
@@ -494,10 +446,6 @@ impl BodyLowering<'_> {
     }
 }
 
-fn displacement(layout: FieldLayout, transfer: Transfer) -> Result<i32, BackendCompileError> {
-    Ok(heap::HEADER + 8 * field_index(layout, transfer)?)
-}
-
 fn field_index(layout: FieldLayout, transfer: Transfer) -> Result<i32, BackendCompileError> {
     layout
         .word(transfer)
@@ -529,7 +477,7 @@ impl BodyLowering<'_> {
         let position = self.read_bits(index)?;
         let home = self.flow.root(receiver)?;
         let ptr = self.load_root_at(home)?;
-        let bounds = self.operation_plan().summary.guards.bounds(pc);
+        let bounds = self.plan.summary.guards.bounds(pc);
         if bounds != ArrayBounds::InRange {
             let length = if let ArrayBounds::Exact(n) = bounds {
                 self.builder.ins().iconst(types::I64, i64::from(n))
@@ -540,7 +488,7 @@ impl BodyLowering<'_> {
             };
             // Projected reference writes exclude Host and tuple carriers.
             // The original effect retains their storage check and fault order.
-            self.check_index(position, length, self.guard_exit(pc))?;
+            self.check_index(position, length, Exit::Trap(pc))?;
         }
         let kind = storage.physical();
         let base = self.element_address(ptr, position, kind);
@@ -606,7 +554,7 @@ impl BodyLowering<'_> {
             .builder
             .ins()
             .load(types::I64, MemFlagsData::new().with_notrap(), base, 0);
-        let bits = self.forward_payload(raw, base, 0);
+        let bits = raw;
         let byte = self.payload_load(types::I8, base, 8);
         if let Some(exit) = vacancy {
             self.check_occupied(byte, exit)?;
@@ -628,7 +576,7 @@ impl BodyLowering<'_> {
         let expected = GroupLayout::Enum(layout)
             .types()
             .map(builtin_representation);
-        if self.flow.group_types(ScalarGroup::Two(ids))? != expected.as_slice() {
+        if self.flow.group_types(ScalarGroup::Two(ids))? != expected {
             return Err(internal_error("invalid wide array group"));
         }
         Ok(())
@@ -731,7 +679,7 @@ impl BodyLowering<'_> {
             InstalledOp::ReadWide(ids) => JitSlot::Group(ScalarGroup::Two(ids), None),
             _ => JitSlot::Empty,
         };
-        if !guarded && self.plan.expansion == Expansion::None {
+        if !guarded && !self.plan.installed {
             // A general entry cannot assume the installed operation.
             self.prepare_outgoing()?;
             return self.replay(pc, args, result, false, self.cancel);
@@ -755,14 +703,14 @@ impl BodyLowering<'_> {
         }
         let miss = guarded.then(|| self.miss_block());
         if let Some(miss) = miss
-            && self.plan.expansion == Expansion::None
+            && !self.plan.installed
         {
             self.require_current(miss)?;
         }
         if let InstalledOp::NativeLeaf { slot, dst } = kind {
             self.native_leaf(slot, dst, args, miss.expect("leaf can miss"))?;
         } else {
-            let exit = miss.map_or_else(|| self.guard_exit(pc), Exit::Miss);
+            let exit = miss.map_or_else(|| Exit::Trap(pc), Exit::Miss);
             self.installed_element(pc, kind, args, exit)?;
         }
         self.retire_staged()?;
@@ -817,7 +765,6 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         let receiver = u32::from(args.ref_base);
         // This noncollecting borrow keeps all SSA inputs live on a miss.
-        debug_assert!(self.region.is_none());
         let leaf = self.header_word(self.vmctx, offset_of!(JitVmCtx, native_leaf));
         let enabled = self.builder.ins().icmp_imm_u(IntCC::NotEqual, leaf, 0);
         self.require(enabled, miss);
@@ -857,7 +804,7 @@ impl BodyLowering<'_> {
         let home = self.root_input_home(args, 0)?;
         let ptr = self.load_root_at(home)?;
         let position = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
-        if !self.operation_plan().summary.guards.in_range(pc) {
+        if !self.plan.summary.guards.in_range(pc) {
             let length = if let Some(&count) = self.array_lengths.get(&home) {
                 self.builder.use_var(count)
             } else {

@@ -47,16 +47,12 @@ fn classify(op: &Op) -> Effect {
             ..
         } => Words::field(layout, transfer),
         Op::Direct(ref call) if call.captures.is_none() => return Effect::Current(call.target),
-        Op::Inline(ref site) if let CallTarget::Current(target) = site.target => {
-            return Effect::Current(target as usize);
-        }
         Op::Call(site) if let CallTarget::Current(target) = site.target => {
             return Effect::Current(target as usize);
         }
         Op::StaticRoot { .. }
         | Op::Effect { .. }
         | Op::Direct(_)
-        | Op::Inline(_)
         | Op::Call(_)
         | Op::Dispatch(_)
         | Op::Primitive {
@@ -67,6 +63,9 @@ fn classify(op: &Op) -> Effect {
         Op::Array { .. }
         | Op::Field { .. }
         | Op::CopyRoot { .. }
+        | Op::Poll { .. }
+        | Op::ReleaseWindow
+        | Op::FrameFits { .. }
         | Op::ClearRoot { .. }
         | Op::StageRoot { .. }
         | Op::Copy { .. }

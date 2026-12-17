@@ -86,7 +86,10 @@ impl<'a> Function<'a> {
                 for (dst, inputs) in join.columns() {
                     check_cancel(cancel)?;
                     match body.ssa.homes.get(dst as usize) {
-                        Some(Home::Root(_)) if convention == Convention::Entry => {
+                        Some(Home::Local(_)) | Some(Home::Root(_))
+                            if convention == Convention::Entry
+                                || matches!(body.ssa.homes[dst as usize], Home::Local(_)) =>
+                        {
                             write!(f.ir, "  %v{dst} = phi ptr ").unwrap();
                         }
                         // A published path wrote the common home. Outgoing
@@ -144,11 +147,8 @@ impl<'a> Function<'a> {
     }
 
     fn carrier(&self, id: u32) -> Result<ValueType, BackendCompileError> {
-        let home = self.scalar_home(id)?;
         self.body
-            .slots
-            .get(home as usize)
-            .copied()
+            .value_type(id)
             .ok_or_else(|| invalid("missing scalar slot"))
     }
 

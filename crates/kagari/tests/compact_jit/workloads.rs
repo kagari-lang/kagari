@@ -1,10 +1,9 @@
-use super::{counted_entries, release_lowering, warm_inline_call};
+use super::{EXECUTION_CANCELLATION, counted_entries, release_lowering, warm_inline_call};
 use kagari::engine::{
     source::{prepare, standard},
     with_jit,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_source::source::SourceFile;
 use kagari_stdlib::io;
 
@@ -40,19 +39,21 @@ fn benchmark_observation_preserves_native_call_routes() {
             .unwrap_or_else(|error| panic!("link {name}: {error}"));
         if name != "fibonacci" {
             // The loop can expand even before a child has grown Scratch.
-            // Polled loops need a real call, but each mix still expands.
             let mut cold = program.runtime(Default::default());
             assert_eq!(
                 cold.run_entry(&cancel).unwrap().scalar::<i32>(),
                 Some(expected),
                 "{name}"
             );
-            assert_eq!(
-                cold.jit_entries(),
-                if EXECUTION_CANCELLATION { 2 } else { 1 },
-                "{name}"
-            );
+            assert_eq!(cold.jit_entries(), 1, "{name}");
         }
+        let mut baseline = program.runtime(Default::default());
+        baseline.set_public_jit_entries(true);
+        assert_eq!(
+            baseline.run_entry(&cancel).unwrap().scalar::<i32>(),
+            Some(expected)
+        );
+        assert_eq!(baseline.jit_entries(), entries);
         let mut actor = program.runtime(Default::default());
         actor.start_backend_observation();
         let result = actor
@@ -66,10 +67,11 @@ fn benchmark_observation_preserves_native_call_routes() {
             Some(expected)
         );
         assert_eq!(actor.jit_entries(), control.jit_entries(), "{name}");
+        // The first run may grow scratch. Observation and its control must
+        // enter the same number of physical bodies, with no interpretation.
         let transfers = match (name, EXECUTION_CANCELLATION) {
-            ("fibonacci", true) => entries,
-            ("fibonacci", false) => 2,
-            (_, true) => 2,
+            ("fibonacci", false) => 16,
+            ("fibonacci", true) => 22,
             _ => 1,
         };
         let counts = actor.take_backend_observation().unwrap();
@@ -81,21 +83,16 @@ fn benchmark_observation_preserves_native_call_routes() {
             let before = actor.jit_entries();
             let result = actor.run_entry(&cancel).unwrap();
             assert_eq!(result.scalar::<i32>(), Some(expected));
-            // Main, the first fib and sixteen calls at depth four.
-            let warm_entries = if EXECUTION_CANCELLATION {
-                entries
-            } else {
-                counted_entries(1, 2 + 16)
-            };
+            // Main and fib(8), then 8 visits at depth 3 and 12 at depth 6.
+            let warm_entries = counted_entries(1, 22);
             assert_eq!(actor.jit_entries() - before, warm_entries, "{name}");
         }
         if name == "calls" {
             let before = actor.jit_entries();
             let result = actor.run_entry(&cancel).unwrap();
             assert_eq!(result.scalar::<i32>(), Some(expected));
-            // The warmed main expands run and its mix calls. With cancellation
-            // run keeps its loop polls and mix retains its inline call poll.
-            let physical = if EXECUTION_CANCELLATION { 2 } else { 1 };
+            // The warmed main expands run and the nested mix calls.
+            let physical = 1;
             assert_eq!(actor.jit_entries() - before, physical, "{name}");
         }
     }

@@ -2,11 +2,11 @@ use super::source::{function_index, mir_with_level, replace};
 use crate::bytecode::compact_emit::{emit, emit_with_level};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    verify::{VerifiedCompactProgram, VerifyError, inline::InlineTarget},
+    verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot},
 };
-use kagari_exec::{ids::FunctionRef, inline::ScalarExpr};
+use kagari_exec::ids::FunctionRef;
 use kagari_mir::passes::OptLevel;
 
 const FIELD_WRITES: &str = include_str!("../../../../tests/fixtures/compact-field-writes.kgr");
@@ -24,15 +24,20 @@ fn source_field_writes_follow_the_rhs_and_commit_to_the_current_child() {
         if level == OptLevel::Release {
             let getter = FunctionRef::new(function_index(functions, "read_hidden"));
             let caller = FunctionRef::new(function_index(functions, "through_getter"));
-            let Some(InlineTarget::Scalar {
-                value: ScalarExpr::Field { ordinal },
-                ..
-            }) = verified.inline_target(getter)
-            else {
-                panic!("the private read must stay with its declaring body");
-            };
-            let read = verified.instructions(getter).unwrap()[usize::from(*ordinal)];
-            assert_eq!(read.opcode, Opcode::GetStructFieldScalar);
+            assert!(
+                verified
+                    .instructions(getter)
+                    .unwrap()
+                    .iter()
+                    .any(|op| op.opcode == Opcode::GetStructFieldScalar)
+            );
+            assert!(
+                !verified
+                    .instructions(caller)
+                    .unwrap()
+                    .iter()
+                    .any(|op| op.opcode == Opcode::GetStructFieldScalar)
+            );
             assert!(verified.instructions(caller).unwrap().iter().any(|op|
                 matches!(op.operands,Operands::CallDirect{target,..} if target as usize==getter.index())));
         }

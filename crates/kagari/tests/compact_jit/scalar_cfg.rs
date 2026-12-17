@@ -1,6 +1,4 @@
-use super::{
-    EXECUTION_CANCELLATION, compile, function_ref, instructions, opcode_pc, release_lowering,
-};
+use super::{compile, function_ref, instructions, opcode_pc, release_lowering};
 use kagari::{
     Runtime,
     engine::{
@@ -11,10 +9,7 @@ use kagari::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    artifact::CompactArtifact,
-    native::jit::{self, CallPolicy},
-    verify::VerifiedCompactProgram,
-    word::Opcode,
+    artifact::CompactArtifact, native::jit, verify::VerifiedCompactProgram, word::Opcode,
 };
 use kagari_codegen::compact::guards::Guards;
 #[cfg(all(feature = "aot-build", target_pointer_width = "64"))]
@@ -146,18 +141,12 @@ fn source_free_checked_add_follows_the_guarded_value() {
         compile("memory:///checked-ranges.kgr", source, &cancel),
         &cancel,
     );
-    let image = jit::project_image(&product, CallPolicy::Inline, &cancel).unwrap();
+    let image = jit::project_image(&product, &cancel).unwrap();
     let names = ["bare", "cold", "nested", "changed", "remember"];
     #[cfg(all(feature = "aot-build", target_pointer_width = "64"))]
     {
         let checked = names.map(|name| {
-            let body = jit::project(
-                &product,
-                function_ref(&product, name),
-                CallPolicy::Canonical,
-                &cancel,
-            )
-            .unwrap();
+            let body = jit::project(&product, function_ref(&product, name), &cancel).unwrap();
             let module = emit_ir(&[body], Unsupported::Reject, &cancel).unwrap();
             assert_eq!(module.selected, [true]);
             module.ir.contains("@llvm.uadd.with.overflow.i64")
@@ -240,14 +229,9 @@ fn source_free_wrapping_keeps_exact_width_and_independent_scalar_traps() {
     };
     let product = load(INTEGERS);
     // The offline producer has no source settings and uses canonical calls.
-    let offline = jit::project(
-        &product,
-        function_ref(&product, "mul_wide"),
-        CallPolicy::Canonical,
-        &cancel,
-    )
-    .unwrap()
-    .unwrap();
+    let offline = jit::project(&product, function_ref(&product, "mul_wide"), &cancel)
+        .unwrap()
+        .unwrap();
     assert_eq!(offline.overflow, OverflowPolicy::Wrapping);
     let mut backends = Backends::link(product, cancel.clone());
     backends.returns("add_byte", (u8::MAX, 1u8), 0u8);
@@ -576,10 +560,7 @@ fn dense_signed_columns_share_a_join_across_real_and_expanded_calls() {
     assert_eq!((seen.jit, seen.interpreted), (3, 0));
     let before = actor.jit_entries();
     assert_eq!(actor.call(both, (64,)).unwrap(), (255 + 64) ^ (70000 + 64));
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 3 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, 1);
     let error = actor.call(both, (i32::MAX,)).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
     let at = error.location().unwrap();
@@ -651,8 +632,7 @@ fn scalar_cfg_reaches_switch_arms_returns_and_loop_exits() {
     );
 
     // The selector and the fused step both cross real call boundaries.
-    // An expanded step must retry the callee instead of using its PC
-    // to report a fault in the caller.
+    // An expanded step must still report a fault in the callee.
     let (program, actor) = &mut backends.native;
     let selected = program.bind::<(i32, i32), i32>("selected_count").unwrap();
     actor.set_public_jit_entries(true);
@@ -663,10 +643,7 @@ fn scalar_cfg_reaches_switch_arms_returns_and_loop_exits() {
     assert_eq!((entries.interpreted, entries.jit), (0, 3));
     let before = actor.jit_entries();
     assert_eq!(actor.call(selected, (7, 18)).unwrap(), 2);
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 3 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, 1);
 
     let error = actor.call(selected, (7, i32::MAX - 2)).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);

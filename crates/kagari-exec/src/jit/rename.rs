@@ -2,8 +2,8 @@
 //! can also carry already evaluated inputs or callee parameter indices.
 
 use super::{
-    CallTarget, DirectCall, EnumOp, InlineArgs, InlineBody, InstalledOp, JitInstruction, JitSlot,
-    Prefix, ScalarCondition, ScalarOperand, ScalarTerminator, Transfer,
+    CallTarget, DirectCall, EnumOp, InstalledOp, JitInstruction, JitSlot, ScalarCondition,
+    ScalarOperand, ScalarTerminator, Transfer,
 };
 
 pub trait Rename {
@@ -94,33 +94,11 @@ fn direct(site: &mut DirectCall, names: &mut impl Rename) {
     }
 }
 
-fn inline(body: &mut InlineBody, args: &mut InlineArgs, names: &mut impl Rename) {
-    if let InlineArgs::Banks(args) = args {
-        match &mut args.prefix {
-            Prefix::None => {}
-            Prefix::Closure { receiver, .. } | Prefix::Interface { receiver, .. } => {
-                names.root(receiver)
-            }
-        }
-    }
-    match body {
-        InlineBody::Scalar { result, .. } => names.write(result),
-        // A setter indexes the callee's arguments. A getter names
-        // the caller's result directly.
-        InlineBody::Field { transfer, .. } => match transfer {
-            Transfer::ReadScalar(dst) => names.write(dst),
-            Transfer::ReadRoot(dst) => names.write_root(dst),
-            Transfer::WriteScalar(_) | Transfer::WriteRoot(_) => {}
-            Transfer::ReadGroup(_) | Transfer::WriteGroup(_) => {
-                unreachable!("grouped access cannot be an inline summary")
-            }
-        },
-    }
-}
-
 pub fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
     match op {
-        JitInstruction::Constant { dst, .. } => names.write(dst),
+        JitInstruction::Constant { dst, .. } | JitInstruction::FrameFits { dst, .. } => {
+            names.write(dst)
+        }
         JitInstruction::Equal {
             left, right, dst, ..
         } => {
@@ -209,10 +187,7 @@ pub fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
                 }
             }
         }
-        JitInstruction::Inline(site) => {
-            target(&mut site.target, names);
-            inline(&mut site.body, &mut site.args, names);
-        }
+        JitInstruction::Poll { .. } | JitInstruction::ReleaseWindow => {}
         JitInstruction::Primitive { kind, .. } => match kind {
             InstalledOp::Intrinsic(_, dst) | InstalledOp::ReadScalar(_, dst) => names.write(dst),
             InstalledOp::ReadWide(words) => {

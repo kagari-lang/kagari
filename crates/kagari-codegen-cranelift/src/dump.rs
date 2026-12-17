@@ -48,10 +48,6 @@ impl<'a> Recording<'a> {
         })
     }
 
-    pub(crate) fn enabled(&self) -> bool {
-        self.dir.is_some()
-    }
-
     pub(crate) fn body(
         &self,
         wire: usize,

@@ -1,15 +1,15 @@
 //! Project sealed Compact bodies into the synchronous JIT contract.
 
+mod calls;
 mod dispatch;
 mod groups;
 mod iteration;
 mod managed;
-mod substitute;
 
 #[cfg(test)]
 mod tests;
 
-use self::{managed::Layouts, substitute::EXPANSION_LIMIT};
+use self::managed::Layouts;
 use super::{
     check,
     scalar::{ProjectionError, constant},
@@ -18,7 +18,7 @@ use super::{
 use crate::{
     program::{CompactFunction, SwitchTable, TypedConstant},
     verify::{
-        SelfTailCall, Supplier, VerifiedCompactProgram,
+        SelfTailCall, VerifiedCompactProgram,
         flow::VerifiedFlow,
         groups::{Action, Groups},
         iteration::Iteration,
@@ -52,22 +52,9 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 use std::collections::{HashMap, VecDeque};
-#[cfg(feature = "jit-call-controls")]
-use std::env;
-
-/// Select the call contract of the consuming backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallPolicy {
-    /// Keep exact candidates and ordinary calls without expanding their bodies.
-    Canonical,
-    /// Emit guarded substitutions with the original call on failure.
-    Inline,
-}
-
 #[derive(Default)]
 struct Targets<'a> {
     closures: HashMap<(&'a [Ty], &'a Ty), Vec<u32>>,
-    interfaces: HashMap<&'a Ty, Vec<Supplier<'a>>>,
 }
 
 const DISPATCH_LIMIT: usize = 8;
@@ -76,13 +63,12 @@ const DISPATCH_LIMIT: usize = 8;
 /// so a truncated set can never prove a substitution.
 pub fn project_image(
     program: &VerifiedCompactProgram,
-    calls: CallPolicy,
     cancel: &CancellationToken,
 ) -> Result<Vec<Option<JitBody>>, ProjectionError> {
     check(cancel)?;
     let functions = &program.program().functions;
     let mut targets = Targets::default();
-    if calls == CallPolicy::Inline && !EXECUTION_CANCELLATION {
+    if !EXECUTION_CANCELLATION {
         for (id, f) in functions.iter().enumerate() {
             check(cancel)?;
             if !f.is_async && program.closure_entry(FunctionRef::new(id)).is_some() {
@@ -93,28 +79,9 @@ pub fn project_image(
                 }
             }
         }
-        for supplier in program.suppliers() {
-            check(cancel)?;
-            let Some(supplier) = supplier else { continue };
-            let group = targets
-                .interfaces
-                .entry(&supplier.abi.interface)
-                .or_default();
-            if group.len() <= DISPATCH_LIMIT {
-                group.push(supplier);
-            }
-        }
     }
-    // Disable summary substitution only after indexing dynamic targets.
-    // The ordinary image still receives its guarded machine candidates.
-    #[cfg(feature = "jit-call-controls")]
-    let calls = if env::var_os("KAGARI_JIT_NO_SUMMARY").is_some() {
-        CallPolicy::Canonical
-    } else {
-        calls
-    };
     let mut image = (0..program.body_count())
-        .map(|index| project_with(program, FunctionRef::new(index), calls, &targets, cancel))
+        .map(|index| project(program, FunctionRef::new(index), cancel))
         .collect::<Result<Vec<_>, _>>()?;
     if !targets.closures.is_empty() {
         dispatch::specialize(program, &mut image, &targets, cancel)?;
@@ -141,34 +108,6 @@ pub fn project_image(
 pub fn project(
     program: &VerifiedCompactProgram,
     id: FunctionRef,
-    calls: CallPolicy,
-    cancel: &CancellationToken,
-) -> Result<Option<JitBody>, ProjectionError> {
-    project_with(program, id, calls, &Targets::default(), cancel)
-}
-
-// Stable across publication, including when a new application first
-// takes the address of an existing method. The verifier requires an
-// authored impl method or an intrinsic bridge at each script ordinal.
-fn scalar_receiver(function: &CompactFunction) -> bool {
-    let id = &function.identity;
-    let method = match id.generated.as_deref() {
-        None => id.declaration.kind() == Some(DefinitionKind::Method),
-        Some(entry) => matches!(entry, GeneratedEntry::BridgeWrapper(_)),
-    };
-    method
-        && function
-            .signature
-            .params
-            .first()
-            .is_some_and(|ty| !ty.is_never() && SlotBank::for_value(ty) == SlotBank::Scalar)
-}
-
-fn project_with(
-    program: &VerifiedCompactProgram,
-    id: FunctionRef,
-    calls: CallPolicy,
-    targets: &Targets<'_>,
     cancel: &CancellationToken,
 ) -> Result<Option<JitBody>, ProjectionError> {
     check(cancel)?;
@@ -210,8 +149,6 @@ fn project_with(
         flow,
         groups,
         iteration,
-        targets,
-        calls,
         managed: Layouts::new(program, owner, function),
         program,
         code,
@@ -219,7 +156,6 @@ fn project_with(
         function,
         self_tail_calls: program.self_tail_calls(id).ok_or_else(invalid)?,
         slots: &slots,
-        has_roots: !function.refs.is_empty() || function.max_out_refs != 0,
         id,
         cancel,
     };
@@ -300,16 +236,13 @@ struct Projection<'a> {
     flow: &'a VerifiedFlow,
     groups: Option<&'a Groups>,
     iteration: Option<&'a Iteration>,
-    targets: &'a Targets<'a>,
     managed: Layouts<'a>,
-    calls: CallPolicy,
     program: &'a VerifiedCompactProgram,
     code: &'a [DecodedInstruction],
     constants: &'a [TypedConstant],
     function: &'a CompactFunction,
     self_tail_calls: &'a [SelfTailCall],
     slots: &'a [ValueType],
-    has_roots: bool,
     id: FunctionRef,
     cancel: &'a CancellationToken,
 }
@@ -340,7 +273,6 @@ impl Projection<'_> {
         };
         starts.include(0);
         let mut blocks = Vec::new();
-        let mut budget = EXPANSION_LIMIT;
         while let Some(item) = starts.pending.pop_front() {
             check(self.cancel)?;
             self.definitions.enter(blocks.len());
@@ -447,7 +379,7 @@ impl Projection<'_> {
                     return Ok(None);
                 };
                 if let JitInstruction::Call(call) = projected {
-                    projected = self.plan_call(index, call, &mut budget);
+                    projected = self.plan_call(index, call);
                 }
                 self.definitions.instruction(&mut projected);
                 let binding = self.binding(instruction.start_pc, &projected);
@@ -864,6 +796,7 @@ impl Projection<'_> {
                 };
                 call(CallTarget::Interface {
                     receiver,
+                    implementation: None,
                     ancestor,
                     method: self.function.interface_calls[contract as usize].method_slot,
                 })
@@ -969,4 +902,21 @@ fn project_numeric(instruction: DecodedInstruction) -> Option<JitInstruction> {
             RightOperand::Immediate(n) => ScalarOperand::Immediate(n),
         }),
     })
+}
+
+// Stable across publication, including when a new application first
+// takes the address of an existing method. The verifier requires an
+// authored impl method or an intrinsic bridge at each script ordinal.
+fn scalar_receiver(function: &CompactFunction) -> bool {
+    let id = &function.identity;
+    let method = match id.generated.as_deref() {
+        None => id.declaration.kind() == Some(DefinitionKind::Method),
+        Some(entry) => matches!(entry, GeneratedEntry::BridgeWrapper(_)),
+    };
+    method
+        && function
+            .signature
+            .params
+            .first()
+            .is_some_and(|ty| !ty.is_never() && SlotBank::for_value(ty) == SlotBank::Scalar)
 }

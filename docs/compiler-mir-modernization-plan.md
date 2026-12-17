@@ -500,21 +500,12 @@ No new exemptions or public API. Full suites remain CI work.
 
 ### OC03–OC04 Current-image substitution
 
-**Decision.** Keep one serializable program and the current 12-byte
-linked records. Derive [one bounded expression](../crates/kagari-bytecode/src/verify/inline.rs)
-for each eligible target **after** checking the original instructions,
-origins, dependencies, capture layouts and reload evidence. It cannot
-be supplied by the artifact. Share the [expression](../crates/kagari-exec/src/inline.rs)
-with both engines, including parameter mapping and checked-operation
-identity. The verified product indexes it by wire function. A VM target
-retains it with its own prepared operations. JIT consumes it before
-relocation and owns only the resulting code with the same lease.
-A new product independently derives all proofs. Adoption cannot occur
-halfway through a synchronous activation. A retained frame never uses
-its own proof for a replaceable edge, even if the old slot still exists.
-A newly entered current callee can use its own proofs. No mutable cache
-or separately retired reference. Retaining an exact frame still pins its
-code, providers, literals and types. See [publication](simplified-hot-reload-design.md#publication-and-adoption).
+**Historical evidence.** [NA05-C P0-4](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation)
+retired the sealed scalar expressions and VM evaluator reviewed here.
+The VM executes ordinary prepared calls. A [native graph](../crates/kagari-codegen/src/compact/graph/inline.rs)
+owns expansion for its compilation, with different entries when the
+binding can change. Retaining an exact frame still pins its code,
+providers, literals and types. See [publication](simplified-hot-reload-design.md#publication-and-adoption).
 
 **Scope.** Four bottom-up sweeps with cancellation per function, at most
 16 operations and 16 scalar lanes per candidate, no unbounded traversal.

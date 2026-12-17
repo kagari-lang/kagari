@@ -1,7 +1,9 @@
 //! Compilation-local SSA. A transaction owns all instruction, CFG, operand
 //! and join edits. No mutable view escapes into the projection or a backend.
 mod check;
+mod escape;
 pub(super) mod flow;
+mod inline;
 mod memory;
 pub(super) mod values;
 
@@ -11,7 +13,7 @@ use crate::diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosti
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
-    jit::{InlineArgs, JitBlock, JitBody, JitInstruction, JumpKind, PollSite, ScalarTerminator},
+    jit::{JitBlock, JitBody, JitInstruction, JumpKind, PollSite, ScalarTerminator},
 };
 use std::{collections::BTreeMap, mem::size_of, sync::Arc};
 
@@ -32,7 +34,7 @@ impl Default for OptConfig {
         Self {
             edge_facts: 24,
             growth: 256,
-            inline_depth: 3,
+            inline_depth: 4,
             analysis_steps: 2_000_000,
             temporary_bytes: 64 << 20,
         }
@@ -54,7 +56,7 @@ impl Poll {
             JitInstruction::Call(call) => call.pc as usize,
             JitInstruction::Direct(call) => call.pc,
             JitInstruction::Dispatch(group) => group.call.pc as usize,
-            JitInstruction::Inline(call) => call.pc as usize,
+            JitInstruction::Poll { pc } => *pc,
             _ => return None,
         }))
     }
@@ -86,7 +88,7 @@ pub fn origin(op: &JitInstruction) -> Option<usize> {
         JitInstruction::Direct(site) => site.pc,
         JitInstruction::Dispatch(group) => group.call.pc as usize,
         JitInstruction::Call(site) => site.pc as usize,
-        JitInstruction::Inline(site) => site.pc as usize,
+        JitInstruction::Poll { pc } => *pc,
         JitInstruction::Allocate(plan) => plan.site.pc as usize,
         JitInstruction::Construct(site) => site.pc as usize,
         JitInstruction::Effect { pc, .. } => *pc as usize,
@@ -100,7 +102,9 @@ pub fn origin(op: &JitInstruction) -> Option<usize> {
         | JitInstruction::ArrayRepeat { pc, .. }
         | JitInstruction::Concat { pc, .. }
         | JitInstruction::Numeric { pc, .. } => *pc,
-        JitInstruction::StageRoot { .. }
+        JitInstruction::FrameFits { pc, .. } => *pc,
+        JitInstruction::ReleaseWindow
+        | JitInstruction::StageRoot { .. }
         | JitInstruction::BindArrayLength { .. }
         | JitInstruction::Copy { .. }
         | JitInstruction::CopyRoot { .. }
@@ -202,15 +206,23 @@ fn footprint(body: &JitBody) -> (usize, usize) {
         + body.ssa.operands.len()
         + body.slots.len()
         + body.refs.len()
-        + body.ssa.joins.len();
+        + body.ssa.joins.len()
+        + body.ssa.working.scopes.len()
+        + body.ssa.working.roots.len();
     let mut bytes = body.blocks.capacity() * size_of::<JitBlock>()
         + body.ssa.homes.len() * 32
         + size_of_val(&*body.ssa.operands)
         + body.slots.capacity() * size_of::<ValueType>()
         + size_of_val(&*body.refs)
-        + size_of_val(&*body.ssa.joins);
+        + size_of_val(&*body.ssa.joins)
+        + size_of_val(body.ssa.working.scopes.as_slice())
+        + size_of_val(body.ssa.working.roots.as_slice());
     if let Some(roots) = &body.ssa.local_roots {
         bytes += size_of_val(&*roots.usage);
+    }
+    for fragment in &body.ssa.working.fragments {
+        units += fragment.blocks.len() + 1;
+        bytes += size_of_val(fragment) + size_of_val(fragment.blocks.as_slice());
     }
     for block in &body.blocks {
         units += block.instructions.len() + block.terminator.successors().count();
@@ -223,14 +235,6 @@ fn footprint(body: &JitBody) -> (usize, usize) {
                 JitInstruction::Dispatch(group) => {
                     units += group.arms.len();
                     size_of_val(&**group) + size_of_val(&*group.arms)
-                }
-                JitInstruction::Inline(call) => {
-                    let mut extra = size_of_val(&**call);
-                    if let InlineArgs::Banks(banks) = &call.args {
-                        units += banks.types.len();
-                        extra += size_of_val(&**banks) + size_of_val(&*banks.types);
-                    }
-                    extra
                 }
                 _ => 0,
             };
@@ -291,6 +295,20 @@ impl<'a> Graph<'a> {
             check_cancel(cancel)?;
             let mut budget = Budget::new(config);
             let analysis = if let Some(body) = source {
+                if body.ssa.working != Default::default()
+                    || body.blocks.iter().flat_map(|b| &b.instructions).any(|op| {
+                        matches!(
+                            op,
+                            JitInstruction::FrameFits { .. }
+                                | JitInstruction::ReleaseWindow
+                                | JitInstruction::Poll { .. }
+                        )
+                    })
+                {
+                    return Err(invalid(
+                        "native projection contains compilation-local state",
+                    ));
+                }
                 let (work, bytes) = footprint(body);
                 let result = budget
                     .spend(work, bytes)
@@ -321,6 +339,7 @@ impl<'a> Graph<'a> {
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
         let mut graph = Self::new(input, config, cancel)?;
+        graph.expand(binding, cancel)?;
         graph.memory(binding, cancel)?;
         Ok(graph)
     }
@@ -383,6 +402,9 @@ impl<'a> Graph<'a> {
             &mut candidate,
             self.facts[index].as_ref().expect("present body"),
         );
+        if candidate.ssa.working != body.ssa.working {
+            return Err(invalid("SSA edit changed the checked scope tree"));
+        }
         let (new, size) = footprint(&candidate);
         let growth = new.saturating_sub(old);
         if growth > cost.growth || size.saturating_sub(bytes) > cost.bytes {
@@ -393,6 +415,9 @@ impl<'a> Graph<'a> {
             Err(error) if error.is_unsupported() => return Ok(false),
             Err(error) => return Err(error),
         };
+        if !facts.recoverable(&candidate, index) {
+            return Ok(false);
+        }
         budget.growth -= growth;
         self.bodies[index] = Some(candidate);
         self.facts[index] = Some(facts);

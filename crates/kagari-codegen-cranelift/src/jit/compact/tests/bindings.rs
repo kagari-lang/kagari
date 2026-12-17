@@ -1,124 +1,226 @@
 use super::*;
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_codegen::compact::graph::{Binding, Graph};
 use kagari_exec::{
     heap::{self, ArrayKind},
-    inline::{Input, Right, ScalarExpr, Step},
     jit::{
-        DirectCall, EnumOp, EnumPayload, InlineArgs, InlineBody, InlineCall, InstalledOp,
-        JitInstruction::{Direct, Enum, Inline, Literal, Primitive},
-        TagStorage,
+        DirectCall, EnumOp, EnumPayload, InstalledOp,
+        JitInstruction::{Direct, Enum, Literal, Primitive},
+        JitTrapOrigin, TagStorage,
     },
     layout::storage::{Domain, PackedEnum},
 };
 
+/// Exercise the fused loop a second time without a physical child frame.
+/// Runtime must see both the parent's call and the child's taken edge.
+pub(super) fn check_inlined_edge(callee: JitBody) {
+    let parent = JitBody {
+        ssa: NativeSsa {
+            operands: Box::new([0, 1]),
+            ..scalars(&[0, 1, 0])
+        },
+        outgoing_scalars: 2,
+        blocks: vec![JitBlock {
+            parameters: Default::default(),
+            staged_entry: 0,
+            instructions: vec![Direct(Box::new(DirectCall {
+                slot: None,
+                captures: None,
+                scalar_receiver: false,
+                target: 1,
+                pc: 17,
+                args: CallArgs {
+                    scalars: ScalarSnapshot {
+                        first: 0,
+                        base: 0,
+                        count: 2,
+                    },
+                    ..Default::default()
+                },
+                result: JitSlot::Scalar(2),
+            }))],
+            terminator: Return {
+                pc: 19,
+                value: JitSlot::Scalar(2),
+            },
+        }],
+        ..callee.clone()
+    };
+    let input = [Some(parent), Some(callee)];
+    let graph = Graph::optimized(
+        &input,
+        Default::default(),
+        Binding::Current,
+        &CancellationToken::default(),
+    )
+    .unwrap();
+    let mut owner = host_module();
+    let [entry] = compile(&mut owner, [graph.bodies()[0].clone().unwrap()]);
+    let (status, output, sites) = invoke(entry, &[0, 2], None);
+    assert_eq!((status, output), (JIT_STATUS_OK, 2));
+    if EXECUTION_CANCELLATION {
+        assert_eq!(sites.len(), 2);
+        assert_eq!(sites[0], instruction(17));
+        assert_eq!(
+            PollSite::inlined(sites[1]),
+            Some((
+                PollSite::ForLoopBackEdge(4),
+                Some(JitTrapOrigin {
+                    body: 1,
+                    caller_pc: 17
+                }),
+            ))
+        );
+        assert_eq!(
+            invoke(entry, &[0, 2], Some(sites[1])),
+            (JIT_STATUS_CANCELLED, UNWRITTEN, sites)
+        );
+    } else {
+        assert!(sites.is_empty());
+    }
+}
+
 #[test]
 fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
-    let sum = |result| InlineBody::Scalar {
-        result,
-        value: ScalarExpr::Single(Step::Numeric {
-            op: ScalarOperation::Integer {
-                domain: IntegerType::I32,
-                op: IntegerBinaryOp::Add,
-            },
-            lhs: Input::Param(0),
-            rhs: Some(Right::Input(Input::Param(1))),
-        }),
-    };
-    let site = InlineCall {
-        target: CallTarget::Current(0),
-        pc: 42,
-        args: InlineArgs::Snapshot(ScalarSnapshot {
-            first: 3,
-            base: 3,
-            count: 3,
-        }),
-        depth: 1,
-        body: sum(5),
-    };
-    // The inactive route must still replay a snapshot starting one word later.
-    let larger = InlineCall {
-        pc: 40,
-        args: InlineArgs::Snapshot(ScalarSnapshot {
-            first: 0,
-            base: 4,
-            count: 3,
-        }),
-        body: sum(3),
-        ..site.clone()
-    };
-    let mut owner = host_module();
-    let [entry] = compile(
-        &mut owner,
-        [JitBody {
-            group_result: None,
+    let site = |pc, first, base, result| {
+        Direct(Box::new(DirectCall {
+            slot: None,
+            captures: None,
             scalar_receiver: false,
-            export_leaf: None,
-            // The second branch overwrites slot one before its call.
-            ssa: NativeSsa {
-                applications: Default::default(),
-                local_roots: None,
-                homes: Box::new([0, 1, 2, 0, 1, 0, 0].map(Scalar)),
-                operands: Box::new([0, 1, 2, 0, 4, 2]),
-                joins: Box::new([]),
+            target: 0,
+            pc,
+            args: CallArgs {
+                scalars: ScalarSnapshot {
+                    first,
+                    base,
+                    count: 3,
+                },
+                ..Default::default()
             },
-            overflow: Default::default(),
-            slots: vec![I32; 3],
-            param_count: 3,
-            ref_count: 0,
-            refs: Box::new([]),
-            outgoing_refs: 0,
-            outgoing_scalars: 4,
-            blocks: vec![
-                JitBlock {
-                    parameters: Default::default(),
-                    staged_entry: 0,
-                    instructions: vec![],
-                    terminator: Branch {
-                        condition: LessI32 {
-                            lhs: 2,
-                            rhs: Immediate(1),
+            result: JitSlot::Scalar(result),
+        }))
+    };
+    let caller = JitBody {
+        group_result: None,
+        scalar_receiver: false,
+        export_leaf: None,
+        // The second branch overwrites slot one before its call.
+        ssa: NativeSsa {
+            working: Default::default(),
+            applications: Default::default(),
+            local_roots: None,
+            homes: Box::new([0, 1, 2, 0, 1, 0, 0].map(Scalar)),
+            operands: Box::new([0, 1, 2, 0, 4, 2]),
+            joins: Box::new([]),
+        },
+        overflow: Default::default(),
+        slots: vec![I32; 3],
+        param_count: 3,
+        ref_count: 0,
+        refs: Box::new([]),
+        outgoing_refs: 0,
+        outgoing_scalars: 4,
+        blocks: vec![
+            JitBlock {
+                parameters: Default::default(),
+                staged_entry: 0,
+                instructions: vec![],
+                terminator: Branch {
+                    condition: LessI32 {
+                        lhs: 2,
+                        rhs: Immediate(1),
+                    },
+                    yes: 1,
+                    no: 2,
+                },
+            },
+            JitBlock {
+                parameters: Default::default(),
+                staged_entry: 0,
+                instructions: vec![site(40, 0, 4, 3)],
+                terminator: Return {
+                    pc: 41,
+                    value: JitSlot::Scalar(3),
+                },
+            },
+            JitBlock {
+                parameters: Default::default(),
+                staged_entry: 0,
+                instructions: vec![
+                    Constant { dst: 4, bits: 4 },
+                    site(42, 3, 3, 5),
+                    Numeric {
+                        fits: false,
+                        pc: 43,
+                        op: ScalarOperation::Integer {
+                            domain: IntegerType::I32,
+                            op: IntegerBinaryOp::Sub,
                         },
-                        yes: 1,
-                        no: 2,
+                        dst: 6,
+                        lhs: Slot(5),
+                        rhs: Some(Immediate(1)),
                     },
+                ],
+                terminator: Return {
+                    pc: 44,
+                    value: JitSlot::Scalar(6),
                 },
-                JitBlock {
-                    parameters: Default::default(),
-                    staged_entry: 0,
-                    instructions: vec![Inline(Box::new(larger))],
-                    terminator: Return {
-                        pc: 41,
-                        value: JitSlot::Scalar(3),
-                    },
+            },
+        ],
+    };
+    let sum = JitBody {
+        slots: vec![I32; 3],
+        param_count: 3,
+        ref_count: 0,
+        refs: Box::new([]),
+        overflow: Default::default(),
+        group_result: None,
+        scalar_receiver: false,
+        export_leaf: None,
+        outgoing_refs: 0,
+        outgoing_scalars: 0,
+        ssa: NativeSsa {
+            homes: Box::new([0, 1, 2, 0].map(Scalar)),
+            ..Default::default()
+        },
+        blocks: vec![JitBlock {
+            parameters: Default::default(),
+            staged_entry: 0,
+            instructions: vec![Numeric {
+                fits: false,
+                pc: 7,
+                op: ScalarOperation::Integer {
+                    domain: IntegerType::I32,
+                    op: IntegerBinaryOp::Add,
                 },
-                JitBlock {
-                    parameters: Default::default(),
-                    staged_entry: 0,
-                    instructions: vec![
-                        Constant { dst: 4, bits: 4 },
-                        Inline(Box::new(site)),
-                        Numeric {
-                            fits: false,
-                            pc: 43,
-                            op: ScalarOperation::Integer {
-                                domain: IntegerType::I32,
-                                op: IntegerBinaryOp::Sub,
-                            },
-                            dst: 6,
-                            lhs: Slot(5),
-                            rhs: Some(Immediate(1)),
-                        },
-                    ],
-                    terminator: Return {
-                        pc: 44,
-                        value: JitSlot::Scalar(6),
-                    },
-                },
-            ],
+                dst: 3,
+                lhs: Slot(0),
+                rhs: Some(Slot(1)),
+            }],
+            terminator: Return {
+                pc: 8,
+                value: JitSlot::Scalar(3),
+            },
         }],
+    };
+    let input = [Some(sum), Some(caller)];
+    let graph = Graph::optimized(
+        &input,
+        Default::default(),
+        Binding::Current,
+        &CancellationToken::default(),
+    )
+    .unwrap();
+    let mut owner = host_module();
+    let [fallback, entry] = compile(
+        &mut owner,
+        [
+            graph.fallback(1).unwrap().clone(),
+            graph.bodies()[1].clone().unwrap(),
+        ],
     );
     let args = [3, 4, 0];
-    let (outcome, trace) = invoke_call(entry, &args, CallReply::Scalar(99), None);
+    let (outcome, trace) = invoke_call(fallback, &args, CallReply::Scalar(99), None);
     assert_eq!(outcome, (JIT_STATUS_OK, 99));
     assert_eq!(trace.calls, [(40, args)]);
     assert_eq!(trace.polls.sites, [instruction(40)]);
@@ -161,19 +263,13 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
         assert!(trace.polls.sites.is_empty());
     }
 
-    // Overflow replays the unmodified snapshot. The callback alone polls
-    // and owns the outcome, here a recognizable stand-in for the callee.
+    // A trap in the expanded leaf does not replay argument evaluation.
     let args = [i32::MAX as u64, 8, 5];
-    let staged = [args[0], 4, args[2]];
     let (outcome, trace) = current(&args, CallReply::Scalar(99), None);
-    assert_eq!(trace.calls, [(42, staged)]);
-    assert_eq!(trace.polls.sites, [called]);
-    assert_eq!(outcome, (JIT_STATUS_OK, 98));
-
-    // The fast sum is at least MIN + 4. That bound cannot survive
-    // the join with the original call's independent return value.
-    let (outcome, trace) = current(&args, CallReply::Scalar(i32::MIN as u64), None);
-    assert_eq!(trace.calls, [(42, staged)]);
+    assert!(trace.calls.is_empty());
+    assert_eq!(outcome, (JitTrap::Overflow.status(7).unwrap(), UNWRITTEN));
+    let (outcome, trace) = invoke_call(fallback, &args, CallReply::Scalar(i32::MIN as u64), None);
+    assert_eq!(trace.calls, [(42, [args[0], 4, args[2]])]);
     assert_eq!(trace.polls.sites, [called]);
     assert_eq!(outcome, (JitTrap::Overflow.status(43).unwrap(), UNWRITTEN));
 }
@@ -275,6 +371,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
+                working: Default::default(),
                 applications: Default::default(),
                 local_roots: None,
                 homes: if banked {
@@ -428,6 +525,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
         scalar_receiver: false,
         export_leaf: None,
         ssa: NativeSsa {
+            working: Default::default(),
             applications: Default::default(),
             local_roots: None,
             homes: Box::new([Scalar(0), Root(0), Root(32), Scalar(1)]),
@@ -793,6 +891,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
+                working: Default::default(),
                 applications: Default::default(),
                 local_roots: None,
                 homes: Box::new([Scalar(0), Root(0), Root(1)]),

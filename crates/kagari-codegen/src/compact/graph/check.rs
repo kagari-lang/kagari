@@ -14,7 +14,7 @@ use kagari_exec::{
     abi::representation::{SlotType, ValueType, builtin_representation},
     decode_limits::MAX_INSTRUCTIONS,
     jit::{
-        BlockParams, DirectCall, Home, JitBody, JitInstruction as Op, JitSlot, JumpKind,
+        BlockParams, DirectCall, EnumOp, Home, JitBody, JitInstruction as Op, JitSlot, JumpKind,
         ScalarCondition, ScalarTerminator as Term,
     },
 };
@@ -29,12 +29,10 @@ enum Ty<'a> {
 }
 
 fn ty(body: &JitBody, id: u32) -> Result<Ty<'_>> {
-    match body.ssa.homes.get(id as usize) {
-        Some(&Home::Scalar(h)) => body.slots.get(h as usize).copied().map(Ty::Scalar),
-        Some(&Home::Root(h) | &Home::RootWindow(h)) => body.refs.get(h as usize).map(Ty::Root),
-        None => None,
-    }
-    .ok_or_else(|| invalid(format!("SSA definition {id} has no typed home")))
+    body.value_type(id)
+        .map(Ty::Scalar)
+        .or_else(|| body.root_type(id).map(Ty::Root))
+        .ok_or_else(|| invalid(format!("SSA definition {id} has no typed home")))
 }
 
 fn bank(body: &JitBody, id: u32, kind: Bank) -> Result<()> {
@@ -245,7 +243,7 @@ pub(super) fn verify(
             }
         }
     }
-    origins::verify(body, source, nodes, budget, cancel)?;
+    origins::verify(body, input, index, nodes, budget, cancel)?;
     for id in 0..body.param_count + body.ref_count {
         let expected = if id < body.param_count {
             Home::Scalar(id as u16)
@@ -297,7 +295,7 @@ pub(super) fn verify(
                     }
                     // Local root joins reload the common published home.
                     // A window join uses its declaration for type only.
-                    if let home @ Home::Root(_) = body.ssa.homes[dst as usize]
+                    if let home @ (Home::Root(_) | Home::Local(_)) = body.ssa.homes[dst as usize]
                         && body.ssa.homes[arg as usize] != home
                     {
                         return Err(invalid("SSA local root join changed home"));
@@ -344,7 +342,7 @@ pub(super) fn verify(
             .filter_map(origin)
             .chain(terminal(&block.terminator))
         {
-            if pc >= MAX_INSTRUCTIONS {
+            if pc >= MAX_INSTRUCTIONS && body.ssa.working.scope(pc).is_none() {
                 return Err(invalid(format!("invalid SSA word origin {pc}")));
             }
         }
@@ -372,6 +370,43 @@ pub(super) fn verify(
                 {
                     return Err(invalid("SSA staged root outside window"));
                 }
+                Op::Enum { pc, operation, .. } => match *operation {
+                    EnumOp::PairTag { receiver, .. }
+                    | EnumOp::GroupRoot { receiver, .. }
+                    | EnumOp::PairPayload { receiver, .. } => {
+                        if body.value_type(receiver) != Some(ValueType::U64) {
+                            return Err(invalid("invalid group tag type"));
+                        }
+                        if let EnumOp::PairPayload {
+                            offset, payload, ..
+                        } = *operation
+                        {
+                            if !matches!(
+                                body.value_type(payload),
+                                Some(ValueType::I32 | ValueType::I64 | ValueType::U64)
+                            ) {
+                                return Err(invalid("non-integer group payload"));
+                            }
+                            // Only original, recoverable components occupy a
+                            // contiguous bank. Inlining maps their SSA names
+                            // independently after checking the source layout.
+                            if body.ssa.working.scope(*pc).is_none() {
+                                let (Home::Scalar(tag), Home::Scalar(value)) = (
+                                    body.ssa.homes[receiver as usize],
+                                    body.ssa.homes[payload as usize],
+                                ) else {
+                                    return Err(invalid("missing group payload home"));
+                                };
+                                if !matches!(offset, 1 | 2)
+                                    || tag.checked_add(offset) != Some(value)
+                                {
+                                    return Err(invalid("invalid group payload home"));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                },
                 Op::Direct(call) => signature(body, call, input, budget)?,
                 Op::Dispatch(group) => {
                     for arm in &group.arms {
