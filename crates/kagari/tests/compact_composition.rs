@@ -1,6 +1,10 @@
 #![cfg(feature = "source")]
 
 #[cfg(feature = "stdlib")]
+#[path = "compact_composition/stripped.rs"]
+mod stripped;
+
+#[cfg(feature = "stdlib")]
 #[path = "compact_composition/fixed_library.rs"]
 mod fixed_library;
 

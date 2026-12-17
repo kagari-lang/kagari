@@ -1,15 +1,21 @@
 //! Run the historical enum workload on Compact with an integrated heap quota.
-use kagari::engine::source::{SourceSession, export};
+use super::stripped::{build, change_instruction, load, update};
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use kagari::engine::with_jit;
+use kagari::engine::{core_engine, source::SourceSession};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::artifact::CompactArtifact;
+use kagari_bytecode::{
+    verify::VerifiedCompactProgram,
+    word::{AggregateMember, Opcode, Operands},
+};
+use kagari_exec::ids::FunctionRef;
 use kagari_runtime::{
-    compact::{Program, RuntimeLimits},
+    compact::{DriveStatus, Program, RuntimeLimits},
     error::RuntimeErrorKind,
 };
-use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
 use kagari_types::{
     language::binding,
@@ -37,18 +43,11 @@ fn historical_enum_workloads_execute_under_the_compact_heap_quota() {
     let bytes = {
         let session = SourceSession::standard(None, &cancel).unwrap();
         let source = include_str!("../fixtures/measurements/enum-layout-baseline.kgr");
-        let checked = session
-            .compile_source(SourceFile::new(SOURCE_NAME, source))
-            .unwrap();
-        export(&checked, Default::default())
-            .unwrap()
+        build(&session, SOURCE_NAME, source)
             .to_bytes(&cancel)
             .unwrap()
     };
-    let (product, attachment) = CompactArtifact::from_bytes(&bytes, &cancel)
-        .unwrap()
-        .into_parts();
-    assert!(attachment.is_none());
+    let product = load(&bytes, &cancel);
     let engine = portable::installation(Default::default(), &cancel)
         .unwrap()
         .into_engine();
@@ -72,7 +71,15 @@ fn historical_enum_workloads_execute_under_the_compact_heap_quota() {
         "nested_option",
     ] {
         let entry = program.bind::<(u64,), u64>(name).unwrap();
-        let mut runtime = program.runtime(limits);
+        let budget = match name {
+            "option_some" | "option_none" | "result_ok" | "result_err_capture"
+            | "result_err_alias" | "result_err_forward" | "user_enum" => 0,
+            _ => HEAP,
+        };
+        let mut runtime = program.runtime(RuntimeLimits {
+            max_heap_bytes: budget,
+            ..limits
+        });
         for _ in 0..7 {
             assert_eq!(
                 runtime.call_with_cancel(entry, (INPUT,), &cancel).unwrap(),
@@ -170,4 +177,148 @@ fn assert_storage(
             );
         }
     }
+}
+
+#[test]
+fn retained_calls_adapt_the_current_wide_enum_transport_in_both_directions() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/wide-transport.kgr");
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let compile = |source: &str| {
+        build(&session, "memory:///wide-transport.kgr", source)
+            .to_bytes(&cancel)
+            .unwrap()
+    };
+    let split = compile(SOURCE);
+    let (invalid, pc) = mismatch(&load(&split, &cancel), &cancel);
+    // Array storage consumes both inputs and supplies the result through
+    // the managed ABI. Reverse the choice to observe current-body selection.
+    let boxed = compile(
+        &SOURCE
+            .replace(
+                "if first {\n        a\n    } else {\n        b\n    }",
+                "val values = [b, a]; values[if first { 0u64 } else { 1u64 }]",
+            )
+            .replace(
+                "Some(n), first, Some(0i64)",
+                "Some(n - 9223372036854775770i64), first, Some(0i64)",
+            ),
+    );
+    for (engine, jit) in [
+        (core_engine(&cancel).unwrap(), false),
+        #[cfg(all(feature = "jit", not(target_family = "wasm")))]
+        (
+            with_jit(core_engine(&cancel).unwrap())
+                .unwrap()
+                .require_jit_entry(),
+            true,
+        ),
+    ] {
+        let other = engine.link(load(&invalid, &cancel), &cancel).unwrap();
+        let direct = other.bind::<(i64, bool), i64>("direct").unwrap();
+        let mut actor = other.runtime(RuntimeLimits {
+            max_heap_bytes: 0,
+            ..Default::default()
+        });
+        let error = actor.call(direct, (-1, true)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        assert_eq!(
+            error.to_string(),
+            "enum payload expected variant 0, found 1"
+        );
+        assert_eq!(error.location().unwrap().word_pc(), pc);
+        assert_eq!(actor.jit_entries() > 0, jit);
+        assert_eq!(actor.call(direct, (17, true)).unwrap(), -1);
+        let program = engine
+            .link(load(&split, &cancel), &cancel)
+            .unwrap()
+            .into_shared();
+        let direct = program.bind::<(i64, bool), i64>("direct").unwrap();
+        let retained = program.bind::<(bool,), i64>("retained").unwrap();
+        let mut probe = program.runtime(RuntimeLimits {
+            max_heap_bytes: 0,
+            ..Default::default()
+        });
+        for (args, expected) in [
+            ((-7, true), -1),
+            ((0, true), 0),
+            ((i64::MAX, true), i64::MAX),
+            ((42, false), i64::MIN),
+        ] {
+            assert_eq!(probe.call(direct, args).unwrap(), expected);
+        }
+        assert_eq!(probe.jit_entries() > 0, jit);
+        let observed = program.bind_async::<(), i64>("observed").unwrap();
+        let mut debug = program.runtime(Default::default());
+        let task = debug.submit(observed, ()).unwrap();
+        let mut snapshot = None;
+        assert_eq!(
+            debug
+                .drive_observed(&mut |point| {
+                    let site = point.site(0).unwrap();
+                    if site.function.declaration.name() == Some("select") && site.pc == 0 {
+                        snapshot = Some(point.watch(0, "a").unwrap());
+                    }
+                })
+                .unwrap(),
+            DriveStatus::Idle
+        );
+        assert_eq!(task.outcome().unwrap().result().unwrap(), 11);
+        let watched = snapshot.expect("observed the grouped parameter at entry");
+        assert_eq!(
+            watched.ty(),
+            Some(&binding::option(Ty::builtin(BuiltinType::I64)))
+        );
+        assert_eq!(watched.scalar::<i64>(), None);
+        let publish = |bytes: &[u8]| {
+            let update = update(&program, bytes, &cancel).unwrap();
+            program.publish(update).unwrap();
+        };
+        let mut old = program.runtime(Default::default());
+        assert_eq!(old.call(retained, (true,)).unwrap(), i64::MAX);
+        publish(&boxed);
+        assert_eq!(
+            probe.call(direct, (123, true)).unwrap_err().kind(),
+            RuntimeErrorKind::ResourceLimitExceeded
+        );
+        assert_eq!(old.call(retained, (true,)).unwrap(), 0);
+        assert_eq!(old.call(retained, (false,)).unwrap(), i64::MAX);
+        let mut middle = program.runtime(Default::default());
+        assert_eq!(middle.call(retained, (false,)).unwrap(), 37);
+        publish(&split);
+        assert_eq!(middle.call(retained, (true,)).unwrap(), 37);
+        assert_eq!(middle.call(retained, (false,)).unwrap(), 0);
+        assert_eq!(old.call(retained, (true,)).unwrap(), i64::MAX);
+        assert_eq!(probe.call(direct, (123, true)).unwrap(), 123);
+    }
+}
+
+// Make None reach the Some projection. The payload type is valid and the
+// program passes verification, but the branch proves a different ordinal.
+fn mismatch(product: &VerifiedCompactProgram, cancel: &CancellationToken) -> (Vec<u8>, usize) {
+    let index = product
+        .program()
+        .functions
+        .iter()
+        .position(|f| f.identity.declaration.name() == Some("direct"))
+        .unwrap();
+    let code = product.instructions(FunctionRef::new(index)).unwrap();
+    let test = code
+        .iter()
+        .find(|op| op.opcode == Opcode::TestEnumVariant)
+        .unwrap();
+    let payload = code
+        .iter()
+        .find(|op| op.opcode == Opcode::GetEnumPayloadScalar)
+        .unwrap();
+    let mut operands = test.operands;
+    let Operands::AggregateRead { ref mut member, .. } = operands else {
+        unreachable!()
+    };
+    assert_eq!(*member, AggregateMember::Variant(0));
+    *member = AggregateMember::Variant(1);
+    (
+        change_instruction(product, index, test, operands, cancel),
+        payload.start_pc,
+    )
 }

@@ -81,6 +81,12 @@ impl Execution<'_> {
         let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;
         let target = instruction.extension().function_target();
         let bases = [instruction.a(), instruction.b()];
+        let original = if caller.image != 0 && instruction.opcode() == Opcode::CallDirect {
+            let slot = FunctionRef::new(target as usize);
+            Some(caller_lease.function(slot).ok_or(Fault::InvalidEntry)?)
+        } else {
+            None
+        };
         let target = if instruction.opcode() == Opcode::CallDirect {
             let slot = FunctionRef::new(target as usize);
             ScriptCall::direct(self.image, slot).ok_or(Fault::InvalidEntry)?
@@ -95,13 +101,15 @@ impl Execution<'_> {
         };
         let handoff = CallHandoff::new(caller_body, caller, bases);
         if !args.is_null() {
-            // SAFETY: the call site's sealed contract matches the selected signature.
+            let source = original.unwrap_or(target.body);
+            // SAFETY: the native snapshot has the caller's sealed width,
+            // including any split parameters in that exact image.
             unsafe {
                 self.stage_snapshot(
                     args,
                     &handoff,
-                    target.body.ref_param_count,
-                    target.body.scalar_param_count,
+                    source.ref_param_count,
+                    source.scalar_param_count,
                     result,
                 )?;
             }
@@ -116,7 +124,11 @@ impl Execution<'_> {
             return Ok(None);
         }
         let floor = self.scratch.frames.len();
-        self.admit_script_call(handoff, target, result, true)?;
+        if let Some(original) = original {
+            self.admit_retained_direct(handoff, original, target, result, true)?;
+        } else {
+            self.admit_script_call(handoff, target, result, true)?;
+        }
         self.finish_jit_child(floor, origin).map(Some)
     }
 
@@ -198,7 +210,6 @@ impl Execution<'_> {
     ) -> Result<Returned, Fault> {
         let returned = self.run_sync(floor, origin)?;
         let frame = *self.scratch.frames.last().expect("completed callee");
-        self.return_to_caller(frame, returned)?;
-        Ok(returned)
+        self.return_to_caller(frame, returned)
     }
 }

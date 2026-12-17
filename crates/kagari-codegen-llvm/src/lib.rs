@@ -65,10 +65,10 @@ target triple = "{TARGET}"
     let mut plan = Plan::new(bodies, cancel)?;
     while let Some((index, convention, guards)) = plan.next() {
         check_cancel(cancel)?;
-        if let Some(body) = &bodies[index] {
+        if bodies[index].is_some() {
             let wire = u32::try_from(index).map_err(|_| invalid("function index exceeds u32"))?;
             let start = ir.len();
-            match Function::emit(&mut ir, wire, body, convention, guards, cancel) {
+            match Function::emit(&mut ir, wire, bodies, convention, guards, cancel) {
                 Ok(uses_fp) => {
                     floats |= uses_fp;
                     selected[index] = true;

@@ -78,7 +78,11 @@ fn binding(
     let missing = projected.len();
     match target {
         InterfaceTarget::Script(ClosureTarget::Named(slot)) => {
-            let wire = active[slot.index()].body.index();
+            let binding = &active[slot.index()];
+            if !binding.uniform_transport {
+                return missing;
+            }
+            let wire = binding.body.index();
             if let Some(body) = &mut projected[wire as usize] {
                 body.export_leaf = Some(slot.index() as u32);
             }

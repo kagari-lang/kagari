@@ -16,23 +16,57 @@ impl BodyLowering<'_> {
         dst: u32,
         op: EnumOp,
     ) -> Result<(), BackendCompileError> {
-        if !self.plan.direct_heap {
-            self.prepare_outgoing()?;
-            let output = match op {
-                EnumOp::Construct { payload, .. } => {
-                    match payload {
-                        EnumPayload::Scalar(scalars) => self.consumer_inputs(scalars)?,
-                        EnumPayload::Root(args) => self.stage_sources(args)?,
-                        EnumPayload::Empty => {}
-                    }
-                    None
+        let (miss, inputs, output) = match op {
+            // The ordinal and payload are scalar SSA values even on targets
+            // where direct inspection of managed storage is unavailable.
+            EnumOp::PairTag { receiver, expected } => {
+                let ordinal = self.read_as(receiver, ValueType::U64)?;
+                if let Some(tag) = expected {
+                    let matches =
+                        self.builder
+                            .ins()
+                            .icmp_imm_u(IntCC::Equal, ordinal, i64::from(tag));
+                    return self.write(dst, ValueType::Bool, matches);
                 }
-                EnumOp::Direct { .. } => None,
-                EnumOp::Scalar { .. } | EnumOp::Tag { .. } => Some(dst),
-            };
-            return self.effect(pc, [None; 2], output);
-        }
-        let (miss, output) = match op {
+                return self.write(dst, ValueType::I64, ordinal);
+            }
+            EnumOp::PairPayload {
+                receiver,
+                payload,
+                tag,
+            } => {
+                let [(_, ordinal), (ty, value)] = self.flow.pair(receiver, payload)?;
+                let miss =
+                    (!self.operation_plan().summary.guards.selected(pc)).then(|| self.miss_block());
+                if let Some(miss) = miss {
+                    let ordinal = self.builder.use_var(ordinal);
+                    let valid =
+                        self.builder
+                            .ins()
+                            .icmp_imm_u(IntCC::Equal, ordinal, i64::from(tag));
+                    self.require(valid, miss);
+                }
+                let value = self.builder.use_var(value);
+                self.write(dst, ty, value)?;
+                // Runtime diagnoses a mismatch from the original scalar homes.
+                (miss, [Some(receiver), Some(payload)], Some(dst))
+            }
+            EnumOp::Construct { payload, .. } if !self.plan.direct_heap => {
+                self.prepare_outgoing()?;
+                match payload {
+                    EnumPayload::Scalar(scalars) => self.consumer_inputs(scalars)?,
+                    EnumPayload::Root(args) => self.stage_sources(args)?,
+                    EnumPayload::Empty => {}
+                }
+                return self.effect(pc, [None; 2], None);
+            }
+            EnumOp::Direct { .. } | EnumOp::Scalar { .. } | EnumOp::Tag { .. }
+                if !self.plan.direct_heap =>
+            {
+                self.prepare_outgoing()?;
+                let output = (!matches!(op, EnumOp::Direct { .. })).then_some(dst);
+                return self.effect(pc, [None; 2], output);
+            }
             EnumOp::Construct { tag, payload } => {
                 // Only scalar payloads in i32::MIN..=u32::MAX can
                 // enter the high 33 bits. Inputs are already canonical.
@@ -84,7 +118,7 @@ impl BodyLowering<'_> {
                     self.require(direct, miss);
                 }
                 self.store_root(dst, object)?;
-                (miss, None)
+                (miss, [None; 2], None)
             }
             EnumOp::Scalar { receiver, tag } => {
                 let miss =
@@ -106,11 +140,11 @@ impl BodyLowering<'_> {
                     .ins()
                     .sshr_imm_u(word, i64::from(heap::PAYLOAD_SHIFT));
                 self.write_bits(dst, bits)?;
-                (miss, Some(dst))
+                (miss, [None; 2], Some(dst))
             }
         };
         if let Some(miss) = miss {
-            self.recover(miss, |this| this.effect(pc, [None, None], output))?;
+            self.recover(miss, |this| this.effect(pc, inputs, output))?;
         }
         Ok(())
     }

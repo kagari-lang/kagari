@@ -163,6 +163,28 @@ impl<'a> Flow<'a> {
         }
     }
 
+    // A join can give either component a fresh SSA name. Runtime
+    // reconstructs the original projection from adjacent physical homes.
+    pub(super) fn pair(
+        &self,
+        tag: u32,
+        payload: u32,
+    ) -> Result<[(ValueType, Variable); 2], BackendCompileError> {
+        let scalar = |id| match self.binding(id)? {
+            Binding::Scalar { ty, var, home } => Ok((home, (ty, var))),
+            _ => Err(internal_error("expected scalar pair definition")),
+        };
+        let (first, tag) = scalar(tag)?;
+        let (second, payload) = scalar(payload)?;
+        if first.checked_add(1) != Some(second)
+            || tag.0 != ValueType::U64
+            || !matches!(payload.0, ValueType::I64 | ValueType::U64)
+        {
+            return Err(internal_error("invalid scalar pair components"));
+        }
+        Ok([tag, payload])
+    }
+
     pub(super) fn scalar_home(&self, id: u32) -> Result<u16, BackendCompileError> {
         match self.binding(id)? {
             Binding::Scalar { home, .. } => Ok(home),

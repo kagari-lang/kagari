@@ -119,6 +119,14 @@ pub(super) fn define_linked(
     builder.append_block_params_for_function_params(prologue);
     builder.switch_to_block(prologue);
     let vmctx = builder.block_params(prologue)[0];
+    // For a public entry the last parameter is always the caller's out
+    // address. Private signatures append it only for grouped results.
+    let pair_out = body.pair_result.then(|| {
+        *builder
+            .block_params(prologue)
+            .last()
+            .expect("pair result address")
+    });
     let (ingress, out, credit) = if let Some(core) = declared {
         (
             Ingress::Core {
@@ -188,6 +196,7 @@ pub(super) fn define_linked(
         module,
         compilation,
         out,
+        pair_out,
         error,
     };
     lower.emit_body(body, ingress, kernel.as_ref(), cancel)?;
@@ -348,6 +357,7 @@ struct BodyLowering<'a> {
     module: &'a dyn Module,
     compilation: &'a Compilation,
     out: Option<ir::Value>,
+    pair_out: Option<ir::Value>,
     error: ir::Block,
 }
 
@@ -373,7 +383,8 @@ impl<'a> BodyLowering<'a> {
                 }
                 Ingress::Core { block, .. } => {
                     let params = self.builder.block_params(block);
-                    params[params.len() - body.param_count + index]
+                    let end = params.len() - usize::from(self.pair_out.is_some());
+                    params[end - body.param_count + index]
                 }
                 Ingress::Bank(args) => abi::load_parameter(&mut self.builder, args, index, ty)?,
             };
@@ -657,7 +668,7 @@ impl<'a> BodyLowering<'a> {
                 trap_pc: pc,
             } => {
                 self.prepare_outgoing()?;
-                self.replay(call, CallArgs::default(), None, false, cancel)?;
+                self.replay(call, CallArgs::default(), JitSlot::Empty, false, cancel)?;
                 self.fault_label(JitTrap::Trap, pc);
                 self.trap(JitTrap::Trap, pc)?;
             }
@@ -956,6 +967,22 @@ impl<'a> BodyLowering<'a> {
 
     fn return_value(&mut self, pc: usize, slot: JitSlot) -> Result<(), BackendCompileError> {
         self.publish_roots(pc)?;
+        match (slot, self.pair_out) {
+            (JitSlot::Pair { tag, payload }, Some(out)) => {
+                // Both SSA components must be available before publishing.
+                // No callback or fault may intervene between the stores.
+                let [(_, tag), (_, payload)] = self.flow.pair(tag, payload)?;
+                let tag = self.builder.use_var(tag);
+                let payload = self.builder.use_var(payload);
+                let flags = MemFlagsData::trusted();
+                self.builder.ins().store(flags, tag, out, 0);
+                self.builder.ins().store(flags, payload, out, 8);
+            }
+            (JitSlot::Pair { .. }, None) | (_, Some(_)) => {
+                return Err(internal_error("inconsistent pair return"));
+            }
+            _ => {}
+        }
         if let Some(out) = self.out {
             // The C entry publishes a reference only by its verified PC.
             if let JitSlot::Scalar(src) = slot {
@@ -969,7 +996,7 @@ impl<'a> BodyLowering<'a> {
         } else {
             let mut control = pc as i64;
             let bits = match slot {
-                JitSlot::Empty => self.builder.ins().iconst(types::I64, 0),
+                JitSlot::Empty | JitSlot::Pair { .. } => self.builder.ins().iconst(types::I64, 0),
                 JitSlot::Scalar(src) => self.read_bits(src)?,
                 JitSlot::Root(src) => {
                     let home = self.flow.root(src)?;

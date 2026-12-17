@@ -57,6 +57,7 @@ unsafe impl JitPreparation for UnitCompiler {
 fn empty() -> JitBody {
     JitBody {
         scalar_receiver: false,
+        pair_result: false,
         export_leaf: None,
         ssa: NativeSsa::default(),
         overflow: Default::default(),

@@ -11,11 +11,24 @@ use std::{fmt::Write, mem::offset_of};
 
 #[derive(Default)]
 pub(super) struct Frame<'a> {
-    words: usize,
+    reply: usize,
+    snapshot: usize,
     restarts: Vec<(usize, &'a [u32])>,
 }
 
 impl Frame<'_> {
+    pub(super) fn reserve_reply(&mut self, result: JitSlot) {
+        self.reply = self.reply.max(if matches!(result, JitSlot::Pair { .. }) {
+            2
+        } else {
+            1
+        });
+    }
+
+    pub(super) fn has_reply(&self) -> bool {
+        self.reply != 0
+    }
+
     pub(super) fn has_restarts(&self) -> bool {
         !self.restarts.is_empty()
     }
@@ -23,12 +36,13 @@ impl Frame<'_> {
     // One disjoint output and one snapshot per frame, reused after each
     // synchronous return. Only the evaluated arguments need stack homes.
     pub(super) fn allocate(&self, ir: &mut String) {
-        if self.words != 0 {
+        if self.has_reply() {
             writeln!(
                 ir,
                 "  %reply = alloca i64, i64 {}, align 8
-  %snapshot = getelementptr i64, ptr %reply, i64 1",
-                self.words
+  %snapshot = getelementptr i64, ptr %reply, i64 {}",
+                self.reply + self.snapshot,
+                self.reply
             )
             .unwrap();
         }
@@ -76,7 +90,7 @@ impl Function<'_> {
         if self_tail && operands.len() != self.body.param_count {
             return Err(invalid("invalid self-tail snapshot"));
         }
-        self.frame.words = self.frame.words.max(1 + operands.len());
+        self.frame.snapshot = self.frame.snapshot.max(operands.len());
         if self_tail {
             self.frame.restarts.push((pc, operands));
             // The first approval also marks the active frame in traces.
@@ -100,11 +114,7 @@ impl Function<'_> {
         }
         self.store_arguments(pc, operands, "%snapshot", 0, cancel)?;
         // A non-null empty snapshot still selects the scalar protocol.
-        Ok(if operands.is_empty() {
-            "%reply"
-        } else {
-            "%snapshot"
-        })
+        Ok("%snapshot")
     }
 
     pub(super) fn runtime_call(
@@ -115,8 +125,8 @@ impl Function<'_> {
         self_tail: bool,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
+        self.frame.reserve_reply(result);
         let input = if self.body.banked() {
-            self.frame.words = 1;
             self.stage_window(pc, args, cancel)?;
             "null"
         } else {

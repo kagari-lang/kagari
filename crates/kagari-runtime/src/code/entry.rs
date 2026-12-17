@@ -30,7 +30,7 @@ impl ProgramImage {
     /// Only compatible signatures can inherit a slot. The introduction proof
     /// additionally rejects a binding made against a sibling candidate.
     pub(crate) fn resolve_named(&self, entry: &NamedEntry) -> Option<FunctionRef> {
-        let active = self.active_funcs.get(entry.slot.index())?;
+        let active = self.code.active_funcs.get(entry.slot.index())?;
         (entry.lineage_id == self.code.lineage_id() && entry.introduced_in == active.introduced_in)
             .then_some(entry.slot)
     }
@@ -44,7 +44,7 @@ impl StagedProgram {
     pub(crate) fn bind_named(&self, identity: &ConcreteFunctionIdentity) -> Option<NamedEntry> {
         NamedEntry::bind(
             self.image.code.lineage_id(),
-            &self.image.active_funcs,
+            &self.image.code.active_funcs,
             self.function_ref(identity)?,
         )
     }

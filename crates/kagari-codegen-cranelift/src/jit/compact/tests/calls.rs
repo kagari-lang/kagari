@@ -97,6 +97,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
         terminator,
     };
     let body = |blocks| JitBody {
+        pair_result: false,
         scalar_receiver: false,
         export_leaf: None,
         ssa: NativeSsa {
@@ -435,6 +436,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            pair_result: false,
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
@@ -556,6 +558,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
 fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
     let mut owner = host_module();
     let child = || JitBody {
+        pair_result: false,
         scalar_receiver: false,
         export_leaf: None,
         ssa: NativeSsa {
@@ -670,6 +673,7 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
 
 fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usize, [u64; 2])]) {
     let caller = JitBody {
+        pair_result: false,
         scalar_receiver: false,
         export_leaf: None,
         ssa: NativeSsa {
@@ -827,6 +831,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             Ty::builtin(BuiltinType::F64),
         ]));
         JitBody {
+            pair_result: false,
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
@@ -1132,6 +1137,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            pair_result: false,
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {

@@ -66,7 +66,7 @@ pub(crate) struct WindowRange {
 pub(crate) struct Operands {
     pub(crate) operations: Box<[Operation]>,
     windows: Box<[WindowRange]>,
-    arguments: Box<[Slot]>,
+    arguments: Vec<Slot>,
 }
 
 impl Operands {
@@ -135,7 +135,7 @@ impl Operands {
         Ok(Self {
             operations: operations.into_boxed_slice(),
             windows: windows.into_boxed_slice(),
-            arguments: arguments.into_boxed_slice(),
+            arguments,
         })
     }
 
@@ -147,5 +147,57 @@ impl Operands {
         let [roots, scalars] = window.counts;
         let end = start + usize::from(roots) + usize::from(scalars);
         (window, &self.arguments[start..end])
+    }
+}
+
+impl Operands {
+    /// Shift local coordinates independently of outgoing positions. The latter
+    /// stay relative until a call consumes its window.
+    pub(super) fn insert_params(
+        &mut self,
+        from: u16,
+        extra: u16,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        for op in &mut self.operations {
+            cancel.check()?;
+            for slot in op
+                .reads
+                .iter_mut()
+                .chain([&mut op.temporary, &mut op.write])
+                .flatten()
+            {
+                if let Slot::Scalar(s) = slot
+                    && *s >= from
+                {
+                    *s += extra;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Replace the declaration-ordered operands with a scalar-only snapshot.
+    /// Ordinary scalar arguments precede pairs in original reference order.
+    pub(super) fn group_call(
+        &mut self,
+        id: u32,
+        end: u16,
+        locals: u16,
+        cancel: &CancellationToken,
+    ) -> Result<u16, Cancelled> {
+        let window = &mut self.windows[id as usize];
+        let [refs, scalars] = window.counts;
+        let count = scalars + 2 * refs;
+        let offset = end - count;
+        let base = locals + offset;
+        window.bases = [0, base];
+        window.counts = [0, count];
+        window.start = self.arguments.len() as u32;
+        for slot in offset..end {
+            cancel.check()?;
+            self.arguments.push(Slot::Scalar(slot));
+        }
+        Ok(base)
     }
 }

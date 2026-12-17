@@ -720,6 +720,7 @@ impl Scratch {
     ) -> Result<(CallFrame, [usize; 2]), Fault> {
         if body.signature.params.len() != arity
             || arity != body.ref_param_count + body.scalar_param_count
+            || body.pair_result().is_some()
         {
             return Err(Fault::InvalidEntry);
         }
@@ -899,6 +900,7 @@ impl<'a> Execution<'a> {
         match returned {
             Returned::Unit => Ok(Value::Unit),
             Returned::Scalar(bits) => Ok(Value::Scalar(bits)),
+            Returned::Pair(_) => Err(Fault::InvalidEntry),
             Returned::Ref(slot) => {
                 self.check_parkable(&[slot], false)?;
                 let frame = *self.scratch.frames.last().expect("returning frame");
@@ -990,6 +992,8 @@ pub(crate) fn check_execution_cancel(cancel: &CancellationToken) -> Result<(), F
 enum Returned {
     Unit,
     Scalar(u64),
+    /// Validated tag and payload. Only synchronous script calls consume both lanes.
+    Pair([u64; 2]),
     Ref(GcSlot),
 }
 

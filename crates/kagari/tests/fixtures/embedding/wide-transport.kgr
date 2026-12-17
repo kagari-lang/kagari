@@ -1,0 +1,46 @@
+use core::option::{Option, None, Some};
+
+fn identity<T>(value: T) -> T {
+    value
+}
+
+fn select(a: Option<i64>, first: bool, b: Option<i64>) -> Option<i64> {
+    if first {
+        a
+    } else {
+        b
+    }
+}
+
+pub fn direct(n: i64, first: bool) -> i64 {
+    val value = if n < 0i64 {
+        None
+    } else {
+        Some(n)
+    };
+    match identity(select(value, first, Some(-9223372036854775808i64))) {
+        Some(x) => x,
+        None => -1i64,
+    }
+}
+
+fn save(n: i64) -> fn(bool) -> i64 {
+    |first| match select(Some(n), first, Some(0i64)) {
+        Some(x) => x,
+        None => -1i64,
+    }
+}
+
+static val SAVED: fn(bool) -> i64 = save(9223372036854775807i64);
+
+pub fn retained(first: bool) -> i64 {
+    SAVED(first)
+}
+
+pub async fn observed() -> i64 {
+    direct(11i64, true)
+}
+
+fn main() -> i64 {
+    direct(17i64, false)
+}

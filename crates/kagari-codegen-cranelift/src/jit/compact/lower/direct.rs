@@ -69,11 +69,7 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        let result = match site.result {
-            JitSlot::Scalar(slot) => Some(slot),
-            _ => None,
-        };
-        let replay = |this: &mut Self| this.replay(site.pc, site.args, result, false, cancel);
+        let replay = |this: &mut Self| this.replay(site.pc, site.args, site.result, false, cancel);
         let slot = match site.slot {
             Some(slot) if self.plan.direct_heap && !EXECUTION_CANCELLATION => slot,
             _ => return replay(self),
@@ -121,9 +117,8 @@ impl BodyLowering<'_> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let pc = site.pc as usize;
-        let replay = |this: &mut Self| {
-            this.replay(pc, site.args, site.scalar_result(), site.self_tail, cancel)
-        };
+        let replay =
+            |this: &mut Self| this.replay(pc, site.args, site.result, site.self_tail, cancel);
         let (receiver, ancestor, method) = match site.target {
             CallTarget::Interface {
                 receiver,
@@ -267,6 +262,10 @@ impl BodyLowering<'_> {
             signature.params.push(AbiParam::new(abi::scalar_type(ty)?));
             inputs.push(value);
         }
+        if matches!(site.result, JitSlot::Pair { .. }) {
+            signature.params.push(AbiParam::new(self.pointer));
+            inputs.push(self.result_address(site.result));
+        }
         let signature = self.builder.import_signature(signature);
         let call = self
             .builder
@@ -323,6 +322,9 @@ impl BodyLowering<'_> {
             let Some(route) = self.plan.route(site) else {
                 continue;
             };
+            if site.result != first.result {
+                return Err(internal_error("mismatched dispatch result"));
+            }
             let matched = self.builder.create_block();
             let next = self.builder.create_block();
             let expected = site.captures.expect("planned dispatch arm").dispatch_tag;
@@ -541,12 +543,26 @@ impl BodyLowering<'_> {
             self.builder.ins().jump(done, &[]);
         }
         self.builder.switch_to_block(done);
-        match result {
-            JitSlot::Empty => {}
-            JitSlot::Scalar(dst) => self.write_bits(dst, bits)?,
-            JitSlot::Root(dst) => self.store_root(dst, bits)?,
-        }
+        self.commit_machine_result(result, bits)?;
         self.retire_staged()
+    }
+
+    // A pair always lives in this caller's native stack area. A published
+    // root instead arrives through Runtime, using the refreshed root bank.
+    fn commit_machine_result(
+        &mut self,
+        result: JitSlot,
+        bits: ir::Value,
+    ) -> Result<(), BackendCompileError> {
+        match result {
+            JitSlot::Empty => Ok(()),
+            JitSlot::Scalar(dst) => self.write_bits(dst, bits),
+            JitSlot::Root(dst) => self.store_root(dst, bits),
+            JitSlot::Pair { .. } => {
+                let out = self.result_address(result);
+                self.load_result(result, out)
+            }
+        }
     }
 
     fn complete_child(
@@ -565,14 +581,20 @@ impl BodyLowering<'_> {
         let terminal = abi::runtime_control(&mut self.builder, terminal);
         // Published references are read from their original rooted source.
         // On failure all result types can carry an expanded trap origin.
-        let scalar = if matches!(site.result, JitSlot::Scalar(_)) {
+        let reply = if matches!(site.result, JitSlot::Scalar(_)) {
             bits
         } else {
-            let zero = self.builder.ins().iconst(types::I64, 0);
+            // Private machine edges run on 64-bit targets only. finish
+            // borrows this address synchronously, on success alone.
+            let success = if matches!(site.result, JitSlot::Pair { .. }) {
+                self.result_address(site.result)
+            } else {
+                self.builder.ins().iconst(types::I64, 0)
+            };
             let failed = abi::high_word(&mut self.builder, terminal);
-            self.builder.ins().select(failed, bits, zero)
+            self.builder.ins().select(failed, bits, success)
         };
-        self.finish_child(site.pc, terminal, scalar)?;
+        self.finish_child(site.pc, terminal, reply)?;
         let completed = self.builder.create_block();
         self.builder.ins().jump(completed, &[]);
 
@@ -588,8 +610,8 @@ impl BodyLowering<'_> {
         }
         self.builder.ins().jump(completed, &[]);
         self.builder.switch_to_block(completed);
-        if let JitSlot::Scalar(dst) = site.result {
-            self.write_bits(dst, bits)?;
+        if !matches!(site.result, JitSlot::Root(_)) {
+            self.commit_machine_result(site.result, bits)?;
         }
         Ok(())
     }
@@ -620,6 +642,9 @@ impl BodyLowering<'_> {
         if captures.refs.len() + usize::from(site.args.roots) != body.ref_count {
             return Err(internal_error("inconsistent direct root arity"));
         }
+        if body.pair_result != matches!(site.result, JitSlot::Pair { .. }) {
+            return Err(internal_error("inconsistent direct pair result"));
+        }
         let mut inputs = abi::inputs(body, self.vmctx, credit);
         if credit.is_some() {
             self.publish_roots(site.pc)?;
@@ -647,6 +672,9 @@ impl BodyLowering<'_> {
             let first = 1 + body.ref_count;
             inputs[first] = self.pack_scalar(body.slots[0], inputs[first]);
             inputs[1..=first].rotate_right(1);
+        }
+        if body.pair_result {
+            inputs.push(self.result_address(site.result));
         }
         Ok(inputs)
     }

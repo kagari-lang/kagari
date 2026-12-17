@@ -207,9 +207,10 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
             unsafe { execution.heap.refs(array) }.unwrap(),
             [input_slot; COUNT as usize]
         );
-        let resumed = execution
+        execution
             .return_to_caller(repeat, Returned::Ref(array))
             .unwrap();
+        let resumed = *execution.scratch.frames.last().unwrap();
         assert_eq!(
             execution.scratch.refs,
             [null, null, replacement, array, null, null]
@@ -309,7 +310,9 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         );
         let lease = execution.frame_lease(callee).clone();
         let body = lease.body(callee.body).unwrap();
-        let returned = execution.return_from_jit(body, callee_return, 0).unwrap();
+        let returned = execution
+            .return_from_jit(body, callee_return, [0, 0])
+            .unwrap();
         assert!(matches!(returned, Returned::Ref(slot) if slot == array));
         assert!(
             execution.heap.collection_due(),
@@ -323,7 +326,11 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         );
         let completed = *execution.scratch.frames.last().unwrap();
         assert_eq!(body.word_pc(completed.pc), callee_return);
-        let resumed = execution.return_to_caller(completed, returned).unwrap();
+        assert!(matches!(
+            execution.return_to_caller(completed, returned).unwrap(),
+            Returned::Ref(slot) if slot == array
+        ));
+        let resumed = *execution.scratch.frames.last().unwrap();
         assert_eq!(execution.body(resumed).word_pc(resumed.pc), return_pc);
         assert_eq!(execution.scratch.frames.as_slice(), [resumed]);
         assert_eq!(execution.scratch.refs, [replacement, array, null, null]);

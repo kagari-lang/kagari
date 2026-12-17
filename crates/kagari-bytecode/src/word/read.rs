@@ -339,6 +339,17 @@ pub enum Dispatch {
     RangeOpenUnsigned,
     /// Apply the pending step to cursor B and yield its current item into A.
     RangeYield,
+    /// Commit the two scalar words at A and A + 1 together.
+    ReturnPair,
+    /// Construct C in A, taking its active field from B when present.
+    /// No path to this operation has a staged reference to retire.
+    PairMake,
+    /// Transfer a complete group from B to A.
+    PairCopy,
+    /// Read the ordinal at A or compare it with C, writing B.
+    PairTag,
+    /// Require ordinal C at A before reading A + 1 into B.
+    PairPayload,
 }
 
 const _: () = assert!(size_of::<Dispatch>() == 1);
@@ -382,6 +393,12 @@ impl PreparedInstruction {
             Dispatch::Word(op) => op,
             Dispatch::InlineCall | Dispatch::InlineCallAndCopy => Opcode::CallDirect,
             Dispatch::ReuseScalarField => Opcode::GetStructFieldScalar,
+            Dispatch::ReturnPair => Opcode::ReturnScalar,
+            Dispatch::PairCopy => Opcode::MoveScalar,
+            Dispatch::PairMake => Opcode::MakeEnum,
+            Dispatch::PairTag if self.payload == 0 => Opcode::EnumTag,
+            Dispatch::PairTag => Opcode::TestEnumVariant,
+            Dispatch::PairPayload => Opcode::GetEnumPayloadScalar,
             Dispatch::RangeBounds => Opcode::MoveScalar,
             Dispatch::RangeYield => Opcode::NumericBinaryImm,
             Dispatch::EnumTagOnly
@@ -524,6 +541,19 @@ impl PreparedInstruction {
     #[inline]
     pub fn extension(self) -> Extension {
         Extension(CompactOp(self.payload))
+    }
+
+    /// Set a linked direct call's scalar argument base and an optional
+    /// paired result. The relocated function target remains unchanged.
+    pub fn group_call(&mut self, scalars: Option<u16>, result: Option<u16>) {
+        if let Some(base) = scalars {
+            self.a = 0;
+            self.b = base;
+        }
+        if let Some(tag) = result {
+            self.c = tag;
+            self.payload = (self.payload & MAX_INDEX24) | (1 << FUNCTION_FLAGS_SHIFT);
+        }
     }
 
     /// The result slot of a `Call`-form instruction.

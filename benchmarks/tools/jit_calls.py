@@ -10,9 +10,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "benchmarks/tests/fixtures/jit-calls.kgr"
 N = 50_003
 TOTAL = N * (N + 1) // 2
-# Each case makes exactly one script call per iteration before substitution.
-# Account for the surviving forwarding chain separately.
-WRAPPERS = {"direct": 0, "getter": 0, "wide": 1, "forwarded": 2, "writer": 0}
+# Count forwarding calls outside the loop separately.
+WRAPPERS = {"direct": 0, "getter": 0, "wide": 1, "forwarded": 2, "writer": 0, "pairs": 0}
 
 
 def probe(worker, artifact, name, summaries, regions):
@@ -22,8 +21,10 @@ def probe(worker, artifact, name, summaries, regions):
             env.pop(key, None)
         else:
             env[key] = "1"
+    total = {"getter": N, "pairs": TOTAL - N}.get(name, TOTAL)
+    calls = 3 * N if name == "pairs" else N
     result = subprocess.run(
-        [worker, "jit-calls", artifact, name, str(N), str(N if name == "getter" else TOTAL)],
+        [worker, "jit-calls", artifact, name, str(N), str(total)],
         capture_output=True, env=env, text=True,
     )
     # Observation forces the canonical call. The unobserved warmup can grow
@@ -33,13 +34,15 @@ def probe(worker, artifact, name, summaries, regions):
     wrappers = WRAPPERS[name]
     label = f"{name} summaries={summaries} regions={regions}"
     if (result.returncode or not entries or "JIT_HELPER,Call" in warm
-            or int(entries[1]) != 1 or f"OBSERVED,{1 + N + wrappers}" not in result.stdout.splitlines()):
+            or int(entries[1]) != 1 or f"OBSERVED,{1 + calls + wrappers}" not in result.stdout.splitlines()):
         raise SystemExit(f"{label}\n{result.stdout}\n{result.stderr}")
+    if name == "pairs" and "JIT_HEAP,objects=0,bytes=0," not in warm:
+        raise SystemExit(f"{label} allocated a wrapper\n{warm}")
     actual = int(entries[2])
     if name == "getter":
         expected = 0 if summaries else N
     elif name == "writer" or not regions:
-        expected = N + wrappers
+        expected = calls + wrappers
     else:
         # The forwarding chain keeps its two outer calls. The callback
         # itself expands in the standalone loop.

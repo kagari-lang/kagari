@@ -30,6 +30,9 @@ use crate::{
 /// reference values solely in SSA until their last use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JitBody {
+    /// The declared successful result uses two scalar words, including
+    /// for a body in which every reachable path traps.
+    pub pair_result: bool,
     /// Adopted binding index for a private export, if eligible. Named
     /// functions use their stable slot. Exact methods follow that prefix.
     pub export_leaf: Option<u32>,
@@ -364,7 +367,7 @@ impl JitInstruction {
             // Boxed construction has a separate allocation operation.
             // Only payload extraction can miss on the actual variant.
             Self::Enum {
-                operation: EnumOp::Construct { .. } | EnumOp::Tag { .. },
+                operation: EnumOp::Construct { .. } | EnumOp::Tag { .. } | EnumOp::PairTag { .. },
                 ..
             }
             | Self::CopyRoot { .. }
@@ -387,7 +390,8 @@ impl JitInstruction {
                 Transfer::WriteRoot(_) | Transfer::WriteScalar(_) => NativeEffect::Store,
             },
             Self::Enum {
-                operation: EnumOp::Scalar { .. } | EnumOp::Direct { .. },
+                operation:
+                    EnumOp::Scalar { .. } | EnumOp::Direct { .. } | EnumOp::PairPayload { .. },
                 ..
             }
             | Self::Equal { .. }
@@ -519,10 +523,16 @@ pub struct ClosureInputs {
     pub dispatch_tag: u16,
 }
 
-/// Zero or one projected result, a scalar or reference definition.
+/// Zero or one logical result. A group names all of its definitions.
 /// Calls name a caller destination. Returns and payloads name a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JitSlot {
+    /// Explicit enum tag followed by the complete scalar payload.
+    /// The physical homes are adjacent. SSA names need not be.
+    Pair {
+        tag: u32,
+        payload: u32,
+    },
     Empty,
     Scalar(u32),
     Root(u32),
@@ -616,7 +626,7 @@ impl CallSite {
     pub fn scalar_result(self) -> Option<u32> {
         match self.result {
             JitSlot::Scalar(slot) => Some(slot),
-            JitSlot::Empty | JitSlot::Root(_) => None,
+            JitSlot::Empty | JitSlot::Root(_) | JitSlot::Pair { .. } => None,
         }
     }
 }
@@ -730,6 +740,17 @@ pub enum EnumPayload {
 /// outgoing root bank. Projections leave the receiver live until commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnumOp {
+    /// Inspect a scalar ordinal without loading managed storage.
+    PairTag {
+        receiver: u32,
+        expected: Option<u16>,
+    },
+    /// Guard the scalar ordinal before reading the full-width field.
+    PairPayload {
+        receiver: u32,
+        payload: u32,
+        tag: u16,
+    },
     Construct {
         tag: u16,
         /// A root payload denotes a directly represented reference.
@@ -1113,10 +1134,15 @@ impl JitTrapOrigin {
 /// Every repeated call retains its feature-controlled cancellation check.
 pub const JIT_STATUS_TAIL: i32 = 7;
 
-/// The arguments and scalar result point into the native caller's own stack
-/// storage. A null argument pointer means both banks were staged in Runtime.
-/// The helper reads the verified window at the call PC and writes the scalar
-/// result only on success. It can grow Scratch, but must not unwind.
+/// The caller lends a scalar snapshot on its own stack. A null argument
+/// pointer means both banks were staged in Runtime. The verified call PC
+/// in the caller's image determines the argument and result widths, even
+/// if the selected implementation uses a different transport.
+/// The answer is a disjoint, aligned stack area of two consecutive u64
+/// words for [JitSlot::Pair] and one otherwise. Success writes the scalar
+/// or both words (tag then payload). Unit, reference, failure and
+/// [JIT_STATUS_TAIL] leave the area untouched. The helper may grow Scratch
+/// but must neither retain the pointers nor unwind.
 pub type JitCallFn = unsafe extern "C" fn(*mut c_void, usize, *const u64, *mut u64) -> i32;
 
 /// Execute the exact operation at this word PC. The caller synchronizes
@@ -1250,7 +1276,9 @@ pub struct JitVmCtx {
     pub direct_entries: u64,
     /// Complete a published child or propagate a fault. On success the
     /// control word holds the return PC and the result carries scalar
-    /// bits or zero. On failure the high control half holds the status.
+    /// bits or zero. For a successful pair only, result is the address
+    /// of two initialized u64 words in the caller's private result area,
+    /// readable for this callback. On failure the high half holds status.
     /// For a native trap the result then carries a [JitTrapOrigin] or
     /// zero for a physical frame. This callback must contain any unwind.
     pub finish: Option<unsafe extern "C" fn(*mut c_void, u64, u64) -> i32>,
@@ -1350,13 +1378,15 @@ extern "C" fn rem_f64(lhs: f64, rhs: f64) -> f64 {
     lhs % rhs
 }
 
-/// Arguments and result pointers carry Compact scalar bits only. Reference
-/// arguments and results stay in Runtime-owned slots.
-/// The entry consumes its ingress prefix before invoking any runtime helper;
-/// a nested call can relocate that bank. Nonzero statuses leave the result
-/// untouched. On success the entry must set `JitVmCtx::return_pc` to the exact
-/// executed ReturnUnit, ReturnScalar or ReturnRef, without invoking a return
-/// helper. The entry may not unwind.
+/// Arguments and result pointers carry scalar bits only. Reference
+/// arguments and results stay in Runtime-owned slots. The entry consumes
+/// its ingress prefix before a nested call can relocate that bank.
+/// The disjoint, aligned output holds two consecutive u64 words for
+/// [JitBody::pair_result()] and one otherwise. Success writes the scalar
+/// or both words (tag then payload) and sets [JitVmCtx::return_pc] to
+/// the exact Compact return word without invoking a return helper.
+/// Unit, managed references and nonzero statuses leave the output untouched.
+/// The entry may neither retain the pointers nor unwind.
 pub type JitEntryFn = unsafe extern "C" fn(*mut JitVmCtx, *const u64, *mut u64) -> i32;
 
 /// Public code and its pre-prologue stack bound must be selected together.
@@ -1372,7 +1402,12 @@ pub struct JitCode {
 /// scalar parameters in bank order (Unit and Bool i8, Char i32, other
 /// numerics at slot width). With [JitBody::scalar_receiver], pass scalar
 /// zero as an i64 carrier before the references. A reference receiver
-/// already occupies that position. Results are two i64s, payload and control.
+/// already occupies that position. Only a body with [JitBody::pair_result()]
+/// takes a final pointer after all ordinary parameters. The caller lends
+/// a disjoint, aligned area of two consecutive u64 words for this call.
+/// On success write the tag and full payload there and return zero in
+/// the first register. On failure leave both words untouched. Never retain
+/// the address. The two register results remain payload and control (i64).
 /// Negative control carries a native trap status in its upper half.
 /// On failure the payload is zero for a local trap or a [JitTrapOrigin]
 /// for a nested trap in this image.
@@ -1497,8 +1532,12 @@ impl JitCode {
 
     /// # Safety
     /// The caller must retain the image owner, admit the exact body and stack,
-    /// supply its readable parameter prefix and a disjoint writable answer,
-    /// and keep the invocation context valid until control returns.
+    /// supply its readable parameter prefix and keep the invocation context
+    /// valid until control returns. For the full invocation, `out` must point
+    /// to disjoint, aligned writable storage for two consecutive u64 words
+    /// if [JitBody::pair_result()] is true, one otherwise. This includes bodies
+    /// with no successful exit. Only a successful scalar or pair return
+    /// initializes an answer, in the order specified by [JitEntryFn].
     /// Scalar inputs and callback results must be canonical for their
     /// exact semantic types, including narrow values in wider registers.
     /// Any local roots or managed operations require the JitBanks contract. No Rust
@@ -1517,6 +1556,8 @@ impl JitCode {
     /// after every helper borrowing the heap, including a leaf miss.
     /// Non-null bindings must cover all referenced stable slots and
     /// method indices, pinned in the adopted image through this drive.
+    /// Every present target must match the caller's full [JitLeafFn]
+    /// signature, including parameter banks and any trailing pair output.
     /// Method rows must cover every live box, ancestor and method ordinal.
     /// Methods take the receiver word first, then roots and typed scalars.
     /// With bindings the machine lane must be active, and each credit

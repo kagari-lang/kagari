@@ -102,7 +102,8 @@ impl Retained {
                     .iter()
                     .map(|slot| {
                         let target = active[slot.index()].body.index() as usize;
-                        projected[target].as_ref().map(|_| target)
+                        projected[target].as_ref()?;
+                        (source.function(*slot)?.pairs == prepared[target].pairs).then_some(target)
                     })
                     .collect::<Option<Vec<_>>>();
                 if let Some(targets) = targets {

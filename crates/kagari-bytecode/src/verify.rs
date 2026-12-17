@@ -3,9 +3,11 @@
 pub(super) mod closures;
 pub mod effects;
 pub(crate) mod flow;
+pub mod groups;
 pub mod inline;
 pub mod iteration;
 pub mod layout;
+mod lifetimes;
 mod liveness;
 pub(crate) mod operands;
 mod origins;
@@ -49,7 +51,10 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
-use std::{collections::HashMap, mem};
+use std::{
+    collections::{HashMap, HashSet},
+    mem,
+};
 use thiserror::Error;
 
 /// A synchronous Host call admits direct Host handles and scalars as parameters,
@@ -219,6 +224,7 @@ pub(crate) enum ReferenceFact {
 pub struct VerifiedCompactProgram {
     program: CompactProgram,
     iterations: HashMap<FunctionRef, Iteration>,
+    groups: HashMap<FunctionRef, groups::Groups>,
     layouts: Vec<ModuleLayout>,
     decoded: Vec<Vec<DecodedInstruction>>,
     known_receivers: Vec<KnownReceiver>,
@@ -242,6 +248,8 @@ pub struct VerifiedCompactParts {
     pub program: CompactProgram,
     /// Execution-only private iteration plans indexed by original body.
     pub iterations: HashMap<FunctionRef, Iteration>,
+    /// Linked by-value homes and call windows, keyed by verified wire body.
+    pub groups: HashMap<FunctionRef, groups::Groups>,
     pub layouts: Vec<ModuleLayout>,
     /// Each entry is in word-PC order and indexed by program-wide `FunctionRef`.
     pub decoded: Vec<Vec<DecodedInstruction>>,
@@ -381,6 +389,7 @@ impl VerifiedCompactProgram {
         Ok(Self {
             inline_targets,
             iterations: HashMap::new(),
+            groups: HashMap::new(),
             field_reuses,
             layouts,
             program,
@@ -398,6 +407,10 @@ impl VerifiedCompactProgram {
 
     pub(crate) fn flow(&self, id: FunctionRef) -> &flow::VerifiedFlow {
         &self.flow[id.index()]
+    }
+
+    pub(crate) fn groups(&self, id: FunctionRef) -> Option<&groups::Groups> {
+        self.groups.get(&id)
     }
 
     pub(crate) fn iteration(&self, id: FunctionRef) -> Option<&Iteration> {
@@ -432,12 +445,17 @@ impl VerifiedCompactProgram {
     /// native code and live roots. The installer supplies its admitted Buffer
     /// provider and only those single-range iterator entries whose complete
     /// dependency chain and Iterator.next slot match the official image.
+    /// If both engines can consume groups, `named` additionally identifies
+    /// wire bodies accessible through earlier exported handles or function
+    /// values. These keep their declared external calling convention.
     /// The borrow cannot return an owned seal with
     /// these installation-specific choices to an artifact writer or a new link.
     pub fn prepare_for_link<T, E: From<Cancelled>>(
         mut self,
         has_buffer: bool,
         iterators: &HashMap<FunctionRef, u32>,
+        group_values: bool,
+        named: &HashSet<FunctionRef>,
         cancel: &CancellationToken,
         prepare: impl FnOnce(&Self) -> Result<T, E>,
     ) -> Result<(VerifiedCompactParts, T), E> {
@@ -462,6 +480,9 @@ impl VerifiedCompactProgram {
                 }
             }
         }
+        if group_values {
+            groups::bind(&mut self, named, cancel)?;
+        }
         let prepared = prepare(&self)?;
         Ok((self.into_parts(), prepared))
     }
@@ -471,6 +492,7 @@ impl VerifiedCompactProgram {
         VerifiedCompactParts {
             program: self.program,
             iterations: self.iterations,
+            groups: self.groups,
             layouts: self.layouts,
             decoded: self.decoded,
             known_receivers: self.known_receivers,

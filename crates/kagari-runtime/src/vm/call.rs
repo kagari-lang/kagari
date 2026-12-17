@@ -1,6 +1,8 @@
+mod transport;
+
 use std::{ops::Range, sync::Arc};
 
-use kagari_bytecode::word::{ResultSlot, read::PreparedInstruction};
+use kagari_bytecode::word::{Opcode, ResultSlot, read::PreparedInstruction};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
@@ -24,7 +26,7 @@ use super::{
 
 /// Ownership transfer for both overlapping banks. The caller retains its locals;
 /// the outgoing area is consumed at admission and restored, cleared of refs,
-/// before exposing a return value. The caller PC stays parked until return.
+/// before resuming the caller. The caller PC stays parked until return.
 pub(super) struct CallHandoff {
     outgoing: [usize; 2],
     arguments: [usize; 2],
@@ -177,28 +179,61 @@ impl Execution<'_> {
         CallHandoff::new(self.body(caller), caller, bases)
     }
 
-    /// Retire `frame` and hand `returned` to its caller. Returns the frame
-    /// then on top, whose cursor is the instruction after the call, or the
-    /// same static access once its initializer finished and is to be retried.
+    /// Caller locals precede both overlapping banks. Commit a complete result
+    /// while the callee's roots and lease are still live, before popping either.
+    #[inline]
+    pub(super) fn commit_return(
+        &mut self,
+        caller: CallFrame,
+        result: ResultSlot,
+        returned: Returned,
+    ) -> Result<(), Fault> {
+        match (returned, result) {
+            (Returned::Unit, ResultSlot::Unit) => {}
+            (Returned::Scalar(bits), ResultSlot::Scalar(slot)) => {
+                self.scratch.scalars[caller.scalar_base as usize + slot as usize] = bits;
+            }
+            (Returned::Ref(value), ResultSlot::Ref(slot)) => {
+                self.scratch.refs[caller.ref_base as usize + slot as usize] = value;
+            }
+            (Returned::Pair(words), ResultSlot::Scalar(slot)) => {
+                let body = self.body(caller);
+                let call = body.record(caller.pc);
+                if !matches!(call.opcode(), Opcode::CallDirect | Opcode::CallHelper)
+                    || call.direct_result() != Some(result)
+                    || slot as usize + words.len() > body.local_scalars
+                {
+                    return Err(Fault::InvalidEntry);
+                }
+                let first = caller.scalar_base as usize + slot as usize;
+                self.scratch.scalars[first..first + words.len()].copy_from_slice(&words);
+            }
+            _ => return Err(Fault::InvalidEntry),
+        }
+        Ok(())
+    }
+
+    /// Retire `frame` and return the value in the caller's physical format.
+    /// Native callbacks must use this value even if a newer implementation
+    /// delivered its result in a different bank.
     pub(super) fn return_to_caller(
         &mut self,
         frame: CallFrame,
-        returned: Returned,
-    ) -> Result<CallFrame, Fault> {
+        mut returned: Returned,
+    ) -> Result<Returned, Fault> {
         let destination = frame.destination();
         if !frame.plain_caller_return() {
             self.release_guards_above(self.scratch.frames.len() - 1);
         }
-        if let ReturnTo::Static(slot) = destination {
-            self.finish_static(slot, returned)?;
-        }
         let caller = self.scratch.frames[self.scratch.frames.len() - 2];
-        if let (ReturnTo::Caller(ResultSlot::Ref(slot)), Returned::Ref(value)) =
-            (destination, returned)
-        {
-            // Caller locals precede the overlapping argument window. Publish
-            // the reference before retiring the callee's root bank or lease.
-            self.scratch.refs[caller.ref_base as usize + slot as usize] = value;
+        match destination {
+            ReturnTo::Static(slot) => self.finish_static(slot, returned)?,
+            ReturnTo::Caller(result) => {
+                if caller.image != 0 && frame.image == 0 {
+                    returned = self.retained_result(frame, caller, result, returned)?;
+                }
+                self.commit_return(caller, result, returned)?;
+            }
         }
         self.scratch.frames.pop();
         if frame.image != 0 {
@@ -206,24 +241,11 @@ impl Execution<'_> {
             self.scratch.images.pop();
         }
         self.call_handoff(caller, [0, 0]).restore(self.scratch);
-        let ReturnTo::Caller(result) = destination else {
-            // Retry only the static instruction, with caller locals intact.
-            return Ok(caller);
-        };
-        match (returned, result) {
-            (Returned::Unit, ResultSlot::Unit) => {}
-            (Returned::Scalar(bits), ResultSlot::Scalar(slot)) => {
-                self.scratch.scalars[caller.scalar_base as usize + slot as usize] = bits
-            }
-            (Returned::Ref(_), ResultSlot::Ref(_)) => {}
-            _ => unreachable!("verified return bank"),
+        // A completed initializer retries its parked static access.
+        if let ReturnTo::Caller(_) = destination {
+            self.publish_pc(caller.pc.next());
         }
-        self.publish_pc(caller.pc.next());
-        Ok(*self
-            .scratch
-            .frames
-            .last()
-            .expect("surviving compact caller"))
+        Ok(returned)
     }
 }
 

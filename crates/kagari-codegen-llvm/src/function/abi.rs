@@ -1,6 +1,7 @@
 //! Keep the pointer-based Compact ABI at the exported boundary. The
-//! internal pair carries scalar bits and the return PC, or a trap origin
-//! and a negative native trap status. Only local calls use it.
+//! internal return carries scalar bits and the return PC, or a trap
+//! origin and a negative status. Two-word values use a caller-owned area
+//! on both routes. Only successful returns write that area.
 use super::{Function, width};
 use crate::{core_symbol, invalid, plan::Convention};
 use kagari_base::cancellation::CancellationToken;
@@ -50,6 +51,9 @@ impl<'a> Function<'a> {
     }
 
     fn parameters(&mut self, cancel: &CancellationToken) -> Result<(), BackendCompileError> {
+        if self.body.pair_result {
+            self.ir.push_str(", ptr %out");
+        }
         for id in 0..self.body.param_count {
             check_cancel(cancel)?;
             let bits = width(self.carrier(id as u32)?)?;
@@ -160,6 +164,9 @@ success:
         pc: usize,
         value: JitSlot,
     ) -> Result<(), BackendCompileError> {
+        if self.body.pair_result != matches!(value, JitSlot::Pair { .. }) {
+            return Err(invalid("inconsistent two-word return"));
+        }
         let value = match value {
             // ReturnRef leaves ownership in its verified bank slot until
             // Runtime validates the Return word and transfers the result.
@@ -173,6 +180,17 @@ success:
             JitSlot::Scalar(id) => {
                 self.scalar_result = true;
                 self.pack(id, &format!("%result{n}"))?
+            }
+            JitSlot::Pair { tag, payload } => {
+                self.check_pair(tag, payload)?;
+                writeln!(
+                    self.ir,
+                    "  %out_payload{n} = getelementptr i64, ptr %out, i64 1
+  store i64 %v{tag}, ptr %out
+  store i64 %v{payload}, ptr %out_payload{n}"
+                )
+                .unwrap();
+                "0".to_owned()
             }
         };
         if self.convention == Convention::Core {
@@ -204,6 +222,14 @@ success:
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let pc = site.pc;
+        let child = self
+            .bodies
+            .get(site.target)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| invalid("missing private LLVM callee"))?;
+        if child.pair_result != matches!(site.result, JitSlot::Pair { .. }) {
+            return Err(invalid("inconsistent two-word private call"));
+        }
         let target = core_symbol(site.target);
         let operands = self.arguments(site.args.scalars)?;
         write!(
@@ -211,6 +237,10 @@ success:
             "  %call{pc} = notail call fastcc {{i64, i32}} @{target}(ptr %ctx"
         )
         .unwrap();
+        if child.pair_result {
+            self.frame.reserve_reply(site.result);
+            self.ir.push_str(", ptr %reply");
+        }
         for &id in operands {
             check_cancel(cancel)?;
             let bits = width(self.carrier(id)?)?;
@@ -246,6 +276,26 @@ error{pc}:"
                     writeln!(self.ir, "  %v{id} = trunc i64 %payload{pc} to i{bits}").unwrap();
                 }
             }
+            JitSlot::Pair { tag, payload } => {
+                self.check_pair(tag, payload)?;
+                writeln!(
+                    self.ir,
+                    "  %reply_payload{pc} = getelementptr i64, ptr %reply, i64 1
+  %v{tag} = load i64, ptr %reply
+  %v{payload} = load i64, ptr %reply_payload{pc}"
+                )
+                .unwrap();
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_pair(&self, tag: u32, payload: u32) -> Result<(), BackendCompileError> {
+        if self.scalar_home(tag)?.checked_add(1) != Some(self.scalar_home(payload)?)
+            || self.carrier(tag)? != ValueType::U64
+            || !matches!(self.carrier(payload)?, ValueType::I64 | ValueType::U64)
+        {
+            return Err(invalid("invalid two-word result carriers"));
         }
         Ok(())
     }

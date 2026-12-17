@@ -1,0 +1,23 @@
+pub enum Wide {
+    Empty,
+    Value(i64)
+}
+
+pub fn make() -> fn(Wide) -> Wide {
+    fn shift(value: Wide) -> Wide {
+        match value {
+            Wide::Empty => Wide::Empty,
+            Wide::Value(n) => Wide::Value(n + 1),
+        }
+    }
+    val _probe = shift(Wide::Empty);
+    val callable = shift;
+    callable
+}
+
+pub fn invoke(callback: fn(Wide) -> Wide, n: i64) -> i64 {
+    match callback(Wide::Value(n)) {
+        Wide::Empty => 0,
+        Wide::Value(result) => result,
+    }
+}

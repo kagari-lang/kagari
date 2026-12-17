@@ -73,6 +73,45 @@ Lkg_scalar:
     str x12, [x2, x9, lsl #3]
     kg_next
 
+// A pair uses two adjacent scalar homes. Only admitted constructors
+// with no staged roots reach this segment. An absent field never reads B.
+Lkg_pair_make:
+    kg_abc
+    ldr w12, [x1]
+    cbz w12, 1f
+    ldr x12, [x2, x10, lsl #3]
+1:  add x9, x2, x9, lsl #3
+    stp x11, x12, [x9]
+    kg_next
+
+Lkg_pair_copy:
+    kg_ab
+    add x10, x2, x10, lsl #3
+    add x9, x2, x9, lsl #3
+    ldp x11, x12, [x10]
+    stp x11, x12, [x9]
+    kg_next
+
+Lkg_pair_tag:
+    kg_abc
+    ldr w12, [x1]
+    ldr x13, [x2, x9, lsl #3]
+    cbz w12, 1f
+    cmp x13, x11
+    cset x13, eq
+1:  str x13, [x2, x10, lsl #3]
+    kg_next
+
+Lkg_pair_payload:
+    kg_abc
+    add x9, x2, x9, lsl #3
+    ldr x12, [x9]
+    cmp x12, x11
+    b.ne Lkg_stop
+    ldr x13, [x9, #8]
+    str x13, [x2, x10, lsl #3]
+    kg_next
+
 Lkg_constant:
     ldrh w9, [x1, #4]
     ldr w10, [x1]

@@ -137,7 +137,7 @@ impl BodyLowering<'_> {
         &mut self,
         pc: usize,
         args: CallArgs,
-        result: Option<u32>,
+        result: JitSlot,
         self_tail: bool,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
@@ -152,7 +152,7 @@ impl BodyLowering<'_> {
             return self.call_with_banks(pc, result);
         }
         let args = self.spill_arguments(args.scalars, cancel)?;
-        let out = self.result_address();
+        let out = self.result_address(result);
         // A non-null, aligned empty snapshot distinguishes this call
         // from one using the Runtime banks.
         let args = args.unwrap_or(out);
@@ -162,7 +162,7 @@ impl BodyLowering<'_> {
             self.invoke_call(pc, args, out)
         };
         self.resume(pc, status)?;
-        self.load_scalar_result(result, out)
+        self.load_result(result, out)
     }
 
     /// A substitution uses only caller values. Only the current activation
@@ -376,27 +376,38 @@ impl BodyLowering<'_> {
         Ok(value)
     }
 
-    // All outgoing calls complete synchronously. One result word suffices
-    // even when a function mixes snapshots, banked and direct calls.
-    pub(super) fn result_address(&mut self) -> ir::Value {
+    // All outgoing calls complete synchronously. Grow this single disjoint
+    // area only if a surviving call needs a pair, before frame layout.
+    pub(super) fn result_address(&mut self, result: JitSlot) -> ir::Value {
         let slot = *self
             .calls
             .result
             .get_or_insert_with(|| stack_words(&mut self.builder, 1));
+        if matches!(result, JitSlot::Pair { .. }) {
+            self.builder.func.sized_stack_slots[slot].size = (2 * SCALAR_BYTES) as u32;
+        }
         self.builder.ins().stack_addr(self.pointer, slot, 0)
     }
 
-    pub(super) fn load_scalar_result(
+    pub(super) fn load_result(
         &mut self,
-        result: Option<u32>,
+        result: JitSlot,
         out: ir::Value,
     ) -> Result<(), BackendCompileError> {
-        if let Some(dst) = result {
-            let bits = self
-                .builder
-                .ins()
-                .load(types::I64, MemFlagsData::trusted(), out, 0);
-            self.write_bits(dst, bits)?;
+        let flags = MemFlagsData::trusted();
+        match result {
+            JitSlot::Empty | JitSlot::Root(_) => {}
+            JitSlot::Scalar(dst) => {
+                let bits = self.builder.ins().load(types::I64, flags, out, 0);
+                self.write_bits(dst, bits)?;
+            }
+            JitSlot::Pair { tag, payload } => {
+                let [(_, tag), (_, payload)] = self.flow.pair(tag, payload)?;
+                let first = self.builder.ins().load(types::I64, flags, out, 0);
+                let second = self.builder.ins().load(types::I64, flags, out, 8);
+                self.builder.def_var(tag, first);
+                self.builder.def_var(payload, second);
+            }
         }
         Ok(())
     }
@@ -404,15 +415,15 @@ impl BodyLowering<'_> {
     pub(super) fn call_with_banks(
         &mut self,
         pc: usize,
-        result: Option<u32>,
+        result: JitSlot,
     ) -> Result<(), BackendCompileError> {
-        let out = self.result_address();
+        let out = self.result_address(result);
         // Null selects Runtime's staged banks, never the scalar self-tail route.
         let args = self.builder.ins().iconst(self.pointer, 0);
         self.publish_roots(pc)?;
         let status = self.invoke_call(pc, args, out);
         self.resume(pc, status)?;
-        self.load_scalar_result(result, out)
+        self.load_result(result, out)
     }
 
     fn invoke_call(&mut self, pc: usize, args: ir::Value, out: ir::Value) -> ir::Value {

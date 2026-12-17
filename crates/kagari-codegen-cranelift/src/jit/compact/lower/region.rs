@@ -28,6 +28,7 @@ use std::{collections::BTreeMap, mem, ops::Range, vec};
 enum Destination {
     Unit,
     Scalar(ValueType, Variable),
+    Pair([(ValueType, Variable); 2]),
     Root(u32, Variable),
     Fields(u32, usize),
 }
@@ -228,6 +229,9 @@ impl<'a> BodyLowering<'a> {
         cancel: &CancellationToken,
     ) -> Result<Expansion<'a>, BackendCompileError> {
         let body = self.bodies[site.target].as_ref().expect("qualified body");
+        if body.pair_result != matches!(site.result, JitSlot::Pair { .. }) {
+            return Err(internal_error("inconsistent expanded pair result"));
+        }
         let outgoing = root_window(body, self.pointer)?;
         let refs = outgoing.end as usize;
         let mut root_bindings = Vec::with_capacity(refs);
@@ -279,6 +283,7 @@ impl<'a> BodyLowering<'a> {
         })?;
         let destination = match site.result {
             JitSlot::Empty => Destination::Unit,
+            JitSlot::Pair { tag, payload } => Destination::Pair(self.flow.pair(tag, payload)?),
             JitSlot::Scalar(dst) => {
                 let (ty, var) = self.flow.value(dst)?;
                 Destination::Scalar(ty, var)
@@ -468,6 +473,12 @@ impl<'a> BodyLowering<'a> {
                     (Destination::Scalar(ty, var), JitSlot::Scalar(src)) => {
                         let value = self.read_as(src, ty)?;
                         self.builder.def_var(var, value);
+                    }
+                    (Destination::Pair(words), JitSlot::Pair { tag, payload }) => {
+                        for ((ty, var), src) in words.into_iter().zip([tag, payload]) {
+                            let value = self.read_as(src, ty)?;
+                            self.builder.def_var(var, value);
+                        }
                     }
                     (Destination::Fields(_, group), JitSlot::Root(src))
                         if self.field_group(src)? == Some(group) => {}

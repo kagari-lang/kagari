@@ -458,3 +458,52 @@ pub(super) fn bind(
         .shift_scalars(plan.locals.len() as u16, cancel)?;
     Ok(Some(plan))
 }
+
+impl Iteration {
+    /// Keep the private loop's locals and original endpoint operands in
+    /// the same physical frame as the expanded incoming scalar prefix.
+    pub(super) fn insert_params(
+        &mut self,
+        from: u32,
+        extra: u32,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        let shift = |slot: &mut u32| {
+            if *slot >= from {
+                *slot += extra
+            }
+        };
+        for action in self.actions.values_mut() {
+            cancel.check()?;
+            match action {
+                Action::Bounds {
+                    first,
+                    limit,
+                    start,
+                    end,
+                } => {
+                    shift(first);
+                    shift(limit);
+                    shift(start);
+                    shift(end);
+                }
+                Action::Open {
+                    cursor,
+                    first,
+                    limit,
+                    ..
+                } => {
+                    shift(cursor);
+                    shift(first);
+                    shift(limit);
+                }
+                Action::Test { cursor, dst } | Action::Yield { cursor, dst, .. } => {
+                    shift(cursor);
+                    shift(dst);
+                }
+                Action::Skip => {}
+            }
+        }
+        Ok(())
+    }
+}

@@ -386,6 +386,69 @@ pub(crate) fn authored(uri: &str, source: &str, cancel: &CancellationToken) -> C
     wire_draft(compact_emit::emit(&mir, cancel).unwrap())
 }
 
+#[test]
+fn named_value_keeps_boxed_arguments_and_results_after_its_constructor_disappears() {
+    const SOURCE: &str = include_str!("../../tests/fixtures/compact-named-pairs.kgr");
+    let cancel = CancellationToken::default();
+    let compile = |source: &str| authored("compact-named-pairs.kgr", source, &cancel);
+    let program = compile(SOURCE);
+    let shift = program
+        .functions
+        .iter()
+        .find(|f| f.identity.declaration.name() == Some("shift"))
+        .unwrap()
+        .identity
+        .clone();
+    let initial = StagedProgram::link(
+        VerifiedCompactProgram::new(program, &cancel).unwrap(),
+        &cancel,
+    )
+    .unwrap();
+    let slot = initial.function_ref(&shift).unwrap();
+    let make = initial.bind_export("make").unwrap();
+    let invoke = initial.bind_export("invoke").unwrap();
+    let shared = Arc::new(SharedProgram::new(initial));
+    let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
+    let Value::Ref(old) = actor.run_named(&make, &[], &cancel).unwrap() else {
+        panic!("expected a named function value");
+    };
+    let input = 1_u64 << 60;
+    let args = [Argument::Ref(&old), Argument::Scalar(input)];
+    assert!(matches!(actor.run_named(&invoke, &args, &cancel).unwrap(),
+        Value::Scalar(value) if value == input + 1));
+
+    let redirected = SOURCE.replace(
+        "val callable = shift;",
+        "fn alternate(value: Wide) -> Wide { value }\n    val callable = alternate;",
+    );
+    // Skip one publication. Both successors can see the direct call to
+    // shift, but neither takes its address. The old value still can call it.
+    for delta in [2, 3] {
+        let program = compile(&redirected.replace("n + 1", &format!("n + {delta}")));
+        if delta == 3 {
+            let fresh = StagedProgram::link(
+                VerifiedCompactProgram::new(program.clone(), &cancel).unwrap(),
+                &cancel,
+            )
+            .unwrap();
+            let body = fresh
+                .image
+                .function(fresh.function_ref(&shift).unwrap())
+                .unwrap();
+            assert_eq!(body.pair_params().len(), 1);
+            assert_eq!(body.pair_result(), Some(body.pair_params()[0]));
+        }
+        let next = shared.prepare(&cancel, |_| Ok(program)).unwrap();
+        assert_eq!(next.function_ref(&shift), Some(slot));
+        let body = next.image.function(slot).unwrap();
+        assert!(body.pair_params().is_empty());
+        assert!(body.pair_result().is_none());
+        shared.publish(next).unwrap();
+    }
+    assert!(matches!(actor.run_named(&invoke, &args, &cancel).unwrap(),
+        Value::Scalar(value) if value == input + 3));
+}
+
 fn method(program: &CompactProgram, interface: &str) -> ConcreteFunctionIdentity {
     let module = &program.modules[program.root.index()];
     let key = module.contract.public_items.iter().find_map(|item| match item {

@@ -145,9 +145,11 @@ impl ParkedChain {
         };
         let frame = saved.frame;
         let body = saved.lease.body(frame.body).expect("retained parked body");
-        let Some((local, ty)) = binding(body, frame, name) else {
+        let Some((local, binding)) = binding(body, frame, name) else {
             return Ok(WatchValue::UNAVAILABLE);
         };
+        debug_assert!(binding.pair.is_none(), "parked frames use the async ABI");
+        let ty = &binding.ty;
         let slot = usize::from(local.slot);
         match local.bank {
             SlotBank::Scalar => {

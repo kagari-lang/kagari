@@ -13,7 +13,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{JitTrap, ScalarWindow},
 };
-use std::ffi::c_void;
+use std::{ffi::c_void, ptr};
 
 const _: () = assert!(align_of::<CallFrame>() >= align_of::<u32>());
 
@@ -165,7 +165,9 @@ unsafe fn publish_scalars(
 /// # Safety
 /// The caller passes its active invocation and the exact child control
 /// word. A trap without a child frame names the selected adopted body
-/// and its caller's word. All pending ancestors are ready for publication.
+/// and its caller's word. Only for a successful pair, `result` is the
+/// address of two initialized words in the caller's private stack area,
+/// readable through this callback. Pending ancestors are ready for publication.
 pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, result: u64) -> i32 {
     // SAFETY: generated code releases the invocation for this callback.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
@@ -182,10 +184,25 @@ pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, resul
         let Some(&child) = e.scratch.frames.last() else {
             return Err(Fault::InvalidEntry);
         };
+        if child.image != 0 || e.scratch.frames.len() < 2 {
+            return Err(Fault::InvalidEntry);
+        }
         let Some(body) = e.image.code.body(child.body) else {
             return Err(Fault::InvalidEntry);
         };
-        let value = e.return_from_jit(body, control as u32 as usize, result)?;
+        let words = if body.pair_result().is_some() {
+            let address = usize::try_from(result).map_err(|_| Fault::InvalidEntry)?;
+            let pair = ptr::with_exposed_provenance::<[u64; 2]>(address);
+            if pair.is_null() {
+                return Err(Fault::InvalidEntry);
+            }
+            // SAFETY: success and the exact materialized child select
+            // the private result area. Trap origins never reach this read.
+            unsafe { pair.read_unaligned() }
+        } else {
+            [result, 0]
+        };
+        let value = e.return_from_jit(body, control as u32 as usize, words)?;
         e.return_to_caller(child, value)?;
         Ok(JIT_STATUS_OK)
     })

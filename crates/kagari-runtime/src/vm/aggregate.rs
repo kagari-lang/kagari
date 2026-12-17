@@ -327,6 +327,7 @@ impl Execution<'_> {
                 match unsafe { read_field(self.heap, receiver, tag, bank, offset) }? {
                     Returned::Ref(value) => self.scratch.refs[ref_base + dst] = value,
                     Returned::Scalar(value) => self.scratch.scalars[scalar_base + dst] = value,
+                    Returned::Pair(_) => return Err(Fault::InvalidAggregateLayout),
                     Returned::Unit => unreachable!("fields always have a bank slot"),
                 }
             }
@@ -406,6 +407,7 @@ impl Execution<'_> {
                 unsafe { self.heap.set_ref(parent, offset, child) }?;
             }
             Returned::Scalar(bits) => unsafe { self.heap.set_scalar(parent, offset, bits) }?,
+            Returned::Pair(_) => return Err(Fault::InvalidAggregateLayout),
             Returned::Unit => unreachable!("tail elements always have a bank slot"),
         }
         Ok(())
@@ -449,6 +451,11 @@ pub(super) unsafe fn check_variant(
     direct: Option<u16>,
 ) -> Result<(), Fault> {
     let actual = unsafe { enum_tag(heap, receiver, direct) }?;
+    require_variant(expected, actual)
+}
+
+#[inline]
+fn require_variant(expected: u16, actual: u16) -> Result<(), Fault> {
     if actual != expected {
         return Err(Fault::WrongEnumVariant { expected, actual });
     }
@@ -545,6 +552,30 @@ fn publish_tail(refs: &mut [GcSlot], outgoing: usize, dst: usize, object: GcSlot
 }
 
 impl Registers<'_> {
+    /// Snapshot the outgoing payload before publishing either lane. An
+    /// empty variant has a canonical zero in its inactive payload slot.
+    #[inline]
+    pub(super) fn make_pair(&mut self, instruction: &PreparedInstruction) {
+        let dst = instruction.a() as usize;
+        let payload = if instruction.index() == 0 {
+            0
+        } else {
+            self.scalars[instruction.b() as usize]
+        };
+        self.scalars[dst..dst + 2].copy_from_slice(&[u64::from(instruction.c()), payload]);
+    }
+
+    /// Native misses publish the same tag and payload to the same locations
+    /// as interpreted code. A mismatch must not touch the destination.
+    #[inline]
+    pub(super) fn pair_payload(&mut self, instruction: &PreparedInstruction) -> Result<(), Fault> {
+        let src = instruction.a() as usize;
+        let actual = u16::try_from(self.scalars[src]).map_err(|_| Fault::InvalidAggregateLayout)?;
+        require_variant(instruction.c() as u16, actual)?;
+        self.scalars[instruction.b() as usize] = self.scalars[src + 1];
+        Ok(())
+    }
+
     /// A miss leaves the registers intact for the original effect and PC.
     #[inline]
     pub(super) fn try_make_enum(

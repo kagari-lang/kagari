@@ -1,6 +1,7 @@
 //! Direct host JIT controls for matched and micro workloads.
 //! No Kagari compiler or runtime calls. Times include the call and local setup.
 mod kernels;
+mod pairs;
 
 use cranelift_codegen::{
     ir::{AbiParam, types::I32},
@@ -178,13 +179,23 @@ struct Method {
     receiver: *const [i64; 2],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kernels {
+    Default,
+    Collections,
+    Recursion,
+    Reload,
+    Sites,
+    Increment,
+    Ranges,
+    Fields,
+    Pairs,
+}
+
 fn compile<const LATCH: bool>(
     opt: &str,
     overflow_checks: bool,
-    sites: bool,
-    increment: bool,
-    ranges: bool,
-    fields: bool,
+    group: Kernels,
 ) -> (JITModule, HashMap<&'static str, FuncId>) {
     let mut flags = settings::builder();
     flags.set("opt_level", opt).unwrap();
@@ -202,6 +213,15 @@ fn compile<const LATCH: bool>(
     // SAFETY: the default JITModule provider makes finalized pages readable.
     let module = &mut unsafe { Recording::new(module) }.expect("open diagnostic image");
     let mut ids = HashMap::new();
+    if group == Kernels::Pairs {
+        ids.insert(pairs::CASE.0, pairs::define(module));
+        module.finalize_definitions().unwrap();
+        return (owner, ids);
+    }
+    let fields = group == Kernels::Fields;
+    let sites = group == Kernels::Sites;
+    let ranges = group == Kernels::Ranges;
+    let increment = group == Kernels::Increment;
     for label in [
         "mix",
         "step",
@@ -339,7 +359,7 @@ fn compile<const LATCH: bool>(
 fn oracle(name: &str, n: i32) -> i32 {
     match name {
         "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
-        "integer_ranges" => return (0..n).sum(),
+        "integer_ranges" | "wide_pairs" => return (0..n).sum(),
         "increment_direct" => return (1..=n).sum(),
         "sites_inline" | "sites_direct" => return 15_000 * n,
         "reload_inline" | "reload_direct" | "reload_indirect" => return n * (n + 3) / 2 + 10,
@@ -508,69 +528,64 @@ fn main() {
     assert!(matches!(opt.as_str(), "none" | "speed" | "speed_and_size"));
     let mut check = false;
     let mut overflow_checks = true;
-    let mut collections = false;
-    let mut recursion = false;
-    let mut reload = false;
-    let mut sites = false;
-    let mut ranges = false;
-    let mut increment = false;
-    let mut fields = false;
+    let mut group = Kernels::Default;
     let mut reverse = false;
     let mut latch = false;
     for arg in args {
-        match arg.as_str() {
-            "--check" => check = true,
-            "--overflow-checks=on" => overflow_checks = true,
-            "--overflow-checks=off" => overflow_checks = false,
-            "--collections" => collections = true,
-            "--recursion" => recursion = true,
-            "--reload" => reload = true,
-            "--sites" => sites = true,
-            "--ranges" => ranges = true,
-            "--increment" => increment = true,
-            "--fields" => fields = true,
-            "--reverse" => reverse = true,
-            "--latch" => latch = true,
+        let selected = match arg.as_str() {
+            "--check" => {
+                check = true;
+                continue;
+            }
+            "--overflow-checks=on" | "--overflow-checks=off" => {
+                overflow_checks = arg.ends_with("=on");
+                continue;
+            }
+            "--reverse" => {
+                reverse = true;
+                continue;
+            }
+            "--latch" => {
+                latch = true;
+                continue;
+            }
+            "--collections" => Kernels::Collections,
+            "--recursion" => Kernels::Recursion,
+            "--reload" => Kernels::Reload,
+            "--sites" => Kernels::Sites,
+            "--ranges" => Kernels::Ranges,
+            "--increment" => Kernels::Increment,
+            "--wide-pairs" => Kernels::Pairs,
+            "--fields" => Kernels::Fields,
             _ => panic!("unknown option {arg}"),
-        }
+        };
+        assert!(
+            group == Kernels::Default || group == selected,
+            "select one kernel group"
+        );
+        group = selected;
     }
     #[cfg(feature = "jit-dump")]
     assert!(check, "diagnostic builds require --check");
-    assert!(
-        [
-            collections,
-            recursion,
-            reload,
-            sites,
-            increment,
-            ranges,
-            fields
-        ]
-        .into_iter()
-        .filter(|&v| v)
-        .count()
-            <= 1,
-        "select one kernel group"
-    );
-    let mut cases = if fields {
-        vec![FIELDS]
-    } else if ranges {
-        vec![RANGES]
-    } else if increment {
-        vec![INCREMENT]
-    } else if sites {
-        SITES.to_vec()
-    } else if reload {
-        RELOAD.to_vec()
-    } else if collections {
-        COLLECTIONS.to_vec()
-    } else if recursion {
-        CASES
+    let mut cases = match group {
+        Kernels::Pairs => {
+            assert!(
+                overflow_checks && usize::BITS == 64 && !latch,
+                "checked 64-bit call control without latch"
+            );
+            vec![pairs::CASE]
+        }
+        Kernels::Fields => vec![FIELDS],
+        Kernels::Ranges => vec![RANGES],
+        Kernels::Increment => vec![INCREMENT],
+        Kernels::Sites => SITES.to_vec(),
+        Kernels::Reload => RELOAD.to_vec(),
+        Kernels::Collections => COLLECTIONS.to_vec(),
+        Kernels::Recursion => CASES
             .into_iter()
             .filter(|&(name, n, _)| kernels::recursion_depth(checked_domain(name, n)).is_some())
-            .collect()
-    } else {
-        [CASES.as_slice(), &COLLECTIONS].concat()
+            .collect(),
+        Kernels::Default => [CASES.as_slice(), &COLLECTIONS].concat(),
     };
     if reverse {
         cases.reverse();
@@ -581,7 +596,7 @@ fn main() {
     } else {
         compile::<false>
     };
-    let (module, ids) = build(&opt, overflow_checks, sites, increment, ranges, fields);
+    let (module, ids) = build(&opt, overflow_checks, group);
     eprintln!("RAW_LOOP_LATCH,{latch}");
     eprintln!(
         "CLIF construction, verification and JIT setup (overflow checks {overflow_checks}): {:?}",
@@ -797,6 +812,11 @@ fn main() {
             }
             _ => {
                 let f: unsafe extern "C" fn(i32) -> i32 = unsafe { mem::transmute(ptr) };
+                if kernel == pairs::CASE.0 {
+                    assert_eq!(unsafe { f(-1) }, 0);
+                    assert_eq!(unsafe { f(65_536) }, 2_147_450_880);
+                    assert_eq!(unsafe { f(65_537) }, -24);
+                }
                 if kernel == "integer_ranges" {
                     assert_eq!(unsafe { f(-1) }, 0);
                     assert_eq!(unsafe { f(65_535) }, 2_147_385_345);

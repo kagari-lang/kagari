@@ -4,7 +4,7 @@
 use crate::jit_metrics;
 use std::ffi::c_void;
 
-use kagari_bytecode::word::Opcode;
+use kagari_bytecode::word::{Opcode, read::Dispatch};
 use kagari_exec::abi::native_call::JIT_STATUS_OK;
 
 use crate::vm::{
@@ -35,6 +35,15 @@ impl Execution<'_> {
             pc,
             instruction.opcode(),
         );
+        match instruction.dispatch {
+            Dispatch::PairPayload => {
+                return self.scratch.registers(frame).pair_payload(&instruction);
+            }
+            Dispatch::PairMake | Dispatch::PairCopy | Dispatch::PairTag => {
+                return Err(Fault::InvalidEntry);
+            }
+            _ => {}
+        }
         let ref_base = frame.ref_base as usize;
         let r = |slot: u32| ref_base + slot as usize;
         match instruction.opcode() {

@@ -6563,6 +6563,10 @@ concurrent builds or tracing. Keep historical Windows results separate.
    Start with a wide Option across an ordinary and a generic call.
    Require zero wrapper growth without inlining, independent decoding,
    precise roots and correct fallback. Recheck P0 on the new call shape.
+   [Wide integer calls](value-layout-design.md#vl2-wide-integer-calls-2026-12-17)
+   preserve 150,009 private calls without wrappers or Runtime transfers
+   with expansion off. An unrelated storage consumer can still undo
+   placement across callers. Resolve that boundary in VL2.
 6. **P1 — [expansion policy](#na05-c-jit-inline-budget-allocation).**
    Measure the work saved over the surviving route. Compare ordering at
    128 before varying the cap. Keep the current policy if no candidate

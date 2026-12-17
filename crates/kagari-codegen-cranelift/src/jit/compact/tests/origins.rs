@@ -49,6 +49,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         // Each operation defines a new value in the same physical local.
         let result = instructions.len() as u32;
         Some(JitBody {
+            pair_result: false,
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
@@ -354,6 +355,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     };
     let body = |local_refs, outgoing_refs, instructions, terminator| {
         Some(JitBody {
+            pair_result: false,
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa::default(),
@@ -732,6 +734,7 @@ fn leaf_adapter_publishes_only_the_selected_reference_home() {
         },
     };
     let body = JitBody {
+        pair_result: false,
         scalar_receiver: false,
         export_leaf: Some(0),
         ssa: NativeSsa {

@@ -273,6 +273,27 @@ impl Execution<'_> {
                     Word(MoveScalar | MoveToOutScalar) => {
                         scalars!(instruction.a()) = scalars!(instruction.b());
                     }
+                    Dispatch::PairMake => registers.make_pair(instruction),
+                    Dispatch::PairCopy => {
+                        let src = instruction.b() as usize;
+                        registers
+                            .scalars
+                            .copy_within(src..src + 2, instruction.a() as usize);
+                    }
+                    Dispatch::PairTag => {
+                        let tag = scalars!(instruction.a());
+                        scalars!(instruction.b()) = if instruction.index() != 0 {
+                            u64::from(tag == u64::from(instruction.c()))
+                        } else {
+                            tag
+                        };
+                    }
+                    Dispatch::PairPayload => {
+                        if let Err(fault) = registers.pair_payload(instruction) {
+                            self.publish_pc(pc);
+                            return Err(fault);
+                        }
+                    }
                     Dispatch::RangeBounds => {
                         scalars!(instruction.a()) = scalars!(instruction.b());
                         scalars!(instruction.c()) = scalars!(instruction.index());
@@ -497,7 +518,12 @@ impl Execution<'_> {
                                 resume!(entered, entered.pc, callee);
                             }
                         }
-                        let entered = self.admit_script_call(handoff, target, result, false)?;
+                        let entered = if caller.image == 0 {
+                            self.admit_script_call(handoff, target, result, false)?
+                        } else {
+                            let original = lease.function(slot).ok_or(Fault::InvalidEntry)?;
+                            self.admit_retained_direct(handoff, original, target, result, false)?
+                        };
                         if !native_enabled && !observing {
                             resume!(entered, entered.pc, callee);
                         }
@@ -542,11 +568,22 @@ impl Execution<'_> {
                         }
                         break 'dispatch;
                     }
-                    Word(ReturnUnit | ReturnScalar | ReturnRef) => {
-                        let returned = match op {
-                            ReturnUnit => Returned::Unit,
-                            ReturnScalar => Returned::Scalar(scalars!(instruction.a())),
-                            ReturnRef => Returned::Ref(registers.refs[instruction.a() as usize]),
+                    Dispatch::ReturnPair | Word(ReturnUnit | ReturnScalar | ReturnRef) => {
+                        let returned = match instruction.dispatch {
+                            Word(ReturnUnit) => Returned::Unit,
+                            Word(ReturnScalar) => Returned::Scalar(scalars!(instruction.a())),
+                            Word(ReturnRef) => {
+                                Returned::Ref(registers.refs[instruction.a() as usize])
+                            }
+                            Dispatch::ReturnPair => {
+                                let first = instruction.a();
+                                let words = [scalars!(first), scalars!(first + 1)];
+                                if !body.pair_result().is_some_and(|shape| shape.valid(words)) {
+                                    self.publish_pc(pc);
+                                    return Err(Fault::InvalidEntry);
+                                }
+                                Returned::Pair(words)
+                            }
                             _ => unreachable!("verified return"),
                         };
 
@@ -555,8 +592,8 @@ impl Execution<'_> {
                             return Ok(RunOutcome::Complete(returned));
                         }
                         // The common return stays inside the active image and
-                        // addresses a caller register: pop, restore the caller's
-                        // bank lengths, write the register and resume. A
+                        // addresses caller locals. Commit the result, pop,
+                        // restore the caller's bank lengths and resume. A
                         // retained lease, static destination or outstanding
                         // guard keeps the general path.
                         let resumed = 'returned: {
@@ -575,23 +612,16 @@ impl Execution<'_> {
                             let Some(caller_body) = image.code.body(caller.body) else {
                                 break 'returned None;
                             };
-                            let scratch = &mut self.scratch;
-                            scratch.frames.pop();
-                            CallHandoff::new(caller_body, caller, [0, 0]).restore(scratch);
                             let ReturnTo::Caller(result) = destination else {
                                 unreachable!("caller destination")
                             };
-                            match (returned, result) {
-                                (Returned::Unit, ResultSlot::Unit) => {}
-                                (Returned::Scalar(bits), ResultSlot::Scalar(slot)) => {
-                                    scratch.scalars[caller.scalar_base as usize + slot as usize] =
-                                        bits
-                                }
-                                (Returned::Ref(value), ResultSlot::Ref(slot)) => {
-                                    scratch.refs[caller.ref_base as usize + slot as usize] = value
-                                }
-                                _ => unreachable!("verified return bank"),
+                            if let Err(fault) = self.commit_return(caller, result, returned) {
+                                self.publish_pc(pc);
+                                return Err(fault);
                             }
+                            let scratch = &mut self.scratch;
+                            scratch.frames.pop();
+                            CallHandoff::new(caller_body, caller, [0, 0]).restore(scratch);
                             // The returning frame is gone and no observer or
                             // faultable work intervenes. As on fallthrough, the
                             // suffix owns the PC until the next publication.
@@ -604,7 +634,8 @@ impl Execution<'_> {
                                 // Only a frame of the active image can be resumed
                                 // without reloading a retained lease.
                                 let returning = self.publish_pc(pc);
-                                let resumed = self.return_to_caller(returning, returned)?;
+                                self.return_to_caller(returning, returned)?;
+                                let resumed = current!();
                                 if resumed.image != 0 {
                                     continue 'frame;
                                 }

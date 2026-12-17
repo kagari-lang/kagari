@@ -202,10 +202,10 @@ That experiment saves no wrapper on `Some(i32)`. Measure it independently.
 
 An execution component is one independently held scalar or managed word.
 Keep the two existing banks. Do not widen every local, argument or array
-element to the largest supported value. The current
-[ResultSlot](../crates/kagari-bytecode/src/word.rs) and
-[Returned](../crates/kagari-runtime/src/vm.rs) each describe at most one
-result word. Changing only the constructor would lose the second word at
+element to the largest supported value. The portable
+[ResultSlot](../crates/kagari-bytecode/src/word.rs) names one logical
+result. [Returned](../crates/kagari-runtime/src/vm.rs) can also carry a
+prepared scalar pair. Changing only the constructor would lose the second word at
 a call, branch join, spill or `Await`.
 
 For instance, a caller of `find` can reserve two scalar slots at
@@ -470,6 +470,111 @@ structure, workspace format, Clippy and diff checks passed locally.
   boundaries. A boxed bridge cannot count as an allocation-free call.
   Preserve the current persistent representation until VL4 replaces
   each owner and its readers together.
+
+#### VL2 wide integer calls, 2026-12-17
+
+The first slice covers synchronous enums with homogeneous i64 or u64
+fields, one on every alternative or one populated alternative. In the
+[pairs loop](../benchmarks/tests/fixtures/jit-calls.kgr), a successful
+`choose` allocated even when both consumers only forwarded the value.
+The type, construction and projections all survived stripping. The
+single managed home at the call forced the box and one Runtime transfer
+per iteration. No new wire format or optimizing pass was needed.
+
+- After independent verification and W2 binding,
+  [group placement](../crates/kagari-bytecode/src/verify/groups.rs)
+  uses the applied [layout](../crates/kagari-exec/src/layout/transport.rs)
+  and W2's reaching definitions. Moves, branch joins, parameters and
+  returns must agree across a component. Parameters currently move as
+  one reference bank with contiguous snapshots. A result is independent.
+  Exports, named values including inherited slots, async ingress,
+  unsupported uses and bank overflow keep managed transport. Scalar
+  additions follow the ordinary scalar inputs, then locals including
+  W2 temporaries, then the outgoing area. Unused logical reference
+  homes can still cost frame space. Neither scalar word is a GC root.
+  A watch needs uniform homes and materializes only on inspection.
+- Like [Go 1.25's internal ABI](https://github.com/golang/go/blob/go1.25.0/src/cmd/compile/abi-internal.md#function-call-argument-and-result-passing),
+  assign a value as a unit and separate stack results from arguments.
+  Go reserves argument spills and targets its own register convention.
+  Kagari keeps two banks and a separate execution status. VM dispatch
+  and NativeSsa consume one placement. Cranelift passes two scalar
+  arguments, reuses a caller-owned 16-byte result area per machine
+  frame and loads both words after success. The arm64 dump shows both
+  stores and reloads at surviving calls. No poll splits publication.
+  The checked entry verifies the ordinal and zero inactive payload.
+  A payload mismatch recovers the original PC. Rebuild prepared code
+  with the new private call contract. KBC and runtime IDs are unchanged.
+- A retained caller pins its own signature. An ordinary call still
+  selects the current body. [Conversion](../crates/kagari-runtime/src/vm/call/transport.rs)
+  reserves the destination before allocation, publishes each argument
+  root before the next allocation and completes a result before retiring
+  its frame. Old slot-only native selection cannot bypass this boundary.
+  Same-image closed calls need no conversion. Offline AOT keeps managed
+  transport. The LLVM emitter understands the paired result when supplied.
+
+**Measurements.** M1 Max arm64, macOS 26.6.2, Rust 1.100.0, Cranelift
+0.137.1, release `kagari-bench --features jit-call-controls`, default
+parallelism and checked operations, normal GC, cancellation off, warm
+caches. Serial AB BA BA AB against 1927e3530, same stripped product per
+pair. Process medians in microseconds and paired ratios below.
+Use `jit-calls compile` on the isolated pairs loop renamed to `run`,
+then `jit-calls FILE run 10000 49995000` (6 warmups, 11 samples).
+Off sets both `KAGARI_JIT_NO_SUMMARY` and `KAGARI_JIT_NO_REGIONS` to
+1. For VM use a main returning 1 on the same checksum and
+`awfy vm full 3 7 10 false deltablue 0 FILE` as a checksum harness.
+Use the [historical cases](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr)
+with a run wrapper casting the argument to u64 and result to i32.
+
+| Case | Before | After | Ratio (range) |
+| --- | --- | --- | --- |
+| Pairs JIT | 51.56/51.53/51.49/51.49 | 9.43/9.43/9.43/9.43 | .183 (.183–.183) |
+| Pairs off | 63.14/63.16/63.11/63.19 | 28.07/28.08/28.07/28.03 | .445 (.444–.445) |
+| Pairs VM | 1299/1296/1296/1310 | 1026/1011/1010/1028 | .782 (.780–.790) |
+| Some JIT | 32.98/34.07/34.01/33.01 | 6.55/6.37/6.37/6.56 | .193 (.187–.199) |
+| Some VM | 656/657/664/656 | 350/338/349/340 | .522 (.514–.534) |
+| Ok VM | 656/654/653/655 | 339/338/343/332 | .517 (.507–.525) |
+| None VM | 337/336/335/341 | 324/328/320/320 | .959 (.937–.977) |
+| Forwarded Err VM | 454/454/454/449 | 347/348/346/341 | .763 (.759–.765) |
+| Nested JIT | 59.33/59.35/61.20/59.83 | 59.53/60.02/59.71/59.70 | 1.001 (.976–1.011) |
+| Reward JIT | 5716/5702/5724/5698 | 229.38/229.23/229.03/229.73 | .040 (.040–.040) |
+| Reward off | 5731/5753/5744/5762 | 300.34/300.33/301.02/301.03 | .052 (.052–.052) |
+| Reward VM | 7220/7226/7362/7101 | 6837/7001/6850/6745 | .948 (.930–.969) |
+
+The initial Rust-only pair handlers regressed VM None to 1.158
+(1.136–1.173) by repeatedly leaving the arm64 segment. Four local
+operations now stay there. The inactive case reads no staged payload.
+A failed projection stops before writing. The JIT does not use this
+segment. Across 15 JIT comparisons verification ratios were .976–1.039,
+combined link and eager preparation .837–1.011 and median peak RSS
+changes within .37 MiB (.25 MiB VM). Pairs code fell from 3236 to 1964
+bytes (3620 to 2508 off). Compare `raw_cranelift none --wide-pairs`
+with the same three surviving calls, checked sum, status and payload
+width. Raw 26.096/25.290/25.295/25.302 versus off
+28.564/28.544/28.561/28.574 gives 1.129 (1.095–1.129). The raw
+control has no actor, KBC load or Runtime.
+
+Separate `jit-dump` counts including main with expansion off changed
+from 10,002 outer entries and 20,000 private calls to 1 and 30,001.
+10,000 objects and 160,000 requested bytes disappeared for pairs, Some,
+user Lookup, Ok and freshly captured Err. Aliased and forwarded Err
+lost one box each. Nested Option still allocates 20,000. The independent
+reward variant of the W2 game extracts the energy threshold into
+`reward(energy, power, pulse)`, returning Some of power plus pulse as
+i64 at 200 or above and None otherwise. Same 50,003 ticks and checksum
+572371. Off retained 100,006 private calls and two outer entries,
+removed 10,033 wrappers and 40 publications, and left four setup objects.
+Code changed from 12864 to 12900 bytes. No formal application changed.
+
+**Limits.** Keep the shared placement and direct result area even with
+expansion disabled. The all-use constraint does not scale to unrelated
+callers. Adding an uncalled export that stores `identity(Some(n))` in an
+array reinstated all 10,000 boxes on the original loop. Separate actual
+materialization edges before extending this mechanism. Mixed roots,
+tuples, nesting, pressure, reentry, suspension, cold costs, tail and
+platform gates remain open. The local sample covers stripped bidirectional
+reload, wrong-variant PC and recovery, watches, heap quota, named handles,
+cancellation builds, JIT variants and calls, and LLVM IR. Native LLVM
+execution and the CI matrices remain unverified here.
 
 ### VL3. Eliminate temporary aggregates
 

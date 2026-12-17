@@ -49,6 +49,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            pair_result: false,
             scalar_receiver: false,
             export_leaf: None,
             // The second branch overwrites slot one before its call.
@@ -184,6 +185,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     // The child must see the outer constant table even when its immediate
     // caller has no literals. A mismatch must use the original bridge.
     let leaf = JitBody {
+        pair_result: false,
         scalar_receiver: false,
         export_leaf: None,
         ssa: NativeSsa {
@@ -267,6 +269,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             instructions.push(CopyRoot { src: 0, dst: 2 });
         }
         JitBody {
+            pair_result: false,
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
@@ -418,6 +421,7 @@ fn buffer(element: Ty) -> Ty {
 #[test]
 fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
     let body = JitBody {
+        pair_result: false,
         scalar_receiver: false,
         export_leaf: None,
         ssa: NativeSsa {
@@ -532,6 +536,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            pair_result: false,
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
@@ -625,6 +630,7 @@ fn enum_ordinal_uses_the_exact_carrier_without_a_payload_test() {
             ("Scalar", TagStorage::Immediate),
         ]
         .map(|(name, storage)| JitBody {
+            pair_result: false,
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {

@@ -1,4 +1,4 @@
-use std::{mem, sync::Arc};
+use std::{collections::HashSet, mem, sync::Arc};
 
 #[cfg(feature = "jit-call-controls")]
 use std::env;
@@ -36,7 +36,7 @@ use crate::{
 };
 
 use super::{
-    BodyIndex, LinkError, PreparedFunc, SlotPlan,
+    ActiveSlot, BodyIndex, LinkError, PreparedFunc, SlotPlan,
     aot::AotMount,
     fixed::FixedSelection,
     native::{NativeDispatch, NativeProviders},
@@ -151,11 +151,14 @@ impl CodePreparation<'_> {
         product: VerifiedCompactProgram,
         providers: &NativeProviders<'_>,
         fixed: &FixedSelection,
+        named: &HashSet<FunctionRef>,
         cancel: &CancellationToken,
     ) -> Result<(VerifiedCompactParts, ProjectionFacts), LinkError> {
         product.prepare_for_link(
             providers.has_buffer(),
             &fixed.iterations,
+            matches!(self, Self::Jit(_)),
+            named,
             cancel,
             |product| {
                 let projected = self.native_bodies(product, cancel)?;
@@ -255,6 +258,7 @@ impl CodePreparation<'_> {
         projected: &mut [Option<JitBody>],
         bodies: &[PreparedFunc],
         slots: &SlotPlan,
+        active: &[ActiveSlot],
         natives: &NativeDispatch,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
@@ -267,7 +271,10 @@ impl CodePreparation<'_> {
         for (wire, (body, prepared)) in projected.iter_mut().zip(bodies).enumerate() {
             let Some(body) = body else { continue };
             body.export_leaf = slots.wire_to_stable[wire]
-                .filter(|slot| tiered || slot.index() < slots.inherited)
+                .filter(|slot| {
+                    active[slot.index()].uniform_transport
+                        && (tiered || slot.index() < slots.inherited)
+                })
                 .map(|slot| slot.index() as u32);
             // A pending child can return without visiting Runtime. Match
             // acquisitions with distinct later releases in the same block.

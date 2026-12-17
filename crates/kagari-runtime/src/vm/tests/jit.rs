@@ -134,6 +134,7 @@ unsafe impl JitPreparation for ScalarShim {
         let expected = JitBody {
             // This identity shim is valid on initial link and replacement.
             scalar_receiver: false,
+            pair_result: false,
             export_leaf: body.and_then(|b| b.export_leaf),
             ssa: NativeSsa {
                 homes: Box::new([Scalar(0)]),
@@ -569,13 +570,13 @@ fn native_return_pc_rejects_unset_non_return_and_wide_payload_words() {
         let body = lease.body(admitted.body).unwrap();
         for pc in [usize::MAX, end, load_pc, 1, return_pc + 1] {
             assert!(matches!(
-                execution.return_from_jit(body, pc, 37),
+                execution.return_from_jit(body, pc, [37, 0]),
                 Err(Fault::InvalidEntry)
             ));
             assert_eq!(*execution.scratch.frames.last().unwrap(), admitted);
         }
         assert!(matches!(
-            execution.return_from_jit(body, return_pc, 37).unwrap(),
+            execution.return_from_jit(body, return_pc, [37, 0]).unwrap(),
             Returned::Scalar(37)
         ));
         assert_eq!(
@@ -601,7 +602,7 @@ fn native_return_pc_cannot_wrap_to_a_single_word_body() {
         // record nor a high word narrowing to the real return can be accepted.
         for pc in [1, usize::try_from(1_u64 << 32).unwrap_or(usize::MAX)] {
             assert!(matches!(
-                execution.return_from_jit(body, pc, 37),
+                execution.return_from_jit(body, pc, [37, 0]),
                 Err(Fault::InvalidEntry)
             ));
             assert_eq!(*execution.scratch.frames.last().unwrap(), admitted);
@@ -959,6 +960,7 @@ unsafe impl JitPreparation for BranchIdentityShim {
             projected,
             Some(&JitBody {
                 scalar_receiver: false,
+                pair_result: false,
                 export_leaf: None,
                 ssa: NativeSsa {
                     homes: Box::new([Scalar(0), Scalar(1)]),

@@ -40,7 +40,9 @@ impl Target {
 
 pub(super) fn inputs(body: &JitBody, ctx: ir::Value, credit: Option<ir::Value>) -> Vec<ir::Value> {
     let mut values = Vec::with_capacity(
-        1 + body.param_count + if credit.is_none() { body.ref_count } else { 3 },
+        1 + body.param_count
+            + usize::from(body.pair_result)
+            + if credit.is_none() { body.ref_count } else { 3 },
     );
     values.push(ctx);
     values.extend(credit);
@@ -146,6 +148,12 @@ pub(super) fn declare_core(
     for &ty in params {
         check_cancel(cancel)?;
         sig.params.push(AbiParam::new(scalar_type(ty)?));
+    }
+    // Keep the two native results for bits or trap origin and control.
+    // Only a two-word scalar result needs a disjoint caller result area.
+    if child.pair_result {
+        sig.params
+            .push(AbiParam::new(module.target_config().pointer_type()));
     }
     let id = module
         .declare_anonymous_function(&sig)
@@ -286,6 +294,9 @@ pub(super) fn adapter(
     {
         check_cancel(cancel)?;
         inputs.push(load_parameter(&mut b, args, index, ty)?);
+    }
+    if body.pair_result {
+        inputs.push(out);
     }
     let call = b.ins().call(function, &inputs);
     if let Some(maps) = output.maps() {

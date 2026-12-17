@@ -1,6 +1,7 @@
 //! Project sealed Compact bodies into the synchronous JIT contract.
 
 mod dispatch;
+mod groups;
 mod iteration;
 mod managed;
 mod substitute;
@@ -19,6 +20,7 @@ use crate::{
     verify::{
         ReferenceFact, SelfTailCall, Supplier, VerifiedCompactProgram,
         flow::VerifiedFlow,
+        groups::{Action, Groups},
         iteration::Iteration,
         operands::{Operation, Outgoing, Slot},
         roots,
@@ -33,7 +35,7 @@ use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_exec::{
     abi::{
         native_call::EXECUTION_CANCELLATION,
-        representation::{SlotBank, SlotType, ValueType, builtin_representation},
+        representation::{SlotBank, ValueType, builtin_representation},
     },
     exec_types::GeneratedEntry,
     ids::FunctionRef,
@@ -119,7 +121,8 @@ pub fn project_image(
 }
 
 /// Project a synchronous body. The scalar ingress prefix keeps Compact order:
-/// captures first, then materialized scalar parameters in signature order.
+/// captures first, then materialized scalar parameters in signature order,
+/// followed by the tag and payload of each grouped parameter.
 /// References stay in Runtime. Scalar inputs retain their checked window
 /// independently of when a backend materializes their carriers.
 ///
@@ -175,22 +178,18 @@ fn project_with(
     let flow = program.flow(id);
     let param_count = flow.inputs[1] as usize;
     let iteration = program.iteration(id);
-    let extra = iteration.map_or(&[][..], Iteration::locals);
-    let mut slots = Vec::with_capacity(function.scalars.len() + extra.len());
-    for slot in &function.scalars {
-        check(cancel)?;
-        let SlotType::Value(ty) = slot else {
-            return Ok(None);
-        };
-        let Some(ty) = scalar_type(ty) else {
-            return Ok(None);
-        };
-        slots.push(ty);
-    }
-    for &ty in extra {
-        check(cancel)?;
-        slots.push(builtin_representation(ty));
-    }
+    let groups = program.groups(id);
+    let Some(slots) = groups::slots(
+        &function.scalars,
+        param_count,
+        iteration.map_or(&[], Iteration::locals),
+        groups,
+        cancel,
+    )?
+    else {
+        return Ok(None);
+    };
+    let outgoing_scalars = usize::from(groups.map_or(function.max_out_scalars, Groups::outgoing));
     let owner = program.owner_module(id).ok_or_else(invalid)?;
     let constants = &program
         .program()
@@ -200,13 +199,9 @@ fn project_with(
         .constants;
     let code = program.instructions(id).ok_or_else(invalid)?;
     let projection = Projection {
-        definitions: Definitions::new(
-            flow,
-            slots.len(),
-            function.refs.len(),
-            usize::from(function.max_out_scalars),
-        ),
+        definitions: Definitions::new(flow, slots.len(), function.refs.len(), outgoing_scalars),
         flow,
+        groups,
         iteration,
         targets,
         calls,
@@ -226,6 +221,7 @@ fn project_with(
     };
     check(cancel)?;
     Ok(Some(JitBody {
+        pair_result: groups.and_then(Groups::result).is_some(),
         export_leaf: None,
         scalar_receiver: scalar_receiver(function),
         ssa,
@@ -235,7 +231,7 @@ fn project_with(
         refs: function.refs.clone().into_boxed_slice(),
         ref_count: flow.inputs[0] as usize,
         outgoing_refs: usize::from(function.max_out_refs),
-        outgoing_scalars: usize::from(function.max_out_scalars),
+        outgoing_scalars,
         blocks,
     }))
 }
@@ -274,6 +270,7 @@ impl BlockStarts {
 struct Projection<'a> {
     definitions: Definitions,
     flow: &'a VerifiedFlow,
+    groups: Option<&'a Groups>,
     iteration: Option<&'a Iteration>,
     targets: &'a Targets<'a>,
     managed: Layouts<'a>,
@@ -337,7 +334,7 @@ impl Projection<'_> {
             let range = self.flow.operations(block);
             let edges = self.flow.successors(block);
             let end = range.end - 1;
-            let explicit = self.terminator(self.code[end], edges, &mut starts)?;
+            let explicit = self.terminator(end, edges, &mut starts)?;
             let limit = if explicit.is_some() { end } else { range.end };
             for index in range.start..limit {
                 check(self.cancel)?;
@@ -351,6 +348,17 @@ impl Projection<'_> {
                     );
                     continue;
                 }
+                let pair_result = match self.groups.and_then(|plan| plan.action(index)) {
+                    Some(Action::Call { result, .. }) => result,
+                    Some(action) => {
+                        let effect = self.project_group(index, action, &mut instructions);
+                        if locals != 0 {
+                            transfers[index] = effect != NativeEffect::Local;
+                        }
+                        continue;
+                    }
+                    None => None,
+                };
                 let self_tail = instruction.opcode == Opcode::CallDirect
                     && self
                         .self_tail_calls
@@ -374,7 +382,7 @@ impl Projection<'_> {
                     }
                 };
                 let Some(mut projected) =
-                    self.instruction(instruction, operation, args, self_tail)?
+                    self.instruction(instruction, operation, args, self_tail, pair_result)?
                 else {
                     return Ok(None);
                 };
@@ -431,10 +439,11 @@ impl Projection<'_> {
 
     fn terminator(
         &mut self,
-        instruction: DecodedInstruction,
+        index: usize,
         edges: &[u32],
         starts: &mut BlockStarts,
     ) -> Result<Option<ScalarTerminator>, ProjectionError> {
+        let instruction = self.code[index];
         let pc = instruction.start_pc;
         // Verification orders fallthrough first. Keep the established
         // taken-first emission order independently of branch polarity.
@@ -551,7 +560,10 @@ impl Projection<'_> {
             },
             (Opcode::ReturnRef, Operands::A { a }) => ScalarTerminator::Return {
                 pc,
-                value: JitSlot::Root(a),
+                value: match self.groups.and_then(|plan| plan.action(index)) {
+                    Some(Action::Return { src }) => groups::pair(src),
+                    _ => JitSlot::Root(a),
+                },
             },
             (Opcode::ReturnUnit, Operands::None) => ScalarTerminator::Return {
                 pc,
@@ -694,6 +706,7 @@ impl Projection<'_> {
         operation: &Operation,
         args: CallArgs,
         self_tail: bool,
+        pair_result: Option<u32>,
     ) -> Result<Option<JitInstruction>, ProjectionError> {
         let pc = instruction.start_pc;
         let call = |target| {
@@ -702,7 +715,7 @@ impl Projection<'_> {
                 self_tail,
                 target,
                 args,
-                result: local(operation.write),
+                result: pair_result.map_or_else(|| local(operation.write), groups::pair),
             })
         };
         Ok(Some(match (instruction.opcode, instruction.operands) {

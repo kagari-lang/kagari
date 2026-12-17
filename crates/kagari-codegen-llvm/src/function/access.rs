@@ -1,15 +1,74 @@
-//! Direct access to exact, initialized object tails. The verified operation
+//! Direct access to scalar pairs and initialized object tails. The verified operation
 //! owns storage eligibility. No interior address survives a callback.
 use super::{Function, width};
 use crate::{invalid, numeric::cast};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
+    abi::{native_call::JIT_STATUS_INVALID_RUNTIME, representation::ValueType},
     heap::{self, ArrayKind},
-    jit::{ArrayBounds, FieldLayout, FieldShape, JitTrap, ScalarOperand, Transfer},
+    jit::{ArrayBounds, FieldLayout, FieldShape, JitSlot, JitTrap, ScalarOperand, Transfer},
 };
 use std::fmt::Write;
 
 impl Function<'_> {
+    pub(super) fn pair_tag(
+        &mut self,
+        dst: u32,
+        receiver: u32,
+        expected: Option<u16>,
+    ) -> Result<(), BackendCompileError> {
+        if self.carrier(receiver)? != ValueType::U64 {
+            return Err(invalid("invalid scalar enum tag"));
+        }
+        match (expected, self.carrier(dst)?) {
+            (Some(tag), ValueType::Bool) => {
+                writeln!(self.ir, "  %v{dst} = icmp eq i64 %v{receiver}, {tag}").unwrap();
+            }
+            (None, ValueType::I64) => {
+                writeln!(self.ir, "  %v{dst} = add i64 %v{receiver}, 0").unwrap();
+            }
+            _ => return Err(invalid("invalid scalar enum tag destination")),
+        }
+        Ok(())
+    }
+
+    pub(super) fn pair_payload(
+        &mut self,
+        pc: usize,
+        dst: u32,
+        receiver: u32,
+        payload: u32,
+        tag: u16,
+    ) -> Result<(), BackendCompileError> {
+        self.check_pair(receiver, payload)?;
+        if self.carrier(dst)? != self.carrier(payload)? {
+            return Err(invalid("invalid scalar enum payload destination"));
+        }
+        if !self.guards.selected(pc) {
+            writeln!(
+                self.ir,
+                "  %selected{pc} = icmp eq i64 %v{receiver}, {tag}
+  br i1 %selected{pc}, label %active{pc}, label %inactive{pc}
+inactive{pc}:"
+            )
+            .unwrap();
+            // Runtime diagnoses the inactive variant at the original PC.
+            // A successful callback would contradict that same tag check.
+            self.local_effect(
+                pc,
+                &[JitSlot::Scalar(receiver), JitSlot::Scalar(payload)],
+                JitSlot::Empty,
+            )?;
+            writeln!(
+                self.ir,
+                "  ret i32 {JIT_STATUS_INVALID_RUNTIME}\nactive{pc}:"
+            )
+            .unwrap();
+        }
+        writeln!(self.ir, "  %v{dst} = add i64 %v{payload}, 0").unwrap();
+        Ok(())
+    }
+
     pub(super) fn field(
         &mut self,
         pc: usize,

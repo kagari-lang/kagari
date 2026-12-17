@@ -17,8 +17,8 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        BlockParams, Home, JitBody, JitInstruction, JitSlot, JitTrap, JitVmCtx, JumpKind, PollSite,
-        ScalarCondition, ScalarOperand, ScalarTerminator,
+        BlockParams, EnumOp, Home, JitBody, JitInstruction, JitSlot, JitTrap, JitVmCtx, JumpKind,
+        PollSite, ScalarCondition, ScalarOperand, ScalarTerminator,
     },
     operations::LoopPredicate,
 };
@@ -33,6 +33,7 @@ use std::{
 pub(crate) struct Function<'a> {
     pub(crate) ir: &'a mut String,
     pub(crate) body: &'a JitBody,
+    bodies: &'a [Option<JitBody>],
     pub(crate) floats: bool,
     data: String,
     convention: Convention,
@@ -47,15 +48,16 @@ impl<'a> Function<'a> {
     pub(crate) fn emit(
         ir: &'a mut String,
         index: u32,
-        body: &'a JitBody,
+        bodies: &'a [Option<JitBody>],
         convention: Convention,
         guards: &'a Guards,
         cancel: &CancellationToken,
     ) -> Result<bool, BackendCompileError> {
-        let start = ir.len();
+        let body = bodies[index as usize].as_ref().expect("selected LLVM body");
         let mut f = Self {
             ir,
             body,
+            bodies,
             floats: false,
             data: String::new(),
             convention,
@@ -70,6 +72,7 @@ impl<'a> Function<'a> {
         } else if convention == Convention::Entry {
             f.begin_entry(index, cancel)?;
         }
+        let start = f.ir.len();
         writeln!(f.ir, "  br label %b0").unwrap();
         for (n, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
@@ -110,11 +113,15 @@ impl<'a> Function<'a> {
             f.terminate(n, &block.terminator, cancel)?;
         }
         writeln!(f.ir, "}}").unwrap();
-        if convention == Convention::Unbound {
-            // Emit the frame after lowering has established its actual
-            // snapshot size and every restart predecessor.
+        if convention == Convention::Unbound || f.frame.has_reply() {
+            // Size one result area per caller after seeing every call. Keep
+            // the alloca outside loops, including in private scalar callers.
             let body = f.ir.split_off(start);
-            f.begin_entry(index, cancel)?;
+            if convention == Convention::Unbound {
+                f.begin_entry(index, cancel)?;
+            } else {
+                f.frame.allocate(f.ir);
+            }
             f.ir.push_str(&body);
         }
         f.ir.push_str(&f.data);
@@ -154,6 +161,21 @@ impl<'a> Function<'a> {
                 let ty = width(self.carrier(dst)?)?;
                 writeln!(self.ir, "  %v{dst} = add i{ty} 0, %v{src}").unwrap();
             }
+            JitInstruction::Enum {
+                dst,
+                operation: EnumOp::PairTag { receiver, expected },
+                ..
+            } => self.pair_tag(dst, receiver, expected)?,
+            JitInstruction::Enum {
+                pc,
+                dst,
+                operation:
+                    EnumOp::PairPayload {
+                        receiver,
+                        payload,
+                        tag,
+                    },
+            } => self.pair_payload(pc, dst, receiver, payload, tag)?,
             JitInstruction::Numeric {
                 pc,
                 op,

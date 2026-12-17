@@ -69,9 +69,16 @@ impl BodyLowering<'_> {
         output: JitSlot,
     ) -> Result<(), BackendCompileError> {
         self.prepare_outgoing()?;
+        if inputs
+            .iter()
+            .chain([&output])
+            .any(|slot| matches!(slot, JitSlot::Pair { .. }))
+        {
+            return Err(internal_error("pair in single-word frame effect"));
+        }
         let scalar = |slot| match slot {
             JitSlot::Scalar(id) => Some(id),
-            JitSlot::Root(_) | JitSlot::Empty => None,
+            _ => None,
         };
         let mut reads = inputs.into_iter().filter_map(scalar);
         let inputs = [reads.next(), reads.next()];
@@ -622,8 +629,10 @@ impl BodyLowering<'_> {
         if !guarded && self.plan.expansion == Expansion::None {
             // A general entry cannot assume the installed operation.
             let scalar = match kind {
-                InstalledOp::Intrinsic(_, dst) | InstalledOp::ReadScalar(_, dst) => Some(dst),
-                _ => None,
+                InstalledOp::Intrinsic(_, dst) | InstalledOp::ReadScalar(_, dst) => {
+                    JitSlot::Scalar(dst)
+                }
+                _ => JitSlot::Empty,
             };
             self.prepare_outgoing()?;
             return self.replay(pc, args, scalar, false, self.cancel);
@@ -659,7 +668,9 @@ impl BodyLowering<'_> {
         }
         self.retire_staged()?;
         if let Some(miss) = miss {
-            self.recover(miss, |this| this.replay(pc, args, None, false, this.cancel))?;
+            self.recover(miss, |this| {
+                this.replay(pc, args, JitSlot::Empty, false, this.cancel)
+            })?;
         }
         Ok(())
     }

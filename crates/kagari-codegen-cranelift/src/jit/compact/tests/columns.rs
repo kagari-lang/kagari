@@ -8,6 +8,7 @@ fn standalone_columns_keep_both_destinations_and_the_unmodified_default() {
         [0, 1].map(|id| {
             let (low, lo, hi) = inputs[id];
             JitBody {
+                pair_result: false,
                 scalar_receiver: false,
                 export_leaf: None,
                 ssa: scalars(&[0, 0, 1, 1]),

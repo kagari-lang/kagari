@@ -1,81 +1,23 @@
 //! The stripped package supplies executable generic instances of installed libraries.
-#[cfg(all(feature = "jit", not(target_family = "wasm")))]
-use kagari::engine::with_jit;
-use kagari::engine::{
-    core_engine,
-    source::{SourceSession, export},
-};
+use super::stripped::{build, change_instruction, engines, load, update};
+use kagari::engine::{core_engine, source::SourceSession};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    artifact::CompactArtifact,
-    evidence::project_evidence,
     verify::VerifiedCompactProgram,
-    word::{AggregateMember, DecodedInstruction, Opcode, Operands, encode},
+    word::{AggregateMember, Opcode, Operands},
 };
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
 use kagari_runtime::{
-    compact::{Engine, LinkError, RuntimeLimits, SharedProgram, Update},
+    compact::{LinkError, RuntimeLimits, SharedProgram},
     error::RuntimeErrorKind,
 };
-use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
 use kagari_types::{language::binding::bound_declaration, scalar::BuiltinType, ty::Ty};
-
-fn build(session: &SourceSession, uri: &str, source: &str) -> CompactArtifact {
-    let checked = session
-        .compile_source(SourceFile::new(uri, source))
-        .unwrap();
-    export(&checked, Default::default()).unwrap()
-}
-
-fn load(bytes: &[u8], cancel: &CancellationToken) -> VerifiedCompactProgram {
-    let (product, source) = CompactArtifact::from_bytes(bytes, cancel)
-        .unwrap()
-        .into_parts();
-    assert!(source.is_none());
-    product
-}
-
-fn engines(engine: impl Fn() -> Engine) -> impl IntoIterator<Item = (Engine, bool)> {
-    [
-        (engine(), false),
-        #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-        (with_jit(engine()).unwrap(), true),
-    ]
-}
-
-fn update(
-    program: &SharedProgram,
-    bytes: &[u8],
-    cancel: &CancellationToken,
-) -> Result<Update, LinkError> {
-    program.prepare_update_with(cancel, |_, _| Ok(load(bytes, cancel)))
-}
 
 fn reject(program: &SharedProgram, bytes: &[u8], author: &str, cancel: &CancellationToken) {
     assert!(
         matches!(update(program, bytes, cancel), Err(LinkError::FixedImplementation(id)) if id.name() == Some(author))
     );
-}
-
-// Refresh evidence and the stripped package, keeping the same declarations
-// and source anchors. Verification must accept the new executable itself.
-fn change_instruction(
-    original: &VerifiedCompactProgram,
-    index: usize,
-    op: &DecodedInstruction,
-    operands: Operands,
-    cancel: &CancellationToken,
-) -> Vec<u8> {
-    let mut draft = original.program().clone();
-    let revised = encode(op.opcode, operands).unwrap();
-    draft.functions[index].words[op.start_pc..op.next_pc].copy_from_slice(revised.as_words());
-    project_evidence(&mut draft, cancel).unwrap();
-    let candidate = VerifiedCompactProgram::new(draft, cancel).unwrap();
-    CompactArtifact::from_verified(candidate, cancel)
-        .unwrap()
-        .to_bytes(cancel)
-        .unwrap()
 }
 
 fn wrong_length(

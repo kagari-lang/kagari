@@ -14,7 +14,7 @@ use kagari_types::{
 };
 
 use crate::{
-    code::{BodyIndex, PreparedFunc},
+    code::{BodyIndex, PreparedFunc, WatchType},
     heap::roots::Root,
 };
 
@@ -124,11 +124,25 @@ impl DebugPoint<'_, '_> {
         let Some(frame) = self.frame(depth) else {
             return Ok(WatchValue::UNAVAILABLE);
         };
-        let Some((local, ty)) = binding(self.execution.body(frame), frame, name) else {
+        let Some((local, binding)) = binding(self.execution.body(frame), frame, name) else {
             return Ok(WatchValue::UNAVAILABLE);
         };
         let slot = usize::from(local.slot);
-        let ty = ty.clone();
+        let ty = binding.ty.clone();
+        if let Some((home, shape)) = binding.pair {
+            let base = frame.scalar_base as usize + usize::from(home);
+            let words = [
+                self.execution.scratch.scalars[base],
+                self.execution.scratch.scalars[base + 1],
+            ];
+            // The observer sees a published frame. Only the requested
+            // snapshot needs a managed value and an actor-owned lease.
+            let value = self.execution.box_pair(shape, words)?;
+            // SAFETY: no execution or collection between construction and registration.
+            return Ok(WatchValue::reference(ty, unsafe {
+                self.execution.heap.root(value)
+            }?));
+        }
         match local.bank {
             SlotBank::Scalar => Ok(WatchValue::scalar_value(
                 ty,
@@ -169,7 +183,7 @@ pub(super) fn binding<'a>(
     body: &'a PreparedFunc,
     frame: CallFrame,
     name: &str,
-) -> Option<(&'a DebugLocal, &'a Ty)> {
+) -> Option<(&'a DebugLocal, &'a WatchType)> {
     let word = body.word_pc(frame.pc) as u32;
     let mut matches = body
         .debug_locals()

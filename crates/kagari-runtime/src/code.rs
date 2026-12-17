@@ -1,7 +1,7 @@
 //! Private linking of verified KBC2 bodies into immutable execution images.
 
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -19,7 +19,8 @@ use kagari_bytecode::{
     program::{CompactFunction, CompactModule, CompactProgram, DebugLocal},
     verify::{
         ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactParts, VerifiedCompactProgram,
-        VerifyError, inline::InlineTarget, iteration::Iteration, layout::ModuleLayout,
+        VerifyError, groups::Groups, inline::InlineTarget, iteration::Iteration,
+        layout::ModuleLayout,
     },
     word::{
         CompactOp, DecodedInstruction, Opcode, Operands,
@@ -34,6 +35,7 @@ use kagari_exec::{
     exec_types::{ConcreteFunctionIdentity, named::NamedDeclaration},
     heap::ArrayKind,
     ids::FunctionRef,
+    layout::transport::ScalarPair,
     native_bundle::UpdateMode,
     numeric_exec::payload::operation::ScalarOperation,
     roots::LocalRoots,
@@ -52,6 +54,7 @@ use self::{
     demand::{PublicationDemands, RetainedDemands},
     entry::{CollectionBindings, EntryLink},
     fixed::FixedSelection,
+    frame::{FrameLayout, PairTransport},
     hashing::HashPlan,
     host::{BodyHostFields, HostFields, HostInstallation, ModuleHostFields},
     inline::InlineAction,
@@ -85,6 +88,7 @@ mod control;
 mod demand;
 pub(crate) mod entry;
 mod fixed;
+mod frame;
 pub(super) mod hashing;
 mod host;
 pub(super) mod inline;
@@ -94,6 +98,7 @@ pub(super) mod numeric;
 pub(crate) mod reflection;
 mod reload;
 mod retained;
+mod slots;
 mod statics;
 pub(super) mod symbols;
 
@@ -307,6 +312,8 @@ pub(super) struct CodeLease {
     lineage_id: u64,
     epoch: u64,
     bodies: Box<[PreparedFunc]>,
+    // A successful link must fill every inherited named slot; only staging has holes.
+    active_funcs: Box<[ActiveSlot]>,
     pub(super) aggregates: AggregateContracts,
     pub(super) dto_schemas: DtoSchemas,
     pub(super) collections: CollectionBindings,
@@ -328,6 +335,11 @@ impl CodeLease {
         self.epoch
     }
 
+    /// The physical contract expected by a direct call in this exact lease.
+    pub(super) fn function(&self, slot: FunctionRef) -> Option<&PreparedFunc> {
+        self.body(self.active_funcs.get(slot.index())?.body)
+    }
+
     pub(super) fn body(&self, index: BodyIndex) -> Option<&PreparedFunc> {
         self.bodies.get(index.0 as usize)
     }
@@ -336,6 +348,12 @@ impl CodeLease {
 #[derive(Debug)]
 struct ActiveSlot {
     body: BodyIndex,
+    // The native leaf directory carries only a slot. Every live caller
+    // from this lineage must agree on its physical calling convention.
+    uniform_transport: bool,
+    // A named function value can survive and invoke any successor
+    // by slot, even when no current instruction takes its address.
+    named_callable: bool,
     // A sibling draft may reuse this slot, but never this introduction ID.
     introduced_in: u64,
 }
@@ -357,8 +375,6 @@ pub(super) struct ProgramImage {
     pub(super) code: Arc<CodeLease>,
     pub(super) retained: Retained,
     literals: StringLiteralPool,
-    // A successful link must fill every inherited named slot; only staging has holes.
-    active_funcs: Box<[ActiveSlot]>,
     interfaces: InterfaceTables,
     pub(super) methods: MethodTable,
     statics: Box<[StaticBinding]>,
@@ -377,11 +393,11 @@ impl ProgramImage {
     }
 
     pub(super) fn body_index(&self, slot: FunctionRef) -> Option<BodyIndex> {
-        Some(self.active_funcs.get(slot.index())?.body)
+        Some(self.code.active_funcs.get(slot.index())?.body)
     }
 
     pub(super) fn function(&self, slot: FunctionRef) -> Option<&PreparedFunc> {
-        self.code.body(self.body_index(slot)?)
+        self.code.function(slot)
     }
 
     pub(super) fn interface_method(
@@ -418,7 +434,7 @@ impl ProgramImage {
 
     #[cfg(test)]
     pub(super) fn named_slot_count(&self) -> usize {
-        self.active_funcs.len()
+        self.code.active_funcs.len()
     }
 
     pub(super) fn entry(&self) -> Option<FunctionRef> {
@@ -611,16 +627,18 @@ impl StagedProgram {
             .and_then(|slot| slots.stable_to_body[slot.index()])
             .map(|body| FunctionRef::new(body.index() as usize));
         let providers = NativeProviders::link(program, native_bindings.as_deref(), cancel)?;
+        let mut named = slots.inherited_named(previous, cancel)?;
         let (
             parts,
             ProjectionFacts {
                 mut projected,
                 mut local_roots,
             },
-        ) = code.bind(product, &providers, &fixed, cancel)?;
+        ) = code.bind(product, &providers, &fixed, &named, cancel)?;
         let VerifiedCompactParts {
             mut program,
             iterations,
+            groups,
             layouts,
             decoded,
             owners,
@@ -712,6 +730,7 @@ impl StagedProgram {
                 BodyFacts {
                     wire: FunctionRef::new(i),
                     iteration: iterations.get(&FunctionRef::new(i)),
+                    groups: groups.get(&FunctionRef::new(i)),
                     inline_target: inline_targets[i].take(),
                     decoded: &decoded[i],
                     closure: closures[i].as_ref(),
@@ -723,6 +742,7 @@ impl StagedProgram {
                     overflow,
                     symbols: &symbols,
                     slots: &slots,
+                    named: &mut named,
                     statics: &static_slots,
                     module: &program.modules[owner],
                     linked: &mut modules[owner],
@@ -733,8 +753,15 @@ impl StagedProgram {
             )?);
         }
         let closure_tags = ClosureTags::link(previous, &projected, &mut bodies, cancel)?;
-        code.specialize(&mut projected, &bodies, &slots, &natives.dispatch, cancel)?;
-        let active_funcs = slots.active_slots(previous, image_id, cancel)?;
+        let active_funcs = slots.active_slots(previous, image_id, &bodies, &named, cancel)?;
+        code.specialize(
+            &mut projected,
+            &bodies,
+            &slots,
+            &active_funcs,
+            &natives.dispatch,
+            cancel,
+        )?;
         let methods = interface_link.method_table(
             &program.modules,
             &vtable_abis,
@@ -783,6 +810,7 @@ impl StagedProgram {
                     lineage_id,
                     epoch,
                     bodies: bodies.into_boxed_slice(),
+                    active_funcs,
                     aggregates,
                     dto_schemas,
                     collections,
@@ -792,7 +820,6 @@ impl StagedProgram {
                 }),
                 retained,
                 literals,
-                active_funcs,
                 interfaces,
                 methods,
                 statics,
@@ -841,112 +868,16 @@ struct SlotPlan {
     stable_to_body: Vec<Option<BodyIndex>>,
 }
 
-impl SlotPlan {
-    fn new(
-        program: &CompactProgram,
-        previous: Option<&StagedProgram>,
-        plan: Option<&ReloadPlan>,
-        cancel: &CancellationToken,
-    ) -> Result<Self, LinkError> {
-        let count = program.functions.len();
-        let mut by_identity = HashMap::with_capacity(count);
-        let mut wire_to_stable = vec![None; count];
-        let inherited = previous.map_or(0, |base| base.image.active_funcs.len());
-        let mut stable_to_body = vec![None; inherited];
-        let mut stable_slots = HashMap::with_capacity(stable_to_body.len());
-        if let Some((base, plan)) = previous.zip(plan) {
-            for (identity, &slot) in &base.reload.slots {
-                poll(cancel)?;
-                let key = plan.previous.normalize(identity, cancel)?;
-                if stable_slots.insert(key, Some(slot)).is_some() {
-                    return Err(DefinitionReferenceError::InvalidContract.into());
-                }
-            }
-        }
-        for (wire, body) in program.functions.iter().enumerate() {
-            poll(cancel)?;
-            if body.identity.named_declaration().is_none() {
-                continue;
-            }
-            let linked_body = Some(BodyIndex::new(wire as u32));
-            let inherited = if let Some(plan) = plan {
-                let key = plan.candidate.normalize(&body.identity, cancel)?;
-                match stable_slots.entry(key) {
-                    Entry::Vacant(entry) => {
-                        entry.insert(None);
-                        None
-                    }
-                    Entry::Occupied(mut entry) => Some(
-                        entry
-                            .get_mut()
-                            .take()
-                            .ok_or(DefinitionReferenceError::InvalidContract)?,
-                    ),
-                }
-            } else {
-                None
-            };
-            let slot = if let Some(slot) = inherited {
-                let (base, plan) = previous.zip(plan).expect("comparison base");
-                let old = base.image.function(slot).expect("inherited named slot");
-                if !plan.equivalent(&old.signature, &body.signature, cancel)? {
-                    return Err(LinkError::IncompatibleSignature { slot });
-                }
-                stable_to_body[slot.index()] = linked_body;
-                slot
-            } else {
-                if stable_to_body.len() == MAX_FUNCTIONS {
-                    return Err(LinkError::FunctionSlotLimit);
-                }
-                let slot = FunctionRef::new(stable_to_body.len());
-                stable_to_body.push(linked_body);
-                slot
-            };
-            by_identity.insert(body.identity.clone(), slot);
-            wire_to_stable[wire] = Some(slot);
-        }
-        Ok(Self {
-            by_identity,
-            inherited,
-            wire_to_stable,
-            stable_to_body,
-        })
-    }
-
-    fn active_slots(
-        &self,
-        previous: Option<&StagedProgram>,
-        image_id: u64,
-        cancel: &CancellationToken,
-    ) -> Result<Box<[ActiveSlot]>, LinkError> {
-        self.stable_to_body
-            .iter()
-            .enumerate()
-            .map(|(slot, body)| {
-                poll(cancel)?;
-                Ok(ActiveSlot {
-                    body: body.ok_or_else(|| LinkError::MissingFunction {
-                        slot: FunctionRef::new(slot),
-                    })?,
-                    introduced_in: previous
-                        .and_then(|base| base.image.active_funcs.get(slot))
-                        .map_or(image_id, |active| active.introduced_in),
-                })
-            })
-            .collect()
-    }
-
-    fn target(&self, wire: FunctionRef) -> ClosureTarget {
-        self.wire_to_stable[wire.index()].map_or_else(
-            || ClosureTarget::Exact(BodyIndex::from_wire(wire)),
-            ClosureTarget::Named,
-        )
-    }
+#[derive(Debug)]
+pub(super) struct WatchType {
+    pub(super) ty: Ty,
+    pub(super) pair: Option<(u16, ScalarPair)>,
 }
 
 struct BodyFacts<'a> {
     wire: FunctionRef,
     iteration: Option<&'a Iteration>,
+    groups: Option<&'a Groups>,
     inline_target: Option<InlineTarget>,
     decoded: &'a [DecodedInstruction],
     closure: Option<&'a ClosureEntry>,
@@ -959,6 +890,7 @@ struct BodyLink<'a, 'module> {
     overflow: OverflowPolicy,
     symbols: &'a Arc<ImageSymbols>,
     slots: &'a SlotPlan,
+    named: &'a mut HashSet<FunctionRef>,
     statics: &'a StaticSlots,
     module: &'a CompactModule,
     linked: &'a mut LinkModule<'module>,
@@ -1003,6 +935,7 @@ pub(super) struct PreparedFunc {
     pub(super) bank_extents: [usize; 2],
     pub(super) ref_param_count: usize,
     pub(super) scalar_param_count: usize,
+    pairs: Option<Box<PairTransport>>,
     /// Hidden ref/scalar prefixes, separate from the user signature. `Some`
     /// also distinguishes zero-capture generated bodies from named values.
     pub(super) closure_captures: Option<[usize; 2]>,
@@ -1026,7 +959,7 @@ pub(super) struct PreparedFunc {
 
     constants: Arc<Constants>,
     debug_locals: Box<[DebugLocal]>,
-    debug_local_types: Box<[Option<Ty>]>,
+    debug_local_types: Box<[Option<WatchType>]>,
     host_fields: HostFields,
 }
 
@@ -1055,7 +988,7 @@ impl PreparedFunc {
         let mut interface_views = Vec::new();
         let mut host_fields = BodyHostFields::default();
         let mut tuple_sites = TupleSites::default();
-        for instruction in facts.decoded {
+        for (ordinal, instruction) in facts.decoded.iter().enumerate() {
             poll(cancel)?;
             if instruction.start_pc < entry_pc {
                 // The verifier treats CaptureRef/Scalar as a prefix declaration,
@@ -1098,12 +1031,13 @@ impl PreparedFunc {
                         .ok_or(LinkError::FunctionSlotLimit)?;
                 }
                 Operands::MakeClosure { target, .. } => {
-                    let target = link
-                        .slots
-                        .target(FunctionRef::new(target as usize))
-                        .encode();
+                    let wire = FunctionRef::new(target as usize);
+                    let target = link.slots.target(wire);
+                    if matches!(target, ClosureTarget::Named(_)) {
+                        link.named.insert(wire);
+                    }
                     *last = Extension(*last)
-                        .replace_function_target(target)
+                        .replace_function_target(target.encode())
                         .ok_or(LinkError::FunctionSlotLimit)?;
                 }
                 Operands::Index { index, .. }
@@ -1186,6 +1120,8 @@ impl PreparedFunc {
                         )?);
                     }
                 }
+                Operands::Construct { .. } | Operands::AggregateRead { .. }
+                    if facts.groups.is_some_and(|g| g.action(ordinal).is_some()) => {}
                 operands => {
                     let site = match operands {
                         Operands::RangeBound { import, layout, .. } => {
@@ -1210,41 +1146,57 @@ impl PreparedFunc {
                 }
             }
         }
-        let local_scalars =
-            body.scalars.len() + facts.iteration.map_or(0, |plan| plan.locals().len());
-        let projection =
-            Projection::link(&body, facts, &aggregate_sites, &mut numeric_sites, cancel)?;
-        let (ref_param_count, scalar_param_count) = body.param_counts();
+        let groups = facts.groups;
+        let frame = FrameLayout::new(&body, &facts);
+        let projection = Projection::link(
+            &body,
+            facts,
+            &frame,
+            &aggregate_sites,
+            &mut numeric_sites,
+            cancel,
+        )?;
         let mut debug_local_types = Vec::with_capacity(body.debug.locals.len());
-        for local in &body.debug.locals {
+        for local in &mut body.debug.locals {
             poll(cancel)?;
             let bank = match local.bank {
                 SlotBank::Ref => &body.refs,
                 SlotBank::Scalar => &body.scalars,
             };
             debug_local_types.push(match &bank[usize::from(local.slot)] {
-                SlotType::Value(ty) => Some(ty.clone()),
+                SlotType::Value(ty) => Some(WatchType {
+                    ty: ty.clone(),
+                    pair: groups
+                        .filter(|_| local.bank == SlotBank::Ref)
+                        .and_then(|g| g.watch(local.slot)),
+                }),
                 SlotType::Cell(_) => None,
             });
+            frame.relocate_debug(local);
         }
 
         Ok(Self {
-            inline_action: inline_target.and_then(InlineAction::prepare).or_else(|| {
-                if body.is_async || closure.is_some() {
-                    None
-                } else {
-                    projection.conditional_exit()
-                }
-            }),
+            inline_action: if frame.pairs.is_some() {
+                None
+            } else {
+                inline_target.and_then(InlineAction::prepare).or_else(|| {
+                    if body.is_async || closure.is_some() {
+                        None
+                    } else {
+                        projection.conditional_exit()
+                    }
+                })
+            },
             local_refs: body.refs.len(),
             local_roots,
-            local_scalars,
+            local_scalars: frame.locals(),
             bank_extents: [
                 body.refs.len() + usize::from(body.max_out_refs),
-                local_scalars + usize::from(body.max_out_scalars),
+                frame.extent(),
             ],
-            ref_param_count,
-            scalar_param_count,
+            ref_param_count: frame.ref_params,
+            scalar_param_count: frame.scalar_params,
+            pairs: frame.pairs,
             closure_tag: 0,
             closure_captures: closure.map(|entry| {
                 let (refs, scalars) = entry.capture_counts();
@@ -1318,7 +1270,7 @@ impl PreparedFunc {
     }
 
     /// Exact value type of a verified watch record; internal cells stay opaque.
-    pub(super) fn debug_local_type(&self, index: usize) -> Option<&Ty> {
+    pub(super) fn debug_local_type(&self, index: usize) -> Option<&WatchType> {
         self.debug_local_types[index].as_ref()
     }
 

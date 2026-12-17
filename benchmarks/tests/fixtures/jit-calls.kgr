@@ -102,3 +102,32 @@ pub fn other(n: i32) -> i32 {
     }
     relay(n, |x| x * 2)
 }
+
+fn choose(n: i64) -> Option<i64> {
+    if n < 0 {
+        None
+    } else {
+        Some(n)
+    }
+}
+
+fn identity<T>(x: T) -> T {
+    x
+}
+
+fn forward(x: Option<i64>) -> Option<i64> {
+    x
+}
+
+pub fn pairs(n: i32) -> i32 {
+    var i = 0;
+    var total = 0;
+    while i < n {
+        total += match identity(forward(choose(i as i64))) {
+            Some(v) => v as i32,
+            None => -1,
+        };
+        i += 1;
+    }
+    total
+}

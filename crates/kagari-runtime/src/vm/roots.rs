@@ -35,8 +35,9 @@ impl CallFrame {
         }
     }
 
-    /// No poll may intervene between publishing a call and completing
-    /// receiver selection and transfer to the child or Native window.
+    /// No poll may intervene while a call still needs a local receiver.
+    /// A retained direct call can allocate after its inputs are staged.
+    /// Its outgoing window remains rooted independently of the local mask.
     #[inline]
     pub(super) fn publish(&mut self, pc: ExecPc, site: RootSite) {
         self.pc = pc;

@@ -658,6 +658,7 @@ impl Execution<'_> {
             (ResultSlot::Scalar(dst), Returned::Scalar(bits)) => {
                 self.scratch.scalars[frame.scalar_base as usize + dst as usize] = bits;
             }
+            (_, Returned::Pair(_)) => return Err(Fault::InvalidEntry),
             (ResultSlot::Ref(dst), Returned::Ref(slot)) => {
                 self.scratch.refs[frame.ref_base as usize + dst as usize] = slot;
                 // Publication is non-allocating; only check cancellation here.
@@ -712,6 +713,7 @@ impl Execution<'_> {
                 let slot = match returned {
                     Returned::Unit => return Ok(Value::Unit),
                     Returned::Scalar(bits) => return Ok(Value::Scalar(bits)),
+                    Returned::Pair(_) => return Err(Fault::InvalidEntry),
                     Returned::Ref(slot) => slot,
                 };
                 execution.check_parkable(slice::from_ref(&slot), false)?;

@@ -21,7 +21,10 @@ use std::{
     io::{self, Write},
 };
 
-use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
+use kagari_bytecode::word::{
+    Opcode,
+    read::{Dispatch, PreparedInstruction},
+};
 #[cfg(test)]
 use kagari_exec::jit::ScalarWindow;
 use kagari_exec::{
@@ -342,7 +345,12 @@ impl Execution<'_> {
             // Only unframed dependencies can run in this batch.
             context.capacity = JitCapacity::available(0, 0, [0, 0]);
         }
-        let mut result = 0;
+        // The first word doubles as the ordinary scalar answer. An unwritten
+        // pair tag must not become a valid variant by default.
+        let mut result = [0; 2];
+        if body.pair_result().is_some() {
+            result[0] = u64::MAX;
+        }
         #[cfg(feature = "jit-dump")]
         let _metrics = if active && state.execution.scratch.frames.len() == 1 {
             jit_metrics::begin()
@@ -353,8 +361,9 @@ impl Execution<'_> {
         // and roots are exclusively projected from initialized Scratch.
         // No slice survives entry. The prefix is refreshed after callbacks.
         // The argument pointer is consumed before the first helper.
+        // The disjoint answer holds both words of any grouped result.
         // The entry never retains pointers or unwinds through the ABI.
-        let status = unsafe { native.invoke(&mut context, args, &mut result) };
+        let status = unsafe { native.invoke(&mut context, args, result.as_mut_ptr()) };
         #[cfg(feature = "jit-dump")]
         GcHeap::record_inline(state.banks.inline_hits);
         #[cfg(feature = "jit-dump")]
@@ -400,7 +409,6 @@ impl Execution<'_> {
         if status != JIT_STATUS_OK {
             return Err(Fault::InvalidEntry);
         }
-        let body = lease.body(frame.body).expect("selected native body");
         Ok(Some(self.return_from_jit(
             body,
             context.return_pc,
@@ -408,20 +416,32 @@ impl Execution<'_> {
         )?))
     }
 
-    /// Validate a successful native return before reading its rooted result.
+    /// Validate a successful native return before exposing any result lane.
     /// Return is not a cancellation or collection boundary.
     pub(super) fn return_from_jit(
         &mut self,
         body: &PreparedFunc,
         pc: usize,
-        result: u64,
+        result: [u64; 2],
     ) -> Result<Returned, Fault> {
-        let Some(frame) = self.scratch.frames.last_mut() else {
-            return Err(Fault::InvalidEntry);
-        };
         let Some((site, instruction)) = body.checked_instruction(pc) else {
             return Err(Fault::InvalidEntry);
         };
+        if let Some(shape) = body.pair_result() {
+            let Some(&frame) = self.scratch.frames.last() else {
+                return Err(Fault::InvalidEntry);
+            };
+            if instruction.dispatch != Dispatch::ReturnPair || !ptr::eq(self.body(frame), body) {
+                return Err(Fault::InvalidEntry);
+            }
+            debug_assert!(body.symbols.origin(pc).is_some());
+            if !shape.valid(result) {
+                return Err(Fault::InvalidEntry);
+            }
+            self.publish_pc(site);
+            return Ok(Returned::Pair(result));
+        }
+        let result = result[0];
         let ty = &body.signature.result;
         let expected = if SlotBank::for_value(ty) == SlotBank::Ref {
             Opcode::ReturnRef
@@ -430,12 +450,13 @@ impl Execution<'_> {
         } else {
             Opcode::ReturnScalar
         };
-        if instruction.opcode() != expected {
+        if instruction.dispatch != Dispatch::Word(expected) {
             return Err(Fault::InvalidEntry);
         }
         // Verification requires an origin at every Return. An exact start
         // and opcode prove membership without searching the debug table.
         debug_assert!(body.symbols.origin(pc).is_some());
+        let frame = self.scratch.frames.last_mut().ok_or(Fault::InvalidEntry)?;
         frame.pc = site;
         if expected == Opcode::ReturnRef {
             let slot = self.scratch.refs[frame.ref_base as usize + instruction.a() as usize];
@@ -817,6 +838,12 @@ unsafe extern "C" fn native_call(
             Some(Returned::Scalar(bits)) => {
                 // SAFETY: successful scalar calls publish to this disjoint slot.
                 unsafe { out.write(bits) };
+                Ok(JIT_STATUS_OK)
+            }
+            Some(Returned::Pair(words)) => {
+                // SAFETY: a successful direct or helper pair call owns a
+                // disjoint two-word result area until this callback returns.
+                unsafe { out.cast::<[u64; 2]>().write(words) };
                 Ok(JIT_STATUS_OK)
             }
         }

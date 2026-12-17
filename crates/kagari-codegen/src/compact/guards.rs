@@ -134,7 +134,7 @@ impl Guards {
     pub fn effect(&self, op: &JitInstruction) -> NativeEffect {
         if let JitInstruction::Enum {
             pc,
-            operation: EnumOp::Scalar { .. } | EnumOp::Direct { .. },
+            operation: EnumOp::Scalar { .. } | EnumOp::Direct { .. } | EnumOp::PairPayload { .. },
             ..
         } = op
             && self.selected(*pc)
@@ -163,6 +163,7 @@ impl Guards {
                         operation:
                             EnumOp::Scalar { .. }
                             | EnumOp::Direct { .. }
+                            | EnumOp::PairPayload { .. }
                             | EnumOp::Tag {
                                 expected: Some(_), ..
                             },
@@ -364,7 +365,7 @@ impl<'a> Definition<'a> {
                 ..
             }
             | JitInstruction::Enum {
-                operation: EnumOp::Tag { .. },
+                operation: EnumOp::Tag { .. } | EnumOp::PairTag { .. },
                 dst,
                 ..
             } => Some((dst, Self::Test(op))),
@@ -481,6 +482,17 @@ impl Guard {
             }),
             JitInstruction::Enum {
                 operation:
+                    EnumOp::PairTag {
+                        receiver,
+                        expected: Some(tag),
+                    },
+                ..
+            } => Some(Self {
+                subject: receiver,
+                fact: Fact::Scalar(tag),
+            }),
+            JitInstruction::Enum {
+                operation:
                     EnumOp::Tag {
                         receiver,
                         storage,
@@ -505,7 +517,7 @@ impl Guard {
 
     fn selects(self, op: EnumOp) -> bool {
         match op {
-            EnumOp::Scalar { receiver, tag } => {
+            EnumOp::Scalar { receiver, tag } | EnumOp::PairPayload { receiver, tag, .. } => {
                 self.subject == receiver && self.fact == Fact::Scalar(tag)
             }
             EnumOp::Direct { receiver } => self.subject == receiver && self.fact == Fact::Direct,
@@ -566,6 +578,7 @@ mod tests {
     fn fragment(joins: Vec<Join>, blocks: Vec<JitBlock>) -> JitBody {
         JitBody {
             overflow: Default::default(),
+            pair_result: false,
             export_leaf: None,
             scalar_receiver: false,
             slots: vec![],

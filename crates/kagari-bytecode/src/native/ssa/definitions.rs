@@ -108,6 +108,20 @@ impl Definitions {
         }
     }
 
+    /// A scalarized constructor reads the definition saved by the move,
+    /// not the current value of its source home. Only the destination
+    /// needs renaming here. Join resolution still visits both names.
+    pub(in crate::native) fn copy_staged_scalar(
+        &mut self,
+        mut dst: u32,
+        offset: u16,
+    ) -> JitInstruction {
+        let pos = self.bindings.window(Slot::Scalar(offset));
+        let src = self.bindings.read(self.block, pos);
+        self.write(&mut dst);
+        JitInstruction::Copy { dst, src }
+    }
+
     pub(in crate::native) fn local_refs(
         &mut self,
         range: Range<u16>,

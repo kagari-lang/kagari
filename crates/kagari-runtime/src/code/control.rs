@@ -13,7 +13,8 @@ use kagari_exec::numeric_exec::payload::operation::ScalarOperation;
 
 use super::{
     ActiveSlot, BodyFacts, ClosureTarget, ExecPc, LinkError, PreparedFunc,
-    aggregate::AggregateSite, inline::InlineAction, interfaces::InterfaceTables, numeric, poll,
+    aggregate::AggregateSite, frame::FrameLayout, inline::InlineAction,
+    interfaces::InterfaceTables, numeric, poll,
 };
 
 /// Rank of the first start in a 32-word block, and one bit per start. No
@@ -210,6 +211,7 @@ impl Projection {
     pub(super) fn link(
         body: &CompactFunction,
         facts: BodyFacts<'_>,
+        frame: &FrameLayout,
         aggregate_sites: &[AggregateSite],
         numeric_sites: &mut Vec<ScalarOperation>,
         cancel: &CancellationToken,
@@ -222,15 +224,16 @@ impl Projection {
             let view = InstructionWords::at(&body.words, op.start_pc)
                 .expect("verified compact instruction framing");
             let mut record = view.resolve();
-            if let Some(iteration) = facts.iteration {
-                if let Some(action) = iteration.action(ordinal) {
-                    project_iteration(&mut record, action, ordinal);
-                    records.push(record);
-                    continue;
-                }
-                let base = body.scalars.len();
-                let outgoing = base..base + usize::from(body.max_out_scalars);
-                record.relocate_scalar_window(outgoing, iteration.locals().len());
+            if let Some(action) = facts.iteration.and_then(|plan| plan.action(ordinal)) {
+                project_iteration(&mut record, action, ordinal);
+                records.push(record);
+                continue;
+            }
+            frame.relocate(&mut record, op);
+            if let Some(action) = facts.groups.and_then(|plan| plan.action(ordinal)) {
+                frame.project_group(&mut record, action);
+                records.push(record);
+                continue;
             }
             if op.opcode == Opcode::MakeEnum {
                 // Only these shapes can retire every staged root without

@@ -32,6 +32,10 @@ fn operand(value: &mut ScalarOperand, names: &mut impl Rename) {
 
 fn input(value: &mut JitSlot, names: &mut impl Rename) {
     match value {
+        JitSlot::Pair { tag, payload } => {
+            names.read(tag);
+            names.read(payload);
+        }
         JitSlot::Scalar(src) => names.read(src),
         JitSlot::Root(src) => names.root(src),
         JitSlot::Empty => {}
@@ -40,6 +44,10 @@ fn input(value: &mut JitSlot, names: &mut impl Rename) {
 
 fn output(value: &mut JitSlot, names: &mut impl Rename) {
     match value {
+        JitSlot::Pair { tag, payload } => {
+            names.write(tag);
+            names.write(payload);
+        }
         JitSlot::Scalar(dst) => names.write(dst),
         JitSlot::Root(dst) => names.write_root(dst),
         JitSlot::Empty => {}
@@ -123,6 +131,17 @@ pub(super) fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
         JitInstruction::Enum { operation, dst, .. } => match operation {
             EnumOp::Tag { receiver, .. } | EnumOp::Scalar { receiver, .. } => {
                 names.root(receiver);
+                names.write(dst);
+            }
+            EnumOp::PairTag { receiver, .. } => {
+                names.read(receiver);
+                names.write(dst);
+            }
+            EnumOp::PairPayload {
+                receiver, payload, ..
+            } => {
+                names.read(receiver);
+                names.read(payload);
                 names.write(dst);
             }
             EnumOp::Construct { .. } => names.write_root(dst),

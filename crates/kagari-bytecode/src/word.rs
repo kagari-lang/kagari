@@ -152,6 +152,7 @@ pub mod formatting;
 pub mod hashing;
 pub mod numeric;
 pub mod read;
+pub(crate) mod relocate;
 
 #[cfg(test)]
 mod tests;

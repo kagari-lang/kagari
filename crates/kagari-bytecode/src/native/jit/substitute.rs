@@ -15,7 +15,7 @@ use kagari_exec::{
     jit::{
         BankArgs, CallArgs, CallSite, CallTarget, ClosureInputs, Constructor, ConstructorKind,
         DirectCall, FieldLayout, FieldShape, InlineArgs, InlineBody, InlineCall, JitInstruction,
-        Prefix, Transfer,
+        JitSlot, Prefix, Transfer,
     },
 };
 
@@ -89,7 +89,9 @@ impl Projection<'_> {
         {
             return None;
         }
-        if *budget == 0 {
+        // A two-word answer has no scalar or setter summary. Keep its
+        // ordinary machine edge eligible independently of substitution.
+        if *budget == 0 || matches!(call.result, JitSlot::Pair { .. }) {
             return None;
         }
         let result = call.scalar_result();
@@ -418,6 +420,17 @@ pub(super) fn direct_call(
     let id = FunctionRef::new(target as usize);
     let callee = program.function(id)?;
     if callee.is_async {
+        return None;
+    }
+    // A semantic signature can also identify a closure with a different
+    // physical ingress. Its captures precede the entire explicit window.
+    let [refs, scalars] = program.flow(id).inputs;
+    if refs != u32::from(call.args.roots) + captures.map_or(0, |c| u32::from(c.refs))
+        || scalars
+            != u32::from(call.args.scalars.count) + captures.map_or(0, |c| u32::from(c.scalars))
+        || program.groups(id).and_then(|g| g.result()).is_some()
+            != matches!(call.result, JitSlot::Pair { .. })
+    {
         return None;
     }
     let mut args = call.args;
