@@ -255,6 +255,34 @@ impl Execution<'_> {
         Ok(self.heap.alloc_leaf(tag, payload.as_slice())?)
     }
 
+    /// Box a fresh scalar or fieldless enum as the sole edge of another
+    /// variant. No Host handle or borrowed edge can enter this path.
+    pub(super) fn wrapped_enum_leaf(
+        &mut self,
+        outer: u16,
+        tag: u16,
+        payload: Option<u64>,
+    ) -> Result<GcSlot, Fault> {
+        self.with_temp_roots(|execution| {
+            let value = if payload.is_none()
+                && let Some(value) = GcSlot::inline_enum(tag, None)
+            {
+                value
+            } else {
+                let root = execution.heap.scoped_reserve(1)?;
+                let value = execution.enum_leaf(tag, payload, false)?;
+                // SAFETY: protect the freshly allocated leaf before the
+                // wrapper's heap poll. No collection intervenes.
+                unsafe { execution.heap.scoped_set(root, value) };
+                value
+            };
+            execution.poll_tail([1, 0])?;
+            // SAFETY: the inner value is inline or rooted for this allocation.
+            // No GC occurs before the caller publishes the returned wrapper.
+            Ok(unsafe { execution.heap.alloc_edge(outer, value) }?)
+        })
+    }
+
     pub(super) fn poll_tail(&mut self, [refs, scalars]: [usize; 2]) -> Result<(), Fault> {
         let upcoming = self.heap.upcoming_tail_bytes(refs, scalars)?;
         // SAFETY: the entire outgoing window is still rooted until publication.
@@ -552,27 +580,39 @@ fn publish_tail(refs: &mut [GcSlot], outgoing: usize, dst: usize, object: GcSlot
 }
 
 impl Registers<'_> {
-    /// Snapshot the outgoing payload before publishing either lane. An
-    /// empty variant has a canonical zero in its inactive payload slot.
+    /// Snapshot the active payload before publishing the tag. Inactive
+    /// fields occupy zero words in the outgoing bank and clear every home.
     #[inline]
-    pub(super) fn make_pair(&mut self, instruction: &PreparedInstruction) {
+    pub(super) fn make_group(&mut self, instruction: &PreparedInstruction) {
         let dst = instruction.a() as usize;
-        let payload = if instruction.index() == 0 {
-            0
+        let src = instruction.b() as usize;
+        let tag = u64::from(instruction.c());
+        let flags = instruction.index();
+        if flags & 2 == 0 {
+            let bits = if flags == 0 { 0 } else { self.scalars[src] };
+            self.scalars[dst..dst + 2].copy_from_slice(&[tag, bits]);
         } else {
-            self.scalars[instruction.b() as usize]
-        };
-        self.scalars[dst..dst + 2].copy_from_slice(&[u64::from(instruction.c()), payload]);
+            let [inner, bits] = if flags & 1 == 0 {
+                [0, 0]
+            } else {
+                [self.scalars[src], self.scalars[src + 1]]
+            };
+            self.scalars[dst..dst + 3].copy_from_slice(&[tag, inner, bits]);
+        }
     }
 
-    /// Native misses publish the same tag and payload to the same locations
-    /// as interpreted code. A mismatch must not touch the destination.
+    /// A failed native or interpreted check preserves every destination.
     #[inline]
-    pub(super) fn pair_payload(&mut self, instruction: &PreparedInstruction) -> Result<(), Fault> {
+    pub(super) fn group_payload(&mut self, instruction: &PreparedInstruction) -> Result<(), Fault> {
         let src = instruction.a() as usize;
         let actual = u16::try_from(self.scalars[src]).map_err(|_| Fault::InvalidAggregateLayout)?;
         require_variant(instruction.c() as u16, actual)?;
-        self.scalars[instruction.b() as usize] = self.scalars[src + 1];
+        let dst = instruction.b() as usize;
+        if instruction.index() == 1 {
+            self.scalars[dst] = self.scalars[src + 1];
+        } else {
+            self.scalars.copy_within(src + 1..src + 3, dst);
+        }
         Ok(())
     }
 

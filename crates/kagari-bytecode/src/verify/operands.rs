@@ -179,7 +179,7 @@ impl Operands {
 
     /// Replace the declaration-ordered operands with a scalar-only snapshot.
     /// Ordinary scalar arguments precede groups in original reference order.
-    pub(super) fn group_call(
+    pub(super) fn group_window(
         &mut self,
         id: u32,
         range: Range<u16>,

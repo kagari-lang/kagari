@@ -8,7 +8,7 @@ use kagari_bytecode::word::{
 };
 use kagari_exec::{
     ids::FunctionRef,
-    layout::transport::{GroupLayout, ScalarGroup},
+    layout::transport::{GroupLayout, ScalarGroup, WideEnum},
 };
 
 use super::{CallHandoff, ScriptCall};
@@ -188,6 +188,14 @@ impl Execution<'_> {
                 let tag = u16::try_from(tag).map_err(|_| Fault::InvalidAggregateLayout)?;
                 self.enum_leaf(tag, layout.has_payload(tag).then_some(bits), false)
             }
+            (GroupLayout::Nested { outer, inner }, ScalarGroup::Three([tag, child, bits])) => {
+                let tag = u16::try_from(tag).map_err(|_| Fault::InvalidAggregateLayout)?;
+                if !outer.has_payload(tag) {
+                    return self.enum_leaf(tag, None, false);
+                }
+                let child = u16::try_from(child).map_err(|_| Fault::InvalidAggregateLayout)?;
+                self.wrapped_enum_leaf(tag, child, inner.has_payload(child).then_some(bits))
+            }
             (GroupLayout::Tuple(_), words) => {
                 self.poll_tail([0, words.width()])?;
                 // SAFETY: every member is scalar, with no managed edges.
@@ -199,20 +207,26 @@ impl Execution<'_> {
 
     fn split_group(&self, shape: GroupLayout, value: GcSlot) -> Result<ScalarGroup<u64>, Fault> {
         let words = match shape {
-            GroupLayout::Enum(layout) => {
+            GroupLayout::Enum(layout) => ScalarGroup::Two(self.split_wide(layout, value)?),
+            GroupLayout::Nested { outer, inner } => {
                 let mut inline = 0;
-                // SAFETY: the argument window or returning frame still roots the
-                // verified enum. Wide payloads have no direct managed edge.
-                let (tag, fields) = unsafe {
+                // SAFETY: the argument window or returning frame roots the
+                // wrapper and its child throughout these non-collecting reads.
+                let (tag, edges, fields) = unsafe {
                     (
                         self.heap.layout_tag(value)?,
+                        self.heap.refs(value)?,
                         self.heap.value_scalars(value, &mut inline)?,
                     )
                 };
-                if fields.len() != usize::from(layout.has_payload(tag)) {
+                if !fields.is_empty() || edges.len() != usize::from(outer.has_payload(tag)) {
                     return Err(Fault::InvalidAggregateLayout);
                 }
-                ScalarGroup::Two([u64::from(tag), fields.first().copied().unwrap_or(0)])
+                let [child, bits] = match edges.first() {
+                    Some(&edge) => self.split_wide(inner, edge)?,
+                    None => [0, 0],
+                };
+                ScalarGroup::Three([u64::from(tag), child, bits])
             }
             GroupLayout::Tuple(_) => {
                 // SAFETY: the managed argument or returning frame keeps the
@@ -232,5 +246,22 @@ impl Execution<'_> {
         shape
             .read(words.as_slice())
             .ok_or(Fault::InvalidAggregateLayout)
+    }
+
+    fn split_wide(&self, layout: WideEnum, value: GcSlot) -> Result<[u64; 2], Fault> {
+        let mut inline = 0;
+        // SAFETY: the verified argument or return value keeps this leaf
+        // live, directly or via the shared outer variant's single edge.
+        let (tag, edges, fields) = unsafe {
+            (
+                self.heap.layout_tag(value)?,
+                self.heap.refs(value)?,
+                self.heap.value_scalars(value, &mut inline)?,
+            )
+        };
+        if !edges.is_empty() || fields.len() != usize::from(layout.has_payload(tag)) {
+            return Err(Fault::InvalidAggregateLayout);
+        }
+        Ok([u64::from(tag), fields.first().copied().unwrap_or(0)])
     }
 }

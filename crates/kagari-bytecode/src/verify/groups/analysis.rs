@@ -13,7 +13,7 @@ use crate::{
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::DefinitionKind,
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
@@ -25,6 +25,16 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
 };
+
+fn key(ty: &Ty) -> Option<(&DefinitionId, &[Ty])> {
+    let TyKind::Enum(nominal) = ty.kind() else {
+        return None;
+    };
+    nominal
+        .associated_types
+        .is_empty()
+        .then_some((&nominal.declaration, nominal.arguments.as_slice()))
+}
 
 pub(super) fn analyze(
     program: &VerifiedCompactProgram,
@@ -45,20 +55,26 @@ pub(super) fn analyze(
             }
         }
     }
+    // Every additional wrapper costs a word, so only a known two-word
+    // leaf can be a child. A second sweep is independent of declaration
+    // order, and cannot chase a cycle or an expanding substitution.
+    for module in &program.program.modules {
+        cancel.check()?;
+        for layout in &module.enumerations {
+            cancel.check()?;
+            let child = |ty: &Ty| match layouts.get(&key(ty)?)? {
+                GroupLayout::Enum(leaf) => Some(*leaf),
+                _ => None,
+            };
+            if let Some(shape) = GroupLayout::nested(layout, child, cancel)? {
+                layouts.insert((&layout.declaration, layout.arguments.as_slice()), shape);
+            }
+        }
+    }
     let mut frames = BTreeMap::new();
-    let shape = |ty: &Ty| {
-        if let TyKind::Tuple(fields) = ty.kind() {
-            return GroupLayout::tuple(fields);
-        }
-        let TyKind::Enum(nominal) = ty.kind() else {
-            return None;
-        };
-        if !nominal.associated_types.is_empty() {
-            return None;
-        }
-        layouts
-            .get(&(&nominal.declaration, nominal.arguments.as_slice()))
-            .copied()
+    let shape = |ty: &Ty| match ty.kind() {
+        TyKind::Tuple(fields) => GroupLayout::tuple(fields),
+        _ => layouts.get(&key(ty)?).copied(),
     };
     let exports = &program.program.exports;
     let mut public = exports.entry.iter().collect::<HashSet<_>>();
@@ -154,7 +170,9 @@ fn discover(
     for block in 0..flow.len() {
         cancel.check()?;
         let range = flow.operations(block);
-        let mut staged = flow.staged_entry(block) != 0;
+        // A constructor can retire its reference bank locally only when
+        // every staged root has been replaced in this block.
+        let mut staged = (flow.staged_entry(block) == 0).then_some(0usize);
         for i in range.clone() {
             cancel.check()?;
             let op = &flow.operands.operations[i];
@@ -182,11 +200,27 @@ fn discover(
                         site.target[1] = sig.result;
                     }
                 }
-                _ => frame.local(flow, i, code[i].opcode, staged, graph),
+                Operands::Construct {
+                    dst,
+                    variant: Some(tag),
+                    ..
+                } if staged == Some(1)
+                    && matches!(
+                        frame.shapes.get(dst as usize),
+                        Some(Some(GroupLayout::Nested { outer,.. })) if outer.has_payload(tag as u16)
+                    ) =>
+                {
+                    let node = graph.node();
+                    frame.stage(flow, code, range.start..i, node, cancel)?;
+                    if let Some(site) = frame.sites.get_mut(&i) {
+                        site.value = node;
+                    }
+                }
+                _ => frame.local(flow, i, code[i].opcode, staged != Some(0), graph),
             }
             match op.outgoing {
-                Outgoing::Move(Slot::Root(_)) => staged = true,
-                Outgoing::Consume { .. } => staged = false,
+                Outgoing::Move(Slot::Root(_)) => staged = staged.map(|n| n + 1),
+                Outgoing::Consume { .. } => staged = Some(0),
                 _ => {}
             }
         }
@@ -265,6 +299,7 @@ impl Frame {
             Opcode::MoveRef
             | Opcode::TestEnumVariant
             | Opcode::EnumTag
+            | Opcode::GetEnumPayloadRef
             | Opcode::GetEnumPayloadScalar
             | Opcode::GetTupleFieldScalar => true,
             Opcode::MakeEnum | Opcode::MakeTuple => !staged,
@@ -311,13 +346,18 @@ impl Frame {
         else {
             return Ok(());
         };
-        let Operands::CallDirect {
-            ref_base,
-            scalar_base,
-            ..
-        } = code[call].operands
-        else {
-            unreachable!()
+        let (ref_base, scalar_base) = match code[call].operands {
+            Operands::CallDirect {
+                ref_base,
+                scalar_base,
+                ..
+            }
+            | Operands::Construct {
+                ref_base,
+                scalar_base,
+                ..
+            } => (ref_base, scalar_base),
+            _ => unreachable!(),
         };
         let mut seen = vec![false; refs + scalars];
         // Stages may appear in a different order from the declared inputs.

@@ -107,6 +107,39 @@ pub fn sample(y: f64) -> f64 {
     SAMPLES(y)
 }
 
+fn transmit(packet: Option<Option<i64>>) -> Option<Option<i64>> {
+    identity(packet)
+}
+
+fn unpack(packet: Option<Option<i64>>) -> i64 {
+    match packet {
+        Some(Some(n)) => n,
+        Some(None) => -7i64,
+        None => -11i64,
+    }
+}
+
+pub fn nested(n: i64) -> i64 {
+    val packet = if n == -1i64 {
+        None
+    } else if n == -2i64 {
+        Some(None)
+    } else {
+        Some(Some(n))
+    };
+    unpack(transmit(packet))
+}
+
+fn receiver() -> fn(i64) -> i64 {
+    |n| unpack(transmit(Some(Some(n))))
+}
+
+static val RECEIVE: fn(i64) -> i64 = receiver();
+
+pub fn retained_packet(n: i64) -> i64 {
+    RECEIVE(n)
+}
+
 fn index(x: Option<i64>, first: bool) -> u64 {
     match x {
         Some(_) => if first {

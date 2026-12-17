@@ -73,7 +73,7 @@ fn historical_enum_workloads_execute_under_the_compact_heap_quota() {
         let entry = program.bind::<(u64,), u64>(name).unwrap();
         let budget = match name {
             "option_some" | "option_none" | "result_ok" | "result_err_capture"
-            | "result_err_alias" | "result_err_forward" | "user_enum" => 0,
+            | "result_err_alias" | "result_err_forward" | "user_enum" | "nested_option" => 0,
             _ => HEAP,
         };
         let mut runtime = program.runtime(RuntimeLimits {
@@ -203,6 +203,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
     // the managed ABI. Reverse the choice to observe current-body selection.
     let boxed = compile(
         &SOURCE
+            .replace("identity(packet)", "val held = [packet]; val copy = [identity(held[0])]; copy[0]")
             .replace("(a[0], b[0])", "val inputs = [a]; val other = [b]; val pairs = [(other[0][0], inputs[0][0])]; pairs[0]")
             .replace(
                 "if first {\n        a\n    } else {\n        b\n    }",
@@ -256,6 +257,16 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
             ((42, false), i64::MIN),
         ] {
             assert_eq!(probe.call(direct, args).unwrap(), expected);
+        }
+        let nested = program.bind::<(i64,), i64>("nested").unwrap();
+        for (input, expected) in [
+            (i64::MIN, i64::MIN),
+            (-1, -11),
+            (-2, -7),
+            (0, 0),
+            (i64::MAX, i64::MAX),
+        ] {
+            assert_eq!(probe.call(nested, (input,)).unwrap(), expected);
         }
         // Reuse the same private result area for a triple and two pairs.
         // Float payloads may coincide with any proposed sentinel.
@@ -322,7 +333,14 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(old.call(prior, (true,)).unwrap(), 19);
         let sample = program.bind::<(f64,), f64>("sample").unwrap();
         assert_eq!(old.call(sample, (8.0,)).unwrap(), -9.0);
+        let receive = program.bind::<(i64,), i64>("retained_packet").unwrap();
+        assert_eq!(small.call(receive, (101,)).unwrap(), 101);
         publish(&boxed);
+        // A retained caller splits both sides of the transfer. Current
+        // storage now needs an edge to the inner leaf across a heap poll.
+        for n in 0..16 {
+            assert_eq!(small.call(receive, (n,)).unwrap(), n);
+        }
         assert_eq!(old.call(sample, (8.0,)).unwrap(), 8.0);
         assert_eq!(old.call(prior, (true,)).unwrap(), 23);
         assert_eq!(small.call(stored, (42, false)).unwrap(), 42);
@@ -335,7 +353,10 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         let mut middle = program.runtime(Default::default());
         assert_eq!(middle.call(retained, (false,)).unwrap(), 37);
         assert_eq!(middle.call(sample, (7.0,)).unwrap(), 7.0);
+        assert_eq!(middle.call(receive, (103,)).unwrap(), 103);
         publish(&single);
+        assert_eq!(middle.call(receive, (104,)).unwrap(), 104);
+        assert_eq!(small.call(receive, (105,)).unwrap(), 105);
         assert_eq!(middle.call(sample, (7.0,)).unwrap(), -9.0);
         assert_eq!(old.call(sample, (8.0,)).unwrap(), -9.0);
         assert_eq!(old.call(prior, (true,)).unwrap(), 19);

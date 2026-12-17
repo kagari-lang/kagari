@@ -776,6 +776,73 @@ overflow. Focused cancellation, framing, Cranelift and LLVM regressions
 and all four local checks passed. Native Windows execution, CI, stressed
 GC, mixed roots, nesting and remaining lifecycle checks are open.
 
+#### VL2 nested scalar enums, 2026-12-17
+
+In `identity(Some(Some(i)))` Compact already knows both declarations.
+The original grouping pass rejected every reference payload, including
+a two-word child whose only consumer was another constructor. Each
+iteration allocated both wrappers. The linked verifier now composes an
+outer tag with a proven two-word child in a second pass over layouts,
+independent of declaration order. No recursive type expansion, persistent
+hint or new entry convention is needed. It connects the staged payload
+and destination lifetimes only for a complete local snapshot, with no
+surplus roots to retire. Extraction checks the outer tag before defining
+either child lane. Inactive lanes must be zero. The interpreter consumes
+the same prepared placements as native projection. Crossing back to
+managed storage roots the reconstructed child through outer allocation.
+
+**Cost and work.** Compare 3cb6b0270 with the same measurement harness,
+machine, release profile, features and alternating worker protocol as
+the preceding checkpoint. Four pairs, warm file caches, serial workers,
+one source compilation per process (including export and encoding,
+excluding SDK startup and file I/O). Use the historical nested option
+with a checked i32 export over 10,000 iterations, sum 49,995,000. In the
+independent powers game keep the 50,003 ticks, return Some(Some(points))
+at energy >= 200, otherwise None on zero pulse and Some(None) elsewhere.
+Both misses award zero, checksum 572,371. No formal workload changed.
+
+| Median per worker | Nested before / after | Game before / after |
+| --- | ---: | ---: |
+| Source to KBC ms | 250.05 / 251.72 | 203.35 / 206.37 |
+| KBC verification for VM ms | 20.27 / 20.21 | 7.11 / 7.10 |
+| VM binding ms | 3.57 / 3.58 | 1.57 / 1.57 |
+| Binding with eager JIT ms | 65.33 / 64.93 | 11.29 / 10.79 |
+| JIT code bytes | 120252 / 118468 | 15584 / 14216 |
+| JIT execution µs | 61.01 / 4.80 | 6191.5 / 271.1 |
+| Without summaries or regions µs | 68.23 / 12.66 | 6190.6 / 396.0 |
+| VM execution µs | 914.8 / 411.8 | 10808 / 9408 |
+
+Off, the nested loop kept 10,001 private calls including its entry
+wrapper and lost all 20,000 objects and 320,000 bytes. The projected
+identity takes and returns three lanes. Arm64 retains a direct call,
+status branch, three loads, both tag tests and checked addition.
+The matched [Cranelift loop](../benchmarks/examples/raw_cranelift/groups.rs)
+(`none --nested-option`) has a proven step where generated code still
+checks the increment. Paired execution ratio 1.011 (1.005–1.011).
+The game went from 58,743 objects to four, 939,952 to 128 bytes,
+50,005 to two outer entries, 100,006 to 150,009 private calls and
+242 to zero publications. Existing VM ratios for pairs, tuples, powers
+and scalar control were 1.007, .998, .995 and .958. No RSS claim.
+
+With `KAGARI_CALL_HEAP_BYTES=4096` compare against the pre-group
+1927e3530 release, keeping expansion off. Nested JIT and VM ratios
+were .183 and .459. A diagnostic run confirmed zero collections.
+The historical Some, user enum, Ok, Err capture, alias and forwarding
+JIT ratios were .368, .365, .377, .410, .717 and .531. A fourth word
+(triple Some) still takes 30,000 boxes and 117 collections. Alternating
+both ControlFlow arms through relay and generic identity kept 20,000
+private calls and zero objects. Changing relay to propagate with `?`
+introduces Try::branch, a heterogeneous nested residual containing
+Never, and FromResidual. This still costs 35,000 objects. Revisit the
+protocol and residual shape without assuming replaceable Core bodies.
+
+The 36 call controls cover all four expansion modes. Stripped execution
+covers absent outer and inner values and nested payloads including zero,
+both directions of retained reload under a 128-byte heap, and the zero
+heap loop. Focused VM, cancellation, reentry, effect, LLVM and local
+checks cover shared machinery. Mixed roots, remaining lifecycle probes,
+Windows execution and CI remain open.
+
 ### VL3. Eliminate temporary aggregates
 
 - Preserve component facts in MIR, verified Compact and native SSA.

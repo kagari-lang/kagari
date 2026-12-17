@@ -179,3 +179,17 @@ pub fn tuples(n: i32) -> i32 {
     }
     total
 }
+
+pub fn nested(n: i32) -> i32 {
+    var i = 0u64;
+    var total = 0u64;
+    while i < (n as u64) {
+        total += match identity(Some(Some(i))) {
+            Some(Some(value)) => value,
+            Some(None) => 0,
+            None => 0,
+        };
+        i += 1;
+    }
+    total as i32
+}

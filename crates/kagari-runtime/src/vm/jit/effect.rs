@@ -36,10 +36,10 @@ impl Execution<'_> {
             instruction.opcode(),
         );
         match instruction.dispatch {
-            Dispatch::PairPayload => {
-                return self.scratch.registers(frame).pair_payload(&instruction);
+            Dispatch::GroupPayload => {
+                return self.scratch.registers(frame).group_payload(&instruction);
             }
-            Dispatch::PairMake | Dispatch::GroupCopy | Dispatch::PairTag => {
+            Dispatch::GroupMake | Dispatch::GroupCopy | Dispatch::GroupTag => {
                 return Err(Fault::InvalidEntry);
             }
             _ => {}

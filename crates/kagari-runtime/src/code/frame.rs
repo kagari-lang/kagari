@@ -111,10 +111,18 @@ impl FrameLayout {
 
     pub(super) fn project_group(&self, record: &mut PreparedInstruction, action: Action) {
         let (dispatch, lanes, payload) = match action {
-            Action::Make { dst, tag, active } => (
-                Dispatch::PairMake,
-                [dst, record.b(), u32::from(tag)],
-                u32::from(active),
+            // GroupMake stores presence in bit zero and a two-word payload
+            // in bit one. Only nested active values supply a grouped base.
+            Action::Make {
+                dst,
+                tag,
+                active,
+                width,
+                base,
+            } => (
+                Dispatch::GroupMake,
+                [dst, base.map_or(record.b(), u32::from), u32::from(tag)],
+                u32::from(active) | (u32::from(width == 3) << 1),
             ),
             Action::Copy { dst, src, width } => {
                 (Dispatch::GroupCopy, [dst, src, u32::from(width)], 0)
@@ -133,13 +141,22 @@ impl FrameLayout {
                 0,
             ),
             Action::Tag { src, dst, expected } => (
-                Dispatch::PairTag,
+                Dispatch::GroupTag,
                 [src, dst, u32::from(expected.unwrap_or_default())],
                 u32::from(expected.is_some()),
             ),
-            Action::Payload { src, dst, tag } => {
-                (Dispatch::PairPayload, [src, dst, u32::from(tag)], 0)
-            }
+            // GroupPayload stores the width excluding the tag. Bit one
+            // therefore selects the two-word transfer in both actions.
+            Action::Payload {
+                src,
+                dst,
+                tag,
+                width,
+            } => (
+                Dispatch::GroupPayload,
+                [src, dst, u32::from(tag)],
+                u32::from(width),
+            ),
             Action::Call {
                 split_inputs,
                 managed,

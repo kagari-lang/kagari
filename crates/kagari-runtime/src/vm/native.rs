@@ -903,25 +903,10 @@ impl Execution<'_> {
     // Ordering, scalar Result errors and Spawn errors are fieldless. No
     // caller can supply a retained value, Host handle or arbitrary edge.
     fn native_fieldless(&mut self, variant: u16, wrapper: Option<u16>) -> Result<GcSlot, Fault> {
-        let Some(outer) = wrapper else {
-            return self.enum_leaf(variant, None, false);
-        };
-        self.with_temp_roots(|execution| {
-            let value = if let Some(value) = GcSlot::inline_enum(variant, None) {
-                value
-            } else {
-                let root = execution.heap.scoped_reserve(1)?;
-                execution.poll_tail([0, 0])?;
-                let value = execution.heap.alloc_leaf(variant, &[])?;
-                // SAFETY: protect the fresh variant before the wrapper poll.
-                unsafe { execution.heap.scoped_set(root, value) };
-                value
-            };
-            execution.poll_tail([1, 0])?;
-            // SAFETY: the fieldless variant is inline or rooted. No GC
-            // occurs before the caller publishes the checked one-edge box.
-            Ok(unsafe { execution.heap.alloc_edge(outer, value) }?)
-        })
+        match wrapper {
+            None => self.enum_leaf(variant, None, false),
+            Some(outer) => self.wrapped_enum_leaf(outer, variant, None),
+        }
     }
 
     // Caller-owned Rust text is an input, not actor scratch. Admit only its

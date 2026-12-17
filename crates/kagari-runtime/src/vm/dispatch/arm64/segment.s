@@ -73,15 +73,25 @@ Lkg_scalar:
     str x12, [x2, x9, lsl #3]
     kg_next
 
-// A pair uses two adjacent scalar homes. Only admitted constructors
-// with no staged roots reach this segment. An absent field never reads B.
-Lkg_pair_make:
+// Only admitted constructors with no staged roots reach this segment.
+// Bit 1 selects two payload words. An absent field never reads B.
+Lkg_group_make:
     kg_abc
     ldr w12, [x1]
+    add x9, x2, x9, lsl #3
+    tbnz w12, #1, 2f
     cbz w12, 1f
     ldr x12, [x2, x10, lsl #3]
-1:  add x9, x2, x9, lsl #3
-    stp x11, x12, [x9]
+1:  stp x11, x12, [x9]
+    kg_next
+2:  tbz w12, #0, 3f
+    add x10, x2, x10, lsl #3
+    ldp x12, x13, [x10]
+    str x11, [x9]
+    stp x12, x13, [x9, #8]
+    kg_next
+3:  str x11, [x9]
+    stp xzr, xzr, [x9, #8]
     kg_next
 
 // Source and destination may overlap. Load all words before the first store.
@@ -96,7 +106,7 @@ Lkg_group_copy:
 1:  stp x12, x13, [x9]
     kg_next
 
-Lkg_pair_tag:
+Lkg_group_tag:
     kg_abc
     ldr w12, [x1]
     ldr x13, [x2, x9, lsl #3]
@@ -106,14 +116,20 @@ Lkg_pair_tag:
 1:  str x13, [x2, x10, lsl #3]
     kg_next
 
-Lkg_pair_payload:
+Lkg_group_payload:
     kg_abc
+    ldr w14, [x1]
     add x9, x2, x9, lsl #3
     ldr x12, [x9]
     cmp x12, x11
     b.ne Lkg_stop
+    tbnz w14, #1, 1f
     ldr x13, [x9, #8]
     str x13, [x2, x10, lsl #3]
+    kg_next
+1:  ldp x12, x13, [x9, #8]
+    add x10, x2, x10, lsl #3
+    stp x12, x13, [x10]
     kg_next
 
 Lkg_constant:

@@ -51,6 +51,12 @@ impl<T> ScalarGroup<T> {
 pub enum GroupLayout {
     Tuple(ScalarGroup<BuiltinType>),
     Enum(WideEnum),
+    /// The outer payload is itself a two-word enum. Only the inner
+    /// declaration contains an integer. No recursive expansion is needed.
+    Nested {
+        outer: EnumTags,
+        inner: WideEnum,
+    },
 }
 
 impl GroupLayout {
@@ -69,10 +75,24 @@ impl GroupLayout {
         }))
     }
 
+    /// Compose exactly one known two-word child below a tag. Every
+    /// deeper or recursive edge exceeds the three-word transport budget.
+    pub fn nested(
+        layout: &EnumLayout,
+        child: impl Fn(&Ty) -> Option<WideEnum>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Self>, Cancelled> {
+        Ok(EnumTags::derive(layout, child, cancel)?
+            .map(|(outer, inner)| Self::Nested { outer, inner }))
+    }
+
     pub fn types(self) -> ScalarGroup<BuiltinType> {
         match self {
             Self::Tuple(fields) => fields,
             Self::Enum(shape) => ScalarGroup::Two([BuiltinType::U64, shape.integer]),
+            Self::Nested { inner, .. } => {
+                ScalarGroup::Three([BuiltinType::U64, BuiltinType::U64, inner.integer])
+            }
         }
     }
 
@@ -91,6 +111,19 @@ impl GroupLayout {
                     return None;
                 }
                 ScalarGroup::Two(pair)
+            }
+            Self::Nested { outer, inner } => {
+                let words @ [tag, child, bits] = *src.first_chunk()?;
+                let active = outer.active(tag)?;
+                let valid = if active {
+                    inner.valid([child, bits])
+                } else {
+                    child == 0 && bits == 0
+                };
+                if !valid {
+                    return None;
+                }
+                ScalarGroup::Three(words)
             }
             Self::Tuple(fields) => {
                 let words = match fields {
@@ -113,26 +146,50 @@ impl GroupLayout {
 /// including zero, remains available to an inhabited integer field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WideEnum {
-    count: u32,
-    active: Payload,
+    tags: EnumTags,
     integer: BuiltinType,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Payload {
-    All,
-    One(u32),
-}
-
 impl WideEnum {
-    /// Select homogeneous wide fields with either one payload-bearing
-    /// variant or a payload on every variant. The application must have
-    /// passed nominal, substitution and field validation already.
+    /// All inhabited fields must use the same full-width integer domain.
     pub fn derive(
         layout: &EnumLayout,
         cancel: &CancellationToken,
     ) -> Result<Option<Self>, Cancelled> {
-        let mut integer = None;
+        let wide = |ty: &Ty| match ty.kind() {
+            TyKind::Builtin(ty @ (BuiltinType::I64 | BuiltinType::U64)) => Some(*ty),
+            _ => None,
+        };
+        Ok(EnumTags::derive(layout, wide, cancel)?.map(|(tags, integer)| Self { tags, integer }))
+    }
+
+    /// Whether the validated alternative carries an integer, including zero.
+    pub fn has_payload(self, tag: u16) -> bool {
+        self.tags.has_payload(tag)
+    }
+
+    fn valid(self, [tag, value]: [u64; 2]) -> bool {
+        self.tags
+            .active(tag)
+            .is_some_and(|active| active || value == 0)
+    }
+}
+
+/// All alternatives carry the same shape, or only one carries it.
+/// Keep the ordinal bound separate from the full-width user payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnumTags {
+    count: u32,
+    only: Option<u16>,
+}
+
+impl EnumTags {
+    fn derive<T: Copy + Eq>(
+        layout: &EnumLayout,
+        field: impl Fn(&Ty) -> Option<T>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<(Self, T)>, Cancelled> {
+        let mut shape = None;
         let mut populated = 0;
         let mut last = 0;
         for (index, variant) in layout.variants.iter().enumerate() {
@@ -140,11 +197,10 @@ impl WideEnum {
             match variant.payload.as_slice() {
                 [] => {}
                 [ty] => {
-                    let TyKind::Builtin(ty @ (BuiltinType::I64 | BuiltinType::U64)) = ty.kind()
-                    else {
+                    let Some(ty) = field(ty) else {
                         return Ok(None);
                     };
-                    if integer.replace(*ty).is_some_and(|prior| prior != *ty) {
+                    if shape.replace(ty).is_some_and(|prior| prior != ty) {
                         return Ok(None);
                     }
                     populated += 1;
@@ -153,38 +209,36 @@ impl WideEnum {
                 _ => return Ok(None),
             }
         }
-        let Some(integer) = integer else {
+        let Some(shape) = shape else {
             return Ok(None);
         };
         let count = layout.variants.len();
-        let active = if populated == count {
-            Payload::All
+        let only = if populated == count {
+            None
         } else if populated == 1 {
-            Payload::One(last as u32)
+            let Ok(last) = u16::try_from(last) else {
+                return Ok(None);
+            };
+            Some(last)
         } else {
             return Ok(None);
         };
-        Ok(Some(Self {
-            count: count as u32,
-            active,
-            integer,
-        }))
+        Ok(Some((
+            Self {
+                count: count as u32,
+                only,
+            },
+            shape,
+        )))
     }
 
-    /// Whether the validated alternative carries an integer, including zero.
+    /// The ordinal has already passed layout validation.
     pub fn has_payload(self, tag: u16) -> bool {
-        match self.active {
-            Payload::All => true,
-            Payload::One(active) => u32::from(tag) == active,
-        }
+        self.only.is_none_or(|ordinal| ordinal == tag)
     }
 
-    /// Check both words before publishing a successful native result.
-    fn valid(self, [tag, value]: [u64; 2]) -> bool {
-        tag < u64::from(self.count)
-            && match self.active {
-                Payload::All => true,
-                Payload::One(active) => tag == u64::from(active) || value == 0,
-            }
+    fn active(self, tag: u64) -> Option<bool> {
+        (tag < u64::from(self.count))
+            .then(|| self.only.is_none_or(|ordinal| u64::from(ordinal) == tag))
     }
 }

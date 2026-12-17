@@ -273,7 +273,7 @@ impl Execution<'_> {
                     Word(MoveScalar | MoveToOutScalar) => {
                         scalars!(instruction.a()) = scalars!(instruction.b());
                     }
-                    Dispatch::PairMake => registers.make_pair(instruction),
+                    Dispatch::GroupMake => registers.make_group(instruction),
                     Dispatch::GroupCopy => {
                         let src = instruction.b() as usize;
                         registers.scalars.copy_within(
@@ -281,7 +281,7 @@ impl Execution<'_> {
                             instruction.a() as usize,
                         );
                     }
-                    Dispatch::PairTag => {
+                    Dispatch::GroupTag => {
                         let tag = scalars!(instruction.a());
                         scalars!(instruction.b()) = if instruction.index() != 0 {
                             u64::from(tag == u64::from(instruction.c()))
@@ -289,8 +289,8 @@ impl Execution<'_> {
                             tag
                         };
                     }
-                    Dispatch::PairPayload => {
-                        if let Err(fault) = registers.pair_payload(instruction) {
+                    Dispatch::GroupPayload => {
+                        if let Err(fault) = registers.group_payload(instruction) {
                             self.publish_pc(pc);
                             return Err(fault);
                         }

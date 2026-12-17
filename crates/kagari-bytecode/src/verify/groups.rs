@@ -25,6 +25,8 @@ pub enum Action {
         dst: u32,
         tag: u16,
         active: bool,
+        width: u16,
+        base: Option<u16>,
     },
     Tuple {
         dst: u32,
@@ -53,6 +55,7 @@ pub enum Action {
         src: u32,
         dst: u32,
         tag: u16,
+        width: u16,
     },
     Call {
         split_inputs: bool,

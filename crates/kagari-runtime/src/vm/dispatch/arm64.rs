@@ -178,9 +178,9 @@ unsafe extern "C" fn run(
         EnumTagOnly => make_tag,
         EnumScalar => make_scalar,
         EnumRef => make_ref,
-        PairMake => pair_make,
+        GroupMake => group_make,
         GroupCopy => group_copy,
-        PairTag => pair_tag,
-        PairPayload => pair_payload,
+        GroupTag => group_tag,
+        GroupPayload => group_payload,
     }
 }

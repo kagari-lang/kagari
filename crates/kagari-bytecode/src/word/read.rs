@@ -343,13 +343,13 @@ pub enum Dispatch {
     ReturnGroup,
     /// Construct C in A, taking its active field from B when present.
     /// No path to this operation has a staged reference to retire.
-    PairMake,
+    GroupMake,
     /// Transfer all C scalar words of one group from B to A.
     GroupCopy,
     /// Read the ordinal at A or compare it with C, writing B.
-    PairTag,
-    /// Require ordinal C at A before reading A + 1 into B.
-    PairPayload,
+    GroupTag,
+    /// Require ordinal C at A before copying the active words from A + 1 to B.
+    GroupPayload,
     /// A managed argument window calling a split direct ingress.
     SplitDirect,
     /// Select the managed view of the current declaration when available.
@@ -408,10 +408,10 @@ impl PreparedInstruction {
             Dispatch::ReuseScalarField => Opcode::GetStructFieldScalar,
             Dispatch::ReturnGroup => Opcode::ReturnScalar,
             Dispatch::GroupCopy => Opcode::MoveScalar,
-            Dispatch::PairMake => Opcode::MakeEnum,
-            Dispatch::PairTag if self.payload == 0 => Opcode::EnumTag,
-            Dispatch::PairTag => Opcode::TestEnumVariant,
-            Dispatch::PairPayload => Opcode::GetEnumPayloadScalar,
+            Dispatch::GroupMake => Opcode::MakeEnum,
+            Dispatch::GroupTag if self.payload == 0 => Opcode::EnumTag,
+            Dispatch::GroupTag => Opcode::TestEnumVariant,
+            Dispatch::GroupPayload => Opcode::GetEnumPayloadScalar,
             Dispatch::RangeBounds => Opcode::MoveScalar,
             Dispatch::RangeYield => Opcode::NumericBinaryImm,
             Dispatch::EnumTagOnly

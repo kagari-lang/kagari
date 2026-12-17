@@ -6,7 +6,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::COUNT_PRIVATE_ENTRIES;
 use kagari_runtime::compact::RuntimeLimits;
 use kagari_source::source::SourceFile;
-use std::{fs, hint::black_box, time::Instant};
+use std::{env, fs, hint::black_box, time::Instant};
 
 pub(super) fn run(checked: bool, args: &[String]) {
     let cancel = CancellationToken::default();
@@ -15,7 +15,9 @@ pub(super) fn run(checked: bool, args: &[String]) {
         && mode == "compile"
     {
         let file = SourceFile::new(path.as_str(), fs::read_to_string(path).unwrap());
+        let start = Instant::now();
         let bytes = compile_artifact(&source, file, checked, &cancel);
+        println!("COMPILE,{}", start.elapsed().as_nanos());
         fs::write(output, bytes).unwrap();
         return;
     }
@@ -24,7 +26,13 @@ pub(super) fn run(checked: bool, args: &[String]) {
     };
     let input: i32 = input.parse().unwrap();
     let expected: i32 = expected.parse().unwrap();
-    let engine = with_jit(engine).unwrap();
+    // Measure binding without native preparation on the same KBC. The
+    // diagnostic worker still requires actual JIT transfers for its oracle.
+    let engine = if !COUNT_PRIVATE_ENTRIES && env::var_os("KAGARI_CALL_VM").is_some() {
+        engine
+    } else {
+        with_jit(engine).unwrap()
+    };
     let bytes = fs::read(path).unwrap();
     let start = Instant::now();
     let product = verify_artifact(&bytes, &cancel);
@@ -41,12 +49,14 @@ pub(super) fn run(checked: bool, args: &[String]) {
         program.native_code_bytes()
     );
     let function = program.bind::<(i32,), i32>(name).unwrap();
-    let actor = || {
-        program.runtime(RuntimeLimits {
-            bytes: 32 * 1024 * 1024,
-            ..Default::default()
-        })
+    let mut limits = RuntimeLimits {
+        bytes: 32 * 1024 * 1024,
+        ..Default::default()
     };
+    if let Some(bytes) = env::var_os("KAGARI_CALL_HEAP_BYTES") {
+        limits.max_heap_bytes = bytes.to_str().unwrap().parse().unwrap();
+    }
+    let actor = || program.runtime(limits);
     if COUNT_PRIVATE_ENTRIES {
         let mut probe = actor();
         probe.start_backend_observation();

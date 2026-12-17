@@ -83,43 +83,29 @@ impl Projection<'_> {
             block.push(op);
         };
         match action {
-            Action::Make { dst, tag, active } => {
+            Action::Make {
+                dst,
+                tag,
+                active,
+                width,
+                ..
+            } => {
                 emit(JitInstruction::Constant {
                     dst,
                     bits: u64::from(tag),
                 });
-                let dst = dst + 1;
                 if active {
-                    let Outgoing::Consume { id, .. } =
-                        self.flow.operands.operations[index].outgoing
-                    else {
-                        unreachable!("verified group constructor")
-                    };
-                    let [Slot::Scalar(offset)] = self.flow.operands.window(id).1 else {
-                        unreachable!("verified group payload")
-                    };
-                    block.push(self.definitions.copy_staged_scalar(dst, *offset));
+                    self.project_fields(index, dst + 1, width - 1, block);
                 } else {
-                    emit(JitInstruction::Constant { dst, bits: 0 });
+                    for field in 1..u32::from(width) {
+                        emit(JitInstruction::Constant {
+                            dst: dst + field,
+                            bits: 0,
+                        });
+                    }
                 }
             }
-            Action::Tuple { dst, width } => {
-                let Outgoing::Consume { id, .. } = self.flow.operands.operations[index].outgoing
-                else {
-                    unreachable!("verified tuple constructor")
-                };
-                let fields = self.flow.operands.window(id).1;
-                debug_assert_eq!(fields.len(), usize::from(width));
-                for (lane, &field) in fields.iter().enumerate() {
-                    let Slot::Scalar(offset) = field else {
-                        unreachable!("verified scalar field")
-                    };
-                    block.push(
-                        self.definitions
-                            .copy_staged_scalar(dst + lane as u32, offset),
-                    );
-                }
-            }
+            Action::Tuple { dst, width } => self.project_fields(index, dst, width, block),
             Action::Field { dst, src } => emit(JitInstruction::Copy { dst, src }),
             Action::Copy { dst, src, width } => {
                 for lane in 0..u32::from(width) {
@@ -146,7 +132,12 @@ impl Projection<'_> {
                     expected,
                 },
             }),
-            Action::Payload { src, dst, tag } => {
+            Action::Payload {
+                src,
+                dst,
+                tag,
+                width,
+            } => {
                 let op = JitInstruction::Enum {
                     pc,
                     dst,
@@ -158,6 +149,14 @@ impl Projection<'_> {
                 };
                 let effect = op.effect();
                 emit(op);
+                // The guard dominates every additional field. A mismatch
+                // traps at the original PC before defining any of them.
+                for lane in 1..u32::from(width) {
+                    emit(JitInstruction::Copy {
+                        dst: dst + lane,
+                        src: src + 1 + lane,
+                    });
+                }
                 return effect;
             }
             Action::Call { .. } | Action::Return { .. } => {
@@ -165,5 +164,28 @@ impl Projection<'_> {
             }
         }
         NativeEffect::Local
+    }
+
+    fn project_fields(
+        &mut self,
+        index: usize,
+        dst: u32,
+        width: u16,
+        block: &mut Vec<JitInstruction>,
+    ) {
+        let Outgoing::Consume { id, .. } = self.flow.operands.operations[index].outgoing else {
+            unreachable!("verified constructor")
+        };
+        let fields = self.flow.operands.window(id).1;
+        debug_assert_eq!(fields.len(), usize::from(width));
+        for (lane, &field) in fields.iter().enumerate() {
+            let Slot::Scalar(offset) = field else {
+                unreachable!("verified scalar field")
+            };
+            block.push(
+                self.definitions
+                    .copy_staged_scalar(dst + lane as u32, offset),
+            );
+        }
     }
 }

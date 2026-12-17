@@ -1,4 +1,4 @@
-//! Matched checked three-call loops from jit-calls.kgr. Private calls
+//! Checked group loops from jit-calls.kgr and enum-layout-baseline.kgr. Calls
 //! pass context first, typed scalars next and a disjoint reply address
 //! last. Status and the return PC travel separately from the group.
 //! These functions have no bytecode, so their PCs are local labels.
@@ -16,6 +16,7 @@ use std::array;
 pub(super) enum Workload {
     Pairs,
     Tuples,
+    NestedOption,
 }
 
 impl Workload {
@@ -23,12 +24,14 @@ impl Workload {
         match self {
             Self::Pairs => ("wide_pairs", 10_000, 49_995_000),
             Self::Tuples => ("wide_tuples", 10_000, 50_005_000),
+            Self::NestedOption => ("nested_option", 10_000, 49_995_000),
         }
     }
 }
 
 const PAIR: [Type; 2] = [I64, I64];
 const COORDINATES: [Type; 3] = [I32, I32, I8];
+const NESTED: [Type; 3] = [I64; 3];
 
 fn choose(b: &mut FunctionBuilder, args: &[Value], out: Value) -> i64 {
     let zero = b.ins().iconst(I64, 0);
@@ -118,7 +121,7 @@ fn leaf(
 pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
     let (targets, width) = match workload {
         Workload::Pairs => (
-            [
+            vec![
                 leaf(module, "choose", &[I64], choose),
                 leaf(module, "forward", &PAIR, identity),
                 leaf(module, "identity", &PAIR, identity),
@@ -126,12 +129,16 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
             PAIR.len(),
         ),
         Workload::Tuples => (
-            [
+            vec![
                 leaf(module, "coordinates", &[I32], coordinates),
                 leaf(module, "identity", &COORDINATES, identity),
                 leaf(module, "translate", &COORDINATES, translate),
             ],
             COORDINATES.len(),
+        ),
+        Workload::NestedOption => (
+            vec![leaf(module, "identity", &NESTED, identity)],
+            NESTED.len(),
         ),
     };
     let mut ctx = module.make_context();
@@ -141,19 +148,35 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
     let id = module
         .declare_function(workload.case().0, Linkage::Local, sig)
         .unwrap();
-    let calls = targets.map(|id| module.declare_func_in_func(id, &mut ctx.func));
+    let calls = targets
+        .into_iter()
+        .map(|id| module.declare_func_in_func(id, &mut ctx.func))
+        .collect::<Vec<_>>();
     let mut fc = FunctionBuilderContext::new();
     let mut b = FunctionBuilder::new(&mut ctx.func, &mut fc);
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
     b.switch_to_block(entry);
     let n = b.block_params(entry)[0];
+    // The nested Option wrapper casts a signed i32 bound to u64 and
+    // narrows only after computing the complete unsigned sum.
+    let (n, ty, empty_test, less) = match workload {
+        Workload::NestedOption => (
+            b.ins().sextend(I64, n),
+            I64,
+            IntCC::Equal,
+            IntCC::UnsignedLessThan,
+        ),
+        Workload::Pairs | Workload::Tuples => {
+            (n, I32, IntCC::SignedLessThanOrEqual, IntCC::SignedLessThan)
+        }
+    };
     let head = b.create_block();
     let exit = b.create_block();
-    let i = b.append_block_param(head, I32);
-    let sum = b.append_block_param(head, I32);
-    let result = b.append_block_param(exit, I32);
-    let zero = b.ins().iconst(I32, 0);
+    let i = b.append_block_param(head, ty);
+    let sum = b.append_block_param(head, ty);
+    let result = b.append_block_param(exit, ty);
+    let zero = b.ins().iconst(ty, 0);
     let context = b.ins().iconst(I64, 0);
     let stack = b.create_sized_stack_slot(StackSlotData::new(
         StackSlotKind::ExplicitSlot,
@@ -161,7 +184,7 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
         3,
     ));
     let reply = b.ins().stack_addr(I64, stack, 0);
-    let empty = b.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, n, 0);
+    let empty = b.ins().icmp_imm_s(empty_test, n, 0);
     b.ins().brif(
         empty,
         exit,
@@ -188,15 +211,25 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
             let [first, _] = invoke(&mut b, calls[2], &[context, x, y, flag, reply], [I32, I32]);
             first
         }
+        Workload::NestedOption => {
+            let [outer, inner, payload] =
+                invoke(&mut b, calls[0], &[context, zero, zero, i, reply], NESTED);
+            // Only Some(Some(_)) has two zero tags.
+            let absent = b.ins().bor(outer, inner);
+            b.ins().select(absent, zero, payload)
+        }
     };
-    let (total, overflow) = b.ins().sadd_overflow(sum, term);
+    let (total, overflow) = match workload {
+        Workload::NestedOption => b.ins().uadd_overflow(sum, term),
+        Workload::Pairs | Workload::Tuples => b.ins().sadd_overflow(sum, term),
+    };
     let step = b.create_block();
-    let fault = b.ins().iconst(I32, -24);
+    let fault = b.ins().iconst(ty, -24);
     b.ins().brif(overflow, exit, &[fault.into()], step, &[]);
     b.switch_to_block(step);
-    // i < n <= i32::MAX proves the increment.
+    // i < n in the loop domain proves the increment.
     let next = b.ins().iadd_imm_s(i, 1);
-    let more = b.ins().icmp(IntCC::SignedLessThan, next, n);
+    let more = b.ins().icmp(less, next, n);
     b.ins().brif(
         more,
         head,
@@ -205,6 +238,10 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
         &[total.into()],
     );
     b.switch_to_block(exit);
+    let result = match workload {
+        Workload::NestedOption => b.ins().ireduce(I32, result),
+        Workload::Pairs | Workload::Tuples => result,
+    };
     b.ins().return_(&[result]);
     b.seal_all_blocks();
     b.finalize(module.target_config());

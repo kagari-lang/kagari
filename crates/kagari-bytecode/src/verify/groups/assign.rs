@@ -109,7 +109,7 @@ impl Frame {
                 let Outgoing::Consume { id, .. } = flow.operands.operations[i].outgoing else {
                     unreachable!()
                 };
-                Some(flow.operands.group_call(
+                Some(flow.operands.group_window(
                     id,
                     site.window_start as u16..site.offset as u16,
                     locals,
@@ -143,7 +143,7 @@ impl Frame {
                     if !matches!(code[i].opcode, Opcode::MakeEnum | Opcode::MakeTuple) {
                         op.outgoing = Outgoing::Unchanged;
                     }
-                    self.local_action(code[i], site.offset as u16, home)
+                    self.local_action(code[i], site.offset as u16, base, home)
                 }
             };
             plan.actions.insert(i, action);
@@ -155,6 +155,7 @@ impl Frame {
         &self,
         inst: DecodedInstruction,
         offset: u16,
+        base: Option<u16>,
         home: impl Fn(u32) -> u32,
     ) -> Action {
         let layout = |slot: u32| self.shapes[slot as usize].expect("grouped local");
@@ -187,14 +188,17 @@ impl Frame {
                 ..
             } => {
                 let tag = tag as u16;
-                let GroupLayout::Enum(shape) = layout(dst) else {
-                    unreachable!("verified enum constructor")
+                let active = match layout(dst) {
+                    GroupLayout::Enum(shape) => shape.has_payload(tag),
+                    GroupLayout::Nested { outer, .. } => outer.has_payload(tag),
+                    _ => unreachable!("verified enum constructor"),
                 };
-                let active = shape.has_payload(tag);
                 Action::Make {
                     dst: home(dst),
                     tag,
                     active,
+                    width: layout(dst).width() as u16,
+                    base,
                 }
             }
             Operands::AggregateRead {
@@ -217,8 +221,13 @@ impl Frame {
                     },
                     AggregateMember::Payload { variant, .. } => Action::Payload {
                         src,
-                        dst,
+                        dst: if inst.opcode == Opcode::GetEnumPayloadRef {
+                            home(dst)
+                        } else {
+                            dst
+                        },
                         tag: variant as u16,
+                        width: layout(receiver).width() as u16 - 1,
                     },
                     _ => unreachable!(),
                 }
