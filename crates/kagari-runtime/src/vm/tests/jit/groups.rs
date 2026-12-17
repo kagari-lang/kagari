@@ -88,7 +88,68 @@ fn check_reply(values: &[i32], valid: [u64; 4], wrong_width: [u64; 4]) {
         vm.run(entry, &[], &cancel).unwrap(),
         Value::Scalar(last) if last == valid[width-1]
     ));
-    vm.with_execution([1, 4], &cancel, |execution| {
+
+    let mut malformed = valid;
+    malformed[0] = u64::from(u32::MAX);
+    let invalid = [
+        (return_pc, [0; 4]),
+        (return_pc, wrong_width),
+        (return_pc, malformed),
+        (return_pc - 1, valid),
+        (0, valid),
+    ];
+    check_scalar_publication(
+        &mut vm,
+        entry,
+        FunctionRef::new(callee),
+        return_pc,
+        width,
+        &invalid,
+        valid,
+    );
+}
+
+#[test]
+fn residual_reply_rejects_an_impossible_child_even_with_zero_payload() {
+    let cancel = CancellationToken::default();
+    let product = compile(include_str!(
+        "../../../../tests/fixtures/compact-residual-return.kgr"
+    ));
+    let (_, read) = function(&product, "read");
+    let (wire, stop) = function(&product, "stop");
+    let pc = product
+        .instructions(wire)
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::ReturnRef)
+        .unwrap()
+        .start_pc;
+    let staged = StagedProgram::link(product, &cancel).unwrap();
+    let [entry, target] = [read, stop].map(|id| staged.function_ref(&id).unwrap());
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    assert!(matches!(
+        vm.run(entry, &[], &cancel).unwrap(),
+        Value::Scalar(u64::MAX)
+    ));
+    // Next comes first, reversing the Core ordinals. A nonzero middle
+    // word is only possible on the Stop branch. Next(!) is impossible.
+    let invalid = [(pc, [1, 0, 0, 3]), (pc, [0, 1, 0, 3]), (pc, [2, 1, 0, 3])];
+    check_scalar_publication(&mut vm, entry, target, pc, 3, &invalid, [1, 1, 0, 3]);
+    check_scalar_publication(&mut vm, entry, target, pc, 3, &[], [0, 0, u64::MAX, 3]);
+}
+
+fn check_scalar_publication(
+    vm: &mut Vm,
+    entry: FunctionRef,
+    callee: FunctionRef,
+    return_pc: usize,
+    width: usize,
+    invalid: &[(usize, [u64; 4])],
+    valid: [u64; 4],
+) {
+    let cancel = CancellationToken::default();
+    let banks = vm.active.function(entry).unwrap().bank_extents;
+    vm.with_execution(banks, &cancel, |execution| {
         execution.enter(entry, &[]).unwrap();
         let caller = execution.scratch.frames[0];
         let call = *execution.body(caller).record(caller.pc);
@@ -98,7 +159,7 @@ fn check_reply(values: &[i32], valid: [u64; 4], wrong_width: [u64; 4]) {
         };
         let first = first as usize;
         execution.scratch.scalars[first..first + width].fill(99);
-        let target = ScriptCall::direct(execution.image, FunctionRef::new(callee), false).unwrap();
+        let target = ScriptCall::direct(execution.image, callee, false).unwrap();
         let body = target.body;
         let child = execution
             .admit_script_call(
@@ -108,15 +169,7 @@ fn check_reply(values: &[i32], valid: [u64; 4], wrong_width: [u64; 4]) {
                 false,
             )
             .unwrap();
-        let mut malformed = valid;
-        malformed[0] = u64::from(u32::MAX);
-        for (pc, reply) in [
-            (return_pc, [0; 4]),
-            (return_pc, wrong_width),
-            (return_pc, malformed),
-            (return_pc - 1, valid),
-            (0, valid),
-        ] {
+        for &(pc, reply) in invalid {
             assert!(matches!(
                 execution.return_from_jit(body, pc, reply),
                 Err(Fault::InvalidEntry)
@@ -136,7 +189,7 @@ fn check_reply(values: &[i32], valid: [u64; 4], wrong_width: [u64; 4]) {
             &valid[..width]
         );
     });
-    assert_vm_idle(&vm, 0);
+    assert_vm_idle(vm, 0);
 }
 
 #[test]

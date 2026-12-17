@@ -1,0 +1,22 @@
+use core::ops::ControlFlow;
+
+fn identity<T>(value: T) -> T {
+    value
+}
+
+fn relay(input: ControlFlow<u64, u64>) -> ControlFlow<u64, u64> {
+    val value = identity(input)?;
+    ControlFlow::Continue(value + 1u64)
+}
+
+pub fn visit(stop: bool, value: u64) -> u64 {
+    val input: ControlFlow<u64, u64> = if stop {
+        ControlFlow::Break(value)
+    } else {
+        ControlFlow::Continue(value)
+    };
+    match relay(input) {
+        ControlFlow::Break(n) => n,
+        ControlFlow::Continue(n) => n + 1u64,
+    }
+}

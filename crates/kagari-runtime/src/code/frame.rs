@@ -147,31 +147,32 @@ impl FrameLayout {
             Action::Make {
                 dst,
                 tag,
-                active,
+                payload,
                 mixed: true,
                 ..
             } => (
                 Dispatch::MixedMake,
                 [
                     dst,
-                    if active { record.b() } else { record.a() },
+                    if payload != 0 { record.b() } else { record.a() },
                     u32::from(tag),
                 ],
-                record.c() | (u32::from(active) << 16),
+                record.c() | (u32::from(payload) << 16),
             ),
-            // GroupMake stores presence in bit zero and a two-word payload
-            // in bit one. Only nested active values supply a grouped base.
+            // GroupMake stores the active word count in bits 0..2 and
+            // selects a three-word destination with bit 2. A shorter
+            // payload occupies the trailing words, with zero padding.
             Action::Make {
                 dst,
                 tag,
-                active,
+                payload,
                 width,
                 base,
                 mixed: false,
             } => (
                 Dispatch::GroupMake,
                 [dst, base.map_or(record.b(), u32::from), u32::from(tag)],
-                u32::from(active) | (u32::from(width == 3) << 1),
+                u32::from(payload) | (u32::from(width == 3) << 2),
             ),
             Action::Copy {
                 dst,
@@ -246,17 +247,18 @@ impl FrameLayout {
                 [src, dst, u32::from(expected.unwrap_or_default())],
                 u32::from(expected.is_some()),
             ),
-            // GroupPayload stores the width excluding the tag. Bit one
-            // therefore selects the two-word transfer in both actions.
+            // A single word uses its nonzero offset from the tag.
+            // Zero selects both words immediately after the tag.
             Action::Payload {
                 src,
                 dst,
                 tag,
                 width,
+                offset,
             } => (
                 Dispatch::GroupPayload,
                 [src, dst, u32::from(tag)],
-                u32::from(width),
+                if width == 1 { u32::from(offset) } else { 0 },
             ),
             Action::Call {
                 split_inputs,

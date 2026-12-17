@@ -25,7 +25,7 @@ pub enum Action {
         mixed: bool,
         dst: u32,
         tag: u16,
-        active: bool,
+        payload: u16,
         width: u16,
         base: Option<u16>,
     },
@@ -57,6 +57,7 @@ pub enum Action {
         expected: Option<u16>,
     },
     Payload {
+        offset: u16,
         src: u32,
         dst: u32,
         tag: u16,

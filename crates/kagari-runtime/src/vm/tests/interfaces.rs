@@ -607,14 +607,45 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
 fn exact_transitive_views_dispatch_after_gc_and_reload() {
     let cancel = CancellationToken::default();
     let product = compile_as(ANCESTRY_URI, ANCESTRY);
+    // Both receivers use the same generic impl. Only Counter<i32> is
+    // reachable through the ancestor table, including from an old box.
+    let instances = [BuiltinType::I32, BuiltinType::Bool].map(|ty| {
+        product
+            .program()
+            .functions
+            .iter()
+            .map(|body| &body.identity)
+            .find(|id| {
+                id.declaration.name() == Some("measure")
+                    && matches!(id.arguments.as_slice(), [arg] if arg.kind() == &TyKind::Builtin(ty))
+            })
+            .unwrap()
+            .clone()
+    });
+    assert_eq!(instances[0].declaration, instances[1].declaration);
+    let check_views = |program: &StagedProgram| {
+        let [boxed, direct] = instances.each_ref().map(|id| {
+            let slot = program.function_ref(id).unwrap();
+            program.image.function(slot).unwrap().group_result()
+        });
+        assert!(boxed.is_none());
+        assert_eq!(direct.unwrap().width(), 2);
+    };
     let [make, make_other, evaluate, bind, invoke_bound] =
         ["make", "make_other", "evaluate", "bind", "invoke_bound"]
             .map(|name| function(&product, name).1);
     let before = StagedProgram::link(product, &cancel).unwrap();
+    check_views(&before);
+    let direct = before.bind_export("direct").unwrap();
     let [make, make_other, evaluate, bind, invoke_bound] =
         [make, make_other, evaluate, bind, invoke_bound].map(|id| before.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(before));
     let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
+    assert!(matches!(
+        vm.run_named(&direct, &[Argument::Scalar(3)], &cancel)
+            .unwrap(),
+        Value::Scalar(35)
+    ));
     let child = rooted(
         vm.run_named(&make, &[Argument::Scalar(3)], &cancel)
             .unwrap(),
@@ -652,6 +683,7 @@ fn exact_transitive_views_dispatch_after_gc_and_reload() {
             ))
         })
         .unwrap();
+    check_views(&current);
     shared.publish(current).unwrap();
     // SAFETY: the VM is idle and the arguments and retained closure remain rooted.
     unsafe { vm.heap.collect(&[]) }.unwrap();
@@ -661,6 +693,11 @@ fn exact_transitive_views_dispatch_after_gc_and_reload() {
     ));
     assert!(matches!(
         vm.run_named(&invoke_bound, &bound_args, &cancel).unwrap(),
+        Value::Scalar(305)
+    ));
+    assert!(matches!(
+        vm.run_named(&direct, &[Argument::Scalar(3)], &cancel)
+            .unwrap(),
         Value::Scalar(305)
     ));
 }
@@ -682,7 +719,7 @@ fn upcast_admission_requires_the_exact_parent_application() {
     let mut wrong_source = verified.program().clone();
     let body = &mut wrong_source.functions[evaluate.index()];
     // `other` is a live box of the same trait family as the destination, but
-    // its exact application is Measure<bool, Item = i32>, not Measure<i32, ...>.
+    // its exact application takes bool instead of i32, with the same output.
     body.words[op.start_pc..op.next_pc].copy_from_slice(
         encode(Opcode::UpcastInterface, Operands::Ab { a, b: 1 })
             .unwrap()

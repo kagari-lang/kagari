@@ -7,7 +7,6 @@ use kagari_exec::{
     abi::{native_call::JIT_STATUS_INVALID_RUNTIME, representation::ValueType},
     heap::{self, ArrayKind},
     jit::{ArrayBounds, FieldLayout, FieldShape, JitSlot, JitTrap, ScalarOperand, Transfer},
-    layout::transport::ScalarGroup,
 };
 use std::fmt::Write;
 
@@ -40,14 +39,20 @@ impl Function<'_> {
         receiver: u32,
         payload: u32,
         tag: u16,
+        offset: u16,
     ) -> Result<(), BackendCompileError> {
-        let types = self.group_types(ScalarGroup::Two([receiver, payload]))?;
-        if !matches!(types[1], ValueType::I32 | ValueType::I64 | ValueType::U64)
-            || self.carrier(dst)? != types[1]
+        if !matches!(offset, 1 | 2)
+            || self.scalar_home(receiver)?.checked_add(offset) != Some(self.scalar_home(payload)?)
+        {
+            return Err(invalid("invalid group payload home"));
+        }
+        let ty = self.carrier(payload)?;
+        if !matches!(ty, ValueType::I32 | ValueType::I64 | ValueType::U64)
+            || self.carrier(dst)? != ty
         {
             return Err(invalid("invalid scalar enum payload destination"));
         }
-        let bits = width(types[1])?;
+        let bits = width(ty)?;
         self.select_payload(pc, receiver, JitSlot::Scalar(payload), tag)?;
         writeln!(self.ir, "  %v{dst} = add i{bits} %v{payload}, 0").unwrap();
         Ok(())

@@ -201,11 +201,16 @@ impl Execution<'_> {
             }
             (GroupLayout::Nested { outer, inner }, GroupValue::Triple([tag, child, bits])) => {
                 let tag = u16::try_from(tag).map_err(|_| Fault::InvalidAggregateLayout)?;
-                if !outer.has_payload(tag) {
-                    return self.enum_leaf(tag, None, false);
+                match outer.nested_width(u64::from(tag)) {
+                    Some(0) => self.enum_leaf(tag, None, false),
+                    Some(1) => self.enum_leaf(tag, Some(bits), false),
+                    Some(2) => {
+                        let child =
+                            u16::try_from(child).map_err(|_| Fault::InvalidAggregateLayout)?;
+                        self.wrapped_enum_leaf(tag, child, inner.has_payload(child).then_some(bits))
+                    }
+                    _ => Err(Fault::InvalidAggregateLayout),
                 }
-                let child = u16::try_from(child).map_err(|_| Fault::InvalidAggregateLayout)?;
-                self.wrapped_enum_leaf(tag, child, inner.has_payload(child).then_some(bits))
             }
             (GroupLayout::RootTuple { .. }, GroupValue::RootOne(scalars, root)) => {
                 self.poll_tail([1, 1])?;
@@ -247,12 +252,11 @@ impl Execution<'_> {
                         self.heap.value_scalars(value, &mut inline)?,
                     )
                 };
-                if !fields.is_empty() || edges.len() != usize::from(outer.has_payload(tag)) {
-                    return Err(Fault::InvalidAggregateLayout);
-                }
-                let [child, bits] = match edges.first() {
-                    Some(&edge) => self.split_wide(inner, edge)?,
-                    None => [0, 0],
+                let [child, bits] = match (outer.nested_width(u64::from(tag)), edges, fields) {
+                    (Some(0), [], []) => [0, 0],
+                    (Some(1), [], [bits]) => [0, *bits],
+                    (Some(2), [edge], []) => self.split_wide(inner, *edge)?,
+                    _ => return Err(invalid),
                 };
                 GroupValue::Triple([u64::from(tag), child, bits])
             }

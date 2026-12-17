@@ -23,6 +23,7 @@ CASES = {
     "nested": (TOTAL - N, 1, 0),
     "mixed": (TOTAL - N, 3, 0),
     "scoring": (TOTAL - N, 2, 0),
+    "flow": (TOTAL - N, 3, 0),
 }
 
 
@@ -35,6 +36,10 @@ def probe(worker, artifact, name, summaries, regions):
             env[key] = "1"
     total, per_item, wrappers = CASES[name]
     calls = per_item * N
+    if name == "flow":
+        # All iterations call branch, propagate and identity. Only the
+        # odd ones leave early via the selected FromResidual method.
+        calls += N // 2
     result = subprocess.run(
         [worker, "jit-calls", artifact, name, str(N), str(total)],
         capture_output=True, env=env, text=True,
@@ -47,7 +52,7 @@ def probe(worker, artifact, name, summaries, regions):
     if (result.returncode or not entries or "JIT_HELPER,Call" in warm
             or int(entries[1]) != 1 or f"OBSERVED,{1 + calls + wrappers}" not in result.stdout.splitlines()):
         raise SystemExit(f"{label}\n{result.stdout}\n{result.stderr}")
-    if name in ("pairs", "tuples", "nested") and "JIT_HEAP,objects=0,bytes=0," not in warm:
+    if name in ("pairs", "tuples", "nested", "flow") and "JIT_HEAP,objects=0,bytes=0," not in warm:
         raise SystemExit(f"{label} allocated a wrapper\n{warm}")
     if name == "mixed" and "JIT_HEAP,objects=1," not in warm:
         raise SystemExit(f"{label} expected just the player\n{warm}")

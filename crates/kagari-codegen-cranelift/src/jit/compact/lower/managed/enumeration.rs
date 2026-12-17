@@ -5,7 +5,6 @@ use kagari_exec::{
     abi::representation::ValueType,
     heap,
     jit::{EnumOp, EnumPayload, TagStorage},
-    layout::transport::ScalarGroup,
 };
 
 use super::BodyLowering;
@@ -38,6 +37,7 @@ impl BodyLowering<'_> {
                 receiver,
                 payload,
                 tag,
+                ..
             }
             | EnumOp::GroupRoot {
                 receiver,
@@ -54,21 +54,25 @@ impl BodyLowering<'_> {
                             .icmp_imm_u(IntCC::Equal, ordinal, i64::from(tag));
                     self.require(valid, miss);
                 }
-                if matches!(op, EnumOp::GroupRoot { .. }) {
-                    // The root may be vacant on other variants. No earlier
-                    // object admission can follow this guarded projection.
-                    let word = self.load_root(payload)?;
-                    self.store_root(dst, word)?;
-                    (miss, [Some(receiver), None], None)
-                } else {
-                    self.flow
-                        .group_types(ScalarGroup::Two([receiver, payload]))?;
+                if let EnumOp::PairPayload { offset, .. } = op {
+                    if !matches!(offset, 1 | 2)
+                        || self.flow.scalar_home(receiver)?.checked_add(offset)
+                            != Some(self.flow.scalar_home(payload)?)
+                    {
+                        return Err(internal_error("invalid group payload home"));
+                    }
                     let (ty, value) = self.read(payload)?;
                     if !matches!(ty, ValueType::I32 | ValueType::I64 | ValueType::U64) {
                         return Err(internal_error("non-integer group payload"));
                     }
                     self.write(dst, ty, value)?;
                     (miss, [Some(receiver), Some(payload)], Some(dst))
+                } else {
+                    // The root may be vacant on other variants. No earlier
+                    // object admission can follow this guarded projection.
+                    let word = self.load_root(payload)?;
+                    self.store_root(dst, word)?;
+                    (miss, [Some(receiver), None], None)
                 }
             }
             EnumOp::Construct { payload, .. } if !self.plan.direct_heap => {

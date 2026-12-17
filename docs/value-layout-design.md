@@ -931,6 +931,89 @@ Local structure, formatting, workspace Clippy and diff checks passed.
 CI and Windows execution are pending. Propagation, larger layouts and
 the remaining lifecycle cases stay open.
 
+#### VL2 propagation through real methods, 2026-12-17
+
+The [flow control](../benchmarks/tests/fixtures/jit-calls.kgr) alternates
+Continue and Break. Replacing a direct relay with `val v = x?` preserved
+the concrete [Core calls](../library/core/core/ops.kgr) in Compact but
+allocated 35,000 wrappers in 10,000 iterations. Every method previously
+required managed ingress. The branch result also has two different
+payload widths, including a residual with an uninhabited alternative.
+
+- At link, [ingress analysis](../crates/kagari-bytecode/src/verify/groups/analysis.rs)
+  admits synchronous authored trait implementations for direct transfers.
+  Build transient indexes over the checked declarations, exact vtable
+  targets including ancestors and Native callback applications. Keep
+  the latter two on managed ingress, as well as exports, inherited
+  named entries, generated and inherent methods and address-taken
+  values. One application reaching an interface does not constrain a
+  sibling. Old boxes resolve against preserved current tables. Historical
+  Native requirements need matching witnesses. A direct caller retains
+  its selected physical signature and adapts to the current body.
+  No method name, Core identity or profile is part of the proof.
+- Keep all declared ordinals. For a single populated alternative with
+  impossible siblings, reject every other tag even with zero bits.
+  A binary outer enum can carry a two-word child or a scalar of the
+  same integer domain. Right-align either payload and zero the padding.
+  Thus Break(Break(x)) is [0, 0, x] and Continue(x) is [1, 0, x].
+  The [VM](../crates/kagari-runtime/src/vm/group.rs) validates the active
+  shape. Both native consumers check the exact projection offset. Full
+  groups keep their contiguous homes. A failure still reports the
+  original operation before committing a result. Rebuild projected and
+  prepared images. No new KBC information or persistent representation.
+
+**Serial measurement.** Compare 48fadc80c and this change on the same
+M1 Max, Rust 1.100.0, release and alternating protocol as rooted fields.
+Use 10,000 iterations of flow as a standalone export (49,995,000).
+In the independent 50,003-tick powers game let an energy check return
+Break(energy) below 200 and Continue(energy) otherwise. Propagate its
+failure with `?` before subtracting 200. Both arms write the resulting
+energy. Only Continue awards power plus pulse. Checksum 572,371.
+
+| Metric | Flow before / after | Game before / after |
+| --- | ---: | ---: |
+| Objects / invocation | 35,000 / 0 | 189,983 / 4 |
+| Allocated bytes | 560,000 / 0 | 3,039,792 / 128 |
+| Warm private calls, off | 25,000 / 35,000 | 189,979 / 289,985 |
+| Warm Runtime calls, off | 10,000 / 0 | 100,006 / 0 |
+| Machine code bytes, off | 5,460 / 3,612 | 16,896 / 14,924 |
+| Warm JIT µs | 1,397 / 15.64 | 16,331 / 280.58 |
+| Warm JIT µs, off | 1,399 / 43.98 | 16,375 / 520.97 |
+| Warm VM ratio | .462 | .686 |
+| Source to KBC ratio | .987 | .997 |
+| Verification ratio, off | 1.001 | 1.025 |
+| Binding including JIT ratio, off | .856 | .914 |
+
+With a 4 KiB heap the flow JIT off and VM ratios were .031 and .456.
+VM controls for pairs, nested options, mixed, scalar and powers were
+.995, 1.008, .998, .992 and 1.002. No peak memory claim. Per-component
+storage and the number of body views are unchanged. Ingress indexing
+grows with declaration and installed target counts, outside execution.
+
+**Open P0 gap.** Against [called CLIF](../benchmarks/examples/raw_cranelift/groups.rs)
+(`raw_cranelift none --flow`) the paired ratio was 1.336 (1.334–1.337),
+above 1.25. The control preserves the checked sum, cast, three calls
+per iteration, conditional residual call, stack replies and status tests.
+It computes parity directly, forwards the ordinal and proves the step.
+The emitted arm64 loop branches to produce zero or one, passes the
+same payload down both edges, checks the step and repeats the bound
+extension. The branch method also branches just to reproduce the input
+tag. Investigate both joins and the induction proof before tuning budgets.
+
+All 48 call controls passed. With expansion off the combined control
+keeps 175,010 private calls with no wrappers. VM and actual JIT exercised
+a stripped zero-heap propagation, signed extreme values and opposite
+directions of retained conversion through an array-backed body. Keep
+storage uses concrete across generations so this probe does not add a
+new generic Index implementation requirement. A reversed user layout
+rejects a phantom Next(!), nonzero padding and an unknown ordinal
+without moving the PC or changing caller words. Other focused checks
+include cancellation, guarded interfaces across reload, generic siblings,
+GC, reentry, Cranelift and six LLVM bank cases including execution of
+the original branch and residual methods. Structure, Rust and fixture
+formatting, workspace Clippy and diff checks passed. Windows execution,
+CI and the broader P0 and lifecycle gates remain open.
+
 ### VL3. Eliminate temporary aggregates
 
 - Preserve component facts in MIR, verified Compact and native SSA.

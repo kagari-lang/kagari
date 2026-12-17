@@ -773,7 +773,9 @@ pub enum EnumOp {
         tag: u16,
     },
     /// Guard the scalar ordinal before reading the scalar field.
+    /// The verified payload home may skip an inactive nested tag.
     PairPayload {
+        offset: u16,
         receiver: u32,
         payload: u32,
         tag: u16,

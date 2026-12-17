@@ -5,7 +5,7 @@ use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{
     artifact::CompactArtifact,
     native::jit::{CallPolicy, project_image},
-    verify::VerifiedCompactProgram,
+    verify::{VerifiedCompactParts, VerifiedCompactProgram},
     word::{Opcode, Operands, ResultSlot},
 };
 use kagari_codegen_llvm::{Unsupported, emit_ir};
@@ -13,7 +13,7 @@ use kagari_exec::{
     abi::native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
     heap::{self, ArrayKind},
     ids::FunctionRef,
-    jit::{JitBanks, JitBody, JitEntryFn, JitTrap, JitVmCtx},
+    jit::{JitBanks, JitBody, JitEntryFn, JitInstruction, JitSlot, JitTrap, JitVmCtx},
     native_bundle::symbol,
 };
 use kagari_source::source::SourceFile;
@@ -133,6 +133,23 @@ fn stripped(text: &'static str, cancel: &CancellationToken) -> VerifiedCompactPr
         .into_parts();
     assert!(text.is_none());
     verified
+}
+
+// Only an installed projection can select transient groups.
+fn linked_groups(
+    verified: VerifiedCompactProgram,
+    cancel: &CancellationToken,
+) -> (VerifiedCompactParts, Vec<Option<JitBody>>) {
+    verified
+        .prepare_for_link::<_, Cancelled>(
+            false,
+            &Default::default(),
+            true,
+            &Default::default(),
+            cancel,
+            |linked| Ok(project_image(linked, CallPolicy::Canonical, cancel).unwrap()),
+        )
+        .unwrap()
 }
 
 #[test]
@@ -534,17 +551,7 @@ fn linked_tuple_entries_publish_only_the_declared_reply_on_success() {
             .position(|f| f.identity.declaration.name() == Some(name))
             .unwrap()
     });
-    // Only an installed projection can select transient groups.
-    let (parts, mut bodies) = verified
-        .prepare_for_link::<_, Cancelled>(
-            false,
-            &Default::default(),
-            true,
-            &Default::default(),
-            &cancel,
-            |linked| Ok(project_image(linked, CallPolicy::Canonical, &cancel).unwrap()),
-        )
-        .unwrap();
+    let (parts, mut bodies) = linked_groups(verified, &cancel);
     // Use the exact specialization called by nested, irrespective of
     // how many other instantiations of identity are linked.
     let packet = parts.decoded[nested]
@@ -652,4 +659,154 @@ fn linked_tuple_entries_publish_only_the_declared_reply_on_success() {
         Some((JitTrap::Overflow, op.start_pc))
     );
     assert_eq!((words, pc), ([UNTOUCHED; 4], usize::MAX));
+}
+
+struct FlowLeaf {
+    pc: usize,
+    base: usize,
+    width: usize,
+    entry: JitEntryFn,
+    storage: Storage,
+}
+
+#[repr(C)]
+struct Relay {
+    banks: JitBanks,
+    leaves: Vec<FlowLeaf>,
+    calls: Vec<(usize, [u64; 2], [u64; 4])>,
+}
+
+unsafe extern "C" fn flow_call(
+    runtime: *mut c_void,
+    pc: usize,
+    args: *const u64,
+    out: *mut u64,
+) -> i32 {
+    // SAFETY: only the banked relay below uses this synchronous hook.
+    let state = unsafe { &mut *runtime.cast::<Relay>() };
+    let Some(leaf) = state.leaves.iter_mut().find(|leaf| leaf.pc == pc) else {
+        return JIT_STATUS_ENGINE_FAULT;
+    };
+    if !args.is_null() {
+        return JIT_STATUS_ENGINE_FAULT;
+    }
+    // SAFETY: every site was checked for exactly two staged input words,
+    // a matching rootless leaf and its own disjoint pair or triple reply.
+    let input = unsafe { state.banks.scalars.add(leaf.base).cast::<[u64; 2]>().read() };
+    leaf.storage.scalars[..2].copy_from_slice(&input);
+    let (status, words, _) = unsafe { leaf.storage.run_leaf(leaf.entry) };
+    state.calls.push((pc, input, words));
+    if status == JIT_STATUS_OK {
+        // The public completion word belongs to the leaf entry alone.
+        unsafe { ptr::copy_nonoverlapping(words.as_ptr(), out, leaf.width) };
+    }
+    status
+}
+
+#[test]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+fn linked_control_flow_uses_the_original_try_and_residual_entries() {
+    let cancel = CancellationToken::default();
+    let verified = stripped(
+        include_str!("../../../tests/fixtures/llvm/flow.kgr"),
+        &cancel,
+    );
+    let (parts, bodies) = linked_groups(verified, &cancel);
+    let functions = &parts.program.functions;
+    let relay = functions
+        .iter()
+        .position(|f| f.identity.declaration.name() == Some("relay"))
+        .unwrap();
+    let caller = bodies[relay].as_ref().unwrap();
+    assert!(caller.banked());
+    assert_eq!((caller.ref_count, caller.param_count), (0, 2));
+    let module = emit_ir(&bodies, Unsupported::Interpret, &cancel).unwrap();
+    assert!(module.selected[relay]);
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
+    let (library, _, _) = windows::compile(dir.path(), &module, &cancel);
+    // SAFETY: the verified wire index selects its own Compact entry and
+    // the library stays live until all invocations have finished.
+    let entry = |id: usize| {
+        assert!(module.selected[id]);
+        unsafe {
+            *library
+                .get::<JitEntryFn>(symbol(id as u32).as_bytes())
+                .unwrap()
+        }
+    };
+    let mut storage = Storage::new(caller);
+    let mut leaves = Vec::new();
+    let [identity, branch, residual] = ["identity", "branch", "from_residual"].map(|name| {
+        let site = caller
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .find_map(|op| match op {
+                JitInstruction::Direct(site)
+                    if functions[site.target].identity.declaration.name() == Some(name) =>
+                {
+                    Some(site)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing real call to {name}"));
+        let body = bodies[site.target].as_ref().unwrap();
+        assert_eq!((body.ref_count, body.param_count), (0, 2));
+        assert_eq!((site.args.roots, site.args.scalars.count), (0, 2));
+        let base = usize::from(site.args.scalars.base);
+        assert!(base + 2 <= storage.scalars.len());
+        let JitSlot::Group(ids, None) = site.result else {
+            panic!("expected a scalar group")
+        };
+        leaves.push(FlowLeaf {
+            pc: site.pc,
+            base,
+            width: ids.width(),
+            entry: entry(site.target),
+            storage: Storage::new(body),
+        });
+        site.pc
+    });
+    let mut state = Relay {
+        banks: JitBanks::default(),
+        leaves,
+        calls: Vec::with_capacity(3),
+    };
+    let run = entry(relay);
+    // Break skips the checked increment even for MAX. Continue reaches
+    // it with the same high bit set. Observe both tags and full payloads.
+    for (tag, value, expected) in [(0, u64::MAX, u64::MAX), (1, 1 << 63, (1 << 63) + 1)] {
+        let input = [tag, value];
+        storage.scalars[..2].copy_from_slice(&input);
+        state.banks.roots = storage.roots.as_mut_ptr();
+        state.banks.scalars = storage.scalars.as_mut_ptr();
+        state.calls.clear();
+        let mut ctx = JitVmCtx::new(
+            ptr::from_mut(&mut state).cast(),
+            unexpected_effect,
+            flow_call,
+            unexpected_effect,
+        );
+        let mut out = [UNTOUCHED; 4];
+        // SAFETY: relay takes two scalar words, and all child entries and
+        // both banks live through this invocation.
+        let status = unsafe { run(&mut ctx, state.banks.scalars, out.as_mut_ptr()) };
+        let mut calls = vec![
+            (identity, input, [tag, value, 2, UNTOUCHED]),
+            (branch, input, [tag, 0, value, 3]),
+        ];
+        if tag == 0 {
+            calls.push((residual, [0, value], [0, value, 2, UNTOUCHED]));
+        }
+        assert_eq!(state.calls, calls);
+        assert_eq!(
+            (status, out),
+            (JIT_STATUS_OK, [tag, expected, 2, UNTOUCHED])
+        );
+        assert!(
+            parts.decoded[relay]
+                .iter()
+                .any(|op| op.opcode == Opcode::ReturnRef && op.start_pc == ctx.return_pc)
+        );
+    }
 }

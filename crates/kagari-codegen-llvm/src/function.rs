@@ -174,11 +174,12 @@ impl<'a> Function<'a> {
                 dst,
                 operation:
                     EnumOp::PairPayload {
+                        offset,
                         receiver,
                         payload,
                         tag,
                     },
-            } => self.pair_payload(pc, dst, receiver, payload, tag)?,
+            } => self.pair_payload(pc, dst, receiver, payload, tag, offset)?,
             JitInstruction::Enum {
                 pc,
                 dst,

@@ -1,0 +1,16 @@
+enum Action<B, C> {
+    Next(C),
+    Stop(B)
+}
+
+fn stop() -> Action<Action<i64, !>, i64> {
+    Action::Stop(Action::Stop(-1i64))
+}
+
+pub fn read() -> i64 {
+    match stop() {
+        Action::Next(n) => n,
+        Action::Stop(Action::Next(never)) => match never {},
+        Action::Stop(Action::Stop(error)) => error,
+    }
+}

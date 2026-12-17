@@ -292,6 +292,14 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         ] {
             assert_eq!(probe.call(nested, (input,)).unwrap(), expected);
         }
+        // An early exit skips both increments. A normal result reaches
+        // both of them, using the scalar sibling of the nested residual.
+        let propagate = program.bind::<(i64, bool), i64>("propagate").unwrap();
+        assert_eq!(probe.call(propagate, (i64::MAX, true)).unwrap(), i64::MAX);
+        assert_eq!(
+            probe.call(propagate, (i64::MIN, false)).unwrap(),
+            i64::MIN + 2
+        );
         // Reuse the same private result area for a triple and two pairs.
         // Float payloads may coincide with any proposed sentinel.
         let coord = program.bind::<(f64, f64, bool), f64>("coord").unwrap();
@@ -380,10 +388,14 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         });
         assert_eq!(events.call(report, (-3,)).unwrap(), -2);
         assert_eq!(events.call(report, (3,)).unwrap(), 3);
+        let branch = program.bind::<(i64,), i64>("retained_branch").unwrap();
+        assert_eq!(events.call(branch, (-7,)).unwrap(), -6);
         publish(&boxed);
         for i in 1..20 {
             assert_eq!(events.call(report, (-i,)).unwrap(), 1 - i);
             assert_eq!(events.call(report, (i,)).unwrap(), i + 5);
+            assert_eq!(events.call(branch, (-i,)).unwrap(), 1 - i);
+            assert_eq!(events.call(branch, (i,)).unwrap(), i);
         }
         // A retained caller splits both sides of the transfer. Current
         // storage now needs an edge to the inner leaf across a heap poll.
@@ -404,7 +416,10 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(middle.call(sample, (7.0,)).unwrap(), 7.0);
         assert_eq!(middle.call(receive, (103,)).unwrap(), 103);
         assert_eq!(middle.call(report, (2,)).unwrap(), 7);
+        assert_eq!(middle.call(branch, (i64::MAX,)).unwrap(), i64::MAX);
         publish(&single);
+        assert_eq!(middle.call(branch, (i64::MIN,)).unwrap(), i64::MIN + 1);
+        assert_eq!(middle.call(branch, (0,)).unwrap(), 0);
         for i in 1..5 {
             assert_eq!(middle.call(report, (-i,)).unwrap(), 1 - i);
             assert_eq!(middle.call(report, (i,)).unwrap(), i);

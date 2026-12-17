@@ -40,10 +40,11 @@ impl GroupValue {
             }
             GroupLayout::Nested { outer, inner } => {
                 let words @ [tag, child, bits] = *scalars.first_chunk()?;
-                let valid = if outer.active(tag)? {
-                    inner.valid([child, bits])
-                } else {
-                    child == 0 && bits == 0
+                let valid = match outer.nested_width(tag)? {
+                    0 => child == 0 && bits == 0,
+                    1 => child == 0,
+                    2 => inner.valid([child, bits]),
+                    _ => return None,
                 };
                 if !valid {
                     return None;

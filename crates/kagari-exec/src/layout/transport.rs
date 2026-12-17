@@ -71,8 +71,8 @@ pub enum GroupLayout {
         root_tag: u16,
         scalar: BuiltinType,
     },
-    /// The outer payload is itself a two-word enum. Only the inner
-    /// declaration contains an integer. No recursive expansion is needed.
+    /// The widest payload is a two-word enum. All integer fields
+    /// occupy the last lane, including a direct scalar alternative.
     Nested {
         outer: EnumTags,
         inner: WideEnum,
@@ -150,6 +150,28 @@ impl GroupLayout {
         child: impl Fn(&Ty) -> Option<WideEnum>,
         cancel: &CancellationToken,
     ) -> Result<Option<Self>, Cancelled> {
+        // A scalar sibling shares the child's integer lane. Preserve the
+        // declared domain even though i64 and u64 use the same storage.
+        if let [a, b] = layout.variants.as_slice()
+            && let ([a], [b]) = (a.payload.as_slice(), b.payload.as_slice())
+        {
+            cancel.check()?;
+            let sibling = match (a.kind(), b.kind()) {
+                (TyKind::Builtin(ty), _) => Some((1, *ty, b)),
+                (_, TyKind::Builtin(ty)) => Some((0, *ty, a)),
+                _ => None,
+            };
+            if let Some((tag, scalar, nested)) = sibling
+                && let Some(inner) = child(nested)
+                && scalar == inner.integer
+            {
+                let outer = EnumTags {
+                    count: 2,
+                    fields: Fields::WithInteger(tag),
+                };
+                return Ok(Some(Self::Nested { outer, inner }));
+            }
+        }
         Ok(EnumTags::derive(layout, child, cancel)?
             .map(|(outer, inner)| Self::Nested { outer, inner }))
     }
@@ -195,7 +217,7 @@ impl WideEnum {
 
     /// Whether the validated alternative carries an integer, including zero.
     pub fn has_payload(self, tag: u16) -> bool {
-        self.tags.has_payload(tag)
+        self.tags.active(u64::from(tag)) == Some(true)
     }
 
     /// Check the selected payload and the inactive zero representation.
@@ -207,12 +229,21 @@ impl WideEnum {
     }
 }
 
-/// All alternatives carry the same shape, or only one carries it.
 /// Keep the ordinal bound separate from the full-width user payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnumTags {
     count: u32,
-    only: Option<u16>,
+    fields: Fields,
+}
+
+/// The stored ordinal identifies the widest alternative. An uninhabited
+/// sibling has no valid encoding, even with all inactive lanes cleared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fields {
+    All,
+    WithEmpty(u16),
+    WithNever(u16),
+    WithInteger(u16),
 }
 
 impl EnumTags {
@@ -223,11 +254,13 @@ impl EnumTags {
     ) -> Result<Option<(Self, T)>, Cancelled> {
         let mut shape = None;
         let mut populated = 0;
+        let mut impossible = 0;
         let mut last = 0;
         for (index, variant) in layout.variants.iter().enumerate() {
             cancel.check()?;
             match variant.payload.as_slice() {
                 [] => {}
+                [ty] if ty.is_never() => impossible += 1,
                 [ty] => {
                     let Some(ty) = field(ty) else {
                         return Ok(None);
@@ -245,34 +278,49 @@ impl EnumTags {
             return Ok(None);
         };
         let count = layout.variants.len();
-        let only = if populated == count {
-            None
+        let fields = if populated == count {
+            Fields::All
         } else if populated == 1 {
             let Ok(last) = u16::try_from(last) else {
                 return Ok(None);
             };
-            Some(last)
+            match impossible {
+                0 => Fields::WithEmpty(last),
+                n if n + 1 == count => Fields::WithNever(last),
+                _ => return Ok(None),
+            }
         } else {
             return Ok(None);
         };
         Ok(Some((
             Self {
                 count: count as u32,
-                only,
+                fields,
             },
             shape,
         )))
     }
 
-    /// The ordinal has already passed layout validation.
-    pub fn has_payload(self, tag: u16) -> bool {
-        self.only.is_none_or(|ordinal| ordinal == tag)
+    /// Width of the selected outer payload, excluding its ordinal.
+    /// A single integer is right-aligned after a zero child tag.
+    #[inline]
+    pub fn nested_width(self, tag: u64) -> Option<u16> {
+        Some(if self.active(tag)? {
+            2
+        } else {
+            u16::from(matches!(self.fields, Fields::WithInteger(_)))
+        })
     }
 
-    /// Check the tag domain before reading any active field.
     #[inline]
-    pub fn active(self, tag: u64) -> Option<bool> {
-        (tag < u64::from(self.count))
-            .then(|| self.only.is_none_or(|ordinal| u64::from(ordinal) == tag))
+    fn active(self, tag: u64) -> Option<bool> {
+        if tag >= u64::from(self.count) {
+            return None;
+        }
+        match self.fields {
+            Fields::All => Some(true),
+            Fields::WithEmpty(full) | Fields::WithInteger(full) => Some(tag == u64::from(full)),
+            Fields::WithNever(full) => (tag == u64::from(full)).then_some(true),
+        }
     }
 }

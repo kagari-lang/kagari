@@ -591,14 +591,14 @@ impl Registers<'_> {
         let src = instruction.b() as usize;
         let tag = u64::from(instruction.c());
         let flags = instruction.index();
-        if flags & 2 == 0 {
+        if flags & 4 == 0 {
             let bits = if flags == 0 { 0 } else { self.scalars[src] };
             self.scalars[dst..dst + 2].copy_from_slice(&[tag, bits]);
         } else {
-            let [inner, bits] = if flags & 1 == 0 {
-                [0, 0]
-            } else {
-                [self.scalars[src], self.scalars[src + 1]]
+            let [inner, bits] = match flags & 3 {
+                0 => [0, 0],
+                1 => [0, self.scalars[src]],
+                _ => [self.scalars[src], self.scalars[src + 1]],
             };
             self.scalars[dst..dst + 3].copy_from_slice(&[tag, inner, bits]);
         }
@@ -650,8 +650,8 @@ impl Registers<'_> {
         let dst = instruction.b() as usize;
         if instruction.dispatch == Dispatch::GroupRoot {
             self.refs[dst] = self.refs[instruction.index() as usize];
-        } else if instruction.index() == 1 {
-            self.scalars[dst] = self.scalars[src + 1];
+        } else if instruction.index() != 0 {
+            self.scalars[dst] = self.scalars[src + instruction.index() as usize];
         } else {
             self.scalars.copy_within(src + 1..src + 3, dst);
         }

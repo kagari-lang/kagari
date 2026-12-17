@@ -2,6 +2,7 @@
 
 use super::{Components, EXTERNAL, Frame, Signature, Site};
 use crate::{
+    program::{CompactProgram, CompactTarget},
     verify::{
         VerifiedCompactProgram,
         flow::VerifiedFlow,
@@ -17,6 +18,8 @@ use kagari_base::{
 };
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
+    declarations::callable::CallableImplementation,
+    exec_types::{ConcreteFunctionIdentity, named::NamedContract},
     ids::FunctionRef,
     layout::transport::{GroupLayout, WideEnum},
 };
@@ -34,6 +37,83 @@ fn key(ty: &Ty) -> Option<(&DefinitionId, &[Ty])> {
         .associated_types
         .is_empty()
         .then_some((&nominal.declaration, nominal.arguments.as_slice()))
+}
+
+/// A direct script call can convert between physical signatures. Interface
+/// dispatch, reflection and Native callbacks always enter the primary body
+/// with managed values, even when no current instruction names that method.
+#[derive(Default)]
+struct Ingress<'a> {
+    exports: HashSet<&'a DefinitionId>,
+    trait_impls: HashSet<&'a DefinitionId>,
+    methods: HashSet<FunctionRef>,
+    callbacks: HashSet<&'a ConcreteFunctionIdentity>,
+}
+
+impl<'a> Ingress<'a> {
+    fn collect(program: &'a CompactProgram, cancel: &CancellationToken) -> Result<Self, Cancelled> {
+        let mut ingress = Self::default();
+        ingress.exports.extend(&program.exports.entry);
+        for ns in program.exports.namespaces.values() {
+            cancel.check()?;
+            for target in ns.functions.values() {
+                cancel.check()?;
+                ingress.exports.insert(target);
+            }
+        }
+        for module in &program.modules {
+            cancel.check()?;
+            for record in &module.contract.named_declarations {
+                cancel.check()?;
+                if let NamedContract::Implementation(header) = &record.contract
+                    && header.trait_type.is_some()
+                {
+                    ingress.trait_impls.insert(&record.declaration);
+                }
+            }
+            // Retained boxes and Native calls resolve through the current
+            // publication's tables and admitted imports. Exclude only the
+            // exact instances they select, including ancestor suppliers.
+            for table in &module.vtables {
+                cancel.check()?;
+                for target in &table.targets {
+                    cancel.check()?;
+                    if let CompactTarget::Function(wire) = target {
+                        ingress.methods.insert(*wire);
+                    }
+                }
+            }
+            for import in &module.native_imports {
+                cancel.check()?;
+                for callback in &import.callables {
+                    cancel.check()?;
+                    if callback.implementation == CallableImplementation::Script {
+                        ingress.callbacks.insert(&callback.instance);
+                    }
+                }
+            }
+        }
+        Ok(ingress)
+    }
+
+    fn closed(&self, id: FunctionRef, identity: &ConcreteFunctionIdentity) -> bool {
+        let key = &identity.declaration;
+        if identity.generated.is_some()
+            || self.exports.contains(key)
+            || self.methods.contains(&id)
+            || self.callbacks.contains(identity)
+        {
+            return false;
+        }
+        match key.kind() {
+            Some(DefinitionKind::Function) => true,
+            // Inherent methods also have reflection and DTO entry points.
+            Some(DefinitionKind::Method) => {
+                key.parent().is_some_and(|p| self.trait_impls.contains(p))
+            }
+            _ => false,
+        }
+    }
 }
 
 pub(super) fn analyze(
@@ -78,15 +158,7 @@ pub(super) fn analyze(
         TyKind::Tuple(fields) => GroupLayout::tuple(fields),
         _ => layouts.get(&key(ty)?).copied(),
     };
-    let exports = &program.program.exports;
-    let mut public = exports.entry.iter().collect::<HashSet<_>>();
-    for ns in exports.namespaces.values() {
-        cancel.check()?;
-        for target in ns.functions.values() {
-            cancel.check()?;
-            public.insert(target);
-        }
-    }
+    let ingress = Ingress::collect(&program.program, cancel)?;
     let mut signatures = vec![Signature::default(); program.program.functions.len()];
     for (index, body) in program.program.functions.iter().enumerate() {
         cancel.check()?;
@@ -114,14 +186,9 @@ pub(super) fn analyze(
                     }
                 }
             }
-            // Only authored, non-exported ordinary functions have a closed
-            // script ingress here. A named closure below also opens it.
-            let key = &body.identity.declaration;
-            if body.identity.generated.is_none()
-                && key.kind() == Some(DefinitionKind::Function)
-                && !public.contains(key)
-                && !named.contains(&id)
-            {
+            // Earlier handles survive publication. Address-taking in this
+            // image additionally opens the signature during discovery.
+            if !named.contains(&id) && ingress.closed(id, &body.identity) {
                 let count = program.flow(id).inputs[0] as usize;
                 let sig = &mut signatures[index];
                 // Retain the complete root bank or remove it. Combining the
@@ -216,7 +283,7 @@ fn discover(
                 } if staged == Some(1)
                     && matches!(
                         frame.shapes.get(dst as usize),
-                        Some(Some(GroupLayout::Nested { outer,.. })) if outer.has_payload(tag as u16)
+                        Some(Some(GroupLayout::Nested { outer,.. })) if outer.nested_width(u64::from(tag)) == Some(2)
                     ) =>
                 {
                     let node = graph.node();

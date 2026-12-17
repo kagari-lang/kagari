@@ -74,24 +74,28 @@ Lkg_scalar:
     kg_next
 
 // Only admitted constructors with no staged roots reach this segment.
-// Bit 1 selects two payload words. An absent field never reads B.
+// Bit 2 selects a triple. The low two bits count trailing active
+// words. Snapshot B before any store, and never read B for zero words.
 Lkg_group_make:
     kg_abc
     ldr w12, [x1]
     add x9, x2, x9, lsl #3
-    tbnz w12, #1, 2f
+    tbnz w12, #2, 2f
     cbz w12, 1f
     ldr x12, [x2, x10, lsl #3]
 1:  stp x11, x12, [x9]
     kg_next
-2:  tbz w12, #0, 3f
+2:  tbz w12, #1, 3f
     add x10, x2, x10, lsl #3
     ldp x12, x13, [x10]
     str x11, [x9]
     stp x12, x13, [x9, #8]
     kg_next
-3:  str x11, [x9]
-    stp xzr, xzr, [x9, #8]
+3:  mov x13, xzr
+    tbz w12, #0, 4f
+    ldr x13, [x2, x10, lsl #3]
+4:  stp x11, xzr, [x9]
+    str x13, [x9, #16]
     kg_next
 
 // Source and destination may overlap. Load all words before the first store.
@@ -123,8 +127,8 @@ Lkg_group_payload:
     ldr x12, [x9]
     cmp x12, x11
     b.ne Lkg_stop
-    tbnz w14, #1, 1f
-    ldr x13, [x9, #8]
+    cbz w14, 1f
+    ldr x13, [x9, x14, lsl #3]
     str x13, [x2, x10, lsl #3]
     kg_next
 1:  ldp x12, x13, [x9, #8]

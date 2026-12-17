@@ -6575,7 +6575,12 @@ concurrent builds or tracing. Keep historical Windows results separate.
    [Rooted fields](value-layout-design.md#vl2-rooted-fields-2026-12-17)
    remove both transient wrappers and the game's 50,003 residual
    interface calls. P0 retains the 1.225 mixed hand-CLIF gap and
-   root placement review. VL2 retains propagation and boundary checks.
+   root placement review.
+   [Propagation through real methods](value-layout-design.md#vl2-propagation-through-real-methods-2026-12-17)
+   removes all 35,000 wrappers while retaining 35,000 direct calls off.
+   Its 1.336 called-CLIF ratio misses P0. Resolve the redundant tag
+   branches and investigate the checked step before spending more
+   expansion budget. VL2 retains lifecycle and boundary checks.
 6. **P1 — [expansion policy](#na05-c-jit-inline-budget-allocation).**
    Measure the work saved over the surviving route. Compare ordering at
    128 before varying the cap. Keep the current policy if no candidate

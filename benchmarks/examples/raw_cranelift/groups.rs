@@ -1,4 +1,4 @@
-//! Checked group loops from jit-calls.kgr and enum-layout-baseline.kgr. Calls
+//! Checked group loops, including ControlFlow propagation through `?`. Calls
 //! pass context first, typed scalars next and a disjoint reply address
 //! last. Status and the return PC travel separately from the group.
 //! These functions have no bytecode, so their PCs are local labels.
@@ -10,6 +10,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Linkage, Module};
+use kagari_exec::jit::JitTrap;
 use std::array;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -17,6 +18,7 @@ pub(super) enum Workload {
     Pairs,
     Tuples,
     NestedOption,
+    Flow,
     Mixed,
 }
 
@@ -27,6 +29,7 @@ impl Workload {
             Self::Pairs => ("wide_pairs", 10_000, 49_995_000),
             Self::Tuples => ("wide_tuples", 10_000, 50_005_000),
             Self::NestedOption => ("nested_option", 10_000, 49_995_000),
+            Self::Flow => ("flow", 10_000, 49_995_000),
         }
     }
 }
@@ -74,6 +77,53 @@ fn translate(b: &mut FunctionBuilder, args: &[Value], out: Value) -> i64 {
 fn identity(b: &mut FunctionBuilder, args: &[Value], out: Value) -> i64 {
     store(b, args, out);
     0
+}
+
+fn branch(b: &mut FunctionBuilder, args: &[Value], out: Value) -> i64 {
+    // Break(Break(bits)) and Continue(bits) share the trailing word.
+    // The middle word is either the residual Break tag or padding.
+    let zero = b.ins().iconst(I64, 0);
+    store(b, &[args[0], zero, args[1]], out);
+    1
+}
+
+fn from_residual(b: &mut FunctionBuilder, args: &[Value], out: Value) -> i64 {
+    // ControlFlow<u64, !> has no inhabited Continue arm.
+    let failed = b.create_block();
+    let ok = b.create_block();
+    b.set_cold_block(failed);
+    b.ins().brif(args[0], failed, &[], ok, &[]);
+    b.switch_to_block(failed);
+    let origin = b.ins().iconst(I64, 0);
+    let status = JitTrap::Trap.status(9).unwrap();
+    let control = b.ins().iconst(I64, i64::from(status) << 32);
+    b.ins().return_(&[origin, control]);
+    b.switch_to_block(ok);
+    store(b, args, out);
+    8
+}
+
+fn relay(b: &mut FunctionBuilder, args: &[Value], [branch, residual]: [FuncRef; 2]) {
+    let [context, tag, bits, out] = *args else {
+        unreachable!()
+    };
+    let reply = reply_area(b, NESTED.len());
+    let [outer, inner, value] = invoke(b, branch, &[context, tag, bits, reply], NESTED);
+    let continued = b.create_block();
+    let early = b.create_block();
+    b.ins().brif(outer, continued, &[], early, &[]);
+    b.switch_to_block(early);
+    let words = invoke(b, residual, &[context, inner, value, reply], PAIR);
+    store(b, &words, out);
+    let zero = b.ins().iconst(I64, 0);
+    let pc = b.ins().iconst(I64, 3);
+    b.ins().return_(&[zero, pc]);
+    b.switch_to_block(continued);
+    let tag = b.ins().iconst(I64, 1);
+    store(b, &[tag, value], out);
+    let zero = b.ins().iconst(I64, 0);
+    let pc = b.ins().iconst(I64, 5);
+    b.ins().return_(&[zero, pc]);
 }
 
 // Each private leaf returns the root in the ordinary result register.
@@ -125,6 +175,21 @@ fn define_leaf(
     params: &[Type],
     emit: impl FnOnce(&mut FunctionBuilder, &[Value], Value) -> (i64, Value),
 ) -> FuncId {
+    define_private(module, name, params, [], |b, args, []| {
+        let end = 1 + params.len();
+        let (pc, bits) = emit(b, &args[1..end], args[end]);
+        let control = b.ins().iconst(I64, pc);
+        b.ins().return_(&[bits, control]);
+    })
+}
+
+fn define_private<const N: usize>(
+    module: &mut impl Module,
+    name: &str,
+    params: &[Type],
+    targets: [FuncId; N],
+    emit: impl FnOnce(&mut FunctionBuilder, &[Value], [FuncRef; N]),
+) -> FuncId {
     let mut ctx = module.make_context();
     let sig = &mut ctx.func.signature;
     sig.params.push(AbiParam::new(I64));
@@ -132,16 +197,14 @@ fn define_leaf(
     sig.params.push(AbiParam::new(I64));
     sig.returns.extend([AbiParam::new(I64); 2]);
     let id = module.declare_function(name, Linkage::Local, sig).unwrap();
+    let calls = targets.map(|id| module.declare_func_in_func(id, &mut ctx.func));
     let mut fc = FunctionBuilderContext::new();
     let mut b = FunctionBuilder::new(&mut ctx.func, &mut fc);
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
     b.switch_to_block(entry);
     let args = b.block_params(entry).to_vec();
-    let end = 1 + params.len();
-    let (pc, bits) = emit(&mut b, &args[1..end], args[end]);
-    let control = b.ins().iconst(I64, pc);
-    b.ins().return_(&[bits, control]);
+    emit(&mut b, &args, calls);
     b.seal_all_blocks();
     b.finalize(module.target_config());
     ctx.verify(module.isa()).unwrap();
@@ -149,8 +212,26 @@ fn define_leaf(
     id
 }
 
+fn reply_area(b: &mut FunctionBuilder, width: usize) -> Value {
+    let stack = b.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        (width * 8) as u32,
+        3,
+    ));
+    b.ins().stack_addr(I64, stack, 0)
+}
+
 pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
     let (targets, width) = match workload {
+        Workload::Flow => {
+            let calls = [
+                leaf(module, "branch", &PAIR, branch),
+                leaf(module, "from_residual", &PAIR, from_residual),
+            ];
+            let relay = define_private(module, "relay", &PAIR, calls, relay);
+            let id = leaf(module, "id", &PAIR, identity);
+            (vec![relay, id], PAIR.len())
+        }
         Workload::Mixed => (
             vec![
                 define_leaf(module, "snapshot", &[I64, I32], snapshot),
@@ -197,10 +278,10 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
     b.append_block_params_for_function_params(entry);
     b.switch_to_block(entry);
     let n = b.block_params(entry)[0];
-    // The nested Option wrapper casts a signed i32 bound to u64 and
-    // narrows only after computing the complete unsigned sum.
+    // The Option and ControlFlow wrappers cast a signed i32 bound to u64
+    // and narrow only after computing the complete unsigned sum.
     let (n, ty, empty_test, less) = match workload {
-        Workload::NestedOption => (
+        Workload::NestedOption | Workload::Flow => (
             b.ins().sextend(I64, n),
             I64,
             IntCC::Equal,
@@ -217,12 +298,7 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
     let result = b.append_block_param(exit, ty);
     let zero = b.ins().iconst(ty, 0);
     let context = b.ins().iconst(I64, 0);
-    let stack = b.create_sized_stack_slot(StackSlotData::new(
-        StackSlotKind::ExplicitSlot,
-        (width * 8) as u32,
-        3,
-    ));
-    let reply = b.ins().stack_addr(I64, stack, 0);
+    let reply = reply_area(&mut b, width);
     let owner = (workload == Workload::Mixed).then(|| {
         let storage =
             b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
@@ -238,6 +314,15 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
     );
     b.switch_to_block(head);
     let term = match workload {
+        Workload::Flow => {
+            // Even iterations continue, odd iterations break. Both arms
+            // of the final match read the same payload at offset one.
+            let odd = b.ins().band_imm_u(i, 1);
+            let tag = b.ins().bxor_imm_u(odd, 1);
+            let [tag, value] = invoke(&mut b, calls[0], &[context, tag, i, reply], PAIR);
+            let [_, value] = invoke(&mut b, calls[1], &[context, tag, value, reply], PAIR);
+            value
+        }
         Workload::Mixed => {
             let owner = owner.unwrap();
             let (root, [value]) =
@@ -289,7 +374,7 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
         }
     };
     let (total, overflow) = match workload {
-        Workload::NestedOption => b.ins().uadd_overflow(sum, term),
+        Workload::NestedOption | Workload::Flow => b.ins().uadd_overflow(sum, term),
         Workload::Mixed | Workload::Pairs | Workload::Tuples => b.ins().sadd_overflow(sum, term),
     };
     let step = b.create_block();
@@ -308,7 +393,7 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
     );
     b.switch_to_block(exit);
     let result = match workload {
-        Workload::NestedOption => b.ins().ireduce(I32, result),
+        Workload::NestedOption | Workload::Flow => b.ins().ireduce(I32, result),
         Workload::Mixed | Workload::Pairs | Workload::Tuples => result,
     };
     b.ins().return_(&[result]);
@@ -342,9 +427,16 @@ fn invoke_group<const N: usize>(
     let ok = b.create_block();
     b.ins().brif(error, failed, &[], ok, &[]);
     b.switch_to_block(failed);
-    let status = b.ins().ushr_imm_u(control, 32);
-    let status = b.ins().ireduce(I32, status);
-    b.ins().return_(&[status]);
+    if b.func.signature.returns.len() == 2 {
+        // A private caller forwards both fault words without reading the
+        // uncommitted reply. Only the outer benchmark returns a plain i32.
+        let origin = b.inst_results(call)[0];
+        b.ins().return_(&[origin, control]);
+    } else {
+        let status = b.ins().ushr_imm_u(control, 32);
+        let status = b.ins().ireduce(I32, status);
+        b.ins().return_(&[status]);
+    }
     b.switch_to_block(ok);
     (
         b.inst_results(call)[0],

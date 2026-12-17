@@ -349,7 +349,7 @@ pub enum Dispatch {
     GroupCopy,
     /// Read the ordinal at A or compare it with C, writing B.
     GroupTag,
-    /// Require ordinal C at A before copying the active words from A + 1 to B.
+    /// Require ordinal C at A before copying the right-aligned payload into B.
     GroupPayload,
     /// Construct tag C at A. B supplies the active scalar or reference.
     /// The payload names the destination root and the active bank.

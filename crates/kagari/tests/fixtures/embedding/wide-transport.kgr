@@ -1,5 +1,7 @@
 use core::option::{Option, None, Some};
 
+use core::ops::{Try, ControlFlow};
+
 use core::result::{Result, Err, Ok};
 
 fn identity<T>(value: T) -> T {
@@ -178,6 +180,48 @@ static val REPORT: fn(i64) -> i64 = receive_report();
 
 pub fn retained_report(n: i64) -> i64 {
     REPORT(n)
+}
+
+fn increment(input: ControlFlow<i64, i64>) -> ControlFlow<i64, i64> {
+    val score = input?;
+    ControlFlow::Continue(score + 1i64)
+}
+
+pub fn propagate(score: i64, stop: bool) -> i64 {
+    val input: ControlFlow<i64, i64> = if stop {
+        ControlFlow::Break(score)
+    } else {
+        ControlFlow::Continue(score)
+    };
+    match increment(input) {
+        ControlFlow::Continue(n) => n + 1i64,
+        ControlFlow::Break(n) => n,
+    }
+}
+
+fn send(packet: ControlFlow<ControlFlow<i64, !>, i64>) -> ControlFlow<ControlFlow<i64, !>, i64> {
+    identity(packet)
+}
+
+fn save_branch() -> fn(i64) -> i64 {
+    |n| {
+        val input: ControlFlow<i64, i64> = if n < 0i64 {
+            ControlFlow::Break(n)
+        } else {
+            ControlFlow::Continue(n)
+        };
+        match send(input.branch()) {
+            ControlFlow::Continue(value) => value,
+            ControlFlow::Break(ControlFlow::Break(error)) => error + 1i64,
+            ControlFlow::Break(ControlFlow::Continue(never)) => match never {},
+        }
+    }
+}
+
+static val BRANCH: fn(i64) -> i64 = save_branch();
+
+pub fn retained_branch(n: i64) -> i64 {
+    BRANCH(n)
 }
 
 fn index(x: Option<i64>, first: bool) -> u64 {

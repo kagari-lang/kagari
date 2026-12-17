@@ -1,5 +1,7 @@
 use core::cmp::PartialOrd;
 
+use core::ops::ControlFlow;
+
 use core::option::{Option, None, Some};
 
 use core::result::{Result, Err, Ok};
@@ -252,4 +254,27 @@ pub fn scoring(n: i32) -> i32 {
         i += 1;
     }
     total
+}
+
+fn propagate(x: ControlFlow<u64, u64>) -> ControlFlow<u64, u64> {
+    val v = x?;
+    ControlFlow::Continue(v)
+}
+
+pub fn flow(n: i32) -> i32 {
+    var i = 0u64;
+    var total = 0u64;
+    while i < n as u64 {
+        val flag: ControlFlow<u64, u64> = if (i & 1) == 0 {
+            ControlFlow::Continue(i)
+        } else {
+            ControlFlow::Break(i)
+        };
+        total += match identity(propagate(flag)) {
+            ControlFlow::Continue(t) => t,
+            ControlFlow::Break(t) => t,
+        };
+        i += 1;
+    }
+    total as i32
 }

@@ -97,7 +97,7 @@ impl Projection<'_> {
             action,
             Action::Make {
                 mixed: true,
-                active: false,
+                payload: 0,
                 ..
             } | Action::Tuple { mixed: true, .. }
         ) {
@@ -114,7 +114,7 @@ impl Projection<'_> {
             Action::Make {
                 dst,
                 tag,
-                active,
+                payload,
                 mixed,
                 width,
                 ..
@@ -123,18 +123,18 @@ impl Projection<'_> {
                     dst,
                     bits: u64::from(tag),
                 });
-                if active {
+                let offset = width - payload;
+                for field in 1..u32::from(offset) {
+                    emit(JitInstruction::Constant {
+                        dst: dst + field,
+                        bits: 0,
+                    });
+                }
+                if payload != 0 {
                     if mixed {
                         emit(JitInstruction::ClearRoot { dst: root_dst() });
                     }
-                    self.project_fields(index, dst + 1, width - 1, block);
-                } else {
-                    for field in 1..u32::from(width) {
-                        emit(JitInstruction::Constant {
-                            dst: dst + field,
-                            bits: 0,
-                        });
-                    }
+                    self.project_fields(index, dst + u32::from(offset), payload, block);
                 }
             }
             Action::Tuple { dst, width, .. } => self.project_fields(index, dst, width, block),
@@ -217,6 +217,7 @@ impl Projection<'_> {
             }
             Action::Payload {
                 src,
+                offset,
                 dst,
                 tag,
                 width,
@@ -225,8 +226,9 @@ impl Projection<'_> {
                     pc,
                     dst,
                     operation: EnumOp::PairPayload {
+                        offset,
                         receiver: src,
-                        payload: src + 1,
+                        payload: src + u32::from(offset),
                         tag,
                     },
                 };
@@ -237,7 +239,7 @@ impl Projection<'_> {
                 for lane in 1..u32::from(width) {
                     emit(JitInstruction::Copy {
                         dst: dst + lane,
-                        src: src + 1 + lane,
+                        src: src + u32::from(offset) + lane,
                     });
                 }
                 return effect;

@@ -216,17 +216,19 @@ impl Frame {
                 ..
             } => {
                 let tag = tag as u16;
-                let active = match layout(dst) {
-                    GroupLayout::RootEnum { root_tag, .. } => tag != root_tag,
-                    GroupLayout::Enum(shape) => shape.has_payload(tag),
-                    GroupLayout::Nested { outer, .. } => outer.has_payload(tag),
+                let payload = match layout(dst) {
+                    GroupLayout::RootEnum { root_tag, .. } => u16::from(tag != root_tag),
+                    GroupLayout::Enum(shape) => u16::from(shape.has_payload(tag)),
+                    GroupLayout::Nested { outer, .. } => outer
+                        .nested_width(u64::from(tag))
+                        .expect("verified inhabited constructor"),
                     _ => unreachable!("verified enum constructor"),
                 };
                 Action::Make {
                     mixed: layout(dst).has_root(),
                     dst: home(dst),
                     tag,
-                    active,
+                    payload,
                     width: layout(dst).width() as u16,
                     base,
                 }
@@ -262,16 +264,25 @@ impl Frame {
                             tag: variant as u16,
                         }
                     }
-                    AggregateMember::Payload { variant, .. } => Action::Payload {
-                        src,
-                        dst: if inst.opcode == Opcode::GetEnumPayloadRef {
-                            home(dst)
+                    AggregateMember::Payload { variant, .. } => {
+                        let total = layout(receiver).width() as u16;
+                        let width = if inst.opcode == Opcode::GetEnumPayloadRef {
+                            2
                         } else {
-                            dst
-                        },
-                        tag: variant as u16,
-                        width: layout(receiver).width() as u16 - 1,
-                    },
+                            1
+                        };
+                        Action::Payload {
+                            src,
+                            offset: total - width,
+                            dst: if inst.opcode == Opcode::GetEnumPayloadRef {
+                                home(dst)
+                            } else {
+                                dst
+                            },
+                            tag: variant as u16,
+                            width,
+                        }
+                    }
                     _ => unreachable!(),
                 }
             }
