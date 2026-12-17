@@ -170,6 +170,37 @@ On a 4-package diamond workspace (5–6 user functions, i9-12900K, dev O1):
    builds roots serially without sharing compiled dependency artifacts across
    roots.
 
+### 3.3 Field Evidence: Live Hot-Reload Turnaround Latency
+
+Testing `SharedProgram::reload_package()` on a real 8-module (~1,100 LOC) 60 Hz
+game package (Windows 11 x64 Release, `rustc 1.100.0`, default features +
+`stdlib` + `jit`) confirmed two distinct hot-reload behaviors:
+
+- **Frame pacing (already solved by `SharedProgram`):** When `SharedProgram` is
+  cloned onto a dedicated background thread, actors run completely lock-free at
+  60 FPS with **0 dropped frames** during reload, switching atomically on
+  publication.
+- **Edit-to-effect turnaround latency (real compiler/JIT bottleneck):** Even a
+  1-line numeric constant edit in a single leaf module (`rules.kgr`) required
+  **~400–650 ms** on the VM engine and **~700–1,100 ms** on the Cranelift JIT
+  engine (cold compile: **~686 ms VM / ~1,189–1,409 ms JIT**).
+  - *Root cause 1 (Frontend/middle-end):* `reload_package()`
+    ([reload.rs](../crates/kagari/src/program/reload.rs#L150-L210)) re-runs
+    whole-package checking, lowering, and bytecode verification across all 8
+    modules instead of incrementally re-checking only the modified module and
+    its affected dependents.
+  - *Root cause 2 (Eager full-package Cranelift JIT):* Publication eagerly
+    re-JITs every eligible function in the package (~300–500 ms extra on this
+    small package, scaling linearly with project size), even when unchanged
+    modules (`physics.kgr`, `table.kgr`, etc.) produce identical Compact
+    bytecode.
+  - *Remediation direction:* Pair module-level incremental compilation (`P0-1` /
+    `P1-8`) with **content-hashed JIT code reuse** (reuse already-compiled
+    Cranelift machine code for functions whose canonical bytecode + ABI contract
+    hash is unchanged across revisions) and/or **lazy/tiered background JIT**
+    (publish changed functions immediately to the interpreter in milliseconds,
+    then promote hot bodies to Cranelift asynchronously).
+
 ---
 
 ## 4. Compiler Frontend (`syntax` / `hir` / `sema` / `compiler/source`)
@@ -302,7 +333,7 @@ On a single body-edit keystroke (`textDocument/didChange`) at 100k / 300k LOC
 | **P0-5** | **Bytecode loading 4-step cleanup:** lazy `wire::fingerprint` (−13.7 ms), trait-indexed + non-O(M²) `ProofCatalog` (−25 ms), defer runtime `ReloadFacts`/2nd `ProofCatalog` (−15 ms), streaming `evidence` hash + cached decoded platform records | `.kbc`/`.kapp` load, CLI startup | `Full` load: **92 ms → ~10–20 ms** (5×–9×); `Core` load: **423 µs → ~100 µs** |
 | **P1-6** | **Bytecode size slimming:** stop duplicating Core `SourceManifest`/`RetainedEvidence` across 7 `KSYS` images, fixed-width/optional source fingerprints, DEX-style shared package `DefTable` | `.kbc`, `.kapp`, platform images | 7 platform images: **334 KiB → ~100–130 KiB**; `io.kbc`: **28 KiB → ~1–2 KiB** |
 | **P1-7** | **Single-pass `FnCtxt` + obligation queue (retire 128-round `solve_root`), cache `CheckedBody` per `BodyKey` (or fold into direct MIR lowering), intern `Ty`, unlock module-level body parallelism** | Frontend compile throughput, `kagari-sema` LOC | Complex body checking **3×–6×** faster; simplifies `typeck/body/` |
-| **P1-8** | **Route LSP `hover`/`completion`/`goto_definition` to per-body `ModuleView::body()` + cached `SourceSites` + fix `completionItem/resolve` recomputation; replace toy `sessions.bin` & CST-rechecking `LibraryUnit` with true per-package `.rmeta` + interface-hash early cutoff** | LSP reactivity, real incremental builds | 100k–300k LOC LSP interactive p95 **<30 ms**; genuine separate compilation across workspace packages |
+| **P1-8** | **Route LSP `hover`/`completion`/`goto_definition` to per-body `ModuleView::body()` + cached `SourceSites` + fix `completionItem/resolve` recomputation; replace toy `sessions.bin` & CST-rechecking `LibraryUnit` with true per-package `.rmeta` + interface-hash early cutoff; add content-hashed JIT code reuse / lazy tiered JIT on `SharedProgram::reload_package()`** | LSP reactivity, real incremental builds, live hot-reload latency | 100k–300k LOC LSP interactive p95 **<30 ms**; genuine separate compilation; 1-line JIT hot-reload turnaround **~700–1,100 ms → <50 ms** |
 
 ---
 
