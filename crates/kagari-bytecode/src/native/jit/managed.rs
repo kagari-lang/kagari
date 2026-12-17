@@ -10,7 +10,10 @@ use kagari_exec::{
         ArrayBounds, CallArgs, Constructor, ConstructorKind, EnumOp, EnumPayload, FieldLayout,
         FieldShape, JitInstruction, TagStorage, Transfer,
     },
-    layout::{StructLayout, storage::PackedEnums},
+    layout::{
+        StructLayout,
+        storage::{ArrayStorage, PackedEnums},
+    },
 };
 use kagari_types::ty::TyKind;
 use std::collections::{HashMap, hash_map::Entry};
@@ -35,6 +38,13 @@ pub(super) struct Layouts<'a> {
 }
 
 impl<'a> Layouts<'a> {
+    pub(super) fn array_storage(&self, receiver: u32) -> ArrayStorage {
+        let element = self.function.refs[receiver as usize]
+            .array_element()
+            .expect("verified array");
+        self.packed_enums.array(element)
+    }
+
     pub(super) fn new(
         program: &'a VerifiedCompactProgram,
         owner: ModuleRef,
@@ -273,10 +283,7 @@ impl<'a> Layouts<'a> {
                     c: local,
                 },
             ) => {
-                let element = self.function.refs[receiver as usize]
-                    .array_element()
-                    .expect("verified array");
-                let storage = self.packed_enums.array(element);
+                let storage = self.array_storage(receiver);
                 if storage.logical() == ArrayKind::Never {
                     return Ok(None);
                 }

@@ -38,6 +38,11 @@ fn array_bulk_operations_keep_partial_construction_private_across_collection() {
             max_heap_bytes: 32 * 1024,
             ..RuntimeLimits::default()
         });
+        // The first singleton opens a size class, the second can reuse it.
+        let singleton = program.bind::<(), i32>("singleton").unwrap();
+        for _ in 0..2 {
+            assert_eq!(actor.call_with_cancel(singleton, (), &cancel).unwrap(), 1);
+        }
         // Force a length fault, a small repeat and a large fallback
         // while the first argument of inspect is live.
         let err = actor

@@ -372,6 +372,7 @@ pub enum JitInstruction {
     /// Runtime defines the array root without consuming staged arguments.
     ArrayRepeat {
         pc: usize,
+        storage: ArrayStorage,
         dst: u32,
         value: JitSlot,
         count: u32,

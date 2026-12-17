@@ -43,6 +43,7 @@ use kagari_exec::{
         native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
         representation::ValueType,
     },
+    heap::ArrayKind,
     jit::{
         CallArgs, JitBody, JitInstruction, JitSlot, JitTrap, JitTrapOrigin, JitVmCtx, JumpKind,
         PollSite, ScalarCondition, ScalarOperand, ScalarTerminator, Transfer,
@@ -630,12 +631,16 @@ impl<'a> BodyLowering<'a> {
                 dst,
                 value: JitSlot::Root(src),
                 count,
-            } if self.plan.may_reserve => self.repeat_ref(pc, dst, src, count)?,
+                storage,
+            } if self.plan.may_reserve && storage.physical() == ArrayKind::Ref => {
+                self.repeat_ref(pc, dst, src, count)?
+            }
             JitInstruction::ArrayRepeat {
                 pc,
                 dst,
                 value,
                 count,
+                ..
             } => self.frame_effect(
                 pc,
                 [value, JitSlot::Scalar(count), JitSlot::Empty],

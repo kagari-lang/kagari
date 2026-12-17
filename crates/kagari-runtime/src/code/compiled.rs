@@ -507,7 +507,7 @@ fn allocation(
             // every edge. A packed tail needs the original constructor. Its
             // Compact destination is a local, whereas site.dst is an SSA ID.
             let dst = body.instruction(site.pc as usize).a();
-            if body.array_storage(dst).packed().is_some() {
+            if body.array_storage(dst).physical() != ArrayKind::Ref {
                 return None;
             }
             NativeTail::RefArray

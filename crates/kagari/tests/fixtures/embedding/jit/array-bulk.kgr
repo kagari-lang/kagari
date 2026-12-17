@@ -24,6 +24,18 @@ pub fn staged(count: u64) -> u64 {
     inspect([cell; 3], [cell; count])
 }
 
+pub fn singleton() -> i32 {
+    val symbols = [Symbol::Value('A'); 1u64];
+    match symbols[0] {
+        Symbol::Value(c) => if c == 'A' {
+            1
+        } else {
+            0
+        },
+        _ => -1,
+    }
+}
+
 pub fn build() -> i32 {
     val log = Cell { value: 0 };
     val shared = repeated(log, 3);

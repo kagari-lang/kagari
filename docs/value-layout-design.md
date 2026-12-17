@@ -1869,6 +1869,31 @@ unproved joins and aliasing operations on their existing paths. No
 new offline ABI or source analysis dependency. This affects neither
 the interpreter nor LLVM emission. Full matrices remain in CI.
 
+#### VL4. Layout on a repeat reservation (2026-12-17)
+
+In 71854ae49, repeating a reference-bank value could install a
+pointer-stride tail even though the verified read used a byte stride.
+For example, sum 1 for Some(true), 0 for Some(false) and -1 for None
+from index zero of 16 fresh same-sized arrays. With one element the
+first reservation missed and the next 15 hit, returning -14. With two
+elements and a preceding two-i64 allocation the result was -16. Without
+that allocation the two-element probe passed on misses alone.
+
+Carry the destination's verified ArrayStorage on the transient repeat
+instruction. Both fixed and repeat reservations require physical Ref.
+Other layouts execute the original effect at its PC with staged inputs
+intact. All three release JIT probes now return 16, with 16 repeat
+helpers and 16 arrays (256 charged bytes for the singletons). A packed
+repeat still pays a helper even when space is available. Only a
+layout-aware reservation can remove it. Nothing changes on disk or in
+the interpreter and LLVM. No load, RSS or compile speed claim.
+
+The source-free VM and actual JIT bulk test now read a char variant
+from two successive singletons on the same heap. The old JIT returned
+the wrong variant on the second call. It also covers plain reference
+aliasing, partial construction across GC and a failed count with live
+arguments. Projection tests check both scalar and reference recipes.
+
 ### Future value structs
 
 VL5 is a deferred language decision after NA09. A user-defined value

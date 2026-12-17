@@ -770,6 +770,7 @@ impl Projection<'_> {
                 };
                 JitInstruction::ArrayRepeat {
                     pc,
+                    storage: self.managed.array_storage(dst.into()),
                     dst: dst.into(),
                     value: local(operation.reads[0]),
                     count: count.into(),

@@ -199,12 +199,14 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
                 transfer: Transfer::ReadScalar(loaded),
             },
             JitInstruction::ArrayRepeat {
+                storage: ArrayStorage::plain(ArrayKind::I32),
                 pc: 7,
                 dst: replacement,
                 value: JitSlot::Scalar(loaded),
                 count: 1,
             },
             JitInstruction::ArrayRepeat {
+                storage: ArrayStorage::plain(ArrayKind::Ref),
                 pc: 8,
                 dst: texts,
                 value: JitSlot::Root(copied),

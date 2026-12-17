@@ -123,12 +123,14 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
             dst: repeated,
             value: JitSlot::Root(3),
             count: short_count,
+            ..
         },
         JitInstruction::ArrayRepeat {
             pc: second,
             dst: long,
             value: JitSlot::Root(3),
             count: long_count,
+            ..
         },
         JitInstruction::CopyRoot {
             src: long_source,
