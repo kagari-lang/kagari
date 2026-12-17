@@ -60,8 +60,9 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
         raise SystemExit(f"{label}\n{result.stdout}\n{result.stderr}")
     if name in ("pairs", "tuples", "nested", "flow") and "JIT_HEAP,objects=0,bytes=0," not in warm:
         raise SystemExit(f"{label} allocated a wrapper\n{warm}")
-    if name == "mixed" and "JIT_HEAP,objects=1," not in warm:
-        raise SystemExit(f"{label} expected just the player\n{warm}")
+    players = {"mixed": 1, "known": 1, "joined": 2, "quote": 0}.get(name)
+    if players is not None and f"JIT_HEAP,objects={players}," not in warm:
+        raise SystemExit(f"{label} expected only {players} player allocations\n{warm}")
     # Two arrays and the original wide value. A managed round trip
     # through the same generic application must reuse the stored box.
     if name == "storage" and f"JIT_HEAP,objects={3 * N}," not in warm:
@@ -168,6 +169,18 @@ def main():
             # and scoring method retain a physical call each iteration.
             expanded = {"forwarded": 2, "chosen": 2, "writer": N, "scoring": N}.get(name, 0)
             modes(worker, artifact, name, N, total, calls, expanded)
+
+        # Projection is a MIR decision. Check the result on stripped
+        # programs without either native substitution mechanism.
+        components = compile_source(
+            worker, ROOT / "crates/kagari-compiler/tests/fixtures/private-components.kgr", base)
+        shipping = compile_source(worker, SOURCE.with_name("jit-shipping.kgr"), base)
+        for product, name, total in (
+            (components, "known", N),
+            (components, "joined", 275_024),
+            (shipping, "quote", 36_945_455),
+        ):
+            probe(worker, product, name, False, False, n=N, total=total, observed=0, expected=0)
 
         # Eight corner heights precede seven interpolations per sample.
         # At 128 the loop must displace three one-time initializers.

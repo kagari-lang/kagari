@@ -1,17 +1,19 @@
 //! Replace private fields with SSA locals, fold private projections and
 //! reuse an existing enum value when returning its unchanged payload.
+mod joins;
 mod private;
+use self::joins::Inputs;
 use super::{Layouts, memory_barrier, same_type};
 use crate::{
     function::{BasicBlock, MirFunction},
     ids::TempId,
     instruction::{Constant, Instruction, MirValue, Terminator},
-    passes::{PassStatistics, Work, dead::RemovalPlan},
+    passes::{PassStatistics, Work, constants, dead::RemovalPlan},
     verify::MirVerificationError,
 };
 use kagari_exec::{
     abi::representation::{
-        builtin_representation, opaque_storage_reference, semantic_representation,
+        ValueType, builtin_representation, opaque_storage_reference, semantic_representation,
     },
     slots::SemanticSlots,
 };
@@ -19,10 +21,41 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 type Point = (usize, usize);
-type Projections = BTreeMap<Point, Vec<(Point, Instruction)>>;
+type Direct = BTreeMap<Point, Vec<(Point, Instruction)>>;
+
+#[derive(Default)]
+struct Projections {
+    direct: Direct,
+    joins: Vec<joins::Split>,
+    uses: Vec<usize>,
+}
+
+// A single incoming edge inherits availability. A join starts a new
+// region and may separately prove the sources of an aggregate parameter.
+// Managed components must also stay within one allocation interval.
+#[derive(Clone, Copy)]
+struct Region {
+    start: Point,
+    latest: Option<TempId>,
+}
+
+impl Region {
+    fn new(block: usize, position: usize) -> Self {
+        Self {
+            start: (block, position),
+            latest: None,
+        }
+    }
+}
+
+struct Source<'a> {
+    origin: Point,
+    region: Point,
+    value: Constructor<'a>,
+}
 
 enum Constructor<'a> {
     Tuple(&'a [MirValue]),
@@ -50,13 +83,20 @@ pub(super) fn apply(
         if !function.effects.allocates {
             continue;
         }
-        let proposed = find_projections(function, layouts, work)?;
-        if proposed.is_empty() {
+        let Projections {
+            direct,
+            joins,
+            uses,
+        } = find_projections(function, layouts, work)?;
+        if direct.is_empty() && joins.is_empty() {
             continue;
         }
-        let uses = count_uses(function, work)?;
-        // Compaction takes descending instruction order within each block.
-        for ((block, position), projections) in proposed.into_iter().rev() {
+        let mut remove = BTreeSet::new();
+        if !joins.is_empty() {
+            let edits = joins::commit(function, joins, &mut remove, work)?;
+            removals.blocks.push((function_index, edits));
+        }
+        for ((block, position), projections) in direct {
             work.charge(1)?;
             let value = function.blocks[block].instructions[position]
                 .output()
@@ -66,24 +106,55 @@ pub(super) fn apply(
             }
             for ((block, position), replacement) in projections {
                 work.charge(1)?;
-                if matches!(replacement, Instruction::LoadConst { .. }) {
-                    statistics.constants_folded += 1;
-                }
-                function.blocks[block].instructions[position] = replacement;
+                replace(
+                    &mut function.blocks[block],
+                    position,
+                    replacement,
+                    statistics,
+                );
             }
-            let block_data = &function.blocks[block];
-            let span = block_data.instruction_spans[position];
-            let next_is_same_stop = block_data.instruction_spans.get(position + 1) == Some(&span)
-                && block_data.instruction_scopes.get(position + 1)
-                    == Some(&block_data.instruction_scopes[position]);
-            if !function.debug.observes_statement(span) || next_is_same_stop {
-                removals
-                    .instructions
-                    .push((function_index, block, position));
+            if removable(function, (block, position)) {
+                remove.insert((block, position));
             }
+        }
+        // Compaction takes descending instruction order within each block.
+        for (block, position) in remove.into_iter().rev() {
+            work.charge(1)?;
+            removals
+                .instructions
+                .push((function_index, block, position));
         }
     }
     Ok(removals)
+}
+
+fn removable(function: &MirFunction, (block, position): Point) -> bool {
+    let body = &function.blocks[block];
+    let span = body.instruction_spans[position];
+    !function.debug.observes_statement(span)
+        || (body.instruction_spans.get(position + 1) == Some(&span)
+            && body.instruction_scopes.get(position + 1)
+                == Some(&body.instruction_scopes[position]))
+}
+
+fn replace(
+    block: &mut BasicBlock,
+    position: usize,
+    replacement: Instruction,
+    statistics: &mut PassStatistics,
+) {
+    if let Instruction::LoadConst {
+        dst,
+        constant: Constant::Bool(value),
+    } = replacement
+    {
+        statistics.constants_folded += 1;
+        if matches!(block.terminator, Some(Terminator::Branch {cond, ..}) if cond == dst) {
+            constants::select_arm(block, value);
+            statistics.branches_simplified += 1;
+        }
+    }
+    block.instructions[position] = replacement;
 }
 
 fn find_projections(
@@ -91,7 +162,8 @@ fn find_projections(
     layouts: &Layouts<'_>,
     work: &mut Work<'_>,
 ) -> Result<Projections, MirVerificationError> {
-    let mut projections = Projections::new();
+    let mut projections = Projections::default();
+    let mut joins = Inputs::default();
     work.charge(function.blocks.len())?;
     let mut incoming = vec![0; function.blocks.len()];
     let returns_enum = !function.effects.may_suspend
@@ -114,7 +186,7 @@ fn find_projections(
     work.charge(function.blocks.len())?;
     let entry = function.entry.index();
     let mut seen = vec![false; function.blocks.len()];
-    let mut pending = vec![(entry, (entry, 0))];
+    let mut pending = vec![(entry, Region::new(entry, 0))];
     seen[entry] = true;
     let mut constructors = HashMap::new();
     // Passes have changed program points since verification. Retain direct
@@ -126,6 +198,9 @@ fn find_projections(
         for (position, instruction) in body.instructions.iter().enumerate() {
             work.charge(1)?;
             let point = (block, position);
+            if instruction.effects().allocates {
+                region.latest = instruction.output().map(|value| value.temp);
+            }
             match instruction {
                 Instruction::LoadConst { dst, constant } => {
                     if let Some(index) = constant.tuple_index() {
@@ -139,49 +214,93 @@ fn find_projections(
                         instruction,
                         &function.semantic,
                         layouts,
-                        admitted_scalar,
+                        if function.effects.may_suspend {
+                            admitted_scalar
+                        } else {
+                            admitted_component
+                        },
                         work,
                     )? {
-                        constructors.insert(dst.temp, (point, region, constructor));
+                        constructors.insert(
+                            dst.temp,
+                            Source {
+                                origin: point,
+                                region: region.start,
+                                value: constructor,
+                            },
+                        );
                     }
                 }
                 Instruction::ReadAggregateIndex { base, .. }
                 | Instruction::TestEnumVariant { value: base, .. }
                 | Instruction::ReadEnumPayload { value: base, .. }
                 | Instruction::ReadAggregateField { base, .. } => {
-                    // A reachable SSA use is dominated by its definition, so
-                    // sibling branches sharing a region cannot read each other's constructors.
-                    if let Some(&(origin, available, ref constructor)) =
-                        constructors.get(&base.temp)
-                        && available == region
-                        && let Some(replacement) =
-                            constructor.project(instruction, &function.semantic, &indices)
+                    if let Some(source) = constructors.get(&base.temp) {
+                        if source.region == region.start
+                            && let Some(replacement) =
+                                source
+                                    .value
+                                    .project(instruction, &function.semantic, &indices)
+                            && (region.latest == Some(base.temp)
+                                || replacement.output().expect("projection").ty
+                                    != ValueType::HeapObject)
+                        {
+                            projections
+                                .direct
+                                .entry(source.origin)
+                                .or_default()
+                                .push((point, replacement));
+                        }
+                    } else if region.start.1 == 0
+                        && region.latest.is_none()
+                        && incoming[region.start.0] > 1
                     {
-                        projections
-                            .entry(origin)
-                            .or_default()
-                            .push((point, replacement));
+                        joins.project(region.start.0, base.temp, point);
                     }
                 }
-                _ if memory_barrier(instruction) => region = (block, position + 1),
+                _ if memory_barrier(instruction) => region = Region::new(block, position + 1),
                 _ => {}
             }
         }
-        for target in body.terminator.iter().flat_map(Terminator::successors) {
+        for (ordinal, target) in body
+            .terminator
+            .iter()
+            .flat_map(Terminator::successors)
+            .enumerate()
+        {
             work.charge(1)?;
             let target = target.index();
+            let single = incoming[target] == 1;
+            if !single
+                && !body.edge_arguments[ordinal].is_empty()
+                && let Some(source) = region.latest
+                && constructors.contains_key(&source)
+            {
+                joins.edge(block, ordinal, target, source);
+            }
             if !seen[target] {
                 seen[target] = true;
-                // No fact crosses a join or loop header. A unique incoming edge
-                // extends the same region, including a match's variant arm.
-                let region = if incoming[target] == 1 {
-                    region
-                } else {
-                    (target, 0)
-                };
-                pending.push((target, region));
+                pending.push((
+                    target,
+                    if single {
+                        region
+                    } else {
+                        Region::new(target, 0)
+                    },
+                ));
             }
         }
+    }
+    if !projections.direct.is_empty() || joins.has_candidates() {
+        projections.uses = count_uses(function, work)?;
+        projections.joins = joins.resolve(
+            function,
+            &constructors,
+            &indices,
+            &incoming,
+            &projections.uses,
+            work,
+        )?;
     }
     Ok(projections)
 }
@@ -210,11 +329,7 @@ fn reuse_enum_return(
             let Some(ty) = semantic.registers.get(&field.temp.index()) else {
                 break;
             };
-            let admitted = match ty.kind() {
-                TyKind::Struct(_) | TyKind::Array(_) => admitted_struct_field(semantic, *field, ty),
-                _ => admitted_scalar(semantic, *field, ty),
-            };
-            if !admitted {
+            if !admitted_component(semantic, *field, ty) {
                 break;
             }
             rebuild = Some((position, *field, *variant));
@@ -278,7 +393,7 @@ fn admit<'a>(
                 && elements
                     .iter()
                     .zip(types)
-                    .all(|(v, ty)| admitted_scalar(semantic, *v, ty)))
+                    .all(|(v, ty)| field_ok(semantic, *v, ty)))
             .then_some(Constructor::Tuple(elements)))
         }
         Instruction::MakeEnum {
@@ -299,7 +414,7 @@ fn admit<'a>(
             }
             for (value, ty) in fields.iter().zip(&layout.payload) {
                 work.charge(1)?;
-                if !admitted_scalar(semantic, *value, ty) {
+                if !field_ok(semantic, *value, ty) {
                     return Ok(None);
                 }
             }
@@ -350,6 +465,15 @@ fn admitted_struct_field(semantic: &SemanticSlots, value: MirValue, ty: &Ty) -> 
         || (opaque_storage_reference(ty)
             && value.ty == semantic_representation(ty)
             && semantic.registers.get(&value.temp.index()) == Some(ty))
+}
+
+// The same ordinary object and array references are safe both for a
+// projected component and for a returned, unchanged enum payload.
+fn admitted_component(semantic: &SemanticSlots, value: MirValue, ty: &Ty) -> bool {
+    match ty.kind() {
+        TyKind::Struct(_) | TyKind::Array(_) => admitted_struct_field(semantic, value, ty),
+        _ => admitted_scalar(semantic, value, ty),
+    }
 }
 
 fn admitted_scalar(semantic: &SemanticSlots, value: MirValue, ty: &Ty) -> bool {

@@ -7,7 +7,7 @@
 
 use crate::{
     function::{BasicBlock, MirFunction, MirModule, MirTemp},
-    ids::TempId,
+    ids::{LocalId, TempId},
     instruction::{Constant, Instruction, MirValue, Terminator},
     passes::{PassStatistics, Work, compaction, dead::RemovalPlan, scalar::Scalar},
     verify::{MirVerificationError, constant_fits},
@@ -106,7 +106,7 @@ enum User {
 
 enum Event {
     Block(usize),
-    Value(TempId),
+    Value(usize),
 }
 
 struct Sccp {
@@ -114,6 +114,9 @@ struct Sccp {
     release: bool,
     facts: Vec<Fact>,
     users: Vec<Vec<User>>,
+    // A suffix of the same lattice accounts for enum locals. It
+    // represents all executable writes, never the last visited store.
+    variants: Vec<Option<usize>>,
     executable_blocks: Vec<bool>,
     // Same-target branch arms are different edges and may supply different values.
     executable_edges: Vec<[bool; 2]>,
@@ -129,10 +132,14 @@ impl Sccp {
             release: work.release,
             facts: vec![Fact::Unknown; function.temps.len()],
             users: vec![Vec::new(); function.temps.len()],
+            variants: Vec::new(),
             executable_blocks: vec![false; function.blocks.len()],
             executable_edges: vec![[false; 2]; function.blocks.len()],
             pending: VecDeque::new(),
         };
+        if work.release && function.effects.allocates {
+            sccp.index_variants(function, work)?;
+        }
         sccp.index_users(function, work)?;
         sccp.mark_block(function.entry.index());
         while let Some(event) = sccp.pending.pop_front() {
@@ -151,6 +158,42 @@ impl Sccp {
         Ok(sccp)
     }
 
+    // Promotion needs the dead edges removed by this pass. A match
+    // through a local must not keep a wrong-variant payload use live
+    // until after promotion. Join immutable tags alone, never payloads,
+    // mutable cells or the contents of referenced objects.
+    fn index_variants(
+        &mut self,
+        function: &MirFunction,
+        work: &mut Work<'_>,
+    ) -> Result<(), MirVerificationError> {
+        for (&index, ty) in &function.semantic.locals {
+            work.charge(1)?;
+            if matches!(ty.kind(), TyKind::Enum(_))
+                && !function.carriers.locals.contains_key(&index)
+            {
+                if self.variants.is_empty() {
+                    work.charge(function.locals.len())?;
+                    self.variants.resize(function.locals.len(), None);
+                }
+                self.variants[index] = Some(self.facts.len());
+                self.facts.push(Fact::Unknown);
+                self.users.push(Vec::new());
+            }
+        }
+        for param in &function.params {
+            work.charge(1)?;
+            if let Some(index) = self.variant(param.local) {
+                self.facts[index] = Fact::Varying;
+            }
+        }
+        Ok(())
+    }
+
+    fn variant(&self, local: LocalId) -> Option<usize> {
+        self.variants.get(local.index()).copied().flatten()
+    }
+
     fn index_users(
         &mut self,
         function: &MirFunction,
@@ -160,16 +203,20 @@ impl Sccp {
             work.charge(1)?;
             for (index, instruction) in body.instructions.iter().enumerate() {
                 work.charge(1)?;
-                // Only these transfers depend on operand facts. In particular,
-                // calls, local reads and heap reads always produce varying facts.
-                if matches!(
+                if let Instruction::LoadLocal { local, .. } = instruction
+                    && let Some(slot) = self.variant(*local)
+                {
+                    self.users[slot].push(User::Instruction { block, index });
+                } else if matches!(
                     instruction,
                     Instruction::Move { .. }
                         | Instruction::Unary { .. }
                         | Instruction::Binary { .. }
                         | Instruction::Numeric { .. }
                         | Instruction::Convert { .. }
-                ) || (self.release && matches!(instruction, Instruction::TestEnumVariant { .. }))
+                ) || (self.release
+                    && matches!(instruction, Instruction::TestEnumVariant { .. }))
+                    || matches!(instruction, Instruction::StoreLocal { local, .. } if self.variant(*local).is_some())
                 {
                     for input in instruction.inputs() {
                         work.charge(1)?;
@@ -227,15 +274,15 @@ impl Sccp {
             .zip(&function.blocks[target].parameters)
         {
             work.charge(1)?;
-            self.update(parameter.temp, self.facts[argument.temp.index()]);
+            self.update(parameter.temp.index(), self.facts[argument.temp.index()]);
         }
         Ok(())
     }
 
-    fn update(&mut self, value: TempId, incoming: Fact) {
+    fn update(&mut self, value: usize, incoming: Fact) {
         // Each fact changes at most twice, so even without queue deduplication
         // the solver visits each def-use link at most twice after setup.
-        if self.facts[value.index()].merge(incoming) && !self.users[value.index()].is_empty() {
+        if self.facts[value].merge(incoming) && !self.users[value].is_empty() {
             self.pending.push_back(Event::Value(value));
         }
     }
@@ -243,12 +290,12 @@ impl Sccp {
     fn visit_users(
         &mut self,
         function: &MirFunction,
-        value: TempId,
+        value: usize,
         work: &mut Work<'_>,
     ) -> Result<(), MirVerificationError> {
-        for index in 0..self.users[value.index()].len() {
+        for index in 0..self.users[value].len() {
             work.charge(1)?;
-            match self.users[value.index()][index] {
+            match self.users[value][index] {
                 User::Instruction { block, index } if self.executable_blocks[block] => {
                     self.visit_instruction(function, block, index);
                 }
@@ -258,7 +305,7 @@ impl Sccp {
                 User::Argument { edge, parameter }
                     if self.executable_edges[edge.source][edge.ordinal] =>
                 {
-                    self.update(parameter, self.facts[value.index()]);
+                    self.update(parameter.index(), self.facts[value]);
                 }
                 _ => {}
             }
@@ -268,9 +315,16 @@ impl Sccp {
 
     fn visit_instruction(&mut self, function: &MirFunction, block: usize, index: usize) {
         let instruction = &function.blocks[block].instructions[index];
-        if let Some(dst) = instruction.output() {
+        if let Instruction::StoreLocal { local, src } = *instruction
+            && let Some(slot) = self.variant(local)
+        {
+            self.update(slot, self.facts[src.temp.index()]);
+        } else if let Some(dst) = instruction.output() {
             let output = function.semantic.registers.get(&dst.temp.index());
             let mut incoming = match instruction {
+                Instruction::LoadLocal { local, .. } => self
+                    .variant(*local)
+                    .map_or(Fact::Varying, |slot| self.facts[slot]),
                 Instruction::MakeEnum { variant, .. } if self.release => Fact::Variant(*variant),
                 Instruction::TestEnumVariant { value, variant, .. } if self.release => {
                     match self.facts[value.temp.index()] {
@@ -286,7 +340,7 @@ impl Sccp {
             {
                 incoming = Fact::Varying;
             }
-            self.update(dst.temp, incoming);
+            self.update(dst.temp.index(), incoming);
         }
     }
 

@@ -1,0 +1,23 @@
+use core::cmp::PartialOrd;
+
+pub fn quote(n: i32) -> i32 {
+    var total = 0;
+    var i = 0;
+    while i < n {
+        val grams = ((i * 79) & 4095) + 1;
+        val tariff = if grams < 500 {
+            (225, 0, 100, 35)
+        } else if grams < 2000 {
+            (315, 42, 250, 60)
+        } else {
+            (620, 55, 500, 75)
+        };
+        val units = (grams + tariff[2] - 1) / tariff[2];
+        total += tariff[0] + tariff[1] * units;
+        if (i & 7) == 0 {
+            total += tariff[3];
+        }
+        i += 1;
+    }
+    total
+}

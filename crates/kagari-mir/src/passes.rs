@@ -146,6 +146,9 @@ pub(crate) fn optimize_with_budget(
     }
     pass!(copies::simplify(&mut raw, &mut statistics, &mut work));
     if options.level == OptLevel::Release {
+        // Compose empty forwarding edges before matching constructors to
+        // projected block parameters, including nested conditional results.
+        pass!(cfg::apply(&mut raw.functions, &mut work));
         let layouts = Layouts::new(&raw.structures, &raw.enumerations, &mut work)?;
         pass!(memory::apply(
             &mut raw.functions,
@@ -153,7 +156,6 @@ pub(crate) fn optimize_with_budget(
             &mut statistics,
             &mut work
         ));
-        pass!(cfg::apply(&mut raw.functions, &mut work));
         pass!(cse::apply(&mut raw.functions, &mut work));
         pass!(licm::apply(&mut raw.functions, &layouts, &mut work));
     }

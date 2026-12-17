@@ -3,6 +3,7 @@
 mod choice;
 mod dynamic;
 mod groups;
+mod joined;
 mod kernels;
 mod pressure;
 mod terrain;
@@ -196,6 +197,7 @@ enum Kernels {
     Choice,
     Dynamic,
     Terrain(TerrainMode),
+    Joined,
     Ranges,
     Fields,
     Groups(Workload),
@@ -264,6 +266,9 @@ fn compile<const LATCH: bool>(
         Kernels::Dynamic => dynamic::define::<LATCH>(module, &mut ids),
         Kernels::Terrain(mode) => {
             ids.insert(mode.case().0, mode.define::<LATCH>(module));
+        }
+        Kernels::Joined => {
+            ids.insert(joined::CASE.0, joined::define::<LATCH>(module));
         }
         _ => {}
     }
@@ -412,6 +417,7 @@ fn compile<const LATCH: bool>(
 fn oracle(name: &str, n: i32) -> i32 {
     match name {
         "terrain" | "inline_terrain" => return terrain::oracle(n),
+        "joined" => return 7 + (n / 2) * 11 + (n & 1) * 6,
         "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
         "integer_ranges" | "wide_pairs" | "mixed" => return (0..n).sum(),
         "nested_option" | "flow" => return (0..n as u64).sum::<u64>() as i32,
@@ -621,6 +627,7 @@ fn main() {
             "--dynamic" => Kernels::Dynamic,
             "--terrain" => Kernels::Terrain(TerrainMode::Called),
             "--inline-terrain" => Kernels::Terrain(TerrainMode::Inline),
+            "--joined" => Kernels::Joined,
             "--wide-pairs" => Kernels::Groups(Workload::Pairs),
             "--wide-tuples" => Kernels::Groups(Workload::Tuples),
             "--mixed" => Kernels::Groups(Workload::Mixed),
@@ -648,6 +655,13 @@ fn main() {
         Kernels::Fields => vec![FIELDS],
         Kernels::Ranges => vec![RANGES],
         Kernels::Increment => vec![INCREMENT],
+        Kernels::Joined => {
+            assert!(
+                overflow_checks && usize::BITS == 64,
+                "checked i32 joined control on a 64-bit host"
+            );
+            vec![joined::CASE]
+        }
         Kernels::Terrain(mode) => {
             assert!(
                 overflow_checks && usize::BITS == 64,
@@ -714,6 +728,11 @@ fn main() {
         // address live, aligned storage or finalized functions of the exact
         // signature. No address escapes its call or outlives the module.
         match kernel {
+            "joined" => {
+                let entry: unsafe extern "C" fn(i32, *mut Cell, *mut Cell) -> i32 =
+                    unsafe { mem::transmute(ptr) };
+                joined::run(check, entry);
+            }
             "choice_local" | "choice_relay" => {
                 let entry: unsafe extern "C" fn(i32, i32, *const *mut Cell) -> i32 =
                     unsafe { mem::transmute(ptr) };

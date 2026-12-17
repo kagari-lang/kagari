@@ -215,6 +215,13 @@ Cross-page selection, guard failures and both checked overflow positions
 run outside timing. The miss callback models a cold exit only. Use the SDK
 tests for actual publication, managed storage and replay.
 
+For [private aggregate projection](../crates/kagari-compiler/tests/fixtures/private-components.kgr)
+use `joined 50003 275024` and `known 50003 50003`. Compare the former
+with `raw_cranelift none --joined --latch`. It updates two separate
+objects supplied by the harness. Repeat the [shipping tariff](tests/fixtures/jit-shipping.kgr)
+with `quote 50003 36945455`. Set `KAGARI_CALL_VM=1` for uncounted
+interpreter timing and `KAGARI_CALL_HEAP_BYTES=4096` for pressure.
+
 For [field reuse across a relay](tests/fixtures/jit-fields.kgr), compile
 that file with the same worker. Use `run 50003 1250875048` and compare
 against `raw_cranelift speed --fields --latch`. The raw worker passes the

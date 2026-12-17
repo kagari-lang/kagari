@@ -6587,7 +6587,11 @@ concurrent builds or tracing. Keep historical Windows results separate.
    Adopted ranked expansion at 256 after a fixed-128 comparison.
    Indistinguishable loops still depend on placement under pressure.
 7. **P2 — [VL3 then VL4](value-layout-design.md#delivery-sequence).**
-   Revisit [W5](native-runtime-workloads-plan.md#w5-materialize-escaping-keys-once)
+   [Private components](value-layout-design.md#vl3-private-components-through-block-arguments-2026-12-17)
+   now cross joins in MIR, with zero temporary objects on the three
+   measured paths. Retain the 167→221 ns short VM entry discrepancy
+   for NA07. It follows the executable, with no matching increase on
+   sustained calls. Continue [W5](native-runtime-workloads-plan.md#w5-materialize-escaping-keys-once)
    with shared escape proofs. Check zero materializations on the rejected
    path and one identity on the escaping path. Then measure persistent
    element bytes, root scans and allocation slopes. Apply the layout

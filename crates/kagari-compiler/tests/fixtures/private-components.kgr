@@ -1,0 +1,83 @@
+use core::cmp::PartialOrd;
+
+enum Step {
+    Hit(Player, i32),
+    Miss(Player),
+}
+
+struct Player {
+    var hp: i32,
+}
+
+pub fn joined(n: i32) -> i32 {
+    val left = Player { hp: 2 };
+    val right = Player { hp: 3 };
+    var i = 0;
+    while i < n {
+        val pick = if (i & 1) == 0 {
+            (left, 3, i, right)
+        } else {
+            (right, 5, i, left)
+        };
+        val selected = pick[0];
+        selected.hp += pick[1];
+        i += 1;
+    }
+    left.hp * 2 + right.hp
+}
+
+pub fn known(n: i32) -> i32 {
+    val player = Player { hp: 0 };
+    var i = 0;
+    while i < n {
+        val item = Step::Hit(player, 1 / (n - 3));
+        val alias = match item {
+            Step::Hit(value, _) => value,
+            Step::Miss(other) => {
+                return other.hp;
+            },
+        };
+        if !(alias === player) {
+            return -2;
+        }
+        alias.hp += 1;
+        i += 1;
+    }
+    player.hp
+}
+
+fn credit(entry: (Player, i32)) {
+    entry[0].hp += entry[1];
+}
+
+pub fn escaping(n: i32) -> i32 {
+    val left = Player { hp: 2 };
+    val right = Player { hp: 3 };
+    val choice = if n < 0 {
+        (left, 7)
+    } else {
+        (right, n)
+    };
+    val alias = choice[0];
+    credit(choice);
+    alias.hp
+}
+
+pub fn changing(n: i32) -> i32 {
+    val player = Player { hp: 2 };
+    var state = Step::Hit(player, 5);
+    var i = 0;
+    while i < n {
+        match state {
+            Step::Hit(p, amount) => {
+                p.hp += amount;
+            },
+            Step::Miss(p) => {
+                p.hp += 1;
+            },
+        };
+        state = Step::Miss(player);
+        i += 1;
+    }
+    player.hp
+}

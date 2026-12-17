@@ -73,10 +73,11 @@ pub(super) fn apply(
 ) -> Result<(), MirVerificationError> {
     // Edits preserve instruction positions until constructor compaction.
     let removals = constructors::apply(functions, layouts, statistics, work)?;
+    // Retire old projection definitions before visiting the new parameters.
+    compaction::apply(functions, &removals, work)?;
     for function in &mut *functions {
         forward(function, layouts, statistics, work)?;
     }
-    compaction::apply(functions, &removals, work)?;
     statistics.dead_operations_removed += removals.len();
     Ok(())
 }

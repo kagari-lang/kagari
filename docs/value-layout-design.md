@@ -1054,6 +1054,152 @@ NA08. CI and integrated resource gates remain open.
   Keep the VL2 non-inlined control to prevent inlining from hiding
   an incomplete ABI.
 
+#### VL3. Private components through block arguments, 2026-12-17
+
+A match on a local `Hit(player, checked_amount)` retained one wrapper
+and a tag branch per iteration. A tuple selected on two arms retained
+four fields even if only a player and an increment were used. Neither
+requires a new Compact hint. The original MIR contains each constructor,
+exact applied field types, SSA arguments and the full use inventory.
+
+- [Rust 1.90 MIR scalar replacement](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/sroa.rs)
+  excludes escaping locals and splits eligible places into component
+  locals, repeating for nested results. Here the references are shared
+  identities and GC roots. Only replace private wrappers. A read of
+  a field containing a mutable player yields the original player, never
+  a copy of its current hp. Keep the existing local promotion for private
+  mutable structs. No new runtime storage or backend contract.
+- [SCCP](../crates/kagari-mir/src/passes/constants.rs) used to stop at
+  local loads. With a payload on the impossible arm, that arm's read
+  blocked elimination even after promotion. Meet only variant facts at
+  ordinary enum locals over all executable stores, including backedges.
+  Inputs start varying, cells are excluded. Use the existing worklist and
+  defer rewriting until convergence. No reaching-store assumption. Fold
+  known tests before promotion and retain the ordinary marker for
+  unreachable blocks with required installation evidence.
+- Compose empty forwarding edges with [CFG simplification](../crates/kagari-mir/src/passes/cfg.rs)
+  before memory analysis. Three price brackets in a nested conditional
+  otherwise hid two producers behind an intermediate block argument.
+  This moves the existing pass without replaying it. Keep loop and
+  entry-origin restrictions. A residual direct tag folded by the memory
+  pass also selects the corresponding edge and arguments.
+- [Projection](../crates/kagari-mir/src/passes/memory/constructors.rs)
+  admits exactly typed struct and array references alongside already
+  admitted scalars in nonsuspending bodies. Check even ignored fields.
+  Keep unproved storage, narrow conversion, wrong-variant and Host checks.
+  No referent read moves. Keep checked initializers at their original
+  points even when unselected. Treat ordinary range construction as
+  [allocation](../crates/kagari-runtime/src/vm/ranges.rs), including for
+  safepoints. Only later installed proofs can remove that work.
+- At a [join](../crates/kagari-mir/src/passes/memory/constructors/joins.rs)
+  require all incoming producers, exact single transfer of each, and
+  only covered reads of the aggregate parameter. Each must transfer the
+  latest constructor in its region. The consuming reads must precede
+  further allocation, calls, writes and other barriers in the same entry
+  region. Reuse the first projection destination per live column as a
+  parameter. Replace repeated reads with typed moves. Compact aligned
+  instruction, parameter and edge vectors before forwarding. The work
+  limit covers the edge by demanded-column product. Facts expire with
+  these edits and publication still requires independent verification.
+
+The [component fixture](../crates/kagari-compiler/tests/fixtures/private-components.kgr)
+checks identity, an ignored but trapping division, a changing loop tag
+and an escaping call. For the [tariff calculation](../benchmarks/tests/fixtures/jit-shipping.kgr)
+the nested join and repeated divisor lookup exercise the same rule without
+objects. Both source and stripped execution use ordinary scalar or rooted
+Compact transfers. Existing VL2 physical calls still exercise transport
+independently. A materialized parameter, a mixed unknown variant or a
+shared use lacking this proof retains its original allocation. W5 needs
+a separate placement proof at the first escape.
+
+**Work and image binding.** The first build produced different Core
+instructions. Running its stripped game against the previous Core witness
+correctly refused W2 and regressed by 1.651× JIT and 1.421× VM. Range
+creation, two bound reads and cursor setup returned to the hot route,
+raising private entries from 50,003 to 100,011 and objects from four to
+seven. Reproduced with both CFG schedules. Refreshed
+[the matched Core and Std products](native-registration.md#regenerate-the-bundled-images)
+as one batch. Both counts returned to baseline. Keep strict admission
+even when the mismatch is only a compiler change.
+
+With native summaries and regions off, compare stripped KBC at 1,000,
+10,000 and 50,003 iterations. Each old iteration allocated 48 bytes
+in joined and quote, 32 in known. The new slopes are zero. At 50,003
+only the initial two players (32 bytes), zero and one player (16 bytes)
+respectively remain. Warm GC cycles fell from 9/9/6 to zero, root
+visits from 54/9/24 to zero. At 4 KiB the same figures are 595/588/394
+cycles and 3,570/588/1,576 root visits to zero. No payloads lost.
+In joined the two reference/amount edges reach an indexed root choice
+in NativeSsa. ARM64 retains the parity branch and loads the selected
+player, checks the i32 update and writes the same object. No loop
+constructor or heap call remains. The [hand control](../benchmarks/examples/raw_cranelift/joined.rs)
+takes two preinitialized pointers and uses two selects. It omits GC
+and materialization. Four pairs against none with latch, fastest in
+two reversed three-level screens, give 1.021× (1.020–1.022).
+
+**Serial release measurement.** Parent 6eebbb367 and matched new
+compiler, M1 Max arm64 macOS 26.6.2, Rust 1.100.0, Cranelift 0.137.1,
+default Cargo parallelism, warm build and file caches. Fresh stripped
+checked compilations. Use [jit-calls](../benchmarks/README.md) with
+`jit-call-controls` and no counting, dumps or cancellation. Six warm
+batches then eleven samples per process. Set `KAGARI_CALL_VM=1` for
+the interpreter and `KAGARI_CALL_HEAP_BYTES=4096` for pressure.
+AB BA BA AB, medians in µs with paired B/A median and range and
+median of each process's slowest batch. Use 50,003, except escaping
+(5) and the VL2 scalar baseline (10,000). Game is the VL2 ControlFlow
+reward loop.
+
+| Case | Ordinary | Slowest | 4 KiB |
+| --- | ---: | ---: | ---: |
+| joined JIT | 1944.913→90.814 (0.047, 0.046–0.047) | 1947.531→91.407 | 1955.115→90.807 (0.047, 0.046–0.048) |
+| joined VM | 4212.388→697.189 (0.166, 0.162–0.166) | 4402.779→699.649 | 4282.901→697.855 (0.164, 0.162–0.167) |
+| known JIT | 231.528→118.124 (0.510, 0.502–0.511) | 238.419→118.836 | 252.916→118.16 (0.468, 0.460–0.469) |
+| known VM | 2651.766→1175.433 (0.444, 0.436–0.454) | 2674.294→1203.212 | 2680.367→1190.795 (0.444, 0.438–0.449) |
+| quote JIT | 1982.891→144.164 (0.073, 0.072–0.073) | 2003.66→145.508 | 2000.896→144.532 (0.072, 0.072–0.074) |
+| quote VM | 6222.354→2168.504 (0.349, 0.346–0.350) | 6275.62→2185.538 | 6274.417→2167.961 (0.346, 0.344–0.346) |
+| escaping JIT | 0.13→0.097 (0.744, 0.695–0.756) | 0.132→0.098 | — |
+| escaping VM | 0.167→0.221 (1.320, 1.311–1.328) | 0.17→0.224 | — |
+| game JIT | 263.245→263.353 (1.000, 0.999–1.005) | 266.009→265.018 | — |
+| game VM | 14381.427→14493.729 (1.008, 1.003–1.017) | 14433.042→14795.354 | — |
+| scalar JIT | 3.242→3.242 (1.000, 0.998–1.000) | 3.268→3.273 | — |
+| scalar VM | 140.496→139.523 (0.993, 0.986–1.001) | 144.002→140.626 | — |
+
+Components, shipping, game and scalar compile in 188→187, 186→187,
+207→209 and 249→255 ms. Stripped sizes 2,676→2,516, 1,353→1,269,
+12,942→12,867 and 32,060→31,985 bytes. Median verification on the JIT
+runs 0.45→0.42, 0.19→0.17, 7.17→7.14 and 20.09→20.03 ms.
+VM link 0.15→0.15, 0.09→0.08, 1.64→1.65 and 3.58→3.57 ms.
+Link including JIT 3.19→2.84, 0.82→0.56, 11.14→11.19 and
+62.86→62.85 ms. Machine bytes 3,824→3,240, 768→408,
+15,324 unchanged and 117,868 unchanged. No persistent metadata added.
+
+**Remaining sensitivity.** Escaping takes a single Host invocation
+per update. The 167→221 ns interpreter result exceeds 5%. On the
+same binary, switching only KBC gave 1.005 (0.999–1.007) with the old
+worker and 0.922 (0.825–1.025) with the new worker. Even the old KBC
+cost 220 ns there. The projected credit and escaping bodies match
+exactly and all 1,160 words in ARM64 dispatch match, at different code
+addresses. This isolates an executable effect but does not identify
+the cause. In a separate loop summing `escaping(i & 1)` for 50,003
+steps (175,010), four pairs gave VM 6.291→6.266 ms (0.994–1.000)
+and JIT 373.3→373.8 µs (0.999–1.005). Both off preserved 100,006
+private entries and 100,006 objects on both sides. Retain the short
+entry discrepancy for NA07. No general VM speedup claim. On joined
+the ARM64 body saves two fewer registers with no SP spills in the loop.
+
+**Local contracts.** MIR memory, CFG and SCCP, compiler Release and
+cancellation, runtime range checks, stripped fixed-library replacement
+including a different step, enum quota, 112 diagnostic work routes,
+fixture formatting, structure, Rust formatting, workspace and diagnostic
+Clippy and diff checks passed. The structure check initially flagged a
+qualified Inputs path, now imported. For LLVM 22.1.8, verify the IR
+and emit Windows objects with `opt -passes=verify` and `llc -O2`
+on isolated joined and shipping exports. Effect callback sites decrease
+4→2 and 3→0 respectively. The combined fixture with `Unsupported::Reject`
+still reports `UnsupportedFunction("LLVM operation")` on the existing
+reference equality in known. No new LLVM lowering here. Full CI,
+platform runs and W5 placement remain open.
+
 ### VL4. Persistent storage and compositional niches
 
 - Apply the same decisions to fields, cells, captures, parked values,

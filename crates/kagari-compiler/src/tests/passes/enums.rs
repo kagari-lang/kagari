@@ -2,6 +2,7 @@ use super::{compile, compiled_body};
 use crate::tests::{common, standard};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{verify::VerifiedCompactProgram, word::Opcode};
+use kagari_exec::abi::representation::ValueType;
 use kagari_mir::{instruction::Instruction, passes::OptLevel, verify::VerifiedMirModule};
 use kagari_runtime::error::RuntimeErrorKind;
 
@@ -111,4 +112,87 @@ fn enum_reconstruction_requires_the_same_projected_value_and_application() {
         );
     }
     assert_eq!(keep, 0, "rebuilding the unchanged payload");
+}
+
+#[test]
+fn private_components_preserve_shared_identity_after_a_join() {
+    let source = include_str!("../../../tests/fixtures/private-components.kgr");
+    let input = common::program_ok(source);
+    let (module, verified) = compile(&input, OptLevel::Release);
+    for name in ["known", "joined"] {
+        let (function, code) = compiled_body(&module, &verified, name);
+        assert!(
+            !function
+                .blocks
+                .iter()
+                .flat_map(|b| &b.instructions)
+                .any(|op| matches!(
+                    op,
+                    Instruction::MakeTuple { .. }
+                        | Instruction::ReadAggregateIndex { .. }
+                        | Instruction::MakeEnum { .. }
+                        | Instruction::TestEnumVariant { .. }
+                        | Instruction::ReadEnumPayload { .. }
+                )),
+            "{name}"
+        );
+        assert!(
+            !code.iter().any(|op| matches!(
+                op.opcode,
+                Opcode::MakeTuple
+                    | Opcode::GetTupleFieldRef
+                    | Opcode::GetTupleFieldScalar
+                    | Opcode::MakeEnum
+                    | Opcode::TestEnumVariant
+                    | Opcode::GetEnumPayloadRef
+                    | Opcode::GetEnumPayloadScalar
+            )),
+            "{name}"
+        );
+    }
+    let (joined, _) = compiled_body(&module, &verified, "joined");
+    // Only two of the four fields are live. The two arms have different
+    // references and increments, so neither column can be replaced by a constant.
+    assert!(
+        joined
+            .blocks
+            .iter()
+            .any(|block| matches!(block.parameters.as_slice(), [a,b]
+        if a.ty == ValueType::HeapObject && b.ty == ValueType::I32))
+    );
+    let (_, code) = compiled_body(&module, &verified, "escaping");
+    assert_eq!(
+        code.iter()
+            .filter(|op| op.opcode == Opcode::MakeTuple)
+            .count(),
+        2
+    );
+    let cancel = CancellationToken::default();
+    let linked = standard::engine(&cancel).link(verified, &cancel).unwrap();
+    let mut actor = linked.runtime(Default::default());
+    for (name, cases) in [
+        ("known", [(0, 0), (5, 5)]),
+        ("joined", [(1, 13), (4, 29)]),
+        ("escaping", [(-1, 9), (5, 8)]),
+        // A backedge contributes a different variant after the first iteration.
+        ("changing", [(1, 7), (3, 9)]),
+    ] {
+        let handle = linked.bind::<(i32,), i32>(name).unwrap();
+        for (n, expected) in cases {
+            assert_eq!(
+                actor.call_with_cancel(handle, (n,), &cancel).unwrap(),
+                expected,
+                "{name}"
+            );
+        }
+    }
+    // The unused payload is still evaluated, even in the known arm.
+    let known = linked.bind::<(i32,), i32>("known").unwrap();
+    let trap = actor.call_with_cancel(known, (3,), &cancel).unwrap_err();
+    assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
+    let span = trap.location().unwrap().source().unwrap().span();
+    assert_eq!(
+        &source[span.start as usize..span.end as usize],
+        "1 / (n - 3)"
+    );
 }

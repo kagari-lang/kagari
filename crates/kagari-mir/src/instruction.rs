@@ -389,11 +389,10 @@ impl Instruction {
             Self::LoadModule { .. } => EffectSet::module_read(),
             Self::StoreModule { .. } => EffectSet::module_write(),
             Self::Call { callee, .. } => callee.effects(),
-            Self::MakeRange { .. } => EffectSet {
-                may_trap: true,
-                ..EffectSet::default()
-            },
-            Self::MakeTuple { .. }
+            // The ordinary range owns a managed endpoint pair. Only
+            // installation can prove a particular traversal needs none.
+            Self::MakeRange { .. }
+            | Self::MakeTuple { .. }
             | Self::MakeArray { .. }
             | Self::RepeatArray { .. }
             | Self::MakeFuture { .. }
