@@ -16,7 +16,7 @@ use kagari_exec::{
 };
 use kagari_runtime::{
     compact::{
-        Program,
+        ArrayRoot, Program,
         jit::{JitPreparation, JitPreparationError},
     },
     error::RuntimeErrorKind,
@@ -361,6 +361,73 @@ fn an_interface_caller_uses_a_method_published_in_a_later_batch() {
     let before = actor.jit_entries();
     assert_eq!(actor.call(selected, (false,)).unwrap(), 19);
     assert_eq!(actor.jit_entries() - before, counted_entries(1, 2));
+}
+
+#[test]
+fn late_closure_publication_preserves_capture_banks_aliases_and_trap_origin() {
+    const FILE: &str = "memory:///tiered-closure.kgr";
+    let mut source = include_str!("../fixtures/embedding/jit/tiered-closure.kgr").to_owned();
+    // The heap load loses the constructor. Overflow the signature group
+    // so the caller cannot predict the body before either batch runs.
+    for i in 1..=8 {
+        source.push_str(&format!(
+            "pub fn extra{i}() -> fn([i32], i32) -> i32 {{ |a, d| a[0] + d - {i} }}\n"
+        ));
+    }
+    let cancel = CancellationToken::default();
+    let product = compile(FILE, &source, &cancel);
+    opcode_pc(&product, "selected", Opcode::CallClosure);
+    let (backend, receive, release) = gated_backend();
+    let program = core_engine(&cancel)
+        .unwrap()
+        .with_tiered_jit(backend)
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap()
+        .into_shared();
+    let make = program.bind::<(), ArrayRoot<i32>>("make").unwrap();
+    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let selected = program
+        .bind::<(ArrayRoot<i32>, i32, i32, bool), i32>("selected")
+        .unwrap();
+    let mut actor = program.runtime(Default::default());
+    let items = actor.call(make, ()).unwrap();
+    for batch in 1..=2 {
+        let skip = batch == 1;
+        for _ in 0..128 {
+            assert_eq!(
+                actor.call(selected, (&items, 0, 1, skip)).unwrap(),
+                if skip { -1 } else { 5 }
+            );
+        }
+        receive.recv_timeout(WAIT).unwrap();
+        release.send(true).unwrap();
+        until(|| {
+            let stats = program.tiered_stats().unwrap();
+            assert!(stats.first_error.is_none(), "{:?}", stats.first_error);
+            stats.batches == batch
+        });
+        actor.start_backend_observation();
+        assert_eq!(actor.call(selected, (&items, 0, 1, false)).unwrap(), 5);
+        let counts = actor.take_backend_observation().unwrap();
+        assert_eq!(
+            (counts.jit, counts.interpreted),
+            (batch as u64, 2 - batch as u64)
+        );
+    }
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(selected, (&items, 7, 3, false)).unwrap(), 4);
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 2));
+    let error = actor.call(selected, (&items, 11, 0, false)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    let site = error.location().unwrap().source().unwrap();
+    assert_eq!(site.uri(), FILE);
+    let span = site.span();
+    assert_eq!(
+        &source[span.start as usize..span.end as usize],
+        "items[0] / d"
+    );
+    assert_eq!(actor.call(read, (&items,)).unwrap(), 23);
 }
 
 #[test]

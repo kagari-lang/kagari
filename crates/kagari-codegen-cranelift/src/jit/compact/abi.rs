@@ -17,11 +17,19 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        JitBanks, JitBody, JitSlot, JitVmCtx, ScalarTerminator,
+        JitBanks, JitBody, JitSlot, JitVmCtx, LeafExport, ScalarTerminator,
         origins::{Part, Transition},
     },
 };
 use std::{iter, mem::offset_of};
+
+/// An exported closure reads its capture prefixes through two borrowed
+/// pointers. Only the explicit arguments affect the indirect signature.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Environment {
+    pub(super) refs: usize,
+    pub(super) scalars: usize,
+}
 
 /// A private declaration in one JIT module. The platform ABI assigns
 /// typed arguments to registers and the caller's outgoing area.
@@ -29,6 +37,7 @@ use std::{iter, mem::offset_of};
 pub(super) struct Target {
     pub(super) id: FuncId,
     exposure: FrameExposure,
+    pub(super) environment: Option<Environment>,
     pub(super) literals: Option<u32>,
 }
 
@@ -38,11 +47,19 @@ impl Target {
     }
 }
 
-pub(super) fn inputs(body: &JitBody, ctx: ir::Value, credit: Option<ir::Value>) -> Vec<ir::Value> {
+pub(super) fn inputs(
+    body: &JitBody,
+    ctx: ir::Value,
+    credit: Option<ir::Value>,
+    environment: Option<Environment>,
+) -> Vec<ir::Value> {
+    let implicit = environment.map_or(0, |env| env.scalars + env.refs);
     let mut values = Vec::with_capacity(
         1 + body.param_count
+            + 2 * usize::from(environment.is_some())
             + usize::from(body.group_result.is_some())
-            + if credit.is_none() { body.ref_count } else { 3 },
+            + if credit.is_none() { body.ref_count } else { 3 }
+            - implicit,
     );
     values.push(ctx);
     values.extend(credit);
@@ -106,7 +123,12 @@ fn parameter_word(
         .load(types::I64, MemFlagsData::trusted(), args, offset))
 }
 
-pub(super) fn core_signature(module: &dyn Module, framed: bool, refs: usize) -> Signature {
+pub(super) fn core_signature(
+    module: &dyn Module,
+    framed: bool,
+    closure: bool,
+    refs: usize,
+) -> Signature {
     let mut sig = module.make_signature();
     sig.params
         .push(AbiParam::new(module.target_config().pointer_type()));
@@ -114,6 +136,10 @@ pub(super) fn core_signature(module: &dyn Module, framed: bool, refs: usize) -> 
         // Remaining credit, this frame's root base, unpublished depth.
         sig.params.extend([AbiParam::new(types::I64); 3]);
     } else {
+        if closure {
+            sig.params
+                .extend([AbiParam::new(module.target_config().pointer_type()); 2]);
+        }
         sig.params
             .extend(iter::repeat_n(AbiParam::new(types::I64), refs));
     }
@@ -128,14 +154,38 @@ pub(super) fn declare_core(
     exposure: FrameExposure,
     cancel: &CancellationToken,
 ) -> Result<Target, BackendCompileError> {
+    let environment = match child.export_leaf {
+        Some(LeafExport::Closure {
+            refs,
+            scalars,
+            signature,
+            ..
+        }) if exposure == FrameExposure::Never => {
+            let env = Environment {
+                refs: usize::from(refs),
+                scalars: usize::from(scalars),
+            };
+            if signature == 0
+                || child.scalar_receiver
+                || env.refs > child.ref_count
+                || env.scalars > child.param_count
+            {
+                return Err(internal_error("invalid closure leaf environment"));
+            }
+            Some(env)
+        }
+        _ => None,
+    };
+    let captures = environment.unwrap_or_default();
     let params = child
         .slots
-        .get(..child.param_count)
+        .get(captures.scalars..child.param_count)
         .ok_or_else(|| internal_error("Compact JIT parameters exceed slot count"))?;
     let mut sig = core_signature(
         module,
         exposure == FrameExposure::DuringCall,
-        child.ref_count,
+        environment.is_some(),
+        child.ref_count - captures.refs,
     );
     let params = if child.scalar_receiver && exposure == FrameExposure::Never {
         sig.params.push(AbiParam::new(types::I64));
@@ -161,6 +211,7 @@ pub(super) fn declare_core(
     Ok(Target {
         id,
         exposure,
+        environment,
         literals,
     })
 }
@@ -281,7 +332,7 @@ pub(super) fn adapter(
     b.switch_to_block(entry);
     let [ctx, args, out] = *b.block_params(entry).first_chunk::<3>().expect("C entry");
     let available = core.framed().then(|| credit(&mut b, ctx));
-    let mut inputs = inputs(body, ctx, available);
+    let mut inputs = inputs(body, ctx, available, core.environment);
     if core.framed() {
         // A scalar entry need not even have a Runtime bank. Only an
         // admitted machine edge can require one in that case.
@@ -297,9 +348,17 @@ pub(super) fn adapter(
     if receiver {
         inputs.push(parameter_word(&mut b, args, 0, body.slots[0])?);
     }
-    if !core.framed() && body.ref_count != 0 {
-        let roots = root_bank(&mut b, ctx);
-        for index in 0..body.ref_count {
+    let captures = core.environment.unwrap_or_default();
+    if !core.framed() && (body.ref_count != 0 || core.environment.is_some()) {
+        let roots = if body.ref_count == 0 {
+            b.ins().iconst(module.target_config().pointer_type(), 0)
+        } else {
+            root_bank(&mut b, ctx)
+        };
+        if core.environment.is_some() {
+            inputs.extend([roots, args]);
+        }
+        for index in captures.refs..body.ref_count {
             check_cancel(cancel)?;
             inputs.push(banks::bank_word(&mut b, roots, index as u32)?);
         }
@@ -307,7 +366,7 @@ pub(super) fn adapter(
     for (index, &ty) in body.slots[..body.param_count]
         .iter()
         .enumerate()
-        .skip(usize::from(receiver))
+        .skip(usize::from(receiver) + captures.scalars)
     {
         check_cancel(cancel)?;
         inputs.push(load_parameter(&mut b, args, index, ty)?);

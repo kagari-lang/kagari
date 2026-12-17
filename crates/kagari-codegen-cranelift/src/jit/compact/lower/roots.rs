@@ -188,11 +188,27 @@ impl BodyLowering<'_> {
                 self.fields.push(vars);
                 Root::Fields(group)
             } else if self.root_base.is_none() {
-                let Ingress::Core { block, receiver } = ingress else {
+                let Ingress::Core {
+                    block,
+                    receiver,
+                    environment,
+                } = *ingress
+                else {
                     return Err(internal_error("missing private ingress"));
                 };
-                let input = (slot < body.ref_count)
-                    .then(|| self.builder.block_params(*block)[slot + 1 + usize::from(*receiver)]);
+                let params = self.builder.block_params(block);
+                let input = if slot >= body.ref_count {
+                    None
+                } else if let Some(env) = environment {
+                    Some(if slot < env.refs {
+                        let base = params[1];
+                        bank_word(&mut self.builder, base, slot as u32)?
+                    } else {
+                        params[3 + slot - env.refs]
+                    })
+                } else {
+                    Some(params[1 + usize::from(receiver) + slot])
+                };
                 self.private_root(body, slot, input)
             } else if body.ssa.local_roots.as_ref().is_some_and(|facts| {
                 // Estimate synchronization versus storage in bank words.

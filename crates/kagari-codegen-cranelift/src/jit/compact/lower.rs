@@ -132,6 +132,7 @@ pub(super) fn define_linked(
             Ingress::Core {
                 block: prologue,
                 receiver: !core.framed() && body.scalar_receiver,
+                environment: core.environment,
             },
             None,
             core.framed().then(|| builder.block_params(prologue)[1]),
@@ -325,7 +326,11 @@ enum Guard {
 #[derive(Clone, Copy)]
 enum Ingress {
     Bank(ir::Value),
-    Core { block: ir::Block, receiver: bool },
+    Core {
+        block: ir::Block,
+        receiver: bool,
+        environment: Option<abi::Environment>,
+    },
 }
 
 struct BodyLowering<'a> {
@@ -377,14 +382,23 @@ impl<'a> BodyLowering<'a> {
                 Ingress::Core {
                     block,
                     receiver: true,
+                    ..
                 } if index == 0 => {
                     let bits = self.builder.block_params(block)[1];
                     abi::unpack_scalar(&mut self.builder, ty, bits)?
                 }
+                Ingress::Core {
+                    block,
+                    environment: Some(env),
+                    ..
+                } if index < env.scalars => {
+                    let base = self.builder.block_params(block)[2];
+                    abi::load_parameter(&mut self.builder, base, index, ty)?
+                }
                 Ingress::Core { block, .. } => {
                     let params = self.builder.block_params(block);
                     let end = params.len() - usize::from(self.group_out.is_some());
-                    params[end - body.param_count + index]
+                    params[end - (body.param_count - index)]
                 }
                 Ingress::Bank(args) => abi::load_parameter(&mut self.builder, args, index, ty)?,
             };
@@ -565,7 +579,7 @@ impl<'a> BodyLowering<'a> {
             JitInstruction::StageRoot { dst, src } => self.stage_copy(dst, src)?,
             JitInstruction::Call(site) => self.ordinary_call(site, cancel)?,
 
-            JitInstruction::Dispatch(ref group) => self.dispatch(&group.arms, cancel)?,
+            JitInstruction::Dispatch(ref group) => self.dispatch(group, cancel)?,
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
             JitInstruction::Inline(ref site) => self.inline_call(site, cancel)?,
             JitInstruction::Allocate(ref plan) => self.allocate(plan)?,

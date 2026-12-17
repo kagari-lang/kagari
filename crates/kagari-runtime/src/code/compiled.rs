@@ -15,7 +15,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         Allocation, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp, Intrinsic,
-        JitBody, JitEntry, JitImage, JitInstruction, JitSlot, ScalarTerminator,
+        JitBody, JitEntry, JitImage, JitInstruction, JitSlot, LeafExport, ScalarTerminator,
     },
     roots::LocalRoots,
 };
@@ -271,16 +271,32 @@ impl CodePreparation<'_> {
         let tiered = matches!(self, Self::Jit(config) if config.worker().is_some());
         for (wire, (body, prepared)) in projected.iter_mut().zip(bodies).enumerate() {
             let Some(body) = body else { continue };
-            body.export_leaf = slots
-                .wire_to_stable
-                .get(wire)
-                .copied()
-                .flatten()
-                .filter(|slot| {
-                    active[slot.index()].uniform_transport
-                        && (tiered || slot.index() < slots.inherited)
-                })
-                .map(|slot| slot.index() as u32);
+            if let Some(LeafExport::Closure {
+                tag, refs, scalars, ..
+            }) = &mut body.export_leaf
+            {
+                // This signature belongs to this image only. Exhaustion
+                // leaves the generated entry available through Runtime.
+                debug_assert_eq!(
+                    prepared.closure_captures,
+                    Some([usize::from(*refs), usize::from(*scalars)])
+                );
+                *tag = prepared.closure_tag;
+                if *tag == 0 {
+                    body.export_leaf = None;
+                }
+            } else {
+                body.export_leaf = slots
+                    .wire_to_stable
+                    .get(wire)
+                    .copied()
+                    .flatten()
+                    .filter(|slot| {
+                        active[slot.index()].uniform_transport
+                            && (tiered || slot.index() < slots.inherited)
+                    })
+                    .map(|slot| LeafExport::Slot(slot.index() as u32));
+            }
             // A pending child can return without visiting Runtime. Match
             // acquisitions with distinct later releases in the same block.
             // Only a non-repeating entry may consume the surplus guaranteed

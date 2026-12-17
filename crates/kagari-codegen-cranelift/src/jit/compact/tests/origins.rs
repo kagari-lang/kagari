@@ -3,9 +3,9 @@ use crate::jit::compact::plan::REGION_BUDGET;
 use kagari_exec::{
     ids::FunctionRef,
     jit::{
-        DirectCall, GroupResult, JIT_LEAF_PAGE_SIZE,
-        JitInstruction::{Direct, Equal},
-        JitLeafBinding, JitTrapOrigin,
+        CallSite, ClosureDispatch, DirectCall, GroupResult, JIT_LEAF_PAGE_SIZE,
+        JitInstruction::{Direct, Dispatch, Equal},
+        JitLeafBinding, JitTrapOrigin, LeafExport,
         origins::Part,
     },
     layout::transport::ScalarGroup,
@@ -154,7 +154,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
     let inner = body(vec![add(21, 2), call(22, 4)], 1, 24);
     let deepest = body(vec![add(31, 3)], 0, 32);
     let mut middle = caller(8, 2);
-    middle.as_mut().unwrap().export_leaf = Some(0);
+    middle.as_mut().unwrap().export_leaf = Some(LeafExport::Slot(0));
     // Force a physical frame by requiring a callback after the call.
     // The same machine leaf must trap before that effect is reached.
     let framed = (!EXECUTION_CANCELLATION).then(|| {
@@ -275,6 +275,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             // whose own machine call is included in its exported bound.
             let (function, _) = image.entry(1).unwrap().leaf().unwrap();
             page[0] = JitLeafBinding {
+                signature: 0,
                 function: Some(function),
                 body: 1,
             };
@@ -755,8 +756,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     assert_eq!(fresh[41], other);
 }
 
-#[test]
-fn leaf_adapter_publishes_only_the_selected_reference_home() {
+fn choose_root(export: LeafExport) -> JitBody {
     let exit = |pc, src, dst| JitBlock {
         parameters: Default::default(),
         staged_entry: 0,
@@ -766,10 +766,10 @@ fn leaf_adapter_publishes_only_the_selected_reference_home() {
             value: JitSlot::Root(dst),
         },
     };
-    let body = JitBody {
+    JitBody {
         group_result: None,
         scalar_receiver: false,
-        export_leaf: Some(0),
+        export_leaf: Some(export),
         ssa: NativeSsa {
             homes: Box::new([Scalar(0), Root(0), Root(1), Root(3), Root(2)]),
             ..NativeSsa::default()
@@ -795,11 +795,16 @@ fn leaf_adapter_publishes_only_the_selected_reference_home() {
             exit(4, 1, 3),
             exit(7, 2, 4),
         ],
-    };
+    }
+}
+
+#[test]
+fn leaf_adapter_publishes_only_the_selected_reference_home() {
+    let body = choose_root(LeafExport::Slot(0));
     // A group adds a reply address without displacing either root input.
     // Only the leaf adapter can decode the selected home from the high word.
     let mut mixed = body.clone();
-    mixed.export_leaf = Some(1);
+    mixed.export_leaf = Some(LeafExport::Slot(1));
     mixed.group_result = Some(GroupResult {
         words: ScalarGroup::One([I32]),
         root: true,
@@ -815,14 +820,23 @@ fn leaf_adapter_publishes_only_the_selected_reference_home() {
             *value = JitSlot::Group(ScalarGroup::One([5]), Some(id));
         }
     }
+    let closure = choose_root(LeafExport::Closure {
+        signature: 1,
+        tag: 1,
+        refs: 1,
+        scalars: 1,
+    });
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body), Some(mixed)], &CancellationToken::default())
+        .compile_jit(
+            &[Some(body), Some(mixed), Some(closure)],
+            &CancellationToken::default(),
+        )
         .unwrap();
     let left = ptr::without_provenance_mut(5);
     let right = ptr::without_provenance_mut(9);
     let empty = ptr::null_mut();
-    for index in 0..2 {
+    for index in 0..3 {
         let entry = image.entry(index).unwrap();
         if !EXECUTION_CANCELLATION {
             assert!(entry.leaf().is_some());
@@ -850,13 +864,127 @@ fn leaf_adapter_publishes_only_the_selected_reference_home() {
             assert_eq!((status, ctx.return_pc), (JIT_STATUS_OK, pc));
             assert_eq!(
                 out,
-                if index == 0 {
-                    [UNWRITTEN; 3]
-                } else {
+                if index == 1 {
                     [bits, 5, UNWRITTEN]
+                } else {
+                    [UNWRITTEN; 3]
                 }
             );
             assert_eq!(roots[2..], expected);
+        }
+    }
+}
+
+#[test]
+fn unpredicted_closure_checks_lease_and_borrows_only_captures() {
+    if EXECUTION_CANCELLATION {
+        return;
+    }
+    let leaf = choose_root(LeafExport::Closure {
+        signature: 7,
+        tag: 65,
+        refs: 1,
+        scalars: 1,
+    });
+    let result = JitSlot::Root(3);
+    let caller = JitBody {
+        group_result: None,
+        scalar_receiver: false,
+        export_leaf: None,
+        ssa: NativeSsa {
+            homes: Box::new([Root(0), Root(1), Root(1), Root(1)]),
+            ..NativeSsa::default()
+        },
+        overflow: Default::default(),
+        slots: vec![],
+        param_count: 0,
+        ref_count: 2,
+        refs: tag_slots(2),
+        outgoing_refs: 1,
+        outgoing_scalars: 0,
+        blocks: vec![JitBlock {
+            parameters: Default::default(),
+            staged_entry: 0,
+            instructions: vec![
+                // The explicit argument is frozen before its local is replaced.
+                StageRoot { dst: 2, src: 1 },
+                CopyRoot { dst: 2, src: 0 },
+                Dispatch(Box::new(ClosureDispatch {
+                    call: CallSite {
+                        pc: 4,
+                        self_tail: false,
+                        target: CallTarget::Closure(0),
+                        args: CallArgs {
+                            deferred: false,
+                            ref_base: 2,
+                            roots: 1,
+                            scalars: ScalarSnapshot::default(),
+                        },
+                        result,
+                    },
+                    signature: Some(7),
+                    arms: Box::new([]),
+                    from_input: false,
+                })),
+            ],
+            terminator: Return {
+                pc: 6,
+                value: result,
+            },
+        }],
+    };
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(leaf), Some(caller)], &CancellationToken::default())
+        .unwrap();
+    let (function, _) = image.entry(0).unwrap().leaf().unwrap();
+    let entry = image.entry(1).unwrap().select(true);
+    let empty = [JitLeafBinding::default(); JIT_LEAF_PAGE_SIZE];
+    let captured = ptr::without_provenance_mut(5);
+    let explicit = ptr::without_provenance_mut(9);
+    for (flag, signature, count, credit, expected) in [
+        (1, 7, 66, 1, Some(captured)),
+        (0, 7, 66, 1, Some(explicit)),
+        (1, 8, 66, 1, None),
+        (1, 7, 65, 1, None),
+        (1, 7, 66, 0, None),
+    ] {
+        let mut page = empty;
+        page[1] = JitLeafBinding {
+            function: Some(function),
+            body: 0,
+            signature,
+        };
+        let pages = [empty.as_ptr(), page.as_ptr()];
+        // Tag 65, one root followed by one packed Boolean.
+        let mut closure = [(65 << 16) | (1 << 32) | (1 << 48), captured as u64, flag];
+        let owner = closure.as_mut_ptr().cast();
+        let mut roots = [owner, explicit, ptr::null_mut()];
+        let mut banks = JitBanks {
+            roots: roots.as_mut_ptr(),
+            ..JitBanks::default()
+        };
+        let mut ctx = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_poll,
+            unexpected_call,
+            unexpected_effect,
+        );
+        ctx.capacity = JitCapacity::available(0, credit, [0, 0]);
+        ctx.closures = pages.as_ptr();
+        ctx.closure_count = count;
+        let mut out = UNWRITTEN;
+        // SAFETY: both pages, the live closure and the caller's staged
+        // window survive the invocation. No ordinary bindings are installed.
+        let status = unsafe { entry.invoke(&mut ctx, [].as_ptr(), &mut out) };
+        assert_eq!(out, UNWRITTEN);
+        if let Some(value) = expected {
+            assert_eq!((status, ctx.return_pc), (JIT_STATUS_OK, 6));
+            assert_eq!(ctx.direct_entries, counted_private(1));
+            assert_eq!(roots, [owner, value, ptr::null_mut()]);
+        } else {
+            assert_eq!((status, ctx.direct_entries), (JIT_STATUS_ENGINE_FAULT, 0));
+            assert_eq!(roots, [owner, owner, explicit]);
         }
     }
 }

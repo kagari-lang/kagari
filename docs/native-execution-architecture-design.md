@@ -8162,8 +8162,100 @@ direct Runtime transitions. The 88 CI controls passed locally, including
 the new backedge and forwarded joins. Additional stripped controls
 at 2/8/9/90 candidates and focused SDK, cancellation, entry count,
 projection, physical failure origin, trap cleanup, raw call checks and
-local gates passed. Truly overfull receivers, CI and integrated
-resource checks remain open.
+local gates passed. See [overfull receivers](#overfull-closure-receivers) for the
+remaining dynamic case. CI and integrated resource checks remain open.
+
+###### Overfull closure receivers
+
+**2026-12-17.** At 445578d3d let nine callers each pass a different
+constructor to `walk(n, f)`, which sums `f(i)` over `0..n`. The selected
+one captures `x = 1` and returns `i + x`. Eight predictions fit, nine
+leave the original call. With both expansions off this changed 50,003
+private calls to 50,003 Runtime dispatches. Hiding that constructor
+behind `getter(x)` also reproduced it with ordinary planning. No
+interpretation was needed in either case. Use [dynamic_source](../benchmarks/tools/jit_calls.py)
+and the [indirect control](../benchmarks/README.md#surviving-jit-calls).
+
+- Keep the original call, including its evaluated inputs and PC, on
+  [every group](../crates/kagari-exec/src/jit.rs) even without arms.
+  When predictions leave a gap, [projection](../crates/kagari-bytecode/src/native/jit/dispatch.rs)
+  interns the semantic signature and verified explicit bank lengths.
+  Check every generated declaration against demand. The ninth ID is
+  only an overflow witness. Never derive the set of exports from that
+  truncated list. Only managed closure signatures are eligible. The
+  verifier already requires external transport at closure construction.
+- [Go 1.27.3 ABIInternal](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/abi-internal.md#closures)
+  passes an environment pointer in a designated register beside the
+  explicit signature. Kagari cannot embed an executable address in the
+  heap. Its interpreter supplies two separate banks. Borrow both prefix
+  addresses for an unframed core and keep the explicit arguments typed.
+  The same [entry](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
+  accepts a direct call, a public adapter and an indirect hit. Variable
+  capture counts require no thunk or per-site copies.
+- [Link](../crates/kagari-runtime/src/code/closure_tags.rs) assigns a
+  tag in the existing lease pool. [Publication](../crates/kagari-runtime/src/compact/jit/bindings.rs)
+  reuses immutable 64-entry pages in a separate directory, grown only
+  through the highest published tag and its sentinel. The signature ID
+  fits the existing 16-byte binding on arm64. The active snapshot pins
+  code, pages and the stack peak together. A tier can fill a missing
+  slot without patching a caller. Old callers cannot look up new
+  signature IDs. See [execution and fallback](spec/jit.md#runtime-abi-and-safepoints).
+  The change is confined to JIT preparation and execution. No new VM,
+  LLVM, KBC or source compilation work.
+- The first indirect prototype still tried eight unrelated constructors
+  before a factory result (156 µs off). Wire 9 returned a known closure
+  to a direct call at PC 2. NativeSsa retained the edge but predictions
+  only followed arguments. Join returns once per producer and propagate
+  through direct results in the same bounded worklist. This removes
+  eight tag comparisons and direct branches from wire 0 PC 5. AArch64
+  reads the tag and prefix length with `ldrh`, checks the directory,
+  bounds, signature, entry and credit and uses `blr`. A second `blr`
+  belongs to cold replay. All predictions still check live identity.
+
+Same checked stripped input per pair, M1 Max arm64 macOS 26.6.2,
+Rust 1.100.0, Cranelift 0.137.1, release `jit-call-controls`, default
+Cargo parallelism, warm build cache. Serial fresh processes AB/BA/BA/AB,
+six warm batches then median of eleven per process. Execution in µs,
+paired after/before ratios, link including eager JIT in ms, text in
+bytes. Use the same Vec visit as the join experiment but pass a distinct
+callback from each of eight other callers. Only the factory workload
+changed machine code after adding return propagation (compared every
+dumped body). Remeasured it separately.
+
+| Case | Execution | Ratio range | Link | Text |
+| --- | ---: | ---: | ---: | ---: |
+| First of 8 off | 62.37 → 63.19 | .975–1.025 | 3.84 → 3.86 | 7868 → 7868 |
+| First of 9 off | 5394 → 104.99 | .019–.019 | 3.37 → 4.08 | 6500 → 7772 |
+| Last of 9 off | 5394 → 104.29 | .019–.020 | 3.32 → 4.07 | 6500 → 7772 |
+| Last of 90 off | 5411 → 105.12 | .019–.019 | 21.87 → 25.63 | 54764 → 65108 |
+| Last of 90 on | 38.54 → 38.85 | .983–1.040 | 41.90 → 45.64 | 77404 → 87708 |
+| Factory 9 off | 5498 → 103.51 | .019–.019 | 4.00 → 4.04 | 8380 → 7700 |
+| Factory 9 on | 5481 → 103.45 | .019–.019 | 5.83 → 5.91 | 9072 → 9944 |
+| Vec off | 6336 → 349.27 | .055–.055 | 39.23 → 39.97 | 76820 → 78248 |
+| Vec on | 6235 → 227.10 | .036–.037 | 39.46 → 40.26 | 76496 → 77968 |
+
+Off now takes 2.07–2.10 ns per callback (plus two outer private
+calls), with zero Runtime or interpreted calls on that edge. Comparing three
+raw levels with both latch forms put `speed --dynamic --latch` first
+over two opposing orders. Paired off against this called control,
+last of nine measured 1.095 (1.084–1.126), factory 1.105 (1.089–1.106).
+The first arm of a short chain is still cheaper. Keep prediction and
+expansion independent. Ten times the targets adds published code but
+no further probes per indirect call. Verification ratios .966–1.023.
+Two peak RSS samples per worker off at nine, 90 and Vec spanned
+45.0–45.3, 45.7–46.3 and 48.9–49.0 MiB before, 45.1, 46.0–46.1 and
+48.6–48.8 after. Exporting adapters for reachable bodies costs text and
+link time. Revisit that cost with the integrated resource gates.
+
+Vec retired 50,008 Runtime closure transfers, retaining 250,043 private
+calls off. On still has 102 ordinary transfers. Cold collection, invalid
+or missing entries, observation, retained leases, tag exhaustion and
+cancellation keep ordinary selection. Focused tests covered two-batch
+publication, mixed capture banks, an already staged argument, aliasing
+and a write before a precise fault. Warm the allocating callback's frame
+independently now that its factory sibling expands. All 104 call controls,
+fixture formatting, structure, Rust formatting, workspace Clippy and
+diff checks passed locally. CI and other targets remain open.
 
 ###### Surviving callbacks and writers
 

@@ -274,6 +274,22 @@ including a retained closure or a missing compiled target, keeps ordinary
 selection. A child using literals must match the module that actually
 owns the invocation's table, even through a literal-free intermediate.
 
+An incomplete group may use an indirect private entry, including when
+no arm fits. The active publication pins a separate directory indexed by
+the live tag. Require a populated entry in bounds, the same projection's
+verified function signature and explicit bank lengths, and sufficient
+machine stack. Recheck on each invocation. An older caller cannot use
+this directory even when it may use current named slots. A later tier
+can supply a previously missing target only to a new snapshot.
+
+Only a noncollecting leaf can borrow the receiver's root and scalar
+capture tails. Their lengths belong to the selected body. The explicit
+arguments still use their evaluated values, including any previously
+staged roots. A public adapter supplies the same prefixes from the
+incoming banks. Keep both pointers local to the call. After entry,
+commit the result or propagate the terminal fault with the selected
+body's origin. A completed store cannot be replayed.
+
 An exact generated constructor or a match on the receiver's live image
 and body fixes the capture prefix. Both construction paths initialize
 the same reference and scalar tails. Load from the current receiver

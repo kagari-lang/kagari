@@ -301,7 +301,10 @@ impl Execution<'_> {
                     .and_then(|activation| activation.exports.as_deref()),
                 _ => None,
             }
-            .filter(|code| !code.leaves.is_empty() && headroom >= code.peak)
+            .filter(|code| {
+                headroom >= code.peak
+                    && (!code.leaves.is_empty() || (active && !code.closures.is_empty()))
+            })
         } else {
             None
         };
@@ -338,7 +341,12 @@ impl Execution<'_> {
             let methods = &state.execution.image.methods;
             context.bindings = code.leaves.as_ptr();
             context.method_rows = methods.rows.as_ptr();
-            if !active {
+            if active {
+                // Closure signatures and tags belong to this image. A
+                // retained caller may only consume ordinary stable slots.
+                context.closures = code.closures.as_ptr();
+                context.closure_count = code.closures.count();
+            } else {
                 context.capacity = JitCapacity::RETAINED;
             }
         }

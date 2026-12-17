@@ -1,6 +1,7 @@
 //! Direct host JIT controls for matched and micro workloads.
 //! No Kagari compiler or runtime calls. Times include the call and local setup.
 mod choice;
+mod dynamic;
 mod groups;
 mod kernels;
 mod pressure;
@@ -192,12 +193,14 @@ enum Kernels {
     Increment,
     Pressure,
     Choice,
+    Dynamic,
     Ranges,
     Fields,
     Groups(Workload),
 }
 
-// Each target represents one static private call in the emitted control.
+// Each target represents one call site in the emitted control. An
+// indirect call uses the target's signature but reads the address at run time.
 // Check the machine sites, including those on untaken edges, before timing.
 fn define_control<const N: usize>(
     module: &mut impl Module,
@@ -250,17 +253,16 @@ fn compile<const LATCH: bool>(
     // SAFETY: the default JITModule provider makes finalized pages readable.
     let module = &mut unsafe { Recording::new(module) }.expect("open diagnostic image");
     let mut ids = HashMap::new();
-    if let Kernels::Groups(workload) = group {
-        ids.insert(workload.case().0, groups::define(module, workload));
-        module.finalize_definitions().unwrap();
-        return (owner, ids);
-    }
-    if matches!(group, Kernels::Pressure | Kernels::Choice) {
-        if group == Kernels::Pressure {
-            pressure::define::<LATCH>(module, &mut ids);
-        } else {
-            choice::define::<LATCH>(module, &mut ids);
+    match group {
+        Kernels::Groups(workload) => {
+            ids.insert(workload.case().0, groups::define(module, workload));
         }
+        Kernels::Pressure => pressure::define::<LATCH>(module, &mut ids),
+        Kernels::Choice => choice::define::<LATCH>(module, &mut ids),
+        Kernels::Dynamic => dynamic::define::<LATCH>(module, &mut ids),
+        _ => {}
+    }
+    if !ids.is_empty() {
         module.finalize_definitions().unwrap();
         return (owner, ids);
     }
@@ -407,7 +409,9 @@ fn oracle(name: &str, n: i32) -> i32 {
         "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
         "integer_ranges" | "wide_pairs" | "mixed" => return (0..n).sum(),
         "nested_option" | "flow" => return (0..n as u64).sum::<u64>() as i32,
-        "increment_direct" | "wide_tuples" | "pressure26" | "pressure27" => return (1..=n).sum(),
+        "increment_direct" | "wide_tuples" | "pressure26" | "pressure27" | "dynamic" => {
+            return (1..=n).sum();
+        }
         "choice_local" | "choice_relay" => {
             let x = if n & 1 == 0 { 1 } else { -1 };
             return (0..n).map(|i| i + x).sum();
@@ -608,6 +612,7 @@ fn main() {
             "--increment" => Kernels::Increment,
             "--pressure" => Kernels::Pressure,
             "--choice" => Kernels::Choice,
+            "--dynamic" => Kernels::Dynamic,
             "--wide-pairs" => Kernels::Groups(Workload::Pairs),
             "--wide-tuples" => Kernels::Groups(Workload::Tuples),
             "--mixed" => Kernels::Groups(Workload::Mixed),
@@ -635,12 +640,16 @@ fn main() {
         Kernels::Fields => vec![FIELDS],
         Kernels::Ranges => vec![RANGES],
         Kernels::Increment => vec![INCREMENT],
-        Kernels::Choice => {
+        Kernels::Choice | Kernels::Dynamic => {
             assert!(
                 overflow_checks && usize::BITS == 64 && cfg!(target_endian = "little"),
                 "checked little-endian 64-bit closure control"
             );
-            choice::CASES.to_vec()
+            if group == Kernels::Dynamic {
+                vec![dynamic::CASE]
+            } else {
+                choice::CASES.to_vec()
+            }
         }
         Kernels::Pressure => {
             assert!(
@@ -681,6 +690,10 @@ fn main() {
             "map_expanded_full" | "map_expanded_clustered" => "map_expanded",
             name => name,
         };
+        if group == Kernels::Dynamic {
+            dynamic::run(&module, &ids, check);
+            continue;
+        }
         let ptr = module.get_finalized_function(ids[kernel]);
         // SAFETY: compile declares these host C signatures. All pointers
         // address live, aligned storage or finalized functions of the exact

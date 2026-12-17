@@ -72,16 +72,7 @@ fn callback(op: &JitInstruction) -> Option<CallSite> {
                 ..
             },
         ) => Some(*site),
-        JitInstruction::Dispatch(group) => {
-            let site = group.arms.first()?;
-            Some(CallSite {
-                target: CallTarget::Closure(site.captures?.receiver),
-                pc: site.pc.try_into().ok()?,
-                self_tail: false,
-                args: site.args,
-                result: site.result,
-            })
-        }
+        JitInstruction::Dispatch(group) => Some(group.call),
         _ => None,
     }
 }

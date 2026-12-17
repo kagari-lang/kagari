@@ -11,7 +11,7 @@ use kagari_exec::{
     jit::{
         CallSite, Constructor, ConstructorKind, DirectCall, JIT_LEAF_PAGE_SIZE,
         JitInstruction::{Call, Construct, Direct, Equal},
-        JitLeafBinding,
+        JitLeafBinding, LeafExport,
         ScalarTerminator::Select,
         ScalarWindow, Selection,
         origins::{Part, Transition},
@@ -157,7 +157,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
         text: false,
         invert: true,
     });
-    leaf.export_leaf = Some(0);
+    leaf.export_leaf = Some(LeafExport::Slot(0));
     leaf.scalar_receiver = true;
     // The caller exchanges the first and last floating-point arguments.
     let result = JitSlot::Scalar(first_root + 3);
@@ -266,6 +266,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
             let empty = [JitLeafBinding::default(); JIT_LEAF_PAGE_SIZE];
             let mut bindings = empty;
             bindings[1] = JitLeafBinding {
+                signature: 0,
                 function: Some(function),
                 body: 0,
             };

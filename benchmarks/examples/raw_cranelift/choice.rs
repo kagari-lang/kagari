@@ -66,7 +66,11 @@ fn capture(b: &mut FunctionBuilder, root: Value, x: Value) {
     b.ins().store(mem, bits, owner, heap::HEADER);
 }
 
-fn walk<const LATCH: bool>(b: &mut FunctionBuilder, args: &[Value], calls: [FuncRef; 3]) {
+pub(super) fn walk<const LATCH: bool>(
+    b: &mut FunctionBuilder,
+    args: &[Value],
+    invoke: impl FnOnce(&mut FunctionBuilder, Value, Value) -> Value,
+) {
     let root = args[2];
     let receiver = if let Some(&x) = args.get(5) {
         capture(b, root, x);
@@ -77,13 +81,39 @@ fn walk<const LATCH: bool>(b: &mut FunctionBuilder, args: &[Value], calls: [Func
     let zero = b.ins().iconst(I32, 0);
     let [total] = counted::<LATCH, _>(b, args[4], [zero], |b, i, [sum]| {
         let owner = receiver.unwrap_or_else(|| b.ins().load(I64, MemFlagsData::trusted(), root, 0));
-        let term = dispatch(b, calls, args[0], owner, i);
+        let term = invoke(b, owner, i);
         let (next, failed) = b.ins().sadd_overflow(sum, term);
         private_overflow(b, failed, if receiver.is_some() { 7 } else { 18 });
         [next]
     });
     // All framed callees have a pending parent. Success reports zero.
     private_return(b, total, 0);
+}
+
+pub(super) fn noise(module: &mut impl Module) -> FuncId {
+    define_control(module, "noise1", [I64, I32], [I64; 2], [], |b, args, []| {
+        let one = b.ins().iconst(I32, 1);
+        let (value, failed) = b.ins().ssub_overflow(args[1], one);
+        private_overflow(b, failed, 0);
+        private_return(b, value, 1);
+    })
+}
+
+pub(super) fn relay(module: &mut impl Module, walk: FuncId) -> FuncId {
+    define_control(
+        module,
+        "relay",
+        [I64, I64, I64, I64, I32, I32],
+        [I64; 2],
+        [walk],
+        |b, args, [walk]| {
+            capture(b, args[2], args[5]);
+            let mut params = args[..5].to_vec();
+            params[3] = b.ins().iadd_imm_s(params[3], 1);
+            let value = private_i32(b, walk, &params);
+            private_return(b, value, 0);
+        },
+    )
 }
 
 pub(super) fn define<const LATCH: bool>(
@@ -108,38 +138,22 @@ pub(super) fn define<const LATCH: bool>(
             },
         )
     });
-    let miss = define_control(module, "noise1", [I64, I32], [I64; 2], [], |b, args, []| {
-        let one = b.ins().iconst(I32, 1);
-        let (value, failed) = b.ins().ssub_overflow(args[1], one);
-        private_overflow(b, failed, 0);
-        private_return(b, value, 1);
-    });
-    let targets = [arms[0], arms[1], miss];
+    let targets = [arms[0], arms[1], noise(module)];
+    let guarded = |b: &mut FunctionBuilder, args: &[Value], calls| {
+        walk::<LATCH>(b, args, |b, owner, i| dispatch(b, calls, args[0], owner, i))
+    };
     // Private framed prefix is context, credit, roots and pending depth.
     let apply = [I64, I64, I64, I64, I32, I32];
-    let local = define_control(module, "local", apply, [I64; 2], targets, walk::<LATCH>);
+    let local = define_control(module, "local", apply, [I64; 2], targets, guarded);
     let walk = define_control(
         module,
         "walk",
         apply[..5].iter().copied(),
         [I64; 2],
         targets,
-        walk::<LATCH>,
+        guarded,
     );
-    let relay = define_control(
-        module,
-        "relay",
-        apply,
-        [I64; 2],
-        [walk],
-        |b, args, [walk]| {
-            capture(b, args[2], args[5]);
-            let mut params = args[..5].to_vec();
-            params[3] = b.ins().iadd_imm_s(params[3], 1);
-            let value = private_i32(b, walk, &params);
-            private_return(b, value, 0);
-        },
-    );
+    let relay = relay(module, walk);
     for (name, target) in [(LOCAL, local), (RELAY, relay)] {
         let id = define_control(
             module,

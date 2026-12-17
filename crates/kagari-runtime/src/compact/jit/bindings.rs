@@ -9,6 +9,7 @@ type Page = [JitLeafBinding; JIT_LEAF_PAGE_SIZE];
 static EMPTY: Page = [JitLeafBinding {
     function: None,
     body: 0,
+    signature: 0,
 }; JIT_LEAF_PAGE_SIZE];
 
 #[derive(Clone, Debug, Default)]
@@ -17,8 +18,8 @@ pub(crate) struct Bindings(Option<Arc<Directory>>);
 #[derive(Clone, Debug)]
 struct Directory {
     count: usize,
-    pages: Box<[Option<Arc<Page>>]>,
-    pointers: Box<[*const JitLeafBinding]>,
+    pages: Vec<Option<Arc<Page>>>,
+    pointers: Vec<*const JitLeafBinding>,
     populated: usize,
 }
 
@@ -35,6 +36,12 @@ impl Bindings {
         self.0.is_none()
     }
 
+    /// Includes the last, always empty slot. A live closure from another
+    /// generation can have a tag beyond this publication's entire directory.
+    pub(crate) fn count(&self) -> usize {
+        self.0.as_ref().map_or(0, |d| d.count)
+    }
+
     /// Borrow the page directory for the lifetime of this publication.
     pub(crate) fn as_ptr(&self) -> *const *const JitLeafBinding {
         self.0.as_ref().map_or(ptr::null(), |d| d.pointers.as_ptr())
@@ -44,27 +51,33 @@ impl Bindings {
     pub(crate) fn table_bytes(&self) -> usize {
         self.0.as_ref().map_or(0, |d| {
             size_of::<Directory>()
-                + size_of_val(&*d.pages)
-                + size_of_val(&*d.pointers)
+                + d.pages.capacity() * size_of::<Option<Arc<Page>>>()
+                + d.pointers.capacity() * size_of::<*const JitLeafBinding>()
                 + d.populated * size_of::<Page>()
         })
     }
 
-    /// Install a stable slot in a private draft. The final slot in `count`
-    /// is reserved for non-script interface targets and stays empty.
+    /// Ordinary slots have a fixed bound including the missing-method
+    /// sentinel. Closure tags extend the private draft only as high as
+    /// the largest published tag plus its sentinel, in any batch order.
     pub(crate) fn set(&mut self, slot: usize, count: usize, value: JitLeafBinding) {
         assert!(slot < count.saturating_sub(1));
         let directory = self.0.get_or_insert_with(|| {
             let len = count.div_ceil(JIT_LEAF_PAGE_SIZE);
             Arc::new(Directory {
                 count,
-                pages: vec![None; len].into_boxed_slice(),
-                pointers: vec![EMPTY.as_ptr(); len].into_boxed_slice(),
+                pages: vec![None; len],
+                pointers: vec![EMPTY.as_ptr(); len],
                 populated: 0,
             })
         });
         let directory = Arc::make_mut(directory);
-        assert_eq!(directory.count, count);
+        if count > directory.count {
+            let len = count.div_ceil(JIT_LEAF_PAGE_SIZE);
+            directory.pages.resize(len, None);
+            directory.pointers.resize(len, EMPTY.as_ptr());
+            directory.count = count;
+        }
         let index = slot / JIT_LEAF_PAGE_SIZE;
         let page = directory.pages[index].get_or_insert_with(|| {
             directory.populated += 1;
@@ -92,6 +105,7 @@ mod tests {
         let export = |body| JitLeafBinding {
             function: Some(leaf),
             body,
+            signature: 0,
         };
         first.set(width - 1, count, export(4));
         let one = first.table_bytes();
@@ -116,5 +130,39 @@ mod tests {
             assert_eq!((*(*new.add(1)).add(1)).body, 9);
             assert!((**new.add(2)).function.is_none());
         }
+    }
+
+    #[test]
+    fn later_tags_can_extend_the_directory_and_fill_a_previous_sentinel() {
+        let mut first = Bindings::default();
+        let export = |signature| JitLeafBinding {
+            function: Some(leaf),
+            body: 5,
+            signature,
+        };
+        let low = JIT_LEAF_PAGE_SIZE - 2;
+        first.set(low, low + 2, export(3));
+        let mut next = first.clone();
+        let high = usize::from(u16::MAX) - 1;
+        next.set(high, high + 2, export(7));
+        next.set(low + 1, low + 3, export(9));
+        assert_eq!(first.count(), low + 2);
+        assert_eq!(next.count(), high + 2);
+        assert!(next.table_bytes() > first.table_bytes() + size_of::<Page>());
+        let entry = |table: &Bindings, tag: usize| {
+            assert!(tag < table.count());
+            // SAFETY: this snapshot pins every page through its sentinel.
+            unsafe {
+                let page = *table.as_ptr().add(tag / JIT_LEAF_PAGE_SIZE);
+                let binding = *page.add(tag % JIT_LEAF_PAGE_SIZE);
+                (binding.function.is_some(), binding.signature)
+            }
+        };
+        assert_eq!(entry(&first, low + 1), (false, 0));
+        assert_eq!(entry(&next, 0), (false, 0));
+        assert_eq!(entry(&next, low), (true, 3));
+        assert_eq!(entry(&next, low + 1), (true, 9));
+        assert_eq!(entry(&next, high), (true, 7));
+        assert_eq!(entry(&next, high + 1), (false, 0));
     }
 }

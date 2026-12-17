@@ -934,8 +934,8 @@ fn forwarded_closure_keeps_its_constructor_after_dispatch_budget() {
 #[test]
 fn surviving_loop_predicts_each_closure_input_separately() {
     let cancel = CancellationToken::default();
-    // Overflow the first callback's group. The loop's single constructor
-    // is still useful, but callers passing a factory result must miss.
+    // The cold input overflows. The hot input still sees its own
+    // two constructors, one of them returned through a factory.
     let mut source = include_str!("../fixtures/embedding/jit/forwarded-loop.kgr").to_owned();
     for i in 1..=8 {
         source.push_str(&format!(
@@ -950,7 +950,16 @@ fn surviving_loop_predicts_each_closure_input_separately() {
     assert_eq!(actor.call(run, (-1, 3)).unwrap(), -2);
     let before = actor.jit_entries();
     assert_eq!(actor.call(extra, ()).unwrap(), 132);
-    assert!(actor.jit_entries() - before >= 12);
+    assert_eq!(
+        actor.jit_entries() - before,
+        counted_entries(1, if EXECUTION_CANCELLATION { 15 } else { 2 })
+    );
+    // Expanding the factory callback no longer grows Scratch for the
+    // distinct, allocating callback. Warm that frame independently.
+    actor.start_backend_observation();
+    assert_eq!(actor.call(run, (12, 2)).unwrap(), 90);
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.jit, counts.interpreted), (14, 0));
     let before = actor.jit_entries();
     assert_eq!(actor.call(run, (12, 3)).unwrap(), 102);
     // Both cold allocations prevent complete expansion. The physical
@@ -977,7 +986,7 @@ fn dynamic_join_uses_incoming_closures_without_excluding_other_callers() {
                 s
             }}
             pub fn run(x: i32) -> i32 {{ walk(|n| n + x, |n| n + 2) }}
-            pub fn other() -> i32 {{ walk(make1(), make2()) }}
+            pub fn other() -> i32 {{ val saved = [make1(), make2()]; walk(saved[0], saved[1]) }}
             {}",
             closure_factories(count - 2)
         );

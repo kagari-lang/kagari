@@ -407,7 +407,8 @@ impl<'a> BodyLowering<'a> {
                     JitInstruction::Dispatch(_) | JitInstruction::Call(_) => {
                         let resolved = selections.next().expect("qualified callback");
                         debug_assert!(match op {
-                            JitInstruction::Dispatch(group) => resolved.0.pc == group.arms[0].pc,
+                            JitInstruction::Dispatch(group) =>
+                                resolved.0.pc == group.call.pc as usize,
                             JitInstruction::Call(site) => resolved.0.pc == site.pc as usize,
                             _ => false,
                         });

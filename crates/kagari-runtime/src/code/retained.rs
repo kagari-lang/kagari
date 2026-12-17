@@ -12,7 +12,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
-    jit::{JitBody, JitEntry, JitInstruction, ScalarTerminator},
+    jit::{JitBody, JitEntry, JitInstruction, LeafExport, ScalarTerminator},
 };
 use std::sync::{Arc, Weak};
 
@@ -73,6 +73,7 @@ impl Retained {
             poll(cancel)?;
             if code.image.entry(wire).and_then(JitEntry::leaf).is_some()
                 && let Some(leaf) = body
+                && matches!(leaf.export_leaf, Some(LeafExport::Slot(_)))
                 && independent(leaf)
             {
                 leaf.export_leaf = None;
@@ -185,6 +186,8 @@ fn ordinary_slots(
                     };
                     calls.push(slot);
                 }
+                // Even an empty arm list can carry a signature ID
+                // meaningful only in the defining image.
                 JitInstruction::Dispatch(_)
                 | JitInstruction::Inline(_)
                 | JitInstruction::Primitive { .. }

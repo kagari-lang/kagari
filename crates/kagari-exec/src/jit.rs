@@ -38,6 +38,22 @@ impl GroupResult {
     }
 }
 
+/// Publication key for an eligible private leaf. Named functions and
+/// methods use the adopted slot directory. Generated closures instead use
+/// a lease-local tag and a nonzero signature ID scoped to this projection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeafExport {
+    Slot(u32),
+    Closure {
+        signature: u32,
+        /// Zero until Runtime leases the body a tag.
+        tag: u16,
+        /// Capture prefixes excluded from the explicit argument banks.
+        refs: u16,
+        scalars: u16,
+    },
+}
+
 /// One projected synchronous body. Every root read requires initialized storage.
 /// In each bank ingress contains captures followed by parameters.
 /// Runtime owns physical roots. Unframed private leaves may keep
@@ -47,9 +63,8 @@ pub struct JitBody {
     /// Declared scalar carriers for a grouped result, even when every
     /// reachable path traps. A scalar, root or unit uses no result group.
     pub group_result: Option<GroupResult>,
-    /// Adopted binding index for a private export, if eligible. Named
-    /// functions use their stable slot. Exact methods follow that prefix.
-    pub export_leaf: Option<u32>,
+    /// A requested export still requires a noncollecting private entry.
+    pub export_leaf: Option<LeafExport>,
     /// A private leaf takes scalar parameter zero as a receiver word
     /// before its managed inputs. The remaining scalar types are unchanged.
     pub scalar_receiver: bool,
@@ -322,7 +337,7 @@ pub enum JitInstruction {
     Direct(Box<DirectCall>),
     /// A bounded group of exact-signature generated bodies. Dispatch
     /// requires a live closure in the current image on every execution.
-    Dispatch(ClosureDispatch),
+    Dispatch(Box<ClosureDispatch>),
     /// A bounded substitution in the exact image, with its original call on a miss.
     Inline(Box<InlineCall>),
     /// An installed, non-reentrant operation on evaluated arguments.
@@ -655,6 +670,11 @@ impl CallSite {
 /// no value for standalone code if all those callers expand the body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosureDispatch {
+    /// Original operation for replay, even without predicted arms.
+    pub call: CallSite,
+    /// Require this exact projection-local signature on an indirect miss.
+    /// Absent when direct predictions already cover the signature.
+    pub signature: Option<u32>,
     pub arms: Box<[DirectCall]>,
     pub from_input: bool,
 }
@@ -1347,6 +1367,11 @@ pub struct JitVmCtx {
     /// `s % JIT_LEAF_PAGE_SIZE`. Every page pointer must be non-null.
     /// Unpublished slots and the non-script sentinel have no function.
     pub bindings: *const *const JitLeafBinding,
+    /// Independently admitted pages indexed by the live closure tag.
+    /// Only the current image may supply these. A tag outside
+    /// `0..closure_count` or a null directory requires ordinary replay.
+    pub closures: *const *const JitLeafBinding,
+    pub closure_count: usize,
     /// Admitted with bindings. Index by box application to get a row
     /// base in this array. Subtract a nonzero ancestor position from
     /// that base to load its row base. Adding the method ordinal to
@@ -1376,6 +1401,8 @@ impl JitVmCtx {
             return_pc: usize::MAX,
             trap_origin: 0,
             bindings: ptr::null(),
+            closures: ptr::null(),
+            closure_count: 0,
             method_rows: ptr::null(),
             capacity: JitCapacity::INACTIVE,
             no_host_handles: 0,
@@ -1430,7 +1457,11 @@ pub struct JitCode {
 /// The host platform register convention takes the context, reference
 /// parameters as opaque i64 carriers in bank order, then
 /// scalar parameters in bank order (Unit and Bool i8, Char i32, other
-/// numerics at slot width). With [JitBody::scalar_receiver], pass scalar
+/// numerics at slot width). For [LeafExport::Closure], insert the two
+/// capture bank pointers (roots, scalars) immediately after the context.
+/// Only explicit arguments follow. Borrow these banks for this call only,
+/// reading a prefix only when its declared length is nonzero.
+/// With [JitBody::scalar_receiver], pass scalar
 /// zero as an i64 carrier before the references. A reference receiver
 /// already occupies that position. Only a body with [JitBody::group_result]
 /// takes a final pointer after all ordinary parameters. The caller lends
@@ -1450,13 +1481,15 @@ pub type JitLeafFn = unsafe extern "C" fn();
 pub const JIT_LEAF_PAGE_SIZE: usize = 64;
 const _: () = assert!(JIT_LEAF_PAGE_SIZE.is_power_of_two());
 
-/// One selected ordinary target. A missing entry preserves the original
+/// One selected private target. A missing entry preserves the original
 /// call. The dense body index names the adopted image for trap reporting.
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
 pub struct JitLeafBinding {
     pub function: Option<JitLeafFn>,
     pub body: u32,
+    /// Zero in the slot directory. Compare before entering a closure.
+    pub signature: u32,
 }
 
 /// One exact body. Only the current binding may assume that ordinary

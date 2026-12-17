@@ -264,7 +264,7 @@ fn exposed_homes(
 fn transfer_pc(op: &JitInstruction) -> Option<u32> {
     Some(match op {
         JitInstruction::Direct(site) => site.pc as u32,
-        JitInstruction::Dispatch(group) => group.arms[0].pc as u32,
+        JitInstruction::Dispatch(group) => group.call.pc,
         JitInstruction::Call(site) => site.pc,
         JitInstruction::Inline(site) => site.pc,
         JitInstruction::Allocate(plan) => plan.site.pc,

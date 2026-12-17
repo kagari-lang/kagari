@@ -44,16 +44,17 @@ impl BodyLowering<'_> {
         &mut self,
         site: &DirectCall,
         body: &JitBody,
+        implicit: usize,
         captures: &[ir::Value],
         mut bind: impl FnMut(ValueType, ir::Value) -> Result<(), BackendCompileError>,
     ) -> Result<(), BackendCompileError> {
         let operands = self.arguments(site.args.scalars)?;
-        if captures.len() + operands.len() != body.param_count {
+        if implicit + captures.len() + operands.len() != body.param_count {
             return Err(internal_error("inconsistent direct scalar arity"));
         }
         let params = body
             .slots
-            .get(..body.param_count)
+            .get(implicit..body.param_count)
             .ok_or_else(|| internal_error("invalid direct scalar parameters"))?;
         let (prefix, users) = params.split_at(captures.len());
         for (&ty, &bits) in prefix.iter().zip(captures) {

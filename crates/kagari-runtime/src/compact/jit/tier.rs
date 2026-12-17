@@ -170,7 +170,7 @@ struct Snapshot {
 impl Snapshot {
     fn table_bytes(&self) -> usize {
         self.indexed_bytes
-            .saturating_add(self.exports.as_ref().map_or(0, |e| e.leaves.table_bytes()))
+            .saturating_add(self.exports.as_deref().map_or(0, Exports::table_bytes))
     }
 }
 

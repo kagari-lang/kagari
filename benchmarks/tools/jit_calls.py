@@ -76,6 +76,34 @@ def modes(worker, artifact, name, n, total, calls, expanded):
                   observed=calls, expected=expected)
 
 
+def dynamic_source(count, route):
+    # Every caller supplies a different constructor to the same formal.
+    # A factory also hides the selected constructor from region expansion.
+    loop = """use core::cmp::PartialOrd;
+fn walk(n: i32, f: fn(i32) -> i32) -> i32 {
+    var i = 0;
+    var total = 0;
+    while i < n {
+        total += f(i);
+        i += 1;
+    }
+    total
+}
+"""
+    others = "".join(
+        f"pub fn extra{k}(n: i32) -> i32 {{ walk(n, |i| i - {k}) }}\n"
+        for k in range(1, count)
+    )
+    body = """fn apply(n: i32, x: i32) -> i32 { walk(n, |i| i + x) }
+pub fn run(n: i32) -> i32 { apply(n, 1) }
+"""
+    if route == "factory":
+        body = """fn getter(x: i32) -> fn(i32) -> i32 { |i| i + x }
+pub fn run(n: i32) -> i32 { walk(n, getter(1)) }
+"""
+    return loop + (body + others if route == "early" else others + body)
+
+
 def pressure_source(width):
     # The same six checked operations straddle the old 32-definition
     # budget at 26/27 parameters. Keep the last two operands live.
@@ -134,6 +162,12 @@ def main():
             # and scoring method retain a physical call each iteration.
             expanded = {"forwarded": 2, "chosen": 2, "writer": N, "scoring": N}.get(name, 0)
             modes(worker, artifact, name, N, total, calls, expanded)
+
+        for count, route in ((8, "early"), (9, "early"), (90, "late"), (9, "factory")):
+            source = base / f"{route}{count}.kgr"
+            source.write_text(dynamic_source(count, route), encoding="utf-8")
+            artifact = compile_source(worker, source, base)
+            modes(worker, artifact, "run", N, TOTAL, N + 2, N + 1 if route == "factory" else 1)
 
         for width in (26, 27):
             source = base / f"pressure{width}.kgr"

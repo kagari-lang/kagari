@@ -7,7 +7,7 @@ use std::{fmt, sync::Arc};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     ids::FunctionRef,
-    jit::{JitBody, JitImage, JitLeafBinding},
+    jit::{JitBody, JitImage, JitLeafBinding, LeafExport},
 };
 use thiserror::Error;
 
@@ -105,7 +105,16 @@ pub(crate) struct PublishedJit {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Exports {
     pub(crate) leaves: bindings::Bindings,
+    pub(crate) closures: bindings::Bindings,
     pub(crate) peak: usize,
+}
+
+impl Exports {
+    fn table_bytes(&self) -> usize {
+        self.leaves
+            .table_bytes()
+            .saturating_add(self.closures.table_bytes())
+    }
 }
 
 impl PublishedJit {
@@ -141,16 +150,25 @@ impl PublishedJit {
             };
             let body = body.as_ref().ok_or_else(invalid)?;
             if let Some((function, stack)) = entry.leaf() {
-                let slot = body.export_leaf.ok_or_else(invalid)?;
-                if slot as usize >= bodies.len() {
-                    return Err(invalid());
-                }
-                exports.leaves.set(
-                    slot as usize,
-                    bodies.len() + 1,
+                let (bindings, slot, count, signature) = match body.export_leaf {
+                    Some(LeafExport::Slot(slot)) if (slot as usize) < bodies.len() => {
+                        (&mut exports.leaves, slot as usize, bodies.len() + 1, 0)
+                    }
+                    Some(LeafExport::Closure { tag, signature, .. })
+                        if tag != 0 && tag != u16::MAX && signature != 0 =>
+                    {
+                        let slot = usize::from(tag);
+                        (&mut exports.closures, slot, slot + 2, signature)
+                    }
+                    _ => return Err(invalid()),
+                };
+                bindings.set(
+                    slot,
+                    count,
                     JitLeafBinding {
                         function: Some(function),
                         body: wire as u32,
+                        signature,
                     },
                 );
                 exports.peak = exports.peak.max(stack);

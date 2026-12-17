@@ -15,7 +15,7 @@ use kagari_exec::{
     declarations::{FnDecl, TraitDef, callable::CallableImplementation},
     exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper},
     ids::FunctionRef,
-    jit::{JIT_STATUS_TAIL, JitBody, JitEntry, JitEntryFn, JitImage, JitVmCtx},
+    jit::{JIT_STATUS_TAIL, JitBody, JitEntry, JitEntryFn, JitImage, JitVmCtx, LeafExport},
     updates::BodyClassification,
 };
 use kagari_types::{
@@ -414,7 +414,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
             current: JitBody {
                 scalar_receiver: false,
                 group_result: None,
-                export_leaf: Some(0),
+                export_leaf: Some(LeafExport::Slot(0)),
                 ..expected(&replacement, CURRENT_CALLER)
             },
             current_stack_bytes,

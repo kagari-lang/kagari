@@ -72,7 +72,7 @@ impl<'a> Flow<'a> {
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
         let mut values = Vec::with_capacity(body.ssa.homes.len());
-        lower.bind_scalars(site, body, captures, |ty, value| {
+        lower.bind_scalars(site, body, 0, captures, |ty, value| {
             let index = values.len();
             let Some(&Home::Scalar(home)) = body.ssa.homes.get(index) else {
                 return Err(internal_error("missing expanded scalar input"));

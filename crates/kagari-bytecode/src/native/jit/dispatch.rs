@@ -11,15 +11,27 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     ids::FunctionRef,
-    jit::{CallSite, CallTarget, ClosureDispatch, ConstructorKind, Home, JitBody, JitInstruction},
+    jit::{
+        CallSite, CallTarget, ClosureDispatch, ConstructorKind, Home, JitBody, JitInstruction,
+        JitSlot, LeafExport, ScalarTerminator,
+    },
 };
 use kagari_types::ty::{Ty, TyKind};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 type Signature<'a> = (&'a [Ty], &'a Ty);
-// Some(value) predicts one definition. None preserves incoming predictions
-// for opaque local loads where the original SSA input is no longer known.
-type Definition<'a> = (usize, Signature<'a>, Option<u32>);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Origin {
+    Value(u32),
+    // Join all returns once per body, independent of caller count.
+    Result,
+    // Preserve incoming predictions for opaque local loads where
+    // the original SSA input is no longer known.
+    Opaque,
+}
+
+type Definition<'a> = (usize, Signature<'a>, Origin);
 type Incoming<'a> = HashMap<Definition<'a>, Vec<u32>>;
 
 fn signature(ty: &Ty) -> Option<Signature<'_>> {
@@ -57,10 +69,10 @@ impl<'a> Predictions<'a> {
         while let Some((src, id)) = self.work.pop_front() {
             check(cancel)?;
             let (index, key, value) = src;
-            if let Some(input) = value {
+            if let Origin::Value(input) = value {
                 let body = image[index].as_ref().expect("projected use");
                 if (input as usize) < body.param_count + body.ref_count {
-                    self.offer((index, key, None), id);
+                    self.offer((index, key, Origin::Opaque), id);
                 }
             }
             if let Some(consumers) = edges.get(&src) {
@@ -109,7 +121,7 @@ fn incoming_targets<'a>(
                     sources.insert(dst);
                     for &src in inputs {
                         check(cancel)?;
-                        uses.push((src, (index, key, Some(dst))));
+                        uses.push((src, (index, key, Origin::Value(dst))));
                     }
                 }
             }
@@ -125,19 +137,28 @@ fn incoming_targets<'a>(
                     let key = (ty.params.as_slice(), &ty.result);
                     if requested.contains(&key) && program.closure_entry(id).is_some() {
                         sources.insert(site.dst);
-                        predictions.offer((index, key, Some(site.dst)), id.index() as u32);
+                        predictions.offer((index, key, Origin::Value(site.dst)), id.index() as u32);
                     }
                 }
                 JitInstruction::CopyRoot { dst, src } => {
                     if let Some(key) = relevant(*dst) {
                         sources.insert(*dst);
-                        uses.push((*src, (index, key, Some(*dst))));
+                        uses.push((*src, (index, key, Origin::Value(*dst))));
                     }
                 }
                 JitInstruction::Direct(site) => {
                     let Some(Some(child)) = image.get(site.target) else {
                         continue;
                     };
+                    if let JitSlot::Root(dst) = site.result
+                        && let Some(key) = relevant(dst)
+                    {
+                        sources.insert(dst);
+                        edges
+                            .entry((site.target, key, Origin::Result))
+                            .or_default()
+                            .push((index, key, Origin::Value(dst)));
+                    }
                     for (input, arg) in site.forwarded_roots(body, child) {
                         check(cancel)?;
                         let slot = input as usize - child.param_count;
@@ -147,11 +168,22 @@ fn incoming_targets<'a>(
                             .refs[slot]
                             .semantic_type();
                         if let Some(key) = signature(ty).filter(|key| requested.contains(key)) {
-                            uses.push((arg, (site.target, key, Some(input))));
+                            uses.push((arg, (site.target, key, Origin::Value(input))));
                         }
                     }
                 }
                 _ => {}
+            }
+        }
+        for block in &body.blocks {
+            check(cancel)?;
+            if let ScalarTerminator::Return {
+                value: JitSlot::Root(src),
+                ..
+            } = block.terminator
+                && let Some(key) = relevant(src)
+            {
+                uses.push((src, (index, key, Origin::Result)));
             }
         }
         // A heap load has no SSA edge to the earlier store. Keep the
@@ -161,10 +193,12 @@ fn incoming_targets<'a>(
         for (src, to) in uses.drain(..) {
             check(cancel)?;
             let tracked = (src as usize) < inputs || sources.contains(&src);
-            edges
-                .entry((index, to.1, tracked.then_some(src)))
-                .or_default()
-                .push(to);
+            let origin = if tracked {
+                Origin::Value(src)
+            } else {
+                Origin::Opaque
+            };
+            edges.entry((index, to.1, origin)).or_default().push(to);
         }
     }
     predictions.propagate(image, edges, cancel)
@@ -186,6 +220,66 @@ fn receiver<'a>(
     };
     let ty = function.refs[usize::from(slot)].semantic_type();
     Some((*call, receiver, signature(ty)?))
+}
+
+// All closure calls use the managed signature. Match the verified
+// explicit bank lengths as well, independently of the hidden prefix.
+// IDs belong to this projection, never to the persistent signature or
+// the set of (possibly truncated) predictions.
+type Exports<'a> = HashMap<(Signature<'a>, usize, usize), u32>;
+
+fn request<'a>(exports: &mut Exports<'a>, key: Signature<'a>, call: CallSite) -> Option<u32> {
+    if matches!(call.result, JitSlot::Group(..)) {
+        return None;
+    }
+    let next = u32::try_from(exports.len()).ok()?.checked_add(1)?;
+    let shape = (
+        key,
+        usize::from(call.args.roots),
+        usize::from(call.args.scalars.count),
+    );
+    Some(*exports.entry(shape).or_insert(next))
+}
+
+fn mark_exports(
+    program: &VerifiedCompactProgram,
+    image: &mut [Option<JitBody>],
+    exports: Exports<'_>,
+    cancel: &CancellationToken,
+) -> Result<(), ProjectionError> {
+    if exports.is_empty() {
+        return Ok(());
+    }
+    // Iterate every generated declaration, including those beyond the
+    // overflow witness. Selection by a lease tag must never be truncated
+    // to a prefix of declaration order.
+    for (wire, (function, body)) in program.program().functions.iter().zip(image).enumerate() {
+        check(cancel)?;
+        let Some(body) = body else { continue };
+        let Some(entry) = program.closure_entry(FunctionRef::new(wire)) else {
+            continue;
+        };
+        if body.group_result.is_some() || body.scalar_receiver {
+            continue;
+        }
+        let (refs, scalars) = entry.capture_counts();
+        let key = (
+            function.signature.params.as_slice(),
+            &function.signature.result,
+        );
+        let shape = (key, body.ref_count - refs, body.param_count - scalars);
+        if let Some(&signature) = exports.get(&shape)
+            && let (Ok(refs), Ok(scalars)) = (refs.try_into(), scalars.try_into())
+        {
+            body.export_leaf = Some(LeafExport::Closure {
+                signature,
+                tag: 0,
+                refs,
+                scalars,
+            });
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn specialize(
@@ -234,6 +328,7 @@ pub(super) fn specialize(
     } else {
         incoming_targets(program, image, &requested, cancel)?
     };
+    let mut exports = Exports::new();
     for (index, pressure) in callers {
         check(cancel)?;
         let body = image[index].as_mut().expect("projected closure caller");
@@ -248,36 +343,44 @@ pub(super) fn specialize(
             let Some(mut ids) = targets.closures.get(&key) else {
                 continue;
             };
+            let candidates = ids.len();
             let mut from_input = false;
             if pressure {
                 let formal = (value as usize) < body.param_count + body.ref_count;
-                if let Some(group) = incoming.get(&(index, key, Some(value))) {
+                if let Some(group) = incoming.get(&(index, key, Origin::Value(value))) {
                     from_input = formal;
                     ids = group;
-                } else if !formal && let Some(group) = incoming.get(&(index, key, None)) {
+                } else if !formal && let Some(group) = incoming.get(&(index, key, Origin::Opaque)) {
                     ids = group;
                 }
             }
-            if ids.len() > remaining {
-                continue;
-            }
-            let mut group: Vec<_> = ids
-                .iter()
-                .filter_map(|&target| direct_call(program, locals, call, Some(target)))
-                .collect();
-            if !group.is_empty() {
+            let mut group: Vec<_> = if ids.len() <= remaining {
+                ids.iter()
+                    .filter_map(|&target| direct_call(program, locals, call, Some(target)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let signature = if group.len() < candidates {
+                request(&mut exports, key, call)
+            } else {
+                None
+            };
+            if !group.is_empty() || signature.is_some() {
                 // Keep the original signature order when narrowing a set.
                 // Block visitation and worklist arrival are not profiles.
                 if pressure {
                     group.sort_unstable_by_key(|site| site.target);
                 }
                 remaining -= group.len();
-                *op = JitInstruction::Dispatch(ClosureDispatch {
+                *op = JitInstruction::Dispatch(Box::new(ClosureDispatch {
+                    call,
+                    signature,
+                    from_input: from_input && !group.is_empty(),
                     arms: group.into_boxed_slice(),
-                    from_input,
-                });
+                }));
             }
         }
     }
-    Ok(())
+    mark_exports(program, image, exports, cancel)
 }

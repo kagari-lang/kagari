@@ -5,7 +5,7 @@ use super::{LinkError, PreparedFunc, StagedProgram, poll};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
-    jit::{JitBody, JitInstruction},
+    jit::{JitBody, JitInstruction, LeafExport},
 };
 use std::sync::{Arc, Mutex};
 
@@ -36,18 +36,29 @@ impl ClosureTags {
         // The unlinked bodies are private. Mark each projected target once,
         // then replace every mark before specialization, even on exhaustion.
         let mut count = 0;
-        for block in projected.iter().flatten().flat_map(|body| &body.blocks) {
+        let mut mark = |wire: usize| {
+            let tag = &mut bodies[wire].closure_tag;
+            if *tag == 0 && projected[wire].is_some() {
+                *tag = 1;
+                count += 1;
+            }
+        };
+        for (wire, body) in projected.iter().enumerate() {
             poll(cancel)?;
-            for op in &block.instructions {
+            let Some(body) = body else { continue };
+            // A residual call can reach a generated target absent from
+            // every guarded arm, including in a later compilation batch.
+            if matches!(body.export_leaf, Some(LeafExport::Closure { .. })) {
+                mark(wire);
+            }
+            for block in &body.blocks {
                 poll(cancel)?;
-                let JitInstruction::Dispatch(group) = op else {
-                    continue;
-                };
-                for site in &group.arms {
-                    let tag = &mut bodies[site.target].closure_tag;
-                    if *tag == 0 && projected[site.target].is_some() {
-                        *tag = 1;
-                        count += 1;
+                for op in &block.instructions {
+                    poll(cancel)?;
+                    if let JitInstruction::Dispatch(group) = op {
+                        for site in &group.arms {
+                            mark(site.target);
+                        }
                     }
                 }
             }

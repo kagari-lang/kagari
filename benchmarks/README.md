@@ -194,6 +194,17 @@ The hand control omits allocation, GC, admission and Runtime publication.
 Use `--check` to verify results, failure positions and machine calls
 without collecting times.
 
+For [indirect closure dispatch](examples/raw_cranelift/dynamic.rs) use
+`dynamic_source(9, "late")` from [the control driver](tools/jit_calls.py).
+Compile and invoke `run 50003 1250175006` as above. Compare both off
+with `raw_cranelift speed --dynamic --latch` and the other raw levels.
+Each iteration reads a live tag, checks machine credit, directory bounds,
+signature and entry, then calls a leaf through a paged binding. Its scalar
+capture follows the reference tail. The raw host supplies pinned storage.
+Cross-page selection, guard failures and both checked overflow positions
+run outside timing. The miss callback models a cold exit only. Use the SDK
+tests for actual publication, managed storage and replay.
+
 For [field reuse across a relay](tests/fixtures/jit-fields.kgr), compile
 that file with the same worker. Use `run 50003 1250875048` and compare
 against `raw_cranelift speed --fields --latch`. The raw worker passes the

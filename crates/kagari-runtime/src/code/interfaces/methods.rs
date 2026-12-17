@@ -4,7 +4,10 @@ use super::{InterfaceLink, InterfaceTables, InterfaceTarget};
 use crate::code::{ActiveSlot, ClosureTarget, LinkError, poll};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{program::CompactModule, verify::VerifiedVTableAbi};
-use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, jit::JitBody};
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
+    jit::{JitBody, LeafExport},
+};
 
 #[derive(Debug, Default)]
 pub(crate) struct MethodTable {
@@ -76,28 +79,31 @@ fn binding(
     next: &mut u32,
 ) -> usize {
     let missing = projected.len();
-    match target {
+    let (wire, slot) = match target {
         InterfaceTarget::Script(ClosureTarget::Named(slot)) => {
             let binding = &active[slot.index()];
             if !binding.uniform_transport {
                 return missing;
             }
-            let wire = binding.body.index();
-            if let Some(body) = &mut projected[wire as usize] {
-                body.export_leaf = Some(slot.index() as u32);
-            }
-            slot.index()
+            (binding.body, Some(slot.index() as u32))
         }
-        InterfaceTarget::Script(ClosureTarget::Exact(body)) => {
-            let Some(body) = &mut projected[body.index() as usize] else {
-                return missing;
-            };
-            *body.export_leaf.get_or_insert_with(|| {
-                let slot = *next;
+        InterfaceTarget::Script(ClosureTarget::Exact(body)) => (body, None),
+        InterfaceTarget::Native(_) => return missing,
+    };
+    let Some(body) = &mut projected[wire.index() as usize] else {
+        return missing;
+    };
+    match body.export_leaf {
+        Some(LeafExport::Slot(index)) => index as usize,
+        Some(LeafExport::Closure { .. }) => missing,
+        None => {
+            let slot = slot.unwrap_or_else(|| {
+                let index = *next;
                 *next += 1;
-                slot
-            }) as usize
+                index
+            });
+            body.export_leaf = Some(LeafExport::Slot(slot));
+            slot as usize
         }
-        InterfaceTarget::Native(_) => missing,
     }
 }

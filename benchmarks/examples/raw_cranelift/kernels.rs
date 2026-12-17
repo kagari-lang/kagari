@@ -5,7 +5,7 @@ mod fields;
 
 use super::{BUCKETS, Cell, Edges, FIELD_HELPERS, Method, PALETTE, READERS, Window, Wrapper};
 use cranelift_codegen::ir::{
-    AbiParam, BlockArg, FuncRef, InstBuilder, MemFlagsData, Signature, TrapCode, Value,
+    AbiParam, BlockArg, FuncRef, Inst, InstBuilder, MemFlagsData, Signature, TrapCode, Value,
     condcodes::IntCC,
     immediates::Ieee64,
     types::{I8, I32, I64},
@@ -742,6 +742,10 @@ pub(super) fn private_return(b: &mut FunctionBuilder, value: Value, pc: i64) {
 // exposes the status directly, without the Runtime fault machinery.
 pub(super) fn private_i32(b: &mut FunctionBuilder, target: FuncRef, args: &[Value]) -> Value {
     let call = b.ins().call(target, args);
+    private_result_i32(b, call)
+}
+
+pub(super) fn private_result_i32(b: &mut FunctionBuilder, call: Inst) -> Value {
     let [bits, control] = *b.inst_results(call) else {
         unreachable!()
     };

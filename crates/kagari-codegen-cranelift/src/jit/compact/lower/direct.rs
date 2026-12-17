@@ -17,9 +17,9 @@ use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     heap,
     jit::{
-        COUNT_PRIVATE_ENTRIES, CallArgs, CallSite, CallTarget, DirectCall, JIT_LEAF_PAGE_SIZE,
-        JitBanks, JitCapacity, JitLeafBinding, JitSlot, JitTrapOrigin, JitVmCtx,
-        origins::Transition,
+        COUNT_PRIVATE_ENTRIES, CallArgs, CallSite, CallTarget, ClosureDispatch, DirectCall,
+        JIT_LEAF_PAGE_SIZE, JitBanks, JitCapacity, JitLeafBinding, JitSlot, JitTrapOrigin,
+        JitVmCtx, origins::Transition,
     },
 };
 use std::{collections::BTreeMap, mem::offset_of};
@@ -63,6 +63,11 @@ enum LeafTarget {
     Bound(ir::Value),
 }
 
+enum LeafPrefix {
+    Ordinary(Option<ir::Value>),
+    Closure(ir::Value),
+}
+
 impl BodyLowering<'_> {
     fn fallback_call(
         &mut self,
@@ -77,7 +82,7 @@ impl BodyLowering<'_> {
         // The evaluated operands carry the stable slot's signature even
         // when this compilation does not contain the selected body.
         let miss = self.miss_block();
-        let table = self.binding_table(miss)?;
+        let table = self.binding_table(offset_of!(JitVmCtx, bindings), miss)?;
         // Fold both offsets here, including when CLIF optimization is off.
         let page_offset = (slot.index() / JIT_LEAF_PAGE_SIZE) * size_of::<usize>();
         let address = self.builder.ins().iadd_imm_u(table, page_offset as i64);
@@ -103,7 +108,7 @@ impl BodyLowering<'_> {
                 args,
             },
             binding,
-            receiver,
+            LeafPrefix::Ordinary(receiver),
             miss,
         )?;
         self.recover(miss, replay)
@@ -141,20 +146,24 @@ impl BodyLowering<'_> {
                 args: site.args,
             },
             binding,
-            Some(receiver),
+            LeafPrefix::Ordinary(Some(receiver)),
             miss,
         )?;
         self.recover(miss, replay)
     }
 
-    // Runtime admits both tables together and pins every selected
-    // leaf for this invocation. A nested caller spends its remaining credit.
-    fn binding_table(&mut self, miss: ir::Block) -> Result<ir::Value, BackendCompileError> {
+    // The slot and lease directories are independent. Runtime pins each
+    // selected leaf. A nested caller spends its remaining credit.
+    fn binding_table(
+        &mut self,
+        offset: usize,
+        miss: ir::Block,
+    ) -> Result<ir::Value, BackendCompileError> {
         let table = self.builder.ins().load(
             self.pointer,
             MemFlagsData::trusted().with_readonly(),
             self.vmctx,
-            offset_of!(JitVmCtx, bindings) as i32,
+            offset as i32,
         );
         self.require(table, miss);
         let credit = self.calls.credit()?;
@@ -186,7 +195,7 @@ impl BodyLowering<'_> {
         ordinal: u32,
         miss: ir::Block,
     ) -> Result<ir::Value, BackendCompileError> {
-        let table = self.binding_table(miss)?;
+        let table = self.binding_table(offset_of!(JitVmCtx, bindings), miss)?;
         let flags = MemFlagsData::trusted().with_readonly();
         let rows = self.builder.ins().load(
             self.pointer,
@@ -213,6 +222,42 @@ impl BodyLowering<'_> {
             base = word(base, -i64::from(ancestor));
         }
         let slot = word(base, i64::from(ordinal));
+        Ok(self.indexed_binding(table, slot))
+    }
+
+    fn closure_binding(
+        &mut self,
+        tag: ir::Value,
+        signature: u32,
+        miss: ir::Block,
+    ) -> Result<ir::Value, BackendCompileError> {
+        if signature == 0 {
+            return Err(internal_error("invalid closure signature"));
+        }
+        let table = self.binding_table(offset_of!(JitVmCtx, closures), miss)?;
+        let slot = self.builder.ins().uextend(self.pointer, tag);
+        let count = self.header_word(self.vmctx, offset_of!(JitVmCtx, closure_count));
+        let valid = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, slot, count);
+        self.require(valid, miss);
+        let binding = self.indexed_binding(table, slot);
+        let actual = self.builder.ins().load(
+            types::I32,
+            MemFlagsData::trusted().with_readonly(),
+            binding,
+            offset_of!(JitLeafBinding, signature) as i32,
+        );
+        let same = self
+            .builder
+            .ins()
+            .icmp_imm_u(IntCC::Equal, actual, i64::from(signature));
+        self.require(same, miss);
+        Ok(binding)
+    }
+
+    fn indexed_binding(&mut self, table: ir::Value, slot: ir::Value) -> ir::Value {
         let index = self
             .builder
             .ins()
@@ -231,14 +276,14 @@ impl BodyLowering<'_> {
             .builder
             .ins()
             .imul_imm_u(within, size_of::<JitLeafBinding>() as i64);
-        Ok(self.builder.ins().iadd(page, offset))
+        self.builder.ins().iadd(page, offset)
     }
 
     fn bound_leaf(
         &mut self,
         site: LeafCall,
         binding: ir::Value,
-        receiver: Option<ir::Value>,
+        prefix: LeafPrefix,
         miss: ir::Block,
     ) -> Result<(), BackendCompileError> {
         let function = self.builder.ins().load(
@@ -248,13 +293,30 @@ impl BodyLowering<'_> {
             offset_of!(JitLeafBinding, function) as i32,
         );
         self.require(function, miss);
-        let mut signature = abi::core_signature(
-            self.module,
-            false,
-            usize::from(site.args.roots) + usize::from(receiver.is_some()),
-        );
         let mut inputs = vec![self.vmctx];
-        inputs.extend(receiver);
+        let closure = matches!(prefix, LeafPrefix::Closure(_));
+        let mut refs = usize::from(site.args.roots);
+        match prefix {
+            LeafPrefix::Ordinary(receiver) => {
+                refs += usize::from(receiver.is_some());
+                inputs.extend(receiver);
+            }
+            LeafPrefix::Closure(owner) => {
+                // Only a checked, non-collecting leaf can borrow these
+                // addresses. The live object's prefix counts govern layout.
+                let count = self.builder.ins().uload16(
+                    self.pointer,
+                    MemFlagsData::trusted(),
+                    owner,
+                    heap::AUX as i32,
+                );
+                let offset = self.builder.ins().ishl_imm_u(count, 3);
+                let roots = self.builder.ins().iadd_imm_u(owner, heap::HEADER as i64);
+                let scalars = self.builder.ins().iadd(roots, offset);
+                inputs.extend([roots, scalars]);
+            }
+        }
+        let mut signature = abi::core_signature(self.module, false, closure, refs);
         self.root_arguments(site.args, &mut inputs)?;
         for operand in self.arguments(site.args.scalars)? {
             check_cancel(self.cancel)?;
@@ -291,18 +353,23 @@ impl BodyLowering<'_> {
 
     pub(super) fn dispatch(
         &mut self,
-        group: &[DirectCall],
+        group: &ClosureDispatch,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        let first = group
-            .first()
-            .ok_or_else(|| internal_error("empty closure dispatch"))?;
-        let inputs = first
-            .captures
-            .ok_or_else(|| internal_error("missing closure receiver"))?;
-        if !group.iter().any(|site| self.plan.route(site).is_some()) {
-            self.prepare_outgoing()?;
-            return self.fallback_call(first, cancel);
+        let call = group.call;
+        let CallTarget::Closure(source) = call.target else {
+            return Err(internal_error("missing closure receiver"));
+        };
+        let indirect = group
+            .signature
+            .filter(|_| self.plan.direct_heap && !EXECUTION_CANCELLATION);
+        if indirect.is_none()
+            && !group
+                .arms
+                .iter()
+                .any(|site| self.plan.route(site).is_some())
+        {
+            return self.ordinary_call(call, cancel);
         }
         let miss = self.builder.create_block();
         let done = self.builder.create_block();
@@ -310,7 +377,7 @@ impl BodyLowering<'_> {
         // A verified callable is a live object. Its weak entry pins
         // the lease. Expanded arms already have a current binding.
         // Machine arms check active capacity before transferring.
-        let receiver = self.load_root(inputs.receiver)?;
+        let receiver = self.load_root(source)?;
         // Compare every candidate against the same zero-extended tag.
         // Narrow CLIF operands can require a fresh mask at each compare.
         let actual = self.builder.ins().uload16(
@@ -320,16 +387,22 @@ impl BodyLowering<'_> {
             heap::TAG as i32,
         );
         let mut returned = None;
-        for site in group {
+        for site in &group.arms {
             let Some(route) = self.plan.route(site) else {
                 continue;
             };
-            if site.result != first.result {
-                return Err(internal_error("mismatched dispatch result"));
+            let Some(captures) = site.captures else {
+                return Err(internal_error("missing dispatch captures"));
+            };
+            if site.result != call.result
+                || site.pc != call.pc as usize
+                || captures.receiver != source
+            {
+                return Err(internal_error("mismatched dispatch arm"));
             }
             let matched = self.builder.create_block();
             let next = self.builder.create_block();
-            let expected = site.captures.expect("planned dispatch arm").dispatch_tag;
+            let expected = captures.dispatch_tag;
             let hit = self
                 .builder
                 .ins()
@@ -352,7 +425,22 @@ impl BodyLowering<'_> {
             }
             self.builder.switch_to_block(next);
         }
-        self.builder.ins().jump(miss, &[]);
+        if let Some(signature) = indirect {
+            let binding = self.closure_binding(actual, signature, miss)?;
+            self.bound_leaf(
+                LeafCall {
+                    pc: call.pc as usize,
+                    result: call.result,
+                    args: call.args,
+                },
+                binding,
+                LeafPrefix::Closure(receiver),
+                miss,
+            )?;
+            self.builder.ins().jump(done, &[]);
+        } else {
+            self.builder.ins().jump(miss, &[]);
+        }
         if let Some(exit) = returned {
             self.builder.switch_to_block(exit);
             let words = *self
@@ -360,12 +448,11 @@ impl BodyLowering<'_> {
                 .block_params(exit)
                 .first_chunk()
                 .expect("child return");
-            self.complete_child(first, words)?;
+            self.complete_child(call.pc as usize, call.result, words)?;
             self.builder.ins().jump(done, &[]);
         }
         self.builder.switch_to_block(miss);
-        self.prepare_outgoing()?;
-        self.fallback_call(first, cancel)?;
+        self.ordinary_call(call, cancel)?;
         self.builder.ins().jump(done, &[]);
         self.builder.switch_to_block(done);
         Ok(())
@@ -387,7 +474,7 @@ impl BodyLowering<'_> {
         let miss = self.miss_block();
         let call = |this: &mut Self| {
             if let Some(words) = this.route(site, route, miss, cancel)? {
-                this.complete_child(site, words)?;
+                this.complete_child(site.pc, site.result, words)?;
             }
             Ok(())
         };
@@ -459,7 +546,7 @@ impl BodyLowering<'_> {
                 .icmp_imm_u(IntCC::Equal, table, i64::from(owner));
             self.require(same, miss);
         }
-        let inputs = self.child_inputs(site, credit, cancel)?;
+        let inputs = self.child_inputs(site, credit, target.environment, cancel)?;
         let call = self.builder.ins().call(function, &inputs);
         self.mark_call(call, Transition::Private(site.pc as u32));
         let [bits, terminal] = *self
@@ -572,7 +659,8 @@ impl BodyLowering<'_> {
 
     fn complete_child(
         &mut self,
-        site: &DirectCall,
+        pc: usize,
+        result: JitSlot,
         [bits, terminal]: [ir::Value; 2],
     ) -> Result<(), BackendCompileError> {
         let ordinary = self.builder.create_block();
@@ -586,26 +674,26 @@ impl BodyLowering<'_> {
         let terminal = abi::runtime_control(&mut self.builder, terminal);
         // Published references are read from their original rooted source.
         // On failure all result types can carry an expanded trap origin.
-        let reply = if matches!(site.result, JitSlot::Scalar(_)) {
+        let reply = if matches!(result, JitSlot::Scalar(_)) {
             bits
         } else {
             // Private machine edges run on 64-bit targets only. finish
             // borrows this address synchronously, on success alone.
-            let success = if matches!(site.result, JitSlot::Group(..)) {
-                self.result_address(site.result)
+            let success = if matches!(result, JitSlot::Group(..)) {
+                self.result_address(result)
             } else {
                 self.builder.ins().iconst(types::I64, 0)
             };
             let failed = abi::high_word(&mut self.builder, terminal);
             self.builder.ins().select(failed, bits, success)
         };
-        self.finish_child(site.pc, terminal, reply)?;
+        self.finish_child(pc, terminal, reply)?;
         let completed = self.builder.create_block();
         self.builder.ins().jump(completed, &[]);
 
         self.builder.switch_to_block(ordinary);
         // Only this edge guarantees the caller root base is still live.
-        self.commit_machine_root(site.result, bits)?;
+        self.commit_machine_root(result, bits)?;
         // A core can defer the entire suffix until a stateful transfer
         // or its C adapter. A standalone entry has no adapter.
         if !self.private_outgoing {
@@ -613,7 +701,7 @@ impl BodyLowering<'_> {
         }
         self.builder.ins().jump(completed, &[]);
         self.builder.switch_to_block(completed);
-        self.commit_machine_scalars(site.result, bits)
+        self.commit_machine_scalars(result, bits)
     }
 
     fn count_child(&mut self) {
@@ -631,19 +719,43 @@ impl BodyLowering<'_> {
         &mut self,
         site: &DirectCall,
         credit: Option<ir::Value>,
+        environment: Option<abi::Environment>,
         cancel: &CancellationToken,
     ) -> Result<Vec<ir::Value>, BackendCompileError> {
-        let captures = self.captures(site.captures)?;
+        let captures = if environment.is_some() {
+            Default::default()
+        } else {
+            self.captures(site.captures)?
+        };
         let body = self
             .bodies
             .get(site.target)
             .and_then(Option::as_ref)
             .ok_or_else(|| internal_error("unknown direct target"))?;
-        if captures.refs.len() + usize::from(site.args.roots) != body.ref_count {
+        let implicit = environment.unwrap_or_default();
+        if implicit.refs + captures.refs.len() + usize::from(site.args.roots) != body.ref_count {
             return Err(internal_error("inconsistent direct root arity"));
         }
         self.flow.check_group(site.result, body.group_result)?;
-        let mut inputs = abi::inputs(body, self.vmctx, credit);
+        let mut inputs = abi::inputs(body, self.vmctx, credit, environment);
+        if let Some(env) = environment {
+            let source = site
+                .captures
+                .ok_or_else(|| internal_error("missing closure environment"))?;
+            if credit.is_some()
+                || env.refs != usize::from(source.refs)
+                || env.scalars != usize::from(source.scalars)
+            {
+                return Err(internal_error("inconsistent direct closure environment"));
+            }
+            let owner = self.load_root(source.receiver)?;
+            let roots = self
+                .builder
+                .ins()
+                .iadd_imm_u(owner, i64::from(heap::HEADER));
+            let scalars = self.builder.ins().iadd_imm_u(roots, (env.refs * 8) as i64);
+            inputs.extend([roots, scalars]);
+        }
         if credit.is_some() {
             self.publish_roots(site.pc)?;
             let roots = self.roots();
@@ -662,10 +774,16 @@ impl BodyLowering<'_> {
             inputs.extend(captures.refs);
             self.root_arguments(site.args, &mut inputs)?;
         }
-        self.bind_scalars(site, body, &captures.scalars, |_, value| {
-            inputs.push(value);
-            Ok(())
-        })?;
+        self.bind_scalars(
+            site,
+            body,
+            implicit.scalars,
+            &captures.scalars,
+            |_, value| {
+                inputs.push(value);
+                Ok(())
+            },
+        )?;
         if credit.is_none() && body.scalar_receiver {
             let first = 1 + body.ref_count;
             inputs[first] = self.pack_scalar(body.slots[0], inputs[first]);
