@@ -6660,6 +6660,10 @@ concurrent builds or tracing. Keep historical Windows results separate.
    individual blocks measured above. Apply the [shared allocation review](#deferred-review-of-shared-small-allocations)
    before changing constructors. Keep W3's production settings until
    matched evidence justifies a change. W6 remains an NA07 study.
+9. **P2 — [resource limits and large programs](#na05-resource-limits-and-large-programs).**
+   Close shared admission and diagnostics under C, then check scale and
+   ordinary workloads under E. Keep the current layout correction first.
+   Complete this work before large standard-library or project expansion.
 
 Run [NA06 regression checks](#na06-llvm-integration) on affected shared
 contracts. Track unavailable platform checks at their owner. LA owns
@@ -6668,6 +6672,184 @@ The order above schedules work across plans. VL1–VL4 retain their own
 exits and combined NA09 acceptance. The [scorecard](#scorecard) governs
 NA07 synchronous and NA09 final results. Keep the tiered Host budget and
 CLI follow-up separate from eager JIT attribution.
+
+#### NA05 resource limits and large programs
+
+**Proposed, 2026-12-17.** Preserve Compact and complete verification.
+Separate what an encoding can address, what a host admits, what a
+compiler may spend improving a body and what an actor may consume.
+Keep the existing defaults during migration. No larger preset, public
+API or change to a specified hard bound is approved by this design.
+
+Consider a root and dependency contributing 600,000 and 500,000 Compact
+words. Even if each fits its package limit, their 1,100,000 words exceed
+today's graph allowance. Splitting files again cannot help. With a
+larger authorized graph allowance and all other checks satisfied, both
+KBC and KAPP should load and run. If one body exceeds only the optional
+JIT budget, its callers and unrelated hot bodies still qualify for JIT.
+
+##### Ownership and accounting
+
+| Owner | Current constraint and planned boundary |
+| --- | --- |
+| [Compact encoding](../crates/kagari-bytecode/src/word.rs) | Keep 65,535 combined local and outgoing slots per bank, signed 32-bit long branches, the current single-body word bound and 24-bit direct targets. Check counts separately from maximum indices. The 4,096 [signature parameter check](../crates/kagari-bytecode/src/wire/function.rs) shares a nested-list policy. Keep it until its consumers are audited. |
+| [Compiler](../crates/kagari-compiler/src/source/lower/instances.rs) | Default 1,024 generic instances and 1,000,000 generated MIR instructions. Keep source bytes, type traversal, layout demands, emitted products and optimization work distinct. Preserve [scheduler](../crates/kagari-compiler/src/source/program/scheduler.rs) module-local and deterministic prefix accounting, including bridges, retained demands and duplicate requests. |
+| [Artifact](../crates/kagari-bytecode/src/artifact.rs) and [wire](../crates/kagari-bytecode/src/wire/bounds.rs) | Today 64 MiB of explicit inputs combined, 1,024 dependencies, 1,024 modules, 65,536 functions, 1,000,000 Compact words, 1,000,000 aggregate Compact records and 4,096 entries for many nested lists. Separate physical file bytes, expanded data, canonical bytes, identities, retained source and paired compilation units. |
+| [Verification](../crates/kagari-bytecode/src/verify.rs) | One graph currently gets 1,000,000 words, 32,000,000 work units, 2,000,000 expanded operands and 64 MiB of park metadata. Size these independently. Preserve local flow, liveness and origin scratch bounds. Park masks retained by the product are distinct from temporary dataflow state. |
+| [Update evidence](../crates/kagari-exec/src/updates/limits.rs) | One operation covers candidate and retained obligations. Keep bytes, records, edges, visits, nested lengths and unique applications bounded. A higher function limit alone leaves the 65,536 application and 1,000,000 visit ceilings in place. |
+| [JIT](#na05-p0-tiered-jit-publication) and [Runtime](../crates/kagari-runtime/src/vm.rs) | Reuse tier scheduling and code ownership. Keep existing actor stack, heap, native stack, conversion, cancellation and cleanup contracts independent of program size. No execution charging or new per-instruction policy checks. |
+
+**Authority.** Resolve one immutable policy per operation at the trusted
+Engine or loader boundary. A proposed Rust `ProgramLimits` groups typed
+compiler, artifact, verification, update and JIT settings. Supply each
+owner only its slice and shared structural limits. Keep actor
+`RuntimeLimits` and conversion settings at their existing owners.
+Use the same resolver for Rust embedding, CLI and project requests.
+Host defaults or an explicitly trusted override establish the ceiling.
+Intersect project and request restrictions with that ceiling and
+applicable format and platform bounds. Preserve the winning source for
+diagnostics. A project cannot select a more permissive host profile.
+Reject invalid units, overflow and unrepresentable settings. Missing
+means inherit, zero grants zero where meaningful. Artifacts, dependency
+metadata and caches have no authority to raise limits.
+
+Consider Sandbox for untrusted inputs, Embedded for small memory budgets,
+Desktop for ordinary applications and Server for larger workloads.
+Presets supply values to the same rules. Calibrate them with measurements
+before choosing defaults. The [artifact](spec/artifacts.md) and
+[publication](spec/module-activation.md) specifications currently impose
+hard ceilings. Keep them and the [MIR validation contract](spec/bytecode.md)
+in force. Review public configuration and any proposed relaxation with
+the user before cutover. Update the owning specifications, SDK and CLI
+together with an approved change. No new KBC policy fields are needed.
+
+**Scope and lifetime.** Distinguish three accounting rules.
+
+- **Product counts.** Derive checked function, module, package and
+  linked-program totals for words, bodies and applicable tables from
+  validated ownership. Count a shared dependency once in the logical
+  graph. Charge all supplied bytes on ingress. Check local and enclosing
+  budgets before growth. Nested width, nesting depth and aggregate records
+  are separate. KAPP must retain equivalent logical checks using linked
+  ownership even in a single file. Source builds and in-memory products
+  must satisfy the same executable bounds. Independent admission checks
+  get fresh counters for the same product, without multiplying its size
+  by the number of validation passes.
+- **Work.** Visits, decoded operations, expanded windows, switch edges and
+  proof traversal consume cumulative work within their owning operation.
+  Retries and per-package loops cannot reset an enclosing work allowance.
+  Bound expensive expansion before doing it and poll cancellation during
+  traversal. Keep separate compiler and receiver checks, including on
+  cache hits. Recheck current admission for reused products and invalidate
+  affected cached decisions when their inputs or policy change.
+- **Memory.** Reserve checked bytes before growth or decompression. Account
+  for overlapping live buffers and concurrent jobs. Release scratch on
+  completion, cancellation or failure. Free function-local state after
+  the last consumer and retain only required facts. Track installed data,
+  pending publication and leased generations through retirement. Charge
+  shared storage once per owning allocation. Report accounted peaks and
+  process RSS separately. No reserve proportional to a configured maximum.
+
+##### Delivery and acceptance within existing phases
+
+1. **NA05-C, inventory and measurement.** Trace each limit from producer
+   to last consumer, including Serde collection guards, source units,
+   [catalog](../crates/kagari-bytecode/src/catalog/graph.rs), archive
+   expansion, [evidence projection](../crates/kagari-bytecode/src/evidence.rs),
+   [closure collection](../crates/kagari-bytecode/src/verify/closures.rs),
+   fingerprinting, native manifests, reload and tooling. Audit narrow
+   conversions, reserved bits and sentinels for u8/u16/u24/u32 indices,
+   relocation and host-sized allocation arithmetic on 32- and 64-bit
+   targets. Replace assumptions such as unchecked record subtraction
+   and word-count multiplication before raising any dependent ceiling.
+   One million functions already exhaust today's record budget before
+   adding a module. Increasing only the function constant is unsafe.
+
+   Collect counts from existing producers first. Plan `kg inspect --stats`
+   on the ordinary verified path. Report graph, package and module words,
+   raw bytes (four per word), file and expanded bytes, largest bodies,
+   function counts, generated-body share, generic instances, budget use
+   and verification peaks. Attribute shared overhead separately. Measure
+   generic code growth as emitted words across instances divided by
+   the words for one specified representative instance per declaration.
+   Report both counts and leave the ratio undefined for a zero baseline.
+   Mark unavailable provenance or compiler-only measures
+   unknown on stripped input. Keep detailed attribution opt-in. A bounded
+   failure diagnostic names stage, resource, scope, unit, observed or
+   attempted value, effective ceiling, source and permitted adjustment.
+   Distinguish malformed inputs, quota failures, cancellation and actual
+   allocation failure. Never continue unsafe decoding to complete a report.
+
+2. **NA05-C, migrate admission.** Thread explicit owner settings through
+   compilation, writing, reading, linking, verification and publication
+   with unchanged default outcomes first. Replace fixed policy uses in
+   [collection guards](../crates/kagari-exec/src/decode_limits.rs) with
+   bounded operation-local decoding and matching writer preflight. Keep
+   preallocation checks even for nested records. Remove duplicated policy
+   constants and implicit work multipliers once all consumers agree.
+   Reject incomplete products before installation. A failed reload leaves
+   the old publication, retained callers and their evidence intact.
+   Test a permissive build against a stricter loader and a cached candidate
+   against stricter publication policy. Verify isolation between hosts,
+   preset selection, project tightening and rejected attempts to raise
+   ceilings through project settings or input metadata.
+
+3. **NA05-E, scale and safety.** With an approved large configuration,
+   compile, encode, load and execute a multi-package program over one
+   million words as separate KBC files and KAPP. Check the result through
+   the source-free VM and actual JIT. Test local overflow with graph
+   headroom and aggregate overflow with every child fitting. Include
+   a shared dependency, order changes, forged lengths, compressed
+   expansion, many tiny tables, large switch windows, deep types and
+   cancellation during verification. Use small injected bounds for
+   limit minus one, exact limit and limit plus one. Retain independent
+   format-boundary and checked-arithmetic tests. Check diagnostics and
+   cleanup. Recheck affected LLVM readers and manifests under NA06.
+
+4. **NA07, JIT isolation.** Before building NativeSsa, bound each
+   candidate's decoded instructions and CFG cost. During construction
+   bound blocks, values, inline depth and growth, temporary bytes and
+   compiler work. Track compile time and observe deadlines at cancellable
+   boundaries. Document any non-interruptible backend work. Bound queued
+   and concurrent work and resident code separately. Drop optional
+   optimizations first, preserving independent direct calls. If necessary
+   decline just that optional body before publication. Fail link or
+   update if the [required entry](spec/jit.md) cannot be delivered.
+   Respect explicit cancellation. Never replay
+   visible effects or claim interpreted execution as native. Prevent
+   repeated failed submissions for unchanged inputs. Check a huge verified
+   body beside a hot small sibling in both orders, with expansion on and
+   off. Verify actual VM and native entries, unchanged results, faults,
+   roots and retirement. Recheck park accounting under NA08.
+
+5. **NA09, integrated scale.** Run a reproducible million-line project
+   through cold compile, encoding, load, verification, binding, first
+   call, sustained execution and reload with a retained caller. Scale
+   modules, generic use, closures and body sizes independently. Record
+   source lines and bytes, actual words, stage times, peak memory,
+   retained bytes and code size. Compare successive scales for repeated
+   whole-graph work and dense cross-products. Use ten million lines as
+   the next capacity study. Record the first binding constraint and
+   measured headroom before claiming support at that scale.
+
+   Probe 1,000,000 words per body, 10,000,000 per package, 50,000,000
+   per graph, 1,000,000 functions, 65,536 modules and 1 GiB aggregate
+   artifact input as independent sizing hypotheses. Measure coupled
+   record, evidence and memory demand before combining them. Compare
+   ordinary projects under current and larger limits with identical
+   inputs, cold and warm caches and separate diagnostic runs. Follow
+   [NA05 stability checks](#na05-optimization-stability) and the
+   [scorecard](#scorecard). Require unchanged hot-path work, no
+   unexplained preparation or memory regression and no JIT preparation
+   cost for an interpreter-only host. Keep formal measurements serial.
+
+**Reference mechanisms.** [Rust 1.90's mono collector](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_monomorphize/src/collector.rs)
+traces uses from roots. Kagari also needs retained demands and separate
+receiver validation. OpenJDK 25 build 36 separates stream bytes, depth,
+references and array size in [ObjectInputFilter](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/java.base/share/classes/java/io/ObjectInputFilter.java#L818-L824)
+and checks [C2 node consumption](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/compile.cpp#L2834)
+inside compilation. Kagari must also bound decompressed linked graphs,
+prove all Compact bodies and honor explicit JIT entry requirements.
 
 #### Towers reconstruction baseline
 
@@ -9222,6 +9404,9 @@ allocation, root publication or code installation.
 
 - The [NA05 interpreter evidence](#na05-shared-optimization-and-interpreter-acceptance)
   holds with JIT off on the integrated product.
+- [Resource admission and scale](#na05-resource-limits-and-large-programs)
+  hold across KBC, KAPP, retained updates and optional JIT exhaustion.
+  Report million-line measurements separately from prospective capacities.
 - Required JIT routes, including retained code and compiled async entry
   and resume, execute correctly. No synchronous bridge or duplicate
   production pipeline remains to perform migrated work.

@@ -451,7 +451,10 @@ layout and workload steps.
    only against the measured cost of the surviving route.
 3. **P2.** Eliminate temporary aggregates, then improve persistent
    storage. Measure remaining allocation and GC costs before changing
-   the shared heap.
+   the shared heap. Then address [resource limits and large programs](native-execution-architecture-design.md#na05-resource-limits-and-large-programs)
+   under NA05-C/E. Check independent JIT budgets in NA07 and integrated
+   scale and reload in NA09. Proposed capacities await measurement and
+   review of the existing public limits.
 
 Apply [NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance)
 at every step. Keep Compact authoritative. Classify [information loss](native-execution-architecture-design.md#compact-and-ssa-reconstruction)
