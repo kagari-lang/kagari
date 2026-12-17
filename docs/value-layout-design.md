@@ -1694,6 +1694,90 @@ then shifts twice and multiplies to recover a byte. The handwritten
 control uses the state directly. Investigate representation at the
 existing SSA join independently of any branch folding.
 
+#### VL4. Bounds on a reverse scan (2026-12-17)
+
+**First loss.** Fill a length-`n` array while `i < n`, then scan
+backwards with `while i > 0 { i -= 1; ... }`. Compact retains both
+tests. NativeSsa already relates the widened count to the receiver.
+The forward guard knew `0 <= i < n` but discarded the resulting
+`i + 1 <= n`. The zero-trip path and the increment meet before the
+reverse loop. Neither that join nor the new countdown parameter had
+a known interval. Even a plain integer Buffer executed a decrement
+overflow branch and a bounds branch per read.
+
+[Go 1.25 loopbce](https://github.com/golang/go/blob/go1.25.0/src/cmd/compile/internal/ssa/loopbce.go#L107-L180)
+recognizes a phi, direction, dominating loop test and non-wrapping
+step. Kagari must also cover the join of two loop exits, explicit
+backedge tests and two overflow modes. [Guards](../crates/kagari-codegen/src/compact/guards.rs)
+keeps the unit increment proof independently. A nonnegative constant
+strictly below a signed count proves the latter positive. Propagate
+that evidence after ordinary guards, with the same all-input rule and
+remaining per-block capacity. Only a positive operand licenses the
+unit decrement here. No unchecked inference from a backedge alone.
+
+[Countdown](../crates/kagari-codegen/src/compact/guards/countdown.rs)
+follows demanded definitions from such reads. A zero, an immutable
+input `n` and a proved increment bounded by that input all satisfy
+`x <= max(0, n)`. A proved decrement preserves this upper bound.
+Copies use their original definition. Joins monotonically merge
+zero, one named bound or unknown, with at most three changes per
+demanded edge. Conflicting inputs, unsupported definitions or an
+unseeded cycle cannot discharge a check. Positive `x` then implies
+`0 <= x - 1 < n`, only for the original widened extent. A changed
+capacity, unrelated value or stale staged receiver keeps its check.
+A loop starting at one can still attempt a read from a zero-length
+array. In particular keep that check in the seating trial.
+
+Only the existing per-PC proofs survive into native emission. CLIF
+and LLVM consume these with the same validity as the original body
+and installed length facts. Keep vacancy, addition overflow, polls
+and fault PCs. No new KBC or VM work. The interpreter does not run
+this SSA analysis. Sparse maps and worklists die on return from
+planning. This avoids a second persisted range representation. Keep
+the cost of the additional native planning visible below.
+
+**Evidence.** Same M1 Max, release builds and serial four-process
+pairs as the nested screen against c48773aa4. Reuse identical stripped
+KBC and the 10,000-element inputs. Times exclude diagnostic counters
+and compilation. No other branch or encoding changes in these pairs.
+
+| Case | Median paired ratio | Range |
+| --- | ---: | ---: |
+| Plain Buffer | .819 | .817–.823 |
+| Optional Buffer | .924 | .923–.926 |
+| Fixed flags | 1.000 | .970–1.002 |
+| Nested flags | 1.000 | .975–1.003 |
+| Seating | .987 | .987–.989 |
+| Seating without summaries or regions | .969 | .968–.973 |
+| Catalog | 1.001 | 1.000–1.007 |
+
+The [signed-loop test](../crates/kagari-codegen/src/compact/guards/tests.rs)
+first lacked both proofs. It distinguishes an unrelated length,
+a conflicting second input, an overshooting step and testing the old
+counter on the latch. In the nested ARM64 dump the reverse loop has
+neither guard at PC 50 nor 53. PC 72 still checks the sum. There is
+one 10,008 B array, no scanned edges and one allocation helper at PC 4.
+Machine text fell 496→436 B. Local planning took 102→110 µs,
+verification 13.21→13.10 ms, JIT compile 29.24→29.25 ms, setup
+31.87→31.89 ms and peak RSS 48.26→48.56 MiB. Seating planning took
+28→34 µs, compile 2.35→2.31 ms and image text 3,148→3,120 B.
+
+[Hand CLIF](../benchmarks/examples/raw_cranelift/packed.rs) now uses
+the same proof in all three scans, keeping Buffer vacancy and checked
+sums. The earlier 18.02 µs nested denominator included the two checks.
+After their removal a two-order screen over CLIF levels and loop forms
+gave 13.24 µs (`speed --niche --latch`), 12.60 µs (`speed --fixed`)
+and 14.11 µs (`none --packed`). The production loops still take
+23.93, 18.97 and 18.97 µs respectively. Continue with code selection
+and representation at joins. The next comparison must use these
+stronger controls.
+
+Seven focused guard tests, three actual JIT integration cases, two
+offline LLVM bank checks, the 131-route diagnostic and local repository
+checks passed. The seating control retained 22,000 private transfers
+without expansion. The LLVM sample checks existing array and effect
+paths, not the full countdown matrix. CI owns the broader suite.
+
 ### Future value structs
 
 VL5 is a deferred language decision after NA09. A user-defined value

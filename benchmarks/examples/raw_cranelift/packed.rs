@@ -56,27 +56,12 @@ fn fault(b: &mut FunctionBuilder, failed: Value, trap: JitTrap, pc: usize) {
     });
 }
 
-fn checked_address(
-    b: &mut FunctionBuilder,
-    data: Value,
-    capacity: Value,
-    index: Value,
-    pc: usize,
-) -> Value {
-    let position = b.ins().sextend(I64, index);
-    let outside = b
-        .ins()
-        .icmp(IntCC::UnsignedGreaterThanOrEqual, position, capacity);
-    fault(b, outside, JitTrap::ArrayIndexOutOfBounds, pc);
-    b.ins().iadd(data, position)
-}
-
 pub(super) fn define<const LATCH: bool>(module: &mut impl Module, storage: Storage) -> FuncId {
     // Compact fault PCs from the corresponding stripped fixtures.
-    let (decrement, read, sum) = match storage {
-        Storage::Vacant => (41, 46, 59),
-        Storage::Initialized => (37, 40, 52),
-        Storage::Nested => (50, 53, 72),
+    let (read, sum) = match storage {
+        Storage::Vacant => (46, 59),
+        Storage::Initialized => (40, 52),
+        Storage::Nested => (53, 72),
     };
     define_control(
         module,
@@ -89,7 +74,6 @@ pub(super) fn define<const LATCH: bool>(module: &mut impl Module, storage: Stora
             // The caller initializes an exact n-slot owner on each invocation.
             // Use the same captured count as the installed allocating call.
             let mem = MemFlagsData::trusted();
-            let capacity = b.ins().uextend(I64, n);
             let data = b.ins().iadd_imm_s(buffer, i64::from(heap::HEADER));
             let zero = b.ins().iconst(I32, 0);
             let one = b.ins().iconst(I32, 1);
@@ -109,8 +93,7 @@ pub(super) fn define<const LATCH: bool>(module: &mut impl Module, storage: Stora
                     b.ins().select(odd, none, some)
                 };
                 let byte = b.ins().ireduce(I8, code);
-                // The forward loop proves 0 <= i < n. Keep the independent
-                // reverse-loop bounds, decrement and sum guards.
+                // The forward loop proves 0 <= i < n.
                 let ordinal = b.ins().sextend(I64, i);
                 let address = b.ins().iadd(data, ordinal);
                 b.ins().store(mem, byte, address, 0);
@@ -140,9 +123,11 @@ pub(super) fn define<const LATCH: bool>(module: &mut impl Module, storage: Stora
                 b.ins().brif(more, scan, &[], done, &[count.into()]);
                 b.switch_to_block(scan);
             }
-            let (index, failed) = b.ins().ssub_overflow(i, one);
-            fault(b, failed, JitTrap::Overflow, decrement);
-            let address = checked_address(b, data, capacity, index, read);
+            // The reverse loop enters with 0 < i <= n and decrements
+            // before reading. Retain vacancy and checked addition.
+            let index = b.ins().isub(i, one);
+            let position = b.ins().sextend(I64, index);
+            let address = b.ins().iadd(data, position);
             let raw = b.ins().load(I8, mem, address, 0);
             if storage == Storage::Vacant {
                 let vacant = b.ins().icmp_imm_u(IntCC::Equal, raw, 0);

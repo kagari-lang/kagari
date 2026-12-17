@@ -402,6 +402,85 @@ fn a_signed_loop_needs_nonnegative_indices_and_the_same_widened_extent() {
         bits: u64::MAX,
     };
     assert!(!proven(&body));
+
+    // Exit the first loop at either zero or its final unit increment.
+    // The reverse loop tests the merged value and each new decrement.
+    body.param_count = 2;
+    body.blocks[0].instructions[0] = JitInstruction::Constant { dst: 2, bits: 0 };
+    assert!(
+        Guards::derive(&body, &CancellationToken::default())
+            .unwrap()
+            .fits(11)
+    );
+    let forward = body.ssa.joins.clone();
+    let set_exit = |body: &mut JitBody, seed| {
+        let mut joins = forward.to_vec();
+        let mut exit = BlockParams::default();
+        exit.push(&mut joins, &[0, 2], 10, [seed, 9]);
+        let mut reverse = BlockParams::default();
+        reverse.push(&mut joins, &[3, 5], 11, [10, 12]);
+        body.ssa.joins = joins.into_boxed_slice();
+        body.blocks[3].parameters = exit;
+        body.blocks[5].parameters = reverse;
+    };
+    let positive = |rhs| ScalarTerminator::Branch {
+        condition: ScalarCondition::LessI32 {
+            lhs: 2,
+            rhs: ScalarOperand::Slot(rhs),
+        },
+        yes: 5,
+        no: 6,
+    };
+    let start = block(vec![], positive(10));
+    let end = mem::replace(&mut body.blocks[3], start);
+    let scan = block(
+        vec![
+            JitInstruction::Numeric {
+                pc: 14,
+                fits: false,
+                op: ScalarOperation::Integer {
+                    domain: IntegerType::I32,
+                    op: IntegerBinaryOp::Sub,
+                },
+                dst: 12,
+                lhs: ScalarOperand::Slot(11),
+                rhs: Some(ScalarOperand::Immediate(1)),
+            },
+            widen(13, 12),
+            JitInstruction::Array {
+                pc: 15,
+                bounds: ArrayBounds::Dynamic,
+                receiver: 4,
+                index: 13,
+                storage: ArrayStorage::plain(ArrayKind::I32),
+                transfer: Transfer::ReadScalar(14),
+            },
+        ],
+        positive(12),
+    );
+    body.blocks.extend([scan, end]);
+    set_exit(&mut body, 2);
+    let reverse = |body: &JitBody| {
+        let guards = Guards::derive(body, &CancellationToken::default()).unwrap();
+        (guards.fits(14), guards.in_range(15))
+    };
+    assert_eq!(reverse(&body), (true, true));
+    body.blocks[0].instructions[1] = widen(3, 1);
+    assert_eq!(reverse(&body), (true, false));
+    body.blocks[0].instructions[1] = widen(3, 0);
+    // When n = 0 the other argument can still be positive. It
+    // cannot share the last increment's upper bound at this join.
+    set_exit(&mut body, 1);
+    assert_eq!(reverse(&body), (true, false));
+    set_exit(&mut body, 2);
+    let JitInstruction::Numeric { rhs, .. } = &mut body.blocks[2].instructions[2] else {
+        unreachable!()
+    };
+    *rhs = Some(ScalarOperand::Immediate(2));
+    assert_eq!(reverse(&body), (true, false));
+    body.blocks[2].instructions[2] = step(6);
+    body.blocks[5].terminator = positive(11);
+    assert_eq!(reverse(&body), (false, false));
 }
 
 fn below_four(src: u32, dst: u32) -> JitInstruction {

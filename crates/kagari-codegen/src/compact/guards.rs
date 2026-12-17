@@ -1,7 +1,9 @@
 //! Transfer branch facts across all inputs of a checked SSA block.
+mod countdown;
 #[cfg(test)]
 mod tests;
 
+use self::countdown::Steps;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     jit::{
@@ -56,6 +58,7 @@ enum Fact {
     Below(Limit),
     /// Both signed operands are nonnegative on this edge.
     IndexBelow(u32),
+    Positive,
     // next < limit after a positive step. The lower bound is conditional
     // until next feeds the exact parameter that was stepped.
     Advance {
@@ -287,6 +290,7 @@ impl Guards {
         let mut proven = Self::default();
         let mut defs = Definitions::default();
         let mut copies = Vec::new();
+        let mut descending = false;
         let mut incoming = vec![Incoming::default(); body.blocks.len()];
         for block in &body.blocks {
             cancel.check()?;
@@ -299,6 +303,16 @@ impl Guards {
                 if let JitInstruction::Numeric { pc, fits: true, .. } = op {
                     proven.0.insert(*pc, Proof::Fits);
                 }
+                descending |= matches!(
+                    op,
+                    JitInstruction::Numeric {
+                        op: ScalarOperation::Integer {
+                            domain: IntegerType::I32,
+                            op: IntegerBinaryOp::Sub
+                        },
+                        ..
+                    }
+                );
                 if let Some((id, definition)) = Definition::from_op(op, &body.ssa.operands) {
                     if matches!(definition, Definition::Copy(_)) {
                         copies.push(id);
@@ -312,6 +326,7 @@ impl Guards {
 
         // Seed direct predicates before propagating more distant facts.
         let mut edges = VecDeque::new();
+        let mut positive = VecDeque::new();
         for (from, block) in body.blocks.iter().enumerate() {
             cancel.check()?;
             if let ScalarTerminator::Branch {
@@ -364,67 +379,113 @@ impl Guards {
                 Guard::counted_edge(&block.terminator, body.overflow, &defs)
             {
                 edges.push_back((from, 0, to, guard));
+                // A nonnegative seed below the limit also proves the
+                // limit positive. It can flow into a different column.
+                if descending && let Fact::IndexBelow(limit) = guard.fact {
+                    positive.push_back((
+                        from,
+                        0,
+                        to,
+                        Guard {
+                            subject: original(limit, &defs),
+                            fact: Fact::Positive,
+                        },
+                    ));
+                }
             }
         }
 
         // Entry has an implicit ABI edge. A cycle cannot prove itself.
+        let mut steps = descending.then(Steps::default);
         let mut subjects = Vec::new();
-        while let Some((from, arm, to, guard)) = edges.pop_front() {
-            cancel.check()?;
-            if to == 0 {
-                continue;
-            }
-            let block = &body.blocks[to];
-            subjects.clear();
-            let Some(fact) = guard.rename(body, from, to, &defs, &mut subjects, cancel)? else {
-                continue;
-            };
-            for &subject in &subjects {
-                let guard = Guard { subject, fact };
-                if !incoming[to].admit(guard, from, arm) {
+        // A new subtraction must not displace an independent guard
+        // when a block reaches its propagation budget.
+        for mut edges in [edges, positive] {
+            while let Some((from, arm, to, guard)) = edges.pop_front() {
+                cancel.check()?;
+                if to == 0 {
                     continue;
                 }
-                for op in &block.instructions {
-                    cancel.check()?;
-                    proven.record(guard, op, &defs, &body.ssa.operands);
-                }
-                if matches!(
-                    block.terminator,
-                    ScalarTerminator::Jump { .. } | ScalarTerminator::Branch { .. }
-                ) {
-                    for (arm, target) in block.terminator.successors().enumerate() {
-                        edges.push_back((to, arm, target, guard));
+                let block = &body.blocks[to];
+                subjects.clear();
+                let Some(fact) = guard.rename(body, from, to, &defs, &mut subjects, cancel)? else {
+                    continue;
+                };
+                for &subject in &subjects {
+                    let guard = Guard { subject, fact };
+                    if !incoming[to].admit(guard, from, arm) {
+                        continue;
+                    }
+                    for op in &block.instructions {
+                        cancel.check()?;
+                        proven.record(guard, op, &defs, &body.ssa.operands, steps.as_mut());
+                    }
+                    if matches!(
+                        block.terminator,
+                        ScalarTerminator::Jump { .. } | ScalarTerminator::Branch { .. }
+                    ) {
+                        for (arm, target) in block.terminator.successors().enumerate() {
+                            edges.push_back((to, arm, target, guard));
+                        }
                     }
                 }
             }
         }
+        if let Some(steps) = steps {
+            steps.discharge(body, &defs, &mut proven, cancel)?;
+        }
         Ok(proven)
     }
 
-    fn record(&mut self, guard: Guard, op: &JitInstruction, defs: &Definitions, operands: &[u32]) {
+    fn record(
+        &mut self,
+        guard: Guard,
+        op: &JitInstruction,
+        defs: &Definitions,
+        operands: &[u32],
+        steps: Option<&mut Steps>,
+    ) {
         match *op {
-            // A staged bank position is not a receiver identity. Only
-            // evaluated SSA operands can use the same proof as a fixed array.
-            JitInstruction::Primitive { pc, kind, args }
-                if kind.indexed()
-                    && let Some(&receiver) = args.deferred_roots(operands).first()
-                    && guard.covers(
-                        receiver,
-                        operands[args.scalars.first as usize],
-                        ArrayBounds::Dynamic,
-                        defs,
-                    ) =>
-            {
-                self.0.insert(pc, Proof::InRange);
+            JitInstruction::Array { .. } | JitInstruction::Primitive { .. } => {
+                if let Some(access) = Access::of(op, operands)
+                    && guard.covers(access.receiver, access.index, access.bounds, defs)
+                {
+                    self.0.insert(access.pc, Proof::InRange);
+                }
             }
-            JitInstruction::Array {
+            JitInstruction::Numeric {
                 pc,
-                receiver,
-                index,
-                bounds,
+                dst,
+                lhs,
+                rhs: Some(rhs),
+                op:
+                    ScalarOperation::Integer {
+                        domain: IntegerType::I32,
+                        op,
+                    },
                 ..
-            } if guard.covers(receiver, index, bounds, defs) => {
-                self.0.insert(pc, Proof::InRange);
+            } => {
+                let unit_step = |src, step| {
+                    matches!(src, ScalarOperand::Slot(id) if original(id, defs) == guard.subject)
+                        && resolve(step, defs) == Some(Limit::Constant(1))
+                };
+                match (op, guard.fact) {
+                    (IntegerBinaryOp::Add, Fact::IndexBelow(limit))
+                        if unit_step(lhs, rhs) || unit_step(rhs, lhs) =>
+                    {
+                        self.0.insert(pc, Proof::Fits);
+                        if let Some(steps) = steps {
+                            steps.up.insert(dst, original(limit, defs));
+                        }
+                    }
+                    (IntegerBinaryOp::Sub, Fact::Positive) if unit_step(lhs, rhs) => {
+                        self.0.insert(pc, Proof::Fits);
+                        if let Some(steps) = steps {
+                            steps.down.insert(dst, guard.subject);
+                        }
+                    }
+                    _ => {}
+                }
             }
             JitInstruction::Numeric {
                 pc,
@@ -444,6 +505,41 @@ impl Guards {
             }
             _ => {}
         }
+    }
+}
+
+struct Access {
+    pc: usize,
+    receiver: u32,
+    index: u32,
+    bounds: ArrayBounds,
+}
+
+impl Access {
+    // A staged bank position is not a receiver identity. Only evaluated
+    // SSA operands can use the same proof as a fixed array.
+    fn of(op: &JitInstruction, operands: &[u32]) -> Option<Self> {
+        Some(match *op {
+            JitInstruction::Array {
+                pc,
+                receiver,
+                index,
+                bounds,
+                ..
+            } => Self {
+                pc,
+                receiver,
+                index,
+                bounds,
+            },
+            JitInstruction::Primitive { pc, kind, args } if kind.indexed() => Self {
+                pc,
+                receiver: *args.deferred_roots(operands).first()?,
+                index: operands[args.scalars.first as usize],
+                bounds: ArrayBounds::Dynamic,
+            },
+            _ => return None,
+        })
     }
 }
 
@@ -761,7 +857,7 @@ impl Guard {
         }
         // Passing an index to another parameter does not consume its
         // original proof. Invalidate both on a conflicting redefinition.
-        let preserve_index = matches!(self.fact, Fact::Below(_));
+        let preserve_index = matches!(self.fact, Fact::Below(_) | Fact::Positive);
         if preserve_index {
             subjects.push(self.subject);
         }
@@ -776,8 +872,10 @@ impl Guard {
             if self.fact == Fact::Below(Limit::Length(value)) {
                 fact = Fact::Below(Limit::Length(param));
             } else if value == self.subject
-                || matches!(self.fact, Fact::Below(_) | Fact::IndexBelow(_))
-                    && original(value, defs) == self.subject
+                || matches!(
+                    self.fact,
+                    Fact::Below(_) | Fact::IndexBelow(_) | Fact::Positive
+                ) && original(value, defs) == self.subject
             {
                 // Two columns may copy the same guarded seed but advance
                 // independently. Each must meet its own backedge proofs.

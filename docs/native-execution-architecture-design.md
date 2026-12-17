@@ -6607,8 +6607,11 @@ concurrent builds or tracing. Keep historical Windows results separate.
    results in the two source-free probes. Sharing the ARM64 storage
    codec corrected the initial VM regression. VM took .741 and .912
    of baseline. [Shared pattern decisions](value-layout-design.md#vl4-shared-pattern-decisions-2026-12-17)
-   removed repeated checks before Compact. The nested scan is still
-   1.326× matched CLIF. Resolve the immediate round trip at its join.
+   removed repeated checks before Compact. [Reverse bounds](value-layout-design.md#vl4-bounds-on-a-reverse-scan-2026-12-17)
+   eliminated the decrement and index guards and reduced plain Buffer
+   time to .819 of baseline. Removing the same checks in hand CLIF
+   exposes a larger gap for nested flags (23.93 vs 13.24 µs). Resolve
+   the immediate round trip and the remaining branch costs together.
    Continue with persistent groups, then
    retained storage accounting. Apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
