@@ -1,0 +1,35 @@
+use core::cmp::PartialOrd;
+
+fn chunk(v: i32, b: i32) -> i32 {
+    v + b + b + b + b + b + b + b + b + b + b + b + b + b + b + b
+}
+
+fn score(f: fn(i32) -> i32, x: i32, b: i32) -> i32 {
+    var v = x;
+    v = chunk(v, b);
+    v = chunk(v, b);
+    v = chunk(v, b);
+    v = chunk(v, b);
+    v = chunk(v, b);
+    v = chunk(v, b);
+    v = chunk(v, b);
+    v = chunk(v, b);
+    f(v)
+}
+
+pub fn run(n: i32, bonus: i32) -> i32 {
+    val f: fn(i32) -> i32 = |value| value + bonus;
+    if n < 0 {
+        return score(f, 0, 1);
+    }
+    var i = 0;
+    var total = 0;
+    while i < n {
+        total += score(f, i, 1);
+        i += 1;
+    }
+    if n == 0 {
+        return score(f, 1, 1);
+    }
+    total
+}

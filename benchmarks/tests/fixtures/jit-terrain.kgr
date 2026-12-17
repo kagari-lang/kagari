@@ -1,0 +1,34 @@
+use core::cmp::PartialOrd;
+
+fn height(x: i32, y: i32, z: i32, seed: i32) -> i32 {
+    val h = (x * 127 + y * 337 + z * 193 + seed) & 65535;
+    val w = ((h ^ (h >> 7)) * 1997) & 65535;
+    (w ^ (w >> 5)) & 255
+}
+
+fn lerp(a: i32, b: i32, t: i32) -> i32 {
+    a + (((b - a) * t) >> 8)
+}
+
+pub fn run(n: i32) -> i32 {
+    val v000 = height(23, 17, 8, n);
+    val v001 = height(23, 17, 9, n);
+    val v010 = height(23, 18, 8, n);
+    val v011 = height(23, 18, 9, n);
+    val v100 = height(24, 17, 8, n);
+    val v101 = height(24, 17, 9, n);
+    val v110 = height(24, 18, 8, n);
+    val v111 = height(24, 18, 9, n);
+    var total = 0;
+    var i = 0;
+    while i < n {
+        val x = i & 255;
+        val y = (i >> 4) & 255;
+        val z = (i >> 8) & 255;
+        val a = lerp(lerp(v000, v001, z), lerp(v010, v011, z), y);
+        val b = lerp(lerp(v100, v101, z), lerp(v110, v111, z), y);
+        total += lerp(a, b, x);
+        i += 1;
+    }
+    total
+}

@@ -1014,12 +1014,19 @@ fn forwarded_closure_across_the_expansion_budget() {
     let cancel = CancellationToken::default();
     // Each step grows a complete expansion by one operation. No dynamic
     // target group can save the callback if the exact argument is lost.
-    for (count, hot_then) in [(128, true), (128, false), (129, true), (129, false)] {
+    for (count, hot_then) in [
+        (128, true),
+        (129, false),
+        (256, true),
+        (256, false),
+        (257, true),
+        (257, false),
+    ] {
         let cold = format!(
             "var value = x; {} value",
             "value = step(value);\n".repeat(count - 1)
         );
-        let hot = "apply(|n| n + bias, x)";
+        let hot = "val callback: fn(i32) -> i32 = |n| n + bias; apply(callback, x)";
         let (yes, no) = if hot_then {
             (hot, cold.as_str())
         } else {
@@ -1070,12 +1077,51 @@ fn forwarded_closure_across_the_expansion_budget() {
             (5 + count as i32 - 1) % 97
         );
         if !EXECUTION_CANCELLATION {
-            // At 129 sites the remaining step needs a private machine
+            // At 257 sites the remaining step needs a private machine
             // entry. The shared growth budget still caps the caller.
             assert_eq!(
                 actor.jit_entries() - before,
-                counted_entries(1, if count == 129 { 2 } else { 1 })
+                counted_entries(1, if count == 257 { 2 } else { 1 })
             );
         }
+    }
+}
+
+#[test]
+fn repeated_region_precedes_equal_cost_callbacks_on_either_exit() {
+    // Each region costs 129. All three call the same target with the
+    // same copied closure. Only the middle site is on a cycle.
+    const SOURCE: &str = include_str!("../fixtures/embedding/jit/competing-regions.kgr");
+    let cancel = CancellationToken::default();
+    let program = link_jit(compile("memory:///competing.kgr", SOURCE, &cancel), &cancel);
+    let run = program.bind::<(i32, i32), i32>("run").unwrap();
+    let mut actor = program.runtime(Default::default());
+    for (n, expected) in [(-1, 123), (11, 1408), (0, 124)] {
+        let calls = if n > 0 { 111 } else { 11 };
+        actor.start_backend_observation();
+        assert_eq!(actor.call(run, (n, 3)).unwrap(), expected);
+        let seen = actor.take_backend_observation().unwrap();
+        assert_eq!((seen.jit, seen.interpreted), (calls, 0));
+        let before = actor.jit_entries();
+        assert_eq!(actor.call(run, (n, 3)).unwrap(), expected);
+        let entries = if EXECUTION_CANCELLATION {
+            calls
+        } else if n > 0 {
+            1
+        } else {
+            2
+        };
+        assert_eq!(
+            actor.jit_entries() - before,
+            counted_entries(1, entries),
+            "n={n}"
+        );
+        let error = actor.call(run, (n, i32::MAX)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        let span = error.location().unwrap().source().unwrap().span();
+        assert_eq!(
+            &SOURCE[span.start as usize..span.end as usize],
+            "value + bonus"
+        );
     }
 }

@@ -29,6 +29,8 @@ use kagari_codegen::{
     diagnostic::BackendCompileError,
 };
 use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage, JitLeafFn};
+#[cfg(feature = "jit-call-controls")]
+use std::{env, time::Instant};
 use std::{
     mem,
     sync::{Arc, Mutex},
@@ -45,6 +47,8 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         cancel: &CancellationToken,
     ) -> Result<JitImage, BackendCompileError> {
         check_cancel(cancel)?;
+        #[cfg(feature = "jit-call-controls")]
+        let started = env::var_os("KAGARI_JIT_PLAN_TIMES").map(|_| Instant::now());
         let isa = compact_isa(&self.isa)?;
         let jit = JITBuilder::with_isa(isa, default_libcall_names());
         let mut owner = CodeMemory(Mutex::new(Some(JITModule::new(jit))));
@@ -61,6 +65,8 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let mut entries = vec![None; bodies.len()];
         #[cfg(feature = "jit-dump")]
         let record = module.enabled();
+        #[cfg(feature = "jit-call-controls")]
+        let planning = started.map(|_| Instant::now());
         let compilation = plan::prepare(
             module,
             bodies,
@@ -68,6 +74,8 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             #[cfg(feature = "jit-dump")]
             record,
         )?;
+        #[cfg(feature = "jit-call-controls")]
+        let planned = planning.map(|clock| clock.elapsed());
         let mut maps = Maps::default();
         for (i, (body, plan)) in bodies.iter().zip(&compilation.plans).enumerate() {
             check_cancel(cancel)?;
@@ -79,11 +87,21 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     .calls
                     .iter()
                     .map(|((pc, target), call)| {
-                        let native = match call {
-                            Call::Terminal(_) | Call::Expand { .. } => None,
-                            Call::Machine(target, ..) => Some(target.id),
+                        let (route, native) = match call {
+                            Call::Terminal(_) => ("terminal", None),
+                            Call::Expand { .. } => ("guarded", None),
+                            Call::Machine(target, _, path) => {
+                                let route = if path.is_some() {
+                                    "partial"
+                                } else if target.framed() {
+                                    "framed"
+                                } else {
+                                    "leaf"
+                                };
+                                (route, Some(target.id))
+                            }
                         };
-                        (*pc, *target, native)
+                        (*pc, *target, route, native)
                     })
                     .collect::<Vec<_>>();
                 // Expansions and calls reserved in the caller's bound
@@ -189,6 +207,14 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             .collect();
         check_cancel(cancel)?;
         let functions = maps.resolve(|id| module.get_finalized_function(id).addr());
+        #[cfg(feature = "jit-call-controls")]
+        if let Some((total, plan)) = started.zip(planned) {
+            eprintln!(
+                "JIT_PLAN_NS,{},{}",
+                plan.as_nanos(),
+                total.elapsed().as_nanos()
+            );
+        }
         // SAFETY: entries are in body order. Each range uses the finalized
         // address and exact text and return offsets of its own definition.
         Ok(unsafe { JitImage::new(entries, Arc::new(owner)).with_functions(functions) })

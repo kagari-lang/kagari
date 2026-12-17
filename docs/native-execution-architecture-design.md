@@ -6508,7 +6508,7 @@ retained entry costs, platform checks and final scorecard remain open.
 | [Tiered JIT](#na05-p0-tiered-jit-publication) | Incremental publication and bounded scheduling implemented. Measured queue pressure, executable mappings and mixed execution separately. |
 | [NA05-A](#na05-a-nonallocating-enum-construction) | Isolated Host eligibility and added linked enum execution. Track the boxed control and JSON build sensitivity under E. |
 | [NA05-B](#na05-b-mir-value-and-loop-simplification) | Pruned proven dead edges before promotion. Added scalar reuse, comparison normalization, return reconstruction and loop controls. |
-| [NA05-C](#na05-c-shared-call-effects-and-binding) | Forwarded binding controls landed. Next P0 is the [native call protocol](#na05-c-p0-native-call-protocol). Pass its no-inlining checks with E before [JIT inline budget allocation](#na05-c-jit-inline-budget-allocation). |
+| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). Next is VL3 with W5. |
 | [NA05-D](#na05-d-guarded-vm-inlining) | Adopted guarded scalar choices. Defer general VM inlining. |
 | [NA05-E](#na05-e-workload-and-regression-acceptance) | Ran the checked screen. Adopted hash hit changes, retained string materialization and rejected the loop-only division filter. |
 
@@ -6584,9 +6584,8 @@ concurrent builds or tracing. Keep historical Windows results separate.
    [Parked owners](value-layout-design.md#vl2-resumed-callers-2026-12-17)
    now cross both signature changes under GC pressure.
 6. **P1 — [expansion policy](#na05-c-jit-inline-budget-allocation).**
-   Measure the work saved over the surviving route. Compare ordering at
-   128 before varying the cap. Keep the current policy if no candidate
-   passes the independent workload and regression checks.
+   Adopted ranked expansion at 256 after a fixed-128 comparison.
+   Indistinguishable loops still depend on placement under pressure.
 7. **P2 — [VL3 then VL4](value-layout-design.md#delivery-sequence).**
    Revisit [W5](native-runtime-workloads-plan.md#w5-materialize-escaping-keys-once)
    with shared escape proofs. Check zero materializations on the rejected
@@ -6869,9 +6868,9 @@ previously ended with the selected routes. A missing route did not
 explain its cause. [Planning](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
 now also records the outer region decision per wire and word PC. Report
 guarded and forwarded calls separately, selections and growth on success,
-and remaining capacity against the 128 limit. Only report `growth_budget`
-if the same eligibility check succeeds with the original budget. This
-diagnostic replay never installs a decision. Other failures include
+and remaining capacity against the caller limit. Only report `growth_budget`
+if qualification succeeds with the original budget. Ranked selection
+now reuses that qualification without diagnostic replay. Other failures include
 dynamic receiver, missing body, cancellation poll, variable or argument
 constraints and a residual `region_ineligible`. A later machine call or
 partial path is a separate decision. Disabled builds omit the remarks.
@@ -8411,68 +8410,178 @@ scorecards remain open.
 
 ##### NA05-C JIT inline budget allocation
 
-**Queued after the [native call P0](#na05-c-p0-native-call-protocol).**
-Keep 128 as the provisional per-caller limit.
-`b96e6d6da` introduced it for read-only regions. [Growth accounting](#na02-scalar-expansion-ownership)
-now credits the replaced call and first return. The unit estimates projected
-growth. No recorded sweep establishes 128 as optimal. The 128/129 test
-exercises placement sensitivity. The 8/9 receiver limit is independent.
+**Decision, 2026-12-17.** Adopt ranked selection and 256 growth units
+per caller. Leave projection, 128 recovery and 128 recursion allowances,
+32 variables and eight predictions independent. No persisted change.
 
-The [Cranelift planner](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
-tries forwarded bindings first, then other complete regions in traversal
-order. A cold callback can still displace a hot arithmetic call, or another
-callback. Reproduce both before changing policy. Keep exact target discovery
-in shared analysis. A rejected expansion must preserve every independently
-valid direct edge and proof. Never export caller-only bindings into the
-generic callee. Keep guarded misses and ordinary reload selection intact.
+A captured lambda passed as a local lost its target even before planning.
+In stripped Compact the generated allocation at root definition 3 was
+copied to 4 before the direct call at PC 18. The summary only indexed 3.
+[Effects](../crates/kagari-codegen/src/compact/effects.rs) now follows
+exact root copies in a sparse worklist, recording 4 as the receiver.
+The constructor slot may have been reused. The proof lasts for that
+body and its selected dependencies. It does not follow opaque loads or
+assume that a predicted arm is exact. An inline literal avoided the copy
+but still exhibited the ordering cliff.
 
-**Allocation experiment.** [OpenJDK 21 C2](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/opto/bytecodeInfo.cpp#L147-L180)
-uses call-site frequency to vary size thresholds and separately checks
+**Resource model.** [OpenJDK 21 C2](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/opto/bytecodeInfo.cpp#L147-L180)
+uses call-site frequency and separately checks
 [graph size and recursion](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/opto/bytecodeInfo.cpp#L340-L450).
-Kagari eager compilation often has no profile. Test the following policy
-locally in the planner, keeping KBC and the VM unchanged.
+[Go 1.27.3](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/inline/inlheur/scoring.go)
+scores sites with a static loop adjustment and argument properties.
+Kagari eager compilation has no branch profile. Function heat cannot
+resolve sites. Keep profitability private to
+[Cranelift selection](../crates/kagari-codegen-cranelift/src/jit/compact/plan/selection.rs).
 
-1. Collect legal complete regions before spending growth. Bound discovery
-   work separately, including rejected candidates. Keep stack, GC, poll,
-   trap and dependency checks mandatory. Charge nested work and guards
-   once per emitted copy. Partial paths use the same remaining allowance.
-2. Rank by estimated executions times work saved over the surviving route,
-   divided by `max(1, net growth)`. Estimate Runtime transfers, machine
-   calls, checks and allocations actually removable. Record assumptions
-   and calibrate against isolated controls. Give no bonus for closure syntax.
-   Use loop context as a weak static estimate. Only use measured frequencies
-   tied to the same caller, site and binding generation. Function entry
-   counts alone cannot distinguish two sites. Fall back on missing or stale data.
-3. Break ties deterministically by lower growth then site and target.
-   Recheck overlapping benefits before committing. Skip an oversized
-   candidate and continue. Never refund shrinking regions into extra budget.
-   Extend the existing remarks with estimated benefit, evidence, cost,
-   rank, rejection reason and final surviving route.
+- Qualify each complete candidate once with the full cap, even after an
+  earlier rejection. This replaces two traversal passes and diagnostic
+  replay. Bound each search by charged operations, nesting and local limits.
+  A guarded arm costs a test and retains the miss. A direct replacement
+  credits the removed call. Nested bodies charge at least one. Never
+  refund shrinkage. Partial paths spend the remainder. Existing target,
+  dependency, poll, credit, trap and GC checks still decide legality.
+- If multiple candidates compete, rank by (one entry plus resolved nested
+  dispatches) divided by at least one unit of growth. Double the numerator
+  on a CFG cycle, the smallest integer repeat estimate. Count neither
+  independently expandable children nor possible allocation removal.
+  Distinct copies pay independently. An arm's score assumes a hit.
+  Tie by smaller growth, word PC and target. Skip non-fitting sites.
+  The dump records cost, evidence, benefit, rank, outcome and final route.
+- [Iterative SCCs](../crates/kagari-codegen/src/compact/repetition.rs)
+  visit blocks and edges once on contended loop bodies. Candidate storage
+  is linear in sites and bounded selection lists, sorting O(S log S).
+  Ten times as many sites increase planning work but cannot multiply
+  the growth cap. Uncontested callers skip both SCCs and sorting.
+  The VM never builds this graph. LLVM can consume the same copy facts
+  without adopting JIT thresholds.
 
-**Acceptance under [E](#na05-e-workload-and-regression-acceptance).**
+**Single-machine policy experiment, 2026-12-17.** Compare the two passes
+and ranked qualification with the same exact-copy proof and 128 units.
+Then change only complete and partial region allowance to 64/128/256.
+Keep projection, recovery and recursive lowering limits fixed. In advance
+require unchanged semantics and surviving work off, no repeatable warm
+regression over 5% on independent controls, and no increase over 10%
+in median total JIT, text or peak RSS on those controls. Investigate
+planning increases above both 20% and 50 µs. Use four fresh pairs with
+balanced order for ranking and four rotated rounds for caps. Judge a
+timing regression repeatable when at least three rounds agree beyond
+the margin. Require gains beyond 5% on a distinct use before adopting
+a policy. Prefer the smallest feasible cap within 3% of the fastest
+on each representative workload. If no cap meets that condition, retain
+128 and report the tradeoff. Report tied static loop placements separately,
+including which input loses. Do not infer dynamic hotness from syntax.
 
-- Extend the [SDK boundary control](../crates/kagari/tests/compact_jit/fields.rs)
-  with competing hot and cold sites, reverse their order and swap which
-  runs frequently. Include a cold loop, two forwarded calls and an
-  oversized candidate followed by a small one. Where evidence distinguishes
-  the winner, require the same useful work reduction in either order.
-  With indistinguishable sites report sensitivity. Check results, faults,
-  reload and cancellation independently of remarks. Count surviving Runtime
-  and private calls separately. Gate CI on behavior and work.
-- First hold 128 fixed and compare the current two passes with ranked
-  selection. Then freeze the policy and sweep the region limit at 64/128/256
-  with the separate projection limit fixed. Reuse the P0 disabled controls.
-  Use identical stripped inputs, binding and compiler
-  options. Include callback, ordinary scalar, collection and game workloads.
-  Reserve independent workloads for validation. Follow [paired measurement](#na05-optimization-stability)
-  with diagnostics off. Report per-case variation, planning and total JIT
-  time, peak memory, emitted bytes and warm execution.
-- Set acceptable compile, space and per-case regression limits before timing.
-  Prefer the smallest cap within those limits whose warm results are
-  indistinguishable from the best feasible cap within a predeclared margin.
-  Require repeatable gains beyond the motivating case before replacing the
-  two passes. Remove the superseded ordering on adoption. Otherwise keep
-  the baseline and record inconclusive results or remaining cliffs here.
+**Work controls.** On stripped checked inputs use 50,003 iterations,
+`b = n & 1` and a copied `f(v) = v + b`. Sum a two-add helper (ac)
+or a forwarding helper calling `f(i)` (cc). A negative n exits the
+loop via a competing callback with seven 15-add chunks and 15 further
+adds before f. Growth is 1 versus 128. With exact copies alone either
+source order left 50,003 private entries at 128. Ranked selection left
+zero in both orders, also when swapping arithmetic and callback.
+With regions and summaries off, ac retains 50,003 and cc 100,006
+private entries, no Runtime calls. At 255/256/257 competing units
+the small region still wins either order. Negative inputs execute
+the cold body correctly, including a surviving entry at 256 and 257.
+
+For h1/h2 choose one of two loops by the sign of n. Each forwards
+through four 15-add chunks then f (65 units). Both run 50,003 iterations
+on their respective input. At 128, changing the winner improves h1 but
+penalizes h2. The called body still checks each add on ARM64 while
+expansion exposes the masked operand. Both fit at 256. Eight chunks
+per arm (129 units) reproduce the tie there. Reversing arms swaps zero
+and 50,003 private entries with identical sums. Static evidence cannot
+resolve this. Keep this sensitivity open for site profile or independent
+range transport. Do not raise the cap to chase it.
+
+**Measurement.** M1 Max arm64 macOS 26.6.2, Rust 1.100.0,
+Cranelift 0.137.1, release with `jit-call-controls`, default build
+parallelism and warm build caches. Serial fresh workers, no concurrent
+builds, dumps, cancellation or entry instrumentation. Time preparation
+and total backend compilation with `KAGARI_JIT_PLAN_TIMES`. Peak process
+RSS from `/usr/bin/time -l`. Use [jit-calls](../benchmarks/README.md)
+on identical KBC, six warm batches and eleven samples, or full AWFY
+DeltaBlue and CD with three warm and seven measured batches. AWFY
+text sums separate diagnostic machine images. No front-end, KBC,
+loader or persistent layout changes. Load time was not isolated.
+
+Divide/return and pdiv/pret repeat the cold division and Player controls.
+Ordinary is the scalar sum at 10,000. Callback, collection and game
+reuse the nine-target factory, Vec and reward controls. Terrain uses
+[checked trilinear sampling](../benchmarks/tests/fixtures/jit-terrain.kgr).
+Entries are medians across four rounds. Equal columns collapse.
+First read old/ranked at 128 with ranked/old paired warm extrema.
+
+| Case | Warm µs | Paired range | Plan µs | JIT ms | Text B | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| divide | 24.13/23.87 | 0.986–0.991 | 10.2/12.8 | 0.694/0.690 | 816 | 44.7/44.5 |
+| return | 23.39 | 1.000–1.000 | 10.2/11.7 | 0.869/0.865 | 652 | 44.9/44.8 |
+| pdiv | 23.76/23.80 | 1.000–1.026 | 10.1/11.6 | 0.675/0.689 | 824 | 44.5 |
+| pret | 24.09/23.69 | 0.951–0.999 | 10.4/11.7 | 0.845/0.842 | 664 | 44.9/44.7 |
+| ordinary | 3.23/3.25 | 1.002–1.026 | 159.9/161.1 | 59.758/58.804 | 117868 | 49.5/49.0 |
+| callback | 103.02/102.97 | 0.999–1.000 | 26.0/28.5 | 5.654/5.729 | 9944 | 45.2/45.3 |
+| collection | 223.08/223.07 | 0.999–1.001 | 106.9/106.2 | 36.673/36.564 | 77968 | 48.6 |
+| game | 263.70/263.31 | 0.973–1.031 | 51.7/55.7 | 9.348/9.343 | 15324 | 46.5/46.3 |
+| delta | 24982.40/24931.08 | 0.994–1.000 | 197.6/207.2 | 82.152/82.033 | 143664 | 60.9/60.5 |
+| ac | 93.27/46.70 | 0.500–0.517 | 21.4/25.5 | 5.681/3.973 | 11428/9760 | 45.9/45.7 |
+| cc | 132.09/51.36 | 0.383–0.403 | 22.6/25.9 | 6.314/4.078 | 12708/10020 | 46.1/45.7 |
+| h1 | 1431.16/502.42 | 0.331–0.467 | 20.8/24.1 | 5.261 | 11440/11452 | 45.6/45.4 |
+| h2 | 513.77/1288.47 | 2.453–2.519 | 19.1/24.1 | 5.262/5.250 | 11440/11452 | 45.6/45.3 |
+| cd | 67595.71/67729.75 | 0.999–1.006 | 204.7/207.9 | 106.544/105.674 | 186952/186948 | 54.6/54.0 |
+| terrain | 552.19/316.82 | 0.572–0.575 | 18.7/22.6 | 4.392/4.382 | 6144/6020 | 45.6/45.5 |
+
+Then read ranked 64/128/256. Paired warm extrema are 64/128 and 256/128.
+
+| Case | Warm µs | Paired range | Plan µs | JIT ms | Text B | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| divide | 23.79/23.82/23.81 | 0.970–1.002 / 0.966–1.005 | 12.0/11.6/11.5 | 0.689/0.690/0.687 | 816 | 44.5 |
+| return | 23.41/23.40/23.40 | 0.999–1.001 / 1.000–1.000 | 11.8/11.6/11.6 | 0.871/0.869/0.856 | 652 | 44.9/44.8/44.8 |
+| pdiv | 23.79/23.81/24.13 | 0.997–1.030 / 1.003–1.024 | 11.4/13.0/12.9 | 0.695/0.692/0.685 | 824 | 44.4/44.5/44.4 |
+| pret | 23.74/23.70/23.67 | 1.000–1.028 / 0.996–1.000 | 11.6/11.6/11.8 | 0.834/0.829/0.836 | 664 | 44.8/44.7/44.7 |
+| ordinary | 3.24 | 0.998–1.001 / 1.000–1.030 | 159.4/161.6/159.3 | 58.855/58.822/58.858 | 117868 | 49.1/49.0/48.9 |
+| callback | 102.97/103.02/102.98 | 0.999–1.000 / 0.999–1.029 | 27.8/28.2/27.8 | 5.649/5.636/5.657 | 9944 | 45.1 |
+| collection | 222.98/224.09/223.25 | 0.971–0.998 / 0.971–1.002 | 106.4/105.8/109.6 | 36.588/36.660/36.589 | 77968 | 48.6/48.4/48.6 |
+| game | 263.50/263.39/263.44 | 0.970–1.029 / 0.971–1.028 | 56.5/56.2/55.2 | 9.362/9.405/9.334 | 15324 | 46.3 |
+| delta | 25426.81/24987.29/24952.98 | 1.014–1.020 / 0.997–1.002 | 202.3/201.9/203.0 | 82.111/82.087/82.224 | 143304/143664/143664 | 60.4/60.4/60.7 |
+| ac | 46.72/46.72/46.69 | 0.999–1.003 / 0.998–1.001 | 26.1/25.3/17.7 | 3.759/4.002/5.602 | 8528/9760/11292 | 45.5/45.8/45.9 |
+| cc | 50.64/50.65/50.59 | 0.999–1.001 / 0.998–0.999 | 26.9/26.9/17.9 | 3.880/4.111/5.779 | 8788/10020/11532 | 45.6/45.7/45.8 |
+| h1 | 1397.07/502.56/503.77 | 2.629–2.781 / 0.948–1.013 | 22.8/23.7/16.1 | 3.595/5.270/5.912 | 9864/11452/11448 | 44.9/45.5/45.7 |
+| h2 | 1436.36/1274.39/517.32 | 1.114–1.145 / 0.401–0.412 | 22.8/24.2/15.5 | 3.597/5.286/5.724 | 9864/11452/11448 | 44.8/45.6/45.8 |
+| cd | 68002.71/67358.17/67101.44 | 1.005–1.010 / 0.984–0.998 | 208.5/206.5/206.6 | 105.344/105.536/105.329 | 187988/186948/186392 | 53.9/53.8/53.9 |
+| terrain | 346.69/316.87/244.57 | 1.093–1.095 / 0.763–0.775 | 23.2/22.6/14.1 | 4.160/4.393/4.493 | 5992/6020/5800 | 45.4/45.5/45.6 |
+
+Terrain supplies independent evidence. Eight initializers cost 18
+each and seven interpolations cost three each. Taking seven initializers
+first left 350,021 loop calls plus one initializer. Ranked 64/128/256
+leave six/three/zero initializer calls and no loop calls. Keeping all
+masked heights visible allows four first-level subtractions without
+overflow branches versus two at 128 and one at 64. This is an additional
+benefit of exposing ranges, independent of dispatch elimination.
+With both switches off the same checksum requires 350,029 private calls.
+The [hand control](../benchmarks/examples/raw_cranelift/terrain.rs)
+checks i32 arithmetic and returns failure status, without Runtime
+materialization. After two reversed screens of three levels with and
+without latch, four balanced pairs give 1.130× called (1.114–1.132,
+speed) and 0.641× expanded (0.635–0.663, none with latch). The latter
+keeps checked operations which Kagari proves safe.
+
+Only 256 meets the 3% criterion across representatives. No independent
+case exceeds the declared regression bounds. On ac/cc it also admits the
+cold body, adding about 15% text and 40% JIT time over ranked 128, still
+below the original costs. CD private entries change from 5,608,812 to
+5,625,174 then 5,543,832 at old/ranked 128/256. Failed reservations rise
+from 11,053 to 11,188 at 256, adding 135 outer entries at the two early
+vector sites. All three still allocate 3,337,072 objects. Follow these
+calls in W5. No other competing winners in the sampled JSON, Richards,
+private Havlak, Storage and numeric sampling images at 128.
+
+**Checks.** SDK normal, counted and cancellation selections cover
+reordered sites, copied receivers, traps, reload, aliasing and committed
+effects. The equal-cost [control](../crates/kagari/tests/fixtures/embedding/jit/competing-regions.kgr)
+keeps both exits real and the loop expanded. Dense switch data stays
+larger than the new cap. SCC, origin, 109 diagnostic dispatch cases,
+raw called and inline failure checks, fixture formatting, structure,
+Rust formatting, workspace and diagnostic Clippy and diff checks passed
+after correcting two qualified paths. Full matrices remain CI-owned.
 
 #### NA05-D Guarded VM inlining
 

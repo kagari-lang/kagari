@@ -1,6 +1,9 @@
 //! Choose the outermost expansions before declaring private machine entries.
 //! The immutable plan belongs to this one image build. A site is identified
 //! by its original instruction PC and, for dispatch, its exact target.
+mod selection;
+
+use self::selection::select_sites;
 use super::{
     abi::{self, Target},
     check_cancel,
@@ -14,30 +17,24 @@ use kagari_codegen::{
     compact::{
         FrameExposure,
         effects::{self, Closures, Summary},
-        objects,
     },
     diagnostic::BackendCompileError,
 };
-#[cfg(feature = "jit-dump")]
-use kagari_exec::jit::CallTarget;
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
         DirectCall, EnumOp, FieldShape, Home, InlineBody, InlineCall, InstalledOp, JitBody,
-        JitCapacity, JitInstruction, JitSlot, JumpKind, NativeEffect, ScalarTerminator, Transfer,
+        JitCapacity, JitInstruction, JumpKind, NativeEffect, ScalarTerminator, Transfer,
     },
 };
 #[cfg(feature = "jit-call-controls")]
 use std::env;
-#[cfg(feature = "jit-dump")]
-use std::fmt::Write;
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-    mem, slice,
-};
+use std::{borrow::Cow, collections::BTreeMap, mem};
 
-pub(super) const REGION_BUDGET: usize = 128;
+// Maximum net growth across whole and partial regions in one caller.
+// Recovery duplication and the recursion worker have separate bounds.
+pub(super) const REGION_BUDGET: usize = 256;
+pub(super) const RECOVERY_BUDGET: usize = 128;
 pub(super) const MAX_LEVELS: usize = 3;
 
 // Bound duplicated variables when expanding a region.
@@ -266,6 +263,14 @@ pub(super) fn prepare(
     let expand = !EXECUTION_CANCELLATION;
     #[cfg(feature = "jit-call-controls")]
     let expand = expand && env::var_os("KAGARI_JIT_NO_REGIONS").is_none();
+    let limit = REGION_BUDGET;
+    #[cfg(feature = "jit-call-controls")]
+    let limit = match env::var("KAGARI_JIT_REGION_LIMIT").as_deref() {
+        Ok("64") => 64,
+        Ok("128") => 128,
+        Ok("256") | Err(_) => limit,
+        Ok(_) => return Err(internal_error("invalid region limit")),
+    };
     let mut pending = Vec::new();
     for (i, body) in bodies.iter().enumerate() {
         check_cancel(cancel)?;
@@ -276,7 +281,7 @@ pub(super) fn prepare(
         if plans[i].summary.effect() != NativeEffect::Runtime {
             plans[i].exposure = FrameExposure::Never;
         }
-        let calls = select_expansions(i, body, bodies, &mut plans, expand, cancel)?;
+        let calls = select_expansions(i, body, bodies, &mut plans, expand, limit, cancel)?;
         pending.push((i, body, calls));
     }
     // Select exact expansions across the image before spending any
@@ -306,7 +311,7 @@ pub(super) fn prepare(
                     bodies,
                     &mut plans,
                     calls,
-                    predictions.into_iter().map(|op| (false, op)),
+                    predictions.into_iter(),
                     cancel,
                 )?;
             }
@@ -327,9 +332,10 @@ pub(super) fn prepare(
 struct Pending<'a> {
     // A zero growth allowance still admits shrinking and free expansions.
     expand: bool,
+    limit: usize,
     remaining: usize,
     surviving: Vec<(&'a DirectCall, bool)>,
-    predictions: Vec<&'a JitInstruction>,
+    predictions: Vec<(usize, &'a JitInstruction)>,
 }
 
 /// Choose complete regions using installed effects, independent of declaration order.
@@ -339,235 +345,32 @@ fn select_expansions<'a>(
     bodies: &[Option<JitBody>],
     plans: &mut [Plan],
     expand: bool,
+    limit: usize,
     cancel: &CancellationToken,
 ) -> Result<Pending<'a>, BackendCompileError> {
     let mut pending = Pending {
         expand,
-        remaining: REGION_BUDGET,
+        limit,
+        remaining: limit,
         surviving: Vec::new(),
         predictions: Vec::new(),
     };
-    // A standalone callee loses the caller's exact argument and needs
-    // Runtime for its callback. Try to remove that boundary before
-    // spending the same growth budget on ordinary machine edges.
-    let ops = body.blocks.iter().flat_map(|b| &b.instructions);
-    let forwarded = plans[i]
-        .summary
-        .closures
-        .has_bindings()
-        .then(|| ops.clone());
-    let first = forwarded.into_iter().flatten().map(|op| (true, op));
+    let ops = body
+        .blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(index, block)| block.instructions.iter().map(move |op| (index, op)));
     let mut predictions = Vec::new();
-    let ordinary = ops.filter(|op| {
+    let ordinary = ops.filter(|&(index, op)| {
         if matches!(op, JitInstruction::Dispatch(group) if group.from_input) {
-            predictions.push(*op);
+            predictions.push((index, op));
             return false;
         }
         true
     });
-    select_sites(
-        i,
-        body,
-        bodies,
-        plans,
-        &mut pending,
-        first.chain(ordinary.map(|op| (false, op))),
-        cancel,
-    )?;
+    select_sites(i, body, bodies, plans, &mut pending, ordinary, cancel)?;
     pending.predictions = predictions;
     Ok(pending)
-}
-
-fn select_sites<'a>(
-    i: usize,
-    body: &'a JitBody,
-    bodies: &[Option<JitBody>],
-    plans: &mut [Plan],
-    pending: &mut Pending<'a>,
-    ops: impl Iterator<Item = (bool, &'a JitInstruction)>,
-    cancel: &CancellationToken,
-) -> Result<(), BackendCompileError> {
-    let mut factories = Vec::new();
-    let mut remaining = pending.remaining;
-    for (binding_pass, op) in ops {
-        check_cancel(cancel)?;
-        if binding_pass && !matches!(op, JitInstruction::Direct(site) if site.args.roots != 0) {
-            continue;
-        }
-        let (sites, dynamic) = match op {
-            #[cfg(feature = "jit-dump")]
-            JitInstruction::Call(site) if matches!(site.target, CallTarget::Closure(_)) => {
-                if let Some(log) = &mut plans[i].remarks {
-                    writeln!(
-                        log,
-                        "stage=plan rule=region wire={i} pc={} \
-                                outcome=missed reason=dynamic_receiver receiver={:?}",
-                        site.pc, site.target,
-                    )
-                    .unwrap();
-                }
-                continue;
-            }
-            JitInstruction::Direct(site) => (slice::from_ref(site.as_ref()), false),
-            JitInstruction::Dispatch(group) => (group.arms.as_ref(), true),
-            // Only the current entry may assume the installed adapter.
-            JitInstruction::Primitive { kind, .. } if kind.effect() != NativeEffect::Runtime => {
-                if plans[i].expansion == Expansion::None {
-                    plans[i].expansion = Expansion::Acyclic;
-                }
-                continue;
-            }
-            // All verified literal indices in this body use one table.
-            JitInstruction::Literal { owner, .. } => {
-                plans[i].literals = Some(*owner);
-                continue;
-            }
-            _ => continue,
-        };
-        for site in sites {
-            // Untagged arms use the original call. A proven Direct
-            // constructor needs no tag, even when it has captures.
-            if dynamic && site.captures.is_none_or(|c| c.dispatch_tag == 0) {
-                continue;
-            }
-            let Some(Some(child)) = bodies.get(site.target) else {
-                #[cfg(feature = "jit-dump")]
-                if let Some(log) = &mut plans[i].remarks {
-                    writeln!(
-                        log,
-                        "stage=plan rule=region wire={i} pc={} target={} guarded={dynamic} \
-                         outcome=missed reason=missing_body",
-                        site.pc, site.target,
-                    )
-                    .unwrap();
-                }
-                plans[i].exposure = FrameExposure::DuringCall;
-                continue;
-            };
-            // Charge only growth. A full expansion replaces one operation.
-            // Neither a rejected candidate nor a shrinking one can fund
-            // a larger expansion at another site.
-            let mut budget = remaining + 1;
-            let bind = |plans: &[Plan]| {
-                if !dynamic && site.captures.is_none() {
-                    plans[i]
-                        .summary
-                        .closures
-                        .bind(body, site, child, &plans[site.target].summary)
-                } else {
-                    None
-                }
-            };
-            let bindings = bind(plans);
-            if binding_pass != bindings.as_ref().is_some_and(Closures::has_bindings) {
-                continue;
-            }
-            let ordered = bindings.is_some();
-            // Runtime grants no private machine credit with cancellation.
-            // An expansion takes no machine credit and would skip its poll.
-            if pending.expand
-                && let Some(effects) = qualify(bodies, plans, site, bindings, &mut budget, None)
-            {
-                #[cfg(feature = "jit-dump")]
-                if let Some(log) = &mut plans[i].remarks {
-                    writeln!(
-                        log,
-                        "stage=plan rule=region wire={i} pc={} target={} guarded={dynamic} \
-                                forwarded={binding_pass} \
-                                outcome=applied reason=qualified selected={} growth={} \
-                                available={remaining} limit={REGION_BUDGET}",
-                        site.pc,
-                        site.target,
-                        effects.selections.len(),
-                        remaining.saturating_sub(budget),
-                    )
-                    .unwrap();
-                }
-                remaining = remaining.min(budget);
-                let plan = &mut plans[i];
-                if effects.has_loop {
-                    plan.expansion = Expansion::Loop;
-                } else if plan.expansion == Expansion::None {
-                    plan.expansion = Expansion::Acyclic;
-                }
-                let route = if ordered {
-                    Call::Terminal(effects.selections.into_boxed_slice())
-                } else {
-                    if !dynamic && !effects.skipped && matches!(site.result, JitSlot::Root(_)) {
-                        factories.push((plan.calls.len(), site));
-                    }
-                    plan.exposure = FrameExposure::DuringCall;
-                    Call::Expand {
-                        defer_entry: effects.prefix != 0,
-                    }
-                };
-                plan.calls.push(((site.pc, site.target), route));
-            } else {
-                if EXECUTION_CANCELLATION {
-                    plans[i].exposure = FrameExposure::DuringCall;
-                }
-                #[cfg(feature = "jit-dump")]
-                if plans[i].remarks.is_some() {
-                    // Replay only the pure eligibility check, never install
-                    // the result. A small remaining budget alone proves nothing.
-                    let mut full = REGION_BUDGET + 1;
-                    let reason = if EXECUTION_CANCELLATION {
-                        "cancellation_poll"
-                    } else if !pending.expand {
-                        "regions_disabled"
-                    } else if remaining < REGION_BUDGET
-                        && qualify(bodies, plans, site, bind(plans), &mut full, None).is_some()
-                    {
-                        "growth_budget"
-                    } else if plans[site.target].exceeds_scalar_limit(site) {
-                        "scalar_limit"
-                    } else if site.args.roots != 0 && !site.args.deferred {
-                        "published_arguments"
-                    } else {
-                        "region_ineligible"
-                    };
-                    if let Some(log) = &mut plans[i].remarks {
-                        writeln!(
-                            log,
-                            "stage=plan rule=region wire={i} pc={} target={} guarded={dynamic} \
-                                forwarded={binding_pass} \
-                                outcome=missed reason={reason} \
-                                available={remaining} limit={REGION_BUDGET}",
-                            site.pc, site.target,
-                        )
-                        .unwrap();
-                    }
-                }
-                pending.surviving.push((site, dynamic));
-            }
-        }
-    }
-    if !factories.is_empty() {
-        let mut terminal = BTreeSet::new();
-        for &((pc, _), ref route) in &plans[i].calls {
-            check_cancel(cancel)?;
-            if matches!(route, Call::Terminal(_)) {
-                terminal.insert(pc);
-            }
-        }
-        let replacements = objects::promote(
-            body,
-            bodies,
-            |index| &plans[index].summary,
-            i,
-            factories.into_iter(),
-            &terminal,
-            cancel,
-        )
-        .map_err(|_| internal_error("Compact native compilation cancelled"))?;
-        for object in replacements {
-            check_cancel(cancel)?;
-            plans[i].calls[object.producer].1 = Call::Terminal(Box::default());
-            plans[i].fields.insert(object.home, object.words);
-        }
-    }
-    pending.remaining = remaining;
-    Ok(())
 }
 
 /// Close the unframed proof over surviving direct edges. Calls left by

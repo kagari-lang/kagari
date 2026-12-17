@@ -533,9 +533,9 @@ fn dense_signed_columns_share_a_join_across_real_and_expanded_calls() {
     for (name, values) in columns {
         writeln!(source, "pub fn {name}(k: i32) -> i32 {{ val v = match k {{").unwrap();
         for (i, v) in values.into_iter().enumerate() {
-            let keys = (0..43)
+            let keys = (0..87)
                 .rev()
-                .map(|n| (n * 3 + i as i32 - 64).to_string())
+                .map(|n| (n * 3 + i as i32 - 130).to_string())
                 .collect::<Vec<_>>()
                 .join(" | ");
             writeln!(source, "{keys} => {v},").unwrap();
@@ -558,10 +558,10 @@ fn dense_signed_columns_share_a_join_across_real_and_expanded_calls() {
     }
     let mut backends = Backends::link(product, cancel);
     for (name, values) in columns {
-        for k in -64..=64 {
-            backends.returns(name, (k,), values[((k + 64) % 3) as usize] + k);
+        for k in -130..=130 {
+            backends.returns(name, (k,), values[((k + 130) % 3) as usize] + k);
         }
-        for k in [-65, 65, i32::MIN] {
+        for k in [-131, 131, i32::MIN] {
             backends.returns(name, (k,), 123456789 + k);
         }
     }

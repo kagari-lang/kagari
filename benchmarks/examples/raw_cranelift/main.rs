@@ -5,8 +5,9 @@ mod dynamic;
 mod groups;
 mod kernels;
 mod pressure;
+mod terrain;
 
-use self::groups::Workload;
+use self::{groups::Workload, terrain::Mode as TerrainMode};
 use cranelift_codegen::{
     ir::{AbiParam, FuncRef, Type, Value, types::I32},
     settings::{self, Configurable, Flags},
@@ -194,6 +195,7 @@ enum Kernels {
     Pressure,
     Choice,
     Dynamic,
+    Terrain(TerrainMode),
     Ranges,
     Fields,
     Groups(Workload),
@@ -260,6 +262,9 @@ fn compile<const LATCH: bool>(
         Kernels::Pressure => pressure::define::<LATCH>(module, &mut ids),
         Kernels::Choice => choice::define::<LATCH>(module, &mut ids),
         Kernels::Dynamic => dynamic::define::<LATCH>(module, &mut ids),
+        Kernels::Terrain(mode) => {
+            ids.insert(mode.case().0, mode.define::<LATCH>(module));
+        }
         _ => {}
     }
     if !ids.is_empty() {
@@ -406,6 +411,7 @@ fn compile<const LATCH: bool>(
 
 fn oracle(name: &str, n: i32) -> i32 {
     match name {
+        "terrain" | "inline_terrain" => return terrain::oracle(n),
         "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
         "integer_ranges" | "wide_pairs" | "mixed" => return (0..n).sum(),
         "nested_option" | "flow" => return (0..n as u64).sum::<u64>() as i32,
@@ -613,6 +619,8 @@ fn main() {
             "--pressure" => Kernels::Pressure,
             "--choice" => Kernels::Choice,
             "--dynamic" => Kernels::Dynamic,
+            "--terrain" => Kernels::Terrain(TerrainMode::Called),
+            "--inline-terrain" => Kernels::Terrain(TerrainMode::Inline),
             "--wide-pairs" => Kernels::Groups(Workload::Pairs),
             "--wide-tuples" => Kernels::Groups(Workload::Tuples),
             "--mixed" => Kernels::Groups(Workload::Mixed),
@@ -640,6 +648,13 @@ fn main() {
         Kernels::Fields => vec![FIELDS],
         Kernels::Ranges => vec![RANGES],
         Kernels::Increment => vec![INCREMENT],
+        Kernels::Terrain(mode) => {
+            assert!(
+                overflow_checks && usize::BITS == 64,
+                "checked i32 terrain control on a 64-bit host"
+            );
+            vec![mode.case()]
+        }
         Kernels::Choice | Kernels::Dynamic => {
             assert!(
                 overflow_checks && usize::BITS == 64 && cfg!(target_endian = "little"),
@@ -920,6 +935,9 @@ fn main() {
             }
             _ => {
                 let f: unsafe extern "C" fn(i32) -> i32 = unsafe { mem::transmute(ptr) };
+                if matches!(group, Kernels::Terrain(_)) {
+                    terrain::validate(check, |n| unsafe { f(n) });
+                }
                 if matches!(
                     group,
                     Kernels::Groups(Workload::NestedOption | Workload::Flow)

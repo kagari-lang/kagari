@@ -33,8 +33,12 @@ CASES = {
 }
 
 
-def probe(worker, artifact, name, summaries, regions, *, n, total, observed, expected):
+def probe(worker, artifact, name, summaries, regions, *, n, total, observed, expected, limit=None):
     env = dict(os.environ, KAGARI_JIT_METRICS="1")
+    if limit is None:
+        env.pop("KAGARI_JIT_REGION_LIMIT", None)
+    else:
+        env["KAGARI_JIT_REGION_LIMIT"] = str(limit)
     for key, enabled in (("KAGARI_JIT_NO_SUMMARY", summaries), ("KAGARI_JIT_NO_REGIONS", regions)):
         if enabled:
             env.pop(key, None)
@@ -49,6 +53,8 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
     warm = result.stderr.rpartition("JIT_ENTRIES,")[2]
     entries = re.match(r"outer=(\d+),direct=(\d+),", warm)
     label = f"{artifact.stem}/{name}({n}) summaries={summaries} regions={regions}"
+    if limit is not None:
+        label += f" limit={limit}"
     if (result.returncode or not entries or "JIT_HELPER,Call" in warm
             or int(entries[1]) != 1 or f"OBSERVED,{1 + observed}" not in result.stdout.splitlines()):
         raise SystemExit(f"{label}\n{result.stdout}\n{result.stderr}")
@@ -162,6 +168,14 @@ def main():
             # and scoring method retain a physical call each iteration.
             expanded = {"forwarded": 2, "chosen": 2, "writer": N, "scoring": N}.get(name, 0)
             modes(worker, artifact, name, N, total, calls, expanded)
+
+        # Eight corner heights precede seven interpolations per sample.
+        # At 128 the loop must displace three one-time initializers.
+        terrain = compile_source(worker, SOURCE.with_name("jit-terrain.kgr"), base)
+        calls = 8 + 7 * N
+        modes(worker, terrain, "run", N, 5_096_623, calls, 0)
+        probe(worker, terrain, "run", True, True, n=N, total=5_096_623,
+              observed=calls, expected=3, limit=128)
 
         for count, route in ((8, "early"), (9, "early"), (90, "late"), (9, "factory")):
             source = base / f"{route}{count}.kgr"

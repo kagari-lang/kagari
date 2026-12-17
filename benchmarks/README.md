@@ -142,6 +142,16 @@ to require surviving calls in these controls. Leave both unset for
 ordinary planning. Keep the settings fixed for the life of the process.
 Neither disables self-tail restart or the separate recursion worker.
 
+For the [terrain workload](tests/fixtures/jit-terrain.kgr) compile and
+run `run 50003 5096623`. Compare both switches off (normal planning)
+with `raw_cranelift none --inline-terrain --latch`, and both switches
+set with `raw_cranelift speed --terrain`. The latter checks 15 machine
+call sites, eight in setup and seven per iteration. Use `--check` to
+exercise running-sum failure. With `jit-call-controls`, set
+`KAGARI_JIT_REGION_LIMIT` to 64, 128 or 256 (default) for the cap sweep.
+`KAGARI_JIT_PLAN_TIMES=1` reports preparation and total backend time
+in nanoseconds on stderr. Leave it unset for the raw comparison.
+
 For timing, omit dumps and entry counting. Use a public `(i32) -> i32`
 export and an independent expected result. For example, compare the
 direct loop with the checked called increment at all three raw levels

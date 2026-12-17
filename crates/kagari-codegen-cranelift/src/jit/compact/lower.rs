@@ -410,7 +410,7 @@ impl<'a> BodyLowering<'a> {
         // The ABI arguments may point into Scratch, which helpers can grow.
         // Back edges and self-tail restarts bypass these ingress loads.
         self.entry()?;
-        let mut recovery_budget = plan::REGION_BUDGET;
+        let mut recovery_budget = plan::RECOVERY_BUDGET;
         for (index, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
             self.flow

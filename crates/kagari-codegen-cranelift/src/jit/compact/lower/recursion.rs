@@ -6,7 +6,7 @@ use crate::{
     jit::compact::{
         abi, check_cancel,
         origins::Output,
-        plan::{Call, MAX_LEVELS, Plan, REGION_BUDGET},
+        plan::{Call, MAX_LEVELS, Plan},
     },
 };
 use cranelift_codegen::{
@@ -32,6 +32,8 @@ use kagari_exec::{
 };
 use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
 use std::mem::offset_of;
+
+const RECURSION_BUDGET: usize = 128;
 
 // Compile-time storage for the scalar recurrence proof.
 const SCALAR_DEFS: usize = 32;
@@ -154,7 +156,7 @@ fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission)> {
     let (ops, slot, pc) = arm(body, branch)?;
     // Only the predicate, live leaf constants and branch operations emit instructions.
     let mut cost = 1 + usize::from(leaf.is_some()) + ops.len();
-    if cost > REGION_BUDGET {
+    if cost > RECURSION_BUDGET {
         return None;
     }
     let mut children = 0;
@@ -178,7 +180,7 @@ fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission)> {
         return None;
     }
     // Charge the root and all siblings through at most MAX_LEVELS descents.
-    let mut budget = REGION_BUDGET;
+    let mut budget = RECURSION_BUDGET;
     let mut levels = 0;
     while levels <= MAX_LEVELS && cost <= budget {
         levels += 1;

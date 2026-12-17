@@ -78,8 +78,43 @@ fn callback(op: &JitInstruction) -> Option<CallSite> {
 }
 
 impl Closures {
+    // CopyRoot preserves identity but changes the physical home. Only
+    // follow exact SSA copies. A join or a load can change the selected
+    // body, even if the prediction group currently has one member.
+    fn follow_copies(
+        &mut self,
+        copies: Vec<(u32, u32)>,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        if copies.is_empty() || self.0.is_empty() {
+            return Ok(());
+        }
+        let mut uses = BTreeMap::<u32, Vec<u32>>::new();
+        for (src, dst) in copies {
+            cancel.check()?;
+            uses.entry(src).or_default().push(dst);
+        }
+        let mut work: Vec<_> = self.0.values().copied().collect();
+        while let Some(closure) = work.pop() {
+            cancel.check()?;
+            let Some(dests) = uses.remove(&closure.inputs.receiver) else {
+                continue;
+            };
+            for dst in dests {
+                cancel.check()?;
+                // The original constructor slot may have been reused.
+                // Read the actual argument, including all live captures.
+                let mut alias = closure;
+                alias.inputs.receiver = dst;
+                self.0.insert(dst, alias);
+                work.push(alias);
+            }
+        }
+        Ok(())
+    }
+
     /// Whether at least one SSA definition pins a generated body.
-    pub fn has_bindings(&self) -> bool {
+    fn has_bindings(&self) -> bool {
         !self.0.is_empty()
     }
 
@@ -197,6 +232,7 @@ fn local(
     let required = &mut summary.required;
     required.unconditional = NativeEffect::Local;
     let mut constructors = BTreeMap::new();
+    let mut copies = Vec::new();
     for block in &body.blocks {
         cancel.check()?;
         if EXECUTION_CANCELLATION && block.terminator.is_latch() {
@@ -207,6 +243,9 @@ fn local(
             cancel.check()?;
             if let Some((dst, variant)) = immediate(body, op) {
                 constructors.insert(dst, variant);
+            }
+            if let JitInstruction::CopyRoot { src, dst } = op {
+                copies.push((*src, *dst));
             }
             // Installation admits only generated entries for this allocation.
             // Named function values keep their ordinary selection semantics.
@@ -245,6 +284,7 @@ fn local(
             }
         }
     }
+    summary.closures.follow_copies(copies, cancel)?;
     if !constructors.is_empty() {
         for block in &body.blocks {
             cancel.check()?;
