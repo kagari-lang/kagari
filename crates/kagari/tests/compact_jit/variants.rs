@@ -64,8 +64,10 @@ fn linked_buffer_variants_share_the_original_allocation_across_calls() {
             max_heap_bytes: if usize::BITS == 64 { 16 } else { 256 },
             ..Default::default()
         });
+        actor.set_public_jit_entries(true);
         actor.start_backend_observation();
         assert_eq!(actor.call(update, (true, 41)).unwrap(), 41);
+        actor.set_public_jit_entries(false);
         let counts = actor.take_backend_observation().unwrap();
         // Observed execution must enter update, wrap and forward.
         assert_eq!(
@@ -248,11 +250,13 @@ fn native_result_propagation_and_explicit_protocol_preserve_the_payload() {
         opcode_pc(&product, "produce", Opcode::MakeEnum);
         let program = engine.link(product, &cancel).unwrap();
         let mut actor = program.runtime(Default::default());
+        actor.set_public_jit_entries(true);
         actor.start_backend_observation();
         for observed in [true, false] {
             let before = actor.jit_entries();
             let result = actor.run_entry(&cancel).unwrap();
             let expected = if observed {
+                actor.set_public_jit_entries(false);
                 assert_eq!(actor.take_backend_observation().unwrap().jit, entries);
                 entries
             } else if EXECUTION_CANCELLATION {
@@ -281,10 +285,12 @@ fn enum_slots_preserve_the_sign_bit_and_an_array_between_two_empty_variants() {
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
     let array = actor.call_with_cancel(make, (7,), &cancel).unwrap();
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     let total = actor
         .call_with_cancel(carry, (&array, i32::MIN, u32::MAX), &cancel)
         .unwrap();
+    actor.set_public_jit_entries(false);
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!(counts.jit, 6);
     assert_eq!(total, i64::from(i32::MIN) + i64::from(u32::MAX) + 132);
@@ -293,7 +299,7 @@ fn enum_slots_preserve_the_sign_bit_and_an_array_between_two_empty_variants() {
         i32::MIN
     );
 
-    // Only the unobserved call may bypass staging. Its later alias
+    // The private call may bypass staging. Its later alias
     // must refer to the new array even after repeating earlier inputs.
     let other = actor.call_with_cancel(make, (5,), &cancel).unwrap();
     let before = actor.jit_entries();
@@ -345,8 +351,10 @@ fn returned_variants_keep_checked_effects_before_selecting_the_caller_edge() {
     let mut actor = program.runtime(RuntimeLimits::default());
     let items = actor.call(make, (0,)).unwrap();
     let args = |n| (&items, i32::MIN, u32::MAX, n);
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(actor.call(pick, args(2)).unwrap(), i64::from(i32::MIN));
+    actor.set_public_jit_entries(false);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 2);
     let before = actor.jit_entries();
     assert_eq!(actor.call(pick, args(-1)).unwrap(), i64::from(u32::MAX));

@@ -1085,6 +1085,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             trace_banked_call,
             consume,
         );
+        context.cancel_flag = &REQUESTED;
         let mut out = UNWRITTEN;
         // SAFETY: the linked image, both complete bank sets and trace
         // outlive the invocation. Inline roots are only copied.

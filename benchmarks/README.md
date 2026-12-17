@@ -537,7 +537,7 @@ target/embedding-cancel
 versions once for the plain and registered installations. A separate
 scoped package exercises real Host access. Keep the actor and handles
 across publication. `--reverse` swaps the first two installations.
-`--check` observes canonical frames and then checks warm unobserved calls.
+`--check` explicitly selects the public entry for frame checks, then checks warm native calls. Ordinary backend observation preserves private calls and sampling.
 In timing mode stdout reports unobserved batch totals for ns, checksum
 and Runtime-to-JIT entries. Divide by batch. Stderr reports setup in ns. Each
 row doubles to at least 10 ms, warms three batches and measures eleven.

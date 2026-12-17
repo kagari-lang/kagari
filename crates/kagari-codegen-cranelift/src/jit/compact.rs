@@ -25,6 +25,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::default_libcall_names;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
+    compact::graph::{Graph, OptConfig},
     compact::{CompactJitCompiler, check_cancel},
     diagnostic::BackendCompileError,
 };
@@ -49,6 +50,8 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         check_cancel(cancel)?;
         #[cfg(feature = "jit-call-controls")]
         let started = env::var_os("KAGARI_JIT_PLAN_TIMES").map(|_| Instant::now());
+        let graph = Graph::new(bodies, OptConfig::default(), cancel)?;
+        let bodies = graph.bodies();
         let isa = compact_isa(&self.isa)?;
         let jit = JITBuilder::with_isa(isa, default_libcall_names());
         let mut owner = CodeMemory(Mutex::new(Some(JITModule::new(jit))));
@@ -69,7 +72,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let planning = started.map(|_| Instant::now());
         let compilation = plan::prepare(
             module,
-            bodies,
+            &graph,
             cancel,
             #[cfg(feature = "jit-dump")]
             record,
@@ -126,7 +129,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                             Output::Image(&mut maps),
                             body,
                             cancel,
-                            &Plan::new(plan.direct_heap),
+                            &Plan::new(plan.direct_heap, plan.polls.clone()),
                             bodies,
                             &compilation,
                         )

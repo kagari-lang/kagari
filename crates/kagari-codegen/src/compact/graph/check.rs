@@ -1,0 +1,396 @@
+//! Diagnostic verifier. Join uses occur at predecessor exits, including
+//! the implicit ABI predecessor. A selection only defines its hit edge.
+use super::{
+    check_cancel,
+    flow::Dominance,
+    invalid, origin,
+    values::{Bank, Values},
+};
+use crate::diagnostic::BackendCompileError;
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{
+    abi::representation::{SlotType, ValueType},
+    decode_limits::MAX_INSTRUCTIONS,
+    jit::{
+        BlockParams, DirectCall, Home, JitBody, JitInstruction as Op, JitSlot, JumpKind,
+        ScalarCondition, ScalarOperand, ScalarTerminator as Term,
+    },
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    result,
+};
+
+type Result<T> = result::Result<T, BackendCompileError>;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Ty<'a> {
+    Scalar(ValueType),
+    Root(&'a SlotType),
+}
+
+fn ty(body: &JitBody, id: u32) -> Result<Ty<'_>> {
+    match body.ssa.homes.get(id as usize) {
+        Some(&Home::Scalar(h)) => body.slots.get(h as usize).copied().map(Ty::Scalar),
+        Some(&Home::Root(h) | &Home::RootWindow(h)) => body.refs.get(h as usize).map(Ty::Root),
+        None => None,
+    }
+    .ok_or_else(|| invalid(format!("SSA definition {id} has no typed home")))
+}
+
+fn bank(body: &JitBody, id: u32, kind: Bank) -> Result<()> {
+    let scalar = matches!(ty(body, id)?, Ty::Scalar(_));
+    if scalar != (kind == Bank::Scalar)
+        || (kind == Bank::Root && matches!(body.ssa.homes[id as usize], Home::RootWindow(_)))
+    {
+        return Err(invalid(format!("invalid SSA {kind:?} use of {id}")));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Definition {
+    Parameter,
+    Local {
+        block: usize,
+        position: usize,
+        hit: Option<usize>,
+    },
+}
+
+struct Definitions<'a> {
+    values: Vec<Option<Definition>>,
+    dominance: &'a Dominance,
+}
+
+impl Definitions<'_> {
+    fn define(&mut self, id: u32, at: Definition) -> Result<()> {
+        if self
+            .values
+            .get_mut(id as usize)
+            .ok_or_else(|| invalid("unknown SSA destination"))?
+            .replace(at)
+            .is_some()
+        {
+            return Err(invalid(format!("duplicate SSA definition {id}")));
+        }
+        Ok(())
+    }
+
+    fn require(&self, id: u32, block: usize, position: usize, edge: Option<usize>) -> Result<()> {
+        let valid = match self.values.get(id as usize).copied().flatten() {
+            Some(Definition::Parameter) => true,
+            Some(Definition::Local {
+                block: owner,
+                position: at,
+                hit,
+            }) if block != BlockParams::ENTRY as usize => {
+                if let Some(target) = hit {
+                    (block == owner && edge == Some(target))
+                        || (self.dominance.predecessors[target] == [owner as u32]
+                            && self.dominance.dominates(target, block))
+                } else if owner == block {
+                    at < position
+                } else {
+                    self.dominance.dominates(owner, block)
+                }
+            }
+            _ => false,
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(invalid(format!(
+                "SSA value {id} does not dominate use at {block}:{position}"
+            )))
+        }
+    }
+}
+
+fn signature(body: &JitBody, call: &DirectCall, input: &[Option<JitBody>]) -> Result<()> {
+    // Missing tier siblings remain callable by their verified Runtime slot.
+    let Some(child) = input.get(call.target).and_then(Option::as_ref) else {
+        return Ok(());
+    };
+    let args = call.args;
+    let prefix = call
+        .captures
+        .map_or([0, 0], |c| [usize::from(c.scalars), usize::from(c.refs)]);
+    if child.param_count != prefix[0] + usize::from(args.scalars.count)
+        || child.ref_count != prefix[1] + usize::from(args.roots)
+    {
+        return Err(invalid(format!(
+            "SSA call {} argument arity for target {}",
+            call.pc, call.target
+        )));
+    }
+    let start = args.scalars.first as usize;
+    for (index, &id) in body.ssa.operands[start..start + usize::from(args.scalars.count)]
+        .iter()
+        .enumerate()
+    {
+        if ty(body, id)? != ty(child, (index + prefix[0]) as u32)? {
+            return Err(invalid("SSA call scalar argument type"));
+        }
+    }
+    for (param, src) in call.forwarded_roots(body, child) {
+        if ty(body, src)? != ty(child, param)? {
+            return Err(invalid("SSA call root argument type"));
+        }
+    }
+    if let JitSlot::Group(words, root) = call.result {
+        let Some(group) = child.group_result else {
+            return Err(invalid("missing SSA result group"));
+        };
+        if root.is_some() != group.root || group.words.width() != words.width() {
+            return Err(invalid("SSA call result group arity"));
+        }
+        for (&id, &expected) in words.as_slice().iter().zip(group.words.as_slice()) {
+            if ty(body, id)? != Ty::Scalar(expected) {
+                return Err(invalid("SSA grouped result type"));
+            }
+        }
+    }
+    for block in &child.blocks {
+        if let Term::Return { value, .. } = block.terminator {
+            match (call.result, value) {
+                (JitSlot::Scalar(a), JitSlot::Scalar(b)) | (JitSlot::Root(a), JitSlot::Root(b))
+                    if ty(body, a)? == ty(child, b)? => {}
+                (JitSlot::Empty, JitSlot::Empty) | (JitSlot::Group(..), JitSlot::Group(..)) => {}
+                _ => {
+                    return Err(invalid(format!(
+                        "SSA call {} result mismatch {:?} vs {:?}",
+                        call.pc, call.result, value
+                    )));
+                }
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn terminal(term: &Term) -> Option<usize> {
+    match *term {
+        Term::Jump {
+            kind: JumpKind::BackEdge(pc),
+            ..
+        }
+        | Term::Return { pc, .. }
+        | Term::Trap { pc }
+        | Term::NativeFailure { pc, .. } => Some(pc),
+        Term::ForLoop { pc, .. } => Some(pc as usize),
+        Term::Select(ref t) => Some(t.site.1),
+        _ => None,
+    }
+}
+
+pub(super) fn verify(
+    body: &JitBody,
+    input: &[Option<JitBody>],
+    index: usize,
+    dominance: &Dominance,
+    nodes: &[Vec<Values>],
+    cancel: &CancellationToken,
+) -> Result<()> {
+    let source = input[index].as_ref().expect("projection owner");
+    let mut definitions = Definitions {
+        values: vec![None; body.ssa.homes.len()],
+        dominance,
+    };
+    if body.param_count != source.param_count
+        || body.ref_count != source.ref_count
+        || body.param_count > body.slots.len()
+        || body.ref_count > body.refs.len()
+        || body.ssa.local_roots != source.ssa.local_roots
+    {
+        return Err(invalid("SSA edit changed ingress or original root map"));
+    }
+    let mut returns = BTreeMap::new();
+    let mut numbers = BTreeMap::new();
+    let mut pcs = BTreeSet::new();
+    for block in &source.blocks {
+        pcs.extend(block.instructions.iter().filter_map(origin));
+        pcs.extend(terminal(&block.terminator));
+        if let Term::Return { pc, .. } = &block.terminator {
+            returns.insert(*pc, Values::terminator(&block.terminator));
+        }
+        for op in &block.instructions {
+            if let Op::Numeric {
+                pc, dst, lhs, rhs, ..
+            } = op
+            {
+                numbers.insert(*pc, (*dst, *lhs, *rhs));
+            }
+        }
+    }
+    for id in 0..body.param_count + body.ref_count {
+        let expected = if id < body.param_count {
+            Home::Scalar(id as u16)
+        } else {
+            Home::Root((id - body.param_count) as u16)
+        };
+        if body.ssa.homes.get(id) != Some(&expected)
+            || ty(body, id as u32)? != ty(source, id as u32)?
+        {
+            return Err(invalid("invalid SSA ingress"));
+        }
+        definitions.define(id as u32, Definition::Parameter)?;
+    }
+    for (id, block) in body.blocks.iter().enumerate() {
+        check_cancel(cancel)?;
+        if let Some(join) = block
+            .parameters
+            .lookup(&body.ssa.joins)
+            .ok_or_else(|| invalid("invalid SSA join handle"))?
+        {
+            if join.predecessors() != dominance.predecessors[id] {
+                return Err(invalid("SSA join predecessor mismatch"));
+            }
+            for (dst, values) in join.columns() {
+                if values.len() != join.predecessors().len() {
+                    return Err(invalid("SSA join arity"));
+                }
+                definitions.define(
+                    dst,
+                    Definition::Local {
+                        block: id,
+                        position: 0,
+                        hit: None,
+                    },
+                )?;
+                for &arg in values {
+                    if ty(body, dst)? != ty(body, arg)? {
+                        return Err(invalid("SSA join type mismatch"));
+                    }
+                }
+            }
+        }
+        for (i, node) in nodes[id].iter().enumerate() {
+            let hit = match &block.terminator {
+                Term::Select(t) if i == block.instructions.len() => Some(t.target),
+                _ => None,
+            };
+            for &(dst, kind) in &node.writes {
+                bank(body, dst, kind)?;
+                definitions.define(
+                    dst,
+                    Definition::Local {
+                        block: id,
+                        position: i + 1,
+                        hit,
+                    },
+                )?;
+            }
+        }
+    }
+    for (id, block) in body.blocks.iter().enumerate() {
+        check_cancel(cancel)?;
+        if let Some(join) = block.parameters.get(&body.ssa.joins) {
+            for (_, values) in join.columns() {
+                for (&pred, &arg) in join.predecessors().iter().zip(values) {
+                    definitions.require(arg, pred as usize, usize::MAX, Some(id))?;
+                }
+            }
+        }
+        for (i, node) in nodes[id].iter().enumerate() {
+            for &(src, kind) in &node.reads {
+                bank(body, src, kind)?;
+                definitions.require(src, id, i + 1, None)?;
+            }
+        }
+        for pc in block
+            .instructions
+            .iter()
+            .filter_map(origin)
+            .chain(terminal(&block.terminator))
+        {
+            if pc >= MAX_INSTRUCTIONS || !pcs.contains(&pc) {
+                return Err(invalid(format!("invalid SSA word origin {pc}")));
+            }
+        }
+        match &block.terminator {
+            Term::Branch { condition, .. } => {
+                let kind = match condition {
+                    ScalarCondition::Truthy(_) => ValueType::Bool,
+                    ScalarCondition::EqualI32 { .. } | ScalarCondition::LessI32 { .. } => {
+                        ValueType::I32
+                    }
+                };
+                for &(src, _) in &nodes[id].last().expect("terminator").reads {
+                    if ty(body, src)? != Ty::Scalar(kind) {
+                        return Err(invalid("SSA branch type mismatch"));
+                    }
+                }
+            }
+            Term::Return { pc, .. } => {
+                let expected = returns
+                    .get(pc)
+                    .ok_or_else(|| invalid("invalid SSA return origin"))?;
+                let actual = nodes[id].last().expect("terminator");
+                if actual.reads.len() != expected.reads.len() {
+                    return Err(invalid("SSA return arity"));
+                }
+                for (&(src, _), &(dst, _)) in actual.reads.iter().zip(&expected.reads) {
+                    if ty(body, src)? != ty(source, dst)? {
+                        return Err(invalid("SSA return type mismatch"));
+                    }
+                }
+            }
+            _ => {}
+        }
+        for op in &block.instructions {
+            match op {
+                Op::Numeric {
+                    pc, dst, lhs, rhs, ..
+                } => {
+                    let &(out, left, right) = numbers
+                        .get(pc)
+                        .ok_or_else(|| invalid("invalid SSA numeric origin"))?;
+                    if ty(body, *dst)? != ty(source, out)? || rhs.is_some() != right.is_some() {
+                        return Err(invalid("SSA numeric signature"));
+                    }
+                    for pair in [Some((*lhs, left)), rhs.zip(right)] {
+                        if let Some((ScalarOperand::Slot(a), ScalarOperand::Slot(b))) = pair
+                            && ty(body, a)? != ty(source, b)?
+                        {
+                            return Err(invalid("SSA numeric input type"));
+                        }
+                    }
+                }
+                Op::Copy { src, dst } if ty(body, *src)? != ty(body, *dst)? => {
+                    return Err(invalid("SSA copy type mismatch"));
+                }
+                Op::StageRoot { dst, .. }
+                    if !((body.refs.len()..body.refs.len() + body.outgoing_refs)
+                        .contains(&(*dst as usize))) =>
+                {
+                    return Err(invalid("SSA staged root outside window"));
+                }
+                Op::Direct(call) => signature(body, call, input)?,
+                Op::Dispatch(group) => {
+                    for arm in &group.arms {
+                        // A private placement can normalize an empty
+                        // window to the end of the caller's local bank.
+                        let mut args = group.call.args;
+                        if args.roots == 0 {
+                            args.ref_base = arm.args.ref_base;
+                        }
+                        if args.scalars.count == 0 {
+                            args.scalars.base = arm.args.scalars.base;
+                        }
+                        if arm.pc != group.call.pc as usize
+                            || arm.result != group.call.result
+                            || arm.args != args
+                        {
+                            return Err(invalid("inconsistent SSA dispatch arm"));
+                        }
+                        signature(body, arm, input)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}

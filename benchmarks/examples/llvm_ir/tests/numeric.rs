@@ -97,7 +97,13 @@ fn integer_domains() {
         let options = ArtifactOptions::default().with_overflow_checks(checks);
         let mut pair = Pair::load(
             source::export(&checked, options).unwrap(),
-            &["hash_widths"],
+            // Polled hashing projects the original Runtime effect.
+            // The nonpolling scalar hash is outside LLVM coverage.
+            if EXECUTION_CANCELLATION {
+                &[]
+            } else {
+                &["hash_widths"]
+            },
             &cancel,
         );
         compare!(pair, "add_byte", (u8 = 255, u8 = 1) -> u8);

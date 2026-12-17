@@ -70,6 +70,8 @@ const POLL_STACK_MARGIN: usize = 128 * 1024;
 
 #[derive(Default)]
 pub(super) struct ActorNative {
+    #[cfg(feature = "jit-call-controls")]
+    public_entries: bool,
     jit_entries: u64,
     aot_entries: u64,
     // Sorted exact addresses, with no ownership of executable images.
@@ -107,6 +109,11 @@ impl Vm {
 
     pub(crate) fn aot_entries(&self) -> u64 {
         self.native.aot_entries
+    }
+
+    #[cfg(feature = "jit-call-controls")]
+    pub(crate) fn set_public_jit_entries(&mut self, enabled: bool) {
+        self.native.public_entries = enabled;
     }
 
     pub(crate) fn start_backend_observation(&mut self) {
@@ -151,7 +158,6 @@ impl Execution<'_> {
         let code = &self.image.code.compiled;
         if let CompiledCode::Tiered(tiered) = code
             && fresh
-            && self.observation.is_none()
             && state.actor.exclusions.is_empty()
             && let Some(frame) = self.scratch.frames.last()
             && frame.image == 0
@@ -186,8 +192,9 @@ impl Execution<'_> {
         // The same binding is eligible at reservation and actual entry.
         let private = entry.tier == NativeTier::Jit
             && state.actor.exclusions.is_empty()
-            && self.scratch.reentry_failure.is_none()
-            && self.observation.is_none();
+            && self.scratch.reentry_failure.is_none();
+        #[cfg(feature = "jit-call-controls")]
+        let private = private && !state.actor.public_entries;
         Some((entry, private))
     }
 
@@ -291,6 +298,10 @@ impl Execution<'_> {
             native_call,
             effect::native_effect,
         );
+        if EXECUTION_CANCELLATION {
+            // The synchronous execution borrows this token across nested calls.
+            context.cancel_flag = state.execution.cancel.flag();
+        }
         let bindings = if private && !EXECUTION_CANCELLATION {
             match &state.execution.image.code.compiled {
                 CompiledCode::Jit(code) => Some(&code.exports),

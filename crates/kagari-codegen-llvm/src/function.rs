@@ -9,17 +9,18 @@ mod runtime;
 use crate::{invalid, plan::Convention};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
-    compact::{check_cancel, guards::Guards},
+    compact::{
+        check_cancel,
+        graph::{Graph, Polls},
+        guards::Guards,
+    },
     diagnostic::BackendCompileError,
 };
 use kagari_exec::{
-    abi::{
-        native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
-        representation::ValueType,
-    },
+    abi::{native_call::JIT_STATUS_OK, representation::ValueType},
     jit::{
-        BlockParams, Home, JitBody, JitInstruction, JitTrap, JitVmCtx, JumpKind, PollSite,
-        ScalarCondition, ScalarOperand, ScalarTerminator,
+        BlockParams, Home, JitBody, JitInstruction, JitTrap, JitVmCtx, PollSite, ScalarCondition,
+        ScalarOperand, ScalarTerminator,
     },
     operations::LoopPredicate,
 };
@@ -35,6 +36,7 @@ pub(crate) struct Function<'a> {
     pub(crate) ir: &'a mut String,
     pub(crate) body: &'a JitBody,
     bodies: &'a [Option<JitBody>],
+    polls: &'a Polls,
     pub(crate) floats: bool,
     data: String,
     convention: Convention,
@@ -49,13 +51,15 @@ impl<'a> Function<'a> {
     pub(crate) fn emit(
         ir: &'a mut String,
         index: u32,
-        bodies: &'a [Option<JitBody>],
+        graph: &'a Graph<'_>,
         convention: Convention,
         guards: &'a Guards,
         cancel: &CancellationToken,
     ) -> Result<bool, BackendCompileError> {
+        let bodies = graph.bodies();
         let body = bodies[index as usize].as_ref().expect("selected LLVM body");
         let mut f = Self {
+            polls: &graph.analysis(index as usize).expect("selected SSA").polls,
             ir,
             body,
             bodies,
@@ -234,9 +238,9 @@ impl<'a> Function<'a> {
         match *term {
             ScalarTerminator::Return { pc, value } => self.return_value(n, pc, value)?,
             ScalarTerminator::Trap { pc } => self.trap(JitTrap::Trap, pc)?,
-            ScalarTerminator::Jump { target, kind } => {
-                if EXECUTION_CANCELLATION && let JumpKind::BackEdge(pc) = kind {
-                    self.poll(n, PollSite::Instruction(pc));
+            ScalarTerminator::Jump { target, .. } => {
+                if let Some(site) = self.polls.edge(n) {
+                    self.poll(n, site);
                 }
                 writeln!(self.ir, "  br label %e{n}_{target}").unwrap();
             }
@@ -302,13 +306,13 @@ impl<'a> Function<'a> {
                     "  %again{n} = icmp {cmp} i{bits} %v{next}, %v{limit}"
                 )
                 .unwrap();
-                if EXECUTION_CANCELLATION {
+                if let Some(site) = self.polls.edge(n) {
                     writeln!(
                         self.ir,
                         "  br i1 %again{n}, label %poll{n}, label %e{n}_{exit}\npoll{n}:"
                     )
                     .unwrap();
-                    self.poll(n, PollSite::ForLoopBackEdge(pc as usize));
+                    self.poll(n, site);
                     writeln!(self.ir, "  br label %e{n}_{back}").unwrap();
                 } else {
                     writeln!(
@@ -337,7 +341,16 @@ impl<'a> Function<'a> {
     }
 
     fn poll(&mut self, n: impl Display, site: PollSite) {
-        self.site_callback(n, offset_of!(JitVmCtx, poll), site.encode());
+        writeln!(
+            self.ir,
+            "  %signal{n} = load atomic i8, ptr %cancel_flag monotonic, align 1
+  %requested{n} = icmp ne i8 %signal{n}, 0
+  br i1 %requested{n}, label %slow{n}, label %run{n}, !prof !17
+slow{n}:"
+        )
+        .unwrap();
+        self.site_callback(&n, offset_of!(JitVmCtx, poll), site.encode());
+        writeln!(self.ir, "  br label %run{n}\nrun{n}:").unwrap();
     }
 
     fn effect(&mut self, pc: usize) {

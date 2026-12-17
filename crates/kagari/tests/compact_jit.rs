@@ -75,6 +75,7 @@ fn warm_inline_call(
     expected: i32,
     entries: u64,
 ) -> u64 {
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(
         actor.call_with_cancel(function, (), cancel).unwrap(),
@@ -82,6 +83,7 @@ fn warm_inline_call(
         "{name}"
     );
     let counts = actor.take_backend_observation().unwrap();
+    actor.set_public_jit_entries(false);
     assert_eq!(
         (counts.interpreted, counts.jit, counts.aot),
         (0, entries, 0),

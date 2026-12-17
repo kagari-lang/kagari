@@ -59,7 +59,7 @@ borrows or script failure handling.
 The untimed probe compares 64 ticks and all final fields against an
 independent Python model using expiry deadlines and cumulative energy.
 It includes the interpreter and checks backend frame counts separately.
-Observation forces canonical calls. Timed workers exclude observation.
+The probe counts actual Runtime entries with private calls enabled. Timed workers exclude observation.
 A fresh Rust run supplies the complete trace for the other fresh processes,
 including every warmup result. State rows encode each player's base, gear,
 buff and energy without collisions in their admitted ranges. The driver
@@ -104,7 +104,7 @@ and transfer to Runtime at the original call PC on a miss. Compare the
 counter `jit_entries` in each process log to the number of actor ticks.
 That counter records Runtime transfers into JIT code, including
 reentries. Only the diagnostic build adds private machine calls.
-Use the separate observed probe for logical frames and interpreter
+Use the separate observed probe for Runtime frames and interpreter
 transitions.
 
 ## Separate diagnostics

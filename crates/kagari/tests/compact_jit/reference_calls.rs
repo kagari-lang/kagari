@@ -117,11 +117,13 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
 
         if !mixed {
             // Force the same failure through a physical leaf frame.
+            actor.set_public_jit_entries(true);
             actor.start_backend_observation();
             let Err(error) = actor.call_with_cancel(caller, (&values, &spare, 0, false), &cancel)
             else {
                 panic!("physical leaf should trap");
             };
+            actor.set_public_jit_entries(false);
             assert_eq!(actor.take_backend_observation().unwrap().jit, 2);
             assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
             let at = error.location().unwrap();
@@ -349,6 +351,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     let computed = program
         .bind_scoped::<i32, (), i32>("computed", &schema)
         .unwrap();
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(
         actor
@@ -356,6 +359,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
             .unwrap(),
         18
     );
+    actor.set_public_jit_entries(false);
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!((counts.jit, counts.interpreted, counts.aot), (2, 0, 0));
     let before = actor.jit_entries();
@@ -415,7 +419,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
 
 #[test]
 fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
-    // Under observation each iteration enters step and source on either branch.
+    // With public entries each iteration enters step and source on either branch.
     const CHAIN_ENTRIES: u64 = 1 + 2 * MICRO_N;
     type Case = (&'static str, i32, u64);
     let suites: [(&str, &str, &[Case]); 3] = [
@@ -556,11 +560,13 @@ fn repeated_closure_construction_reads_new_captures_and_preserves_dynamic_dispat
     let program = link_jit(product, &cancel);
     let routed = program.bind::<(bool,), i32>("routed").unwrap();
     let mut actor = program.runtime(Default::default());
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(
         actor.call_with_cancel(routed, (false,), &cancel).unwrap(),
         72
     );
+    actor.set_public_jit_entries(false);
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 7, 0));
     let before = actor.jit_entries();
@@ -604,10 +610,12 @@ fn array_fault_preserves_the_prior_write_and_exact_call_across_both_routes() {
                 .unwrap(),
             10
         );
+        actor.set_public_jit_entries(true);
         actor.start_backend_observation();
         let denied = actor
             .call_with_cancel(attempt, (&items, 1, 1, true), &cancel)
             .unwrap_err();
+        actor.set_public_jit_entries(false);
         let observed = actor.take_backend_observation().unwrap();
         assert_eq!(observed.jit, if caller == "attempt" { 1 } else { 2 });
         assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
@@ -622,6 +630,7 @@ fn array_fault_preserves_the_prior_write_and_exact_call_across_both_routes() {
 
     let mut actor = program.runtime(RuntimeLimits::default());
     let items = actor.call_with_cancel(make, (1,), &cancel).unwrap();
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(
         actor
@@ -629,6 +638,7 @@ fn array_fault_preserves_the_prior_write_and_exact_call_across_both_routes() {
             .unwrap(),
         3
     );
+    actor.set_public_jit_entries(false);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
     let before = actor.jit_entries();
     // Two back edges produce zero. The untaken indexed arm must not
@@ -679,6 +689,7 @@ fn closure_reads_live_cell_and_array_before_its_terminal_commit() {
     for observed in [true, false] {
         let items = actor.call_with_cancel(make, (2,), &cancel).unwrap();
         if observed {
+            actor.set_public_jit_entries(true);
             actor.start_backend_observation();
         }
         let before = actor.jit_entries();
@@ -699,6 +710,7 @@ fn closure_reads_live_cell_and_array_before_its_terminal_commit() {
             }
         );
         if observed {
+            actor.set_public_jit_entries(false);
             let counts = actor.take_backend_observation().unwrap();
             assert_eq!((counts.jit, counts.interpreted), (3, 0));
         }
@@ -797,6 +809,7 @@ fn nested_terminal_buffer_store_cannot_replay_after_a_parent_miss() {
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
     let items = actor.call_with_cancel(make, (0,), &cancel).unwrap();
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(
         actor
@@ -804,6 +817,7 @@ fn nested_terminal_buffer_store_cannot_replay_after_a_parent_miss() {
             .unwrap(),
         1
     );
+    actor.set_public_jit_entries(false);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 4);
     let before = actor.jit_entries();
     assert_eq!(
@@ -868,6 +882,7 @@ fn nested_substitutions_share_the_outer_miss_and_preserve_both_commits() {
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
     let items = actor.call_with_cancel(make, (0,), &cancel).unwrap();
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(
         actor
@@ -875,6 +890,7 @@ fn nested_substitutions_share_the_outer_miss_and_preserve_both_commits() {
             .unwrap(),
         2
     );
+    actor.set_public_jit_entries(false);
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!((counts.jit, counts.interpreted), (4, 0));
     let before = actor.jit_entries();
@@ -941,10 +957,12 @@ fn nested_substitutions_share_the_outer_miss_and_preserve_both_commits() {
 
     let mut shallow = program.runtime(limits);
     let items = shallow.call_with_cancel(make, (0,), &cancel).unwrap();
+    shallow.set_public_jit_entries(true);
     shallow.start_backend_observation();
     let denied = shallow
         .call_with_cancel(select, (&items, 1), &cancel)
         .unwrap_err();
+    shallow.set_public_jit_entries(false);
     assert_eq!(shallow.take_backend_observation().unwrap().jit, 2);
     assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
     let at = denied.location().unwrap();
@@ -1040,6 +1058,7 @@ fn linked_sqrt_keeps_width_and_signed_zero_on_both_routes() {
     for observed in [true, false] {
         let before = actor.jit_entries();
         if observed {
+            actor.set_public_jit_entries(true);
             actor.start_backend_observation();
         }
         assert_eq!(
@@ -1070,10 +1089,11 @@ fn linked_sqrt_keeps_width_and_signed_zero_on_both_routes() {
                 .is_nan()
         );
         if observed {
+            actor.set_public_jit_entries(false);
             assert_eq!(actor.take_backend_observation().unwrap().jit, 6);
         }
         // The wide helper has no root bank. Its sealed sqrt expands in
-        // both calls unless observation or cancellation needs the boundary.
+        // both calls unless the public entry or cancellation needs the boundary.
         let expected = if observed || EXECUTION_CANCELLATION {
             6
         } else {
@@ -1142,8 +1162,10 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
     // The closure is the only path back to the large original after
     // its capture slot is consumed. Two such arrays cannot coexist.
     let replace = program.bind::<(i32, u64), i32>("replace_capture").unwrap();
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(actor.call(replace, (17, 1440)).unwrap(), 22);
+    actor.set_public_jit_entries(false);
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!((counts.jit, counts.interpreted), (3, 0));
     let before = actor.jit_entries();
@@ -1156,8 +1178,10 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
     let ratio = program
         .bind::<(ArrayRoot<i32>, i32, i32), i32>("update_ratio")
         .unwrap();
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(actor.call(ratio, (&items, 8, 4)).unwrap(), 10);
+    actor.set_public_jit_entries(false);
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!((counts.jit, counts.interpreted), (6, 0));
     let before = actor.jit_entries();
@@ -1177,8 +1201,10 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
     // Rebind the same literal on the second trip. Each pair shares a
     // live cell and an immutable snapshot of the trip's starting value.
     let steps = program.bind::<(i32,), i32>("captured_steps").unwrap();
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(actor.call(steps, (1,)).unwrap(), 27);
+    actor.set_public_jit_entries(false);
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!((counts.jit, counts.interpreted), (11, 0));
     let before = actor.jit_entries();

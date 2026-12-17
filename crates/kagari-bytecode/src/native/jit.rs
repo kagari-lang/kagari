@@ -178,6 +178,11 @@ fn project_with(
         return Ok(None);
     }
     let flow = program.flow(id);
+    // Bound this optional native candidate before allocating SSA tables.
+    // Compact verification and execution limits are independent.
+    if !flow.native_candidate() {
+        return Ok(None);
+    }
     let param_count = flow.inputs[1] as usize;
     let iteration = program.iteration(id);
     let groups = program.groups(id);

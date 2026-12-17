@@ -13,12 +13,11 @@ use cranelift_frontend::{FunctionBuilder, Variable};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
-    abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
+    abi::representation::ValueType,
     inline::{Input, MAX_STEPS, Right, Step},
     jit::{
         CallArgs, CallSite, InlineArgs, InlineBody, InlineCall, JIT_STATUS_TAIL, JitBody,
-        JitCapacity, JitSlot, JitVmCtx, PollSite, ScalarSnapshot, ScalarTerminator,
-        origins::Transition,
+        JitCapacity, JitSlot, JitVmCtx, ScalarSnapshot, ScalarTerminator, origins::Transition,
     },
 };
 use std::mem::{offset_of, size_of};
@@ -369,8 +368,8 @@ impl BodyLowering<'_> {
         // Every guard and checked operation above can still miss to the
         // original call, which polls for itself. Only the successful leaf
         // polls here, before publishing its result or retiring any roots.
-        if EXECUTION_CANCELLATION {
-            self.poll(PollSite::Instruction(site.pc as usize))?;
+        if let Some(poll) = self.operation_plan().polls.call(site.pc as usize) {
+            self.poll(poll)?;
         }
         Ok(value)
     }
@@ -465,11 +464,11 @@ impl BodyLowering<'_> {
         let restart = self.builder.create_block();
         let ordinary = self.builder.create_block();
         let resumed = self.builder.use_var(self.calls.restarted);
-        if EXECUTION_CANCELLATION {
+        if let Some(site) = self.operation_plan().polls.call(pc) {
             let poll = self.builder.create_block();
             self.builder.ins().brif(resumed, poll, &[], select, &[]);
             self.builder.switch_to_block(poll);
-            self.poll(PollSite::Instruction(pc))?;
+            self.poll(site)?;
             self.builder.ins().jump(restart, &[]);
         } else {
             self.builder.ins().brif(resumed, restart, &[], select, &[]);

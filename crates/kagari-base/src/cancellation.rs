@@ -48,6 +48,13 @@ impl CancellationToken {
         self.0.get_or_init(Arc::default)
     }
 
+    /// Borrow the read-only signal for synchronous native execution.
+    /// The address stays valid through the borrow. Readers must use an
+    /// atomic byte load and may not write or retain this pointer.
+    pub fn flag(&self) -> *const AtomicBool {
+        &self.state().cancelled
+    }
+
     pub fn cancel(&self) {
         let state = self.state();
         if state.cancelled.swap(true, Ordering::AcqRel) {

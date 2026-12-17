@@ -2,10 +2,7 @@
 //! move is an alias, including when an intervening write changes its home.
 //! Only reads reaching the start of a block need predecessor resolution.
 
-use super::{
-    Bindings, check, joins,
-    rename::{self, Rename},
-};
+use super::{Bindings, check, joins};
 use crate::{
     native::scalar::ProjectionError,
     verify::{
@@ -16,6 +13,7 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{
     CallArgs, Home, JitBlock, JitInstruction, NativeSsa, ScalarSnapshot, ScalarTerminator,
+    rename::{self, Rename},
 };
 use std::ops::Range;
 

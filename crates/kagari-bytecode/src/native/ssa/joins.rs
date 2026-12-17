@@ -2,10 +2,10 @@
 //! Group reads by place so long chains need only one row per block.
 //! Intern a parameter before descending, including on irreducible cycles.
 
-use super::{Bindings, Graph, Input, check, rename::Rename};
+use super::{Bindings, Graph, Input, check};
 use crate::native::scalar::ProjectionError;
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{Home, JitBlock, Join};
+use kagari_exec::jit::{Home, JitBlock, Join, rename::Rename};
 
 pub(super) struct Joins {
     pub(super) pool: Vec<Join>,

@@ -1,4 +1,4 @@
-//! Physical handoff and cleanup when an unobserved caller has pending children.
+//! Physical handoff and cleanup when a private caller has pending children.
 use super::{
     MIXED, MIXED_URI, compile, core_engine, counted_entries, function_ref, instructions, link_jit,
     opcode_pc,
@@ -154,6 +154,7 @@ fn a_returning_constructor_preserves_the_outer_write_on_both_routes() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);
     let site = opcode_pc(&product, "save", Opcode::MakeStruct);
+    opcode_pc(&product, "divide_saved", Opcode::ArrayRepeatRef);
     let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
@@ -162,8 +163,10 @@ fn a_returning_constructor_preserves_the_outer_write_on_both_routes() {
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
     let items = actor.call(make, (19,)).unwrap();
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(actor.call(run, (&items, 2)).unwrap(), 10);
+    actor.set_public_jit_entries(false);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 4);
 
     // Saving into history requires a real object. Division can fail after
@@ -310,8 +313,10 @@ fn pending_caller_releases_dead_locals_before_child_collection() {
         .prepare_update(product.program().clone(), &cancel)
         .unwrap();
     program.publish(update).unwrap();
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     let warm = actor.call(replace, (3, 1)).unwrap();
+    actor.set_public_jit_entries(false);
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 3, 0));
     assert_eq!(actor.call(read, (&warm,)).unwrap(), 29);

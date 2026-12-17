@@ -638,6 +638,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             unexpected_call,
             unexpected_effect,
         );
+        ctx.cancel_flag = &REQUESTED;
         ctx.capacity = JitCapacity::available(2, 2, [41, 1]);
         ctx.finish = Some(record_trap);
         let mut out = UNWRITTEN;
@@ -731,6 +732,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         unexpected_call,
         renew,
     );
+    ctx.cancel_flag = &REQUESTED;
     ctx.capacity = JitCapacity::available(1, 1, [40, 0]);
     let mut out = UNWRITTEN;
     // SAFETY: only the 40-root child can enter. It has no scalar inputs
@@ -893,6 +895,7 @@ fn unpredicted_closure_checks_lease_and_borrows_only_captures() {
         export_leaf: None,
         ssa: NativeSsa {
             homes: Box::new([Root(0), Root(1), Root(1), Root(1)]),
+            operands: Box::new([1]),
             ..NativeSsa::default()
         },
         overflow: Default::default(),

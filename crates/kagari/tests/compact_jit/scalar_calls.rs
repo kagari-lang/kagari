@@ -143,11 +143,13 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     let caller = program.bind::<(i32, i32), i32>("caller").unwrap();
     let mut actor = program.runtime(Default::default());
 
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(
         actor.run_entry(&cancel).unwrap().scalar::<i32>(),
         Some(7298)
     );
+    actor.set_public_jit_entries(false);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
     assert_eq!(
         actor.jit_entries(),
@@ -162,11 +164,12 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     );
     assert_eq!(actor.jit_entries(), 4);
 
-    // Observation requires a real child. Without space, admission
+    // The public call requires a real child. Without space, admission
     // fails at the call before the overflowing operation can execute.
     let wrapper = program.bind::<(i32, i32), i32>("through").unwrap();
     let mut shallow = program.runtime(wrapper_only);
     let args = (i32::MAX, 1);
+    shallow.set_public_jit_entries(true);
     shallow.start_backend_observation();
     let denied = shallow
         .call_with_cancel(wrapper, args, &cancel)
@@ -175,6 +178,7 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     let at = denied.location().unwrap();
     assert_eq!(at.function(), &through);
     assert_eq!(at.word_pc(), call_pc);
+    shallow.set_public_jit_entries(false);
     assert_eq!(shallow.take_backend_observation().unwrap().jit, 1);
     assert_eq!(shallow.jit_entries(), 1);
 
@@ -200,6 +204,7 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     assert_eq!(shallow.jit_entries(), 3);
 
     let mut scalar = program.runtime(both);
+    scalar.set_public_jit_entries(true);
     scalar.start_backend_observation();
     let trap = scalar.call_with_cancel(wrapper, args, &cancel).unwrap_err();
     assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
@@ -207,6 +212,7 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     assert_eq!(at.function(), &combine);
     assert_eq!(at.word_pc(), overflow_pc);
     let original_epoch = at.epoch();
+    scalar.set_public_jit_entries(false);
     assert_eq!(scalar.take_backend_observation().unwrap().jit, 2);
     assert_eq!(scalar.jit_entries(), 2);
     assert_eq!(
@@ -219,8 +225,10 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     // image is current. Warm the static and the complete chain first.
     let saved = program.bind::<(i32, i32), i32>("saved").unwrap();
     let mut pinned = program.runtime(Default::default());
+    pinned.set_public_jit_entries(true);
     pinned.start_backend_observation();
     assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 9);
+    pinned.set_public_jit_entries(false);
     let counts = pinned.take_backend_observation().unwrap();
     // saved, static initializer, create, closure, through and combine.
     assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 6, 0));
@@ -275,10 +283,12 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     // Only the new subtraction with the old operand order overflows.
     // Observation keeps all four public frames as the diagnostic oracle.
     let overflow = (i32::MAX, -1);
+    pinned.set_public_jit_entries(true);
     pinned.start_backend_observation();
     let observed = pinned
         .call_with_cancel(saved, overflow, &cancel)
         .unwrap_err();
+    pinned.set_public_jit_entries(false);
     assert_eq!(pinned.take_backend_observation().unwrap().jit, 4);
     let expected = observed.location().unwrap();
     assert_eq!(expected.function(), &combine);
@@ -404,8 +414,10 @@ fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
     let program = with_jit(engine).unwrap().link(product, &cancel).unwrap();
     let outer = program.bind::<(i32, i32), i32>("outer").unwrap();
     let mut actor = program.runtime(outer_storage);
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(actor.call_with_cancel(outer, (5, 7), &cancel).unwrap(), 5);
+    actor.set_public_jit_entries(false);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 2);
 
     let mut vm = interpreted.runtime(Default::default());
@@ -439,8 +451,10 @@ fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
 
     let thrice = program.bind::<(i32, i32), i32>("thrice").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(actor.call_with_cancel(thrice, (5, 11), &cancel).unwrap(), 4);
+    actor.set_public_jit_entries(false);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 5);
     // With cancellation, twice must keep its nested call sites. Each of
     // the three checked leaves still has a single precise poll.
@@ -637,6 +651,7 @@ fn a_checked_tree_preserves_the_first_fault_and_counts_only_machine_calls() {
     // Observation materializes each visit. The sixth frame is needed
     // before the outer addition can overflow.
     let mut tight = program.runtime(five);
+    tight.set_public_jit_entries(true);
     tight.start_backend_observation();
     assert_eq!(
         tight.call_with_cancel(tree, (4,), &cancel).unwrap(),
@@ -647,6 +662,7 @@ fn a_checked_tree_preserves_the_first_fault_and_counts_only_machine_calls() {
     assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
     assert_eq!(denied.location().unwrap().word_pc(), call_pc);
     assert_eq!(tight.jit_entries() - before, 5);
+    tight.set_public_jit_entries(false);
     assert_eq!(tight.take_backend_observation().unwrap().jit, 31 + 5);
 
     // The bounded recursive worker keeps its safe subtrees on the machine stack.
@@ -656,6 +672,7 @@ fn a_checked_tree_preserves_the_first_fault_and_counts_only_machine_calls() {
         assert_eq!(single.jit_entries(), counted_entries(1, 1 + 16));
     }
     let mut actor = program.runtime(RuntimeLimits::default());
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     for observed in [true, false] {
         let before = actor.jit_entries();
@@ -664,6 +681,7 @@ fn a_checked_tree_preserves_the_first_fault_and_counts_only_machine_calls() {
         assert_eq!(overflow.to_string(), "integer overflow");
         assert_eq!(overflow.location().unwrap().word_pc(), add_pc);
         if observed {
+            actor.set_public_jit_entries(false);
             let counts = actor.take_backend_observation().unwrap();
             assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 63, 0));
         }
@@ -749,6 +767,7 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
             // A failed deep chain can leave an oversized allocation outside
             // the Scratch pool. Establish the four frames before checking
             // the warm private route independently of that storage history.
+            actor.set_public_jit_entries(true);
             actor.start_backend_observation();
             for observed in [true, false] {
                 let before = actor.jit_entries();
@@ -756,6 +775,7 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
                 assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
                 assert_eq!(recovered.outcome().unwrap().result().unwrap(), 5);
                 let expected = if observed {
+                    actor.set_public_jit_entries(false);
                     assert_eq!(actor.take_backend_observation().unwrap().jit, 4);
                     4
                 } else {

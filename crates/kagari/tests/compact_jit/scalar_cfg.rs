@@ -568,8 +568,10 @@ fn dense_signed_columns_share_a_join_across_real_and_expanded_calls() {
     let add = backends.traps::<_, i32>("small_code", (i32::MAX,), OVERFLOW);
     let (program, actor) = &mut backends.native;
     let both = program.bind::<(i32,), i32>("decode_both").unwrap();
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(actor.call(both, (-64,)).unwrap(), (7 - 64) ^ (301 - 64));
+    actor.set_public_jit_entries(false);
     let seen = actor.take_backend_observation().unwrap();
     assert_eq!((seen.jit, seen.interpreted), (3, 0));
     let before = actor.jit_entries();
@@ -653,8 +655,10 @@ fn scalar_cfg_reaches_switch_arms_returns_and_loop_exits() {
     // to report a fault in the caller.
     let (program, actor) = &mut backends.native;
     let selected = program.bind::<(i32, i32), i32>("selected_count").unwrap();
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(actor.call(selected, (-100, 5)).unwrap(), 3);
+    actor.set_public_jit_entries(false);
     let entries = actor.take_backend_observation().unwrap();
     assert_eq!((entries.interpreted, entries.jit), (0, 3));
     let before = actor.jit_entries();

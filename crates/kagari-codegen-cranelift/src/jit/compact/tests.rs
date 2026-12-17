@@ -41,7 +41,15 @@ use kagari_types::{
     scalar::{BuiltinType, IntegerType},
     ty::{NominalTy, Ty},
 };
-use std::{array, ffi::c_void, mem, ptr, sync::Mutex};
+use std::{
+    array,
+    ffi::c_void,
+    mem, ptr,
+    sync::{Mutex, atomic::AtomicBool},
+};
+
+// Exercise precise callback origins on the requested (slow) arm.
+static REQUESTED: AtomicBool = AtomicBool::new(true);
 
 const UNWRITTEN: u64 = 0xfeed_face_feed_face;
 
@@ -112,12 +120,13 @@ fn invoke(entry: JitEntryFn, args: &[u64], stop_at: Option<usize>) -> (i32, u64,
         sites: Vec::new(),
         stop_at,
     };
-    let context = JitVmCtx::new(
+    let mut context = JitVmCtx::new(
         ptr::from_mut(&mut trace).cast(),
         trace_poll,
         unexpected_call,
         unexpected_effect,
     );
+    context.cancel_flag = &REQUESTED;
     let (status, out) = invoke_native(entry, args, context);
     (status, out, trace.sites)
 }
@@ -230,6 +239,7 @@ fn invoke_with_capacity(
         trace_call,
         unexpected_effect,
     );
+    context.cancel_flag = &REQUESTED;
     context.capacity = capacity;
     (invoke_native(entry, args, context), trace)
 }
@@ -680,6 +690,15 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
         ],
     );
     let args = [(-2i64) as u64, 1];
+    // Even with polling compiled in, an uncancelled token must not call
+    // the cold callback on either taken transfer.
+    let quiet = JitVmCtx::new(
+        ptr::null_mut(),
+        unexpected_poll,
+        unexpected_call,
+        unexpected_effect,
+    );
+    assert_eq!(invoke_native(counted, &args, quiet), (JIT_STATUS_OK, 1));
     let back = PollSite::ForLoopBackEdge(4).encode();
     let returned = instruction(6);
     let complete_trace = if EXECUTION_CANCELLATION {
@@ -910,6 +929,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
             unexpected_call,
             unexpected_effect,
         );
+        context.cancel_flag = &REQUESTED;
         assert_eq!(context.return_pc, usize::MAX);
         let mut out = UNWRITTEN;
         // SAFETY: the generated switch reads one scalar argument; its code,

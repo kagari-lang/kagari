@@ -37,14 +37,17 @@ fn admitted_private_store_precedes_a_later_trap_and_rejects_a_shallow_call() {
     let mut actor = program.runtime(limits);
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 17);
     // Force materialization so the denied store cannot hide in an expansion.
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     let denied = actor.call_with_cancel(nested, (66,), &cancel).unwrap_err();
+    actor.set_public_jit_entries(false);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 2);
     assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
     let at = denied.location().unwrap();
     assert_eq!(at.function().declaration.name(), Some("write_read"));
     assert_eq!(at.word_pc(), write_pc);
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 17);
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(
         actor
@@ -52,6 +55,7 @@ fn admitted_private_store_precedes_a_later_trap_and_rejects_a_shallow_call() {
             .unwrap(),
         21
     );
+    actor.set_public_jit_entries(false);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
     let before = actor.jit_entries();
     let trap = actor
@@ -66,8 +70,10 @@ fn admitted_private_store_precedes_a_later_trap_and_rejects_a_shallow_call() {
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), -21);
 
     let apply = program.bind::<(i32, i32), i32>("apply").unwrap();
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(actor.call_with_cancel(apply, (10, 4), &cancel).unwrap(), 25);
+    actor.set_public_jit_entries(false);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
     let before = actor.jit_entries();
     assert_eq!(actor.call_with_cancel(apply, (-11, 5), &cancel).unwrap(), 3);
@@ -120,8 +126,10 @@ fn only_an_admitted_single_use_getter_can_skip_physical_storage() {
     });
     // Warm the call windows and keep the only physical slot live.
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 17);
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     let error = actor.call_with_cancel(fresh, (71,), &cancel).unwrap_err();
+    actor.set_public_jit_entries(false);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 1);
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
     assert_eq!(error.location().unwrap().word_pc(), pc);
@@ -147,8 +155,10 @@ fn only_an_admitted_single_use_getter_can_skip_physical_storage() {
     let earlier = program.bind::<(i32,), i32>("earlier").unwrap();
     assert_eq!(roomy.call_with_cancel(earlier, (91,), &cancel).unwrap(), 13);
     let mut shallow = program.runtime(entry_only);
+    shallow.set_public_jit_entries(true);
     shallow.start_backend_observation();
     let failure = shallow.call_with_cancel(fresh, (37,), &cancel).unwrap_err();
+    shallow.set_public_jit_entries(false);
     assert_eq!(shallow.take_backend_observation().unwrap().jit, 1);
     assert_eq!(failure.kind(), RuntimeErrorKind::StackOverflow);
     assert_eq!(failure.location().unwrap().word_pc(), call);
@@ -209,8 +219,10 @@ fn expanded_root_return_selects_the_outer_float_exit_and_recovers_on_a_late_miss
     let args = (true, 1, -0.0f32);
     let negative = (-0.0f32).to_bits();
     assert_eq!(actor.call(call, args).unwrap().to_bits(), negative);
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(actor.call(call, args).unwrap().to_bits(), negative);
+    actor.set_public_jit_entries(false);
     let seen = actor.take_backend_observation().unwrap();
     assert_eq!((seen.jit, seen.interpreted, seen.aot), (3, 0, 0));
 
@@ -385,8 +397,10 @@ fn packed_stores_preserve_alias_order_before_a_late_bounds_trap() {
     // The same read sees a shorter array on the backedge. Preserve
     // the first iteration's write exactly once across the bounds trap.
     let shorten = program.bind::<(), ()>("shorten").unwrap();
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     let error = actor.call(shorten, ()).unwrap_err();
+    actor.set_public_jit_entries(false);
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!((counts.jit, counts.interpreted, counts.aot), (2, 0, 0));
     assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
@@ -432,8 +446,10 @@ fn a_recursive_exit_materializes_only_the_visits_that_cannot_expand() {
     let inspect = program.bind::<(), i32>("inspect").unwrap();
     let mut actor = program.runtime(limits);
     assert_eq!(actor.call(inspect, ()).unwrap(), 17);
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     actor.call(walk, (1,)).unwrap();
+    actor.set_public_jit_entries(false);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
     assert_eq!(actor.call(inspect, ()).unwrap(), 29);
     let before = actor.jit_entries();
@@ -476,12 +492,14 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
     let mut actor = program.runtime(RuntimeLimits::default());
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 17);
 
-    // Warm all four calls with observation, including the conditional arm.
+    // Warm all four public calls, including the conditional arm.
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(
         actor.call_with_cancel(staged, (0, true), &cancel).unwrap(),
         28
     );
+    actor.set_public_jit_entries(false);
     let seen = actor.take_backend_observation().unwrap();
     assert_eq!((seen.interpreted, seen.jit, seen.aot), (0, 4, 0));
 
@@ -521,8 +539,10 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
     // A public caller can end at a second forwarder. Only the last
     // edge into the guarded body should avoid retrying its caller's path.
     let finish = program.bind::<(u64, bool), ()>("finish_stage").unwrap();
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     actor.call_with_cancel(finish, (0, false), &cancel).unwrap();
+    actor.set_public_jit_entries(false);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
     let before = actor.jit_entries();
     actor.call_with_cancel(finish, (0, false), &cancel).unwrap();
@@ -542,6 +562,7 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
         assert_eq!(shallow.call_with_cancel(inspect, (), &cancel).unwrap(), 17);
         if args.1 {
             // Warm the common route and require it to stay expanded.
+            shallow.set_public_jit_entries(true);
             shallow.start_backend_observation();
             assert_eq!(
                 shallow
@@ -549,6 +570,7 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
                     .unwrap(),
                 18
             );
+            shallow.set_public_jit_entries(false);
             assert_eq!(shallow.take_backend_observation().unwrap().jit, 3);
             let before = shallow.jit_entries();
             assert_eq!(
@@ -561,10 +583,12 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
                 shallow.jit_entries() - before,
                 if EXECUTION_CANCELLATION { 3 } else { 1 }
             );
+            shallow.set_public_jit_entries(true);
             shallow.start_backend_observation();
         }
         let error = shallow.call_with_cancel(staged, args, &cancel).unwrap_err();
         if args.1 {
+            shallow.set_public_jit_entries(false);
             assert_eq!(shallow.take_backend_observation().unwrap().jit, 3);
         }
         assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
@@ -612,8 +636,10 @@ fn field_stability_follows_each_declaration_and_receiver() {
     let sum = program.bind::<(bool, i32), i32>("mixed_fields").unwrap();
     let mut actor = program.runtime(Default::default());
     let distinct = 4 * (7 + 1) + 7 + 3 * 11;
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(actor.call(sum, (false, 4)).unwrap(), distinct);
+    actor.set_public_jit_entries(false);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 2);
     // At zero trips both samples have identical fixed fields and distinct
     // identities. In the loop the invariant receiver keeps its sample, the
@@ -639,8 +665,10 @@ fn expanded_meter_requires_private_field_uses_without_a_stateful_transfer() {
         max_heap_bytes: 48,
         ..Default::default()
     });
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     let denied = actor.call(run, (3, 2)).unwrap_err();
+    actor.set_public_jit_entries(false);
     let seen = actor.take_backend_observation().unwrap();
     assert_eq!((seen.jit, seen.interpreted), (2, 0));
     let check_denied = |error: ExecutionError| {
@@ -761,8 +789,10 @@ fn guarded_publication_preserves_one_key_across_collection_and_failure() {
     // Warm both statics before observing the four calls on rejection.
     actor.call(submit, (2.0, 1, false)).unwrap();
     assert_eq!(state(&mut actor), (1, 4.0, 4.0, true));
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     actor.call(submit, (-2.0, 65_536, false)).unwrap();
+    actor.set_public_jit_entries(false);
     let seen = actor.take_backend_observation().unwrap();
     assert_eq!((seen.jit, seen.interpreted), (4, 0));
     let before = actor.jit_entries();
@@ -989,8 +1019,10 @@ fn checked_uses_survive_the_call_expansion_budget() {
     let program = link_jit(product, &cancel);
     let run = program.bind::<(u64, bool), i32>("run").unwrap();
     let mut actor = program.runtime(Default::default());
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(actor.call(run, (3, true)).unwrap(), 140);
+    actor.set_public_jit_entries(false);
     let seen = actor.take_backend_observation().unwrap();
     assert_eq!((seen.jit, seen.interpreted), (259, 0));
     let before = actor.jit_entries();
@@ -1038,8 +1070,10 @@ fn forwarded_closure_keeps_its_constructor_after_dispatch_budget() {
         let program = link_jit(product, &cancel);
         let run = program.bind::<(i32, i32, bool), i32>("run").unwrap();
         let mut actor = program.runtime(Default::default());
+        actor.set_public_jit_entries(true);
         actor.start_backend_observation();
         assert_eq!(actor.call(run, (5, 7, true)).unwrap(), 12);
+        actor.set_public_jit_entries(false);
         let seen = actor.take_backend_observation().unwrap();
         assert_eq!((seen.jit, seen.interpreted), (3, 0));
         let before = actor.jit_entries();
@@ -1081,8 +1115,10 @@ fn surviving_loop_predicts_each_closure_input_separately() {
     );
     // Expanding the factory callback no longer grows Scratch for the
     // distinct, allocating callback. Warm that frame independently.
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(actor.call(run, (12, 2)).unwrap(), 90);
+    actor.set_public_jit_entries(false);
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!((counts.jit, counts.interpreted), (14, 0));
     let before = actor.jit_entries();
@@ -1223,8 +1259,10 @@ fn repeated_region_precedes_equal_cost_callbacks_on_either_exit() {
     let mut actor = program.runtime(Default::default());
     for (n, expected) in [(-1, 123), (11, 1408), (0, 124)] {
         let calls = if n > 0 { 111 } else { 11 };
+        actor.set_public_jit_entries(true);
         actor.start_backend_observation();
         assert_eq!(actor.call(run, (n, 3)).unwrap(), expected);
+        actor.set_public_jit_entries(false);
         let seen = actor.take_backend_observation().unwrap();
         assert_eq!((seen.jit, seen.interpreted), (calls, 0));
         let before = actor.jit_entries();

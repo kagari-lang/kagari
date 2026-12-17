@@ -1,12 +1,12 @@
 //! Read caller operands before assigning their results. Substitutions
 //! can also carry already evaluated inputs or callee parameter indices.
 
-use kagari_exec::jit::{
+use super::{
     CallTarget, DirectCall, EnumOp, InlineArgs, InlineBody, InstalledOp, JitInstruction, JitSlot,
     Prefix, ScalarCondition, ScalarOperand, ScalarTerminator, Transfer,
 };
 
-pub(super) trait Rename {
+pub trait Rename {
     fn read(&mut self, slot: &mut u32);
 
     fn root(&mut self, slot: &mut u32);
@@ -126,7 +126,7 @@ fn inline(body: &mut InlineBody, args: &mut InlineArgs, names: &mut impl Rename)
     }
 }
 
-pub(super) fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
+pub fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
     match op {
         JitInstruction::Constant { dst, .. } => names.write(dst),
         JitInstruction::Equal {
@@ -210,7 +210,19 @@ pub(super) fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
             direct(site, names);
             output(&mut site.result, names);
         }
-        JitInstruction::Dispatch(_) => unreachable!("dispatch arms are selected after SSA"),
+        JitInstruction::Dispatch(group) => {
+            target(&mut group.call.target, names);
+            output(&mut group.call.result, names);
+            // Prediction arms use exactly the same receiver and results.
+            for arm in &mut group.arms {
+                arm.result = group.call.result;
+                if let (Some(inputs), CallTarget::Closure(id)) =
+                    (&mut arm.captures, group.call.target)
+                {
+                    inputs.receiver = id;
+                }
+            }
+        }
         JitInstruction::Inline(site) => {
             target(&mut site.target, names);
             inline(&mut site.body, &mut site.args, names);
@@ -265,7 +277,7 @@ pub(super) fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
     }
 }
 
-pub(super) fn terminator(op: &mut ScalarTerminator, names: &mut impl Rename) {
+pub fn terminator(op: &mut ScalarTerminator, names: &mut impl Rename) {
     match op {
         ScalarTerminator::Branch { condition, .. } => match condition {
             ScalarCondition::Truthy(src) => names.read(src),

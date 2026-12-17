@@ -4,8 +4,8 @@ use crate::invalid;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError};
 use kagari_exec::{
-    abi::native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
-    jit::{CallArgs, CallSite, CallTarget, JIT_STATUS_TAIL, JitSlot, JitVmCtx, PollSite},
+    abi::native_call::JIT_STATUS_OK,
+    jit::{CallArgs, CallSite, CallTarget, JIT_STATUS_TAIL, JitSlot, JitVmCtx},
 };
 use std::{fmt::Write, mem::offset_of};
 
@@ -94,13 +94,13 @@ impl Function<'_> {
             self.frame.restarts.push((pc, operands));
             // The first approval also marks the active frame in traces.
             // Later restarts retain the call poll without re-admission.
-            if EXECUTION_CANCELLATION {
+            if let Some(site) = self.polls.call(pc) {
                 writeln!(
                     self.ir,
                     "  br i1 %resumed, label %repeat{pc}, label %select{pc}\nrepeat{pc}:"
                 )
                 .unwrap();
-                self.poll(format_args!("tail{pc}"), PollSite::Instruction(pc));
+                self.poll(format_args!("tail{pc}"), site);
                 writeln!(self.ir, "  br label %restart{pc}").unwrap();
             } else {
                 writeln!(

@@ -1,12 +1,13 @@
 //! Verified projection and host ABI for synchronous Compact native entries.
 mod image;
 pub mod origins;
+pub mod rename;
 
 use kagari_types::arithmetic::OverflowPolicy;
 use std::{
     ffi::{c_int, c_void},
     ptr,
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 use crate::{
@@ -154,6 +155,14 @@ impl BlockParams {
     /// The implicit ABI predecessor of block zero. A self-tail restart
     /// supplies these inputs from the new parallel assignment.
     pub const ENTRY: u32 = u32::MAX;
+
+    /// Checked lookup for a graph undergoing verification.
+    pub fn lookup(self, joins: &[Join]) -> Option<Option<&Join>> {
+        match self.0.checked_sub(1) {
+            None => Some(None),
+            Some(index) => joins.get(index as usize).map(Some),
+        }
+    }
 
     /// Look up this block in the defining body's pool.
     pub fn get(self, joins: &[Join]) -> Option<&Join> {
@@ -1408,6 +1417,9 @@ pub struct JitVmCtx {
     /// Unique callback state. Any body with local roots or managed accesses
     /// requires a valid JitBanks prefix, even if a root is never read.
     pub runtime: *mut c_void,
+    /// Stable, read-only atomic signal borrowed for this invocation.
+    /// A null or dangling address is invalid when polls are enabled.
+    pub cancel_flag: *const AtomicBool,
     /// Checks cancellation at a call or taken back edge without collecting.
     /// Success leaves the activation, pending calls and both banks untouched.
     pub poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
@@ -1484,6 +1496,8 @@ pub struct JitVmCtx {
     pub repeat_ref: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, u64) -> *mut u8>,
 }
 
+static QUIET: AtomicBool = AtomicBool::new(false);
+
 impl JitVmCtx {
     pub fn new(
         runtime: *mut c_void,
@@ -1493,6 +1507,7 @@ impl JitVmCtx {
     ) -> Self {
         Self {
             runtime,
+            cancel_flag: &QUIET,
             poll,
             call,
             effect,

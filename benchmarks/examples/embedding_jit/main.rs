@@ -57,10 +57,12 @@ fn measure(
         expected,
     } = kernel;
     if check {
-        // Observation forces canonical calls. Never use those counts for timing.
+        // Check the explicit public route separately from the timed native route.
+        actor.set_public_jit_entries(true);
         actor.start_backend_observation();
         let value = invoke(actor);
         let counts = actor.take_backend_observation().unwrap();
+        actor.set_public_jit_entries(false);
         assert_eq!(value, expected);
         assert_eq!((counts.jit, counts.interpreted, counts.aot), (frames, 0, 0));
     }

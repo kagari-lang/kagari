@@ -4,6 +4,7 @@ mod countdown;
 mod tests;
 
 use self::countdown::Steps;
+use super::graph;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     jit::{
@@ -182,32 +183,7 @@ impl Guards {
         if self.effect(op) != NativeEffect::Runtime {
             return None;
         }
-        Some(match op {
-            JitInstruction::Direct(site) => site.pc as u32,
-            JitInstruction::Dispatch(group) => group.call.pc,
-            JitInstruction::Call(site) => site.pc,
-            JitInstruction::Inline(site) => site.pc,
-            JitInstruction::Allocate(plan) => plan.site.pc,
-            JitInstruction::Construct(site) => site.pc,
-            JitInstruction::Effect { pc, .. } => *pc,
-            JitInstruction::Field { pc, .. }
-            | JitInstruction::Array { pc, .. }
-            | JitInstruction::Enum { pc, .. }
-            | JitInstruction::Equal { pc, .. }
-            | JitInstruction::Literal { pc, .. }
-            | JitInstruction::StaticRoot { pc, .. }
-            | JitInstruction::Primitive { pc, .. }
-            | JitInstruction::ArrayRepeat { pc, .. }
-            | JitInstruction::Concat { pc, .. }
-            | JitInstruction::Numeric { pc, .. } => *pc as u32,
-            JitInstruction::StageRoot { .. }
-            | JitInstruction::BindArrayLength { .. }
-            | JitInstruction::Copy { .. }
-            | JitInstruction::CopyRoot { .. }
-            | JitInstruction::ClearRoot { .. }
-            | JitInstruction::Constant { .. }
-            | JitInstruction::Hash { .. } => return None,
-        })
+        graph::origin(op).map(|pc| pc as u32)
     }
 
     /// Effect at an original operation after applying its checked guards.

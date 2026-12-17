@@ -18,6 +18,7 @@ use kagari_codegen::{
     compact::{
         FrameExposure,
         effects::{self, Closures, Summary},
+        graph::{Graph, Polls},
     },
     diagnostic::BackendCompileError,
 };
@@ -99,6 +100,7 @@ pub(super) enum Expansion {
 
 #[derive(Default)]
 pub(super) struct Plan {
+    pub(super) polls: Polls,
     #[cfg(feature = "jit-dump")]
     pub(super) remarks: Option<String>,
     pub(super) direct_heap: bool,
@@ -126,8 +128,9 @@ impl Plan {
         isa.pointer_bytes() == 8 && isa.endianness() == Endianness::Little
     }
 
-    pub(super) fn new(direct_heap: bool) -> Self {
+    pub(super) fn new(direct_heap: bool, polls: Polls) -> Self {
         Self {
+            polls,
             direct_heap,
             ..Self::default()
         }
@@ -236,18 +239,25 @@ pub(super) struct Compilation {
 
 pub(super) fn prepare(
     module: &mut impl Module,
-    bodies: &[Option<JitBody>],
+    graph: &Graph<'_>,
     cancel: &CancellationToken,
     #[cfg(feature = "jit-dump")] record: bool,
 ) -> Result<Compilation, BackendCompileError> {
+    let bodies = graph.bodies();
     let mut tables = Tables::default();
     let direct_heap = Plan::direct_heap(module);
     let mut plans: Vec<_> = (0..bodies.len())
-        .map(|_| Plan {
+        .map(|index| Plan {
             #[cfg(feature = "jit-dump")]
             remarks: record.then(String::new),
             may_reserve: direct_heap,
-            ..Plan::new(direct_heap)
+            ..Plan::new(
+                direct_heap,
+                graph
+                    .analysis(index)
+                    .map(|facts| facts.polls.clone())
+                    .unwrap_or_default(),
+            )
         })
         .collect();
     let mut overflow = None;

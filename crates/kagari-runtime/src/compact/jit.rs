@@ -11,7 +11,8 @@ use kagari_exec::{
 };
 use thiserror::Error;
 
-/// Counts of script frames that began executing while observation was enabled.
+/// Runtime entries while counting is enabled. Private transfers and
+/// expanded calls inside an entry do not cross this boundary.
 /// Resuming an existing frame does not count as another entry.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct BackendCounts {

@@ -435,6 +435,15 @@ impl Cfg {
 }
 
 impl VerifiedFlow {
+    /// Cheap size facts for optional native projection, independent of
+    /// verification admission. Both repeated switch edges and unreachable
+    /// words cost space in the initial work lists.
+    pub(crate) fn native_candidate(&self) -> bool {
+        self.blocks.len() <= 32_768
+            && self.targets.len() <= 262_144
+            && self.operands.operations.len() <= 131_072
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.blocks.len()
     }

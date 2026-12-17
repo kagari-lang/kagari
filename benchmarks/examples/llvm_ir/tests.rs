@@ -20,7 +20,9 @@ use kagari_runtime::{compact::ExecutionError, error::RuntimeErrorKind};
 use kagari_source::source::SourceFile;
 use kagari_types::arithmetic::OverflowPolicy;
 use libloading::Library;
-use std::{ffi::c_void, ptr};
+use std::{ffi::c_void, ptr, sync::atomic::AtomicBool};
+
+static REQUESTED: AtomicBool = AtomicBool::new(true);
 
 #[derive(Default)]
 struct Probe {
@@ -86,6 +88,7 @@ fn assert_fault(error: ExecutionError, status: i32, output: u64, pc: usize) {
 
 fn invoke(library: &Library, wire: usize, words: &[u64], probe: &mut Probe) -> (i32, u64, usize) {
     let mut ctx = JitVmCtx::new(ptr::from_mut(probe).cast(), poll, call, unexpected_effect);
+    ctx.cancel_flag = &REQUESTED;
     let mut output = UNTOUCHED;
     // SAFETY: each fixed fixture supplies its exact scalar ingress and
     // one result word to the Compact entry. Storage outlives the call.
@@ -151,6 +154,10 @@ fn stripped_scalar_execution() {
         let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
         let selected = project_image(artifact.program(), CallPolicy::Canonical, &cancel).unwrap();
         let module = emit_ir(&selected, Unsupported::Reject, &cancel).unwrap();
+        assert_eq!(
+            module.ir.matches("load atomic i8").count(),
+            usize::from(EXECUTION_CANCELLATION)
+        );
         let (library, bounds, _) = windows::compile(dir.path(), &module, &cancel);
         assert_eq!(bounds[0].unwrap() > 16, EXECUTION_CANCELLATION);
         assert_eq!(&bounds[1..], &[Some(16), Some(16)]);

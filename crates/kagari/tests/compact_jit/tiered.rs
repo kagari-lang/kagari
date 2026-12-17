@@ -102,10 +102,14 @@ fn late_images_cannot_cross_publication_or_survive_their_last_owner() {
         for _ in 0..2 {
             scope.spawn(|| {
                 let mut actor = program.runtime(Default::default());
+                // Sampling must enqueue the first batch even if every
+                // actor is measuring coverage during warmup.
+                actor.start_backend_observation();
                 for _ in 0..128 {
                     assert_eq!(actor.call_with_cancel(step, (7, 2), &cancel).unwrap(), 9);
                 }
                 assert_eq!(actor.jit_entries(), 0);
+                assert_eq!(actor.take_backend_observation().unwrap().interpreted, 128);
             });
         }
     });
@@ -344,7 +348,8 @@ fn an_interface_caller_uses_a_method_published_in_a_later_batch() {
     assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
     assert_eq!(error.location().unwrap().word_pc(), pc);
 
-    assert_eq!(publish_next(2, false, 19), (0, 2, 0));
+    let transfers = if EXECUTION_CANCELLATION { 2 } else { 1 };
+    assert_eq!(publish_next(2, false, 19), (0, transfers, 0));
     // First.read is still cold and must not use Second's private entry.
     let error = shallow.call(selected, (true,)).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
@@ -353,7 +358,7 @@ fn an_interface_caller_uses_a_method_published_in_a_later_batch() {
         assert_eq!(shallow.call(selected, (false,)).unwrap(), 19);
     }
     // Publishing First must retain Second's earlier binding and owner.
-    assert_eq!(publish_next(3, true, 73), (0, 2, 0));
+    assert_eq!(publish_next(3, true, 73), (0, transfers, 0));
     if !EXECUTION_CANCELLATION {
         assert_eq!(shallow.call(selected, (true,)).unwrap(), 73);
         assert_eq!(shallow.call(selected, (false,)).unwrap(), 19);
@@ -412,7 +417,14 @@ fn late_closure_publication_preserves_capture_banks_aliases_and_trap_origin() {
         let counts = actor.take_backend_observation().unwrap();
         assert_eq!(
             (counts.jit, counts.interpreted),
-            (batch as u64, 2 - batch as u64)
+            (
+                if EXECUTION_CANCELLATION {
+                    batch as u64
+                } else {
+                    1
+                },
+                2 - batch as u64
+            )
         );
     }
     let before = actor.jit_entries();

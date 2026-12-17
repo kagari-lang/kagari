@@ -28,7 +28,7 @@ per-use bounds facts at individual indexed operations.
 Once imports
 are linked, exact installed adapters may authorize length, capacity,
 packed reads, Buffer reads and writes, and width-specific square roots.
-Only the exact active unobserved installation without exclusions, sticky
+Only the exact active installation without exclusions, sticky
 failure or execution cancellation may take that route. It requires no
 spare Script frame. A selected square root, length, element read or
 scalar element write can execute without any Runtime transition,
@@ -76,6 +76,10 @@ cancellation-mode neutral. Runtime and native producers use only
 as their effective Cargo policy. The default-off `cancellation` feature is
 forwarded through the SDK/Runtime/codegen stack. When enabled, calls and taken
 Compact back edges check cancellation; the native poll helper never checks GC.
+Generated polls borrow the live token's atomic flag through `JitVmCtx`.
+Only a set flag transfers to the cold poll hook. A clear flag touches
+neither frame nor root bank. Disabling execution cancellation removes
+the load and transfer together.
 The projection carries the verified program's [integer policy](value-semantics.md#explicit-integer-arithmetic)
 into eager and background compilation, substitutions and ordinary calls.
 Cranelift selects fixed-width instructions at emission. A fused `ForLoop`
@@ -110,14 +114,14 @@ See [native ingress and return validation](../../crates/kagari-runtime/src/vm/ji
 and [direct Return lowering](../../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs).
 
 A verified pure scalar call can use a bounded sequence of typed operations
-when current dispatch is guaranteed. A retained or observed caller
+when current dispatch is guaranteed. A retained caller
 cannot use this route. An eligible activation needs no spare frame or
 additional bank capacity for eliminated calls. A complete scalar
 expansion reports terminal arithmetic faults directly, including
 those in discarded computations. Preserve the innermost body and word,
 and leave the nearest physical caller at its original call. A speculative
 miss instead discards private intermediates and transfers the evaluated
-arguments to the original call. Observation retains individual calls. With execution cancellation enabled, only a single
+arguments to the original call. With execution cancellation enabled, only a single
 direct, pure scalar leaf is eligible. After private computation succeeds,
 poll once at its call PC before committing the result or clearing roots.
 On a miss the original call owns the poll. A successful poll does not
@@ -228,8 +232,10 @@ entries, including faulted children. Expanded operations and AOT
 entries contribute to neither JIT count. A diagnostic count does not
 establish which edge ran in a different build.
 
-Backend observation selects the ordinary route. Use it to check
-coverage independently of unobserved execution and timing.
+Backend observation counts Runtime transfers and interpreted entries.
+It preserves private binding, expansion, retained dispatch and tier sampling.
+A private machine entry contributes to diagnostic `jit_entries()` only.
+The debugger's observed drive still withholds native capability.
 
 A private leaf without shared staging, polls or stateful transfers
 needs no additional Scratch frame or bank space. A checked store
@@ -528,7 +534,7 @@ implementation through an ordinary stable slot. Keep the original
 argument evaluation and the compatible signature checked at link.
 The adopted implementation supplies its own effect and stack proofs.
 The old caller receives no current-image capacity. Bind only without
-execution cancellation, observation, exclusions or sticky reentry
+execution cancellation, exclusions or sticky reentry
 failure. When the implementation cannot be bound, including for
 insufficient headroom or a stateful replacement, use the ordinary
 call at its original PC. Never replay a started call. On a terminal
@@ -549,8 +555,7 @@ The adopted image owns the optional batches. The worker uses weak
 references to defining inputs and receives no actor or capture values.
 Freeze visibility at activation, recheck stack space before entry and
 continue using the general entry if compilation fails, runs late or
-cannot start. A new adoption cannot select an older batch. Observation,
-exclusions and sticky reentry failure still suppress private execution.
+cannot start. A new adoption cannot select an older batch. Exclusions and sticky reentry failure still suppress private execution.
 
 An interface call can select an adopted leaf in its own view or
 a verified ancestor. Keep the receiver's applied ancestry position
@@ -579,7 +584,7 @@ original PC. The ordinary path owns collection, resource faults and
 storage checks. A successful reservation charges the physical stride.
 Generated code must initialize the complete header and both typed tails,
 publish the result and retire outgoing roots before any possible transfer
-or failure. This requires the active installation, no observation, proof
+or failure. This requires the active installation, proof
 that the stored edges need no Host check, and space for all metadata.
 For ordinary struct, variant and array construction, the verified
 incoming types can prove that no Host proxy or transparent tuple can
@@ -601,7 +606,7 @@ in that actor. Untagged bindings expire before individual address reuse.
 Named callables keep ordinary current-body selection. A build with
 cooperative cancellation retains the full capture walk and its polls.
 
-An unobserved admitted getter may consume the scalar value of a fresh
+An admitted getter may consume the scalar value of a fresh
 object without allocating it if no other use can observe the object or
 its identity. Preserve checked argument evaluation, the exact declaring
 field, call polls and current call selection. A guard miss
@@ -622,7 +627,7 @@ Each execution initializes the fields in evaluated argument order.
 The caller owns them across branches, loop iterations and expanded
 returns. They have no physical object word. Preserve checked effects
 and terminal failure locations, including before construction. Public
-observation and cancellable calls keep their ordinary material route.
+cancellable calls keep their ordinary material route.
 Recompute the proof for each installation.
 
 A fresh, scalar-only struct may also be the unique argument of an
@@ -636,7 +641,7 @@ a noncollecting reservation. Publish exactly one ordinary object before
 the continuation, including when more than one destination retains it.
 A collecting or binding miss must use the original construction and
 ordinary test. No proof survives reentry, suspension or replacement.
-Observation, cancellation polls and material arguments retain their
+Cancellation polls and material arguments retain their
 original behavior.
 
 A linked Buffer operation must preserve vacant-slot faults, full-width

@@ -21,9 +21,11 @@ fn limited(program: &Program) -> Runtime {
 fn denied_pc(actor: &mut Runtime, call: Sum) -> usize {
     // Force the full chain in both engines. An eliminated call consumes
     // no additional Scratch and can succeed in this same actor.
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     let denied = actor.call(call, (0,));
     let counts = actor.take_backend_observation().unwrap();
+    actor.set_public_jit_entries(false);
     let error = denied.unwrap_err();
     assert_eq!(counts.jit + counts.interpreted, 2);
     assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);

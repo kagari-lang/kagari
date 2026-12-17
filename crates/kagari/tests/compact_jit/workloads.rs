@@ -16,7 +16,7 @@ const FORMS: &str = include_str!("../../../../benchmarks/suites/matched/source_f
 const CONTROL: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops/control.kgr");
 
 #[test]
-fn benchmark_calls_enter_natively_and_inline_only_without_observation() {
+fn benchmark_observation_preserves_native_call_routes() {
     let cancel = CancellationToken::default();
     // Use the benchmark's Std source profile so its implicit imports are unchanged.
     let (session, engine) = standard(io::bindings(|_, _| Ok(())), None, &cancel).unwrap();
@@ -60,11 +60,22 @@ fn benchmark_calls_enter_natively_and_inline_only_without_observation() {
             .unwrap_or_else(|error| panic!("run {name}: {error}"));
 
         assert_eq!(result.scalar::<i32>(), Some(expected), "{name}");
-        assert_eq!(actor.jit_entries(), entries, "{name}");
+        let mut control = program.runtime(Default::default());
+        assert_eq!(
+            control.run_entry(&cancel).unwrap().scalar::<i32>(),
+            Some(expected)
+        );
+        assert_eq!(actor.jit_entries(), control.jit_entries(), "{name}");
+        let transfers = match (name, EXECUTION_CANCELLATION) {
+            ("fibonacci", true) => entries,
+            ("fibonacci", false) => 2,
+            (_, true) => 2,
+            _ => 1,
+        };
         let counts = actor.take_backend_observation().unwrap();
         assert_eq!(
             (counts.interpreted, counts.jit, counts.aot),
-            (0, entries, 0)
+            (0, transfers, 0)
         );
         if name == "fibonacci" {
             let before = actor.jit_entries();
@@ -136,7 +147,7 @@ fn benchmark_calls_enter_natively_and_inline_only_without_observation() {
         for (name, expected, entries) in cases {
             let function = program.bind::<(), i32>(name).unwrap();
             // The observer records each actual frame and warms both banks.
-            // Unobserved calls can reduce the recurrence and discard unused arguments.
+            // Private calls can reduce the recurrence and discard unused arguments.
             let physical = if matches!(
                 name,
                 "helper" | "concrete_generic" | "call_multi_arg_scalar"

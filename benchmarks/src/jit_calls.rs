@@ -59,11 +59,13 @@ pub(super) fn run(checked: bool, args: &[String]) {
     let actor = || program.runtime(limits);
     if COUNT_PRIVATE_ENTRIES {
         let mut probe = actor();
+        #[cfg(feature = "jit-call-controls")]
+        probe.set_public_jit_entries(true);
         probe.start_backend_observation();
         assert_eq!(probe.call(function, (input,)).unwrap(), expected);
         let counts = probe.take_backend_observation().unwrap();
         assert_eq!((counts.interpreted, counts.aot), (0, 0));
-        println!("OBSERVED,{}", counts.jit);
+        println!("PUBLIC,{}", counts.jit);
     }
     let mut runtime = actor();
     assert_eq!(runtime.call(function, (input,)).unwrap(), expected);

@@ -452,8 +452,8 @@ controls remain regression checks. Resume with the following work.
    and simplify the interpreter to one canonical managed slot representation
    (Option A: retiring interpreter `InlineAction` and `Dispatch::Group*` /
    `vm/call/transport.rs` as native mid-end owns inlining and unboxing).
-   `P0-1`: lightweight baseline, checked budgeted working graph, explicit
-   `cancel_flag` poll sites and `observation` decoupling. `P0-2`:
+   P0-1 delivered the baseline, checked working graph, explicit
+   `cancel_flag` poll sites and independent observation. Resume at P0-2 for
    [layout separation](value-layout-design.md#layout-consistency-review-2026-12-17)
    + canonical VM slot cleanup. `P0-3`: shared range/alias/effect proofs
    (retiring `countdown.rs`/`cranelift/ranges*`/`invariants.rs`). `P0-4`:

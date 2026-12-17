@@ -21,7 +21,7 @@ pub fn produce(seed: i32) -> i32 {
     } else if seed == 23 {
         var index = 0;
         while index < 4096 {
-            val garbage = [index];
+            val garbage = [index; seed as u64];
             index = garbage[0] + 1;
         }
         index + seed + trace_tail(2)

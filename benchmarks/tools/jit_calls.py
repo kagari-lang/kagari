@@ -52,7 +52,7 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
         [worker, "jit-calls", artifact, name, str(n), str(total)],
         capture_output=True, env=env, text=True,
     )
-    # Observation forces the canonical call. The unobserved warmup can grow
+    # The public-entry probe forces the canonical call. Warmup can grow
     # Scratch. Only the final invocation represents warmed dispatch.
     warm = result.stderr.rpartition("JIT_ENTRIES,")[2]
     entries = re.match(r"outer=(\d+),direct=(\d+),", warm)
@@ -151,7 +151,7 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
             expected_helpers = [f"JIT_HELPER,CallDirect,{outer_calls}"]
     if (result.returncode or not entries or call_helpers != expected_helpers
             or int(entries[1]) != 1 + outer_calls
-            or f"OBSERVED,{1 + observed}" not in result.stdout.splitlines()):
+            or f"PUBLIC,{1 + observed}" not in result.stdout.splitlines()):
         raise SystemExit(f"{label}\n{result.stdout}\n{result.stderr}")
     if name in ("pairs", "tuples", "nested", "flow", "storage") and "JIT_HEAP,objects=0,bytes=0," not in warm:
         raise SystemExit(f"{label} allocated a wrapper\n{warm}")

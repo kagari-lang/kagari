@@ -332,7 +332,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     opcode_pc(&product, "run", Opcode::CallNative);
     opcode_pc(&product, "produce", Opcode::CallNative);
     opcode_pc(&product, "interpreted", Opcode::FormatBuiltin);
-    opcode_pc(&product, "produce", Opcode::MakeArrayScalar);
+    opcode_pc(&product, "produce", Opcode::ArrayRepeatScalar);
     let producer_pc = opcode_pc(&product, "produce", Opcode::CallDirect) as i32;
     let second_pc = instructions(&product, "trace_parent")
         .iter()
@@ -523,6 +523,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     let through_host = program
         .bind::<(HostRoot<Driver>, i32), i32>("through_host")
         .unwrap();
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(
         actor
@@ -530,9 +531,10 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
             .unwrap(),
         24 + 4096 + 23 + producer_pc + 7 + 23 + 22
     );
+    actor.set_public_jit_entries(false);
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!((counts.interpreted, counts.jit, counts.aot), (1, 3, 0));
-    // Repeat without observation. The private child publishes at its
+    // Repeat with private calls. The private child publishes at its
     // first self-tail restart, then captures inside the reentered segment.
     let before = actor.jit_entries();
     assert_eq!(
@@ -817,7 +819,11 @@ fn check_mixed_receivers(
         -0.75
     );
     let counts = retained.take_backend_observation().unwrap();
-    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 3, 0));
+    let transfers = if EXECUTION_CANCELLATION { 3 } else { 2 };
+    assert_eq!(
+        (counts.interpreted, counts.jit, counts.aot),
+        (0, transfers, 0)
+    );
     assert_eq!(
         fresh.call_with_cancel(mixed, (true, 0.5), cancel).unwrap(),
         999.25
@@ -872,11 +878,13 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
     assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 41);
     assert_eq!(actor.jit_entries() - before, entries);
 
+    actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(
         actor.call_with_cancel(selected, (true,), &cancel).unwrap(),
         41
     );
+    actor.set_public_jit_entries(false);
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 2, 0));
     let before = actor.jit_entries();
@@ -902,10 +910,12 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
     );
 
     let mut shallow = program.runtime(limits);
+    shallow.set_public_jit_entries(true);
     shallow.start_backend_observation();
     let error = shallow
         .call_with_cancel(selected, (false,), &cancel)
         .unwrap_err();
+    shallow.set_public_jit_entries(false);
     assert_eq!(shallow.take_backend_observation().unwrap().jit, 1);
     assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
     assert_eq!(error.location().unwrap().word_pc(), pc);
@@ -969,8 +979,10 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
     let division = "self.right / (self.left - 42)";
     let failing = changed.replace("self.right", &format!("self.left += 1; {division}"));
     publish(&failing);
+    fresh.set_public_jit_entries(true);
     fresh.start_backend_observation();
     let observed = fresh.call_with_cancel(saved, (), &cancel).unwrap_err();
+    fresh.set_public_jit_entries(false);
     assert_eq!(fresh.take_backend_observation().unwrap().jit, 3);
     let expected = observed.location().unwrap();
     let before = actor.jit_entries();

@@ -61,6 +61,7 @@ impl Suspended {
     fn finish(self, actor: &mut Runtime, label: &str, current: i32, check: bool) -> Result<()> {
         let before = actor.jit_entries();
         if check {
+            actor.set_public_jit_entries(true);
             actor.start_backend_observation();
         }
         assert_eq!(
@@ -69,6 +70,7 @@ impl Suspended {
         );
         if check {
             let counts = actor.take_backend_observation().unwrap();
+            actor.set_public_jit_entries(false);
             assert_eq!((counts.jit, counts.interpreted, counts.aot), (2, 0, 0));
         }
         assert!(actor.jit_entries() > before);
@@ -213,7 +215,7 @@ pub(super) fn run(engine: &Engine, check: bool, reverse: bool) -> Result<()> {
     assert_eq!(first, expected);
     #[cfg(feature = "jit-dump")]
     if !EXECUTION_CANCELLATION {
-        // Observation would disable specialization. Count actual machine
+        // The diagnostic build counts actual machine
         // entries until only the caller and its retained closure survive.
         let start = Instant::now();
         loop {

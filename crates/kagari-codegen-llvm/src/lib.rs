@@ -8,6 +8,7 @@ use function::Function;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::check_cancel,
+    compact::graph::{Graph, OptConfig},
     diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind},
 };
 use kagari_exec::{jit::JitBody, native_bundle::TARGET};
@@ -41,6 +42,11 @@ pub fn emit_ir(
             "Windows x64 context layout required",
         ));
     }
+    let graph = Graph::new(bodies, OptConfig::default(), cancel)?;
+    if unsupported == Unsupported::Reject {
+        graph.require_all()?;
+    }
+    let bodies = graph.bodies();
     let mut ir = format!(
         r#"target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "{TARGET}"
@@ -58,6 +64,7 @@ target triple = "{TARGET}"
 !14 = !{{!4, !4, i64 0}}
 !15 = !{{!5, !5, i64 0}}
 !16 = !{{!6, !6, i64 0}}
+!17 = !{{!"branch_weights", i32 1, i32 10000}}
 "#
     );
     let mut selected = vec![false; bodies.len()];
@@ -68,7 +75,7 @@ target triple = "{TARGET}"
         if bodies[index].is_some() {
             let wire = u32::try_from(index).map_err(|_| invalid("function index exceeds u32"))?;
             let start = ir.len();
-            match Function::emit(&mut ir, wire, bodies, convention, guards, cancel) {
+            match Function::emit(&mut ir, wire, &graph, convention, guards, cancel) {
                 Ok(uses_fp) => {
                     floats |= uses_fp;
                     selected[index] = true;

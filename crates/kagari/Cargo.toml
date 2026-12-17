@@ -54,6 +54,7 @@ kagari-runtime.workspace = true
 kagari-syntax = { workspace = true, optional = true }
 
 [dev-dependencies]
+kagari-runtime = { workspace = true, features = ["jit-call-controls"] }
 kagari-analyzer.workspace = true
 kagari-stdlib.workspace = true
 kagari-std-source.workspace = true

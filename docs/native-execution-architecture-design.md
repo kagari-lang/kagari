@@ -640,8 +640,8 @@ Default execution counts Runtime entries only. Remove unconditional
 from private edges. Move exact counts to an explicit diagnostic build.
 Update [SDK counter semantics](../crates/kagari-runtime/src/api/runtime.rs),
 benchmarks and route assertions together. Compare Towers and Permute
-with identical dispatch choices. Observation can disable private calls,
-so inspect unobserved generated code independently of diagnostic counts.
+with identical dispatch choices. Since P0-1, observation preserves private
+calls. Inspect generated code independently of diagnostic counts.
 
 Classify helpers by what can occur inside them. A proven nonpanicking leaf
 can avoid a wrapper. Return expected failures as status. Contain Rust panic
@@ -2905,7 +2905,7 @@ coverage remain in CI.
 
 **From scratch, yes for resource ownership.** When a caller can hold
 `next(x) = inc(x)` entirely in SSA, a full Scratch need not reject
-`inc(1)`. Observation materializes the calls. Arithmetic overflow
+`inc(1)`. The explicit public-entry diagnostic materializes the calls. Arithmetic overflow
 replays the untouched call and can first exhaust actual storage at its
 caller. The interpreter and JIT no longer transport synthetic bank
 ends through verification, projection, installation or expansion.
@@ -6508,7 +6508,7 @@ retained entry costs, platform checks and final scorecard remain open.
 | [Tiered JIT](#na05-p0-tiered-jit-publication) | Incremental publication and bounded scheduling implemented. Measured queue pressure, executable mappings and mixed execution separately. |
 | [NA05-A](#na05-a-nonallocating-enum-construction) | Isolated Host eligibility and added linked enum execution. Track the boxed control and JSON build sensitivity under E. |
 | [NA05-B](#na05-b-mir-value-and-loop-simplification) | Pruned proven dead edges before promotion. Added scalar reuse, comparison normalization, return reconstruction and loop controls. |
-| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). **Resume at [P0-1](#na05-p0-mid-end-ssa-and-specialization-consolidation)** (Option A: single canonical VM representation, immediate retirement per step), then migrate [Route B](#na05-c-concrete-iterator-types-through-adapters). |
+| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). **Resume at [P0-2](#na05-p0-mid-end-ssa-and-specialization-consolidation)** (Option A: single canonical VM representation, immediate retirement per step), then migrate [Route B](#na05-c-concrete-iterator-types-through-adapters). |
 | [NA05-D](#na05-d-guarded-vm-inlining) | Adopted guarded scalar choices. Defer general VM inlining. |
 | [NA05-E](#na05-e-workload-and-regression-acceptance) | Ran the checked screen. Adopted hash hit changes, retained string materialization and rejected the loop-only division filter. |
 
@@ -6588,7 +6588,7 @@ concurrent builds or tracing. Keep historical Windows results separate.
    Adopted ranked expansion at 256 after a fixed-128 comparison.
    Indistinguishable loops still depend on placement under pressure.
 7. **P0 — [shared native SSA](#na05-p0-mid-end-ssa-and-specialization-consolidation).**
-   Resume at P0-1 (`P0-1` → `P0-5`, Option A). Deliver the checked working
+   Resume at P0-2 (`P0-1` → `P0-5`, Option A). Deliver the checked working
    graph + explicit poll/observation decoupling, layout separation + canonical
    VM cleanup, shared proofs, shared inliner/SROA, and shared representation
    lowering + 2-ABI convergence—retiring each superseded specialization
@@ -6691,7 +6691,7 @@ concurrent builds or tracing. Keep historical Windows results separate.
 
 #### NA05 P0 mid-end SSA and specialization consolidation
 
-**Resume at P0-1 (Option A approved, 2026-12-17).** The audit at `00a7a4fc7`
+**Resume at P0-2 (Option A approved, 2026-12-17).** The audit at `00a7a4fc7`
 found >7,000 LOC of repeated inference, single-benchmark matchers, dual
 backend lowering and Runtime fast-path duplication. Follow two binding rules
 throughout `P0-1`–`P0-5`:
@@ -6774,6 +6774,82 @@ native consumers with transformations disabled, including stripped input.
 - **Decouple `observation` counters early:** stop `start_backend_observation()`
   from flipping `private = false` or disabling `tiered.sample` actor-wide so
   P0 attribution measurements do not suffer observer-effect distortion.
+
+**P0-1 evidence (2026-12-17).** The editable [graph](../crates/kagari-codegen/src/compact/graph.rs)
+is compilation-local. Both emitters start with the same unmodified working
+image. Each candidate has its own credit (256 growth units, depth 3, two
+million analysis steps, 64 MiB estimated temporary storage). Sparse JIT
+selection declines oversized candidates independently. Required object
+images fail before emission. Edits work on a private snapshot, recompute
+dominance, edge inputs, live roots and poll sites, then commit or discard
+the snapshot. Original Compact recovery and the source projection stay
+immutable. A diamond returning a join value illustrates the verifier. Using
+the left arm directly at the return fails dominance. Supplying a Boolean
+to the I32 join fails even if that definition dominates both arms.
+[Go 1.27.3 checks Phi inputs at predecessors](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/check.go#L451-L475)
+and [checks between passes](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/compile.go#L138).
+Kagari also checks the implicit ABI edge, hit-only definitions, root
+windows, call snapshots and original word origins. Validation runs on
+diagnostic ingress and on every committed edit.
+
+A quiet loop takes one atomic byte read on its taken latch with cancellation
+enabled. The token outlives synchronous execution and reentry. LLVM uses
+monotonic ordering. [Cranelift 0.137.1 atomic_load](https://docs.rs/cranelift-codegen/0.137.1/cranelift_codegen/ir/trait.InstBuilder.html#method.atomic_load)
+only exposes sequential consistency (one acquire byte load on AArch64).
+This stronger ordering preserves atomicity. Only a set flag takes the
+cold publication and callback path. Disabled builds omit the flag access
+and branch. Entry counters leave binding and tier sampling alone. The
+explicit diagnostics-only public-entry control isolates admission tests.
+A quota test now requires a dynamic repeat or retained reference array
+so scalar replacement cannot remove the observed allocation.
+
+**Entry measurements.** Baseline `6f55bfe19` includes the working-tree
+variant header proof and projection reads. The other incoming edits had
+an unmatched interface-result action (E0004), isolated for this build and
+owned by P0-2. Apple M1 Max (10 cores, 32 GiB), macOS 26.6.2 arm64,
+Rust/Cargo 1.100, workspace release, locked dependencies, default build
+parallelism and reused Cargo target. Build `kagari-bench`, `raw_cranelift`,
+`embedding_jit` and `game_tick` with `jit-call-controls` (55.33 s), then
+`embedding_jit` with additional `kagari/cancellation` (43.76 s).
+SHA-256 digests in that order, followed by the cancellation worker.
+
+```text
+dd101b6902e69f1131bc515a7e5a1d80cd36ea0f3863288b692510171b8fff0f
+8c36f988d0baba802ff38a2907ddf7a0db6f02c4aeaad88d6b893c6e659dedbc
+d220e6e75fed302559f4460caed4ae695d2fe17df2a5dc693256e79ad0cce988
+820f25a894bb5f124fb1b41bc5de6ce632b1b4d6651424cb3f08c926ab0cc643
+a522d7c345989b6fff5cb58924e95c0bed7daa9d7c582bf2cdb60462302b5620
+```
+
+Serial AWFY full sizes, checked overflow, one alternating round, two
+warmups, three samples, fresh worker processes with warm executions.
+Setup 1.44 s, workers 99.64 s. All 14 JIT probes were full-native.
+Median ms in [suite](../benchmarks/suites/awfy/README.md) order.
+
+```text
+      sieve   mandel  nbody   queens  permute list    towers  bounce  storage json    richards deltablue cd       havlak
+VM    327.590 194.626 390.053 536.137 655.508 588.982 837.861 543.250 825.745 704.214 1449.976 428.575   1245.692 1971.814
+JIT    35.257  40.333  20.884  23.972  27.134  27.034  26.527  24.257 119.920 123.172   50.368  26.891     60.596  162.026
+```
+
+Warm per-invocation medians from the [controls](../benchmarks/README.md).
+`jit-calls direct` on the stripped call fixture (50003, summary and regions
+disabled) vs `raw_cranelift none --increment --latch` was 52.950/48.786 µs
+(1.085×). `embedding_jit --reload` old/fresh closure loops were
+2826.55/2704.86 ns (1.045×). Plain pre-reload direct/call (5000) was
+1807.97/1814.99 ns off and 11567.67/21312.58 ns on (reverse order).
+Interpreter-only micro-ops at 50003 for call_one_arg_scalar, delta_pair,
+option_chain and result_chain were 626042, 2784458, 3356208 and 3370542 ns.
+These are regression controls. P0-5 owns the serial cross-language baseline.
+
+**Local P0-1 checks.** Zero-transform runs in both cancellation builds
+passed the 40 Cranelift compact, 76 source/stripped JIT and 22 LLVM
+example checks per mode, including native execution and cross-linking.
+The graph transaction test, Runtime poll/watchdog and GC root-window
+checks, observed tiering/reload and entry-counter checks passed. The
+diagnostic call worker passed 170 route probes, including disabled
+expansion. Structure, formatting, workspace Clippy and diff checks passed.
+The workspace test matrix and execution on other platforms stay in CI.
 
 **P0-2 — Separate layout decisions & simplify VM to one canonical slot representation (formerly P2a).**
 Apply the [VL2 and VL4 correction](value-layout-design.md#layout-consistency-review-2026-12-17)
@@ -9739,7 +9815,7 @@ then trace actual execution through the public SDK or deployed host.
 A generated function, a native wrapper or an entry count alone cannot
 show that the original hot operation ran as intended. Correlate the final
 call site and machine code with a separate transfer probe. Include an
-untimed run with normal private dispatch when observation changes it.
+separate untimed run with normal private dispatch alongside any forced public-entry probe.
 
 | Workload | What must be demonstrated |
 | --- | --- |

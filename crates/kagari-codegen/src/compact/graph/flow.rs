@@ -1,0 +1,244 @@
+//! Reverse postorder, immediate dominators and edge-specific root liveness.
+use super::{Analysis, Budget, Polls, Values, check, check_cancel, invalid, origin};
+use crate::diagnostic::BackendCompileError;
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::jit::{BlockParams, Home, JitBody, ScalarTerminator};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    ptr,
+};
+
+pub struct Dominance {
+    pub predecessors: Vec<Vec<u32>>,
+    pub order: Vec<usize>,
+    parent: Vec<usize>,
+    interval: Vec<(usize, usize)>,
+}
+
+impl Dominance {
+    pub fn dominates(&self, a: usize, b: usize) -> bool {
+        let (start, end) = self.interval[a];
+        (start..end).contains(&self.interval[b].0)
+    }
+
+    pub fn parent(&self, block: usize) -> Option<usize> {
+        (block != 0).then(|| self.parent[block])
+    }
+
+    fn derive(
+        body: &JitBody,
+        budget: &mut Budget,
+        cancel: &CancellationToken,
+    ) -> Result<Self, BackendCompileError> {
+        let n = body.blocks.len();
+        if n == 0 {
+            return Err(invalid("missing SSA entry"));
+        }
+        budget.spend(n, n * 128)?;
+        let mut predecessors = vec![Vec::new(); n];
+        for (from, block) in body.blocks.iter().enumerate() {
+            check_cancel(cancel)?;
+            for to in block.terminator.successors() {
+                let incoming = predecessors
+                    .get_mut(to)
+                    .ok_or_else(|| invalid("invalid SSA successor"))?;
+                if incoming.last() != Some(&(from as u32)) {
+                    incoming.push(from as u32);
+                }
+            }
+        }
+        predecessors[0].push(BlockParams::ENTRY);
+        let mut stack = vec![(0usize, false)];
+        let mut seen = vec![false; n];
+        let mut order = Vec::with_capacity(n);
+        while let Some((id, done)) = stack.pop() {
+            if done {
+                order.push(id);
+            } else if !seen[id] {
+                seen[id] = true;
+                stack.push((id, true));
+                stack.extend(
+                    body.blocks[id]
+                        .terminator
+                        .successors()
+                        .map(|to| (to, false)),
+                );
+            }
+        }
+        if order.len() != n {
+            return Err(invalid("unreachable SSA block"));
+        }
+        order.reverse();
+        let mut rank = vec![0; n];
+        for (r, &id) in order.iter().enumerate() {
+            rank[id] = r;
+        }
+        let mut parent = vec![usize::MAX; n];
+        parent[0] = 0;
+        loop {
+            let mut changed = false;
+            for &id in &order[1..] {
+                check_cancel(cancel)?;
+                budget.spend(predecessors[id].len(), 0)?;
+                let mut known = predecessors[id]
+                    .iter()
+                    .map(|&p| p as usize)
+                    .filter(|&p| parent[p] != usize::MAX);
+                let mut common = known
+                    .next()
+                    .ok_or_else(|| invalid("unreachable SSA predecessor"))?;
+                for mut p in known {
+                    while p != common {
+                        budget.spend(1, 0)?;
+                        if rank[p] > rank[common] {
+                            p = parent[p];
+                        } else {
+                            common = parent[common];
+                        }
+                    }
+                }
+                if parent[id] != common {
+                    parent[id] = common;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut children = vec![Vec::new(); n];
+        for &id in &order[1..] {
+            children[parent[id]].push(id);
+        }
+        let mut interval = vec![(0, 0); n];
+        stack.push((0, false));
+        let mut time = 0;
+        while let Some((id, done)) = stack.pop() {
+            if done {
+                interval[id].1 = time;
+            } else {
+                interval[id].0 = time;
+                time += 1;
+                stack.push((id, true));
+                stack.extend(children[id].iter().map(|&child| (child, false)));
+            }
+        }
+        Ok(Self {
+            predecessors,
+            order,
+            parent,
+            interval,
+        })
+    }
+}
+
+impl Analysis {
+    pub(super) fn derive(
+        body: &JitBody,
+        input: &[Option<JitBody>],
+        index: usize,
+        budget: &mut Budget,
+        cancel: &CancellationToken,
+    ) -> Result<Self, BackendCompileError> {
+        let dominance = Dominance::derive(body, budget, cancel)?;
+        let polls = Polls::collect(body);
+        let mut values = Vec::with_capacity(body.blocks.len());
+        for block in &body.blocks {
+            check_cancel(cancel)?;
+            let mut nodes = Vec::with_capacity(block.instructions.len() + 1);
+            for op in &block.instructions {
+                nodes.push(Values::instruction(op, body, budget)?);
+            }
+            nodes.push(Values::terminator(&block.terminator));
+            values.push(nodes);
+        }
+        if cfg!(debug_assertions)
+            || !ptr::eq(body, input[index].as_ref().expect("present original"))
+        {
+            check::verify(body, input, index, &dominance, &values, cancel)?;
+        }
+        let mut facts = Self {
+            dominance,
+            polls,
+            live_roots: BTreeMap::new(),
+        };
+        if !body.refs.is_empty() {
+            facts.liveness(body, &values, budget, cancel)?;
+        }
+        Ok(facts)
+    }
+
+    fn liveness(
+        &mut self,
+        body: &JitBody,
+        values: &[Vec<Values>],
+        budget: &mut Budget,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        let mut entry = vec![BTreeSet::new(); body.blocks.len()];
+        let mut pending: VecDeque<_> = self.dominance.order.iter().rev().copied().collect();
+        let mut queued = vec![true; entry.len()];
+        let root = |id: &u32| {
+            matches!(
+                body.ssa.homes[*id as usize],
+                Home::Root(_) | Home::RootWindow(_)
+            )
+        };
+        while let Some(id) = pending.pop_front() {
+            check_cancel(cancel)?;
+            queued[id] = false;
+            let block = &body.blocks[id];
+            let mut live = BTreeSet::new();
+            for to in block.terminator.successors() {
+                budget.spend(1 + entry[to].len(), 0)?;
+                live.extend(entry[to].iter().copied());
+                if let Some(join) = body.blocks[to].parameters.get(&body.ssa.joins) {
+                    let edge = join
+                        .inputs(id as u32)
+                        .ok_or_else(|| invalid("missing predecessor arguments"))?;
+                    for (_, arg) in edge {
+                        if root(&arg) {
+                            live.insert(arg);
+                        }
+                    }
+                }
+            }
+            for (i, node) in values[id].iter().enumerate().rev() {
+                budget.spend(1 + node.reads.len(), 0)?;
+                for &(dst, _) in &node.writes {
+                    live.remove(&dst);
+                }
+                live.extend(
+                    node.reads
+                        .iter()
+                        .filter_map(|&(src, _)| root(&src).then_some(src)),
+                );
+                if (i == block.instructions.len() && self.polls.edges.contains_key(&id))
+                    || block.instructions.get(i).and_then(origin).is_some()
+                    || i == block.instructions.len()
+                        && matches!(block.terminator, ScalarTerminator::NativeFailure { .. })
+                {
+                    budget.spend(live.len(), live.len() * 4)?;
+                    self.live_roots
+                        .insert((id, i), live.iter().copied().collect());
+                }
+            }
+            if let Some(join) = block.parameters.get(&body.ssa.joins) {
+                for param in join.parameters() {
+                    live.remove(&param);
+                }
+            }
+            if live != entry[id] {
+                budget.spend(live.len(), live.len() * 32)?;
+                entry[id] = live;
+                for &from in &self.dominance.predecessors[id] {
+                    if from != BlockParams::ENTRY && !queued[from as usize] {
+                        queued[from as usize] = true;
+                        pending.push_back(from as usize);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

@@ -1,6 +1,7 @@
 //! Native compilation boundary for independently checked Compact facts.
 pub mod column;
 pub mod effects;
+pub mod graph;
 pub mod guards;
 pub mod objects;
 pub mod repetition;

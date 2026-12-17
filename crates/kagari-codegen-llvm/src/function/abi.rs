@@ -7,7 +7,10 @@ use crate::{core_symbol, invalid, plan::Convention};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError};
 use kagari_exec::{
-    abi::{native_call::JIT_STATUS_OK, representation::ValueType},
+    abi::{
+        native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
+        representation::ValueType,
+    },
     jit::{DirectCall, JitBody, JitSlot, JitTrapOrigin, JitVmCtx, ScalarSnapshot},
     layout::transport::ScalarGroup,
     native_bundle::symbol,
@@ -80,6 +83,10 @@ impl<'a> Function<'a> {
         let restarts = self.frame.has_restarts();
         let label = if restarts { "prologue" } else { "entry" };
         writeln!(self.ir, "{label}:").unwrap();
+        if EXECUTION_CANCELLATION && (restarts || self.body.has_loop()) {
+            let offset = offset_of!(JitVmCtx, cancel_flag);
+            writeln!(self.ir, "  %signal_addr = getelementptr i8, ptr %ctx, i64 {offset}\n  %cancel_flag = load ptr, ptr %signal_addr").unwrap();
+        }
         if self.convention == Convention::Unbound || self.body.banked() {
             // The invocation outlives every callback. Only its borrowed
             // bank projections change across a collecting transfer.

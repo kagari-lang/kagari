@@ -8,8 +8,8 @@ identified separately below. No new syntax, public Native API or collector
 is required. [User-declared value structs](#future-value-structs) remain deferred.
 
 **Resume order.** The [native consolidation plan](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation)
-starts at P0-1 with the checked editable graph, explicit poll sites and
-`observation` decoupling. P0-2 moves the former P2a
+delivered the checked editable graph, explicit poll sites and independent
+observation in P0-1. Resume at P0-2, which moves the former P2a
 [layout correction](#layout-consistency-review-2026-12-17) ahead of
 specialization and physical lowering while returning interpreter frames to
 one canonical managed slot representation (Option A). Apply the [target

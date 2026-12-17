@@ -37,7 +37,7 @@ use cranelift_codegen::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
 use cranelift_module::{FuncId, Linkage, Module};
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
+use kagari_codegen::{compact::graph::Polls, diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{
     abi::{
         native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
@@ -45,8 +45,8 @@ use kagari_exec::{
     },
     heap::ArrayKind,
     jit::{
-        CallArgs, JitBody, JitInstruction, JitSlot, JitTrap, JitTrapOrigin, JitVmCtx, JumpKind,
-        PollSite, ScalarCondition, ScalarOperand, ScalarTerminator, Transfer,
+        CallArgs, JitBody, JitInstruction, JitSlot, JitTrap, JitTrapOrigin, JitVmCtx, PollSite,
+        ScalarCondition, ScalarOperand, ScalarTerminator, Transfer,
         origins::{Part, Position, Transition},
     },
     layout::transport::ScalarGroup,
@@ -68,7 +68,7 @@ pub(crate) fn define(
     body: &JitBody,
     cancel: &CancellationToken,
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
-    let plan = Plan::new(Plan::direct_heap(module));
+    let plan = Plan::new(Plan::direct_heap(module), Polls::collect(body));
     let code = define_linked(
         module,
         Output::Standalone(symbol),
@@ -170,7 +170,16 @@ pub(super) fn define_linked(
         builder.def_var(depth, count);
         depth
     });
+    let cancel_flag = plan.polls.active().then(|| {
+        builder.ins().load(
+            pointer,
+            MemFlagsData::trusted().with_readonly(),
+            vmctx,
+            offset_of!(JitVmCtx, cancel_flag) as i32,
+        )
+    });
     let mut lower = BodyLowering {
+        cancel_flag,
         pending,
         maps: output.maps(),
         plan,
@@ -344,6 +353,7 @@ enum Ingress {
 }
 
 struct BodyLowering<'a> {
+    cancel_flag: Option<ir::Value>,
     maps: Option<&'a mut Maps>,
     plan: &'a Plan,
     // Collect lifetime-scoped loads only in bodies that can contain loops.
@@ -680,9 +690,9 @@ impl<'a> BodyLowering<'a> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         match *terminator {
-            ScalarTerminator::Jump { target, kind } => {
-                if EXECUTION_CANCELLATION && let JumpKind::BackEdge(pc) = kind {
-                    self.poll(PollSite::Instruction(pc))?;
+            ScalarTerminator::Jump { target, .. } => {
+                if let Some(site) = self.operation_plan().polls.edge(from) {
+                    self.poll(site)?;
                 }
                 self.edge(from, target)?.jump(&mut self.builder);
             }
@@ -741,11 +751,11 @@ impl<'a> BodyLowering<'a> {
                 // taken backedge has a cancellation site.
                 let back = self.edge(from, back)?;
                 let exit = self.edge(from, exit)?;
-                if EXECUTION_CANCELLATION {
+                if let Some(site) = self.operation_plan().polls.edge(from) {
                     let taken = Edge::plain(self.builder.create_block());
                     Edge::branch(&mut self.builder, again, &taken, &exit);
                     self.builder.switch_to_block(taken.block);
-                    self.poll(PollSite::ForLoopBackEdge(pc))?;
+                    self.poll(site)?;
                     back.jump(&mut self.builder);
                 } else {
                     Edge::branch(&mut self.builder, again, &back, &exit);
@@ -1012,6 +1022,18 @@ impl<'a> BodyLowering<'a> {
     }
 
     fn poll(&mut self, site: PollSite) -> Result<(), BackendCompileError> {
+        // CLIF 0.137 exposes only SC atomic loads. Keep the pointer in
+        // the prologue and issue a single byte load at each dynamic site.
+        let flag = self.cancel_flag.expect("enabled poll");
+        let requested = self
+            .builder
+            .ins()
+            .atomic_load(types::I8, MemFlagsData::trusted(), flag);
+        let slow = self.builder.create_block();
+        let resume = self.builder.create_block();
+        self.builder.set_cold_block(slow);
+        self.builder.ins().brif(requested, slow, &[], resume, &[]);
+        self.builder.switch_to_block(slow);
         let (PollSite::Instruction(pc) | PollSite::ForLoopBackEdge(pc)) = site;
         self.publish_roots(pc)?;
         let signature = self.site_callback();
@@ -1028,6 +1050,8 @@ impl<'a> BodyLowering<'a> {
         let status = self.transfer(origin, signature, callback, &[self.runtime, encoded]);
         self.check_status(status);
         self.restore_poll(saved);
+        self.builder.ins().jump(resume, &[]);
+        self.builder.switch_to_block(resume);
         Ok(())
     }
 

@@ -85,7 +85,15 @@ impl Runtime {
         self.vm.aot_entries()
     }
 
-    /// Start or reset opt-in frame counting for untimed backend observation.
+    /// Explicit diagnostic control for testing the public C entry, including
+    /// frame admission and recovery. Independent of counters and tier sampling.
+    #[cfg(feature = "jit-call-controls")]
+    pub fn set_public_jit_entries(&mut self, enabled: bool) {
+        self.vm.set_public_jit_entries(enabled);
+    }
+
+    /// Count Runtime entries without changing JIT binding or tier sampling.
+    /// Expanded operations and private native calls do not reenter Runtime.
     pub fn start_backend_observation(&mut self) {
         self.vm.start_backend_observation();
     }
