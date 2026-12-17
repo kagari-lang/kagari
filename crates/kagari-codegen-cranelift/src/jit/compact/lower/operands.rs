@@ -6,7 +6,6 @@ use crate::{
     jit::compact::{abi, banks::offset, check_cancel},
 };
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, types};
-use cranelift_frontend::FunctionBuilder;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
@@ -46,11 +45,7 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         body: &JitBody,
         captures: &[ir::Value],
-        mut bind: impl FnMut(
-            &mut FunctionBuilder<'_>,
-            u32,
-            ir::Value,
-        ) -> Result<(), BackendCompileError>,
+        mut bind: impl FnMut(ValueType, ir::Value) -> Result<(), BackendCompileError>,
     ) -> Result<(), BackendCompileError> {
         let operands = self.arguments(site.args.scalars)?;
         if captures.len() + operands.len() != body.param_count {
@@ -61,18 +56,18 @@ impl BodyLowering<'_> {
             .get(..body.param_count)
             .ok_or_else(|| internal_error("invalid direct scalar parameters"))?;
         let (prefix, users) = params.split_at(captures.len());
-        for (index, (&ty, &bits)) in prefix.iter().zip(captures).enumerate() {
+        for (&ty, &bits) in prefix.iter().zip(captures) {
             check_cancel(self.cancel)?;
             let value = abi::unpack_scalar(&mut self.builder, ty, bits)?;
-            bind(&mut self.builder, index as u32, value)?;
+            bind(ty, value)?;
         }
-        for (index, (&ty, operand)) in users.iter().zip(operands).enumerate() {
+        for (&ty, operand) in users.iter().zip(operands) {
             check_cancel(self.cancel)?;
             let (actual, value) = self.argument(operand)?;
             if actual != ty {
                 return Err(internal_error("mismatched direct scalar parameter"));
             }
-            bind(&mut self.builder, (captures.len() + index) as u32, value)?;
+            bind(ty, value)?;
         }
         Ok(())
     }

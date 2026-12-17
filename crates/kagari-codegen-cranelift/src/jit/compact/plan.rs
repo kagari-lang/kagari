@@ -111,7 +111,7 @@ pub(super) struct Plan {
     pub(super) fields: BTreeMap<u16, usize>,
     pub(super) core: Option<Target>,
     pub(super) calls: Vec<(Site, Call)>,
-    scalar_limit_exceeded: bool,
+    local_scalars: u8,
     literals: Option<u32>,
     exposure: FrameExposure,
 }
@@ -133,6 +133,15 @@ impl Plan {
         }
     }
 
+    // Only locals create fresh scalar variables. Captures also materialize
+    // new values on entry, whereas explicit inputs reuse the caller's SSA.
+    fn exceeds_scalar_limit(&self, site: &DirectCall) -> bool {
+        let captures = site
+            .captures
+            .map_or(0, |inputs| usize::from(inputs.scalars));
+        usize::from(self.local_scalars) + captures > REGION_VARIABLES
+    }
+
     fn scan(
         &mut self,
         module: &mut impl Module,
@@ -143,13 +152,11 @@ impl Plan {
         // Qualification can visit the same callee through many callers
         // and nested paths. Reference definitions reuse their root homes.
         if self.direct_heap && !EXECUTION_CANCELLATION && body.ssa.homes.len() > REGION_VARIABLES {
-            let mut scalars = 0;
-            for home in &body.ssa.homes {
+            for home in body.ssa.homes.iter().skip(body.param_count) {
                 check_cancel(cancel)?;
                 if matches!(home, Home::Scalar(_)) {
-                    scalars += 1;
-                    if scalars > REGION_VARIABLES {
-                        self.scalar_limit_exceeded = true;
+                    self.local_scalars += 1;
+                    if usize::from(self.local_scalars) > REGION_VARIABLES {
                         break;
                     }
                 }
@@ -512,7 +519,7 @@ fn select_sites<'a>(
                         && qualify(bodies, plans, site, bind(plans), &mut full, None).is_some()
                     {
                         "growth_budget"
-                    } else if plans[site.target].scalar_limit_exceeded {
+                    } else if plans[site.target].exceeds_scalar_limit(site) {
                         "scalar_limit"
                     } else if site.args.roots != 0 && !site.args.deferred {
                         "published_arguments"
@@ -967,10 +974,8 @@ impl Qualification<'_, '_> {
         let budget = &mut *self.budget;
         let path = self.path;
         let body = self.bodies.get(site.target)?.as_ref()?;
-        // Each expansion declares one variable per scalar definition.
-        // Scalar arguments already name the caller's evaluated definitions.
         if body.refs.len().checked_add(body.outgoing_refs)? > REGION_VARIABLES
-            || self.plans[site.target].scalar_limit_exceeded
+            || self.plans[site.target].exceeds_scalar_limit(site)
         {
             return None;
         }

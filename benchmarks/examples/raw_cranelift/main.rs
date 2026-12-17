@@ -2,10 +2,11 @@
 //! No Kagari compiler or runtime calls. Times include the call and local setup.
 mod groups;
 mod kernels;
+mod pressure;
 
 use self::groups::Workload;
 use cranelift_codegen::{
-    ir::{AbiParam, types::I32},
+    ir::{AbiParam, FuncRef, Type, Value, types::I32},
     settings::{self, Configurable, Flags},
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -188,9 +189,42 @@ enum Kernels {
     Reload,
     Sites,
     Increment,
+    Pressure,
     Ranges,
     Fields,
     Groups(Workload),
+}
+
+// Each target represents one static private call in the emitted control.
+// Check the machine sites, including those on untaken edges, before timing.
+fn define_control<const N: usize>(
+    module: &mut impl Module,
+    name: &str,
+    params: impl IntoIterator<Item = Type>,
+    returns: impl IntoIterator<Item = Type>,
+    targets: [FuncId; N],
+    emit: impl FnOnce(&mut FunctionBuilder, &[Value], [FuncRef; N]),
+) -> FuncId {
+    let mut ctx = module.make_context();
+    let sig = &mut ctx.func.signature;
+    sig.params.extend(params.into_iter().map(AbiParam::new));
+    sig.returns.extend(returns.into_iter().map(AbiParam::new));
+    let id = module.declare_function(name, Linkage::Local, sig).unwrap();
+    let calls = targets.map(|id| module.declare_func_in_func(id, &mut ctx.func));
+    let mut fc = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut ctx.func, &mut fc);
+    let entry = b.create_block();
+    b.append_block_params_for_function_params(entry);
+    b.switch_to_block(entry);
+    let args = b.block_params(entry).to_vec();
+    emit(&mut b, &args, calls);
+    b.seal_all_blocks();
+    b.finalize(module.target_config());
+    ctx.verify(module.isa()).unwrap();
+    module.define_function(id, &mut ctx).unwrap();
+    let code = ctx.compiled_code().unwrap();
+    assert_eq!(code.buffer.call_sites().count(), N, "{name}");
+    id
 }
 
 fn compile<const LATCH: bool>(
@@ -216,6 +250,11 @@ fn compile<const LATCH: bool>(
     let mut ids = HashMap::new();
     if let Kernels::Groups(workload) = group {
         ids.insert(workload.case().0, groups::define(module, workload));
+        module.finalize_definitions().unwrap();
+        return (owner, ids);
+    }
+    if group == Kernels::Pressure {
+        pressure::define::<LATCH>(module, &mut ids);
         module.finalize_definitions().unwrap();
         return (owner, ids);
     }
@@ -362,7 +401,7 @@ fn oracle(name: &str, n: i32) -> i32 {
         "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
         "integer_ranges" | "wide_pairs" | "mixed" => return (0..n).sum(),
         "nested_option" | "flow" => return (0..n as u64).sum::<u64>() as i32,
-        "increment_direct" | "wide_tuples" => return (1..=n).sum(),
+        "increment_direct" | "wide_tuples" | "pressure26" | "pressure27" => return (1..=n).sum(),
         "sites_inline" | "sites_direct" => return 15_000 * n,
         "reload_inline" | "reload_direct" | "reload_indirect" => return n * (n + 3) / 2 + 10,
         "palette_call" | "palette_call_switch" | "palette_flat" | "palette_flat_switch" => {
@@ -557,6 +596,7 @@ fn main() {
             "--sites" => Kernels::Sites,
             "--ranges" => Kernels::Ranges,
             "--increment" => Kernels::Increment,
+            "--pressure" => Kernels::Pressure,
             "--wide-pairs" => Kernels::Groups(Workload::Pairs),
             "--wide-tuples" => Kernels::Groups(Workload::Tuples),
             "--mixed" => Kernels::Groups(Workload::Mixed),
@@ -584,6 +624,15 @@ fn main() {
         Kernels::Fields => vec![FIELDS],
         Kernels::Ranges => vec![RANGES],
         Kernels::Increment => vec![INCREMENT],
+        Kernels::Pressure => {
+            assert!(
+                overflow_checks && usize::BITS == 64,
+                "checked 64-bit pressure control"
+            );
+            pressure::CASES
+                .map(|case| (case.name, INCREMENT.1, INCREMENT.2))
+                .to_vec()
+        }
         Kernels::Sites => SITES.to_vec(),
         Kernels::Reload => RELOAD.to_vec(),
         Kernels::Collections => COLLECTIONS.to_vec(),
@@ -619,6 +668,23 @@ fn main() {
         // address live, aligned storage or finalized functions of the exact
         // signature. No address escapes its call or outlives the module.
         match kernel {
+            "pressure26" | "pressure27" => {
+                let control = pressure::CASES
+                    .into_iter()
+                    .find(|c| c.name == kernel)
+                    .unwrap();
+                let entry = |name: &str| {
+                    let ptr = module.get_finalized_function(ids[name]);
+                    unsafe { mem::transmute::<*const u8, unsafe extern "C" fn(i32) -> i32>(ptr) }
+                };
+                let [run, cold, once] = [control.name, control.cold, control.once].map(entry);
+                control.check(
+                    |n| unsafe { run(n) },
+                    |n| unsafe { cold(n) },
+                    |n| unsafe { once(n) },
+                );
+                measure(case, check, |n| unsafe { run(n) });
+            }
             "fields_direct" => {
                 let f: unsafe extern "C" fn(i32, *const Cell) -> i32 =
                     unsafe { mem::transmute(ptr) };

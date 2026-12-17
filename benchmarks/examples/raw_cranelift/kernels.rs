@@ -1,6 +1,6 @@
 //! Handwritten CLIF for the matched loops under either integer policy.
 //! Only bounded, nonnegative benchmark inputs are executed. Except for the
-//! increment and field-call controls, checked overflow stops the process.
+//! increment, argument-pressure and field-call controls, checked overflow stops the process.
 mod fields;
 
 use super::{BUCKETS, Cell, Edges, FIELD_HELPERS, Method, PALETTE, READERS, Window, Wrapper};
@@ -699,13 +699,23 @@ fn sites<const CHECKED: bool, const LATCH: bool>(
 // Keep failure recoverable on the surviving edge. A successful checked sum
 // is nonnegative, so the outer entry can distinguish both overflow origins.
 fn return_on_overflow(b: &mut FunctionBuilder, overflow: Value, origin: i64) {
+    on_failure(b, overflow, |b| {
+        let error = b.ins().iconst(I32, origin);
+        b.ins().return_(&[error]);
+    });
+}
+
+pub(super) fn on_failure(
+    b: &mut FunctionBuilder,
+    failed: Value,
+    emit: impl FnOnce(&mut FunctionBuilder),
+) {
     let failure = b.create_block();
     let ok = b.create_block();
     b.set_cold_block(failure);
-    b.ins().brif(overflow, failure, &[], ok, &[]);
+    b.ins().brif(failed, failure, &[], ok, &[]);
     b.switch_to_block(failure);
-    let error = b.ins().iconst(I32, origin);
-    b.ins().return_(&[error]);
+    emit(b);
     b.switch_to_block(ok);
 }
 
@@ -740,22 +750,20 @@ fn ranges<const CHECKED: bool, const LATCH: bool>(b: &mut FunctionBuilder, n: Va
     total
 }
 
-fn increment<const CHECKED: bool, const LATCH: bool>(
+pub(super) fn increment<const CHECKED: bool, const LATCH: bool>(
     b: &mut FunctionBuilder,
     n: Value,
-    step: FuncRef,
+    sum_fault: i64,
+    step: impl FnOnce(&mut FunctionBuilder, Value) -> Value,
 ) -> Value {
     let zero = b.ins().iconst(I32, 0);
     counted::<LATCH, _>(b, n, [zero], |b, i, [sum]| {
-        let inst = b.ins().call(step, &[i]);
-        let term = b.inst_results(inst)[0];
+        let term = step(b, i);
         if !CHECKED {
             return [b.ins().iadd(sum, term)];
         }
-        let status = b.inst_results(inst)[1];
-        return_on_overflow(b, status, -1);
         let (total, overflow) = b.ins().sadd_overflow(sum, term);
-        return_on_overflow(b, overflow, -2);
+        return_on_overflow(b, overflow, sum_fault);
         [total]
     })[0]
 }
@@ -789,7 +797,16 @@ fn kernel_value<const CHECKED: bool, const LATCH: bool>(
     match name {
         "integer_ranges" => return ranges::<CHECKED, LATCH>(b, n),
         "increment_step" => return b.ins().iadd_imm_s(n, 1),
-        "increment_direct" => return increment::<CHECKED, LATCH>(b, n, target.unwrap()),
+        "increment_direct" => {
+            return increment::<CHECKED, LATCH>(b, n, -2, |b, i| {
+                let call = b.ins().call(target.unwrap(), &[i]);
+                if CHECKED {
+                    let status = b.inst_results(call)[1];
+                    return_on_overflow(b, status, -1);
+                }
+                b.inst_results(call)[0]
+            });
+        }
         "sites_op" => return add::<CHECKED>(b, n, args[1]),
         "sites_inline" | "sites_direct" => return sites::<CHECKED, LATCH>(b, n, args[1], target),
         "reload_helper" => {

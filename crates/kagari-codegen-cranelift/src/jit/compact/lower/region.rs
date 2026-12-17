@@ -245,7 +245,7 @@ impl<'a> BodyLowering<'a> {
                 Failure::Replay(_) => None,
             },
         };
-        let mut flow = Flow::new(&mut self.builder, body, cancel)?;
+        let mut flow = Flow::expanded(self, body, site, &captures.scalars, cancel)?;
         let sources = site.args.deferred_roots(&self.flow.body.ssa.operands);
         for index in 0..refs {
             let input = if let Some(&word) = captures.refs.get(index) {
@@ -275,11 +275,6 @@ impl<'a> BodyLowering<'a> {
             };
             root_bindings.push(self.private_root(body, index, input));
         }
-        self.bind_scalars(site, body, &captures.scalars, |builder, index, value| {
-            let (_, var) = flow.value(index)?;
-            builder.def_var(var, value);
-            Ok(())
-        })?;
         let destination = match site.result {
             JitSlot::Empty => Destination::Unit,
             JitSlot::Group(ids, root) => Destination::Group(

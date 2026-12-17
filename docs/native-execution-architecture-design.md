@@ -6581,7 +6581,8 @@ concurrent builds or tracing. Keep historical Windows results separate.
    Removing redundant tag branches brought the called-CLIF ratio
    from 1.336 to .963. The [unsigned step](#unsigned-steps-through-copies)
    now loses its carry branch independently of expansion.
-   VL2 retains lifecycle and boundary checks.
+   [Parked owners](value-layout-design.md#vl2-resumed-callers-2026-12-17)
+   now cross both signature changes under GC pressure.
 6. **P1 — [expansion policy](#na05-c-jit-inline-budget-allocation).**
    Measure the work saved over the surviving route. Compare ordering at
    128 before varying the cap. Keep the current policy if no candidate
@@ -7964,7 +7965,7 @@ call controls, focused range, ABI, JIT alias, reentry and fault checks
 and local gates passed. This closes the measured flow gap. The separate
 unsigned step, other call shapes, memory gates and CI remain open.
 
-#### Unsigned steps through copies
+###### Unsigned steps through copies
 
 **2026-12-17.** For the same flow input at 556790f6f the loop tests
 `i < n as u64` at entry and again at the latch. A negative n can
@@ -8003,7 +8004,79 @@ original proof. The VM, JIT, LLVM IR, signed and unsigned counterexamples,
 fixture formatting and local gates passed. No application speedup claimed.
 CI and integrated measurements remain open.
 
-**Surviving callbacks and writers, 2026-12-17.** The
+###### Pressure from expanded inputs
+
+**2026-12-17.** The earlier Storage 26/27 staging repair still holds.
+At 04121faaa an active call exposed a different failure. In the
+[width generator](../benchmarks/tools/jit_calls.py) six checked operations
+compute i + 1 using the last two arguments. NativeSsa retained every
+operand. Adding a formal moved the number of scalar definitions from
+32 to 33. At wire 2 the planner accepted PC 55 for five units of growth,
+then rejected PC 57 with all 128 units available. Expansion declared
+each input as a fresh variable and defined it once from the snapshot.
+That repeated work alone changed 0 calls into 50,003. No target or
+effect information was missing.
+
+[Cranelift frontend 0.137.1](https://docs.rs/cranelift-frontend/0.137.1/src/cranelift_frontend/frontend.rs.html#417-424)
+tracks definitions of mutable variables and [reads](https://docs.rs/cranelift-frontend/0.137.1/src/cranelift_frontend/frontend.rs.html#471-485)
+the reaching SSA value. An expanded scalar input already has such a
+value dominating the whole expansion. [Bind it once](../crates/kagari-codegen-cranelift/src/jit/compact/lower/flow.rs)
+at the site, checking the same arity, types and input homes as before.
+Keep callee recovery homes. A later assignment to the same home has
+a different ID. Joins, stand-alone entries and restarts retain writable
+variables. References still require live root bindings. Charge the
+[existing limit](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+for every local scalar definition, even on partial paths, plus capture
+loads. Counting stops on the first excess. The 32 and 128 budgets and
+surviving ABI are unchanged. This saves one declaration and definition
+per explicit input at any width. Reading the argument list and storing
+bindings still scale with arity. More callees share no mutable state.
+Keep the remaining local definition cap under review for placement
+effects. VM, LLVM, source compilation and serialized KBC are unchanged.
+
+**Measurement.** [Reproduction](../benchmarks/README.md#surviving-jit-calls)
+uses the same M1 Max arm64, Rust 1.100.0, warm file cache, workspace
+release, default parallelism, checked arithmetic and 32 MiB actor as
+the direct reference below. Use jit-call-controls without counters for
+timing. Four serial AB, BA, BA, AB process pairs, six warmups and
+eleven samples of at least 20 ms. Median µs per 50,003 iterations,
+paired range, median eager binding ms and whole-image text follow.
+
+| Width | µs before → after | Paired range | Link ms | Bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 26 on | 31.18 → 31.17 | .998–1.012 | 2.41 → 2.38 | 2484 → 2484 |
+| 27 on | 245.07 → 31.17 | .127–.127 | 2.54 → 2.42 | 3776 → 2560 |
+| 26 off | 237.99 → 237.95 | .999–1.000 | 2.44 → 2.44 | 3876 → 3876 |
+| 27 off | 245.05 → 245.06 | 1.000–1.001 | 2.53 → 2.50 | 4000 → 4000 |
+
+At 27 on the ARM64 loop loses the call and twenty stack argument
+stores. Verification medians ranged from .358 to .392 ms. Two process
+pairs at 27 on measured peak RSS 45.0–45.8 MiB before and 45.1–45.2
+after. No separate compiler memory claim. With both substitutions off
+both widths retain 50,003 private calls, zero Runtime dispatches and
+zero interpreted entries. The per-iteration costs were 4.76 and 4.90 ns
+against .62 ns expanded. After a two-order screen of three levels
+and two loop forms, freeze speed_and_size with latch. Four fresh pairs
+against [called CLIF](../benchmarks/examples/raw_cranelift/pressure.rs)
+gave 1.136 (1.134–1.136) and 1.126 (1.122–1.128). Match the context
+argument, stack arguments, checked intermediates, status, PC and sum.
+The hand caller uses a constant context and omits actor publication.
+Check static machine call counts and both helper and caller overflow
+outside timing. This passes the two pressure controls only.
+
+All 80 four-mode cases passed locally, including the negative arm and
+the independent Storage tree with 5,462 private calls on and 9,560
+off at both widths. Storage timing ratios on were 1.024 (.996–1.081)
+and 1.015 (.985–1.039). Full DeltaBlue at three warmups and seven
+samples measured 25.11 to 25.12 ms. Game on measured 265.00 to
+265.13 µs with unchanged 15,256 bytes. No application win claimed.
+Focused JIT snapshots, tail calls, joins, fresh captures, partial
+expansion, faults, ABI, cancellation and local gates passed. CI,
+remaining dynamic controls and integrated acceptance stay open.
+
+###### Surviving callbacks and writers
+
+**2026-12-17.** The
 [diagnostic worker](../benchmarks/README.md#surviving-jit-calls) now
 separates summary substitution from complete and partial expansion.
 Use the same stripped artifact in all four processes. The [CI probe](../benchmarks/tools/jit_calls.py)

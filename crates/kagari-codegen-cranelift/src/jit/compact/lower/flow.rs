@@ -8,7 +8,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
-    jit::{BlockParams, GroupResult, Home, JitBody, JitSlot, Join},
+    jit::{BlockParams, DirectCall, GroupResult, Home, JitBody, JitSlot, Join},
     layout::transport::ScalarGroup,
 };
 use std::collections::BTreeMap;
@@ -17,6 +17,13 @@ use std::collections::BTreeMap;
 /// the current collector-maintained root, never a saved object address.
 #[derive(Clone, Copy)]
 enum Binding {
+    // An expanded region reads the exact snapshot at its call. Only a
+    // new SSA definition can overwrite the same physical home.
+    Input {
+        ty: ValueType,
+        value: ir::Value,
+        home: u16,
+    },
     Scalar {
         ty: ValueType,
         var: Variable,
@@ -49,9 +56,44 @@ impl<'a> Flow<'a> {
         body: &'a JitBody,
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
+        Self::declare(
+            builder,
+            body,
+            Vec::with_capacity(body.ssa.homes.len()),
+            cancel,
+        )
+    }
+
+    pub(super) fn expanded(
+        lower: &mut BodyLowering<'_>,
+        body: &'a JitBody,
+        site: &DirectCall,
+        captures: &[ir::Value],
+        cancel: &CancellationToken,
+    ) -> Result<Self, BackendCompileError> {
         let mut values = Vec::with_capacity(body.ssa.homes.len());
+        lower.bind_scalars(site, body, captures, |ty, value| {
+            let index = values.len();
+            let Some(&Home::Scalar(home)) = body.ssa.homes.get(index) else {
+                return Err(internal_error("missing expanded scalar input"));
+            };
+            if usize::from(home) != index {
+                return Err(internal_error("incorrect expanded scalar home"));
+            }
+            values.push(Binding::Input { ty, value, home });
+            Ok(())
+        })?;
+        Self::declare(&mut lower.builder, body, values, cancel)
+    }
+
+    fn declare(
+        builder: &mut FunctionBuilder<'_>,
+        body: &'a JitBody,
+        mut values: Vec<Binding>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, BackendCompileError> {
         let inputs = body.param_count..body.param_count + body.ref_count;
-        for &home in &body.ssa.homes {
+        for &home in &body.ssa.homes[values.len()..] {
             check_cancel(cancel)?;
             let binding = match home {
                 Home::Scalar(home) => {
@@ -155,12 +197,22 @@ impl<'a> Flow<'a> {
             .ok_or_else(|| internal_error("missing native definition"))
     }
 
+    pub(super) fn read(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        id: u32,
+    ) -> Result<(ValueType, ir::Value), BackendCompileError> {
+        match self.binding(id)? {
+            Binding::Input { ty, value, .. } => Ok((ty, value)),
+            Binding::Scalar { ty, var, .. } => Ok((ty, builder.use_var(var))),
+            _ => Err(internal_error("expected scalar operand")),
+        }
+    }
+
     pub(super) fn value(&self, id: u32) -> Result<(ValueType, Variable), BackendCompileError> {
         match self.binding(id)? {
             Binding::Scalar { ty, var, .. } => Ok((ty, var)),
-            Binding::Root { .. } | Binding::RootWindow => {
-                Err(internal_error("expected scalar definition"))
-            }
+            _ => Err(internal_error("expected writable scalar definition")),
         }
     }
 
@@ -204,7 +256,7 @@ impl<'a> Flow<'a> {
 
     pub(super) fn scalar_home(&self, id: u32) -> Result<u16, BackendCompileError> {
         match self.binding(id)? {
-            Binding::Scalar { home, .. } => Ok(home),
+            Binding::Input { home, .. } | Binding::Scalar { home, .. } => Ok(home),
             Binding::Root { .. } | Binding::RootWindow => {
                 Err(internal_error("missing scalar home"))
             }
@@ -245,9 +297,7 @@ impl<'a> Flow<'a> {
     pub(super) fn root(&self, id: u32) -> Result<u32, BackendCompileError> {
         match self.binding(id)? {
             Binding::Root { home, .. } => Ok(home),
-            Binding::Scalar { .. } | Binding::RootWindow => {
-                Err(internal_error("expected local root definition"))
-            }
+            _ => Err(internal_error("expected local root definition")),
         }
     }
 }

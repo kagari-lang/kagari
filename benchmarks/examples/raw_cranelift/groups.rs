@@ -3,6 +3,7 @@
 //! last. Status and the return PC travel separately from the group.
 //! These functions have no bytecode, so their PCs are local labels.
 
+use super::define_control;
 use cranelift_codegen::ir::{
     AbiParam, FuncRef, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, Type, Value,
     condcodes::IntCC,
@@ -11,7 +12,7 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Linkage, Module};
 use kagari_exec::jit::JitTrap;
-use std::array;
+use std::{array, iter::once};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Workload {
@@ -190,26 +191,8 @@ fn define_private<const N: usize>(
     targets: [FuncId; N],
     emit: impl FnOnce(&mut FunctionBuilder, &[Value], [FuncRef; N]),
 ) -> FuncId {
-    let mut ctx = module.make_context();
-    let sig = &mut ctx.func.signature;
-    sig.params.push(AbiParam::new(I64));
-    sig.params.extend(params.iter().copied().map(AbiParam::new));
-    sig.params.push(AbiParam::new(I64));
-    sig.returns.extend([AbiParam::new(I64); 2]);
-    let id = module.declare_function(name, Linkage::Local, sig).unwrap();
-    let calls = targets.map(|id| module.declare_func_in_func(id, &mut ctx.func));
-    let mut fc = FunctionBuilderContext::new();
-    let mut b = FunctionBuilder::new(&mut ctx.func, &mut fc);
-    let entry = b.create_block();
-    b.append_block_params_for_function_params(entry);
-    b.switch_to_block(entry);
-    let args = b.block_params(entry).to_vec();
-    emit(&mut b, &args, calls);
-    b.seal_all_blocks();
-    b.finalize(module.target_config());
-    ctx.verify(module.isa()).unwrap();
-    module.define_function(id, &mut ctx).unwrap();
-    id
+    let inputs = once(I64).chain(params.iter().copied()).chain([I64]);
+    define_control(module, name, inputs, [I64; 2], targets, emit)
 }
 
 fn reply_area(b: &mut FunctionBuilder, width: usize) -> Value {

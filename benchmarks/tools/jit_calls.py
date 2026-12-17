@@ -6,6 +6,8 @@ import re
 import subprocess
 from tempfile import TemporaryDirectory
 
+import storage_windows
+
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "benchmarks/tests/fixtures/jit-calls.kgr"
 N = 50_003
@@ -27,30 +29,24 @@ CASES = {
 }
 
 
-def probe(worker, artifact, name, summaries, regions):
+def probe(worker, artifact, name, summaries, regions, *, n, total, observed, expected):
     env = dict(os.environ, KAGARI_JIT_METRICS="1")
     for key, enabled in (("KAGARI_JIT_NO_SUMMARY", summaries), ("KAGARI_JIT_NO_REGIONS", regions)):
         if enabled:
             env.pop(key, None)
         else:
             env[key] = "1"
-    total, per_item, wrappers = CASES[name]
-    calls = per_item * N
-    if name == "flow":
-        # All iterations call branch, propagate and identity. Only the
-        # odd ones leave early via the selected FromResidual method.
-        calls += N // 2
     result = subprocess.run(
-        [worker, "jit-calls", artifact, name, str(N), str(total)],
+        [worker, "jit-calls", artifact, name, str(n), str(total)],
         capture_output=True, env=env, text=True,
     )
     # Observation forces the canonical call. The unobserved warmup can grow
     # Scratch. Only the final invocation represents warmed dispatch.
     warm = result.stderr.rpartition("JIT_ENTRIES,")[2]
     entries = re.match(r"outer=(\d+),direct=(\d+),", warm)
-    label = f"{name} summaries={summaries} regions={regions}"
+    label = f"{artifact.stem}/{name}({n}) summaries={summaries} regions={regions}"
     if (result.returncode or not entries or "JIT_HELPER,Call" in warm
-            or int(entries[1]) != 1 or f"OBSERVED,{1 + calls + wrappers}" not in result.stdout.splitlines()):
+            or int(entries[1]) != 1 or f"OBSERVED,{1 + observed}" not in result.stdout.splitlines()):
         raise SystemExit(f"{label}\n{result.stdout}\n{result.stderr}")
     if name in ("pairs", "tuples", "nested", "flow") and "JIT_HEAP,objects=0,bytes=0," not in warm:
         raise SystemExit(f"{label} allocated a wrapper\n{warm}")
@@ -61,20 +57,61 @@ def probe(worker, artifact, name, summaries, regions):
     if name == "storage" and f"JIT_HEAP,objects={3 * N}," not in warm:
         raise SystemExit(f"{label} reboxed a stored argument\n{warm}")
     actual = int(entries[2])
-    if name == "getter":
-        expected = 0 if summaries else N
-    elif name == "writer" or not regions:
-        expected = calls + wrappers
-    elif name == "scoring":
-        # A complementary tag proof keeps the method callable as a leaf.
-        expected = N
-    else:
-        # The forwarding chain keeps its two outer calls. The callback
-        # itself expands in the standalone loop.
-        expected = 2 if name == "forwarded" else 0
     if actual != expected or f"PHYSICAL,{actual + 1}" not in result.stdout.splitlines():
         raise SystemExit(f"{label} expected {expected} private calls\n{result.stdout}\n{warm}")
     print(f"{label} private={actual}")
+
+
+def modes(worker, artifact, name, n, total, calls, expanded):
+    for summaries in (True, False):
+        for regions in (True, False):
+            expected = expanded if regions else calls
+            if name == "getter":
+                expected = 0 if summaries else calls
+            probe(worker, artifact, name, summaries, regions, n=n, total=total,
+                  observed=calls, expected=expected)
+
+
+def pressure_source(width):
+    # The same six checked operations straddle the old 32-definition
+    # budget at 26/27 parameters. Keep the last two operands live.
+    params = ", ".join(f"x{i}: i32" for i in range(width))
+    args = ", ".join(str(i) for i in range(1, width))
+    return f"""use core::cmp::PartialOrd;
+
+fn step({params}) -> i32 {{
+    x0 + x7 - x6 + x{width - 1} - x{width - 2} + x3 - x4
+}}
+
+fn increment(i: i32) -> i32 {{ i + 1 }}
+
+pub fn run(n: i32) -> i32 {{
+    var i = 0;
+    var total = 0;
+    while i < n {{
+        total += step(i, {args});
+        i += 1;
+    }}
+    total
+}}
+
+pub fn cold(n: i32) -> i32 {{
+    if n < 0 {{ return step(n, {args}); }}
+    var i = 0;
+    var total = 0;
+    while i < n {{
+        total += increment(i);
+        i += 1;
+    }}
+    total
+}}
+"""
+
+
+def compile_source(worker, path, directory):
+    artifact = directory / path.with_suffix(".kbc").name
+    subprocess.run([worker, "jit-calls", "compile", path, artifact], check=True)
+    return artifact
 
 
 def main():
@@ -82,12 +119,30 @@ def main():
     parser.add_argument("worker", type=Path, help="kagari-bench built with jit-dump")
     worker = parser.parse_args().worker.resolve()
     with TemporaryDirectory(dir=ROOT / "target") as directory:
-        artifact = Path(directory) / "calls.kbc"
-        subprocess.run([worker, "jit-calls", "compile", SOURCE, artifact], check=True)
-        for name in CASES:
-            for summaries in (True, False):
-                for regions in (True, False):
-                    probe(worker, artifact, name, summaries, regions)
+        base = Path(directory)
+        artifact = compile_source(worker, SOURCE, base)
+        for name, (total, per_item, wrappers) in CASES.items():
+            calls = per_item * N + wrappers
+            if name == "flow":
+                # Odd iterations also dispatch FromResidual.
+                calls += N // 2
+            # The forwarding chain retains both outer calls. The writer
+            # and scoring method retain a physical call each iteration.
+            expanded = {"forwarded": 2, "writer": N, "scoring": N}.get(name, 0)
+            modes(worker, artifact, name, N, total, calls, expanded)
+
+        for width in (26, 27):
+            source = base / f"pressure{width}.kgr"
+            source.write_text(pressure_source(width), encoding="utf-8")
+            artifact = compile_source(worker, source, base)
+            modes(worker, artifact, "run", N, TOTAL, N, 0)
+            modes(worker, artifact, "cold", N, TOTAL, N, 0)
+            modes(worker, artifact, "cold", -1, 0, 1, 0)
+
+            # Original Storage boundary. No leaf takes the wide arm.
+            source = base / f"storage{width}.kgr"
+            source.write_text(storage_windows.source(width, False, True), encoding="utf-8")
+            modes(worker, compile_source(worker, source, base), "run", 1, 1, 9560, 5462)
 
 
 if __name__ == "__main__":

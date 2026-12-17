@@ -1029,8 +1029,7 @@ impl<'a> BodyLowering<'a> {
 
     fn read(&mut self, index: u32) -> Result<(ValueType, ir::Value), BackendCompileError> {
         // Definite initialization on reachable paths is proved by Compact verification.
-        let (ty, var) = self.flow.value(index)?;
-        Ok((ty, self.builder.use_var(var)))
+        self.flow.read(&mut self.builder, index)
     }
 
     fn read_as(

@@ -670,7 +670,7 @@ impl BodyLowering<'_> {
             inputs.extend(captures.refs);
             self.root_arguments(site.args, &mut inputs)?;
         }
-        self.bind_scalars(site, body, &captures.scalars, |_, _, value| {
+        self.bind_scalars(site, body, &captures.scalars, |_, value| {
             inputs.push(value);
             Ok(())
         })?;

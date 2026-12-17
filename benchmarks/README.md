@@ -123,8 +123,8 @@ Keep these per-case controls separate from the AWFY score.
 
 ### Surviving JIT calls
 
-[Check dispatch](tools/jit_calls.py) on one stripped checked image in four
-fresh process configurations. The direct loop needs region expansion
+[Check dispatch](tools/jit_calls.py) on the same stripped checked images
+in four fresh process configurations. The direct loop needs region expansion
 to eliminate its call. The interface getter needs summary substitution.
 The wide closure and the two-step forwarding chain exercise guarded
 machine calls. A mutable interface method must commit once per call.
@@ -162,6 +162,25 @@ eleven. The raw checked helper returns a value and overflow flag. The
 caller distinguishes helper overflow from sum overflow, with no actor,
 managed values or source metadata. Keep this diagnostic group separate
 from the scored suites.
+
+For the 26/27 argument controls, generate the same inputs as CI. Compare
+the two surviving calls with the [private CLIF helper](examples/raw_cranelift/pressure.rs).
+Screen none, speed and speed_and_size with and without `--latch`.
+The untimed checks exercise both cold arms and the first overflowing
+sum. Each timed iteration calls a checked six-operation helper.
+
+```sh
+uv run python -B -c 'import sys, pathlib
+sys.path.insert(0, "benchmarks/tools")
+from jit_calls import pressure_source
+for width in (26, 27):
+    pathlib.Path(f"target/pressure{width}.kgr").write_text(pressure_source(width), encoding="utf-8")'
+for width in 26 27; do
+    "$worker" jit-calls compile "target/pressure$width.kgr" "target/pressure$width.kbc"
+    KAGARI_JIT_NO_SUMMARY=1 KAGARI_JIT_NO_REGIONS=1 "$worker" jit-calls "target/pressure$width.kbc" run 50003 1250175006
+done
+target/release/examples/raw_cranelift speed_and_size --pressure --latch
+```
 
 For [field reuse across a relay](tests/fixtures/jit-fields.kgr), compile
 that file with the same worker. Use `run 50003 1250875048` and compare
