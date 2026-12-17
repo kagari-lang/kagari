@@ -6508,7 +6508,7 @@ retained entry costs, platform checks and final scorecard remain open.
 | [Tiered JIT](#na05-p0-tiered-jit-publication) | Incremental publication and bounded scheduling implemented. Measured queue pressure, executable mappings and mixed execution separately. |
 | [NA05-A](#na05-a-nonallocating-enum-construction) | Isolated Host eligibility and added linked enum execution. Track the boxed control and JSON build sensitivity under E. |
 | [NA05-B](#na05-b-mir-value-and-loop-simplification) | Pruned proven dead edges before promotion. Added scalar reuse, comparison normalization, return reconstruction and loop controls. |
-| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). Next is VL3 with W5. |
+| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). Next is VL4 persistent storage after [guarded arguments](native-runtime-workloads-plan.md#w5-guarded-direct-arguments-2026-12-17). |
 | [NA05-D](#na05-d-guarded-vm-inlining) | Adopted guarded scalar choices. Defer general VM inlining. |
 | [NA05-E](#na05-e-workload-and-regression-acceptance) | Ran the checked screen. Adopted hash hit changes, retained string materialization and rejected the loop-only division filter. |
 
@@ -6591,9 +6591,9 @@ concurrent builds or tracing. Keep historical Windows results separate.
    now cross joins in MIR, with zero temporary objects on the three
    measured paths. Retain the 167→221 ns short VM entry discrepancy
    for NA07. It follows the executable, with no matching increase on
-   sustained calls. Continue [W5](native-runtime-workloads-plan.md#w5-materialize-escaping-keys-once)
-   with shared escape proofs. Check zero materializations on the rejected
-   path and one identity on the escaping path. Then measure persistent
+   sustained calls. [W5](native-runtime-workloads-plan.md#w5-guarded-direct-arguments-2026-12-17)
+   now eliminates all 50,003 rejected keys and preserves one identity
+   on acceptance. Full CD took .870 of baseline. Next measure persistent
    element bytes, root scans and allocation slopes. Apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
 8. **P2 — remaining allocation and GC costs.** Recount necessary

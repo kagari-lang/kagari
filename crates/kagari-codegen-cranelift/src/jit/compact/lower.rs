@@ -21,7 +21,8 @@ use self::{
     roots::Root,
 };
 use super::{
-    abi, banks, check_cancel,
+    abi::{self, Entry},
+    banks, check_cancel,
     origins::{Maps, Output},
     plan::{self, Compilation, Expansion, InlineLoop, Plan},
 };
@@ -112,7 +113,8 @@ pub(super) fn define_linked(
         None => abi::signature(module),
     };
     let kernel = Kernel::prepare(module, &mut context.func, body, plan, &mut output, cancel)?;
-    let direct_calls = DirectCalls::new(plan, module, &mut context.func, cancel)?;
+    let direct_calls =
+        DirectCalls::new(plan, &compilation.plans, module, &mut context.func, cancel)?;
     let mut frontend = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
     let prologue = builder.create_block();
@@ -232,7 +234,7 @@ pub(super) fn define_linked(
     let core_stack = declared.map(|_| bounds.stack_bytes);
     let (id, bounds) = if let Some(core) = declared {
         check_cancel(cancel)?;
-        abi::adapter(module, body, core, bounds, &mut output, cancel)?
+        abi::adapter(module, body, core, &plan.entry, bounds, &mut output, cancel)?
     } else {
         (id, bounds)
     };
@@ -409,7 +411,31 @@ impl<'a> BodyLowering<'a> {
         }
         // The ABI arguments may point into Scratch, which helpers can grow.
         // Back edges and self-tail restarts bypass these ingress loads.
-        self.entry()?;
+        if let Entry::Guarded {
+            successor,
+            test,
+            on_true,
+        } = self.plan.entry
+        {
+            let Ingress::Core { block, .. } = ingress else {
+                return Err(internal_error("missing guarded core"));
+            };
+            let passed = self.builder.block_params(block)[4];
+            // A successful predicate also defines its ordinary SSA result.
+            // Later uses, including join columns, see the same boolean.
+            let (_, var) = self.flow.value(test)?;
+            let value = self.builder.ins().iconst(types::I8, i64::from(on_true));
+            self.builder.def_var(var, value);
+            self.builder.ins().brif(
+                passed,
+                self.flow.block(successor)?,
+                &[],
+                self.flow.block(0)?,
+                &[],
+            );
+        } else {
+            self.entry()?;
+        }
         let mut recovery_budget = plan::RECOVERY_BUDGET;
         for (index, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
@@ -490,8 +516,19 @@ impl<'a> BodyLowering<'a> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let mut previous = None;
-        for instruction in ops {
+        let mut remaining = ops.iter().peekable();
+        while let Some(instruction) = remaining.next() {
             check_cancel(cancel)?;
+            if let JitInstruction::Direct(factory) = instruction
+                && let Some(placement) = self.plan.placements.get(&factory.pc)
+                && let Some(JitInstruction::Direct(consumer)) = remaining.peek().copied()
+                && self.placed(factory, consumer, placement, cancel)?
+            {
+                let next = remaining.next().expect("paired consumer");
+                self.consumed(next);
+                previous = Some(next);
+                continue;
+            }
             self.instruction(instruction, previous, cancel)?;
             previous = Some(instruction);
             self.consumed(instruction);
@@ -580,7 +617,7 @@ impl<'a> BodyLowering<'a> {
             JitInstruction::Call(site) => self.ordinary_call(site, cancel)?,
 
             JitInstruction::Dispatch(ref group) => self.dispatch(group, cancel)?,
-            JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
+            JitInstruction::Direct(ref site) => self.direct(site, None, cancel)?,
             JitInstruction::Inline(ref site) => self.inline_call(site, cancel)?,
             JitInstruction::Allocate(ref plan) => self.allocate(plan)?,
             JitInstruction::BindArrayLength { root, length } => {

@@ -222,6 +222,16 @@ objects supplied by the harness. Repeat the [shipping tariff](tests/fixtures/jit
 with `quote 50003 36945455`. Set `KAGARI_CALL_VM=1` for uncounted
 interpreter timing and `KAGARI_CALL_HEAP_BYTES=4096` for pressure.
 
+For [guarded keys](tests/fixtures/jit-keys.kgr), compare
+`keys -50003 0` with [handwritten CLIF](examples/raw_cranelift/keys.rs)
+using `raw_cranelift speed --keys --latch`. Both execute the two f64
+shifts and a private two-result predicate 50,003 times. The control
+uses a host origin and stops at the first acceptance. Check the positive
+witness outside timing. Use Kagari `keys 50003 12500` for actual
+publication, reservation failures and identity checks. The
+[second fixture](../crates/kagari/tests/fixtures/embedding/jit/key-positions.kgr)
+feeds the same predicate from scalar-only constructors on both sides.
+
 For [field reuse across a relay](tests/fixtures/jit-fields.kgr), compile
 that file with the same worker. Use `run 50003 1250875048` and compare
 against `raw_cranelift speed --fields --latch`. The raw worker passes the

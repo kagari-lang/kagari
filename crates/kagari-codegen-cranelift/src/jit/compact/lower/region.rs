@@ -31,7 +31,7 @@ enum Destination {
     Scalar(ValueType, Variable),
     Group(ScalarGroup<u32>, Option<(u32, Variable)>),
     Root(u32, Variable),
-    Fields(u32, usize),
+    Fields(Option<u32>, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -202,11 +202,12 @@ impl<'a> BodyLowering<'a> {
         let mut selections = bound.into_iter();
         let mut parents = Vec::new();
         let inputs = self.captures(site.captures)?;
-        let mut current = self.enter_region((site, inputs), failure, path, defer_entry, cancel)?;
+        let mut current =
+            self.enter_region((site, inputs), failure, path, defer_entry, None, cancel)?;
         loop {
             if let Some(child) = self.region_body(&mut current, failure, &mut selections, cancel)? {
                 parents.push(current);
-                current = self.enter_region(child, failure, path, false, cancel)?;
+                current = self.enter_region(child, failure, path, false, None, cancel)?;
             } else {
                 self.leave_region(current)?;
                 let Some(parent) = parents.pop() else {
@@ -218,12 +219,43 @@ impl<'a> BodyLowering<'a> {
         }
     }
 
+    // Keep the caller home intact until reservation succeeds. Its current
+    // occupant may still be a factory input on the replay edge.
+    pub(super) fn project_factory(
+        &mut self,
+        site: &DirectCall,
+        words: usize,
+        miss: ir::Block,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ir::Value>, BackendCompileError> {
+        let group = self.fields.len();
+        self.fields.push(
+            (0..words)
+                .map(|_| self.builder.declare_var(types::I64))
+                .collect(),
+        );
+        let failure = Failure::Replay(miss);
+        let captures = self.captures(site.captures)?;
+        let mut scope =
+            self.enter_region((site, captures), failure, None, false, Some(group), cancel)?;
+        if self
+            .region_body(&mut scope, failure, &mut Vec::new().into_iter(), cancel)?
+            .is_some()
+        {
+            return Err(internal_error("call inside projected factory"));
+        }
+        self.leave_region(scope)?;
+        let vars = self.fields.pop().expect("factory fields");
+        Ok(vars.iter().map(|&v| self.builder.use_var(v)).collect())
+    }
+
     fn enter_region(
         &mut self,
         (site, captures): (&DirectCall, Captures),
         failure: Failure,
         path: Option<&'a Path>,
         defer_entry: bool,
+        project: Option<usize>,
         cancel: &CancellationToken,
     ) -> Result<Expansion<'a>, BackendCompileError> {
         let body = self.bodies[site.target].as_ref().expect("qualified body");
@@ -283,7 +315,7 @@ impl<'a> BodyLowering<'a> {
                 Destination::Scalar(ty, var)
             }
             JitSlot::Root(dst) => {
-                if let Some(group) = self.field_group(dst)? {
+                if let Some(group) = project.or(self.field_group(dst)?) {
                     // The expansion returns one unique tail result. Bind it
                     // to the same variables through every forwarding layer.
                     let ScalarTerminator::Return {
@@ -294,7 +326,7 @@ impl<'a> BodyLowering<'a> {
                         return Err(internal_error("missing expanded object result"));
                     };
                     root_bindings[flow.root(src)? as usize] = Root::Fields(group);
-                    Destination::Fields(dst, group)
+                    Destination::Fields(project.is_none().then_some(dst), group)
                 } else {
                     Destination::Root(dst, self.builder.declare_var(self.pointer))
                 }
@@ -360,7 +392,7 @@ impl<'a> BodyLowering<'a> {
         if let Destination::Root(dst, var) | Destination::Group(_, Some((dst, var))) = destination {
             let word = self.builder.use_var(var);
             self.store_root(dst, word)?;
-        } else if let Destination::Fields(dst, _) = destination {
+        } else if let Destination::Fields(Some(dst), _) = destination {
             // The private reference fields are initialized on this edge
             // and the field-use proof excludes later reference stores.
             self.flow.set_admission(dst, self.builder.current_block());

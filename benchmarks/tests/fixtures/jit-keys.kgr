@@ -1,0 +1,61 @@
+use core::cmp::PartialOrd;
+
+struct Key {
+    val x: f64,
+    val y: f64,
+}
+
+struct Receipt {
+    val key: Key,
+    val count: i32,
+}
+
+struct Index {
+    var latest: Key,
+    var receipt: Receipt,
+}
+
+fn offset(x: f64, y: f64, origin: Key) -> Key {
+    Key { x: origin.x + x - 0.5, y: origin.y + y - 1.0 }
+}
+
+fn inside(key: Key, origin: Key) -> bool {
+    if key.x < origin.x {
+        return false;
+    }
+    key.y >= origin.y
+}
+
+fn publish(index: Index, key: Key, origin: Key) {
+    if !inside(key, origin) {
+        return;
+    }
+    index.latest = key;
+    index.receipt = Receipt { key, count: index.receipt.count + 1 };
+}
+
+pub fn keys(n: i32) -> i32 {
+    val limit = if n < 0 {
+        -n
+    } else {
+        n
+    };
+    val y_mask = if n < 0 {
+        0
+    } else {
+        2
+    };
+    val origin = Key { x: 2.0, y: 4.0 };
+    val initial = Receipt { key: origin, count: 0 };
+    val index = Index { latest: origin, receipt: initial };
+    var i = 0;
+    while i < limit {
+        val key = offset((i & 1) as f64, (i & y_mask) as f64, origin);
+        publish(index, key, origin);
+        i += 1;
+    }
+    if !(index.latest === index.receipt.key) {
+        return -1;
+    }
+    index.receipt.count
+}

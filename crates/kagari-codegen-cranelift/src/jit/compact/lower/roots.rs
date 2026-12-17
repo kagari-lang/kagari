@@ -7,7 +7,10 @@
 use super::{BodyLowering, Ingress, check_cancel};
 use crate::{
     internal_error,
-    jit::compact::banks::{bank_word, clear_words},
+    jit::compact::{
+        abi::Entry,
+        banks::{bank_word, clear_words},
+    },
 };
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData};
 use cranelift_frontend::Variable;
@@ -24,7 +27,7 @@ pub(super) enum Root {
     Bank,
     Local(Variable),
     Input(ir::Value),
-    /// Index into the outer caller's field variables. No root word exists.
+    /// Index into this machine function's field variables. No root word exists.
     Fields(usize),
 }
 
@@ -169,6 +172,25 @@ impl BodyLowering<'_> {
         })
     }
 
+    // Locally promoted constructors define these variables at allocation.
+    // A predicate instead receives the same raw words at private ingress.
+    fn field_root(&mut self, words: usize, input: Option<(ir::Block, usize, usize)>) -> Root {
+        let vars = (0..words)
+            .map(|i| {
+                let var = self.builder.declare_var(self.pointer);
+                if let Some((block, root, tail)) = input {
+                    let index = if i == 0 { 1 + root } else { tail + i };
+                    let value = self.builder.block_params(block)[index];
+                    self.builder.def_var(var, value);
+                }
+                var
+            })
+            .collect();
+        let group = self.fields.len();
+        self.fields.push(vars);
+        Root::Fields(group)
+    }
+
     pub(super) fn enter_roots(
         &mut self,
         body: &JitBody,
@@ -178,15 +200,20 @@ impl BodyLowering<'_> {
         if self.root_base.is_some() {
             self.sync_masks.resize(body.refs.len().div_ceil(64), 0);
         }
+        let mut tail = body.ref_count;
         for slot in 0..body.refs.len() {
             check_cancel(self.cancel)?;
-            let binding = if let Some(&words) = self.plan.fields.get(&(slot as u16)) {
-                let vars = (0..words)
-                    .map(|_| self.builder.declare_var(self.pointer))
-                    .collect();
-                let group = self.fields.len();
-                self.fields.push(vars);
-                Root::Fields(group)
+            let binding = if let Entry::Fields(groups) = &self.plan.entry
+                && let Some(&words) = groups.get(&slot)
+            {
+                let Ingress::Core { block, .. } = *ingress else {
+                    return Err(internal_error("missing private field ingress"));
+                };
+                let binding = self.field_root(words, Some((block, slot, tail)));
+                tail += words - 1;
+                binding
+            } else if let Some(&words) = self.plan.fields.get(&(slot as u16)) {
+                self.field_root(words, None)
             } else if self.root_base.is_none() {
                 let Ingress::Core {
                     block,

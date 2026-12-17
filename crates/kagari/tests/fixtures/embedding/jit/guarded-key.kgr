@@ -1,0 +1,94 @@
+use core::cmp::PartialOrd;
+
+struct Key {
+    var x: f64,
+    val y: f64,
+}
+
+struct Ledger {
+    var first: Key,
+    var second: Key,
+    var writes: i32,
+    var words: u64,
+    val limit: f64,
+    val adjust: fn(Key) -> f64,
+}
+
+static val INPUT: Key = Key { x: 0.0, y: 3.0 };
+
+static val SAVED: Ledger = Ledger {
+    first: Key { x: 0.0, y: 0.0 },
+    second: Key { x: 0.0, y: 0.0 },
+    writes: 0,
+    words: 1u64,
+    limit: 5.0,
+    adjust: |key| {
+        key.x += 10.0;
+        key.x
+    },
+};
+
+fn shift(base: Key) -> Key {
+    Key { x: base.x + 1.0, y: base.y + 2.0 }
+}
+
+fn inside(key: Key, log: Ledger) -> bool {
+    if key.x < 0.0 {
+        return false;
+    }
+    key.y <= log.limit
+}
+
+fn adjusted(key: Key, log: Ledger) -> bool {
+    (log.adjust)(key) >= 0.0
+}
+
+fn publish(log: Ledger, key: Key) {
+    log.first = key;
+    log.writes += 1;
+    val scratch = [log.writes; log.words];
+    log.second = key;
+    log.first.x += scratch[0] as f64;
+}
+
+fn offer(log: Ledger, key: Key) {
+    if !inside(key, log) {
+        return;
+    }
+    publish(log, key);
+}
+
+fn offer_adjusted(log: Ledger, key: Key) {
+    if !adjusted(key, log) {
+        return;
+    }
+    publish(log, key);
+}
+
+pub fn submit(x: f64, words: u64, change: bool) {
+    val log = SAVED;
+    val seed = INPUT;
+    seed.x = x;
+    log.words = words;
+    if change {
+        offer_adjusted(log, shift(seed));
+    } else {
+        offer(log, shift(seed));
+    }
+}
+
+pub fn writes() -> i32 {
+    SAVED.writes
+}
+
+pub fn first() -> f64 {
+    SAVED.first.x
+}
+
+pub fn second() -> f64 {
+    SAVED.second.x
+}
+
+pub fn shared() -> bool {
+    SAVED.first === SAVED.second
+}

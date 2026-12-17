@@ -1,7 +1,10 @@
-//! Scalar replacement across complete, installed call expansions.
+//! Scalar replacement of fresh objects. Guarded private arguments
+//! use a separate proof from complete, installed call expansions.
 //! Accept only fresh results with a single definition and a complete
 //! accounting of the original reads. No object can be reconstructed
 //! at a transfer, even if it never escapes through an argument.
+pub mod guard;
+
 use super::effects::Summary;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{

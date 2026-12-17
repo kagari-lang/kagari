@@ -679,22 +679,110 @@ coordinates. A successful insertion into `seen` can retain the key before
 `put_into_map` uses it again. The object escapes on one path. Preserve one
 identity on that path. Requiring no escape on any path misses this case.
 
-After C, build on [NA05 scalar replacement](native-execution-architecture-design.md#na05-scalar-replacement-after-expansion)
-and extend the [existing analysis](../crates/kagari-codegen/src/compact/objects.rs)
-only if matched evidence supports it. Evaluate small private scalar arguments
-across surviving direct calls, then a single materialization point dominating
-all escaping uses after pure guards. Prove freshness, stability through
-aliases, selected targets and all uses. A callee that performs no writes
-can still observe another alias's mutation. Retain the original object on
-unproven paths, including observable changes to allocation failure order,
-stack admission, roots, Host exposure or reload selection. Test an identity
-comparison, a writing callback and failure after committed effects.
+### W5. Guarded direct arguments, 2026-12-17
 
-Share proofs between JIT and LLVM. LA owns additional LLVM lowering.
-Leave expansion budgets and physical calling conventions to each backend.
-Compare surviving calls, allocations, reserve traffic, code size and
-execution time separately. Avoid general
-loop-carried virtual object reconstruction unless new evidence requires it.
+On `1d0dc8d6d`, CD expands the twelve coordinate factories in
+`recurse`. Eight results flow straight into recursive calls. Their SSA
+definitions are distinct even though the allocator reuses home 6.
+The [whole-expansion proof](native-execution-architecture-design.md#na05-scalar-replacement-after-expansion)
+correctly declines a real escaping use. The first operation in the child
+is a total predicate. Its outcome is available before any consumer work
+requires an identity. Enlarging the region cannot inline the recursion.
+
+Graal 24.1.2 [tracks virtual state in the graph](https://github.com/oracle/graal/blob/graal-24.1.2/compiler/src/jdk.graal.compiler/src/jdk/graal/compiler/virtual/phases/ea/PartialEscapeClosure.java#L511-L535)
+and [commits before a fixed use](https://github.com/oracle/graal/blob/graal-24.1.2/compiler/src/jdk.graal.compiler/src/jdk/graal/compiler/virtual/phases/ea/PartialEscapeBlockState.java#L185-L226).
+Kagari has no deoptimization snapshots. Keep the decision local to an
+adjacent pair with no escaping state across a join, poll or callback.
+The [shared proof](../crates/kagari-codegen/src/compact/objects/guard.rs)
+uses linked Compact definitions, field layout, all reads of a stable
+predicate formal and the original suspended root map. One through three
+ordinary scalar fields fit the existing group analysis. Decline potential
+traps, identity use in the predicate, Host checks, writes and unknown
+calls in the prefix. An alias can change a field even through a read-only
+view. No intervening effect is legal.
+
+The [image planner](../crates/kagari-codegen-cranelift/src/jit/compact/plan/placement.rs)
+requires a selected factory expansion and a surviving framed call. Cache
+proofs only during this build. Union proved predicate formals in parameter
+order before declaring one private signature. A competing cold site
+cannot displace a hot one. More eligible parameters add field words at
+ordinary calls, with platform stack costs included in the frame bound.
+Empty root windows have no deferred moves. Treating them as staged
+restored 50,003 unwanted allocations when moving field reads outside
+the factory. A two-position regression now checks both risks.
+
+The [caller](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct/placement.rs)
+checks capacity before the test. The leaf counts against its reserved
+stack. A rejection retires the arguments, with no managed key. On
+success the same noncollecting allocation leaf initializes a normal
+object and the child receives the original boolean at its SSA definition.
+A reservation miss still runs the factory at its original PC and calls
+the consumer with no proof. No completed effect is replayed. The
+[contract](spec/jit.md) preserves the public adapter, ordinary route,
+observable entry sequence and cancellation polls. No KBC, interpreter
+or LLVM change. Only the linked image owns the decision. LA owns
+additional LLVM lowering. Keep the ordinary direct route with expansion
+off and for nonadjacent producers, wider groups or observable predicates.
+
+**Evidence.** Apple M1 Max, arm64 macOS 26.6.2, Rust 1.100.0,
+Cranelift 0.137.1. Release `kagari-bench` with `jit-call-controls`,
+Cargo defaults, checked arithmetic, single serial worker, same stripped
+KBC, warmed file cache and default GC unless noted. Four fresh pairs
+AB BA BA AB against `1d0dc8d6d`. Process medians of 11 warmed
+[jit-calls](../benchmarks/README.md) samples in µs or seven full AWFY
+samples in ms (`awfy jit full 3 7 10 false CASE 0 FILE`). Off disables
+summaries and regions. No compilation or counters inside timing.
+
+| Path | Before | After | Paired median and range |
+| --- | --- | --- | --- |
+| keys -50003 | 454.38/454.49/454.29/454.03 | 116.55/116.58/116.48/116.67 | .257 (.256–.257) |
+| keys 50003 | 503.20/504.81/503.44/503.64 | 236.48/235.80/235.74/236.14 | .469 (.467–.470) |
+| Same, 4096 B heap | 517.57/519.13/518.11/534.13 | 245.37/245.37/252.84/245.54 | .473 (.460–.488) |
+| Same, off, default heap | 507.06/510.50/509.13/509.30 | 506.94/507.84/510.40/507.44 | .998 (.995–1.003) |
+| CD 250 | 66.62/66.40/66.55/66.58 | 57.84/57.92/59.69/57.77 | .870 (.868–.897) |
+| Richards 100 | 49.18/48.88/48.95/49.17 | 48.90/49.07/48.91/49.20 | 1.000 (.995–1.004) |
+
+Separate `jit-dump` workers with `KAGARI_JIT_METRICS=1` saw 50,006→3
+objects on rejection, zero reservations and 50,003 physical predicate
+calls. [Raw CLIF](../benchmarks/examples/raw_cranelift/keys.rs)
+`speed --keys --latch` won the bidirectional three-level, two-loop
+screen. It retains the checked negation, two f64 shifts, real predicate,
+short circuit and failure status. It stops on acceptance, with a host
+origin and no initial allocation. Four more pairs took
+103.70/100.92/100.93/100.81 vs 116.57/116.75/116.56/116.64 µs,
+1.156 (1.124–1.157). AArch64 still reloads the capacity test, mask and
+two biases from the stack around BL. On mixed input the formerly expanded
+predicate becomes a call. Private calls rise 50,003→62,503 but objects
+fall 62,506→25,003 (three initial, 12,500 keys and 12,500 receipts).
+Reservations fall 50,701→13,051 and factory replays 409→177. Off retains
+150,009 private calls, 62,506 objects and no Runtime call bridge.
+
+CD's eight pairs remove 771,008 objects and 24,672,256 charged bytes.
+Reservations fall 1,929,703→1,157,247, misses 11,188→9,156, private
+entries 5,373,059→4,602,695 and outer entries 5,311→3,784. Collections
+fall 664→524, traced objects 865,972→682,789 and edge slots
+4,545,550→3,559,636. Peak retained rises 386,064→402,448 B despite
+the final 295,952→283,664 B. Collection timing changes live sets.
+Diagnostic code totals 180,176→180,916 B including the recursive body
+11,028→11,760 B. CD planning took 213→221 µs and JIT 102.40→103.44 ms
+with `KAGARI_JIT_PLAN_TIMES=1`, process peak RSS 54.18→54.81 MiB.
+Positive keys used 4,220→4,364 native bytes (3,584 both off), KBC
+verification .394→.392 ms, link including JIT 3.236→3.325 ms, JIT
+3.050→3.149 ms and RSS 45.48→45.43 MiB. Source compilation is unchanged.
+
+The [SDK tests](../crates/kagari/tests/compact_jit/fields.rs) verify
+identity and alias writes under GC, callback mutation exactly once,
+failure after the first publication at the array PC, ordinary observation
+and denied admission at the consumer PC. A static initializer trapped
+before the intended shallow call in the first probe. The independent
+two-position fixture now checks that boundary directly. Passed locally
+with JIT, counted and cancellation samples, seven Cranelift origin and
+bank controls, 118 stripped work routes, fixture format, structure,
+Rust format, workspace and diagnostic Clippy and diff checks. Broader
+matrices remain CI work. Keep this single materialization rule for the
+proved interval. W5 does not cover the four nonadjacent diagonal
+intermediates or general loop-carried virtual state. Revisit only with
+evidence for a broader proof.
 
 ## W6. Evaluate young collections in NA07
 

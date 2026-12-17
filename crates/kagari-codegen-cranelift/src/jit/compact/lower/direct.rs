@@ -1,10 +1,12 @@
 //! Private calls use machine arguments. Only a child that can expose
 //! its frame borrows the caller's outgoing Scratch area.
+mod placement;
+
 use super::{BodyLowering, call::capacity, check_cancel, region::Failure};
 use crate::{
     internal_error,
     jit::compact::{
-        abi,
+        abi::{self, Supply},
         banks::clear_words,
         plan::{Admission, Call, Plan},
     },
@@ -32,6 +34,7 @@ pub(super) struct DirectCalls {
 impl DirectCalls {
     pub(super) fn new(
         plan: &Plan,
+        plans: &[Plan],
         module: &mut impl Module,
         function: &mut ir::Function,
         cancel: &CancellationToken,
@@ -44,6 +47,16 @@ impl DirectCalls {
                     .entry(target.id)
                     .or_insert_with(|| module.declare_func_in_func(target.id, function));
             }
+        }
+        for placement in plan.placements.values() {
+            check_cancel(cancel)?;
+            let id = plans[placement.predicate]
+                .core
+                .expect("declared predicate")
+                .id;
+            imports
+                .entry(id)
+                .or_insert_with(|| module.declare_func_in_func(id, function));
         }
         Ok(Self {
             imports,
@@ -409,7 +422,7 @@ impl BodyLowering<'_> {
                 .icmp_imm_u(IntCC::Equal, actual, i64::from(expected));
             self.builder.ins().brif(hit, matched, &[], next, &[]);
             self.builder.switch_to_block(matched);
-            if let Some(words) = self.route(site, route, miss, cancel)? {
+            if let Some(words) = self.route(site, route, miss, None, cancel)? {
                 // A verified group has one original caller, argument window
                 // and result. Only ingress and the callee depend on the arm.
                 let exit = *returned.get_or_insert_with(|| {
@@ -461,6 +474,7 @@ impl BodyLowering<'_> {
     pub(super) fn direct(
         &mut self,
         site: &DirectCall,
+        passed: Option<ir::Value>,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         debug_assert!(self.region.is_none());
@@ -473,7 +487,7 @@ impl BodyLowering<'_> {
         }
         let miss = self.miss_block();
         let call = |this: &mut Self| {
-            if let Some(words) = this.route(site, route, miss, cancel)? {
+            if let Some(words) = this.route(site, route, miss, passed, cancel)? {
                 this.complete_child(site.pc, site.result, words)?;
             }
             Ok(())
@@ -506,6 +520,7 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         route: &Call,
         miss: ir::Block,
+        passed: Option<ir::Value>,
         cancel: &CancellationToken,
     ) -> Result<Option<[ir::Value; 2]>, BackendCompileError> {
         let (target, demand) = match *route {
@@ -546,7 +561,13 @@ impl BodyLowering<'_> {
                 .icmp_imm_u(IntCC::Equal, table, i64::from(owner));
             self.require(same, miss);
         }
-        let inputs = self.child_inputs(site, credit, target.environment, cancel)?;
+        let mut inputs = self.child_inputs(site, credit, target.environment, cancel)?;
+        abi::adapt_inputs(
+            &mut self.builder,
+            &self.compilation.plans[site.target].entry,
+            &mut inputs,
+            Supply::Material(passed),
+        );
         let call = self.builder.ins().call(function, &inputs);
         self.mark_call(call, Transition::Private(site.pc as u32));
         let [bits, terminal] = *self

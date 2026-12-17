@@ -1,5 +1,6 @@
 use super::{
-    compile, counted_entries, function_ref, link_jit, opcode_pc, scratch_for, warm_inline_call,
+    compile, counted_entries, function_ref, instructions, link_jit, opcode_pc, scratch_for,
+    warm_inline_call,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
@@ -8,14 +9,15 @@ use kagari_bytecode::{
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot, encode},
 };
-use kagari_codegen::compact::effects;
+use kagari_codegen::compact::{effects, objects::guard};
 use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
+    abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     ids::FunctionRef,
     jit::{CallTarget, JitInstruction, Transfer},
+    layout::transport::ScalarGroup,
 };
 use kagari_runtime::{
-    compact::{ExecutionError, Program, RuntimeLimits},
+    compact::{ExecutionError, Program, Runtime, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 
@@ -668,6 +670,129 @@ fn expanded_meter_requires_private_field_uses_without_a_stateful_transfer() {
     let mut roomy = program.runtime(Default::default());
     assert_eq!(roomy.call(across, (3,)).unwrap(), 9 + 17 + 12);
     assert_eq!(roomy.call(identity, (3,)).unwrap(), 7);
+}
+
+#[test]
+fn a_rejected_point_still_requires_consumer_admission() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/jit/key-positions.kgr");
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///key-positions.kgr", SOURCE, &cancel);
+    let shallow = scratch_for(&product, &["positions", "point"]);
+    // The first direct call constructs the point. The second consumes it.
+    let offer_pc = instructions(&product, "positions")
+        .iter()
+        .filter(|i| i.opcode == Opcode::CallDirect)
+        .nth(1)
+        .unwrap()
+        .start_pc;
+    let program = link_jit(product, &cancel);
+    let positions = program.bind::<(i32,), i32>("positions").unwrap();
+    let mut limited = program.runtime(shallow);
+    assert_eq!(limited.call(positions, (0,)).unwrap(), 0);
+    let denied = limited.call(positions, (1,)).unwrap_err();
+    assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
+    let at = denied.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("positions"));
+    assert_eq!(at.word_pc(), offer_pc);
+}
+
+#[test]
+fn guarded_publication_preserves_one_key_across_collection_and_failure() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/jit/guarded-key.kgr");
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///guarded-key.kgr", SOURCE, &cancel);
+    let allocation = opcode_pc(&product, "publish", Opcode::ArrayRepeatScalar);
+    let image = jit::project_image(&product, CallPolicy::Inline, &cancel).unwrap();
+    let index = |name| function_ref(&product, name).index();
+    let caller = image[index("submit")].as_ref().unwrap();
+    // Both routes must reach the same argument proof. Only the pure
+    // predicate may inspect fields before the object exists.
+    for (offer, predicate, eligible) in [
+        ("offer", "inside", true),
+        ("offer_adjusted", "adjusted", false),
+    ] {
+        let target = index(offer);
+        let child = image[target].as_ref().unwrap();
+        let [JitInstruction::Direct(test)] = child.blocks[0].instructions.as_slice() else {
+            panic!("expected a direct predicate in {offer}")
+        };
+        assert_eq!(test.target, index(predicate));
+        let key = caller
+            .blocks
+            .iter()
+            .flat_map(|b| b.instructions.windows(2))
+            .find_map(|pair| {
+                let [
+                    JitInstruction::Direct(factory),
+                    JitInstruction::Direct(call),
+                ] = pair
+                else {
+                    return None;
+                };
+                if factory.target == index("shift") && call.target == target {
+                    guard::argument(caller, factory, call)
+                } else {
+                    None
+                }
+            })
+            .expect("one deferred key from the preceding factory");
+        let fields = ScalarGroup::Two([ValueType::F64; 2]);
+        let proof = guard::consumer(child, &image, key, fields, &cancel).unwrap();
+        assert_eq!(proof.is_some(), eligible, "{predicate}");
+    }
+    let program = link_jit(product, &cancel);
+    let submit = program.bind::<(f64, u64, bool), ()>("submit").unwrap();
+    let writes = program.bind::<(), i32>("writes").unwrap();
+    let first = program.bind::<(), f64>("first").unwrap();
+    let second = program.bind::<(), f64>("second").unwrap();
+    let shared = program.bind::<(), bool>("shared").unwrap();
+    let state = |actor: &mut Runtime| {
+        (
+            actor.call(writes, ()).unwrap(),
+            actor.call(first, ()).unwrap(),
+            actor.call(second, ()).unwrap(),
+            actor.call(shared, ()).unwrap(),
+        )
+    };
+    let mut actor = program.runtime(RuntimeLimits {
+        max_heap_bytes: 12 * 1024,
+        ..Default::default()
+    });
+    // Warm both statics before observing the four calls on rejection.
+    actor.call(submit, (2.0, 1, false)).unwrap();
+    assert_eq!(state(&mut actor), (1, 4.0, 4.0, true));
+    actor.start_backend_observation();
+    actor.call(submit, (-2.0, 65_536, false)).unwrap();
+    let seen = actor.take_backend_observation().unwrap();
+    assert_eq!((seen.jit, seen.interpreted), (4, 0));
+    let before = actor.jit_entries();
+    actor.call(submit, (-2.0, 65_536, false)).unwrap();
+    let expected = if EXECUTION_CANCELLATION {
+        4
+    } else {
+        counted_entries(1, 2)
+    };
+    assert_eq!(actor.jit_entries() - before, expected);
+    assert_eq!(state(&mut actor), (1, 4.0, 4.0, true));
+
+    // The callback changes the rejected key from -1 to 9 exactly once.
+    // After the second publication, a write through first reaches second.
+    actor.call(submit, (-2.0, 1, true)).unwrap();
+    assert_eq!(state(&mut actor), (2, 11.0, 11.0, true));
+    let error = actor.call(submit, (6.0, 65_536, false)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    let at = error.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("publish"));
+    assert_eq!(at.word_pc(), allocation);
+    assert_eq!(state(&mut actor), (3, 7.0, 11.0, false));
+
+    // Only one 8 KiB scratch array fits at a time. Reuse the actor and
+    // keep the published key alive across allocation in the child.
+    for count in 4..=8 {
+        actor.call(submit, (0.0, 2048, false)).unwrap();
+        let expected = 1.0 + f64::from(count);
+        assert_eq!(state(&mut actor), (count, expected, expected, true));
+    }
 }
 
 #[test]

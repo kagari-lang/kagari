@@ -625,6 +625,20 @@ and terminal failure locations, including before construction. Public
 observation and cancellable calls keep their ordinary material route.
 Recompute the proof for each installation.
 
+A fresh, scalar-only struct may also be the unique argument of an
+immediately following direct call that returns Unit on a failed test.
+The [argument proof](../../crates/kagari-codegen/src/compact/objects/guard.rs)
+requires a total predicate that observes only fields of this formal,
+a dead caller value after handoff and no intervening exposure. Admit the
+consumer even on rejection. The current private entry may supply those
+field words before allocation and forward the successful boolean after
+a noncollecting reservation. Publish exactly one ordinary object before
+the continuation, including when more than one destination retains it.
+A collecting or binding miss must use the original construction and
+ordinary test. No proof survives reentry, suspension or replacement.
+Observation, cancellation polls and material arguments retain their
+original behavior.
+
 A linked Buffer operation must preserve vacant-slot faults, full-width
 bounds, storage and parking checks. Publish a loaded reference before
 retiring inputs. No miss may follow a committed write. A Buffer

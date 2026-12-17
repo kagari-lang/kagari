@@ -1,0 +1,47 @@
+use core::cmp::PartialOrd;
+
+struct Point {
+    val x: f64,
+    val y: f64,
+}
+
+struct Accepted {
+    var points: [Point],
+}
+
+fn point(x: f64, y: f64) -> Point {
+    Point { x, y }
+}
+
+fn dominates(a: Point, b: Point) -> bool {
+    if a.x < b.x {
+        return false;
+    }
+    a.y >= b.y
+}
+
+fn offer(output: Accepted, a: Point, b: Point) {
+    if !dominates(a, b) {
+        return;
+    }
+    output.points = [a, b];
+}
+
+pub fn positions(n: i32) -> i32 {
+    val center = Point { x: 0.0, y: 0.0 };
+    val output = Accepted { points: [center, center] };
+    var i = 0;
+    while i < n {
+        val delta = (i as f64) + 1.0;
+        val left = point(-delta, delta);
+        offer(output, left, center);
+        val right = point(-delta, delta);
+        offer(output, center, right);
+        i += 1;
+    }
+    if output.points[0] === output.points[1] {
+        n
+    } else {
+        -1
+    }
+}

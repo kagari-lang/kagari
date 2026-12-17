@@ -5,6 +5,7 @@ mod dynamic;
 mod groups;
 mod joined;
 mod kernels;
+mod keys;
 mod pressure;
 mod terrain;
 
@@ -198,6 +199,7 @@ enum Kernels {
     Dynamic,
     Terrain(TerrainMode),
     Joined,
+    Keys,
     Ranges,
     Fields,
     Groups(Workload),
@@ -266,6 +268,9 @@ fn compile<const LATCH: bool>(
         Kernels::Dynamic => dynamic::define::<LATCH>(module, &mut ids),
         Kernels::Terrain(mode) => {
             ids.insert(mode.case().0, mode.define::<LATCH>(module));
+        }
+        Kernels::Keys => {
+            ids.insert(keys::CASE.0, keys::define::<LATCH>(module));
         }
         Kernels::Joined => {
             ids.insert(joined::CASE.0, joined::define::<LATCH>(module));
@@ -417,6 +422,7 @@ fn compile<const LATCH: bool>(
 fn oracle(name: &str, n: i32) -> i32 {
     match name {
         "terrain" | "inline_terrain" => return terrain::oracle(n),
+        "keys_rejected" => return 0,
         "joined" => return 7 + (n / 2) * 11 + (n & 1) * 6,
         "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
         "integer_ranges" | "wide_pairs" | "mixed" => return (0..n).sum(),
@@ -627,6 +633,7 @@ fn main() {
             "--dynamic" => Kernels::Dynamic,
             "--terrain" => Kernels::Terrain(TerrainMode::Called),
             "--inline-terrain" => Kernels::Terrain(TerrainMode::Inline),
+            "--keys" => Kernels::Keys,
             "--joined" => Kernels::Joined,
             "--wide-pairs" => Kernels::Groups(Workload::Pairs),
             "--wide-tuples" => Kernels::Groups(Workload::Tuples),
@@ -655,12 +662,16 @@ fn main() {
         Kernels::Fields => vec![FIELDS],
         Kernels::Ranges => vec![RANGES],
         Kernels::Increment => vec![INCREMENT],
-        Kernels::Joined => {
+        Kernels::Joined | Kernels::Keys => {
             assert!(
                 overflow_checks && usize::BITS == 64,
-                "checked i32 joined control on a 64-bit host"
+                "checked i32 aggregate control on a 64-bit host"
             );
-            vec![joined::CASE]
+            vec![if group == Kernels::Keys {
+                keys::CASE
+            } else {
+                joined::CASE
+            }]
         }
         Kernels::Terrain(mode) => {
             assert!(
@@ -728,6 +739,11 @@ fn main() {
         // address live, aligned storage or finalized functions of the exact
         // signature. No address escapes its call or outlives the module.
         match kernel {
+            "keys_rejected" => {
+                let entry: unsafe extern "C" fn(i32, *const Pair) -> i32 =
+                    unsafe { mem::transmute(ptr) };
+                keys::run(check, entry);
+            }
             "joined" => {
                 let entry: unsafe extern "C" fn(i32, *mut Cell, *mut Cell) -> i32 =
                     unsafe { mem::transmute(ptr) };

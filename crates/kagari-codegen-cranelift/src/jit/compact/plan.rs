@@ -1,6 +1,7 @@
 //! Choose the outermost expansions before declaring private machine entries.
 //! The immutable plan belongs to this one image build. A site is identified
 //! by its original instruction PC and, for dispatch, its exact target.
+pub(super) mod placement;
 mod selection;
 
 use self::selection::select_sites;
@@ -105,6 +106,8 @@ pub(super) struct Plan {
     pub(super) may_reserve: bool,
     pub(super) expansion: Expansion,
     pub(super) summary: Summary,
+    pub(super) entry: abi::Entry,
+    pub(super) placements: BTreeMap<usize, placement::Placement>,
     pub(super) fields: BTreeMap<u16, usize>,
     pub(super) core: Option<Target>,
     pub(super) calls: Vec<(Site, Call)>,
@@ -193,9 +196,12 @@ impl Plan {
     }
 
     pub(super) fn reserved_children(&self) -> impl Iterator<Item = usize> + '_ {
-        self.calls.iter().filter_map(|&((_, child), ref route)| {
-            matches!(route, Call::Machine(_, Admission::Reserved, _)).then_some(child)
-        })
+        self.calls
+            .iter()
+            .filter_map(|&((_, child), ref route)| {
+                matches!(route, Call::Machine(_, Admission::Reserved, _)).then_some(child)
+            })
+            .chain(self.placements.values().map(|p| p.predicate))
     }
 
     fn declare(
@@ -207,7 +213,14 @@ impl Plan {
         if let Some(core) = self.core {
             return Ok(core);
         }
-        let core = abi::declare_core(module, body, self.literals, self.exposure, cancel)?;
+        let core = abi::declare_core(
+            module,
+            body,
+            self.literals,
+            self.exposure,
+            &self.entry,
+            cancel,
+        )?;
         self.core = Some(core);
         Ok(core)
     }
@@ -318,6 +331,7 @@ pub(super) fn prepare(
         }
     }
     let stack_order = resolve_exposure(&pending, &mut plans, cancel)?;
+    placement::select(module, &pending, bodies, &mut plans, cancel)?;
     for (i, body, calls) in pending {
         check_cancel(cancel)?;
         link_calls(module, i, body, calls, bodies, &mut plans, cancel)?;

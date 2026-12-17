@@ -55,8 +55,22 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
     label = f"{artifact.stem}/{name}({n}) summaries={summaries} regions={regions}"
     if limit is not None:
         label += f" limit={limit}"
-    if (result.returncode or not entries or "JIT_HELPER,Call" in warm
-            or int(entries[1]) != 1 or f"OBSERVED,{1 + observed}" not in result.stdout.splitlines()):
+    call_helpers = [line for line in warm.splitlines() if line.startswith("JIT_HELPER,Call")]
+    expected_helpers = []
+    replays = 0
+    if name == "keys" and n > 0 and regions:
+        # A failed reservation may replay only keys -> offset (wire 3,
+        # PC 38). Every replay must reach offset's original MakeStruct.
+        slow = re.search(r"^JIT_SITE,1,0,16,MakeStruct,(\d+)$", warm, re.MULTILINE)
+        if slow:
+            replays = int(slow[1])
+            site = f"JIT_SITE,1,3,38,CallDirect,{replays}"
+            if not 0 < replays <= n // 4 or site not in warm.splitlines():
+                raise SystemExit(f"{label} inconsistent factory recovery\n{warm}")
+            expected_helpers = [f"JIT_HELPER,CallDirect,{replays}"]
+    if (result.returncode or not entries or call_helpers != expected_helpers
+            or int(entries[1]) != 1 + replays
+            or f"OBSERVED,{1 + observed}" not in result.stdout.splitlines()):
         raise SystemExit(f"{label}\n{result.stdout}\n{result.stderr}")
     if name in ("pairs", "tuples", "nested", "flow") and "JIT_HEAP,objects=0,bytes=0," not in warm:
         raise SystemExit(f"{label} allocated a wrapper\n{warm}")
@@ -67,10 +81,20 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
     # through the same generic application must reuse the stored box.
     if name == "storage" and f"JIT_HEAP,objects={3 * N}," not in warm:
         raise SystemExit(f"{label} reboxed a stored argument\n{warm}")
+    if name == "positions" and "JIT_HEAP,objects=3," not in warm:
+        raise SystemExit(f"{label} materialized a rejected point\n{warm}")
+    if name == "keys":
+        # Origin, initial receipt and index. Each accepted key is published
+        # twice and adds one receipt. Only region expansion can defer keys.
+        accepted = max(n, 0) // 4
+        keys = accepted if regions else abs(n)
+        objects = 3 + accepted + keys
+        if f"JIT_HEAP,objects={objects}," not in warm:
+            raise SystemExit(f"{label} expected {keys} keys and {objects} total objects\n{warm}")
     actual = int(entries[2])
-    if actual != expected or f"PHYSICAL,{actual + 1}" not in result.stdout.splitlines():
+    if actual != expected or f"PHYSICAL,{actual + 1 + replays}" not in result.stdout.splitlines():
         raise SystemExit(f"{label} expected {expected} private calls\n{result.stdout}\n{warm}")
-    print(f"{label} private={actual}")
+    print(f"{label} private={actual} replays={replays}")
 
 
 def modes(worker, artifact, name, n, total, calls, expanded):
@@ -189,6 +213,21 @@ def main():
         modes(worker, terrain, "run", N, 5_096_623, calls, 0)
         probe(worker, terrain, "run", True, True, n=N, total=5_096_623,
               observed=calls, expected=3, limit=128)
+
+        # Every sample evaluates the predicate. The framed consumer only
+        # needs to run on success when its factory can defer materialization.
+        keys = compile_source(worker, SOURCE.with_name("jit-keys.kgr"), base)
+        modes(worker, keys, "keys", N, N // 4, 3 * N, N + N // 4)
+        # Negative input masks out the second coordinate for the same
+        # number of samples. No candidate can reach the first publication.
+        probe(worker, keys, "keys", True, True, n=-N, total=0, observed=3 * N, expected=N)
+
+        # A single predicate receives scalar-only factories on opposite
+        # parameters. No call order can give both sites the same parameter.
+        positions = compile_source(
+            worker, ROOT / "crates/kagari/tests/fixtures/embedding/jit/key-positions.kgr", base)
+        probe(worker, positions, "positions", True, True, n=N, total=N,
+              observed=6 * N, expected=2 * N)
 
         for count, route in ((8, "early"), (9, "early"), (90, "late"), (9, "factory")):
             source = base / f"{route}{count}.kgr"

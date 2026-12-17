@@ -30,7 +30,7 @@ impl BodyLowering<'_> {
         }
         let miss = self.miss_block();
         let flags = MemFlagsData::trusted();
-        let slot = self.reserve_slot(plan, miss);
+        let slot = self.reserve_slot(plan, miss, self.region.is_none());
         // Reservation cannot collect or move either bank. Read the verified
         // inputs once on success, with no failure edge until publication.
         let header = self
@@ -86,7 +86,29 @@ impl BodyLowering<'_> {
         self.recover(miss, |this| this.effect(pc, [Some(count), None], None))
     }
 
-    fn reserve_slot(&mut self, plan: &Allocation, miss: Block) -> Value {
+    pub(super) fn materialize_fields(
+        &mut self,
+        plan: &Allocation,
+        dst: u32,
+        words: &[Value],
+        miss: Block,
+    ) -> Result<(), BackendCompileError> {
+        let slot = self.reserve_slot(plan, miss, false);
+        let flags = MemFlagsData::trusted();
+        let header = self
+            .builder
+            .ins()
+            .iconst(types::I64, plan.layout.header as i64);
+        self.builder.ins().store(flags, header, slot, 0);
+        for (i, &word) in words.iter().enumerate() {
+            self.builder
+                .ins()
+                .store(flags, word, slot, heap::HEADER + i as i32 * 8);
+        }
+        self.store_root(dst, slot)
+    }
+
+    fn reserve_slot(&mut self, plan: &Allocation, miss: Block, inline_bitmap: bool) -> Value {
         let reserve = self.header_word(self.vmctx, offset_of!(JitVmCtx, reserve));
         self.require(reserve, miss);
         if plan.site.requires_host_check {
@@ -97,9 +119,7 @@ impl BodyLowering<'_> {
         self.builder.append_block_param(ready, self.pointer);
         // Keep the bitmap sequence at the defining site. Expanded
         // constructors share the leaf instead of cloning it into callers.
-        if self.region.is_none()
-            && let Some(layout) = plan.layout.bitmap
-        {
+        if inline_bitmap && let Some(layout) = plan.layout.bitmap {
             self.take_bit(layout, ready, miss);
         }
         let sig = abi::import_callback(
