@@ -256,20 +256,25 @@ fn local(
             if let JitInstruction::CopyRoot { src, dst } = op {
                 copies.push((*src, *dst));
             }
-            // Installation admits only generated entries for this allocation.
-            // Named function values keep their ordinary selection semantics.
-            if let JitInstruction::Allocate(plan) = op
-                && let ConstructorKind::Closure(wire) = plan.site.kind
+            // A generated body is pinned even when its tail is too large
+            // for a native reservation. Named values never pin a body.
+            let constructor = match op {
+                JitInstruction::Allocate(plan) => Some(&plan.site),
+                JitInstruction::Construct(site) => Some(site),
+                _ => None,
+            };
+            if let Some(site) = constructor
+                && let ConstructorKind::Closure(wire) = site.kind
             {
-                let receiver = plan.site.dst;
+                let receiver = site.dst;
                 summary.closures.0.insert(
                     receiver,
                     Closure {
                         target: wire.index(),
                         inputs: ClosureInputs {
                             receiver,
-                            refs: plan.site.args.roots,
-                            scalars: plan.site.args.scalars.count,
+                            refs: site.args.roots,
+                            scalars: site.args.scalars.count,
                             dispatch_tag: 0,
                         },
                     },

@@ -491,7 +491,9 @@ pub struct Constructor {
 pub enum ConstructorKind {
     Struct,
     Variant(u16),
-    /// Function index in this product. Only generated closures pin this exact body.
+    /// Named values select the active implementation when invoked.
+    Named,
+    /// Verified generated closures pin this exact body in this product.
     Closure(FunctionRef),
     RefArray,
     /// Each pair of scalar arguments initializes one nine-byte element.
@@ -530,11 +532,6 @@ pub struct BitmapSlot {
     pub free: u16,
     /// Optional diagnostic counter offset in the invocation's [JitBanks].
     pub counter: Option<u16>,
-}
-
-impl Allocation {
-    /// Bound per-constructor copying and guard replay in generated code.
-    pub const MAX_INPUTS: usize = 12;
 }
 
 /// Sealed adapter and exact result bank from the linked call site.

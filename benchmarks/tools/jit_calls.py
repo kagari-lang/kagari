@@ -92,6 +92,15 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
             raise SystemExit(f"{label} unexpected receiver or element allocation\n{warm}")
         if helpers:
             expected_helpers = [f"JIT_HELPER,CallNative,{helpers}"]
+    if name in ("weekly", "snapshots"):
+        # Both layouts fit the same page class. The page-opening path
+        # can use a helper. Reject one Runtime transfer per iteration.
+        op = "MakeArrayRef" if name == "weekly" else "MakeClosure"
+        helpers = re.findall(r"^JIT_HELPER,(\w+),(\d+)$", warm, re.MULTILINE)
+        if (f"JIT_HEAP,objects={n},bytes={128 * n}," not in warm
+                or (name == "snapshots" and f",reserve={n}," not in warm)
+                or any(kind != op or int(count) >= n for kind, count in helpers)):
+            raise SystemExit(f"{label} unexpected construction work\n{warm}")
     if name in ("running", "gaps"):
         # One shared cell and one closure survive the entire loop.
         if ("JIT_HEAP,objects=2,bytes=48," not in warm
@@ -184,13 +193,14 @@ def check_environment(dump, width):
         raise SystemExit(f"{width} captures copied before the first branch")
 
 
-def capture_source(count):
+def capture_source(count, name="many"):
+    fresh = name == "snapshots"
     bindings = "\n".join(f"val v{i} = n + {i};" for i in range(count))
     uses = " ".join(f"r += v{i};" for i in range(count))
-    return f"""use core::option::{{Option, Some, None}};
-
-pub fn many(n: i32) -> i32 {{
-    val option = Some(n as i64);
+    # Give the same closure a lifetime of one loop or one iteration.
+    value = "i" if fresh else "n"
+    create = f"""
+    val option = Some({value} as i64);
     {bindings}
     val calc = |i: i32| {{
         if i < 0 {{
@@ -201,16 +211,29 @@ pub fn many(n: i32) -> i32 {{
             match option {{ Some(x) => x as i32, None => 0, }}
         }}
     }};
+"""
+    before = "" if fresh else create
+    if name == "forward":
+        before += """    relay(calc, n)
+}
+
+fn relay(calc: fn(i32) -> i32, n: i32) -> i32 {
+"""
+    return f"""use core::option::{{Option, Some, None}};
+
+pub fn {name}(n: i32) -> i32 {{
+    {before}
     var i = 0;
     var sum = 0;
     while i < n {{
+        {create if fresh else ""}
         sum += calc(i);
         i += 1;
     }}
     sum
 }}
 
-fn main() -> i32 {{ many(100) }}
+fn main() -> i32 {{ {name}(100) }}
 """
 
 
@@ -344,6 +367,25 @@ def main():
                 probe(worker, readings, name, enabled, enabled,
                       n=10_000, total=total, observed=0, expected=0)
 
+        weekly = sum(i + i % 7 for i in range(10_000) if i % 7 not in (2, 5))
+        probe(worker, readings, "weekly", True, True, n=10_000,
+              total=weekly, observed=0, expected=0)
+        for count in (10, 11):
+            path = base / f"snapshots{count}.kgr"
+            path.write_text(capture_source(count, "snapshots"))
+            artifact = compile_source(worker, path, base)
+            probe(worker, artifact, "snapshots", False, False, n=10_000,
+                  total=49_995_000, observed=10_000, expected=10_000)
+
+        # Saturate dispatch predictions at the formal. The actual argument
+        # still supplies one exact body even above twelve input words.
+        path = base / "forward.kgr"
+        path.write_text(capture_source(11, "forward") + "".join(
+            f"pub fn extra{i}(n: i32) -> i32 {{ relay(|x| x + {i}, n) }}\n" for i in range(10)
+        ))
+        forwarded = compile_source(worker, path, base)
+        probe(worker, forwarded, "forward", True, True, n=100, total=10_000,
+              observed=101, expected=0)
         captures = compile_source(worker, SOURCE.with_name("jit-capture.kgr"), base)
         for enabled in (True, False):
             for name, calls in (("copied", 10_000), ("quotes", 20_000)):

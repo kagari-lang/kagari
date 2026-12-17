@@ -6628,13 +6628,14 @@ concurrent builds or tracing. Keep historical Windows results separate.
    timestamp stream. Unexpanded calls take 1.155× hand CLIF.
    [Immutable captures](value-layout-design.md#vl4-immutable-captures-and-surviving-calls-2026-12-17)
    remove the second object in price snapshots. A surviving call
-   with 255 or 256 scalar words takes 1.13× hand CLIF. Resolve the
-   independent 12→13 word allocation cliff, then fields, parking
-   and retained accounting. Apply the layout
+   with 255 or 256 scalar words takes 1.13× hand CLIF. [Page-backed construction](value-layout-design.md#vl4-page-backed-construction-and-target-facts-2026-12-17)
+   removes the independent 12→13 word cliff and preserves forwarded
+   targets. Continue with fields, parking and retained accounting. Apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
 8. **P2 — remaining allocation and GC costs.** Recount necessary
    allocations, slow reservations, collections and retained bytes after
-   elimination. Apply the [shared allocation review](#deferred-review-of-shared-small-allocations)
+   elimination. Include the remaining 512→520 B transition to
+   individual blocks measured above. Apply the [shared allocation review](#deferred-review-of-shared-small-allocations)
    before changing constructors. Keep W3's production settings until
    matched evidence justifies a change. W6 remains an NA07 study.
 

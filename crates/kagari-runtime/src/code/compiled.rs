@@ -522,9 +522,9 @@ fn allocation(
 ) -> Option<Allocation> {
     let roots = usize::from(site.args.roots);
     let scalars = usize::from(site.args.scalars.count);
-    if roots + scalars > Allocation::MAX_INPUTS {
-        return None;
-    }
+    // native_layout requires a real page class for the entire tail.
+    // Its capacity also bounds unrolled stores on this primary path.
+    // The region planner separately charges duplicated input words.
     let tail = match site.kind {
         ConstructorKind::Struct => NativeTail::Struct(body.epoch()),
         ConstructorKind::Variant(tag) => NativeTail::Variant(tag),
@@ -557,7 +557,10 @@ fn allocation(
             debug_assert_eq!(captures, [roots, scalars]);
             NativeTail::Closure(BodyIndex::from_wire(wire), target.closure_tag)
         }
-        ConstructorKind::Closure(_) | ConstructorKind::ScalarArray | ConstructorKind::Tuple => {
+        ConstructorKind::Closure(_)
+        | ConstructorKind::Named
+        | ConstructorKind::ScalarArray
+        | ConstructorKind::Tuple => {
             return None;
         }
     };

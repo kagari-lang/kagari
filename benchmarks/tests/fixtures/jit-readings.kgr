@@ -91,3 +91,20 @@ pub fn latency(n: i32) -> i32 {
 fn main() -> i32 {
     readings(10000)
 }
+// Read one day from each sensor's fixed reporting week.
+pub fn weekly(n: i32) -> i32 {
+    var sum = 0;
+    var i = 0;
+    while i < n {
+        val t = i as i64;
+        val week: [Option<i64>] = [
+            Some(t), Some(t + 1i64), None, Some(t + 3i64), Some(t + 4i64), None, Some(t + 6i64)
+        ];
+        sum += match week[(i % 7) as u64] {
+            Some(tick) => tick as i32,
+            None => 0,
+        };
+        i += 1;
+    }
+    sum
+}

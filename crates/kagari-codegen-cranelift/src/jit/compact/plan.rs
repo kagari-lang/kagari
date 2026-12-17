@@ -894,6 +894,11 @@ impl Qualification<'_, '_> {
             for (position, op) in block.instructions.iter().enumerate() {
                 // Charge each lane for emission, forwarding and copied commits.
                 let lanes = match op {
+                    JitInstruction::Allocate(plan) => {
+                        let args = plan.site.args;
+                        // Header plus every initialized tail word.
+                        1 + usize::from(args.roots) + usize::from(args.scalars.count)
+                    }
                     JitInstruction::Array { transfer, .. }
                     | JitInstruction::Field { transfer, .. } => match transfer {
                         Transfer::ReadGroup(words) | Transfer::WriteGroup(words) => words.width(),

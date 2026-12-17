@@ -2442,8 +2442,70 @@ format, Clippy and diff gates passed. Full matrices remain in CI.
 The same [work checks](../benchmarks/tools/jit_calls.py) distinguish
 actual calls from a dispatch hit and inspect the first branch.
 A separate loop allocating 12→13 input words within the same 128 B
-class increased MakeClosure callbacks from 332 to 10,000. Resolve the
-constructor budget and its coupling to callback facts next.
+class increased MakeClosure callbacks from 332 to 10,000. See the
+[constructor diagnosis](#vl4-page-backed-construction-and-target-facts-2026-12-17).
+
+#### VL4. Page-backed construction and target facts (2026-12-17)
+
+Adding a cold i32 to a closure with ten scalar captures and an
+`Option<i64>` takes the tail from twelve to thirteen words. On a125c9fe9
+both layouts charged 128 B, yet the latter took a full Runtime effect
+on every iteration. The same arbitrary limit excluded seven-element
+wide literals. In addition, the effect analysis only propagated the
+target from a native allocation. A forwarding loop with ten unrelated
+targets went from zero to 101 physical private calls for 100 iterations.
+
+- [Projection](../crates/kagari-bytecode/src/native/jit/managed.rs)
+  already has the verified generated entry. Separate named values at
+  that point. Both allocating and general constructors of a generated
+  value now supply the same exact body to dispatch and callback analysis.
+  Named calls still select the current body. Body demand and receiver
+  identity remain separate from physical storage and region selection.
+- Reuse the existing [heap layout](../crates/kagari-runtime/src/heap/storage.rs)
+  as the emission bound. An admitted page slot holds at most 63 words
+  after its header or 56 wide elements. The primary path initializes
+  each field exactly once. Charge each copied tail word and header
+  [when duplicating a constructor](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs).
+  Exhaustion keeps the primary path. No new allocation path, class,
+  cache or heap policy. Host retention, leases, checked charges, misses
+  and publication still belong to the same owners. Interpreter, KBC and
+  LLVM allocation policy are unchanged.
+
+Use the preceding protocol with
+[capture_source](../benchmarks/tools/jit_calls.py) in snapshots mode
+(`n=10000`, checksum 49995000). A temporary equivalent witness named
+the entry many. The [weekly probe](../benchmarks/tests/fixtures/jit-readings.kgr)
+reads a rotating day from each sensor's week, with two missing readings.
+Run it with 10000 and 35730710. Timing used the isolated export before
+fixture integration. All entries retained 10,000 objects.
+
+| Work | Before → after µs (process medians) | Paired ratio (range) |
+| --- | --- | --- |
+| 12 words off | 252.8/252.4/252.6/248.4 → 253.0/252.1/252.9/248.3 | 1.000 (.999–1.001) |
+| 13 words off | 632.7/629.7/631.2/624.5 → 257.3/256.9/259.1/251.9 | .407 (.403–.411) |
+| 13 words on | 649.6/650.6/639.6/641.4 → 263.8/266.5/266.0/262.7 | .410 (.406–.416) |
+| weekly | 565.1/563.6/563.2/565.4 → 98.7/99.6/98.9/99.0 | .175 (.175–.177) |
+
+Both 13 words off and weekly cut Runtime effects from 10,000 to 332.
+Off retained 10,000 private calls. The forwarded case again took zero.
+Weekly took .176 off and .194 at 4 KiB. For 13 words off, verification
+4.84→4.83 ms, planning 24.4→24.4 µs, backend 1.75→1.91 ms, inclusive
+setup 2.67→2.85 ms, text 3,292→3,536 B, RSS 45.8→45.6 MiB. Weekly
+text grew 1,448→1,920 B and setup 2.10→2.23 ms. Trade local code for
+work proportional to the initialized tail. Source compilation is unchanged.
+
+At 63 words, 10,000→1,446 effects took .595 (.583–.617) of baseline.
+At 64 the allocator actually switches to individual blocks. Both builds
+took about 1,330 µs, vs 1,110→660 for 63. Both collect 20 times. This
+leaves a material transition cost in addition to individual allocation
+and sweeping. Keep the [shared allocation review](native-execution-architecture-design.md#deferred-review-of-shared-small-allocations)
+responsible for that residual. Failure of an actual block allocation
+must never replay as a reservation miss. The large-object mark bit,
+charge, cancellation and fault origin must all survive any replacement.
+
+The 162 work routes plus the separate saturated forwarding probe passed,
+as did projection, six heap and lifetime cases, nine JIT cases, three
+LLVM bank cases and local gates. CI matrices remain outstanding.
 
 ### Future value structs
 

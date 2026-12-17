@@ -135,7 +135,7 @@ fn incoming_targets<'a>(
                     };
                     let ty = &functions[id.index()].signature;
                     let key = (ty.params.as_slice(), &ty.result);
-                    if requested.contains(&key) && program.closure_entry(id).is_some() {
+                    if requested.contains(&key) {
                         sources.insert(site.dst);
                         predictions.offer((index, key, Origin::Value(site.dst)), id.index() as u32);
                     }

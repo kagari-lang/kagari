@@ -10,11 +10,7 @@ use kagari_exec::{
         ArrayBounds, CallArgs, Constructor, ConstructorKind, EnumOp, EnumPayload, FieldLayout,
         FieldShape, JitInstruction, JitSlot, TagStorage, Transfer,
     },
-    layout::{
-        StructLayout,
-        storage::{ArrayStorage, PackedEnums},
-        transport::ScalarGroup,
-    },
+    layout::{StructLayout, storage::ArrayStorage, transport::ScalarGroup},
 };
 use kagari_types::ty::TyKind;
 use std::collections::{HashMap, hash_map::Entry};
@@ -32,7 +28,7 @@ use crate::{
 pub(super) struct Layouts<'a> {
     owner: u32,
     module: &'a ModuleLayout,
-    packed_enums: &'a PackedEnums,
+    program: &'a VerifiedCompactProgram,
     structures: &'a [StructLayout],
     function: &'a CompactFunction,
     tuples: HashMap<u32, TailPlan>,
@@ -43,7 +39,7 @@ impl<'a> Layouts<'a> {
         let element = self.function.refs[receiver as usize]
             .array_element()
             .expect("verified array");
-        self.packed_enums.array(element)
+        self.program.packed_enums().array(element)
     }
 
     pub(super) fn new(
@@ -54,7 +50,7 @@ impl<'a> Layouts<'a> {
         Self {
             owner: owner.index() as u32,
             module: program.layout(owner),
-            packed_enums: program.packed_enums(),
+            program,
             structures: &program.program().modules[owner.index()].structures,
             function,
             tuples: HashMap::new(),
@@ -114,11 +110,15 @@ impl<'a> Layouts<'a> {
             }
             // Capture requires transitive retention checks even for an
             // outer carrier opaque to ordinary storage checks.
-            (Opcode::MakeClosure, Operands::MakeClosure { dst, target, .. }) => (
-                dst,
-                ConstructorKind::Closure(FunctionRef::new(target as usize)),
-                true,
-            ),
+            (Opcode::MakeClosure, Operands::MakeClosure { dst, target, .. }) => {
+                let id = FunctionRef::new(target as usize);
+                let kind = if self.program.closure_entry(id).is_some() {
+                    ConstructorKind::Closure(id)
+                } else {
+                    ConstructorKind::Named
+                };
+                (dst, kind, true)
+            }
             // Runtime owns the full construction, including storage checks.
             (Opcode::MakeArrayScalar, Operands::MakeArray { dst, .. }) => {
                 (dst, ConstructorKind::ScalarArray, true)
