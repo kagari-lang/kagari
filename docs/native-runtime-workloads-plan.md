@@ -10,7 +10,7 @@ required to begin shared work.
 | Study | Next action in the shared sequence |
 | --- | --- |
 | W1 | Reuse the build isolation and route checks. Refresh affected baselines on the measured product. |
-| W2 | Bound integer loops share one VM and JIT plan after installation. Keep the polled route for W4. |
+| W2 | Keep the installed VM and JIT loop proof through the [Route B cutover](#w2-route-b-integration). Keep the polled route for W4. |
 | W3 | Retain the existing heap decisions. Isolate Buffer wrappers at VL1. Repeat page and reservation measurements after VL3 and VL4. |
 | W4 | Compare cancellation on and off after the surviving-call and shared-effect controls. Keep required polls. |
 | W5 | Use the same escape and identity proofs as VL3. Keep one implementation in the existing shared optimizer. |
@@ -441,6 +441,27 @@ the same private loop. Standalone calls, escaped iterators, collection
 and custom cursors remain ordinary. Poll-enabled builds, async bodies
 and offline AOT retain the original protocol. Revisit the poll route
 in W4. Keep separate platform and CI acceptance open.
+
+### W2 Route B integration
+
+**Pending with [NA05-C](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters).**
+The installed plan above predates associated cursors. Its `next`
+recognition depends on an interface call and empty outgoing window.
+At protocol migration follow the verified direct receiver and result
+through ordinary argument staging. Reuse the selected implementation
+and dependency evidence, connected lifetimes and execution plan. Keep
+the original bounds evaluation, inclusive last step and poll rules.
+Never infer a counted loop solely from a concrete cursor type.
+
+Compare the same checked integer work with the installed plan enabled
+and bypassed. Include `for`, an explicit private pull loop, the cold
+branch and reused span, an escaping cursor and a changed provider.
+Require no return of eliminated cursor allocations, per-item wrappers
+or interface traffic on eligible paths. On failed proof, check the
+actual selected methods and their effects. Rerun unchanged DeltaBlue
+and the game control on matched builds. Preserve unrelated tick calls.
+Record polled, async and offline routes separately. General collection
+traversal stays under NA05-B/C. Do not add a W2 matcher per collection.
 
 ## W3. Reduce allocation and page churn
 

@@ -443,15 +443,21 @@ General VM inlining remains deferred after the guarded scalar choice.
 P0–P2 set priorities within NA05. VL and W identify the corresponding
 layout and workload steps.
 
-1. **P0 now.** Measure [surviving native calls](native-execution-architecture-design.md#na05-c-p0-native-call-protocol)
+1. **P0.** Measure [surviving native calls](native-execution-architecture-design.md#na05-c-p0-native-call-protocol)
    with summary substitution and region expansion independently disabled.
    Then close shared effect, alias and [installation proofs](native-execution-architecture-design.md#fixed-infrastructure-across-updates).
 2. **P1.** Deliver [VL1](#general-value-layout), proven integer iteration,
    then VL2 through actual calls. Evaluate [inline budgets](native-execution-architecture-design.md#na05-c-jit-inline-budget-allocation)
    only against the measured cost of the surviving route.
-3. **P2.** Eliminate temporary aggregates, then improve persistent
-   storage. Measure remaining allocation and GC costs before changing
-   the shared heap. Then address [resource limits and large programs](native-execution-architecture-design.md#na05-resource-limits-and-large-programs)
+3. **P2.** Correct [shared layout ownership](value-layout-design.md#layout-consistency-review-2026-12-17)
+   first. Record current cursor costs and generic instance growth.
+   [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
+   owns the proposed associated cursor protocol, dynamic collection
+   boundaries and typed adapters. Review public changes before cutover.
+   Migrate W2 with the protocol. Recheck non-inlined VL2 results, then
+   eliminate temporary aggregates under VL3 and improve surviving storage
+   under VL4. Measure remaining allocation and GC costs before changing
+   the shared heap. Then finish [resource limits and large programs](native-execution-architecture-design.md#na05-resource-limits-and-large-programs)
    under NA05-C/E. Check independent JIT budgets in NA07 and integrated
    scale and reload in NA09. Proposed capacities await measurement and
    review of the existing public limits.
@@ -3333,6 +3339,8 @@ and [layout acceptance criteria](value-layout-design.md#layout-acceptance-criter
 Address the [VL2 and VL4 findings](value-layout-design.md#layout-consistency-review-2026-12-17)
 before expanding grouped execution. Retain the three-word transport
 budget while separating it from logical derivation and storage.
+Revisit the remaining RangeCursor results under [Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
+before attributing interface calls or boxes to layout.
 
 **Active since 2026-12-16.** The [value layout design](value-layout-design.md)
 replaces the deferred enum proposal and owns VL1–VL4 for existing enums

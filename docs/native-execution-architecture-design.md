@@ -6508,7 +6508,7 @@ retained entry costs, platform checks and final scorecard remain open.
 | [Tiered JIT](#na05-p0-tiered-jit-publication) | Incremental publication and bounded scheduling implemented. Measured queue pressure, executable mappings and mixed execution separately. |
 | [NA05-A](#na05-a-nonallocating-enum-construction) | Isolated Host eligibility and added linked enum execution. Track the boxed control and JSON build sensitivity under E. |
 | [NA05-B](#na05-b-mir-value-and-loop-simplification) | Pruned proven dead edges before promotion. Added scalar reuse, comparison normalization, return reconstruction and loop controls. |
-| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). Next is VL4 persistent storage after [guarded arguments](native-runtime-workloads-plan.md#w5-guarded-direct-arguments-2026-12-17). |
+| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). Apply the shared layout correction and [Route B](#na05-c-concrete-iterator-types-through-adapters) before further cursor optimization. |
 | [NA05-D](#na05-d-guarded-vm-inlining) | Adopted guarded scalar choices. Defer general VM inlining. |
 | [NA05-E](#na05-e-workload-and-regression-acceptance) | Ran the checked screen. Adopted hash hit changes, retained string materialization and rejected the loop-only division filter. |
 
@@ -6586,14 +6586,18 @@ concurrent builds or tracing. Keep historical Windows results separate.
 6. **P1 — [expansion policy](#na05-c-jit-inline-budget-allocation).**
    Adopted ranked expansion at 256 after a fixed-128 comparison.
    Indistinguishable loops still depend on placement under pressure.
-7. **P2 — [VL3 then VL4](value-layout-design.md#delivery-sequence).**
+7. **P2 — shared layout, iteration and [VL3 then VL4](value-layout-design.md#delivery-sequence).**
    **Resume with the [layout consistency review](value-layout-design.md#layout-consistency-review-2026-12-17).**
    First separate logical derivation from transport policy and owner
    storage in the existing VL2 and VL4 implementations. Apply the
    [layout acceptance criteria](value-layout-design.md#layout-acceptance-criteria)
    before expanding grouped interface returns or adding more shapes.
-   Keep the surviving RangeCursor call as a diagnostic control.
-   After the shared correction, measure [ordinary struct fields](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
+   Capture the RangeCursor and collection controls and the instance,
+   type and size baseline from [resource accounting](#na05-resource-limits-and-large-programs).
+   Then migrate [Route B](#na05-c-concrete-iterator-types-through-adapters)
+   with W2 before tuning erased calls, adding collection fast paths or
+   expanding fusion. Recheck VL2 on surviving calls, then apply VL3.
+   Keep a genuinely dynamic control for interface work. Measure [ordinary struct fields](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
    that survive VL3. VL4 places natural-width scalars by descending
    alignment from the outset. Verify stable allocation charge under
    field permutations and check construction and access costs.
@@ -6651,8 +6655,8 @@ concurrent builds or tracing. Keep historical Windows results separate.
    scalar prefix cost on the pressure probe. [Homogeneous wide alternatives](value-layout-design.md#vl4-homogeneous-alternatives-and-rooted-storage-2026-12-17)
    meet the historical 1,024-item collection gates, −54.9% net
    requested bytes after a rooted sweep. Include slack after doubling
-   and warm-page reuse in P2. After the shared layout correction,
-   resolve the surviving interface path above and apply the layout
+   and warm-page reuse in P2. After Route B, separate residual dynamic
+   dispatch from direct result transport above and apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
 8. **P2 — remaining allocation and GC costs.** Recount necessary
    allocations, slow reservations, collections and retained bytes after
@@ -6661,8 +6665,11 @@ concurrent builds or tracing. Keep historical Windows results separate.
    before changing constructors. Keep W3's production settings until
    matched evidence justifies a change. W6 remains an NA07 study.
 9. **P2 — [resource limits and large programs](#na05-resource-limits-and-large-programs).**
-   Close shared admission and diagnostics under C, then check scale and
-   ordinary workloads under E. Keep the current layout correction first.
+   Reuse the pre-migration iterator counts from step 7. Close shared
+   admission and diagnostics under C, then check scale and ordinary
+   workloads under E. Full policy rollout is independent of basic
+   iterator dispatch. Resolve an actual capacity blocker at its owner
+   before increasing adapter depth or specializing more callbacks.
    Complete this work before large standard-library or project expansion.
 
 Run [NA06 regression checks](#na06-llvm-integration) on affected shared
@@ -8653,6 +8660,231 @@ Fixture formatting, structure, Rust formatting, workspace Clippy and
 diff checks passed locally. CI, other platforms and integrated
 scorecards remain open.
 
+##### NA05-C Concrete iterator types through adapters
+
+**Route B selected for design, 2026-12-17. Implementation pending.**
+Preserve the concrete cursor until an explicit dynamic boundary. Keep
+[MC01](compiler-mir-architecture-design.md)'s ordinary interface slots,
+concrete instance collection and independent executable validation.
+Do not restore `InterfaceViewRecord`, `InterfaceResultAdapter`, special
+result witnesses or collection-specific vtable logic. The [current
+iteration contract](spec/builtins.md#iteration-protocols) remains in force
+until the coordinated migration. Review the public changes below with
+the user before implementation. Use the [NA05 sequence](#na05-execution-order)
+and E controls throughout.
+
+**Why change the protocol first.** The inherent [Vec method](../library/std/std/collections/sequence/vec.kgr)
+returns `VecIter<T>`. A `for` over the same Vec obtains the interface
+declared by [Core](../library/core/core/iter.kgr). Even an explicit
+`values.iter().filter(p).map(f).sum()` loses the source type at each
+adapter and again at the terminal conversion. Monomorphization then
+sees the declared interface. Recovering an implementation requires a
+separate proof at every erased edge. A declared conversion alone cannot
+establish actual dispatch or allocation counts.
+
+**Protocol sketch and binding rules**
+
+```text
+trait Iterator {
+    type Item;
+    fn next(self) -> Option<Self::Item>;
+}
+
+trait Iterable {
+    type Item;
+    type Iter: Iterator<Item = Self::Item>;
+    fn iter(self) -> Self::Iter;
+}
+```
+
+| Source or bound | Cursor at the use | Required behavior |
+| --- | --- | --- |
+| `Vec<T>`, array, bounded range, VecDeque, HashMap, HashSet | Concrete implementation output | Resolve both selected methods for the exact application. Keep legal direct calls when expansion fails. |
+| `C: Iterable<Item = T>` | `C::Iter` until substitution | Prove the item equality from the declared bound. Normalize after choosing C. An implementation may itself choose an erased cursor. |
+| `Iterable<Item = T>` as a value | Unknown output | Reject and identify missing `Iter`, including through parents. Suggest a generic bound or an explicitly bound view. |
+| Fully bound `Iterable<Item = T, Iter = I>` | Exactly I | Admit only if the ordinary interface rules prove all outputs, bounds and parents. Dynamic `iter` can return a concrete I. Check `next` independently. |
+| `Iterator<Item = T>` as a value | Same interface and position | Preserve explicit identity `Iterable`, one ordinary dynamic pull and no extra wrapping on reuse. |
+| Dynamic List, Map, Set and mutable variants | Explicitly erased cursor | Keep ordinary `for`, lazy pulls and collection identity across upcasts to remaining parents. |
+
+**Dynamic collections before protocol cutover.** Validate this design
+against [whole-trait compatibility](spec/traits.md#interface-compatibility-rules)
+and coherence before changing the foundation. In [Std](../library/std/std/collections.kgr)
+remove the incompletely bound `Iterable` parent from List, Map and Set.
+Retain Index and mutable-to-readonly parents. Give each base interface
+an ordinary method provisionally named `dyn_iter` returning
+`Iterator<Item = T>` or `Iterator<Item = (K, V)>`. A concrete implementation
+obtains its cursor once and converts it at this declared return boundary.
+The distinct method name avoids competing with static `iter`.
+
+Implement `Iterable` explicitly for each applied collection interface
+value, including mutable views. Delegate to that slot. Prefer the
+applied Iterator interface itself as `Iter`. Verify it satisfies the
+associated bound through selection, substitution, source-free proof and
+execution. Existing [identity and upcast cases](../crates/kagari-compiler/tests/fixtures/language_foundation/erased-iterator-identity.kgr)
+exercise only part of this contract. Do not infer general interface
+self-conformance. If ordinary evidence cannot express the bound, evaluate
+a single Script forwarding cursor with private inner state and public
+type where required. Test identity iteration itself to prevent recursive
+wrapping. Measure the extra object and call and drop the wrapper if
+direct binding succeeds. No blanket `Iterable for C: List<T>`, which
+would overlap concrete implementations and erase their cursor.
+
+The proposed public tradeoff is explicit. A generic `C: List<T>` needing
+static traversal also requests `Iterable<Item = T>`. Code intentionally
+using dynamic traversal may call the erased method. The old upcast to
+partially bound Iterable disappears. Audit user subtraits, imports,
+qualified calls, collection formatting and comparison, existing overrides
+and public adapter type annotations. Agree on method names, bounds,
+override changes and migration diagnostics before switching the
+[collection contract](spec/collection-access.md). No silent rewrite of
+an incomplete interface to an erased one.
+
+**Coordinated cutover under C and W2**
+
+1. Update the [language role validator](../crates/kagari-types/src/language/iteration.rs)
+   and declaration checks for both outputs, exact projection ownership,
+   the Iterator bound and equal items. Check malformed and missing
+   bounds independently on external declarations. In [Sema](../crates/kagari-sema/src/typeck/body/iteration.rs)
+   reuse `select_operator` and `ResolvedIteration`. Preserve the receiver
+   from its checked expression, the selected Iterable application,
+   cursor result or projection, Item and matching Iterator application.
+   Reject missing or ambiguous evidence before lowering. Do not assume
+   every cursor is an interface in [foundation checks](../crates/kagari-sema/src/analysis/external/foundation.rs).
+2. Migrate the providers and consumers together. Keep array and range
+   cursor types publicly nameable with private state. Audit their public
+   bounds, including the private RangeStep dependency. Change the
+   [range helper](../library/core/core/ops.kgr) as well as its callers.
+   Include both bounded ranges, arrays, Std collections, [Alloc string
+   cursors](../library/core/alloc/string.kgr), custom and Native providers,
+   defaults, examples and fixtures. Cursor identity implementations
+   return the same cursor. Keep standalone `Iterator` implementations
+   legal without `Iterable`. Review visibility without exposing private
+   construction, mutation or new range semantics. Update the owning
+   builtins, traits and collection specifications with the approved
+   protocol. Keep each buildable checkpoint consistent across providers,
+   lowering, verifier and installed products.
+3. Substitute and normalize `C::Iter` and its item during existing
+   concrete demand collection. Deduplicate the two method applications,
+   their dependencies, adapter bodies and retained demands by exact
+   identity. Use [ordinary lowering](../crates/kagari-compiler/src/source/lower/stmt.rs)
+   and [method selection](../crates/kagari-compiler/src/source/lower/expr/operators.rs).
+   Evaluate the source once, call the selected `iter` once, then pull,
+   match and bind. Preserve continue, break, return and cleanup edges.
+   Direct calls still select current implementations. An erased input
+   retains the ordinary checked interface route. No new opcode, KBC hint
+   or backend trait search. Rebuild affected foundation products and
+   invalidate stale caches. Reject incompatible live protocol changes.
+4. Migrate [W2](native-runtime-workloads-plan.md#w2-remove-integer-iteration-overhead-at-the-source)
+   in this same checkpoint. The [installed loop planner](../crates/kagari-bytecode/src/verify/iteration.rs)
+   currently requires `CallInterface` and a method slot for `next`.
+   Derive the actual direct receiver, staged arguments, result and
+   target from the new verified operands. Feed the existing lifetime,
+   loop and [installation proofs](#fixed-infrastructure-across-updates).
+   A direct call alone proves neither a unit step nor a stable body.
+   Preserve a legal protocol loop on any failed proof. Retain interface
+   recognition only for independently justified live dynamic cases.
+   Never reinsert erasure to satisfy the old matcher. Recheck retained
+   and new callers with the real installed methods and dependencies.
+
+**Adapters and terminals after direct pulls.** Move `filter`, `take`,
+`skip` and `enumerate` to the static `IteratorExt` alongside `map`,
+`filter_map`, `zip` and `chain`. Results containing Self would break
+dynamic compatibility on Iterator. Keep eligible non-generic reductions
+and ordinary default dispatch there. Preserve access to extensions on
+applied Iterator values. Validate method lookup and override diagnostics.
+
+- Use `FilterIterator<I>`, `MapIterator<I, U>` and analogous shapes
+  with `source: I` and `I: Iterator`. A Vec chain now retains
+  `MapIterator<FilterIterator<VecIter<i32>>, i32>`. Store both cursor
+  types independently in Zip and Chain, including `R::Iter` for the
+  right input. Chain requires equal items. Acquire the right cursor
+  exactly once at construction. Never pull either side during setup.
+- Keep `fold` and the default `for_each` consuming the current cursor.
+  For `collect`, `sum` and `product`, preserve existing generic
+  FromIterator, Sum and Product inputs. First evaluate a private Core
+  `Current<I>` implementing `Iterable` with `Iter = I`. Its `iter`
+  returns the stored I unchanged on every request. Calling the user's
+  own `I.iter()` could restart a partially consumed iterator or run a
+  side effect. Test a cursor implementing only Iterator, one whose
+  Iterable starts over and a destination requesting two traversals.
+  Check generic visibility and reentry. Measure any temporary wrapper
+  with expansion disabled and eliminate private instances under VL3.
+  Keep the current explicit interface handoff as a measured control
+  until the replacement preserves progress without a new allocation
+  slope. Remove the redundant handoff at cutover.
+- Keep function-typed callbacks first. A [callable bound](spec/traits.md#unified-callable-protocol)
+  alone cannot distinguish two closures sharing a signature. Use existing
+  exact-target and capture proofs independently of cursor selection.
+  Created closures retain their selected bodies and environments. Inner
+  ordinary calls still select current bodies. Unknown callbacks stay
+  indirect without erasing the source. Consider distinct closure types
+  or generic callback fields only after measuring residual calls and
+  instance growth under [resource accounting](#na05-resource-limits-and-large-programs).
+  New closure semantics require a separate product decision.
+
+**Optimization order and evidence**
+
+- Establish direct pulls before inlining. Recheck VL1/VL2 for surviving
+  Option and tuple results including managed fallback. Under B/C and VL3
+  simplify known matches, scalar-replace private cursors, captures and
+  adapters, then inspect induction, invariant length and bounds checks.
+  Fuse only when the same observable pulls and callbacks survive. A
+  read-only view cannot exclude mutation through an alias. Preserve
+  Vec revision checks on the next pull, even after the last item, unless
+  effects exclude modification. VL4 sizes escaping objects afterwards.
+  Reassess W2 and existing specializations against the general path.
+  Remove redundant mechanisms only after matching safety and work.
+- Preserve [shared progress](spec/builtins.md#iteration-protocols) across
+  aliases, reentry and suspension. Check consumption before a callback
+  trap, resumable sources after None, no pull for take(0), short-circuit
+  without an extra pull, Zip's left-first consumption and Chain's permanent
+  switch. Include custom effects, overflow, fault locations, cancellation,
+  GC roots and cleanup. Retain W2's empty, reversed, inclusive maximum,
+  reused range, ordered endpoint faults and changed-successor controls.
+- **NA05-E.** Compare an equivalent hand loop, direct and generic Vec,
+  array, Range, HashMap, alternating dynamic collection implementations,
+  explicit Iterator, custom cursors and shallow and deep filter/map
+  chains. Reuse [vec_iter and vec_each](../benchmarks/suites/matched/micro_ops/abstraction.kgr)
+  and [revision_iterator](../benchmarks/examples/runtime_storage/revisions.kgr)
+  with its growth control. Include [Std comparison](../library/std/std/collections/comparison.kgr)
+  across two collection implementations for dynamic traversal. Keep
+  unchanged DeltaBlue for W2. The historical counted prototype and later installed W2
+  results cannot establish Route B gains. Rebuild matched source for the
+  protocol change. Compare configurations on identical stripped products
+  within each revision. Run normal, substitution off, expansion off and
+  both off. Separate W2-enabled and ordinary protocol execution.
+- Trace source → MIR → Compact → NativeSsa → backend IR → machine code.
+  On statically resolved edges require no unnecessary interface creation,
+  lookup or dispatch and no unrelated Runtime detour when inlining misses.
+  Assert actual direct, interface, closure and Runtime counts separately.
+  Keep an explicitly erased and escaping control beside the historical
+  [u64 cursor](value-layout-design.md#vl4-full-width-fields-and-managed-returns-2026-12-17)
+  with 10,003 interface crossings and 10,001 boxed returns. At 10,000,
+  the [cursor fixture](../benchmarks/tests/fixtures/jit-history.kgr)
+  yields 10,001 values through the inclusive maximum and observes None
+  twice. Preserve the second observation and checksum 50,005,000.
+  Attribute remaining boxes to their actual producer. Require no per-item wrapper
+  growth on eligible private paths. Count pulls, field reads, checks,
+  objects, rooted bytes and emitted instructions independently of timings.
+- Measure generic instances, projection depth, compile and load time,
+  peak memory, KBC and machine bytes at increasing chain depth and tenfold
+  module and callback diversity. Include same-signature callbacks and
+  cold implementations. No budget increases to mask repeated work.
+  Check source and stripped VM, KBC dependencies, KAPP, actual Cranelift
+  and affected LLVM paths under NA06. Use matched hand CLIF for surviving
+  calls and optimized loops under NA07. Recheck suspended cursors under
+  NA08 and integrated reload and scale under NA09. Apply the [scorecard](#scorecard)
+  and [layout gates](value-layout-design.md#measurement-gates) unchanged.
+
+**Reference and boundary.** Rust 1.90 [IntoIterator](https://github.com/rust-lang/rust/blob/1.90.0/library/core/src/iter/traits/collect.rs#L283-L292)
+retains the associated cursor. Its [for_each](https://github.com/rust-lang/rust/blob/1.90.0/library/core/src/iter/traits/iterator.rs#L797-L806)
+uses fold, and [Map](https://github.com/rust-lang/rust/blob/1.90.0/library/core/src/iter/adapters/map.rs#L117-L122)
+and [Filter](https://github.com/rust-lang/rust/blob/1.90.0/library/core/src/iter/adapters/filter.rs#L141-L146)
+compose callbacks into the upstream fold. Kagari uses shared mutable
+objects, whole-trait compatibility and live replacement. Start with
+the existing pull loop. Reconsider fold specialization only if measured
+residual work justifies it and progress, overrides and traps agree.
+
 ##### NA05-C JIT inline budget allocation
 
 **Decision, 2026-12-17.** Adopt ranked selection and 256 growth units
@@ -9404,6 +9636,10 @@ allocation, root publication or code installation.
 
 - The [NA05 interpreter evidence](#na05-shared-optimization-and-interpreter-acceptance)
   holds with JIT off on the integrated product.
+- [Route B](#na05-c-concrete-iterator-types-through-adapters) preserves
+  static calls without inlining, explicit dynamic traversal and shared
+  cursor progress through reload. Recheck [W2](native-runtime-workloads-plan.md#w2-route-b-integration)
+  and report instance growth and residual allocation separately.
 - [Resource admission and scale](#na05-resource-limits-and-large-programs)
   hold across KBC, KAPP, retained updates and optional JIT exhaustion.
   Report million-line measurements separately from prospective capacities.

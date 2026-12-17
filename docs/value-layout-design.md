@@ -448,8 +448,11 @@ No VL step has passed production acceptance. Follow the [single-machine
 execution order](native-execution-architecture-design.md#na05-execution-order).
 Close the surviving-call and shared binding controls before VL1. Check
 integer iteration after VL1 and before VL2. Reuse the no-inlining
-controls to validate VL2 before tuning expansion. Then run VL3 with
-the W5 escape controls and VL4 before reassessing heap costs.
+controls to validate VL2 before tuning expansion. At NA05-C P2, finish
+the shared layout correction first. Recheck W2 during the [Route B
+protocol migration](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters).
+Then verify VL2 across surviving direct and erased pulls before applying
+VL3 with W5 and sizing the remaining objects in VL4.
 
 Keep layout eligibility, executable transport and temporary elimination
 separate. A missing binding proof keeps the fallback. A missing analysis
@@ -1251,6 +1254,12 @@ NA08. CI and integrated resource gates remain open.
 
 ### VL3. Eliminate temporary aggregates
 
+- For [typed iterator chains](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters),
+  distinguish the cursor, each adapter, a terminal handoff, captures and
+  per-pull Option or tuple results. Count each independently. Verify
+  that private state disappears without losing observable progress or
+  removing required revision checks. Retain an escaped cursor and a
+  shared alias as controls. VL4 handles only surviving storage.
 - Preserve component facts in MIR, verified Compact and native SSA.
   Reuse NA05-B/C effects, expansion, escape and scalar replacement.
   Simplify construction followed by a known match, propagate through
@@ -3012,6 +3021,10 @@ The cursor **misses** the boxed-path time gate. It still crosses
 Runtime 10,003 times at CallInterface and boxes 10,001 successful
 returns. Making field reads faster cannot cure that cost. Keep this
 control for the surviving interface and result transport review.
+After [Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters),
+compare a typed cursor with an explicitly erased one on the same pulls,
+without counted-loop substitution. Keep the original time gate and
+separate removed dispatch from boxes saved by result transport.
 At tenfold scale only the true owner count, physical field bytes and
 remaining boundary conversions should grow. Keep one declared storage
 rule and one complete-window proof, independent of the number of targets.
