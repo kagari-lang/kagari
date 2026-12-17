@@ -215,6 +215,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
             .replace("val entry = pair;", "val data = [pair]; val entry = data[0];")
             .replace("    answer\n", "    val results = [answer]; results[0]\n")
             .replace("Ok(entry[0])", "Ok(entry[0] + 5i64)")
+            .replace("val snapshot = point;", "val history = [point, point]; val snapshot = history[index];")
             .replace("self.total += delta;", "self.saved = reading; self.total += delta + 100i64;")
             .replace("match reading {", "match self.saved {")
             .replace("tracker(10i64)", "tracker(20i64)")
@@ -405,6 +406,17 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         let mut old = program.runtime(Default::default());
         assert_eq!(old.call(retained, (true,)).unwrap(), i64::MAX);
         assert_eq!(old.call(prior, (true,)).unwrap(), 19);
+        // These distinct closures share one mutable triple after the
+        // factory exits. The successor forces a managed read in just
+        // one sibling, so both new closures must agree on that layout.
+        let write_point = program.bind::<(i64,), i64>("record_point").unwrap();
+        let last_point = program.bind::<(u64,), i64>("last_point").unwrap();
+        let mut captured = program.runtime(RuntimeLimits {
+            max_heap_bytes: 4096,
+            ..Default::default()
+        });
+        assert_eq!(captured.call(last_point, (0,)).unwrap(), -1);
+        assert_eq!(captured.call(write_point, (i64::MIN,)).unwrap(), 0);
         let sample = program.bind::<(f64,), f64>("sample").unwrap();
         assert_eq!(old.call(sample, (8.0,)).unwrap(), -9.0);
         let receive = program.bind::<(i64,), i64>("retained_packet").unwrap();
@@ -458,6 +470,13 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         // The first resume keeps +100, but the new managed helper adds 5.
         publish(&boxed, 100 + 17 + 7 + 5 + 1);
         assert_eq!(record(), 130);
+        let pressure = "history".repeat(128);
+        for _ in 0..8 {
+            drop(captured.root_string(&pressure, &cancel).unwrap());
+        }
+        assert_eq!(captured.call(write_point, (i64::MAX,)).unwrap(), i64::MIN);
+        assert_eq!(captured.call(last_point, (0,)).unwrap(), i64::MAX);
+        assert_eq!(captured.call(last_point, (1,)).unwrap(), i64::MIN);
         assert_eq!(
             exact.call(tracked, (7,)).unwrap_err().kind(),
             RuntimeErrorKind::ResourceLimitExceeded
@@ -494,10 +513,15 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(middle.call(sample, (7.0,)).unwrap(), 7.0);
         assert_eq!(middle.call(receive, (103,)).unwrap(), 103);
         assert_eq!(middle.call(report, (2,)).unwrap(), 7);
+        assert_eq!(middle.call(write_point, (17,)).unwrap(), 0);
+        assert_eq!(middle.call(write_point, (-8,)).unwrap(), 17);
+        assert_eq!(middle.call(last_point, (1,)).unwrap(), 17);
         assert_eq!(middle.call(branch, (i64::MAX,)).unwrap(), i64::MAX);
         // The second keeps +200 and now enters the grouped helper.
         publish(&single, 200 + 17 + 7 + 1);
         assert_eq!(record(), 125);
+        assert_eq!(middle.call(last_point, (0,)).unwrap(), -8);
+        assert_eq!(captured.call(last_point, (1,)).unwrap(), i64::MIN);
         assert_eq!(exact.call(tracked, (7,)).unwrap(), 20);
         for n in 1..6 {
             assert_eq!(replacement.call(tracked, (-n,)).unwrap(), 23 - n);

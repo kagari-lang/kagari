@@ -138,6 +138,25 @@ impl Frame {
             };
             let op = &mut flow.operands.operations[i];
             let action = match code[i].operands {
+                Operands::Ab { b, .. }
+                    if matches!(
+                        code[i].opcode,
+                        Opcode::MakeCellRef | Opcode::ReadCellRef | Opcode::WriteCellRef
+                    ) =>
+                {
+                    match code[i].opcode {
+                        Opcode::MakeCellRef => op.reads[0] = None,
+                        Opcode::ReadCellRef => op.write = None,
+                        Opcode::WriteCellRef => op.reads[1] = None,
+                        _ => unreachable!(),
+                    }
+                    Action::Cell {
+                        home: home(b),
+                        width: self.shapes[b as usize]
+                            .expect("verified cell payload")
+                            .width() as u16,
+                    }
+                }
                 Operands::MakeArray {
                     base: start, count, ..
                 } => {

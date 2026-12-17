@@ -607,9 +607,25 @@ impl GcHeap {
         index: usize,
         bits: u64,
     ) -> Result<(), GcError> {
+        // SAFETY: the word is local and the caller establishes liveness.
+        unsafe { self.set_scalars(parent, index, slice::from_ref(&bits)) }
+    }
+
+    /// Validate the whole scalar span before committing any component.
+    ///
+    /// # Safety
+    /// The parent must satisfy `set_scalar`'s lifetime contract. The input
+    /// words must be disjoint from the destination and match its layout.
+    #[inline]
+    pub(super) unsafe fn set_scalars(
+        &mut self,
+        parent: GcSlot,
+        index: usize,
+        words: &[u64],
+    ) -> Result<(), GcError> {
         let ptr = parent.ptr().ok_or(GcError::InvalidSlot)?;
         // SAFETY: the caller established liveness and the borrow excludes GC.
-        unsafe { ptr.set_scalar(index, bits) }
+        unsafe { ptr.set_scalars(index, words) }
     }
 
     /// Register an external root for an internal reference.

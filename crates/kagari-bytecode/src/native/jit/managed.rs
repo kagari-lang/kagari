@@ -143,13 +143,13 @@ impl<'a> Layouts<'a> {
             unreachable!("verified array lanes")
         };
         let storage = self.array_storage(a);
-        let pair = [home, home + 1];
+        let pair = ScalarGroup::Two([home, home + 1]);
         if op.opcode == Opcode::ArrayRepeatRef {
             return JitInstruction::ArrayRepeat {
                 pc: op.start_pc,
                 dst: a,
                 storage,
-                value: JitSlot::Group(ScalarGroup::Two(pair), None),
+                value: JitSlot::Group(pair, None),
                 count: c,
             };
         }
@@ -160,8 +160,8 @@ impl<'a> Layouts<'a> {
             index: b,
             storage,
             transfer: match op.opcode {
-                Opcode::ArrayGetRef => Transfer::ReadWide(pair),
-                Opcode::ArraySetRef => Transfer::WriteWide(pair),
+                Opcode::ArrayGetRef => Transfer::ReadGroup(pair),
+                Opcode::ArraySetRef => Transfer::WriteGroup(pair),
                 _ => unreachable!("verified wide transfer"),
             },
         }

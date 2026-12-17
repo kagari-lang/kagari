@@ -8,13 +8,13 @@ use crate::{
         groups::{Action, Groups},
         operands::{Outgoing, Slot},
     },
-    word::Operands,
+    word::{Opcode, Operands},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::representation::{SlotType, ValueType, builtin_representation},
-    jit::{EnumOp, JitInstruction, JitSlot},
-    layout::transport::GroupLayout,
+    jit::{EnumOp, FieldLayout, FieldShape, JitInstruction, JitSlot, Transfer},
+    layout::transport::{GroupLayout, ScalarGroup},
 };
 use kagari_types::scalar::BuiltinType;
 
@@ -111,6 +111,42 @@ impl Projection<'_> {
             block.push(op);
         };
         match action {
+            Action::Cell { home, width } => {
+                let inst = self.code[index];
+                let Operands::Ab { a: receiver, .. } = inst.operands else {
+                    unreachable!("verified cell operation")
+                };
+                let words = match width {
+                    2 => ScalarGroup::Two([home, home + 1]),
+                    3 => ScalarGroup::Three([home, home + 1, home + 2]),
+                    _ => unreachable!("verified scalar group width"),
+                };
+                if inst.opcode == Opcode::MakeCellRef {
+                    emit(JitInstruction::Effect {
+                        pc: pc as u32,
+                        inputs: [JitSlot::Group(words, None), JitSlot::Empty, JitSlot::Empty],
+                        output: JitSlot::Root(receiver),
+                    });
+                } else {
+                    let transfer = match inst.opcode {
+                        Opcode::ReadCellRef => Transfer::ReadGroup(words),
+                        Opcode::WriteCellRef => Transfer::WriteGroup(words),
+                        _ => unreachable!("verified cell transfer"),
+                    };
+                    emit(JitInstruction::Field {
+                        pc,
+                        receiver,
+                        layout: FieldLayout {
+                            refs: 0,
+                            scalars: width,
+                            ordinal: 0,
+                            shape: FieldShape::Cell,
+                        },
+                        transfer,
+                        prior: None,
+                    });
+                }
+            }
             Action::Make {
                 dst,
                 tag,

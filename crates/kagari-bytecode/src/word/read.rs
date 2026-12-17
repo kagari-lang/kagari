@@ -371,6 +371,8 @@ pub enum Dispatch {
     ManagedDirect,
     /// A sealed Buffer method with a two-word element and a rooted receiver.
     GroupBuffer,
+    /// Cell A owns C scalar words transferred from or to the window at B.
+    GroupCell,
 }
 
 const _: () = assert!(size_of::<Dispatch>() == 1);
@@ -419,7 +421,7 @@ impl PreparedInstruction {
         match self.dispatch {
             Dispatch::Word(op) => op,
             Dispatch::GroupBuffer => Opcode::CallNative,
-            Dispatch::GroupArray => self.original_opcode(),
+            Dispatch::GroupArray | Dispatch::GroupCell => self.original_opcode(),
             Dispatch::GroupArrayGet => Opcode::ArrayGetRef,
             Dispatch::GroupArraySet => Opcode::ArraySetRef,
             Dispatch::InlineCall

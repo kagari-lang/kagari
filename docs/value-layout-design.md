@@ -2260,6 +2260,92 @@ passed on VM and JIT with and without cancellation. Collection and
 map DTOs, alias and quota tests, two LLVM bank checks, 149 work
 routes and repository gates passed locally. CI matrices remain open.
 
+#### VL4. Shared mutable captures (2026-12-17)
+
+A callback first reads the previous timestamp, then assigns Some(now).
+At 1775a22c5 the cell has identity, yet the timestamp had to acquire
+another heap object for each write. A read manufactured a root and a
+write required the parkability helper. This kept all 10,000 calls on
+the outer path even though the payload holds no references.
+
+Go 1.25.0 [escape analysis](https://github.com/golang/go/blob/go1.25.0/src/cmd/compile/internal/escape/escape.go#L237-L261)
+selects a copy for unaddressed, unmodified captures up to 128 bytes.
+[Closure lowering](https://github.com/golang/go/blob/go1.25.0/src/cmd/compile/internal/walk/closure.go#L134-L151)
+passes the address otherwise. Keep Kagari's existing distinction
+between copied values and shared cells. The type and carrier are
+already verified. The new decision concerns the cell's contents and
+must survive an old generated body, GC and unrelated publication.
+Use the existing word bound and bank budget. No copy threshold.
+
+- [Cell analysis](../crates/kagari-bytecode/src/verify/groups/cells.rs)
+  joins payload lifetimes across root copies, reaching stages and
+  generated capture inputs. All constructors, reads and writes must
+  agree before assigning a scalar group. Keep the Cell root, its
+  identity, and one closure edge per capture. Unknown staging,
+  unproved uses, mixed payloads and escapes to a managed owner keep
+  the connected cell managed. Ports that can acquire an independent
+  managed view conservatively keep a shared payload managed too.
+  Unrelated cells have separate lifetimes. Analysis runs on the
+  installed product and leaves no type cache on the heap.
+- The interpreter uses the same leaf and checked whole-tail write for
+  one to three words. Validate the entire span before the first store.
+  The GC never scans a grouped tail. Debugger rules for opaque cells
+  are unchanged. Native SSA names every scalar independently in one
+  transfer. This also replaces the array-only pair on indexed access.
+  Keep the entire group at one PC, validate consecutive homes and
+  charge each physical access in deferred regions. A first attempt
+  published three separate inputs and exceeded the callback's two
+  disjoint ranges. One complete group uses one range. LLVM now uses
+  the same input contract for a repeated element.
+- Two closures keep a mutable triple alive after the factory returns.
+  The successor forces a dynamic array lookup in one sibling. Old
+  and new siblings observe their respective histories across collection
+  and a further publication. Both VM and JIT passed with and without
+  cancellation. The heap test checks no partial store on overrun.
+  LLVM 22.1.8 exercised a linked leaf on initialized None then Some(-19)
+  and verified the new pair each time. The wide array test, existing
+  scalar alias and tiered closure regressions passed too.
+
+**Evidence.** Same M1 Max, profile, flags and four-pair protocol as
+the preceding receiver run. Baseline worker predates only the retained
+suffix fix in that revision. Neither workload publishes an update.
+Compile [jit-cell.kgr](../benchmarks/tests/fixtures/jit-cell.kgr)
+once (7,792 B stripped). Run `jit-calls PATH running 10000 49995000`
+and `jit-calls PATH gaps 10000 169983`. The latter returns a callback,
+alternates two aliases and differences 64-bit timestamps. Use 4 KiB
+for stress and the usual independent substitution switches for off.
+
+| Probe | Normal | Small heap | Normal off |
+| --- | --- | --- | --- |
+| running JIT | .0078 (.0076–.0079) | .0080 (.0078–.0082) | .0134 (.0133–.0136) |
+| running VM | .775 (.771–.778) | .778 (.777–.779) | — |
+| gaps JIT | .0174 (.0173–.0174) | .0175 (.0175–.0176) | .0207 (.0203–.0209) |
+| gaps VM | .819 (.815–.824) | .815 (.815–.816) | — |
+
+Running JIT medians in µs were 958/982/960/958 to 7.58/7.43/7.58/7.41.
+Median worst sample fell 963→7.77. Objects fell 10,002→2 and requested
+bytes 160,032→48. Small-heap cycles fell 40→0 and scanned edges 80→0.
+The only warmed helper makes the cell. Off retains 10,000 private
+calls and one additional factory in gaps. On retains only the factory.
+The ARM64 leaf loads two words at +8/+16, writes both, selects on
+the old ordinal and returns without spilling. Against
+[hand CLIF](../benchmarks/examples/raw_cranelift/cell.rs)
+`speed --cell --latch` after a two-order level screen, off took
+12.86/12.61/12.83/12.62 vs 11.09/11.10/10.91/10.97 µs, 1.155×
+(1.137–1.176). The hand stack owners exclude managed setup. Both
+commit the new state before checked accumulation. The scalar
+[closure control](../benchmarks/suites/matched/micro_ops/dynamic.kgr)
+with a dynamic 10,000 count took 1.001 on and off, 1.017 VM.
+
+Source compile took 190.5→192.6 ms, verification 4.94→4.95 ms,
+VM setup .897→.892 ms and RSS 45.86→47.06 MiB. Expanded JIT planning
+rose 28.8→37.3 µs and backend 2.65→2.99 ms. Inclusive setup rose
+3.64→3.99 ms (gaps 3.58→3.92), image text fell 4,420→3,744 B.
+The newly available expansions add native preparation. Off the backend
+took 2.61→2.63 ms. Keep cold compilation under review on larger images.
+All 153 work routes passed, with the four cell routes repeated after
+grouping publication inputs. Local gates passed. CI matrices remain.
+
 ### Future value structs
 
 VL5 is a deferred language decision after NA09. A user-defined value

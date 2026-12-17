@@ -4,7 +4,10 @@ use super::Function;
 use crate::{invalid, plan::Convention};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError};
-use kagari_exec::jit::{CallArgs, Home, JitBanks, JitSlot};
+use kagari_exec::{
+    jit::{CallArgs, Home, JitBanks, JitSlot},
+    layout::transport::ScalarGroup,
+};
 use std::{fmt::Write, mem::offset_of};
 
 impl Function<'_> {
@@ -109,17 +112,22 @@ impl Function<'_> {
         inputs: &[JitSlot],
         output: JitSlot,
     ) -> Result<(), BackendCompileError> {
-        if inputs
-            .iter()
-            .chain([&output])
-            .any(|slot| matches!(slot, JitSlot::Group(..)))
-        {
-            return Err(invalid("unexpected grouped effect operand"));
+        if matches!(output, JitSlot::Group(..)) {
+            return Err(invalid("unexpected grouped effect result"));
         }
         for (i, &slot) in inputs.iter().enumerate() {
-            if let JitSlot::Scalar(id) = slot {
+            let words = match slot {
+                JitSlot::Empty | JitSlot::Root(_) => continue,
+                JitSlot::Scalar(id) => ScalarGroup::One([id]),
+                JitSlot::Group(ids, None) => {
+                    self.group_types(ids)?;
+                    ids
+                }
+                JitSlot::Group(_, Some(_)) => return Err(invalid("unexpected mixed effect input")),
+            };
+            for (lane, &id) in words.as_slice().iter().enumerate() {
                 let home = self.scalar_home(id)?;
-                let value = self.pack(id, &format!("%input{pc}_{i}"))?;
+                let value = self.pack(id, &format!("%input{pc}_{i}_{lane}"))?;
                 let n = self.bank(offset_of!(JitBanks, scalars));
                 writeln!(
                     self.ir,

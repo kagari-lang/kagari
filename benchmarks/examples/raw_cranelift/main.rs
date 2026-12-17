@@ -1,5 +1,6 @@
 //! Direct host JIT controls for matched and micro workloads.
 //! No Kagari compiler or runtime calls. Times include the call and local setup.
+mod cell;
 mod choice;
 mod dynamic;
 mod groups;
@@ -196,6 +197,7 @@ enum Kernels {
     Sites,
     Increment,
     Pressure,
+    Cell,
     Choice,
     Dynamic,
     Terrain(TerrainMode),
@@ -266,6 +268,9 @@ fn compile<const LATCH: bool>(
             ids.insert(workload.case().0, groups::define(module, workload));
         }
         Kernels::Pressure => pressure::define::<LATCH>(module, &mut ids),
+        Kernels::Cell => {
+            ids.insert(cell::CASE.0, cell::define::<LATCH>(module));
+        }
         Kernels::Choice => choice::define::<LATCH>(module, &mut ids),
         Kernels::Dynamic => dynamic::define::<LATCH>(module, &mut ids),
         Kernels::Terrain(mode) => {
@@ -434,7 +439,7 @@ fn oracle(name: &str, n: i32) -> i32 {
         "joined" => return 7 + (n / 2) * 11 + (n & 1) * 6,
         "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
         "integer_ranges" | "filtered" | "pair_identity" | "wide_pairs" | "wide_buffer"
-        | "mixed" => {
+        | "mixed" | "running" => {
             return (0..n).sum();
         }
         "nested_option" | "flow" => return (0..n as u64).sum::<u64>() as i32,
@@ -640,6 +645,7 @@ fn main() {
             "--ranges" => Kernels::Ranges,
             "--increment" => Kernels::Increment,
             "--pressure" => Kernels::Pressure,
+            "--cell" => Kernels::Cell,
             "--choice" => Kernels::Choice,
             "--dynamic" => Kernels::Dynamic,
             "--terrain" => Kernels::Terrain(TerrainMode::Called),
@@ -705,12 +711,14 @@ fn main() {
             );
             vec![mode.case()]
         }
-        Kernels::Choice | Kernels::Dynamic => {
+        Kernels::Cell | Kernels::Choice | Kernels::Dynamic => {
             assert!(
                 overflow_checks && usize::BITS == 64 && cfg!(target_endian = "little"),
                 "checked little-endian 64-bit closure control"
             );
-            if group == Kernels::Dynamic {
+            if group == Kernels::Cell {
+                vec![cell::CASE]
+            } else if group == Kernels::Dynamic {
                 vec![dynamic::CASE]
             } else {
                 choice::CASES.to_vec()
@@ -781,6 +789,11 @@ fn main() {
                 let entry: unsafe extern "C" fn(i32, *mut Cell, *mut Cell) -> i32 =
                     unsafe { mem::transmute(ptr) };
                 joined::run(check, entry);
+            }
+            "running" => {
+                let entry: unsafe extern "C" fn(i32, *const *mut Wrapper) -> i32 =
+                    unsafe { mem::transmute(ptr) };
+                cell::run(check, entry);
             }
             "choice_local" | "choice_relay" => {
                 let entry: unsafe extern "C" fn(i32, i32, *const *mut Cell) -> i32 =

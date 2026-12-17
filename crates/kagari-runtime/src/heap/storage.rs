@@ -770,7 +770,8 @@ impl GcPtr {
         unsafe { slice::from_raw_parts(self.at(offset), count) }
     }
 
-    pub(super) unsafe fn set_scalar(self, index: usize, bits: u64) -> Result<(), GcError> {
+    #[inline]
+    pub(super) unsafe fn set_scalars(self, index: usize, words: &[u64]) -> Result<(), GcError> {
         // SAFETY: the initialized header is live, including for shared literals.
         let header = unsafe { &*self.0.as_ptr() };
         if header.gc_color & (GC_IMMORTAL | TUPLE_VALUE) != 0
@@ -787,11 +788,16 @@ impl GcPtr {
         }
         // SAFETY: for remaining objects the caller owns the live scalar tail.
         let (offset, count) = unsafe { self.scalar_shape() };
-        if index >= count {
+        if index >= count || words.len() > count - index {
             return Err(GcError::InvalidIndex);
         }
-        // SAFETY: index is inside the checked, aligned scalar tail.
-        unsafe { self.at::<u64>(offset).add(index).write(bits) };
+        // SAFETY: the complete range lies inside the aligned scalar tail.
+        // The input comes from separate storage owned by the caller.
+        unsafe {
+            self.at::<u64>(offset)
+                .add(index)
+                .copy_from_nonoverlapping(words.as_ptr(), words.len())
+        };
         Ok(())
     }
 

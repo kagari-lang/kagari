@@ -438,10 +438,10 @@ impl JitInstruction {
                 ..
             }
             | Self::Array { transfer, .. } => match transfer {
-                Transfer::ReadRoot(_) | Transfer::ReadScalar(_) | Transfer::ReadWide(_) => {
+                Transfer::ReadRoot(_) | Transfer::ReadScalar(_) | Transfer::ReadGroup(_) => {
                     NativeEffect::Local
                 }
-                Transfer::WriteRoot(_) | Transfer::WriteScalar(_) | Transfer::WriteWide(_) => {
+                Transfer::WriteRoot(_) | Transfer::WriteScalar(_) | Transfer::WriteGroup(_) => {
                     NativeEffect::Store
                 }
             },
@@ -780,8 +780,13 @@ impl FieldLayout {
     /// Physical word after the header. References precede scalars.
     /// Variant receivers still need the active discriminator check.
     pub fn word(self, transfer: Transfer) -> Option<i32> {
-        if matches!(transfer, Transfer::ReadWide(_) | Transfer::WriteWide(_)) {
-            return None;
+        if let Transfer::ReadGroup(words) | Transfer::WriteGroup(words) = transfer {
+            return (self.shape == FieldShape::Cell
+                && self.refs == 0
+                && self.ordinal == 0
+                && words.width() >= 2
+                && words.width() == usize::from(self.scalars))
+            .then_some(0);
         }
         let reference = transfer.is_root();
         let (start, count) = if reference {
@@ -905,9 +910,9 @@ pub enum TagStorage {
 pub enum Transfer {
     ReadScalar(u32),
     ReadRoot(u32),
-    /// Array-only transfer of an ordinal and a full-width integer.
-    ReadWide([u32; 2]),
-    WriteWide([u32; 2]),
+    /// Ordered scalar words of one value. The whole access has one PC.
+    ReadGroup(ScalarGroup<u32>),
+    WriteGroup(ScalarGroup<u32>),
     /// A canonical value of the exact verified member type. Its register
     /// representation alone need not identify the semantic width.
     WriteScalar(u32),
@@ -923,9 +928,11 @@ impl Transfer {
 
     /// The verified element layout fixes the bank and excludes Never.
     pub fn matches_array(self, storage: ArrayStorage) -> bool {
-        let wide = matches!(self, Self::ReadWide(_) | Self::WriteWide(_));
-        if wide || storage.physical() == ArrayKind::Wide {
-            return wide && storage.physical() == ArrayKind::Wide;
+        if let Self::ReadGroup(words) | Self::WriteGroup(words) = self {
+            return words.width() == 2 && storage.physical() == ArrayKind::Wide;
+        }
+        if storage.physical() == ArrayKind::Wide {
+            return false;
         }
         let kind = storage.logical();
         kind != ArrayKind::Never && (kind == ArrayKind::Ref) == self.is_root()

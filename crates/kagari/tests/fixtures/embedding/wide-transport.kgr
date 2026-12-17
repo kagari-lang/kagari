@@ -188,6 +188,40 @@ pub fn retained_report(n: i64) -> i64 {
     REPORT(n)
 }
 
+fn history() ->(fn(i64) -> i64, fn(u64) -> i64) {
+    var point = (0i64, 0i64, false);
+    val record = |n: i64| {
+        val previous = point;
+        point = (n, previous[0], true);
+        previous[0]
+    };
+    val read = |index: u64| {
+        val snapshot = point;
+        if snapshot[2] {
+            if index == 0u64 {
+                snapshot[0]
+            } else {
+                snapshot[1]
+            }
+        } else {
+            -1i64
+        }
+    };
+    (record, read)
+}
+
+static val HISTORY: (fn(i64) -> i64, fn(u64) -> i64) = history();
+
+pub fn record_point(n: i64) -> i64 {
+    val (record, _) = HISTORY;
+    record(n)
+}
+
+pub fn last_point(index: u64) -> i64 {
+    val (_, read) = HISTORY;
+    read(index)
+}
+
 pub struct Tracker {
     var total: i64,
     var saved: Option<i64>,

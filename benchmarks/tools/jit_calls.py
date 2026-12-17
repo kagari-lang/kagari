@@ -89,6 +89,11 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
             raise SystemExit(f"{label} unexpected receiver or element allocation\n{warm}")
         if helpers:
             expected_helpers = [f"JIT_HELPER,CallNative,{helpers}"]
+    if name in ("running", "gaps"):
+        # One shared cell and one closure survive the entire loop.
+        if ("JIT_HEAP,objects=2,bytes=48," not in warm
+                or re.findall(r"^JIT_HELPER,.*$", warm, re.MULTILINE) != ["JIT_HELPER,MakeCellRef,1"]):
+            raise SystemExit(f"{label} unexpected cell storage or transfer\n{warm}")
     if name == "catalog":
         # Each query visits the same ordered keys. Only the two arrays
         # survive as heap objects. Every comparison still enters its leaf.
@@ -271,6 +276,13 @@ def main():
             for enabled in (True, False):
                 probe(worker, readings, name, enabled, enabled,
                       n=10_000, total=total, observed=0, expected=0)
+
+        cell = compile_source(worker, SOURCE.with_name("jit-cell.kgr"), base)
+        for enabled in (True, False):
+            for name, total, factory in (("running", 49_995_000, 0), ("gaps", 169_983, 1)):
+                calls = 10_000 + factory
+                probe(worker, cell, name, enabled, enabled, n=10_000,
+                      total=total, observed=calls, expected=factory if enabled else calls)
 
         receiver = compile_source(worker, SOURCE.with_name("jit-receiver.kgr"), base)
         for name, observed, expanded in (

@@ -311,8 +311,8 @@ impl BodyLowering<'_> {
         let (input, output) = match transfer {
             Transfer::WriteScalar(src) => (Some(ScalarGroup::One([src])), None),
             Transfer::ReadScalar(dst) => (None, Some(ScalarGroup::One([dst]))),
-            Transfer::WriteWide(src) => (Some(ScalarGroup::Two(src)), None),
-            Transfer::ReadWide(dst) => (None, Some(ScalarGroup::Two(dst))),
+            Transfer::WriteGroup(src) => (Some(src), None),
+            Transfer::ReadGroup(dst) => (None, Some(dst)),
             Transfer::ReadRoot(_) | Transfer::WriteRoot(_) => (None, None),
         };
         self.effect_words(pc, [index.map(|id| ScalarGroup::One([id])), input], output)
@@ -385,6 +385,9 @@ impl BodyLowering<'_> {
             return self.access_effect(pc, None, transfer);
         }
         let index = field_index(layout, transfer)?;
+        if let Transfer::ReadGroup(words) | Transfer::WriteGroup(words) = transfer {
+            self.flow.group_types(words)?;
+        }
         if let Some(group) = self.field_group(receiver)? {
             let var = self.fields[group][index as usize];
             return match transfer {
@@ -405,8 +408,8 @@ impl BodyLowering<'_> {
                 Transfer::WriteRoot(_) => {
                     Err(internal_error("unexpected scalarized reference store"))
                 }
-                Transfer::ReadWide(_) | Transfer::WriteWide(_) => {
-                    Err(internal_error("wide array transfer on a field"))
+                Transfer::ReadGroup(_) | Transfer::WriteGroup(_) => {
+                    Err(internal_error("grouped transfer on a scalarized field"))
                 }
             };
         }
@@ -434,8 +437,17 @@ impl BodyLowering<'_> {
                 let bits = self.read_bits(src)?;
                 self.payload_store(ptr, offset, bits);
             }
-            Transfer::ReadWide(_) | Transfer::WriteWide(_) => {
-                return Err(internal_error("wide array transfer on a field"));
+            Transfer::ReadGroup(words) => {
+                for (i, &dst) in words.as_slice().iter().enumerate() {
+                    let bits = self.field_load(layout.shape, ptr, offset + 8 * i as i32, admitted);
+                    self.write_bits(dst, bits)?;
+                }
+            }
+            Transfer::WriteGroup(words) => {
+                for (i, &src) in words.as_slice().iter().enumerate() {
+                    let bits = self.read_bits(src)?;
+                    self.payload_store(ptr, offset + 8 * i as i32, bits);
+                }
             }
         }
         if let Some(miss) = miss {
@@ -523,8 +535,11 @@ impl BodyLowering<'_> {
         if !transfer.matches_array(storage) {
             return Err(internal_error("invalid managed array transfer"));
         }
-        if let Transfer::ReadWide(ids) | Transfer::WriteWide(ids) = transfer {
-            self.check_wide_array(storage, ids)?;
+        if let Transfer::ReadGroup(ids) | Transfer::WriteGroup(ids) = transfer {
+            let ScalarGroup::Two(pair) = ids else {
+                return Err(internal_error("invalid array width"));
+            };
+            self.check_wide_array(storage, pair)?;
         }
         if !self.plan.direct_heap {
             self.prepare_outgoing()?;
@@ -548,12 +563,15 @@ impl BodyLowering<'_> {
         let kind = storage.physical();
         let base = self.element_address(ptr, position, kind);
         match transfer {
-            Transfer::WriteWide([tag, payload]) => {
+            Transfer::WriteGroup(ScalarGroup::Two([tag, payload])) => {
                 let bits = self.read_bits(payload)?;
                 let tag = self.read_bits(tag)?;
                 self.store_wide_element(base, tag, bits);
             }
-            Transfer::ReadWide(dst) => self.load_wide_element(base, dst, None)?,
+            Transfer::ReadGroup(ScalarGroup::Two(dst)) => {
+                self.load_wide_element(base, dst, None)?
+            }
+            Transfer::ReadGroup(_) | Transfer::WriteGroup(_) => unreachable!("checked array width"),
             Transfer::WriteRoot(src) => {
                 if let Some(layout) = storage.packed() {
                     let code = self.pack_enum(layout, src)?;

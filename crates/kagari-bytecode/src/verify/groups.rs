@@ -5,6 +5,7 @@
 
 mod analysis;
 mod assign;
+mod cells;
 mod views;
 
 use super::{
@@ -21,6 +22,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// offset is relative to the outgoing bank. Call bases are absolute.
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
+    /// The cell stays rooted. Its payload is a complete scalar group.
+    Cell {
+        home: u32,
+        width: u16,
+    },
     /// Use the two contiguous scalar words starting at home for the element.
     WideArray {
         home: u32,

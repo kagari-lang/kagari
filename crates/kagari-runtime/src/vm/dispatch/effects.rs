@@ -174,7 +174,7 @@ impl Execution<'_> {
             | Opcode::ReadCellScalar
             | Opcode::WriteCellRef
             | Opcode::WriteCellScalar => {
-                self.cell(frame, op, instruction.a(), instruction.b())?;
+                self.cell(frame, instruction)?;
             }
             Opcode::CallHelper => {
                 self.check_cancel()?;

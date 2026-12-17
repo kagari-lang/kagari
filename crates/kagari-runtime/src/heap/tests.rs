@@ -379,6 +379,11 @@ fn complete_mixed_layout_routes_by_size_and_keeps_typed_tails() {
     // SAFETY: both objects are live; either can trace the child, and the last
     // collection discards all three without further accesses.
     unsafe {
+        // The first word alone fits. Reject the whole store before mutating it.
+        assert_eq!(
+            heap.set_scalars(small, 61, &[21, 22]),
+            Err(GcError::InvalidIndex)
+        );
         assert_eq!(heap.refs(small), Ok(&[child][..]));
         assert_eq!(heap.scalars(small), Ok(&[11; 62][..]));
         heap.collect(&[large]).unwrap();

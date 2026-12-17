@@ -58,12 +58,10 @@ impl Function<'_> {
         let count = JitSlot::Scalar(count);
         if let Some(layout) = storage.wide() {
             match value {
-                JitSlot::Group(pair @ ScalarGroup::Two([tag, bits]), None) => {
+                JitSlot::Group(pair @ ScalarGroup::Two(_), None) => {
                     // The helper reads consecutive scalar homes from the current
                     // frame. The SSA definitions themselves can be unrelated IDs.
                     check_wide(layout, self.group_types(pair)?)?;
-                    let inputs = [JitSlot::Scalar(tag), JitSlot::Scalar(bits), count];
-                    return self.local_effect(pc, &inputs, JitSlot::Empty);
                 }
                 JitSlot::Root(_) => {}
                 _ => return Err(invalid("unexpected wide array repeat input")),
@@ -149,8 +147,8 @@ impl Function<'_> {
         transfer: Transfer,
     ) -> Result<(), BackendCompileError> {
         let (pair, read) = match transfer {
-            Transfer::ReadWide(pair) => (pair, true),
-            Transfer::WriteWide(pair) => (pair, false),
+            Transfer::ReadGroup(ScalarGroup::Two(pair)) => (pair, true),
+            Transfer::WriteGroup(ScalarGroup::Two(pair)) => (pair, false),
             _ => return Err(invalid("wide array requires a complete pair")),
         };
         let [tag, bits] = pair;
@@ -204,8 +202,36 @@ impl Function<'_> {
         };
         let bits = element.map_or(64, |kind| kind.width() as u32 * 8);
         match transfer {
-            Transfer::ReadWide(_) | Transfer::WriteWide(_) => {
-                return Err(invalid("wide transfer outside a wide array"));
+            Transfer::ReadGroup(ids) | Transfer::WriteGroup(ids) => {
+                if element.is_some() {
+                    return Err(invalid("group transfer requires a wide array or field"));
+                }
+                self.group_types(ids)?;
+                // FieldLayout checked the entire span. A cell stores canonical
+                // words, including the ordinal itself for enums. Every source
+                // is an evaluated SSA value before the first infallible store.
+                for (i, &id) in ids.as_slice().iter().enumerate() {
+                    writeln!(
+                        self.ir,
+                        "  %field{pc}_{i} = getelementptr i64, ptr %address{pc}, i64 {i}"
+                    )
+                    .unwrap();
+                    if matches!(transfer, Transfer::ReadGroup(_)) {
+                        writeln!(
+                            self.ir,
+                            "  %raw{pc}_{i} = load i64, ptr %field{pc}_{i}, !tbaa !{tag}"
+                        )
+                        .unwrap();
+                        self.unpack_word(id, format_args!("%raw{pc}_{i}"))?;
+                    } else {
+                        let value = self.pack(id, &format!("%raw{pc}_{i}"))?;
+                        writeln!(
+                            self.ir,
+                            "  store i64 {value}, ptr %field{pc}_{i}, !tbaa !{tag}"
+                        )
+                        .unwrap();
+                    }
+                }
             }
             Transfer::ReadRoot(dst) => {
                 writeln!(

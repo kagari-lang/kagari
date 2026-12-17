@@ -877,23 +877,20 @@ impl Qualification<'_, '_> {
                 writes = effects.prefix;
             }
             for (position, op) in block.instructions.iter().enumerate() {
-                // A wide transfer performs two physical accesses. Charge
-                // each lane for emission, forwarding and copied commits.
-                let lanes = if matches!(
-                    op,
-                    JitInstruction::Array {
-                        transfer: Transfer::ReadWide(_) | Transfer::WriteWide(_),
-                        ..
-                    } | JitInstruction::Primitive {
+                // Charge each lane for emission, forwarding and copied commits.
+                let lanes = match op {
+                    JitInstruction::Array { transfer, .. }
+                    | JitInstruction::Field { transfer, .. } => match transfer {
+                        Transfer::ReadGroup(words) | Transfer::WriteGroup(words) => words.width(),
+                        _ => 1,
+                    },
+                    JitInstruction::Primitive {
                         kind: InstalledOp::ReadWide(_) | InstalledOp::WriteWide,
                         ..
-                    }
-                ) {
-                    *budget = budget.checked_sub(1)?;
-                    2
-                } else {
-                    1
+                    } => 2,
+                    _ => 1,
                 };
+                *budget = budget.checked_sub(lanes - 1)?;
                 // The complete graph already proved each non-call operation
                 // can finish or trap in place. Only growth and argument binding
                 // remain to be checked in nested bodies.
@@ -938,11 +935,11 @@ impl Qualification<'_, '_> {
                         ..
                     } if layout.shape.stable() => continue,
                     JitInstruction::Field {
-                        transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                        transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_) | Transfer::ReadGroup(_),
                         ..
                     }
                     | JitInstruction::Array {
-                        transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_) | Transfer::ReadWide(_),
+                        transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_) | Transfer::ReadGroup(_),
                         ..
                     }
                     | JitInstruction::Primitive {
@@ -954,11 +951,11 @@ impl Qualification<'_, '_> {
                         continue;
                     }
                     JitInstruction::Field {
-                        transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_),
+                        transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_) | Transfer::WriteGroup(_),
                         ..
                     }
                     | JitInstruction::Array {
-                        transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_) | Transfer::WriteWide(_),
+                        transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_) | Transfer::WriteGroup(_),
                         ..
                     }
                     | JitInstruction::Primitive {
@@ -1062,7 +1059,8 @@ fn infallible_suffix<'a>(
                     // Variant and array accesses still need their guards.
                     JitInstruction::Field {
                         layout,
-                        transfer: Transfer::WriteScalar(_) | Transfer::WriteRoot(_),
+                        transfer:
+                            Transfer::WriteScalar(_) | Transfer::WriteRoot(_) | Transfer::WriteGroup(_),
                         ..
                     } if matches!(
                         layout.shape,

@@ -6623,8 +6623,10 @@ concurrent builds or tracing. Keep historical Windows results separate.
    now meet the time gate with expansion disabled.
    [Rooted receivers](value-layout-design.md#vl4-rooted-receivers-with-grouped-operands-2026-12-17)
    keep Vec writes unboxed with 50,032 surviving calls on growth and
-   50,002 on update. Continue with persistent groups and retained
-   storage accounting. Apply the layout
+   50,002 on update. [Shared cells](value-layout-design.md#vl4-shared-mutable-captures-2026-12-17)
+   preserve one mutable owner and eliminate 10,000 wrappers on a
+   timestamp stream. Unexpanded calls take 1.155× hand CLIF. Continue
+   with immutable captures, fields, parking and retained accounting. Apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
 8. **P2 — remaining allocation and GC costs.** Recount necessary
    allocations, slow reservations, collections and retained bytes after

@@ -1,6 +1,9 @@
 use std::{slice, sync::Arc};
 
-use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
+use kagari_bytecode::word::{
+    Opcode,
+    read::{Dispatch, PreparedInstruction},
+};
 use kagari_types::{callable::Signature, ty::TyKind};
 
 use crate::{
@@ -192,38 +195,43 @@ impl Execution<'_> {
     pub(super) fn cell(
         &mut self,
         frame: CallFrame,
-        opcode: Opcode,
-        cell: u32,
-        value: u32,
+        instruction: &PreparedInstruction,
     ) -> Result<(), Fault> {
         let ref_base = frame.ref_base as usize;
-        let cell = ref_base + cell as usize;
+        let cell = ref_base + instruction.a() as usize;
+        let value = instruction.b();
         let reference = ref_base + value as usize;
         let scalar = frame.scalar_base as usize + value as usize;
-        match opcode {
-            Opcode::MakeCellRef => {
+        // The linked group changes only the payload. All closures retain
+        // the same Cell edge, including frames from an earlier publication.
+        let grouped = instruction.dispatch == Dispatch::GroupCell;
+        let width = if grouped { instruction.c() as usize } else { 1 };
+        match instruction.opcode() {
+            Opcode::MakeCellRef if !grouped => {
                 self.poll_tail([1, 0])?;
                 let payload = self.scratch.refs[reference];
                 self.check_parkable(slice::from_ref(&payload), false)?;
                 // SAFETY: the exact payload is live in the verified ref local.
                 self.scratch.refs[cell] = unsafe { self.heap.alloc(0, &[payload], &[]) }?;
             }
-            Opcode::MakeCellScalar => {
-                self.poll_tail([0, 1])?;
-                self.scratch.refs[cell] =
-                    self.heap.alloc_leaf(0, &[self.scratch.scalars[scalar]])?;
+            Opcode::MakeCellScalar | Opcode::MakeCellRef => {
+                self.poll_tail([0, width])?;
+                self.scratch.refs[cell] = self
+                    .heap
+                    .alloc_leaf(0, &self.scratch.scalars[scalar..scalar + width])?;
             }
-            Opcode::ReadCellRef => {
+            Opcode::ReadCellRef if !grouped => {
                 // SAFETY: verification distinguishes the cell from its payload.
                 let refs = unsafe { self.heap.refs(self.scratch.refs[cell]) }?;
                 self.scratch.refs[reference] = *refs.first().ok_or(GcError::InvalidIndex)?;
             }
-            Opcode::ReadCellScalar => {
+            Opcode::ReadCellScalar | Opcode::ReadCellRef => {
                 // SAFETY: the cell is a live, exact scalar carrier.
                 let scalars = unsafe { self.heap.scalars(self.scratch.refs[cell]) }?;
-                self.scratch.scalars[scalar] = *scalars.first().ok_or(GcError::InvalidIndex)?;
+                let words = scalars.get(..width).ok_or(GcError::InvalidIndex)?;
+                self.scratch.scalars[scalar..scalar + width].copy_from_slice(words);
             }
-            Opcode::WriteCellRef => {
+            Opcode::WriteCellRef if !grouped => {
                 self.check_parkable(slice::from_ref(&self.scratch.refs[reference]), false)?;
                 // SAFETY: both operands are verified live; the STW heap stores
                 // the same-heap edge without collecting or reentering.
@@ -232,11 +240,15 @@ impl Execution<'_> {
                         .set_ref(self.scratch.refs[cell], 0, self.scratch.refs[reference])
                 }?;
             }
-            Opcode::WriteCellScalar => {
-                // SAFETY: the cell and payload match the verified scalar type.
+            Opcode::WriteCellScalar | Opcode::WriteCellRef => {
+                // SAFETY: the live cell and disjoint frame words match the
+                // same verified payload. A store cannot collect or reenter.
                 unsafe {
-                    self.heap
-                        .set_scalar(self.scratch.refs[cell], 0, self.scratch.scalars[scalar])
+                    self.heap.set_scalars(
+                        self.scratch.refs[cell],
+                        0,
+                        &self.scratch.scalars[scalar..scalar + width],
+                    )
                 }?;
             }
             _ => unreachable!("linked cell operation"),

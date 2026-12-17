@@ -1,6 +1,6 @@
 //! Connect parameter, result and operation nodes before assigning banks.
 
-use super::{Components, EXTERNAL, Frame, Signature, Site};
+use super::{Components, EXTERNAL, Frame, Signature, Site, cells::Cells};
 use crate::{
     program::{CompactProgram, CompactTarget},
     verify::{
@@ -156,6 +156,7 @@ pub(super) fn analyze(
         }
     }
     let mut frames = BTreeMap::new();
+    let mut cells = Cells::default();
     let shape = |ty: &Ty| match ty.kind() {
         TyKind::Tuple(fields) => GroupLayout::tuple(fields),
         _ => layouts.get(&key(ty)?).copied(),
@@ -167,18 +168,23 @@ pub(super) fn analyze(
         let id = FunctionRef::new(index);
         let mut shapes = Vec::new();
         let mut watches = BTreeMap::new();
-        if !body.is_async {
-            for (slot, ty) in body.refs.iter().enumerate() {
-                cancel.check()?;
-                if let SlotType::Value(ty) = ty
-                    && let Some(layout) = shape(ty)
-                {
-                    if shapes.is_empty() {
-                        shapes.resize(body.refs.len(), None);
-                    }
-                    shapes[slot] = Some(layout);
+        for (slot, ty) in body.refs.iter().enumerate() {
+            cancel.check()?;
+            if let SlotType::Cell(payload) = ty {
+                if shape(payload).is_some_and(|shape| !shape.has_root()) {
+                    cells.track(index, slot, graph);
                 }
+            } else if !body.is_async
+                && let SlotType::Value(ty) = ty
+                && let Some(layout) = shape(ty)
+            {
+                if shapes.is_empty() {
+                    shapes.resize(body.refs.len(), None);
+                }
+                shapes[slot] = Some(layout);
             }
+        }
+        if !body.is_async {
             if !shapes.is_empty() {
                 for watch in &body.debug.locals {
                     cancel.check()?;
@@ -234,6 +240,7 @@ pub(super) fn analyze(
             frames.insert(index, fallback);
         }
     }
+    cells.constrain(program, &frames, graph, cancel)?;
     Ok(frames)
 }
 
@@ -275,6 +282,15 @@ fn discover(
             cancel.check()?;
             let op = &flow.operands.operations[i];
             match code[i].operands {
+                Operands::Ab { b, .. }
+                    if matches!(
+                        code[i].opcode,
+                        Opcode::MakeCellRef | Opcode::ReadCellRef | Opcode::WriteCellRef
+                    ) && frame.eligible(b)
+                        && !frame.mixed(b as usize) =>
+                {
+                    frame.sites.entry(i).or_default().value = graph.node();
+                }
                 Operands::MakeArray { dst, count, .. }
                     if code[i].opcode == Opcode::MakeArrayRef
                         && count != 0

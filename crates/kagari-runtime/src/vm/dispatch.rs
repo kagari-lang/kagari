@@ -771,6 +771,7 @@ impl Execution<'_> {
                         if registers.try_make_enum(body, instruction, needs_host_checks) => {}
                     Word(_)
                     | Dispatch::GroupArray
+                    | Dispatch::GroupCell
                     | Dispatch::ReuseScalarField
                     | Dispatch::EnumPortable
                     | Dispatch::EnumTagOnly

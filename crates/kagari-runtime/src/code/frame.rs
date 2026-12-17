@@ -155,6 +155,10 @@ impl FrameLayout {
         // indices, including nonzero bases in the outgoing root window.
         let roots = |dst: u32, src: u32| dst | (src << 16);
         let (dispatch, lanes, payload) = match action {
+            Action::Cell { home, width } => {
+                debug_assert!(matches!(width, 2 | 3));
+                (Dispatch::GroupCell, [record.a(), home, u32::from(width)], 0)
+            }
             Action::WideBuffer { base, result } => {
                 record.dispatch = Dispatch::GroupBuffer;
                 record.group_call(base, result, true);

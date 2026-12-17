@@ -325,6 +325,57 @@ struct Row {
 
 #[test]
 #[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+fn linked_capture_reads_the_old_pair_before_updating_both_words() {
+    let cancel = CancellationToken::default();
+    let verified = stripped(
+        include_str!("../../../tests/fixtures/jit-cell.kgr"),
+        &cancel,
+    );
+    let caller = effect_wire(&verified, "running");
+    let (parts, mut bodies) = linked_groups(verified, &cancel);
+    let wire = parts.decoded[caller]
+        .iter()
+        .find_map(|op| match op.operands {
+            Operands::MakeClosure { target, .. } => Some(target as usize),
+            _ => None,
+        })
+        .unwrap();
+    for (id, body) in bodies.iter_mut().enumerate() {
+        if id != wire {
+            *body = None;
+        }
+    }
+    let module = emit_ir(&bodies, Unsupported::Reject, &cancel).unwrap();
+    assert!(module.selected[wire]);
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
+    let (library, _, _) = windows::compile(dir.path(), &module, &cancel);
+    let body = bodies[wire].as_ref().unwrap();
+    let mut cell = [2u64 << 48, 1, 0];
+    for (arg, expected) in [(-19i32, 0i32), (37, -19)] {
+        let mut storage = Storage::new(body);
+        storage.roots[0] = cell.as_mut_ptr().cast();
+        storage.scalars[0] = arg as u64;
+        // SAFETY: the generated leaf receives a live header followed by
+        // the initialized ordinal and payload of one writable cell.
+        let (status, out, _) = unsafe {
+            let entry = library
+                .get::<JitEntryFn>(symbol(wire as u32).as_bytes())
+                .unwrap();
+            storage.run_leaf(*entry)
+        };
+        assert_eq!(
+            (status, out),
+            (
+                JIT_STATUS_OK,
+                [expected as u64, UNTOUCHED, UNTOUCHED, UNTOUCHED]
+            )
+        );
+        assert_eq!(cell, [2u64 << 48, 0, arg as u64]);
+    }
+}
+
+#[test]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
 fn linked_wide_arrays_publish_repeat_inputs_and_access_odd_positions() {
     let cancel = CancellationToken::default();
     let verified = stripped(
