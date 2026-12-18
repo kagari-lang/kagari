@@ -3,6 +3,7 @@
 //! types are finalized; source diagnostics retain unresolved or conflicting uses.
 
 use crate::{
+    semantic::signatures::TypedFunction,
     typeck::{
         BodyTypeEnv,
         body::{BodyChecker, CheckingMode},
@@ -113,7 +114,11 @@ impl BodyChecker<'_> {
                     .with_span(self.lowered.module.type_ref_span(ty)),
                 );
             }
-            arguments.push(self.normalize_header(&resolved));
+            arguments.push(self.normalize_in_scope(
+                &resolved,
+                env,
+                self.lowered.module.type_ref_span(ty),
+            ));
         }
         self.explicit_arguments.insert(callee, arguments);
         self.used_explicit_arguments.remove(&callee);
@@ -303,15 +308,24 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// Revisit deferred semantic obligations until substitutions stop changing.
-    /// Only the final checked pass publishes diagnostics and semantic facts.
+    /// Check the body under its own bounds. Keep signature projections in
+    /// exported metadata, but use their local equalities for every return
+    /// (including the implicit tail) and parameter reference.
     pub(crate) fn solve_body(
         &mut self,
         block: BlockId,
         env: &mut BodyTypeEnv,
-        expected: Option<&Ty>,
-    ) -> Ty {
-        self.check_root(InferenceRoot::Block(block), env, expected)
+        function: &TypedFunction,
+    ) -> (Ty, Ty) {
+        let span = self.lowered.module.block_span(block);
+        for param in &function.params {
+            let ty = self.normalize_in_scope(&param.ty, env, span);
+            env.params.insert(param.id, ty);
+        }
+        let expected = self.normalize_in_scope(&self.expected_return.clone(), env, span);
+        self.expected_return = expected.clone();
+        let actual = self.check_root(InferenceRoot::Block(block), env, Some(&expected));
+        (actual, expected)
     }
 
     /// Checks a runtime initializer with the same inference/finalization as a function body.

@@ -108,20 +108,22 @@ fn iteration_requires_the_selected_receiver_and_matching_cursor_item() {
     let errors = diagnostics(include_str!(
         "../../tests/fixtures/typeck/iteration-wrong-result.kgr"
     ));
-    for output in ["Cursor", "Iterator<Item = bool>"] {
+    for output in ["Cursor", "Iterator<Item = bool>", "I"] {
         assert!(errors.iter().any(|error| matches!(error,
             DiagnosticKind::InvalidAssociatedType { name, reason }
-                if name == "Iter" && reason.contains(output) && reason.contains("declared bound")
+                if name == "Iter" && reason.contains(&format!("`{output}`")) && reason.contains("declared bound")
         )), "{errors:#?}");
     }
-    assert!(
-        errors.iter().any(|error| matches!(error,
-            DiagnosticKind::InvalidInterfaceType { trait_name, reason }
-                if trait_name == "Partial" && reason.contains("missing `Iter`")
-                    && reason.contains("generic bound")
-        )),
-        "{errors:#?}"
-    );
+    for (view, missing) in [("Partial", "Iter"), ("Iterable<Iter = Cursor>", "Item")] {
+        assert!(
+            errors.iter().any(|error| matches!(error,
+                DiagnosticKind::InvalidInterfaceType { trait_name, reason }
+                    if trait_name == view && reason.contains(&format!("missing `{missing}`"))
+                        && reason.contains("generic bound")
+            )),
+            "{errors:#?}"
+        );
+    }
     assert!(
         errors.iter().any(|error| matches!(error,
             DiagnosticKind::AmbiguousMethod {name} if name == "iter"
@@ -144,7 +146,7 @@ fn iteration_requires_the_selected_receiver_and_matching_cursor_item() {
         }),
         "{errors:#?}"
     );
-    assert_eq!(errors.len(), 7, "{errors:#?}");
+    assert_eq!(errors.len(), 9, "{errors:#?}");
 }
 
 #[test]

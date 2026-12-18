@@ -531,6 +531,17 @@ are checked against implementation definitions and concrete call arguments, and
 are available for static method lookup on the projected value. Generic impls may
 define outputs in terms of their own type parameters.
 
+An output bound can directly equate another trait's output with a sibling.
+Given `type Reader: Read<Value = Self::Element>` in `Family`, the static bound
+`F: Family<Reader = R>` implies that `F::Element` is `<R as Read>::Value`.
+The caller must still prove that `R` implements `Read` with the required
+inputs. All written equalities must agree. This rule uses a direct projection
+on the declaring `Self`. It does not infer parameters by inverting a type
+constructor or supply missing bindings on an interface value. A generic
+projection can use `F::Element` or `<F as Family>::Element`. An explicit
+equality inside a qualifier must already appear in the receiver's bounds
+at declaration resolution.
+
 Implementation checking substitutes the concrete receiver for the declaring
 trait's `Self` in output bounds. For `Reader { type Item: Describe<Self>; }`, an
 `impl Reader for Counter { type Item = Other; }` requires `Other: Describe<Counter>`;

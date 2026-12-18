@@ -15,9 +15,7 @@ pub(super) fn function_bounds(
     catalog: &CatalogView<'_>,
     cancel: &CancellationToken,
 ) -> BoundScope {
-    let mut bounds = catalog
-        .expanded_bounds(&function.bounds, cancel)
-        .unwrap_or_else(|_| function.bounds.clone());
+    let mut bounds = function.bounds.clone();
     if let Some(contract) = module
         .headers
         .traits
@@ -40,9 +38,7 @@ pub(super) fn function_bounds(
                 .collect(),
             associated_types: Default::default(),
         };
-        if let Ok(parents) = catalog.trait_closure(&applied, &receiver, cancel) {
-            bounds.entry(receiver).or_default().extend(parents);
-        }
+        bounds.entry(receiver).or_default().push(applied);
     }
-    BoundScope::prepare(bounds)
+    BoundScope::prepare(catalog.expanded_bounds(&bounds, cancel).unwrap_or(bounds))
 }

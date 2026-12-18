@@ -145,12 +145,20 @@ fn restore<C: Iterable>(pending: Pending<C>, fallback: C::Iter) -> C::Iter {
     }
 }
 
-fn open_range<C: Iterable<Item = i32, Iter = core::ops::RangeCursor<i32>>>(source: C) -> core::ops::RangeCursor<
+fn open_range<C: Iterable<Iter = core::ops::RangeCursor<i32>>>(source: C) -> core::ops::RangeCursor<
     i32
 > {
     val saved: Saved<C> = Saved { cursor: source.iter() };
     val pending: Pending<C> = Pending::Ready(saved.cursor);
     restore(pending, (0..0).iter())
+}
+
+fn head<C: Iterable<Iter = I>, I: Iterator>(source: C) -> Option<C::Item> {
+    for value in source {
+        val first: I::Item = value;
+        return Some(first);
+    }
+    None
 }
 
 fn main() -> i32 {
@@ -170,7 +178,7 @@ fn main() -> i32 {
         return 0;
     }
     val array: Iterable<Item = i32, Iter = core::array::ArrayCursor<i32>> = [11, 13];
-    if !resume([11, 13]) {
+    if !resume([11, 13]) || head::<[i32], core::array::ArrayCursor<i32>>([7, 8]) != Some(7) {
         return 0;
     }
     val cursor: Iterator<Item = i32> = array.iter();

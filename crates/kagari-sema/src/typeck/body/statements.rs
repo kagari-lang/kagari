@@ -84,7 +84,11 @@ impl<'a> BodyChecker<'a> {
                             self.cancel,
                         );
                     }
-                    let resolved = self.normalize_header(&resolved);
+                    let resolved = self.normalize_in_scope(
+                        &resolved,
+                        env,
+                        self.lowered.module.type_ref_span(ty),
+                    );
                     if resolved.is_unresolved() {
                         self.diagnostics.push(context.unknown_type(
                             &self.lowered.module,

@@ -328,13 +328,15 @@ fn validate_outputs(
         },
         cancel,
     };
+    let owner = receiver.unwrap_or(&self_type);
+    let refined = catalog.refine_siblings(instance, owner, search)?;
     for (member, actual) in &instance.associated_types {
         for constraint in contract.associated_types.get(member).into_iter().flatten() {
             cancel
                 .check()
                 .map_err(|_| ImplementationSearchError::Cancelled)?;
             let TyKind::Trait(required) = Ty::interface(constraint.substitute(&substitution))
-                .with_associated_types(instance, receiver.unwrap_or(&self_type))
+                .with_associated_types(refined.as_ref().unwrap_or(instance), owner)
                 .into_kind()
             else {
                 unreachable!()

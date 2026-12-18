@@ -509,7 +509,9 @@ follow in execution order.
    parents now share scoped proofs from lookup through reflection,
    including cold alias dependencies. Compatible static diamonds
    now select the same projections for explicit calls and loops.
-   Partial output constraints remain under review.
+   Static bounds can specify the cursor alone and use its declared
+   item equality in the body. Dynamic values still require both
+   bindings. Recheck final products after the review repairs.
 4. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)

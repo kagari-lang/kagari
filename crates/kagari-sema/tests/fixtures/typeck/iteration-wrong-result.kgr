@@ -27,6 +27,10 @@ trait Partial: Iterable<Item = i32> {}
 
 fn incomplete(source: Partial) {}
 
+fn incomplete_view(source: Iterable<Iter = Cursor>) {}
+
+fn no_evidence<C: Iterable<Iter = I>, I>(source: C) {}
+
 fn wrong_interface(source: Iterable<Item = i32, Iter = Iterator<Item = bool>>) {}
 
 trait Arrays: Iterable<Item = i32, Iter = core::array::ArrayCursor<i32>> {}

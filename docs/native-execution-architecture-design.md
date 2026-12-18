@@ -11147,8 +11147,42 @@ negative fixture. Thirteen Sema cases, three composition cases including
 the authored corpus, standard images, fixture formatting and four local
 engineering checks passed. Exhaustive suites stay in CI.
 
-Binding only a concrete Iter can still fail its sibling bound (E0208).
-Resolve this at the existing proof owner before closing the review.
+**Audit, partial static bounds.** With
+`C: Iterable<Iter = core::ops::RangeCursor<i32>>`, the output
+checker tried to prove that the cursor produced an unconstrained
+`C::Item` (E0208). The loop compared that symbol to `i32` (E0304).
+The [ordinary associated type rules](spec/traits.md#ordinary-associated-types)
+allow partial static bounds and require the sibling equality.
+[Rust 1.90 IntoIterator](https://github.com/rust-lang/rust/blob/1.90.0/library/core/src/iter/traits/collect.rs#L283-L292)
+provides the declaration pattern. Local rustc 1.100.0 rejected
+`let item: Option<T::Item> = arg.into_iter().next();` with E0308
+for both `T: IntoIterator<IntoIter = Range<i32>>` and
+`T: IntoIterator<IntoIter = I>, I: Iterator<Item = i32>`.
+Kagari's two checked loop calls require the direct equality to
+be usable when either output is omitted.
+
+[Static bound expansion](../crates/kagari-sema/src/aggregates/traits.rs)
+recognizes an exact declaring Self projection before substitution.
+It projects the corresponding output using only the applied inputs.
+Every written requirement must still hold under bounded search.
+Parameters, local annotations, explicit arguments and returns use
+the same body assumptions. Public signatures keep the declared
+bounds. Dynamic values still require both outputs. Header resolution
+still requires any equality added inside an explicit qualifier to
+be written in the receiver's bounds. Use `C::Item` or
+`<C as Iterable>::Item` for the implied sibling. No inference of an
+impl parameter from its result or general inversion is involved.
+
+The [conditional trait fixture](../crates/kagari-sema/tests/fixtures/typeck/traits/conditional-application.kgr)
+uses a separate user trait with a positional input and a symbolic
+output. The stripped composition case uses a generic cursor and
+stores a concrete range cursor. Missing cursor evidence, conflicting
+outputs and incomplete dynamic parents are rejected. Source-free
+KBC and KAPP with a separate Bag package retained the three expected
+opens on VM and JIT. Nineteen Sema and three composition cases
+including the authored corpus passed, along with fixture formatting,
+standard image comparison and all four engineering checks. The
+workspace and platform matrices remain in CI.
 
 **Route B measurements, 2026-12-18.** Compare `05ab77d82` and
 `0590ab7f5` with the R4 procedure above. Apple M1 Max arm64 (ten

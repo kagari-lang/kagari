@@ -811,7 +811,9 @@ trait Iterable {
 
 A bound such as `C: Iterable<Item = i32>` leaves the cursor type
 `C::Iter` available for substitution. Its `next` yields `Option<i32>`.
-An interface value must also bind `Iter`, including through every parent.
+Conversely, `C: Iterable<Iter = I>` with `I: Iterator` gives
+`C::Item = I::Item` through the [declared equality](traits.md#ordinary-associated-types).
+An interface value must bind both outputs, including through every parent.
 For example, `Iterable<Item = i32, Iter = core::array::ArrayCursor<i32>>`
 selects `iter` dynamically and returns the concrete array cursor.
 An implementation may instead declare `type Iter = Iterator<Item = i32>;`

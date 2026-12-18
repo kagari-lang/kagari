@@ -84,10 +84,11 @@ links the checkpoint evidence; remaining preparation costs belong to the
 
 For `for x in xs`, two pieces of code must agree on what `next` means:
 
-- When checking the `Iterator` **declaration**, the [semantic shape checker](../crates/kagari-sema/src/language/items/shapes.rs)
-  looks up `next` by name and requires it to be the only method, with signature
-  `next(self) -> Option<Self::Item>`. The rules for `Item`, the method signature and the
-  method count appear in separate matches, making the complete protocol hard to read in one place.
+- The [semantic shape checker](../crates/kagari-sema/src/language/items/shapes.rs)
+  and executable admission share the [iteration contracts](../crates/kagari-types/src/language/iteration.rs).
+  `Iterator` starts with `next(self) -> Option<Self::Item>` and permits Script
+  defaults after it. `Iterable` has one method returning `Self::Iter`, with a
+  declared equality between the cursor's item and `Self::Item`.
 - When [lowering the loop](../crates/kagari-compiler/src/source/lower/stmt.rs), the compiler
   asks for `protocol_method(Protocol::Iterator, 0)`. This [indexes the checked method list](../crates/kagari-compiler/src/source/lower/support.rs);
   it does not scan for `"next"` per `for` or per iteration. Slot `0` means `next` only because
@@ -100,9 +101,8 @@ contract with the actual `TraitSignature` from `.kgr`. The declaration being
 checked does not supply its own expected shape. Each required member's spelling and signature
 belong together in the contract; the comparison rules should not repeat names such as `"next"`.
 
-The contract describes compiler requirements, not an exact copy of the standard library trait.
-For example, `Iterator` requires `next(self) -> Option<Self::Item>` and forbids extra methods;
-`Iterable` permits extra methods with default bodies. Adding such a helper to `Iterable` should
+The contract describes the operations required by the compiler.
+For example, adding an ordinary default helper after `Iterator::next` should
 require no compiler change. Adding a language protocol expressible with existing rules should
 require a contract but no new validation code. Extend the validator only for a new *kind of
 requirement*. Ordinary user traits still use ordinary type checking, not compiler-owned contracts.
@@ -178,7 +178,7 @@ These are separate substitutions, neither of which proves the impl's bounds.
 | --- | --- |
 | Equality ownership is hard to trace | `qualified_projection` can replace its local qualifier with the matching caller bound and reduce immediately. Other routes carry equalities on `Projection.interface`, on the interface value, or in search assumptions. The same source expression does not necessarily reach all consumers in the same representation. |
 | Normalization and proof have different impl-selection rules | `normalize_type`'s ordinary fallback calls [`match_implementation`](../crates/kagari-sema/src/typeck/table.rs#L780), which matches headers and compares substituted associated equalities but does not itself prove candidate impl bounds. `normalize_for_search` uses `explicit_applications` and proves those bounds. Thus two locally similar lookups have different guarantees; audit callers before classifying any divergence as a language bug. |
-| Protocol logic overlaps general lookup | `normalize_type` tries primitive/iteration outputs before its interface and impl branches. [`iteration_outputs`](../crates/kagari-sema/src/language/semantics.rs#L407) can itself search parent interfaces and explicit impls, then reenter `normalize_type` with an `Iterator` projection. The interface branch can return `None` without reaching the ordinary impl scan. These are not four independent fallback providers; do not move branches purely for readability. |
+| Projection evidence under partial bounds | [Static assumptions](../crates/kagari-sema/src/aggregates/traits.rs) include direct sibling equalities. [Loop selection](../crates/kagari-sema/src/typeck/body/iteration.rs) verifies the two ordinary applications independently. Preserve those proofs when changing projection representation. |
 | The two walks have different failure contracts | `associated::normalize` uses its own node/depth limits and an `Option` lookup. The bounded count path now propagates protocol search errors under the caller budget. Separate normalization callbacks and [declared native selection](../crates/kagari-sema/src/aggregates/native.rs) still need a caller-context audit: native selection uses fixed limits and a default token, then converts search errors to `None`. A symbolic projection, ambiguity and exhaustion/cancellation must not become interchangeable at a checked boundary. |
 
 Ordinary and inherent calls now share one finalized `AppliedCallSignature`
@@ -243,10 +243,9 @@ ProjectionAnswer = Known(Ty) | Deferred
   the associated result (including GAT arguments). Check required output equalities against
   results; never infer impl binders from the requested associated output. Source recovery may
   preserve a deferred type; executable use must not treat a deferred answer as proof.
-- **Give protocol rules a named owner.** Primitive outputs and derived `Iterator -> Iterable`
-  supply explicit evidence under the same search state. Preserve the distinction between a
-  concrete `Iter` output and the erased interface view; settle precedence against explicit
-  impls and inherited outputs with tests, not branch position. No new general protocol-shape
+- **Give protocol rules a named owner.** Cursor identity comes from explicit
+  `Iterable` implementations. The [iteration contract](spec/builtins.md#iteration-protocols)
+  keeps concrete and erased outputs distinct. No new general protocol-shape
   framework is implied by this review.
 - **Preserve the checked handoff.** The compiler consumes checked calls and specializes them
   under retained assumptions; it does not repeat name lookup or body inference. The independent

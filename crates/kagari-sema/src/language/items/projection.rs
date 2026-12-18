@@ -98,7 +98,7 @@ fn method(actual: &MethodSignature, enclosing: &TraitSignature, slot: usize) -> 
 }
 
 /// Project roles with unconstrained trait binders and no associated constants
-/// or generic families. Method-local bounds (e.g. `Iterator::collect`) remain
+/// or generic families. Method-local bounds (e.g. `Sum::sum`) remain
 /// part of the header; never erase facts to make a declaration fit.
 pub(super) fn simple_trait(actual: &TraitSignature) -> Option<TraitDef> {
     if !actual.associated_consts.is_empty()

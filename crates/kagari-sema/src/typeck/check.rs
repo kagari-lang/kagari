@@ -829,9 +829,6 @@ pub(crate) fn check_bodies_controlled(
                     aggregates,
                     cancel,
                 );
-                for param in &typed_function.params {
-                    env.params.insert(param.id, param.ty.clone());
-                }
                 let body_output = if function.is_async {
                     asynchronous::future_output(declarations, &typed_function.return_type)
                         .cloned()
@@ -846,12 +843,12 @@ pub(crate) fn check_bodies_controlled(
                     &mut diagnostics,
                     &mut type_table,
                     &typed_function.name,
-                    body_output.clone(),
+                    body_output,
                 );
                 let recorder = disk.as_ref().map(|_| Recorder::default());
                 checker.record_reads(recorder.as_ref());
                 checker.set_async(function.is_async);
-                let body_ty = checker.solve_body(body, &mut env, Some(&body_output));
+                let (body_ty, body_output) = checker.solve_body(body, &mut env, typed_function);
                 checker.finish()?;
                 let body_span = lowered.module.block_span(body);
                 aliases::AliasValidation {

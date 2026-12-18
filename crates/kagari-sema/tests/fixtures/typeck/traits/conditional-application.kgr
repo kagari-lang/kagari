@@ -33,3 +33,16 @@ fn generic<S, D: Forward<S, Output = O>, O>(source: S, proof: Needs<S, D, O>) {
 fn concrete(source: Source<i32>, proof: Needs<Source<i32>, Destination, i32>) {
     take::<Source<i32>, Destination, i32>(source);
 }
+
+trait Route<S> {
+    type Item;
+    type Target: Forward<S, Output = Self::Item>;
+}
+
+fn apply<R: Route<Source<i32>, Target = Destination>>(route: R, value: R::Item) -> i32 {
+    value
+}
+
+fn project<S, D: Forward<S>, R: Route<S, Target = D>>(route: R, value: <D as Forward<S>>::Output) -> R::Item {
+    value
+}
