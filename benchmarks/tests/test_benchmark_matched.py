@@ -90,7 +90,10 @@ class MatchedHarnessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "Cargo.lock").write_bytes(LOCK.replace(b"\n", b"\r\n"))
-            executable = root / "target/release" / ("kagari-bench.exe" if os.name == "nt" else "kagari-bench")
+            executable = root / "custom/release" / ("kagari-bench.exe" if os.name == "nt" else "kagari-bench")
+            stale = root / "target/release" / executable.name
+            stale.parent.mkdir(parents=True)
+            stale.write_bytes(b"stale runner")
 
             def runner(argv, *, cwd, stdout, stderr, check):
                 calls.append(argv)
@@ -99,7 +102,9 @@ class MatchedHarnessTests(unittest.TestCase):
                 if argv[0] == "cargo":
                     executable.parent.mkdir(parents=True, exist_ok=True)
                     executable.write_bytes(b"synthetic runner")
-                    return
+                    artifact = {"reason": "compiler-artifact", "target": {"name": "kagari-bench", "kind": ["bin"]},
+                                "fresh": True, "executable": str(executable)}
+                    return Namespace(stdout=json.dumps(artifact).encode())
                 suite = "forms" if "--source-forms" in argv else "micro" if "--micro-ops" in argv else "original"
                 self.assertEqual(argv[0], str(executable.resolve()))
                 self.assertIn("--aot", argv)
@@ -123,7 +128,8 @@ class MatchedHarnessTests(unittest.TestCase):
 
             self.assertEqual(len(calls), 7)
             self.assertEqual(calls[0], ["cargo", "build", "--release", "--locked",
-                                        "-p", "kagari-bench", "--bin", "kagari-bench"])
+                                        "-p", "kagari-bench", "--bin", "kagari-bench",
+                                        "--message-format=json-render-diagnostics"])
             output, = (root / "target/bench/runs").iterdir()
             report = json.loads((output / "results.json").read_text(encoding="utf-8"))
             metadata = report["metadata"]

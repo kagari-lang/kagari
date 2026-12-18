@@ -29,8 +29,9 @@ Both bounded actions require **all 14 official cases on both VM and JIT**.
 Run one case per process, serially, at checked arithmetic and normal GC.
 Check every invocation, probe VM in the first round and JIT in every
 process. A mixed or fallback JIT route fails. The timer includes stripped
-artifact preparation, startup, probes, warmups and samples. Build the
-release workers first. Report setup, measurement and total time separately.
+artifact preparation, startup, probes, warmups and samples. The driver
+builds the release workers first and uses the executable paths that Cargo
+reports for this build. It reports setup, measurement and total time separately.
 A timeout leaves the logs and an inconclusive status. It cannot publish a
 result or a baseline. Builds, tests and diagnostic counts run separately.
 
@@ -42,7 +43,8 @@ result or a baseline. Builds, tests and diagnostic counts run separately.
 - `accept` reruns the saved executable beside the candidate. Take the
   median of within-pair ratios of process medians. Report the range
   and the geometric mean across 14 cases per engine. The driver flags
-  increases above 5% in both pairs or a ratio spread above 5% for review.
+  increases above 5% in both pairs, a ratio spread above 5% or an overall
+  VM increase above 3% in both rounds for review.
   A noisy result does not schedule another run. Compare cancellation off
   and on, retained and fresh handlers, direct and aggregate calls with
   expansion enabled and disabled, and the called CLIF control separately.

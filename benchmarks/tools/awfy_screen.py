@@ -26,10 +26,12 @@ WORKER = "kagari-bench.exe" if os.name == "nt" else "kagari-bench"
 
 def options(action, argv):
     parser = argparse.ArgumentParser(prog=f"bench.py {action} awfy", allow_abbrev=False)
-    parser.add_argument("--baseline", required=action == "accept", help="name saved by quick awfy --save")
+    parser.add_argument("--baseline", required=action == "accept", type=directory, metavar="NAME",
+                        help="name saved by quick awfy --save")
     parser.set_defaults(save=None, references=None, only=None, engines="vm,jit")
     if action == "quick":
-        parser.add_argument("--save", help="freeze a named worker and checked VM/JIT samples")
+        parser.add_argument("--save", type=directory, metavar="NAME",
+                            help="freeze a named worker and checked VM/JIT samples")
     if action == "accept":
         parser.add_argument("--references", type=Path, help="historical go_awfy.py --java result directory")
     if action == "precise":
@@ -39,7 +41,7 @@ def options(action, argv):
     runs, warmups, samples = SAMPLING[action]
     args, cases = awfy.options("run", ["--full", "--engines", flags.engines, "--runs", str(runs),
                                       "--warmups", str(warmups), "--samples", str(samples),
-                                      *(["--only", flags.only] if flags.only else [])])
+                                      *(["--only", flags.only] if flags.only is not None else [])])
     return flags, args, cases
 
 
@@ -106,15 +108,19 @@ def same_inputs(cases, left, right):
 def investigation(report):
     """Keep the NA05-E follow-up list separate from correctness and the reload gate."""
     rows = {(r["engine"], r["name"]): r for r in report.get("pairs", [])}
+    vm = []
     for row in report["summary"]:
         engine, case = row["engine"], row["name"]
         pair = rows.get((engine, case))
-        if pair:
-            ratios = pair["ratios"]
-            if max(ratios) / min(ratios) > 1.05 or min(ratios) > 1.05:
-                yield f"{engine}/{case}"
-        elif row.get("historical_ratio", 1) > 1.05:
+        if not pair and "historical_ratio" not in row:
+            continue
+        ratios = pair["ratios"] if pair else [row["historical_ratio"]]
+        if max(ratios) / min(ratios) > 1.05 or min(ratios) > 1.05:
             yield f"{engine}/{case}"
+        if engine == "vm":
+            vm.append(ratios)
+    if len(vm) == 14 and all(geometric_mean(run) > 1.03 for run in zip(*vm, strict=True)):
+        yield "vm/all"
 
 
 def measure(out, meta, args, workers, previous, controls, deadline):
@@ -182,15 +188,15 @@ def main(action, argv):
         "src/awfy.rs", "src/artifact.rs", "src/main.rs", "src/comparison.rs", "suites/awfy/cases.csv",
         "tools/awfy.py", "tools/awfy_pair.py", "tools/awfy_results.py"))
     meta = dict(action=action, driver=driver, cases=cases, settings=vars(args), budget_seconds=BUDGET[action])
-    saved = directory(flags.save) if flags.save else None
+    saved = flags.save
     if saved:
         require(not saved.exists(), f"baseline already exists at {saved}")
     workers, previous, controls = {}, None, None
-    if flags.baseline:
-        path = directory(flags.baseline)
+    if flags.baseline is not None:
+        path = flags.baseline
         previous = load(path, meta)
         baseline = previous[0]
-        meta["baseline"] = dict(name=flags.baseline, driver=baseline["driver"], sha256=baseline["B"]["binary_sha256"])
+        meta["baseline"] = dict(name=path.parent.name, driver=baseline["driver"], sha256=baseline["B"]["binary_sha256"])
         if action != "quick":
             workers["A"] = path / WORKER
     if flags.references:

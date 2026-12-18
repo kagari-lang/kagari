@@ -27,8 +27,11 @@ class AwfyTests(unittest.TestCase):
             self.assertEqual((len(cases), args.scale, args.engines), (14, "full", ["vm", "jit"]))
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 screen.options(action, [*flags, "--only", "list"])
-        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            screen.options("accept", [])
+        for action, flags in (("accept", []), ("accept", ["--baseline="]), ("quick", ["--save", ""])):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                screen.options(action, flags)
+        with self.assertRaises(ValueError):
+            screen.options("precise", ["--only", ""])
         _, args, cases = screen.options("precise", ["--only", "list", "--engines", "jit"])
         self.assertEqual(([c["name"] for c in cases], args.engines, args.scale), (["list"], ["jit"], "full"))
 
@@ -101,6 +104,16 @@ class AwfyTests(unittest.TestCase):
               self.assertRaisesRegex(ValueError, "cancellation on")):
             awfy_controls.measure(None, {}, 0)
         calls.assert_not_called()
+
+    def test_broad_vm_regression_can_cross_the_budget_without_a_single_outlier(self):
+        _, _, cases = screen.options("accept", ["--baseline", "base"])
+        rows = [{"name": case["name"], "engine": "vm"} for case in cases]
+        pairs = [row | {"ratios": [1.04, 1.035]} for row in rows]
+        report = {"summary": rows, "pairs": pairs}
+        self.assertEqual(list(screen.investigation(report)), ["vm/all"])
+        for pair in pairs:
+            pair["ratios"][1] = 1.0
+        self.assertEqual(list(screen.investigation(report)), [])
 
     def test_manifest_matches_upstream_and_all_ports_exist(self):
         upstream = ROOT / "benchmarks/upstream/awfy"

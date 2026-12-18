@@ -9,7 +9,7 @@ import subprocess
 import time
 
 import awfy
-from environment import ROOT
+from environment import ROOT, build_workers
 import jit_calls
 import jit_pair
 from results import require
@@ -19,17 +19,16 @@ def build(out):
     workers = {}
     suffix = ".exe" if os.name == "nt" else ""
     for mode, features in (("off", "jit-call-controls"), ("on", "jit-call-controls,kagari/cancellation")):
-        build = ["cargo", "build", "--release", "--locked", "-p", "kagari-bench", "--features", features,
-                 "--example", "embedding_jit"]
+        targets = {"embedding_jit": "example"}
+        names = {"embedding_jit": mode}
         if mode == "off":
-            build += ["--bin", "kagari-bench", "--example", "raw_cranelift"]
+            targets.update({"kagari-bench": "bin", "raw_cranelift": "example"})
+            names.update({"kagari-bench": "calls", "raw_cranelift": "clif"})
         with (out / f"build-{mode}.log").open("w") as log:
-            subprocess.run(build, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
-        for name, source in [(mode, "examples/embedding_jit"), ("calls", "kagari-bench"),
-                             ("clif", "examples/raw_cranelift")]:
-            if name not in workers:
-                workers[name] = out / (name + suffix)
-                shutil.copy2(ROOT / "target/release" / (source + suffix), workers[name])
+            built = build_workers(log, targets, features=features)
+        for target, name in names.items():
+            workers[name] = out / (name + suffix)
+            shutil.copy2(built[target], workers[name])
     return workers
 
 

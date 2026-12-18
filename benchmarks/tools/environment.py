@@ -70,17 +70,39 @@ def run_metadata(stamp: str) -> dict:
     }
 
 
+def build_workers(log, targets: dict[str, str], *, features: str | None = None) -> dict[str, Path]:
+    """Use the executables emitted by this Cargo invocation, including cache hits."""
+    command = ["cargo", "build", "--release", "--locked", "-p", "kagari-bench"]
+    if features:
+        command.extend(["--features", features])
+    for name, kind in targets.items():
+        command.extend([f"--{kind}", name])
+    command.append("--message-format=json-render-diagnostics")
+    result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=log, check=True)
+    workers = {}
+    for line in result.stdout.splitlines():
+        message = json.loads(line)
+        if message.get("reason") != "compiler-artifact" or not message.get("executable"):
+            continue
+        target = message["target"]
+        name = target["name"]
+        if name in targets and target["kind"] == [targets[name]]:
+            if name in workers:
+                raise ValueError(f"multiple Cargo executables for {name}")
+            workers[name] = Path(message["executable"]).resolve(strict=True)
+    if workers.keys() != targets.keys():
+        raise ValueError(f"missing Cargo executable for {sorted(targets.keys() - workers.keys())}")
+    return workers
+
+
 def build_benchmark(output: Path, metadata: dict, *, micro_counts: bool = False) -> Path:
     start = time.perf_counter()
     with (output / "build.log").open("w", encoding="utf-8") as log:
         if micro_counts:
             subprocess.run(["cargo", "build", "--release", "--locked", "-p", "kagari-cli", "--bin", "kg"],
                            cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
-        build = ["cargo", "build", "--release", "--locked", "-p", "kagari-bench", "--bin", "kagari-bench"]
-        subprocess.run(build, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
+        executable = build_workers(log, {"kagari-bench": "bin"})["kagari-bench"]
     metadata["build_wall_seconds"] = time.perf_counter() - start
-    executable = ROOT / "target/release" / ("kagari-bench.exe" if os.name == "nt" else "kagari-bench")
-    executable = executable.resolve()
     metadata["candidate_executable"] = str(executable)
     metadata["binary_sha256"] = hashlib.sha256(executable.read_bytes()).hexdigest()
     return executable
