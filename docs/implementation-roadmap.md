@@ -485,7 +485,8 @@ follow in execution order.
 3. **P2b — [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters) and W2.**
    The R4 worker and [cursor controls](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
    are frozen. Compare rebuilt products with `--compare-producers`.
-   Resolve the erased map origin failure during cutover. Migrate the approved
+   Erased map export now preserves default method origins without assigning
+   a foreign location to a generated helper. Migrate the approved
    `Iterable::Iter`, `dyn_iter` on `List`, `Map` and `Set`, static adapters
    on `IteratorExt` and W2 together. Recheck surviving VL2 calls with
    inlining off, including `Option<(K, V)>` on HashMap pulls.

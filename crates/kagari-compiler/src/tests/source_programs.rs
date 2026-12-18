@@ -840,12 +840,12 @@ fn dependency_diagnostics_and_function_targets_belong_to_the_checked_snapshot() 
 #[test]
 fn portable_default_method_origins_remain_with_the_definition_module() {
     let mut db = SourceDatabase::default();
-    let model = "pub trait Read { fn read(self) -> i32;\n fn again(self) -> i32 { self.read() }\n}";
+    let model = include_str!("../../tests/fixtures/source_package/default-origin-provider.kgr");
     insert(&mut db, "model", model);
     let root = insert(
         &mut db,
         "root",
-        "use pkg::model::Read; struct Holder { val value: i32 } impl Read for Holder { fn read(self) -> i32 { self.value } } fn main() -> i32 { val x: Read = Holder { value: 7 }; x.again() }",
+        include_str!("../../tests/fixtures/source_package/default-origin-client.kgr"),
     );
     let checked = checked(&db, root);
 
@@ -858,7 +858,7 @@ fn portable_default_method_origins_remain_with_the_definition_module() {
     let inherited = root_module
         .functions
         .iter()
-        .find(|function| function.instance.declaration.name().unwrap() == "again")
+        .find(|function| function.instance.declaration.name() == Some("again"))
         .unwrap();
     assert!(inherited.instance.declaration.module().path_eq(&["root"]));
     assert!(
@@ -875,6 +875,28 @@ fn portable_default_method_origins_remain_with_the_definition_module() {
     let cancel = CancellationToken::default();
     let artifact = stripped(&ir, &cancel);
     let executable = artifact.program();
+    for bridge in [false, true] {
+        let generated = executable
+            .functions
+            .iter()
+            .find(|f| {
+                f.identity.module().path_eq(&["root"])
+                    && matches!(
+                        (f.identity.generated.as_deref(), bridge),
+                        (Some(GeneratedEntry::ProtocolHelper(_)), false)
+                            | (Some(GeneratedEntry::BridgeWrapper(_)), true)
+                    )
+            })
+            .expect("the default converts a scalar to Hash");
+        assert!(!generated.debug.origins.is_empty());
+        assert!(
+            generated
+                .debug
+                .origins
+                .iter()
+                .all(|entry| matches!(entry.origin, Origin::Synthetic))
+        );
+    }
     let debug = &executable
         .functions
         .iter()

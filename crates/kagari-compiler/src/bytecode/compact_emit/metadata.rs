@@ -511,10 +511,20 @@ impl<'a> Origins<'a> {
         if anchor.is_some_and(|anchor| anchor.document != file) {
             return Err(FunctionError::SourceOrigin);
         }
+        // Shared helpers have no authored body. Their first request can come
+        // from a default method defined outside the helper's placement.
+        let document = &manifest.documents[file as usize];
+        if matches!(
+            function.instance.generated.as_deref(),
+            Some(GeneratedEntry::ProtocolHelper(_) | GeneratedEntry::BridgeWrapper(_))
+        ) && !document.modules.contains(function.instance.module())
+        {
+            return Ok(FunctionOrigin::Synthetic);
+        }
         Ok(FunctionOrigin::Source {
             file,
             allowed: anchor.map_or_else(
-                || Span::new(0, manifest.documents[file as usize].byte_length as usize),
+                || Span::new(0, document.byte_length as usize),
                 |anchor| anchor.range,
             ),
         })

@@ -10829,6 +10829,19 @@ frame in the original JIT and cannot serve as a full-native control.
 The baseline checks passed for the AWFY driver, structure, formatting,
 workspace Clippy and diff. Full workspace and platform tests remain in CI.
 
+**Cutover prerequisite closed.** A vtable demand from an inherited
+default placed a shared primitive helper in the implementing module.
+The first request came from Core. Its file cannot describe the
+unanchored generated body in the other module. [Compact emission](../crates/kagari-compiler/src/bytecode/compact_emit/metadata.rs)
+uses a synthetic origin for such helpers and bridge wrappers when the
+document does not contain their placement. Keep same-document positions,
+authored defaults, call sites and independent validation unchanged.
+The [two-module default](../crates/kagari-compiler/tests/fixtures/source_package/default-origin-provider.kgr)
+reproduced the failure with a scalar-to-Hash conversion. All 19 compiler
+origin tests passed after the correction. The original erased map
+control built and ran from KBC. Structure, format, workspace Clippy
+and diff checks passed.
+
 **Why change the protocol first.** The inherent [Vec method](../library/std/std/collections/sequence/vec.kgr)
 returns `VecIter<T>`. A `for` over the same Vec obtains the interface
 declared by [Core](../library/core/core/iter.kgr). Even an explicit

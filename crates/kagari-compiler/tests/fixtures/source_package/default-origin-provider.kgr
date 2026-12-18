@@ -1,0 +1,10 @@
+use core::hash::Hash;
+
+pub trait Read {
+    fn read(self) -> i32;
+
+    fn again(self) -> i32 {
+        val value: Hash = self.read();
+        value.hash() as i32
+    }
+}

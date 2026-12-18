@@ -1,0 +1,16 @@
+use pkg::model::Read;
+
+struct Holder {
+    val value: i32
+}
+
+impl Read for Holder {
+    fn read(self) -> i32 {
+        self.value
+    }
+}
+
+fn main() -> i32 {
+    val x: Read = Holder { value: 7 };
+    x.again()
+}
