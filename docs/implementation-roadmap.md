@@ -482,7 +482,7 @@ follow in execution order.
    Keep the VM projection costs, surviving call and subscription gaps
    visible. The warmed retained handlers passed in both modes. The
    independent review closed P0-R.
-3. **P2b — [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters) and W2.**
+3. **P2b — [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters) and W2, locally complete.**
    The R4 worker and [cursor controls](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
    are frozen. Compare rebuilt products with `--compare-producers`.
    Erased map export now preserves default method origins without assigning
@@ -500,7 +500,7 @@ follow in execution order.
    unrelated traits before walking nested cursors. Generic fields,
    enum payloads and calls now carry `C::Iter` with the caller's
    equalities. The 14-case quick screen took 81.93 s and the paired
-   screen took 496.26 s including controls. Route B / R4 was 1.003 VM
+   screen took 499.08 s including controls. Route B / R4 was 1.016 VM
    and 1.002 JIT. Concrete chains drop all observed interface helpers.
    Generic opening of an already erased List still publishes an extra
    frame. Deep projections, distinct module growth and managed map
@@ -511,9 +511,11 @@ follow in execution order.
    now select the same projections for explicit calls and loops.
    Static bounds can specify the cursor alone and use its declared
    item equality in the body. Dynamic values still require both
-   bindings. The follow-up review covered two projected paths,
-   generic forwarding and inherited proof providers in a cold
-   export. Recheck final products after these repairs.
+   bindings. Independent follow-up confirmed the fixes for two
+   projected paths, generic forwarding, preserved output constraints
+   and inherited proof providers in a cold export. The final release
+   workers used separately verified products. No R4 investigation
+   threshold was crossed.
 4. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)

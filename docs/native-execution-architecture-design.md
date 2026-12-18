@@ -10735,7 +10735,7 @@ scorecards remain open.
 
 ##### NA05-C Concrete iterator types through adapters
 
-**Route B public protocol approved, 2026-12-17. Final product checks pending.**
+**Route B public protocol approved, 2026-12-17. P2b and W2 locally accepted, 2026-12-18.**
 Preserve the concrete cursor until an explicit dynamic boundary. Keep
 [MC01](compiler-mir-architecture-design.md)'s ordinary interface slots,
 concrete instance collection and independent executable validation.
@@ -11208,19 +11208,24 @@ Twenty-two Sema, two compiler and five composition cases passed,
 including the authored corpus, changed step and retained map cursors.
 After isolating static bound preparation, six of those Sema cases,
 the export and the double projection case were rechecked. Fixture,
-standard image and four engineering checks passed. Exhaustive
-workspace and platform validation remains with CI.
+standard image and four engineering checks passed. Independent
+read-only inspection of `931c2d327..c7f388bdc` confirmed the four
+follow-up repairs. Exhaustive workspace and platform validation
+remains with CI.
 
 **Route B measurements, 2026-12-18.** Compare `05ab77d82` and
-`0590ab7f5` with the R4 procedure above. Apple M1 Max arm64 (ten
+`c7f388bdc` with the R4 procedure above. Apple M1 Max arm64 (ten
 logical cores, 32 GiB), macOS 26.6.2, Rust 1.100.0, Cranelift 0.137.1,
 locked release, default Cargo parallelism, checked integers, warm file
 cache, fresh processes and serial runs. Use the diagnostic worker only
 for attribution. Separate source preparation, verification, JIT link
 and execution. Of 27 controls, nine matched checkpoint 3 byte for
 byte. Reuse their unexpanded, VM and original-PC observations. Rerun
-all 18 affected by the Std edit. All 27 matched checkpoint 5 on the
-final build. R4 could not export the erased scalar-key map.
+all 18 affected by the Std edit. After review the final build matched
+26 of the 27 products at `0590ab7f5`. The alternating List grew by nine
+bytes. Rechecked the VM, both JIT expansion settings and original PCs.
+Its instruction, helper and allocation counts were unchanged. R4 could
+not export the erased scalar-key map.
 
 | Input | Named generic bodies | Compact words | Stripped bytes | VM interface / closure calls | JIT interface helpers / objects |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -11230,7 +11235,7 @@ final build. R4 could not export the erased scalar-key map.
 | Array | 2 | 86 | 8,111 | 0 / 0 | 0 / 1 |
 | Standalone Iterator | 3 | 171 | 24,884 | 0 / 0 | 0 / 1 |
 | Explicit Iterator over Vec | 13 | 1,779 | 21,660 | 1,001 / 0 | 0 / 16 |
-| Alternating List | 45 | 2,470 | 28,291 | 5,012 / 0 | 1,002 / 3,011 |
+| Alternating List | 45 | 2,470 | 28,300 | 5,012 / 0 | 1,002 / 3,011 |
 | Depth 1 | 14 | 1,778 | 37,947 | 0 / 2,000 | 0 / 20 |
 | Depth 2 | 18 | 1,851 | 38,662 | 0 / 4,000 | 0 / 24 |
 | Depth 4 | 26 | 1,997 | 39,981 | 0 / 8,000 | 0 / 32 |
@@ -11337,41 +11342,45 @@ the same machine. They do not predict a suite-wide gain.
 
 | Work per call | VM R4 → Route B | VM ratio | JIT R4 → Route B | JIT ratio |
 | --- | ---: | ---: | ---: | ---: |
-| Generic Vec sum | 292.85 → 269.08 | 0.919 | 12.48 → 10.85 | 0.869 |
-| One Filter and Map | 527.90 → 451.04 | 0.854 | 323.84 → 18.12 | 0.056 |
-| Eight Filter and Map pairs | 2,006.01 → 1,683.75 | 0.839 | 3,105.13 → 81.52 | 0.026 |
-| Generic over alternating List views | 848.78 → 862.51 | 1.016 | 344.89 → 396.26 | 1.149 |
+| Generic Vec sum | 289.10 → 270.75 | 0.937 | 12.12 → 10.56 | 0.871 |
+| One Filter and Map | 517.44 → 452.63 | 0.875 | 315.50 → 17.63 | 0.056 |
+| Eight Filter and Map pairs | 1,972.92 → 1,698.71 | 0.861 | 3,055.63 → 81.37 | 0.027 |
+| Generic over alternating List views | 836.65 → 859.58 | 1.027 | 340.47 → 391.56 | 1.150 |
 
 The last input opens a new cursor for each three-item sum. Removing
 the Iterable parent means that calling the ordinary Iterable method
 on a List value now enters a Script body and dispatches `dyn_iter`
 inside it. The JIT publishes 2,009 frames instead of 1,009. Holding
 the receivers, item count, oracle and helper count fixed but opening
-through the dynamic slot directly gives 1,009 and 345 µs (R4 348).
+through the dynamic slot directly gives 1,009 and 339 µs (R4 341).
 Increasing length to 64 keeps the extra 1,000 publications with
-generic opening and gives 565 µs (R4 516). The separate comparison
-control takes 544 µs (R4 550). Retain the costs of the generic view
+generic opening and gives 564 µs (R4 508). The separate comparison
+control takes 536 µs (R4 541). Retain the costs of the generic view
 and deep proofs in the shared call and compiler reviews. Keep normal
 dispatch and the existing expansion caps.
 
 **Integrated comparison.** Run
 `uv run python scripts/bench.py accept awfy --baseline p2b-r4-05ab77d82 --compare-producers`
-using frozen R4 (`64bb801f6705`) and the clean `0590ab7f5`
-worker (`d31a024cbab6`, SHA-256 prefixes). Rechecked both worker hashes
+using frozen R4 (`64bb801f6705`) and the clean `c7f388bdc`
+worker (`e4874e5d0886`, SHA-256 prefixes). Rechecked both worker hashes
 and every input and stripped digest. All 14 R4 cache hits matched the
 frozen screen. All 14 newly built products matched the checkpoint 3
 quick screen. Nine differed from R4. Use two live processes per case
 and engine on each side with two warmups, five samples and reversed
 order in round two. All 112 observations passed. Every JIT probe was
-full native. The warmed retained / fresh loop ratios were 1.069 and
-1.070 with cancellation off, 1.037 and 1.038 with cancellation on.
+full native. The warmed retained / fresh loop ratios were 1.0677 and
+1.0685 with cancellation off, 1.0469 and 1.0480 with cancellation on.
 
-The screen took 496.26 s including setup (48.65 s) and the call,
-cancellation and retained controls (59.01 s). The 14-case geometric
-mean candidate / R4 ratios were 1.0027 VM (0.9935–1.0129) and 1.0016
-JIT (0.9891–1.0235). No investigation trigger. The bounded screen
-does not resolve small timing differences. Keep earlier P0 gaps,
-the dynamic view cost, general pair transport and code growth open
+The screen took 499.08 s including setup (49.18 s) and the call,
+cancellation and retained controls (59.20 s). The 14-case geometric
+mean candidate / R4 ratios were 1.0158 VM (0.9952–1.0316) and 1.0022
+JIT (0.9874–1.0389). List on VM and Storage on JIT had the largest
+increases. Neither the paired nor the aggregate investigation rule
+tripped. Twelve VM ratios were above one. The earlier paired screen
+at `0590ab7f5` gave 1.0027 VM and 1.0016 JIT with matching candidate
+KBC. These observations do not isolate the cause of small time shifts.
+Keep earlier P0 gaps, the dynamic view cost, general pair transport
+and code growth open
 at their owners. Full workspace tests, platform matrices and the
 later NA gates remain separate.
 

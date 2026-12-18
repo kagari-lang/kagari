@@ -510,6 +510,13 @@ instruction observations include displaced PCs.
   in either case. Unrelated callback costs stay with the shared call
   work. No collection-specific matcher was added.
 
+Rechecked the post-review `c7f388bdc` worker against the paired
+acceptance products. The private, reused, escaping and game controls
+matched the earlier candidate bytes. Each of the six DeltaBlue
+configurations reproduced its own allocation, call and helper counts.
+The escaping cursor still allocated four objects and 96 bytes with
+either switch setting on the VM and both JIT configurations.
+
 This closes the Route B migration of W2. Keep the installed proof until
 the general path meets the same semantics and work. Offline AOT and
 async bodies keep their protocol. Platform, W4 and integrated acceptance
