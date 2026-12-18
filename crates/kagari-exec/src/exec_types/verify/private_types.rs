@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 /// without exposing it as a public path. Declaration shape, owner, ordered binders,
 /// bounds and member types are checked here; linked application proofs remain with
 /// the executable proof owner. A declaration need not have an executable layout,
-/// but every layout that is present must agree after substitution. Closed field
+/// but every layout that is present must agree after substitution. Closed field and payload
 /// projections also require a proof in the linked dependency scope.
 ///
 /// Private names must be unique and disjoint from public type/trait names. This
@@ -91,7 +91,7 @@ pub fn validate(
     for layout in enumerations {
         check_cancel(cancel)?;
         if let Some(ty) = private.get(&layout.declaration) {
-            let valid = enum_matches(layout, ty, cancel);
+            let valid = enum_matches(layout, ty, FieldProof::Local, cancel).unwrap_or(false);
             check_cancel(cancel)?;
             if !valid {
                 return Err(LayoutValidationError::Invalid);

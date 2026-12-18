@@ -78,6 +78,10 @@ impl<'a> BodyChecker<'a> {
         let context = self.diverging_pattern_context(pattern, expected);
         let expected = context.as_ref().unwrap_or(expected);
         let span = self.lowered.module.pattern_span(pattern);
+        let applied = expected
+            .contains_projection()
+            .then(|| self.normalize_in_scope(expected, env, span));
+        let expected = applied.as_ref().unwrap_or(expected);
         self.type_table
             .insert_pattern_type(pattern, expected.clone());
         match self.lowered.module.pattern(pattern).kind {

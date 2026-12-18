@@ -83,6 +83,43 @@ fn erased(cursor: Iterator<Item = i32>) -> i32 {
     total
 }
 
+struct Saved<C: Iterable> {
+    val cursor: C::Iter
+}
+
+enum Pending<C: Iterable> {
+    Ready(C::Iter),
+    Empty
+}
+
+fn resume<C: Iterable<Item = i32>>(source: C) -> bool {
+    val cursor = source.iter();
+    val saved: Saved<C> = Saved { cursor };
+    val pending: Pending<C> = Pending::Ready(cursor);
+    if saved.cursor.next() != Some(11) {
+        return false;
+    }
+    match pending {
+        Pending::Ready(other) => other.next() == Some(13) && saved.cursor.next() == None,
+        Pending::Empty => false
+    }
+}
+
+fn restore<C: Iterable>(pending: Pending<C>, fallback: C::Iter) -> C::Iter {
+    match pending {
+        Pending::Ready(cursor) => cursor,
+        Pending::Empty => fallback
+    }
+}
+
+fn open_range<C: Iterable<Item = i32, Iter = core::ops::RangeCursor<i32>>>(source: C) -> core::ops::RangeCursor<
+    i32
+> {
+    val saved: Saved<C> = Saved { cursor: source.iter() };
+    val pending: Pending<C> = Pending::Ready(saved.cursor);
+    restore(pending, (0..0).iter())
+}
+
 fn main() -> i32 {
     val source: Source = Values {};
     discard_upcast(source);
@@ -94,12 +131,15 @@ fn main() -> i32 {
         return 0;
     }
     val array: Iterable<Item = i32, Iter = core::array::ArrayCursor<i32>> = [11, 13];
+    if !resume([11, 13]) {
+        return 0;
+    }
     val cursor: Iterator<Item = i32> = array.iter();
     if cursor.next() != Some(11) || erased(cursor) != 13 || cursor.next() != None {
         return 0;
     }
     val range: Iterable<Item = i32, Iter = core::ops::RangeCursor<i32>> = 9..=10;
-    val numbers = range.iter();
+    val numbers = open_range(range);
     if numbers.next() != Some(9) || numbers.next() != Some(10) || numbers.next() != None {
         return 0;
     }

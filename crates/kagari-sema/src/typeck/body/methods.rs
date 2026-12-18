@@ -347,7 +347,7 @@ impl<'a> BodyChecker<'a> {
             call_expr,
             callee,
             &all_args,
-            1,
+            env,
         );
         Some(self.record_applied_signature(call_expr, signature))
     }

@@ -1,5 +1,5 @@
 use crate::declarations::{TypeDef, native::NativeStorageLayout};
-use crate::layout::{EnumLayout, EnumVariantLayout, enum_abi_matches, validate_enum_layouts};
+use crate::layout::{EnumLayout, EnumVariantLayout, local_enum_abi_matches, validate_enum_layouts};
 use crate::{
     declarations::{FieldDef, TypeDefKind},
     exec_types::{PublicItem, verify},
@@ -189,7 +189,7 @@ fn result_layouts_validate_ordered_positional_payloads() {
     let cancel = Default::default();
     assert!(verify::validate(&items, &module, &cancel).is_ok());
     let matches = |layout: &EnumLayout| {
-        enum_abi_matches(std::slice::from_ref(layout), &module, &items, &cancel).unwrap()
+        local_enum_abi_matches(std::slice::from_ref(layout), &module, &items, &cancel).unwrap()
     };
     let valid = |layout: &EnumLayout| {
         validate_enum_layouts(std::slice::from_ref(layout), &[], &cancel).is_ok()

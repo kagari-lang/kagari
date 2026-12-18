@@ -13,7 +13,7 @@ use kagari_exec::{
     exec_types::{PublicItem, proofs::ProofCatalog},
     ids::FunctionRef,
     layout::{
-        self, EnumLayout, StructLayout,
+        EnumLayout, StructLayout,
         definition::{FieldProof, enum_matches, struct_matches},
     },
     statics::{StaticDescriptor, validate_access},
@@ -22,10 +22,7 @@ use kagari_types::{
     ty::{Ty, substitution::TypeSubstitution},
     visibility::Visibility,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    slice,
-};
+use std::collections::{HashMap, HashSet};
 
 pub(super) struct Storage<'a> {
     owned: HashMap<&'a DefinitionId, &'a StaticDescriptor<FunctionRef>>,
@@ -172,22 +169,15 @@ pub(super) fn verify_applied_layouts(
                     .map_err(type_error)?,
                 "structure layout ABI",
             )?,
-            AppliedLayout::Enum(record) if id.module() != &module.identity => {
-                let valid = if let Some(item) = graph.public_type(id, index) {
-                    layout::enum_abi_matches(
-                        slice::from_ref(record),
-                        id.module(),
-                        slice::from_ref(item),
-                        cancel,
-                    )
-                    .map_err(|_| VerifyError::Cancelled)?
+            AppliedLayout::Enum(record) => require(
+                enum_matches(record, declaration, FieldProof::Linked(catalog), cancel)
+                    .map_err(type_error)?,
+                if id.module() == &module.identity {
+                    "enum layout ABI"
                 } else {
-                    enum_matches(record, declaration, cancel)
-                };
-                check(cancel)?;
-                require(valid, "foreign layout ABI")?;
-            }
-            AppliedLayout::Enum(_) => {}
+                    "foreign layout ABI"
+                },
+            )?,
         }
         let substitution = TypeSubstitution::for_owner(id, arguments);
         for bound in substitution

@@ -360,6 +360,31 @@ impl TyExt for Ty {
                     pending.push((left, right));
                 }
 
+                // Substituting a generic field can leave a weaker bound
+                // than the caller has. A refinement on a sibling output
+                // does not change the identity of this symbolic projection.
+                // Keep both sets of obligations for the proof owner.
+                (
+                    TyKind::Projection {
+                        receiver: a,
+                        interface: left,
+                        member,
+                        arguments,
+                    },
+                    TyKind::Projection {
+                        receiver: b,
+                        interface: right,
+                        member: other,
+                        arguments: inputs,
+                    },
+                ) if a == b
+                    && matches!(a.kind(), TyKind::Parameter(_) | TyKind::SelfType(_))
+                    && member == other
+                    && arguments == inputs
+                    && !left.associated_types.contains_key(member)
+                    && !right.associated_types.contains_key(member)
+                    && (left.satisfies(right) || right.satisfies(left)) => {}
+
                 (
                     TyKind::Function {
                         params: left_params,

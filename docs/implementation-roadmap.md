@@ -497,9 +497,10 @@ follow in execution order.
    Both map pair shapes cross adoption and GC in both directions,
    including surviving VL2 calls with expansion disabled. Std operations
    on applied views now call their slot directly. Linked proofs prune
-   unrelated traits before walking nested cursors. Close the remaining
-   symbolic and enum storage checks for `C::Iter`, then recheck paired
-   acceptance and review the complete migration independently.
+   unrelated traits before walking nested cursors. Generic fields,
+   enum payloads and calls now carry `C::Iter` with the caller's
+   equalities. Recheck paired acceptance on rebuilt products and
+   review the complete migration independently.
 4. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)

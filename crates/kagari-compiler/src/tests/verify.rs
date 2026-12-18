@@ -13,7 +13,7 @@ use kagari_exec::{
     effects::EffectSet,
     exec_types::PublicItem,
     ids::FunctionRef,
-    layout::{StructLayout, enum_abi_matches, local_struct_abi_matches},
+    layout::{EnumLayout, StructLayout, local_enum_abi_matches, local_struct_abi_matches},
     operations::BinaryOp,
     type_wire::identity::PortableTypes,
 };
@@ -369,7 +369,7 @@ fn reject(module: MirModule) -> Error {
 }
 
 #[test]
-fn linked_layouts_prove_projected_callback_fields_even_without_a_field_read() {
+fn linked_layouts_prove_unread_projected_fields_and_payloads() {
     let source = include_str!("../../tests/fixtures/projected-layout.kgr");
     let cancel = CancellationToken::default();
     let mir = common::mir_ok(source);
@@ -377,6 +377,48 @@ fn linked_layouts_prove_projected_callback_fields_even_without_a_field_read() {
         .into_parts()
         .program;
     let mut mir = mir.into_unverified();
+    let forge_payload = |layouts: &mut [EnumLayout]| {
+        let layout = layouts
+            .iter_mut()
+            .find(|layout| {
+                layout.declaration.name() == Some("Delivery")
+                    && layout.arguments.iter().all(Ty::is_concrete)
+            })
+            .unwrap();
+        let payload = &mut layout.variants[0].payload;
+        assert_eq!(payload, &[Ty::builtin(BuiltinType::I32)]);
+        payload[0] = Ty::builtin(BuiltinType::Bool);
+        layout.declaration.clone()
+    };
+    let mut forged = mir.clone();
+    let root = forged
+        .modules
+        .iter_mut()
+        .find(|module| module.identity == forged.root)
+        .unwrap();
+    let declaration = forge_payload(&mut root.enumerations);
+    common::verify_edited(root.clone()).unwrap();
+    assert!(matches!(
+        verify_mir_program(forged, &cancel).unwrap_err().kind,
+        ProgramErrorKind::EnumContract(id) if id == declaration
+    ));
+    let mut forged = compact.clone();
+    let root = &mut forged.modules[forged.root.index()];
+    forge_payload(&mut root.enumerations);
+    assert!(
+        local_enum_abi_matches(
+            &root.enumerations,
+            &root.identity,
+            &root.contract.public_items,
+            &cancel
+        )
+        .unwrap()
+    );
+    assert!(matches!(
+        VerifiedCompactProgram::new(forged, &cancel),
+        Err(VerifyError::InvalidProduct("enum layout ABI"))
+    ));
+
     let forge = |layouts: &mut [StructLayout]| {
         let layout = layouts
             .iter_mut()
@@ -893,7 +935,7 @@ fn public_layout_matching_observes_cancellation_including_empty_inputs() {
         Ok(true)
     );
     assert_eq!(
-        enum_abi_matches(
+        local_enum_abi_matches(
             &module.enumerations,
             &module.identity,
             &module.abi.public_items,
@@ -918,7 +960,7 @@ fn public_layout_matching_observes_cancellation_including_empty_inputs() {
             Err(kagari_base::cancellation::Cancelled)
         );
         assert_eq!(
-            enum_abi_matches(
+            local_enum_abi_matches(
                 if empty { &[] } else { &module.enumerations },
                 &module.identity,
                 items,

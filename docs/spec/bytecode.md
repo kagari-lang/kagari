@@ -241,12 +241,15 @@ implementation facts and requires a matching executable target in the dependency
 closure. Native code requests a slot with the complete argument list. The shared
 driver checks arguments and results and pins the selected implementation version.
 
-Public and private struct layouts must match the owner's declaration,
-including exact field identities, order, permissions and types. Local
-checks perform substitution. Linked verification resolves remaining
-projections within the admitted dependency scope, including in nested
-callback types such as `fn(I::Item) -> bool`. This check applies to
-owned and imported instances even when no instruction reads the field.
+Public and private aggregate layouts must match the owner's declaration,
+including exact member identities, order, permissions, variant shapes
+and types. Local checks perform substitution. An open MIR declaration
+template can still contain a projection. Linked verification checks
+every closed field and variant payload against its exact normalized
+type in the admitted dependency scope. Examples include `C::Iter` and
+a callback of type `fn(I::Item) -> bool`. This applies to owned and
+imported instances even when no instruction reads the member. Only
+closed layouts can supply executable operands.
 The VM checks the actual receiver's retained layout before slot access. Reflection
 resolves names explicitly from this metadata and shares the checked write path.
 

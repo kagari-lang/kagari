@@ -318,18 +318,13 @@ impl<'a> BodyChecker<'a> {
             env,
             callee,
         );
-        let implicit = usize::from(
-            self.type_table
-                .call_resolution(call_expr)
-                .is_some_and(|call| call.receiver.is_some()),
-        );
         let signature = self.check_function_arguments(
             function,
             &substitution,
             call_expr,
             callee,
             &arg_tys,
-            implicit,
+            env,
         );
         self.record_applied_signature(call_expr, signature)
     }
@@ -353,16 +348,22 @@ impl<'a> BodyChecker<'a> {
     }
 
     pub(super) fn apply_callable_signature(
-        &self,
+        &mut self,
         function: &impl CallableSignature,
         substitution: &TypeSubstitution,
+        env: &BodyTypeEnv,
+        site: ExprId,
     ) -> AppliedCallSignature {
         AppliedCallSignature {
             params: function
                 .parameters()
-                .map(|(_, ty)| self.normalize_header(&ty.substitute(substitution)))
+                .map(|(_, ty)| self.normalize_applied_type(&ty.substitute(substitution), env, site))
                 .collect(),
-            return_type: self.normalize_header(&function.return_type().substitute(substitution)),
+            return_type: self.normalize_applied_type(
+                &function.return_type().substitute(substitution),
+                env,
+                site,
+            ),
         }
     }
 
@@ -439,7 +440,7 @@ impl<'a> BodyChecker<'a> {
     ) {
         for (target, constraints) in bounds {
             let receiver = target.substitute(substitution);
-            let actual_owned = self.normalize_header(&receiver);
+            let actual_owned = self.normalize_applied_type(&receiver, env, callee);
             let actual = &actual_owned;
             // A diverging argument produces no value that must satisfy a bound.
             if actual.is_never() {
@@ -497,10 +498,15 @@ impl<'a> BodyChecker<'a> {
         call: ExprId,
         callee: ExprId,
         arg_tys: &[(ExprId, Ty)],
-        implicit: usize,
+        env: &BodyTypeEnv,
     ) -> AppliedCallSignature {
         let parameters = function.parameters();
         if parameters.len() != arg_tys.len() {
+            let implicit = usize::from(
+                self.type_table
+                    .call_resolution(call)
+                    .is_some_and(|call| call.receiver.is_some()),
+            );
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::CallArityMismatch {
                     function_name: function.name().to_owned(),
@@ -510,7 +516,7 @@ impl<'a> BodyChecker<'a> {
                 .with_span(self.lowered.module.expr_span(callee)),
             );
         }
-        let signature = self.apply_callable_signature(function, substitution);
+        let signature = self.apply_callable_signature(function, substitution, env, callee);
         let mut receiver = None;
         for (index, ((name, _), ty)) in parameters.zip(&signature.params).enumerate() {
             if self.interrupted() {
@@ -742,10 +748,13 @@ impl<'a> BodyChecker<'a> {
                 .as_ref()
                 .and_then(|parameter| bounds.get(parameter))
                 .and_then(|constraints| constraints.iter().find_map(traits::callable_signature));
-            let expected = callable
-                .as_ref()
-                .or(parameter.as_ref())
-                .map(|ty| self.normalize_header(&ty.argument_context(substitution, generics)));
+            let expected = callable.as_ref().or(parameter.as_ref()).map(|ty| {
+                self.normalize_applied_type(
+                    &ty.argument_context(substitution, generics),
+                    env,
+                    argument,
+                )
+            });
             let ty = if callable.is_some() {
                 self.infer_expr_type_expected(argument, env, expected.as_ref())
             } else {
@@ -819,8 +828,11 @@ impl<'a> BodyChecker<'a> {
                 if self.type_table.interface_coercion(*argument).is_some() {
                     continue;
                 }
-                let expected =
-                    self.normalize_header(&parameter.argument_context(substitution, generics));
+                let expected = self.normalize_applied_type(
+                    &parameter.argument_context(substitution, generics),
+                    env,
+                    *argument,
+                );
                 *ty = self.apply_interface_coercion(*argument, ty.clone(), Some(&expected), env);
             }
         }

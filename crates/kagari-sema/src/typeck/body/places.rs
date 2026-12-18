@@ -75,7 +75,11 @@ impl<'a> BodyChecker<'a> {
                 }
                 let field = self.resolve_field(&base_ty, name)?;
                 let id = field.id;
-                let ty = field.ty.clone();
+                let ty = self.normalize_in_scope(
+                    &field.ty,
+                    env,
+                    self.lowered.module.place_span(place_id),
+                );
                 let writable = field.writeability.is_var();
                 self.type_table.insert_place_field(place_id, id);
                 self.type_table.insert_place(place_id, ty.clone());
@@ -222,7 +226,11 @@ impl<'a> BodyChecker<'a> {
                 }
                 let field = self.resolve_field(&base_ty, name)?;
                 self.type_table.insert_place_field(place_id, field.id);
-                Some(field.ty)
+                Some(self.normalize_in_scope(
+                    &field.ty,
+                    env,
+                    self.lowered.module.place_span(place_id),
+                ))
             }
             PlaceKind::Index { base, index } => {
                 let base_ty = self
@@ -345,10 +353,16 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    pub(super) fn checked_member_type(&mut self, receiver: &Ty, name: &str, site: ExprId) -> Ty {
+    pub(super) fn checked_member_type(
+        &mut self,
+        receiver: &Ty,
+        name: &str,
+        site: ExprId,
+        env: &BodyTypeEnv,
+    ) -> Ty {
         if let Some(field) = self.resolve_field(receiver, name) {
             self.type_table.insert_expr_field(site, field.id);
-            return field.ty;
+            return self.normalize_applied_type(&field.ty, env, site);
         }
         if !matches!((receiver).kind(), TyKind::Unknown | TyKind::Error) {
             let site = self.lowered.module.expr_span(site);
@@ -430,7 +444,7 @@ impl<'a> BodyChecker<'a> {
             .iter()
             .find(|field| field.name == field_name && self.visible_field(field))?
             .clone();
-        field.ty = self.normalize_header(&field.ty.substitute(&substitution));
+        field.ty = field.ty.substitute(&substitution);
         Some(field)
     }
 

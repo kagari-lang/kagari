@@ -3,14 +3,14 @@
 use crate::declarations::{TypeDef, TypeDefKind, verify::DeclarationValidationError};
 use crate::exec_types::PublicItem;
 use crate::exec_types::identity::last_segment;
-use crate::layout::definition::{FieldProof, struct_matches};
+use crate::layout::definition::{FieldProof, enum_matches, struct_matches};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
     language::binding,
-    ty::{Ty, TyKind, substitution::TypeSubstitution},
+    ty::{Ty, TyKind},
     variant::VariantShape,
     visibility::Visibility,
 };
@@ -66,7 +66,8 @@ pub fn local_struct_abi_matches(
     Ok(true)
 }
 
-pub fn enum_abi_matches(
+/// Check local public variants before linked verification resolves payload projections.
+pub fn local_enum_abi_matches(
     layouts: &[EnumLayout],
     identity: &ModuleIdentity,
     items: &[PublicItem],
@@ -89,30 +90,10 @@ pub fn enum_abi_matches(
             continue;
         };
         instantiated.insert(template.name.as_str());
-        if layout.arguments.len() != template.generic_params.len()
-            || layout.variants.len() != template.variants.len()
-        {
+        let valid = enum_matches(layout, template, FieldProof::Local, cancel);
+        cancel.check()?;
+        if !valid.unwrap_or(false) {
             return Ok(false);
-        }
-        for (variant, abi) in layout.variants.iter().zip(&template.variants) {
-            cancel.check()?;
-            if !last_segment(&variant.declaration).is_some_and(|part| part.name == abi.name)
-                || variant.shape != abi.shape
-                || variant.payload.len() != abi.payload.len()
-            {
-                return Ok(false);
-            }
-            for (concrete, ty) in variant.payload.iter().zip(&abi.payload) {
-                cancel.check()?;
-                if TypeSubstitution::for_owner(&layout.declaration, &layout.arguments)
-                    .apply(ty, cancel)
-                    .ok()
-                    .as_ref()
-                    != Some(concrete)
-                {
-                    return Ok(false);
-                }
-            }
         }
     }
     for template in templates.values() {
@@ -202,10 +183,14 @@ pub fn validate_enum_layouts(
         cancel
             .check()
             .map_err(|_| LayoutValidationError::Cancelled)?;
-        if let Some(template) = enum_templates.get(&applied.declaration)
-            && template.apply(&applied.arguments, cancel).as_deref() != Some(applied)
-        {
-            return Err(LayoutValidationError::Invalid);
+        if let Some(template) = enum_templates.get(&applied.declaration) {
+            let valid = template.matches_application(applied, cancel);
+            cancel
+                .check()
+                .map_err(|_| LayoutValidationError::Cancelled)?;
+            if !valid.unwrap_or(false) {
+                return Err(LayoutValidationError::Invalid);
+            }
         }
     }
     let mut pending = structures
@@ -270,6 +255,9 @@ pub fn validate_enum_layouts(
         match ty.kind() {
             TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
                 return Err(LayoutValidationError::Invalid);
+            }
+            TyKind::Projection { .. } if schema => {
+                ty.for_each_child(|child| pending.push((child, schema)));
             }
             TyKind::Projection { .. } | TyKind::SelfType(_) => {
                 return Err(LayoutValidationError::Invalid);

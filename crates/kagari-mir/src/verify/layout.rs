@@ -166,7 +166,7 @@ pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), Mir
     {
         return Err(context.error(Error::InvalidStructLayout));
     }
-    if !layout::enum_abi_matches(
+    if !layout::local_enum_abi_matches(
         &module.enumerations,
         &module.identity,
         &module.abi.public_items,

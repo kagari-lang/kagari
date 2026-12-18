@@ -37,13 +37,36 @@ fn member_matches(
 }
 
 /// Local validation has no authority over implementations in other modules.
-/// A closed field projection must be rechecked in the linked dependency scope.
+/// A closed projection in a struct field or variant payload must be
+/// rechecked in the linked dependency scope.
 /// Native storage requiring a literal contract never depends on a projection.
 #[derive(Clone, Copy)]
 pub enum FieldProof<'a> {
     Local,
     Linked(&'a ProofCatalog<'a>),
     Exact,
+}
+
+impl FieldProof<'_> {
+    pub(super) fn matches(
+        self,
+        expected: &Ty,
+        actual: &Ty,
+        closed: bool,
+        cancel: &CancellationToken,
+    ) -> Result<bool, TypeTransformError> {
+        if !closed || !expected.contains_projection() {
+            return Ok(expected == actual);
+        }
+        if !actual.is_concrete() {
+            return Ok(false);
+        }
+        match self {
+            Self::Local => matches_except_projections(expected, actual, cancel),
+            Self::Linked(catalog) => Ok(catalog.normalize(expected, cancel)? == *actual),
+            Self::Exact => Ok(false),
+        }
+    }
 }
 
 /// Match a layout to one exact declaration, including each ordered field ID.
@@ -60,6 +83,7 @@ pub fn struct_matches(
         return Ok(false);
     }
     let substitution = TypeSubstitution::for_owner(&layout.declaration, &layout.arguments);
+    let closed = layout.arguments.iter().all(Ty::is_concrete);
     for (field, declared) in layout.fields.iter().zip(&ty.fields) {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
         if !member_matches(
@@ -74,54 +98,46 @@ pub fn struct_matches(
             return Ok(false);
         }
         let expected = substitution.apply(&declared.ty, cancel)?;
-        if expected.contains_projection() && layout.arguments.iter().all(Ty::is_concrete) {
-            if !field.ty.is_concrete() {
-                return Ok(false);
-            }
-            let matches = match proof {
-                FieldProof::Local => matches_except_projections(&expected, &field.ty, cancel)?,
-                FieldProof::Linked(catalog) => catalog.normalize(&expected, cancel)? == field.ty,
-                FieldProof::Exact => false,
-            };
-            if !matches {
-                return Ok(false);
-            }
-        } else if expected != field.ty {
+        if !proof.matches(&expected, &field.ty, closed, cancel)? {
             return Ok(false);
         }
     }
     Ok(true)
 }
 
-/// Check that a concrete enum layout realizes its exact authored declaration.
-pub fn enum_matches(layout: &EnumLayout, ty: &TypeDef, cancel: &CancellationToken) -> bool {
+/// Match every ordered variant, including payloads that no instruction reads.
+pub fn enum_matches(
+    layout: &EnumLayout,
+    ty: &TypeDef,
+    proof: FieldProof<'_>,
+    cancel: &CancellationToken,
+) -> Result<bool, TypeTransformError> {
     if ty.kind != TypeDefKind::Enum
         || !arguments_match(ty, &layout.arguments)
         || layout.variants.len() != ty.variants.len()
     {
-        return false;
+        return Ok(false);
     }
     let substitution = TypeSubstitution::for_owner(&layout.declaration, &layout.arguments);
-    layout
-        .variants
-        .iter()
-        .zip(&ty.variants)
-        .all(|(variant, declared)| {
-            cancel.check().is_ok()
-                && member_matches(
-                    &variant.declaration,
-                    &layout.declaration,
-                    DefinitionKind::Variant,
-                    &declared.name,
-                )
-                && variant.shape == declared.shape
-                && variant.payload.len() == declared.payload.len()
-                && variant
-                    .payload
-                    .iter()
-                    .zip(&declared.payload)
-                    .all(|(value, declared)| {
-                        substitution.apply(declared, cancel).ok().as_ref() == Some(value)
-                    })
-        })
+    let closed = layout.arguments.iter().all(Ty::is_concrete);
+    for (variant, declared) in layout.variants.iter().zip(&ty.variants) {
+        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+        if !member_matches(
+            &variant.declaration,
+            &layout.declaration,
+            DefinitionKind::Variant,
+            &declared.name,
+        ) || variant.shape != declared.shape
+            || variant.payload.len() != declared.payload.len()
+        {
+            return Ok(false);
+        }
+        for (actual, template) in variant.payload.iter().zip(&declared.payload) {
+            let expected = substitution.apply(template, cancel)?;
+            if !proof.matches(&expected, actual, closed, cancel)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }

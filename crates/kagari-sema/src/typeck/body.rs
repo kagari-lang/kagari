@@ -249,6 +249,15 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn normalize_applied_type(&mut self, ty: &Ty, env: &BodyTypeEnv, site: ExprId) -> Ty {
+        if !ty.contains_projection() {
+            return ty.clone();
+        }
+        self.normalize_in_scope(ty, env, self.lowered.module.expr_span(site))
+    }
+
+    // After substituting a generic owner, its output can be fixed by the
+    // caller's bounds even when the declaration left the output abstract.
+    fn normalize_in_scope(&mut self, ty: &Ty, env: &BodyTypeEnv, span: Span) -> Ty {
         match self.trait_solver.normalize(
             ty,
             BoundCheck::VerifyBounds,
@@ -266,7 +275,7 @@ impl<'a> BodyChecker<'a> {
                         resource: "trait implementation search",
                         limit: BODY_SEARCH_LIMITS.max_checks,
                     })
-                    .with_span(self.lowered.module.expr_span(site)),
+                    .with_span(span),
                 );
                 Ty::error()
             }
@@ -666,7 +675,7 @@ impl<'a> BodyChecker<'a> {
                 } else if !completes {
                     Ty::unknown()
                 } else {
-                    self.checked_member_type(&receiver_ty, name, expr_id)
+                    self.checked_member_type(&receiver_ty, name, expr_id, env)
                 }
             }
             ExprKind::Index { receiver, index } => {

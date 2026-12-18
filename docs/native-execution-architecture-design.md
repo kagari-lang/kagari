@@ -11036,11 +11036,41 @@ format, workspace Clippy and diff checks passed. CI covers full suites.
 `Open<C: Iterable>` with a field or variant containing `C::Iter`. Constructing
 it inside a function taking `C: Iterable<Item = i32>` produced E0218
 or E0204 for the same projected output. Even with identical bounds
-the variant failed MIR preparation with InvalidPublicAbi. Use the
-[associated type identity](spec/traits.md#ordinary-associated-types)
-for the symbolic comparison, retaining the evidence on each applied
-trait. Check enum payloads with the same local and linked authority as
-fields, including rejection of substituted payloads of the wrong type.
+the variant failed MIR preparation with InvalidPublicAbi.
+
+Two distinct checks matter. A stronger sibling binding leaves the
+[symbolic output](spec/traits.md#ordinary-associated-types) unchanged
+for the same parameter, trait inputs and member. Keep the receiver and
+member arguments exact, and retain the two sets of proof obligations.
+If the caller also fixes Iter to RangeCursor, [use that equality](../crates/kagari-sema/src/typeck/body.rs)
+when applying signatures, constructing aggregates, reading, writing
+and binding their members. Comparing two symbolic projections alone
+would still reject a concrete argument or return. A different receiver
+does not acquire that equality.
+
+The [local check](../crates/kagari-exec/src/layout/applications.rs)
+compares each closed enum against its cold template without constructing
+an executable layout by substitution. The open template may contain
+a scoped projection. Linked [MIR](../crates/kagari-mir/src/program/applications.rs)
+and [Compact](../crates/kagari-bytecode/src/catalog/storage.rs)
+require the exact normalized payload just as for a struct field.
+An unresolved projection cannot enter the frame. Keep the existing
+declaration checks and the Host and Native schemas.
+
+The [alias example](../crates/kagari/tests/fixtures/language/collection_interfaces/closed_iterable_view.kgr)
+stores one cursor in two different aggregates, advances it through
+each alias and checks exhaustion. The range control supplies a concrete
+fallback to a generic function. A different parameter's Iter fails at
+the return. Both verifiers independently reject a substituted, unread
+payload in the [layout test](../crates/kagari-compiler/src/tests/verify.rs).
+Targeted checks passed for Sema, executable and MIR declarations,
+template binders, imported layouts, Runtime Native Option and range
+rejection, and stripped VM and Cranelift execution. A separate package
+declared both aggregates. Its client repeated the alias check with
+Bag and array cursors on both engines after removing sources, with
+separate KBC dependencies and with KAPP. Standard images, fixtures,
+structure, formatting, workspace Clippy and diff checks passed. Full
+suites and platform coverage remain in CI.
 
 **Reason for the initial protocol change.** The former inherent [Vec method](../library/std/std/collections/sequence/vec.kgr)
 returned `VecIter<T>`. A `for` over the same Vec obtained the interface

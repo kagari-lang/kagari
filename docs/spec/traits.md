@@ -490,6 +490,9 @@ An associated type is an output of a trait implementation. It is identified by
 its owning trait declaration and member, separately from the trait's input type
 arguments. Two implementations with the same receiver and trait inputs cannot be
 distinguished by assigning different associated outputs.
+For example, a field of type `C::Iter` declared under `C: Iterable`
+still names the same cursor when used under `C: Iterable<Item = i32>`.
+The added item constraint remains an obligation on the application.
 
 ```kagari
 trait Reader {

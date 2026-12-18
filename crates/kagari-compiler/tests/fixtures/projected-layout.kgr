@@ -12,6 +12,15 @@ pub struct Envelope<F: Family> {
     val accept: fn(F::Item) -> bool
 }
 
+pub enum Delivery<F: Family> {
+    Value(F::Item),
+    Missing
+}
+
+pub fn forward(input: Delivery<Tag>) -> Delivery<Tag> {
+    input
+}
+
 pub fn retain(input: Envelope<Tag>) -> Envelope<Tag> {
     input
 }

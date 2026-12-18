@@ -3,7 +3,7 @@
 use crate::{
     resolver::resolved::ResolvedName,
     typeck::{BodyTypeEnv, body::BodyChecker, generic_match, table::CallTarget},
-    types::{TyExt, TypeSubstitution},
+    types::TypeSubstitution,
 };
 use kagari_hir::hir::{
     expr::ExprKind,
@@ -77,8 +77,12 @@ impl BodyChecker<'_> {
         self.type_table
             .insert_call(site, CallTarget::Function(id), None);
         self.type_table.insert_type_arguments(site, arguments);
-        let signature = self.apply_callable_signature(function, &substitution);
+        let signature = self.apply_callable_signature(function, &substitution, env, site);
+        let value = Ty::new(TyKind::Function {
+            params: signature.params.clone(),
+            result: Box::new(signature.return_type.clone()),
+        });
         self.record_applied_signature(site, signature);
-        Some(template.substitute(&substitution))
+        Some(value)
     }
 }

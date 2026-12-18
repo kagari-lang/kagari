@@ -1,11 +1,13 @@
 use crate::{
     function::MirModule,
     instruction::{CallTarget, ConstructionTarget as MirConstruction, Instruction},
+    program::ProgramErrorKind,
 };
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_exec::{
     declarations::{
-        TraitDef, TypeDefKind, applications::ApplicationValidator, native::NativeStorageLayout,
+        TraitDef, TypeDef, TypeDefKind, applications::ApplicationValidator,
+        native::NativeStorageLayout,
     },
     exec_types::{
         applications::{
@@ -14,8 +16,40 @@ use kagari_exec::{
         },
         proofs::ProofCatalog,
     },
+    layout::definition::{FieldProof, enum_matches, struct_matches},
 };
 use kagari_types::ty::{TyKind, substitution::TypeTransformError};
+
+/// Discharge local and imported layout projections in the using module's scope.
+pub(super) fn verify_members<'a>(
+    module: &MirModule,
+    catalog: &ProofCatalog<'_>,
+    cancel: &CancellationToken,
+    definition: impl Fn(&DefinitionId) -> Option<&'a TypeDef>,
+) -> Result<(), ProgramErrorKind> {
+    let proof = FieldProof::Linked(catalog);
+    let check =
+        |result, id: &DefinitionId, mismatch: fn(DefinitionId) -> ProgramErrorKind| match result {
+            Some(Ok(true)) => Ok(()),
+            Some(Err(TypeTransformError::Cancelled)) => Err(ProgramErrorKind::Cancelled),
+            _ => Err(mismatch(id.clone())),
+        };
+    for layout in &module.structures {
+        check(
+            definition(&layout.declaration).map(|ty| struct_matches(layout, ty, proof, cancel)),
+            &layout.declaration,
+            ProgramErrorKind::StructContract,
+        )?;
+    }
+    for layout in &module.enumerations {
+        check(
+            definition(&layout.declaration).map(|ty| enum_matches(layout, ty, proof, cancel)),
+            &layout.declaration,
+            ProgramErrorKind::EnumContract,
+        )?;
+    }
+    Ok(())
+}
 
 pub(super) fn validate<'a>(
     module: &MirModule,

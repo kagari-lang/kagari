@@ -304,7 +304,7 @@ pub(super) fn verify_module(
     layout::validate_enum_layouts(&module.enumerations, &module.structures, cancel)
         .map_err(layout_error)?;
     require(
-        layout::enum_abi_matches(&module.enumerations, owner, &contract.public_items, cancel)
+        layout::local_enum_abi_matches(&module.enumerations, owner, &contract.public_items, cancel)
             .map_err(|_| VerifyError::Cancelled)?,
         "enum layout ABI",
     )?;

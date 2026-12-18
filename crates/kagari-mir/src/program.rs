@@ -44,10 +44,7 @@ use kagari_exec::{
         type_validation::{TypeExportModule, TypeExportValidator},
     },
     host::external::bindings_match as external_bindings_match,
-    layout::{
-        LayoutValidationError,
-        definition::{FieldProof, struct_matches},
-    },
+    layout::LayoutValidationError,
     updates::{
         UpdateEvidence,
         demands::{Coverage, Publication},
@@ -469,22 +466,8 @@ fn link_program(
                     .map(|record| &record.definition)
             })
         };
-        for layout in &module.structures {
-            let invalid = || {
-                error(
-                    &module.identity,
-                    ProgramErrorKind::StructContract(layout.declaration.clone()),
-                )
-            };
-            let ty = definition(&layout.declaration).ok_or_else(invalid)?;
-            match struct_matches(layout, ty, FieldProof::Linked(&catalog), cancel) {
-                Ok(true) => {}
-                Err(TypeTransformError::Cancelled) => {
-                    return Err(error(&module.identity, ProgramErrorKind::Cancelled));
-                }
-                _ => return Err(invalid()),
-            }
-        }
+        applications::verify_members(module, &catalog, cancel, definition)
+            .map_err(|kind| error(&module.identity, kind))?;
         applications::validate(
             module,
             &catalog,

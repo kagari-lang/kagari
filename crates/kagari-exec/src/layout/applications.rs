@@ -1,9 +1,11 @@
 //! Aggregate templates bind only their declaration's own type parameters.
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 
-use crate::layout::{EnumLayout, StructLayout};
+use crate::layout::{EnumLayout, StructLayout, definition::FieldProof};
 use kagari_types::ty::{
-    GenericParam, Ty, substitution::TypeSubstitution, validation::types_in_scope,
+    GenericParam, Ty,
+    substitution::{TypeSubstitution, TypeTransformError},
+    validation::types_in_scope,
 };
 use std::borrow::Cow;
 
@@ -61,26 +63,41 @@ impl EnumLayout {
         accepts(&self.declaration, &self.arguments, arguments)
     }
 
-    pub fn apply<'a>(
-        &'a self,
-        arguments: &[Ty],
+    // A cold template can retain projections. Substitution alone cannot
+    // manufacture an executable layout. Its closed payloads also need the
+    // linked declaration check in the importing scope.
+    pub(super) fn matches_application(
+        &self,
+        actual: &Self,
         cancel: &CancellationToken,
-    ) -> Option<Cow<'a, Self>> {
-        if self.arguments == arguments {
-            return Some(Cow::Borrowed(self));
+    ) -> Result<bool, TypeTransformError> {
+        if self.arguments == actual.arguments {
+            return Ok(self == actual);
         }
-        if !self.accepts(arguments) {
-            return None;
+        if self.declaration != actual.declaration
+            || !self.accepts(&actual.arguments)
+            || self.variants.len() != actual.variants.len()
+            || !actual.arguments.iter().all(Ty::is_concrete)
+        {
+            return Ok(false);
         }
-        let substitution = TypeSubstitution::for_owner(&self.declaration, arguments);
-        let mut applied = self.clone();
-        applied.arguments = arguments.to_vec();
-        for variant in &mut applied.variants {
-            for ty in &mut variant.payload {
-                *ty = substitution.apply(ty, cancel).ok()?;
+        let substitution = TypeSubstitution::for_owner(&self.declaration, &actual.arguments);
+        for (template, variant) in self.variants.iter().zip(&actual.variants) {
+            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+            if template.declaration != variant.declaration
+                || template.shape != variant.shape
+                || template.payload.len() != variant.payload.len()
+            {
+                return Ok(false);
+            }
+            for (ty, value) in template.payload.iter().zip(&variant.payload) {
+                let expected = substitution.apply(ty, cancel)?;
+                if !FieldProof::Local.matches(&expected, value, true, cancel)? {
+                    return Ok(false);
+                }
             }
         }
-        Some(Cow::Owned(applied))
+        Ok(true)
     }
 }
 

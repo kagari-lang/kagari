@@ -307,10 +307,15 @@ impl<'a> BodyChecker<'a> {
                 if self.interrupted() {
                     return Some(Ty::unknown());
                 }
+                let expected = self.normalize_applied_type(
+                    &expected.substitute(&substitution),
+                    env,
+                    expression,
+                );
                 self.check_arg_type(
                     &name,
                     &format!("payload[{index}]"),
-                    &expected.substitute(&substitution),
+                    &expected,
                     actual.get(index),
                     None,
                 );
@@ -462,11 +467,12 @@ impl<'a> BodyChecker<'a> {
                         .allows(member.owner.module(), self.lowered.source.module_identity())
             });
             let expected = parameter.map(|member| {
-                self.inference.deep_resolve(
+                let ty = self.inference.deep_resolve(
                     &member
                         .ty
                         .argument_context(&substitution, &struct_def.generic_params),
-                )
+                );
+                self.normalize_applied_type(&ty, env, field.value)
             });
             let actual = self.infer_expr_with_coercion(field.value, env, expected.as_ref());
             let Ok(field_completes) = completion::expr_can_complete(
@@ -624,11 +630,9 @@ impl<'a> BodyChecker<'a> {
                 continue;
             };
 
-            let Some(expected) = self
-                .queries()
-                .field(field)
-                .map(|field| self.normalize_header(&field.ty.substitute(&substitution)))
-            else {
+            let Some(expected) = self.queries().field(field).map(|field| {
+                self.normalize_applied_type(&field.ty.substitute(&substitution), env, *value_expr)
+            }) else {
                 continue;
             };
             if *field_completes {

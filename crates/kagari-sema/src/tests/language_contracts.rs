@@ -102,7 +102,7 @@ fn diagnostics(text: &str) -> Vec<DiagnosticKind> {
 }
 
 #[test]
-fn iteration_rejects_missing_implementation_and_wrong_cursor_item() {
+fn iteration_requires_the_selected_receiver_and_matching_cursor_item() {
     let errors = diagnostics(include_str!(
         "../../tests/fixtures/typeck/iteration-wrong-result.kgr"
     ));
@@ -128,7 +128,15 @@ fn iteration_rejects_missing_implementation_and_wrong_cursor_item() {
             "{errors:#?}"
         );
     }
-    assert_eq!(errors.len(), 5, "{errors:#?}");
+    assert!(
+        errors.contains(&DiagnosticKind::ReturnTypeMismatch {
+            function_name: "wrong_receiver".into(),
+            expected: "<C as Iterable>::Iter".into(),
+            found: "<D as Iterable>::Iter".into(),
+        }),
+        "{errors:#?}"
+    );
+    assert_eq!(errors.len(), 6, "{errors:#?}");
 }
 
 #[test]

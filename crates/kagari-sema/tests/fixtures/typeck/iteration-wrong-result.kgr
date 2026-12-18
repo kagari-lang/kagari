@@ -36,3 +36,7 @@ trait Ranges: Iterable<Item = i32, Iter = core::ops::RangeCursor<i32>> {}
 fn ambiguous<C: Arrays + Ranges>(source: C) {
     for value in source {}
 }
+
+fn wrong_receiver<C: Iterable, D: Iterable<Item = i32>>(source: D) -> C::Iter {
+    source.iter()
+}
