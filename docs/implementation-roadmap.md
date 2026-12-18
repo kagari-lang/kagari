@@ -466,21 +466,26 @@ follow in execution order.
    Both independent reviews are complete. See the [P0 exit controls](native-execution-architecture-design.md#p0-exit-controls)
    and the [14-case baseline](native-execution-architecture-design.md#checked-awfy-baseline-for-route-b)
    for interpreter costs, warmed handler ratios and measured JIT gaps.
-   P0 ends here. The following steps remain separate work.
-2. **P2b — [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters) and W2.**
+2. **[P0-R — Post-consolidation performance repair](native-execution-architecture-design.md#na05-c-post-consolidation-performance-repair).**
+   Pair the original and P0-5 workers on identical full-size inputs.
+   Investigate general VM frame transfers first, then shared SSA and
+   surviving native calls. Keep A+, one internal handoff and all P0
+   deletions. Repeat the matched and cross-language controls, record
+   costs and stop before the protocol change.
+3. **P2b — [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters) and W2.**
    Measure cursor costs and generic growth first. Migrate the approved
    `Iterable::Iter`, `dyn_iter` on `List`, `Map` and `Set`, static adapters
    on `IteratorExt` and W2 together. Recheck surviving VL2 calls with
    inlining off, including `Option<(K, V)>` on HashMap pulls.
-3. **P2c — VL3 temporary elimination.** Eliminate private cursors,
+4. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
    remain deferred beyond NA09.
-4. **P2d — [String costs](native-execution-architecture-design.md#na05-e-string-costs), allocation and GC.**
+5. **P2d — [String costs](native-execution-architecture-design.md#na05-e-string-costs), allocation and GC.**
    Separate substring reuse, copies and calls. Measure remaining
    allocations, slow reservations, page reuse and GC costs before
    changing the heap. W6 remains an NA07 study.
-5. **[Resource limits and large programs](native-execution-architecture-design.md#na05-resource-limits-and-large-programs).**
+6. **[Resource limits and large programs](native-execution-architecture-design.md#na05-resource-limits-and-large-programs).**
    Bound compiler work from P0-1 and verify JIT isolation at NA07.
    Track Route B growth and resolve immediate capacity blockers at
    their owners. Schedule full `ProgramLimits`, `kg inspect --stats`,

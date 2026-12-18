@@ -6498,7 +6498,7 @@ retained entry costs, platform checks and final scorecard remain open.
 | [Tiered JIT](#na05-p0-tiered-jit-publication) | Incremental publication and bounded scheduling implemented. Measured queue pressure, executable mappings and mixed execution separately. |
 | [NA05-A](#na05-a-nonallocating-enum-construction) | Isolated Host eligibility and added linked enum execution. Track the boxed control and JSON build sensitivity under E. |
 | [NA05-B](#na05-b-mir-value-and-loop-simplification) | Pruned proven dead edges before promotion. Added scalar reuse, comparison normalization, return reconstruction and loop controls. |
-| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). [P0](#na05-p0-mid-end-ssa-and-specialization-consolidation) includes typed VM frames, one shared native graph and two calling conventions. [Route B](#na05-c-concrete-iterator-types-through-adapters) is separate follow-up work. |
+| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). [P0](#na05-p0-mid-end-ssa-and-specialization-consolidation) includes typed VM frames, one shared native graph and two calling conventions. Run [P0-R](#na05-c-post-consolidation-performance-repair) before [Route B](#na05-c-concrete-iterator-types-through-adapters). |
 | [NA05-D](#na05-d-guarded-vm-inlining) | Retired at P0-4 under Option A+. |
 | [NA05-E](#na05-e-workload-and-regression-acceptance) | Ran the checked screen. Adopted hash hit changes, retained string materialization and rejected the loop-only division filter. |
 
@@ -6509,9 +6509,10 @@ the shared boundary for [LLVM](llvm-aot-design.md#implementation-and-evidence).
 
 #### NA05 execution order
 
-**Single machine, 2026-12-17.** Work from the integrated tree in the
-order below. Steps 1–7 supply regression controls. Step 8 follows
-the [P0 baseline](#p0-exit-controls). A–E identify owners. E runs at each checkpoint. Start with
+**Single machine, 2026-12-18.** Work from the integrated tree in the
+order below. Steps 1–7 supply regression controls. Step 8 pairs the
+original worker with the [P0 baseline](#p0-exit-controls) before any
+further changes. A–E identify owners. E runs at each checkpoint. Start with
 the first failing control, keep the other variables fixed and record
 the result before moving on. Run timed processes serially without
 concurrent builds or tracing. Keep historical Windows results separate.
@@ -6583,7 +6584,11 @@ concurrent builds or tracing. Keep historical Windows results separate.
    moved expansion, virtual fields and materialization to shared SSA.
    P0-5 consolidated physical lowering and the two calling conventions.
    Keep the surviving-call, tiering and binding controls.
-8. **P2b — [Iterator Route B](#na05-c-concrete-iterator-types-through-adapters) and W2.**
+8. **[P0-R — Post-consolidation performance repair](#na05-c-post-consolidation-performance-repair).**
+   Establish the paired baseline, repair general VM frame transfers and
+   shared JIT optimization losses, then repeat the exit controls. Stop
+   before changing iterator protocols.
+9. **P2b — [Iterator Route B](#na05-c-concrete-iterator-types-through-adapters) and W2.**
    P0-2 covers the former P2a layout work. Before cutover record current
    RangeCursor and collection costs, generic instances, words and KBC size.
    Migrate `Iterable::Iter`, dynamic boundaries, typed adapters and W2
@@ -6597,7 +6602,7 @@ concurrent builds or tracing. Keep historical Windows results separate.
    Measure indirect callbacks on `filter`/`map` chains before widening
    budgets or specializing folds. Resolve any `max_generic_instances`
    blocker at its owner without raising policy limits implicitly.
-9. **P2c — [VL3 temporary elimination](value-layout-design.md#delivery-sequence).**
+10. **P2c — [VL3 temporary elimination](value-layout-design.md#delivery-sequence).**
    Eliminate private cursors, adapters and temporary aggregates after
    Route B. Keep an escaping and a genuinely dynamic control. Preserve
    existing VL4 array, Buffer and enum storage. [Compact scalar fields in
@@ -6661,14 +6666,14 @@ concurrent builds or tracing. Keep historical Windows results separate.
    and warm-page reuse in P2. After Route B, separate residual dynamic
    dispatch from direct result transport above and apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
-10. **P2d — strings, remaining allocations and GC.** Run the [string
+11. **P2d — strings, remaining allocations and GC.** Run the [string
     controls](#na05-e-string-costs) before changing string representation.
     Recount necessary allocations, slow reservations, collections, page
     reuse and retained bytes after elimination. Include the 512→520 B
     transition to individual blocks. Apply the [shared allocation review](#deferred-review-of-shared-small-allocations)
     before changing constructors. Keep W3 settings until matched evidence
     justifies a change. W6 remains an NA07 generational GC study.
-11. **Independent [resource limits and large programs](#na05-resource-limits-and-large-programs).**
+12. **Independent [resource limits and large programs](#na05-resource-limits-and-large-programs).**
     Bound optional compiler work from P0-1 and verify isolation at NA07.
     Schedule full `ProgramLimits` migration, `kg inspect --stats` and
     million-word admission and million-line scale probes after NA07.
@@ -7835,8 +7840,200 @@ The final source check retained only the public C entry and a single
 internal convention. Native projection actions describe component
 transport at the C boundary. The VM uses the original Compact
 operations with precomputed frame offsets. No grouped interpreter
-dispatch or per-shape call entry was restored. The next scheduled
-work remains Route B.
+dispatch or per-shape call entry was restored.
+
+#### NA05-C post-consolidation performance repair
+
+**P0-R, 2026-12-18.** Keep the [P0 architecture](#na05-p0-mid-end-ssa-and-specialization-consolidation)
+and close the following investigation before P2b. A local `Some(i64)`
+and one passed through three calls both allocate zero wrappers, yet the
+latter costs about twice the original VM time. The two largest JIT
+increases also appeared at different checkpoints. The P0-1 and P0-5
+screens used different sampling. Do not use their difference as a gate.
+
+1. **P0-R1, paired baseline.** Compare the saved input and P0-5 release
+   workers with the [paired driver](../benchmarks/tools/awfy_pair.py).
+   Require byte-identical stripped inputs, checked arithmetic, default GC,
+   unobserved timing and full native JIT probes. Retain every official
+   input, four alternating process pairs, 30 warmups and 11 samples.
+   Record ratios in each pair separately from the scorecard. Repeat
+   the frame, called-CLIF, cancellation and adoption controls.
+2. **P0-R2, VM.** Separate frame admission, transfer, commit and dispatch
+   from boxing. Investigate unnecessary re-derivation and duplicate moves.
+   Keep the [one layout per application](value-layout-design.md#canonical-vm-frame-layout)
+   rule, caller and child roots through the last fallible operation,
+   checked cross-version boundaries and exact fault PCs. Check scalar
+   and wide arguments, dual and exclusive roots, empty windows, growth,
+   collection, parking, debugger, Host and native handoffs. Review the
+   diff independently before the shared native work.
+3. **P0-R3, shared native work.** Isolate the first changes to expanded
+   control flow, checked operations and surviving calls. Compare expansion
+   on and off, generated code, actual calls, faults, code size and
+   preparation with independent inputs. Preserve the C entry, one logical
+   internal handoff, work bounds, original polls and failure publication.
+   The shared graph owns semantic decisions. Keep each backend a translator.
+4. **P0-R4, acceptance.** Repeat the matched screen and the [P0 exit controls](#p0-exit-controls),
+   including the full serial VM, JIT, Java and Go comparison. Require the
+   [stability checks](#na05-optimization-stability), source and stripped
+   regression checks in both cancellation modes, existing LLVM coverage,
+   zero wrapper growth for legal transfers and the 1.20 warm retained
+   handler limit. Audit the final diff and code counts independently.
+   Report outstanding costs and stop. P2b and NA06–NA09 stay separate.
+
+Apply [NA05-E](#na05-e-workload-and-regression-acceptance) at each step.
+Require evidence on a second workload. Keep the 1.10 VM microbenchmark
+line for diagnosis. Remove any displaced path with its replacement.
+No evaluator, shape dispatch, synthetic VM operation, private ABI variant,
+target-side semantic pass, adjacent peephole or workload matcher may
+return. Hold Compact, the iterator protocol and the assembly interpreter
+fixed.
+
+##### P0-R1 matched comparison
+
+Use the saved P0-1 input (`dd101b69…`, including the working-tree
+qualification in the [entry measurements](#na05-p0-mid-end-ssa-and-specialization-consolidation))
+as A. Use the [P0-5 control](#p0-exit-controls) (`d2b10533…`,
+code and benchmark trees at `0285f40fb`) as B. Both use
+`jit-call-controls` with no override set for AWFY. Keep the same M1 Max,
+Rust, release and default parallelism as the exit controls. Exclude
+builds, route observations, startup and warmups from execution.
+The [production run](#checked-awfy-baseline-for-route-b) used a
+separate default-feature binary.
+
+```sh
+uv run python benchmarks/tools/awfy_pair.py "$A" "$B" --full --engines vm,jit --runs 4 --warmups 30 --samples 11 --overflow-checks on
+```
+
+Alternate AB and BA by round and case. Use a fresh process per
+case, engine, worker and round with one checked invocation per sample.
+The process statistic is the median of the eleven samples. Times are
+medians of the four process statistics. Compute the median and range of
+the four B/A ratios within rounds before computing equal-weight geometric
+means across cases. Keep the ratio of time summaries for the scorecard.
+Below one favors B. Use these same definitions for the exit pairs.
+
+Both worker digests matched. The original had 14 cache hits. Four
+preparation workers built all 14 B artifacts before timing. Source and
+stripped bytecode digests agree case by case. All 224 processes
+completed in order with 2,464 verified samples. Separate probes
+reported 28 interpreted-only VM and 112 fully native JIT runs.
+
+| Case | VM A / B ms | Paired VM B/A (range) | JIT A / B ms | Paired JIT B/A (range) |
+| --- | ---: | ---: | ---: | ---: |
+| sieve | 312.81 / 311.99 | 0.997 (0.992–1.003) | 33.78 / 27.79 | 0.822 (0.822–0.831) |
+| mandelbrot | 187.11 / 187.02 | 1.000 (0.999–1.000) | 38.52 / 38.70 | 1.005 (1.004–1.005) |
+| nbody | 375.55 / 390.67 | 1.041 (1.037–1.049) | 20.06 / 20.59 | 1.027 (1.026–1.027) |
+| queens | 514.26 / 619.30 | 1.207 (1.189–1.208) | 22.83 / 23.80 | 1.043 (1.042–1.047) |
+| permute | 630.15 / 823.16 | 1.307 (1.304–1.310) | 26.24 / 42.37 | 1.617 (1.568–1.626) |
+| list | 566.35 / 651.74 | 1.152 (1.137–1.157) | 25.91 / 45.71 | 1.764 (1.752–1.771) |
+| towers | 798.13 / 1005.38 | 1.260 (1.256–1.269) | 25.50 / 28.05 | 1.100 (1.085–1.113) |
+| bounce | 520.39 / 612.66 | 1.177 (1.175–1.186) | 22.64 / 31.77 | 1.406 (1.380–1.412) |
+| storage | 783.99 / 934.99 | 1.193 (1.187–1.197) | 118.24 / 119.41 | 1.016 (0.981–1.032) |
+| json | 668.98 / 957.70 | 1.431 (1.427–1.454) | 115.95 / 123.13 | 1.062 (1.046–1.067) |
+| richards | 1387.98 / 1681.18 | 1.213 (1.208–1.215) | 48.34 / 52.84 | 1.093 (1.092–1.095) |
+| deltablue | 390.50 / 666.75 | 1.708 (1.699–1.719) | 23.06 / 25.35 | 1.099 (1.099–1.191) |
+| cd | 1181.70 / 1677.05 | 1.419 (1.416–1.422) | 57.08 / 70.11 | 1.228 (1.227–1.229) |
+| havlak | 1785.76 / 2115.19 | 1.185 (1.177–1.188) | 135.12 / 144.77 | 1.072 (1.070–1.075) |
+
+| Group | Paired VM | VM scorecard | Paired JIT | JIT scorecard |
+| --- | ---: | ---: | ---: | ---: |
+| Micro | 1.143 | 1.143 | 1.165 | 1.164 |
+| Macro | 1.379 | 1.378 | 1.109 | 1.109 |
+| All | 1.222 | 1.222 | 1.145 | 1.144 |
+
+The increases exceed the earlier unpaired 16.0% and 7.6%. The
+largest VM changes are DeltaBlue, JSON and CD. The largest JIT
+changes are List, Permute and Bounce. Even the low end of each
+range exceeds 1.37. Sieve improves in the JIT. Keep its checked
+bounds proofs as a control. The observed route only answers which
+engine ran. It cannot establish equal call counts in unobserved
+execution.
+
+**Matched boundary controls.** Repeat the [exit protocols](#p0-exit-controls)
+with the same stripped 16,416 bytes and four AB BA BA AB pairs. B
+compiled the source in 210 ms. VM verify/link took 7.12–7.25/1.31–1.32 ms.
+For JIT direct, verify/link/text were 7.18/22.43 ms and 24,836 bytes or
+7.17/19.55 ms and 27,228 bytes with expansion disabled. Disable both
+summary and region expansion on A and set `KAGARI_JIT_NO_INLINE=1` on B.
+
+| Input | VM A / B ms | VM paired B/A | JIT B µs, on / off | JIT paired B/A, on / off |
+| --- | ---: | ---: | ---: | ---: |
+| direct | 0.646 / 1.744 | 2.701 | 22.49 / 62.17 | 1.437 / 1.230 |
+| Option i64 | 4.995 / 9.863 | 1.968 | 46.69 / 139.77 | 1.199 / 1.000 |
+| tuples | 5.230 / 12.297 | 2.353 | 31.18 / 127.40 | 1.001 / 0.964 |
+| mixed | 5.968 / 14.018 | 2.370 | 69.96 / 178.54 | 1.285 / 1.094 |
+
+Mixed VM varied from 2.081 to 2.595. At 4 KiB the Option pair was
+4.992/9.846 ms. With zero, one and three generic forwards, Option on
+A took 15.83/43.59/105.40 ns per element and B took 18.32/106.95/216.08.
+Tuple took 15.85/44.22/110.40 and 18.32/100.23/211.85. B's diagnostic
+invocations showed zero allocations and exactly one outer frame plus
+one per forward.
+
+Called CLIF took 46.562 µs against 62.182 µs for B with expansion off
+(1.335, range 1.335–1.337). Cancellation on/off for plain direct and
+call loops was 3,320/2,475 and 5,178/2,479 ns. Old/fresh handlers took
+4,276/3,874 ns off (1.105, range 1.100–1.138) and 5,734/5,592 ns on
+(1.026, range 0.996–1.057). The single-entry ratios were 1.972 and
+1.751 respectively. Keep the 1.20 gate on the warmed handler.
+
+**Independent VM contrast.** Keep `Some(n)` live across a scalar sum
+and match it once after the loop. Produce the saved value in a
+separate call with `None` for negative inputs. Compare `i + 1`,
+`inc(i)` and `step(i)` with an extra return for a negative argument.
+Only the measured nonnegative inputs are equivalent. Use the call
+fixture protocol above on this separate stripped program. B's
+diagnostic invocation saw two outer calls including setup and one
+frame per explicit inner call, with zero allocations.
+
+| Saved value | Expression A / B ns | Increment A / B ns | Guarded increment A / B ns |
+| --- | ---: | ---: | ---: |
+| Option i32 | 3.89 / 3.81 | 12.84 / 35.04 | 27.05 / 35.87 |
+| Option i64 | 3.93 / 11.50 | 12.90 / 46.92 | 27.00 / 47.65 |
+
+The loss persists without an inner call. With component locals the
+ARM64 segment is ineligible across the body. The increment and
+guarded increment have nearly equal costs on B. A could eliminate
+the simple scalar call using the retired evaluator. On B both
+exercise ordinary frame admission, even when only the caller keeps
+a wide value. An additional sampling run on B found the dispatch
+loop dominant in all four calls and frequent value unpacking on
+DeltaBlue. Sampling and the paired deltas cannot assign exact
+fractions of time to those operations.
+
+**Where the native losses first appear.** For attribution only,
+reuse A's checked artifacts and the saved control workers at each
+checkpoint. Run the ordinary then disabled setting in checkpoint order,
+then repeat the entire sequence in reverse. Same input, 30 warmups,
+11 samples and frame checks. All 96 processes ran fully native.
+Each cell gives on / off ms across two process medians. The original
+summary and region controls predate the unified work budget, so
+disabled results compare surviving workloads under each implementation.
+
+| Case | Input | P0-2 | P0-3 | P0-2A | P0-4 | P0-5 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| List | 25.89 / 48.52 | 25.83 / 48.27 | 43.90 / 48.70 | 43.96 / 49.24 | 43.95 / 48.55 | 46.10 / 48.82 |
+| Permute | 26.21 / 47.01 | 26.16 / 47.16 | 27.13 / 47.32 | 26.59 / 47.45 | 42.38 / 47.19 | 42.46 / 50.97 |
+| Bounce | 22.71 / 33.18 | 22.86 / 33.79 | 25.79 / 38.79 | 25.88 / 38.89 | 32.40 / 39.61 | 32.01 / 36.80 |
+| CD | 57.10 / 84.68 | 57.42 / 84.29 | 60.47 / 84.80 | 59.65 / 83.48 | 70.47 / 84.50 | 70.17 / 84.97 |
+
+The large changes in List at P0-3 and Permute at P0-4 disappear
+with expansion disabled. CD also loses most at P0-4. Bounce changes
+even with expansion disabled at P0-3. Check language proofs and
+expansion independently in R3. Preserve full failure reporting on
+residual calls.
+
+**R1 local checks.** No execution code changed. The saved artifacts,
+controls and diagnostic counts establish the starting point for the
+next two commits. For each P0-R checkpoint use the same focused
+selection covering frame values and failed transfers, faults, roots,
+Host, parking and reload, checked and wrapping stripped inputs,
+tiering, the shared graph and Compact Cranelift tests. Run the
+existing compact JIT integration, LLVM IR example and compact AOT
+regressions with cancellation off and on. The R1 selection passed,
+as did both sets of 24 VM pressure probes, the 112 matching native
+route checks per mode, structure, formatting, workspace Clippy and
+diff checks. Full workspace tests and the platform matrix stay in CI.
 
 #### NA05 resource limits and large programs
 

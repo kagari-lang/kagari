@@ -26,6 +26,12 @@ backends request decomposition only for surviving operations.
 may use different machine carriers. A floating value preserves its bits
 when copied through an Array or Buffer.
 
+Before Route B, [P0-R](native-execution-architecture-design.md#na05-c-post-consolidation-performance-repair)
+isolates the cost of crossing a VM frame from constructing a value in
+place. Preserve the same physical layout and root requirements at every
+use. Compare the original multiword, P0-2 single-word and P0-5 A+
+controls. Keep native transport eligibility independent of VM placement.
+
 ## Goal and motivating example
 
 A script can return `Some(id)`, pass it through `identity<T>`, match it and
