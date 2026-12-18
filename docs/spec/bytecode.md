@@ -181,31 +181,29 @@ zero. Extra parent segments and recovery-only duplicate identities are rejected 
 both IR and bytecode layout verification. HIR retains duplicate identities for
 diagnostic recovery, but they cannot reach execution.
 
-Interface allocation uses `MakeInterface { dst, value, target }` with an explicit
-Declared or Bound target. A declared MIR target names an implementation and ordered
-type arguments; bytecode carries the dependency member and InterfaceTableRef.
-Both retain the compiler-selected operation and construction witnesses required by
-the applied implementation's bounds. Canonical update extraction copies this
-selection; it cannot infer a missing primitive adapter or substitute another table.
-Verification requires reachable checked table applications, a heap destination and
-the table's receiver representation. Generic template records alone do not grant
-executable table coverage.
+Interface allocation uses `MakeInterface` with a declared implementation
+and ordered arguments. A construction selected through a generic bound
+must resolve to its checked implementation or an existing view before
+execution. MIR keeps the receiver and result types. Compact uses a
+module-local table index and verifies the actual operand through slot flow.
+Both independently check the exact receiver and applied interface after
+substitution and projection normalization. For example, boxing
+`ZipIterator<L, R>` as an Iterator of pairs must prove both components of
+`(L::Item, R::Item)`.
 
-A bound target retains a ConstructionRequirement: source receiver plus complete
-applied interface. It is legal only in a checked generic body whose bounds supply
-that exact capability. MIR retains input/result semantic facts; bytecode checks
-the actual input type through slot flow, independently of the instruction's claim.
-Shared and interface calls carry a complete, unique capability list derived from
-the callee's bounds. Missing, forged or unrelated evidence is rejected before
-execution, including methodless traits and associated outputs.
-
-The runtime resolves a bound target only in the current checked environment.
-It uses the selected table or existing view and the ordinary interface snapshot
-owner, validates the full receiver ABI and retains the supplying generation.
-There is no runtime impl search or type inference. A verified i32 can use its
-Tag-for-i32 capability; a bool cannot borrow that proof merely because a table
-is retained in the same program. Scalar/object/host validation, roots, trap order
-and cancellation remain owned by the existing execution boundaries.
+A generic implementation's construction evidence includes the required
+operations and nested constructions. Each distinct fixed requirement after
+normalization has one selection. For an already boxed bound receiver a
+checked identity or parent view supplies the slots of that view. For
+example, a boxed map adapter over an `Iterator` value still calls its
+upstream `next` through that value. Separate implementations on the
+same receiver still require selections. Missing, duplicate, forged or
+unrelated evidence fails verification, even on a trait with no methods.
+The canonical update inventory retains the selected implementation,
+arguments and complete evidence tree. Generic templates alone
+do not grant executable coverage. The runtime checks the receiver,
+retains the selected generation and preserves roots, trap order and
+cancellation.
 
 Interface calls use a dedicated `CallTarget::InterfaceMethod` containing the
 trait owner's module slot, applied interface identity and declared method
@@ -233,11 +231,12 @@ implementation facts and requires a matching executable target in the dependency
 closure. Native code requests a slot with the complete argument list. The shared
 driver checks arguments and results and pins the selected implementation version.
 
-Public struct templates are checked against each executable instance after generic
-substitution: field count/order, names, permissions and concrete types must agree.
-Program verification also checks imported instances against the declaring module,
-including templates with no local executable instance. A standalone module cannot
-prove correspondence to an absent dependency; the complete program check is required.
+Public and private struct layouts must match the owner's declaration,
+including exact field identities, order, permissions and types. Local
+checks perform substitution. Linked verification resolves remaining
+projections within the admitted dependency scope, including in nested
+callback types such as `fn(I::Item) -> bool`. This check applies to
+owned and imported instances even when no instruction reads the field.
 The VM checks the actual receiver's retained layout before slot access. Reflection
 resolves names explicitly from this metadata and shares the checked write path.
 

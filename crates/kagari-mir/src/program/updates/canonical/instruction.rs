@@ -1,5 +1,4 @@
 //! Encoding of normalized instructions in MIR update evidence.
-use crate::instruction::ConstructionTarget;
 use crate::{
     ids::{InstanceId, LocalId, ModuleSlotId},
     instruction::{
@@ -15,10 +14,7 @@ use kagari_base::{
     },
 };
 use kagari_exec::{
-    call_contracts::wire::evidence::EvidenceRecord,
     declarations::wire::leaf::NominalTyRecord,
-    exec_types::wire::bridge::InterfaceTableKeyRecord,
-    native_import::wire::NativeCallableApplicationRecord,
     numeric_exec::{NumericConversion, NumericOperation},
     operations::{BinaryOp, UnaryOp},
     type_wire::WireType,
@@ -142,7 +138,6 @@ pub(super) enum InstructionRecord {
     MakeInterface {
         dst: MirValue,
         value: MirValue,
-        target: ConstructionTargetRecord,
     },
     MakeStruct {
         dst: MirValue,
@@ -353,10 +348,9 @@ impl InstructionRecord {
                 source: NominalTyRecord::encode(source, encoding, cancel)?,
                 target: NominalTyRecord::encode(target, encoding, cancel)?,
             },
-            Instruction::MakeInterface { dst, value, target } => Self::MakeInterface {
+            Instruction::MakeInterface { dst, value, .. } => Self::MakeInterface {
                 dst: *dst,
                 value: *value,
-                target: ConstructionTargetRecord::encode(target, encoding, cancel)?,
             },
             Instruction::MakeStruct {
                 dst,
@@ -443,48 +437,6 @@ impl InstructionRecord {
                     .reference(field.field())
                     .map_err(|_| DefinitionReferenceError::InvalidContract)?,
                 value: *value,
-            },
-        })
-    }
-}
-
-#[derive(Serialize)]
-pub(super) enum ConstructionTargetRecord {
-    Declared {
-        implementation: InterfaceTableKeyRecord,
-        arguments: Vec<WireType>,
-        operations: Vec<NativeCallableApplicationRecord>,
-        constructions: Vec<EvidenceRecord>,
-    },
-}
-
-impl ConstructionTargetRecord {
-    fn encode(
-        value: &ConstructionTarget,
-        encoding: &DefinitionEncoding,
-        cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        Ok(match value {
-            ConstructionTarget::Declared {
-                implementation,
-                arguments,
-                operations,
-                constructions,
-            } => Self::Declared {
-                implementation: InterfaceTableKeyRecord::encode(implementation, encoding, cancel)?,
-                arguments: arguments
-                    .iter()
-                    .map(|ty| WireType::encode(ty, encoding, cancel))
-                    .collect::<Result<_, _>>()?,
-                operations: operations
-                    .iter()
-                    .map(|value| NativeCallableApplicationRecord::encode(value, encoding, cancel))
-                    .collect::<Result<_, _>>()?,
-                constructions: constructions
-                    .iter()
-                    .map(|value| EvidenceRecord::encode_construction(value, encoding, cancel))
-                    .collect::<Result<_, _>>()?,
             },
         })
     }

@@ -3,6 +3,7 @@
 use crate::declarations::{TypeDef, TypeDefKind, verify::DeclarationValidationError};
 use crate::exec_types::PublicItem;
 use crate::exec_types::identity::last_segment;
+use crate::layout::definition::{FieldProof, struct_matches};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
@@ -18,6 +19,7 @@ use std::{
     slice,
 };
 mod applications;
+pub mod definition;
 pub mod frame;
 pub mod logical;
 pub mod storage;
@@ -37,8 +39,8 @@ pub struct EnumVariantLayout {
     pub payload: Vec<Ty>,
 }
 
-/// Compare executable instances to validated public declarations after substitution.
-pub fn struct_abi_matches(
+/// Check local public fields before linked verification resolves field projections.
+pub fn local_struct_abi_matches(
     layouts: &[StructLayout],
     identity: &ModuleIdentity,
     items: &[PublicItem],
@@ -55,24 +57,10 @@ pub fn struct_abi_matches(
         else {
             continue;
         };
-        if layout.arguments.len() != template.generic_params.len()
-            || layout.fields.len() != template.fields.len()
-        {
+        let valid = struct_matches(layout, template, FieldProof::Local, cancel);
+        cancel.check()?;
+        if !valid.unwrap_or(false) {
             return Ok(false);
-        }
-        for (field, abi) in layout.fields.iter().zip(&template.fields) {
-            cancel.check()?;
-            if field.name != abi.name
-                || field.visibility != abi.visibility
-                || field.mutable != abi.mutable
-                || TypeSubstitution::for_owner(&layout.declaration, &layout.arguments)
-                    .apply(&abi.ty, cancel)
-                    .ok()
-                    .as_ref()
-                    != Some(&field.ty)
-            {
-                return Ok(false);
-            }
         }
     }
     Ok(true)

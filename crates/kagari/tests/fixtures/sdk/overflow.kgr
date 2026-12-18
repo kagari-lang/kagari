@@ -1,3 +1,7 @@
+use core::array::ArrayCursor;
+
+use core::iter::{Iterable, Iterator, IteratorExt};
+
 use core::num as _;
 
 use core::option::{Some, None};
@@ -5,6 +9,19 @@ use core::option::{Some, None};
 static var BALANCE: i32 = 2147483647;
 
 static var COUNT: i32 = 0;
+
+static val VALUES: ArrayCursor<i32> = [2147483647, 1, 42].iter();
+
+pub fn reduce() -> i32 {
+    VALUES.map(|item| item).sum()
+}
+
+pub fn remaining() -> i32 {
+    match VALUES.next() {
+        Some(item) => item,
+        None => 0
+    }
+}
 
 fn amount() -> i32 {
     COUNT += 1;

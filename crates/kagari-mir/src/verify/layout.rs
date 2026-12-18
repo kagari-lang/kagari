@@ -156,7 +156,7 @@ pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), Mir
         })
     })?;
 
-    if !layout::struct_abi_matches(
+    if !layout::local_struct_abi_matches(
         &module.structures,
         &module.identity,
         &module.abi.public_items,

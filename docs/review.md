@@ -87,15 +87,12 @@ not a separate review finding. Reconfirm affected behavior when activating a tas
 
 ## Map callback representation
 
-In [core](../library/core/core/iter.kgr), `IteratorExt::map<U>` returns `MapIterator<Self::Item, U>`.
-For `Iterator<Item = T>`, the result is `MapIterator<T, U>` regardless of the cursor's
-concrete type. The adapter stores `source: Iterator<Item = T>` and calls `source.next()`
-through that interface. The separate `fn(T) -> U` transform runs only on `Some`.
-
-`map` is a static extension, not a slot in an `Iterator` vtable. The adapter
-still erases the source at its field boundary: its named result depends on the
-item and callback result types, not on the concrete source. The deferred
-comparison below varies the callback representation, not that source contract.
+[Core](../library/core/core/iter.kgr) defines `IteratorExt::map<U>` as
+a static extension returning `MapIterator<Self, U>`. Its source field
+retains the supplied cursor type. A `VecIter<i32>` stays concrete while
+an explicit `Iterator<Item = i32>` still uses its interface. The
+`fn(Self::Item) -> U` transform runs only on `Some`. See the
+[Route B results](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters).
 
 The source representation and the callback representation are separate decisions.
 [Rust 1.85.0's `Map<I, F>`](https://github.com/rust-lang/rust/blob/1.85.0/library/core/src/iter/adapters/map.rs)
@@ -105,8 +102,8 @@ closure; it does not establish a benefit from specializing the mapper in Kagari.
 Kagari aliases share cursor progress, and its [callable protocol](spec/traits.md#unified-callable-protocol)
 permits stateful callbacks without Rust's exclusive receiver borrow.
 
-**Deferred comparison:** hold the `Iterator<Item = T>` source field, input and
-mapper work fixed in each pair; vary only the stored `fn(T) -> U` versus a field
+**Deferred comparison.** Hold the source type, input and mapper work
+fixed in each pair. Vary only the stored `fn(T) -> U` versus a field
 of type `F` with `F: Fn(T) -> U`. Compare a named function, a capturing
 closure and a callable object (adapted to `fn` versus called through its bound).
 A function value used as `F` can still dispatch indirectly. Measure construction
@@ -129,9 +126,7 @@ and are not repeated here. This review activates no implementation migration.
 The bounded implementation-count path now charges derived protocol work to the
 caller's budget and propagates typed search errors; the
 [bounded-search regression](../crates/kagari-sema/src/aggregates/implementations/tests/search.rs)
-checks the additional Iterator-to-Iterable candidate/depth cost. This is not a
-change to [native selection](../crates/kagari-sema/src/aggregates/native.rs) or a
-general unification of proof and normalization. Sema's
+checks that only the requested iteration trait supplies candidates. Sema's
 [trait-resolution review](hir-model-review.md#generic-substitution-and-trait-resolution)
 owns those remaining context and applicability questions.
 

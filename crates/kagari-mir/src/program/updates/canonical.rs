@@ -17,7 +17,8 @@ use kagari_base::identity::{references::DefinitionReferences, wire::PortableDefi
 use kagari_exec::{
     exec_types::GeneratedEntry,
     updates::{
-        BodyClassification, BodyRecord, BodyRequirement, CanonicalInstruction, CanonicalOperand,
+        BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
+        CanonicalOperand,
         limits::{Budget, UpdateError},
     },
 };
@@ -35,7 +36,6 @@ pub(super) fn extract(
     previous: Option<&BodyRecord>,
     budget: &mut Budget<'_>,
 ) -> Result<BodyRecord, UpdateError> {
-    let cancel = context.cancel;
     budget.records(1)?;
     let signature = Signature {
         params: (0..function.params.len())
@@ -79,86 +79,15 @@ pub(super) fn extract(
             operands,
         });
         for instruction in &block.instructions {
-            budget.visit()?;
-            let mut normalized = instruction.clone();
-            let mut operands = Vec::new();
-            if let Some(required) = requirement(
-                &module.identity,
-                instruction,
+            let record = canonical_instruction(
+                context,
+                module,
                 function,
-                &module.functions,
-                |body| context.is_named(body),
-            )? {
-                operands.push(call(&mut body.requirement.calls, required, budget)?);
-            }
-            match &mut normalized {
-                Instruction::Call { callee, .. } => match callee {
-                    CallTarget::Function(target) => *target = InstanceId::new(0),
-                    CallTarget::InterfaceMethod(_)
-                    | CallTarget::Native(_)
-                    | CallTarget::SourceFunction(_) => {
-                        *callee = CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall);
-                    }
-                    _ => {}
-                },
-                Instruction::MakeClosure {
-                    function: target, ..
-                }
-                | Instruction::MakeFuture {
-                    function: target, ..
-                } => *target = InstanceId::new(0),
-                Instruction::LoadModule { slot, .. } | Instruction::StoreModule { slot, .. } => {
-                    let declaration = module
-                        .module_slots
-                        .get(slot.index())
-                        .ok_or(UpdateError::InvalidEvidence)?
-                        .contract
-                        .declaration
-                        .clone();
-                    operands.push(CanonicalOperand::Declaration(declaration));
-                    *slot = ModuleSlotId::new(0);
-                }
-                _ => {}
-            }
-            let mut references = HashSet::new();
-            normalized.visit_definition_ids(
-                &mut |id| {
-                    budget.visit().map_err(reference_error)?;
-                    references.insert(id.clone());
-                    Ok(())
-                },
-                cancel,
-            )?;
-            let encoding =
-                PortableDefinitionTable::encode(&references).map_err(definition_table_error)?;
-            let mut references = references
-                .into_iter()
-                .map(|id| {
-                    Ok((
-                        encoding
-                            .reference(&id)
-                            .map_err(definition_table_error)?
-                            .index(),
-                        id,
-                    ))
-                })
-                .collect::<Result<Vec<_>, UpdateError>>()?;
-            references.sort_by_key(|(index, _)| *index);
-            operands.push(CanonicalOperand::Unsigned(references.len() as u64));
-            for (index, id) in references {
-                operands.extend([
-                    CanonicalOperand::Unsigned(index as u64),
-                    CanonicalOperand::Declaration(id),
-                ]);
-            }
-            operands.push(bytes(
-                &InstructionRecord::encode(&normalized, &encoding, cancel)?,
+                instruction,
+                &mut body.requirement.calls,
                 budget,
-            )?);
-            body.actual_instructions.push(CanonicalInstruction {
-                opcode: 2,
-                operands,
-            });
+            )?;
+            body.actual_instructions.push(record);
         }
         let mut operands = vec![bytes(
             block
@@ -180,6 +109,119 @@ pub(super) fn extract(
         });
     }
     Ok(body)
+}
+
+fn canonical_instruction(
+    context: &Context<'_>,
+    module: &MirModule,
+    function: &MirFunction,
+    instruction: &Instruction,
+    calls: &mut Vec<CallRequirement>,
+    budget: &mut Budget<'_>,
+) -> Result<CanonicalInstruction, UpdateError> {
+    let cancel = context.cancel;
+    budget.visit()?;
+    let mut operands = Vec::new();
+    let required = requirement(
+        &module.identity,
+        instruction,
+        function,
+        &module.functions,
+        |body| context.is_named(body),
+    )?;
+    let construction = matches!(instruction, Instruction::MakeInterface { .. });
+    if construction && !matches!(required, Some(CallRequirement::Construction(_))) {
+        return Err(UpdateError::InvalidEvidence);
+    }
+    if let Some(required) = required {
+        operands.push(call(calls, required, budget)?);
+    }
+    // MakeInterface already has a typed Construction witness at the
+    // call index. Encoding its target again in an opaque byte operand
+    // duplicates the entire recursive proof and loses its typed limits.
+    let mut references = HashSet::new();
+    let mut normalized;
+    let record = if construction {
+        instruction
+    } else {
+        normalized = instruction.clone();
+        normalize_operands(&mut normalized, module, &mut operands)?;
+        normalized.visit_definition_ids(
+            &mut |id| {
+                budget.visit().map_err(reference_error)?;
+                references.insert(id.clone());
+                Ok(())
+            },
+            cancel,
+        )?;
+        &normalized
+    };
+    let encoding = PortableDefinitionTable::encode(&references).map_err(definition_table_error)?;
+    let mut references = references
+        .into_iter()
+        .map(|id| {
+            Ok((
+                encoding
+                    .reference(&id)
+                    .map_err(definition_table_error)?
+                    .index(),
+                id,
+            ))
+        })
+        .collect::<Result<Vec<_>, UpdateError>>()?;
+    references.sort_by_key(|(index, _)| *index);
+    operands.push(CanonicalOperand::Unsigned(references.len() as u64));
+    for (index, id) in references {
+        operands.extend([
+            CanonicalOperand::Unsigned(index as u64),
+            CanonicalOperand::Declaration(id),
+        ]);
+    }
+    operands.push(bytes(
+        &InstructionRecord::encode(record, &encoding, cancel)?,
+        budget,
+    )?);
+    Ok(CanonicalInstruction {
+        opcode: 2,
+        operands,
+    })
+}
+
+fn normalize_operands(
+    instruction: &mut Instruction,
+    module: &MirModule,
+    operands: &mut Vec<CanonicalOperand>,
+) -> Result<(), UpdateError> {
+    match instruction {
+        Instruction::Call { callee, .. } => match callee {
+            CallTarget::Function(target) => *target = InstanceId::new(0),
+            CallTarget::InterfaceMethod(_)
+            | CallTarget::Native(_)
+            | CallTarget::SourceFunction(_) => {
+                *callee = CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall);
+            }
+            _ => {}
+        },
+        Instruction::MakeClosure {
+            function: target, ..
+        }
+        | Instruction::MakeFuture {
+            function: target, ..
+        } => *target = InstanceId::new(0),
+        Instruction::LoadModule { slot, .. } | Instruction::StoreModule { slot, .. } => {
+            let declaration = module
+                .module_slots
+                .get(slot.index())
+                .ok_or(UpdateError::InvalidEvidence)?
+                .contract
+                .declaration
+                .clone();
+            operands.push(CanonicalOperand::Declaration(declaration));
+            *slot = ModuleSlotId::new(0);
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn classification_contract(

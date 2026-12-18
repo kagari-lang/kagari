@@ -1,3 +1,3 @@
 fn inspect(source: Iterator<Item = i32>) {
-    val values = source.map(|value| value);
+    val values = source.map(|value| value).filter(|value| value > 0);
 }

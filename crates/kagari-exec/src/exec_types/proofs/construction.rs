@@ -4,22 +4,52 @@ use crate::{
         evidence::{ConstructionRequirement, ConstructionSelection, ConstructionWitness},
         requirements::constructions_valid,
     },
-    call_contracts::witness::required_operations,
+    call_contracts::witness::operations_valid,
     declarations::TraitDef,
     exec_types::{
-        InterfaceTableApplication,
+        InterfaceTable, InterfaceTableApplication,
         proofs::{ProofCatalog, satisfies},
     },
-    native_import::callables::normalize_requirement,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_types::ty::{
     GenericBound, GenericParam, Ty, TyKind,
     inheritance::trait_closure,
     substitution::{TypeSubstitution, TypeTransformError},
+    validation::types_in_scope,
 };
 
 impl ProofCatalog<'_> {
+    /// Resolve a closed construction's receiver and implemented view in this
+    /// dependency scope. The caller admits the exact table and independently
+    /// checks the required bounds. No method bodies need to be instantiated.
+    pub fn applied_interface_types(
+        &self,
+        table: &InterfaceTable,
+        arguments: &[Ty],
+        cancel: &CancellationToken,
+    ) -> Result<(Ty, Ty), TypeTransformError> {
+        if arguments.len() != table.generic_params.len() || !types_in_scope(arguments, &[], cancel)
+        {
+            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+            return Err(TypeTransformError::InvalidContract);
+        }
+        let mut substitution = TypeSubstitution::default();
+        for (parameter, argument) in table.generic_params.iter().zip(arguments) {
+            substitution.bind(&parameter.owner, parameter.position, argument);
+        }
+        let apply = |ty: &Ty| {
+            let mut ty = substitution.apply(ty, cancel)?;
+            if ty.contains_projection() {
+                ty = self.normalize(&ty, cancel)?;
+            }
+            ty.is_concrete()
+                .then_some(ty)
+                .ok_or(TypeTransformError::InvalidContract)
+        };
+        Ok((apply(&table.for_type)?, apply(&table.trait_type)?))
+    }
+
     pub(crate) fn construction_matches(
         &self,
         witness: &ConstructionWitness,
@@ -44,34 +74,17 @@ impl ProofCatalog<'_> {
         else {
             return Ok(false);
         };
-        let required = required_operations(&bounds, &|id| self.trait_contract(id), cancel)?
-            .iter()
-            .map(|required| normalize_requirement(required, self, cancel))
-            .collect::<Result<Vec<_>, _>>()?;
-        if required.len() != operations.len()
-            || required.iter().any(|required| {
-                operations
-                    .iter()
-                    .filter(|operation| operation.requirement() == required)
-                    .count()
-                    != 1
-            })
-        {
-            return Ok(false);
-        }
-        for operation in operations {
-            if !operation.valid(self, cancel)? {
-                return Ok(false);
-            }
-        }
-        constructions_valid(
+        if !constructions_valid(
             constructions,
             &bounds,
             self,
             parameters,
             assumptions,
             cancel,
-        )
+        )? {
+            return Ok(false);
+        }
+        operations_valid(operations, constructions, &bounds, self, cancel)
     }
 
     pub(super) fn selected_construction_bounds(

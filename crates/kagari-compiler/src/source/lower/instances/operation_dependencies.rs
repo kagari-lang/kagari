@@ -4,6 +4,7 @@ use crate::source::lower::{
     instances::{InstancePlanner, constructions::BoundEvidence},
 };
 use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_exec::call_contracts::witness::needs_fixed_target;
 use kagari_sema::{
     typeck::GenericBounds,
     types::{NominalTyExt, TyExt, TypeSubstitution},
@@ -26,7 +27,11 @@ impl InstancePlanner<'_> {
         for (receiver, constraints) in bounds {
             let receiver = receiver.substitute(substitution);
             for interface in constraints {
-                let interface = interface.substitute(substitution);
+                let mut interface = interface.substitute(substitution);
+                // Distinct parameters can name the same receiver here. Drop
+                // R::Item = R::Item before projection turns it into a second,
+                // more specific operation alongside the plain bound.
+                interface.remove_identity_outputs(&receiver);
                 let closure = self
                     .catalog
                     .trait_closure(&interface, &receiver, &self.options.cancel)
@@ -134,8 +139,9 @@ impl InstancePlanner<'_> {
                 })
         });
         self.check()?;
-        let operations = self.bind_operations(requirements, span)?;
         let constructions = self.bind_constructions(construction_requirements, span)?;
+        requirements.retain(|required| needs_fixed_target(required, &constructions));
+        let operations = self.bind_operations(requirements, span)?;
         Ok(BoundEvidence {
             operations,
             constructions,

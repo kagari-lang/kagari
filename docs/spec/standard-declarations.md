@@ -85,22 +85,24 @@ fn main() -> i32 {
 }
 ```
 
-The authored `core::iter::Iterator` trait owns the fixed-signature cursor
-defaults. The blanket `core::iter::IteratorExt` trait supplies generic
-combinators, including mapping, paired traversal and typed reductions.
-`IteratorExt::map<U>` accepts `fn(Self::Item) -> U` and returns
-`core::iter::MapIterator<Self::Item, U>`. Filter, take, filter_map, skip,
-enumerate, zip and chain return element-only adapters in the same module; the full signatures and consumption rules are in
-[builtins](builtins.md#iteration-protocols). `Iterable::iter` returns `Self::Iter`,
-whose `Iterator::Item` equals `Self::Item`. A collection or generic iterable
-calls `iter().map(f)`, while a cursor uses `map(f)` directly. A cursor needs
-an explicit `Iterable` impl to be used directly as an iterable. Core's identity
-impl on the applied `Iterator` interface preserves the current cursor progress.
-`collect`, `sum` and `product` pass that interface to the selected destination's
-`FromIterator`, `Sum` or `Product` implementation. The [numeric implementations](../../library/core/core/num.kgr)
-are Script loops: obtain the iterator once, accumulate in source order and
-stop at the first `None`. `fold` returns its initial accumulator on empty input.
-Concrete cursors own stale-read checks. See [iteration](builtins.md#iteration-protocols).
+The authored `core::iter::Iterator` trait owns `next` and fixed-signature
+consumers such as `find`. The blanket `core::iter::IteratorExt` trait supplies
+the adapters and generic reductions. Its `map<U>` accepts
+`fn(Self::Item) -> U` and returns `core::iter::MapIterator<Self, U>`.
+All eight adapters retain the source cursor type. Zip and Chain also
+retain the second source's `Iter`. See [iteration](builtins.md#iteration-protocols)
+for signatures and pull order.
+
+`Iterable::iter` returns `Self::Iter`, whose `Iterator::Item` equals `Self::Item`.
+A collection or generic iterable calls `iter().map(f)`. A cursor uses
+`map(f)` directly. A cursor needs an explicit `Iterable` implementation
+to serve as a loop source. Core's identity implementation on the applied
+`Iterator` interface preserves progress. For `collect`, `sum` and `product`,
+Core supplies a private iterable whose conversion always yields the
+original cursor. The [numeric implementations](../../library/core/core/num.kgr)
+obtain it once, accumulate in order and stop at the first `None`.
+`fold` returns its initial accumulator on empty input.
+Concrete cursors own stale-read checks.
 
 ### Language-owned contracts
 

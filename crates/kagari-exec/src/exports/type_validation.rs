@@ -7,7 +7,10 @@ use crate::{
     decode_limits::MAX_NESTED_RECORDS,
     exec_types::{PublicItem, applications, proofs::ProofCatalog},
     exports::{MAX_EXPORT_RECORDS, TypeExport},
-    layout::{self, StructLayout},
+    layout::{
+        StructLayout,
+        definition::{FieldProof, struct_matches},
+    },
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -21,7 +24,6 @@ use kagari_types::ty::{
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
-    slice,
 };
 
 // One admission budget covers indexing, alias queries and all uncached walks.
@@ -38,19 +40,12 @@ pub struct TypeExportModule<'a> {
     pub structures: &'a [StructLayout],
 }
 
-#[derive(Clone, Copy)]
-struct NominalDeclaration<'a> {
-    identity: &'a ModuleIdentity,
-    item: &'a PublicItem,
-    record: &'a TypeDef,
-}
-
 /// Export proofs share the executable graph's already admitted linked catalog.
 /// No function-local generic assumptions or source declarations grant authority.
 /// Indexes and successful-proof caches belong only to this immutable verification
 /// graph. Repeated aliases reuse evidence; changing any input requires a new validator.
 pub struct TypeExportValidator<'a> {
-    public_nominals: HashMap<DefinitionId, NominalDeclaration<'a>>,
+    public_nominals: HashMap<DefinitionId, &'a TypeDef>,
     dependency_nominals: HashMap<DefinitionId, &'a TypeDef>,
     public_traits: HashMap<DefinitionId, &'a TraitDef>,
     layouts: HashMap<DefinitionId, Vec<&'a StructLayout>>,
@@ -110,14 +105,7 @@ impl<'a> TypeExportValidator<'a> {
                                 .insert(id.clone(), record)
                                 .is_none(),
                         )?;
-                        validator.public_nominals.insert(
-                            id,
-                            NominalDeclaration {
-                                identity: module.identity,
-                                item,
-                                record,
-                            },
-                        );
+                        validator.public_nominals.insert(id, record);
                     }
                     PublicItem::Trait(record) => {
                         validator.public_traits.insert(id, record);
@@ -165,10 +153,9 @@ impl<'a> TypeExportValidator<'a> {
                 if self.declarations_checked.borrow().contains(id) {
                     return Ok(());
                 }
-                if let Some(declaration) = self.public_nominals.get(id).copied() {
-                    let record = declaration.record;
+                if let Some(record) = self.public_nominals.get(id).copied() {
                     self.binders(id.clone(), &record.generic_params, &record.bounds)?;
-                    self.layout_candidates(id.clone(), declaration)?;
+                    self.layout_candidates(id.clone(), record)?;
                     if record.kind == TypeDefKind::Struct && record.generic_params.is_empty() {
                         self.concrete(
                             &Ty::structure(NominalTy {
@@ -384,13 +371,12 @@ impl<'a> TypeExportValidator<'a> {
     fn layout_candidates(
         &self,
         id: DefinitionId,
-        declaration: NominalDeclaration<'a>,
+        record: &'a TypeDef,
     ) -> Result<(), TypeTransformError> {
         if self.layouts_checked.borrow().contains(&id) {
             return Ok(());
         }
         self.spend(1)?;
-        let record = declaration.record;
         let template = record
             .generic_params
             .iter()
@@ -408,15 +394,12 @@ impl<'a> TypeExportValidator<'a> {
             for field in &layout.fields {
                 self.charge_type(&field.ty)?;
             }
-            require(
-                layout::struct_abi_matches(
-                    slice::from_ref(*layout),
-                    declaration.identity,
-                    slice::from_ref(declaration.item),
-                    self.cancel,
-                )
-                .map_err(|_| TypeTransformError::Cancelled)?,
-            )?;
+            require(struct_matches(
+                layout,
+                record,
+                FieldProof::Linked(self.catalog),
+                self.cancel,
+            )?)?;
             if layout.arguments.iter().all(Ty::is_concrete) {
                 let applied = NominalTy {
                     declaration: id.clone(),

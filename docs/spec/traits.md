@@ -64,10 +64,10 @@ in [value semantics](value-semantics.md#operators-and-defaults).
 
 A declared bound supplies interface-construction evidence for a type parameter or
 an associated projection already proved by the bounded solver. Inside a trait's
-default method, its own `Self` can use the enclosing trait bound in the same way:
-`IteratorExt::map` stores `self` as `Iterator<Item = Self::Item>`, not as an
-iterator of an arbitrary item type. This works in specialized functions and
-methods, including defaults, overrides, private helpers and retained closures. For example:
+default method, its own `Self` can use the enclosing trait bound in the same way.
+For example, assigning `self` to `Iterator<Item = Self::Item>` in an
+`Iterator` default requires the exact item equality. This works in specialized
+functions and methods, including overrides, private helpers and retained closures.
 
 ```text
 trait Read { fn read(self) -> i32; }
@@ -800,11 +800,11 @@ the member is never called. A trait's own type parameters are different: for
 example, `Forward<i32>` can be a dynamic interface if each method has a fixed
 signature after applying `i32`.
 
-An extension trait can provide generic methods for values of a different,
-dynamic-compatible trait without adding slots to that trait. For example,
-`IteratorExt::map` specializes the helper call even when the receiver is an
-`Iterator<Item = i32>` value. Its calls to that value's `next` still select the
-receiver's implementation.
+An extension trait can provide generic methods or results containing
+`Self` for a dynamic-compatible trait without adding interface slots.
+For example, `IteratorExt::filter` on `I` returns `FilterIterator<I>`.
+With an `Iterator<Item = i32>` receiver the helper call is still static.
+The adapter's calls to that cursor's `next` use the supplied interface.
 
 ## Receiver Model
 

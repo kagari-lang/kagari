@@ -13,7 +13,7 @@ use kagari_exec::{
     effects::EffectSet,
     exec_types::PublicItem,
     ids::FunctionRef,
-    layout::{StructLayout, enum_abi_matches, struct_abi_matches},
+    layout::{StructLayout, enum_abi_matches, local_struct_abi_matches},
     operations::BinaryOp,
     type_wire::identity::PortableTypes,
 };
@@ -366,6 +366,56 @@ fn conflicting_native_contracts_cannot_be_hidden_by_import_interning() {
 
 fn reject(module: MirModule) -> Error {
     common::verify_edited(module).unwrap_err().kind
+}
+
+#[test]
+fn linked_layouts_prove_projected_callback_fields_even_without_a_field_read() {
+    let source = include_str!("../../tests/fixtures/projected-layout.kgr");
+    let cancel = CancellationToken::default();
+    let mir = common::mir_ok(source);
+    let mut compact = common::source_free_compact(&mir, &cancel)
+        .into_parts()
+        .program;
+    let mut mir = mir.into_unverified();
+    let forge = |layouts: &mut [StructLayout]| {
+        let layout = layouts
+            .iter_mut()
+            .find(|layout| layout.name() == Some("Envelope"))
+            .unwrap();
+        let callback = |parameter| {
+            Ty::new(TyKind::Function {
+                params: vec![Ty::builtin(parameter)],
+                result: Box::new(Ty::builtin(BuiltinType::Bool)),
+            })
+        };
+        assert_eq!(layout.fields[0].ty, callback(BuiltinType::I32));
+        layout.fields[0].ty = callback(BuiltinType::Bool);
+        layout.declaration.clone()
+    };
+    let root = mir
+        .modules
+        .iter_mut()
+        .find(|module| module.identity == mir.root)
+        .unwrap();
+    // Outside the projected parameter, the callback result is already fixed.
+    let mut malformed = root.clone();
+    local_struct(&mut malformed, "Envelope").fields[0].ty = Ty::new(TyKind::Function {
+        params: vec![Ty::builtin(BuiltinType::I32)],
+        result: Box::new(Ty::builtin(BuiltinType::I32)),
+    });
+    assert_eq!(reject(malformed), Error::InvalidStructLayout);
+    let declaration = forge(&mut root.structures);
+    // A single module cannot resolve a generic projection against the linked impls.
+    common::verify_edited(root.clone()).unwrap();
+    assert!(matches!(
+        verify_mir_program(mir, &cancel).unwrap_err().kind,
+        ProgramErrorKind::StructContract(id) if id == declaration
+    ));
+    forge(&mut compact.modules[compact.root.index()].structures);
+    assert!(matches!(
+        VerifiedCompactProgram::new(compact, &cancel),
+        Err(VerifyError::InvalidProduct("structure layout ABI"))
+    ));
 }
 
 #[test]
@@ -834,7 +884,7 @@ fn public_layout_matching_observes_cancellation_including_empty_inputs() {
     let module = raw(&source);
     let cancel = CancellationToken::default();
     assert_eq!(
-        struct_abi_matches(
+        local_struct_abi_matches(
             &module.structures,
             &module.identity,
             &module.abi.public_items,
@@ -859,7 +909,7 @@ fn public_layout_matching_observes_cancellation_including_empty_inputs() {
             &module.abi.public_items[..]
         };
         assert_eq!(
-            struct_abi_matches(
+            local_struct_abi_matches(
                 if empty { &[] } else { &module.structures },
                 &module.identity,
                 items,

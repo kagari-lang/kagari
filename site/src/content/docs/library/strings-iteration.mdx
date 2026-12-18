@@ -177,21 +177,25 @@ Transformations such as `map`, `filter` and `take` are lazy. Terminal operations
 such as `collect`, `fold`, `sum` and `count` consume items. For `collect`, `sum`
 and `product`, a destination type annotation or explicit method type argument
 must determine the result type. `find`, `any` and `all` can stop early, without
-an extra pull after the answer is known. Native numeric `Sum` and `Product`
-obtain the iterator once and pull through its checked `next` method in order.
-Empty input gives zero for sum and one for product; integer overflow traps.
+an extra pull after the answer is known. Core implements numeric `Sum` and
+`Product` with ordinary Script loops. Empty input gives zero for sum and one
+for product. Integer operations use the selected overflow policy.
 
-`take` and `skip` accept `u64` logical counts; `count()` returns `u64`, and
-`enumerate()` pairs each item with a `u64` index. Counts remain wide even when the
-host has narrower addresses. Taking a large prefix of a short iterator does not
-allocate a buffer of that size; collection and allocation remain separate steps.
+`take` and `skip` accept `u64` logical counts. `count()` returns `u64`, and
+`enumerate()` pairs each item with a `u64` index. Taking a large prefix
+of a short iterator does not allocate a buffer of that size.
 
-`Iterator` supplies fixed-signature methods; `IteratorExt` supplies generic
-helpers such as `map` and `collect`. A container that implements `Iterable`
-starts the chain with `values.iter().map(f)`; a cursor calls `map(f)` directly.
-These helpers work on concrete cursors that implement only `Iterator`.
-`collect`, `sum` and `product` pass the current cursor as an `Iterator` interface
-to the selected destination, without restarting the traversal.
+`Iterator` supplies `next` and consumers such as `find`. Import `IteratorExt`
+for the adapters and generic consumers if you work without the standard
+prelude. A container starts with `values.iter().map(f)`. A cursor calls
+`map(f)` directly. For example, mapping a `VecIter<i32>` to strings
+produces a `MapIterator<VecIter<i32>, String>`. A map on an erased
+`Iterator<Item = i32>` keeps that interface instead.
+
+`collect`, `sum` and `product` work on cursors implementing only `Iterator`.
+They always give the destination the same cursor at its current position.
+Even if the destination requests another traversal, it resumes where the
+first stopped.
 
 ## Implement ordinary iteration
 

@@ -3,8 +3,11 @@ use crate::declarations::{
     callable::{CallableImplementation, MethodPolicy},
 };
 use crate::{
-    call_contracts::construction::evidence::{
-        ConstructionRequirement, ConstructionSelection, ConstructionWitness,
+    call_contracts::{
+        construction::evidence::{
+            ConstructionRequirement, ConstructionSelection, ConstructionWitness,
+        },
+        witness::operations_valid,
     },
     exec_types::{InterfaceTable, InterfaceTableApplication, proofs::ProofCatalog},
     native_import::callables::NativeCallableApplication,
@@ -273,6 +276,32 @@ fn selected_construction_requires_both_member_and_construction_evidence() {
 }
 
 #[test]
+fn boxed_bound_uses_its_existing_view_and_rejects_unrelated_fixed_targets() {
+    let fixture = Fixture::new();
+    let catalog = fixture.catalog(vec![&fixture.selected, &fixture.leaf]);
+    let cancel = CancellationToken::default();
+    let interface = nominal(fixture.read.clone());
+    let receiver = Ty::interface(interface.clone());
+    let view = ConstructionWitness {
+        requirement: ConstructionRequirement {
+            receiver: receiver.clone(),
+            interface,
+        },
+        selection: ConstructionSelection::Interface,
+    };
+    let witness = fixture.witness(receiver.clone(), vec![], vec![view.clone()]);
+    assert!(witness.valid(&catalog, &[], &[], &cancel).unwrap());
+    let missing = fixture.witness(receiver.clone(), vec![], vec![]);
+    assert!(!missing.valid(&catalog, &[], &[], &cancel).unwrap());
+    let fixed = catalog
+        .select_callable(&fixture.operation(scalar()), &cancel)
+        .unwrap()
+        .unwrap();
+    let forged = fixture.witness(receiver, vec![fixed], vec![view]);
+    assert!(!forged.valid(&catalog, &[], &[], &cancel).unwrap());
+}
+
+#[test]
 fn wrong_selected_application_receiver_and_associated_outputs_fail_closed() {
     let fixture = Fixture::new();
     let catalog = fixture.catalog(vec![&fixture.selected, &fixture.leaf]);
@@ -327,6 +356,18 @@ fn normalized_outputs_and_inherited_views_preserve_the_selected_application() {
         member: fixture.output.clone(),
         arguments: vec![],
     });
+    let bounds = [scalar(), projection.clone()].map(|ty| GenericBound {
+        ty,
+        constraints: vec![nominal(fixture.read.clone())],
+    });
+    let ConstructionSelection::Declared { operations, .. } = &witness.selection else {
+        unreachable!()
+    };
+    let cancel = CancellationToken::default();
+    assert!(operations_valid(operations, &[], &bounds, &catalog, &cancel).unwrap());
+    let duplicate = vec![operations[0].clone(); 2];
+    assert!(!operations_valid(&duplicate, &[], &bounds, &catalog, &cancel).unwrap());
+
     witness.requirement.receiver = Ty::tuple(vec![projection.clone()]);
     witness
         .requirement

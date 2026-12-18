@@ -1,0 +1,21 @@
+pub trait Family {
+    type Item;
+}
+
+pub struct Tag {}
+
+impl Family for Tag {
+    type Item = i32;
+}
+
+pub struct Envelope<F: Family> {
+    val accept: fn(F::Item) -> bool
+}
+
+pub fn retain(input: Envelope<Tag>) -> Envelope<Tag> {
+    input
+}
+
+fn main() -> i32 {
+    42
+}

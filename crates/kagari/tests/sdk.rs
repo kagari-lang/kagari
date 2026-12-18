@@ -144,6 +144,14 @@ fn script_overflow_is_fixed_by_the_producer_and_survives_replay() -> kagari::Res
     );
     assert!(actor.call(loaded.bind::<(i32,), bool>("methods")?, (i32::MAX,))?);
 
+    let error = actor
+        .call(loaded.bind::<(), i32>("reduce")?, ())
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(error.to_string(), "integer overflow");
+    // The failed addition consumed 1. It did not prefetch the last item.
+    assert_eq!(actor.call(loaded.bind::<(), i32>("remaining")?, ())?, 42);
+
     let app = checked.load_bytes(&wrapped_app)?;
     assert!(!app.overflow_checks());
     let mut actor = app.actor();
@@ -159,6 +167,11 @@ fn script_overflow_is_fixed_by_the_producer_and_survives_replay() -> kagari::Res
         .call(app.bind::<(i32,), i32>("read")?, (i32::MAX,))
         .unwrap_err();
     assert_eq!(bounds.to_string(), "array index out of bounds");
+    assert_eq!(
+        actor.call(app.bind::<(), i32>("reduce")?, ())?,
+        i32::MIN + 42
+    );
+    assert_eq!(actor.call(app.bind::<(), i32>("remaining")?, ())?, 0);
     let advance = app.bind::<(u64,), u64>("advance")?;
     assert_eq!(actor.call(advance, (u64::MAX - 1,))?, u64::MAX);
     let exhausted = actor.call(advance, (u64::MAX,)).unwrap_err();

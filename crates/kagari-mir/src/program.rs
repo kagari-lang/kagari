@@ -44,7 +44,10 @@ use kagari_exec::{
         type_validation::{TypeExportModule, TypeExportValidator},
     },
     host::external::bindings_match as external_bindings_match,
-    layout::LayoutValidationError,
+    layout::{
+        LayoutValidationError,
+        definition::{FieldProof, struct_matches},
+    },
     updates::{
         UpdateEvidence,
         demands::{Coverage, Publication},
@@ -451,16 +454,43 @@ fn link_program(
             )
         })?;
         evidence_scopes.push(visible);
+        let owner = |id: &DefinitionId| {
+            let position = *indices.get(id.module())?;
+            (position == index || dependencies.contains(&position)).then(|| &modules[position])
+        };
+        let definition = |id: &DefinitionId| {
+            let owner = owner(id)?;
+            abi::type_contract(&owner.identity, &owner.abi.public_items, id).or_else(|| {
+                owner
+                    .abi
+                    .private_types
+                    .iter()
+                    .find(|record| &record.declaration == id)
+                    .map(|record| &record.definition)
+            })
+        };
+        for layout in &module.structures {
+            let invalid = || {
+                error(
+                    &module.identity,
+                    ProgramErrorKind::StructContract(layout.declaration.clone()),
+                )
+            };
+            let ty = definition(&layout.declaration).ok_or_else(invalid)?;
+            match struct_matches(layout, ty, FieldProof::Linked(&catalog), cancel) {
+                Ok(true) => {}
+                Err(TypeTransformError::Cancelled) => {
+                    return Err(error(&module.identity, ProgramErrorKind::Cancelled));
+                }
+                _ => return Err(invalid()),
+            }
+        }
         applications::validate(
             module,
             &catalog,
             cancel,
             |id| {
-                let owner = *indices.get(id.module())?;
-                if owner != index && !dependencies.contains(&owner) {
-                    return None;
-                }
-                let owner = &modules[owner];
+                let owner = owner(id)?;
                 abi::trait_contract(
                     &owner.identity,
                     &owner.abi.public_items,
@@ -468,20 +498,7 @@ fn link_program(
                     id,
                 )
             },
-            |id| {
-                closure.iter().find_map(|owner| {
-                    abi::type_contract(&owner.identity, &owner.abi.public_items, id)
-                        .or_else(|| {
-                            owner
-                                .abi
-                                .private_types
-                                .iter()
-                                .find(|record| &record.declaration == id)
-                                .map(|record| &record.definition)
-                        })
-                        .map(|record| (record.kind, record.generic_params.len()))
-                })
-            },
+            |id| definition(id).map(|record| (record.kind, record.generic_params.len())),
         )
         .map_err(|cause| {
             error(
@@ -636,25 +653,34 @@ fn link_program(
                     },
             } = instruction
             {
-                let valid = indices
+                let table = indices
                     .get(implementation.module())
                     .filter(|target| **target == index || dependencies.contains(target))
                     .and_then(|target| {
-                        modules[*target].abi.public_items.iter().find_map(|item| {
-                            if let PublicItem::InterfaceTable(table) = item
-                                && table.key == *implementation
-                            {
-                                table.instantiate(arguments, &[])
-                            } else {
-                                None
-                            }
-                        })
-                    })
-                    .is_some_and(|table| {
-                        caller.temp_type(dst.temp) == Some(MirTy::Value(&table.trait_type))
-                            && caller.temp_type(value.temp) == Some(MirTy::Value(&table.for_type))
-                            && table.generic_params.is_empty()
+                        modules[*target]
+                            .abi
+                            .public_items
+                            .iter()
+                            .find_map(|item| match item {
+                                PublicItem::InterfaceTable(table)
+                                    if table.key == *implementation =>
+                                {
+                                    Some(table)
+                                }
+                                _ => None,
+                            })
                     });
+                let valid = table.is_some_and(|table| {
+                    catalog
+                        .applied_interface_types(table, arguments, cancel)
+                        .is_ok_and(|(receiver, interface)| {
+                            caller.temp_type(dst.temp) == Some(MirTy::Value(&interface))
+                                && caller.temp_type(value.temp) == Some(MirTy::Value(&receiver))
+                        })
+                });
+                cancel
+                    .check()
+                    .map_err(|_| error(&module.identity, ProgramErrorKind::Cancelled))?;
                 if !valid {
                     return Err(error(
                         &module.identity,

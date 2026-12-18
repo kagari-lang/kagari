@@ -25,8 +25,8 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
     let pressure = "p".repeat(4 * 1024);
 
     for (edit, expected) in [
-        (None, Ok("original:41")),
-        (Some(set), Ok("replacement:41")),
+        (None, Ok("original:41/mapped:41")),
+        (Some(set), Ok("replacement:41/mapped:41")),
         (Some(push), Err("collection changed during iteration")),
     ] {
         let mut actor = program.runtime(RuntimeLimits {
@@ -50,8 +50,8 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
         };
         assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
         drop(ballast);
-        // The retry needs a sweep. Without an alias, only the parked cursor
-        // reaches the Vec and its interpolated String.
+        // The retry needs a sweep. Without an alias, the parked map is the only
+        // root for the cursor, its Vec and the captured suffix.
         drop(actor.root_string(&pressure, &cancel).unwrap());
         assert!(task.outcome().is_none());
 

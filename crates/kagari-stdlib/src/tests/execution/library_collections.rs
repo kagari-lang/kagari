@@ -118,7 +118,7 @@ fn adapter_navigation_resolves_authored_docs_and_signatures() {
     let snapshot = SemanticDb::default()
         .snapshot(input, &Default::default())
         .unwrap();
-    let offset = text.find("map(|value|").unwrap();
+    let offset = text.find("filter(|value|").unwrap();
     let target = snapshot
         .queries()
         .definition_at(file, offset, &Default::default())
@@ -131,7 +131,7 @@ fn adapter_navigation_resolves_authored_docs_and_signatures() {
     assert_eq!(
         &source.text()[target.source_location().unwrap().range.start
             ..target.source_location().unwrap().range.end],
-        "map"
+        "filter"
     );
     let documentation = snapshot
         .queries()
@@ -139,12 +139,15 @@ fn adapter_navigation_resolves_authored_docs_and_signatures() {
         .unwrap()
         .unwrap();
     assert!(!documentation.documentation.is_empty());
-    assert!(documentation.written_signature.contains("MapIterator"));
-    assert!(documentation.written_signature.contains("Self"));
+    assert!(
+        documentation
+            .written_signature
+            .contains("FilterIterator<Self>")
+    );
     let owner = snapshot
         .module(target.source_location().unwrap().file)
         .unwrap();
-    for name in ["map", "MapIterator"] {
+    for name in ["filter", "FilterIterator"] {
         assert!(owner.declarations().iter().any(|item| item.name == name));
     }
 }

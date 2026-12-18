@@ -20,7 +20,7 @@ use kagari_exec::{
 };
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{Ty, TyKind, validation::types_in_scope},
+    ty::{Ty, TyKind, matching::matches_except_projections, validation::types_in_scope},
 };
 use std::collections::HashSet;
 
@@ -586,8 +586,23 @@ pub(super) fn verify(
             let table = table
                 .instantiate(arguments, &[])
                 .ok_or_else(|| context.error(Error::InvalidInterfaceTable))?;
-            exact(*value, &table.for_type, "interface receiver")?;
-            exact(*dst, &table.trait_type, "interface destination")?;
+            // Even local impls can project an output through an imported
+            // implementation. The linked check resolves both complete types.
+            for (slot, template, reason) in [
+                (*value, &table.for_type, "interface receiver"),
+                (*dst, &table.trait_type, "interface destination"),
+            ] {
+                if !template.contains_projection() {
+                    exact(slot, template, reason)?;
+                    continue;
+                }
+                let actual = value_ty(slot)?;
+                context.expect(slot.ty, semantic_representation(actual), reason)?;
+                if !matches_except_projections(template, actual, context.cancel).unwrap_or(false) {
+                    context.check_cancel()?;
+                    return Err(invalid_type(context, reason));
+                }
+            }
         }
 
         Instruction::MakeEnum {

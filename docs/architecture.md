@@ -1557,7 +1557,12 @@ object-safe dynamic interfaces retain exact associated type applications.
 Sema records both applications. Instance planning substitutes each separately,
 including nested output projections. A dynamic conversion can still have a
 direct pull. The [collection interfaces](spec/collection-access.md#shared-interface-surface)
-choose erasure through `dyn_iter`. Direct Host fields match exact
+choose erasure through `dyn_iter`. The [Core adapters](../library/core/core/iter.kgr)
+store the selected cursor types. Function-typed callbacks retain their own
+dispatch and captures. A private `Current<I>` exposes an existing cursor
+to generic consumers without a fresh conversion or restart.
+
+Direct Host fields match exact
 registered identities and access. Rust state is external to the heap. Native apps
 and Host reentry use scoped loans and validate carrier, actor and generation.
 
@@ -2026,6 +2031,17 @@ concrete associated projection in the bound even when all executable slots are
 resolved. The linked contract checker normalizes that projection, validates the
 resulting bound scope, and proves the constraint and its operation witnesses.
 Declaration-level interface admission continues to check method binder scopes.
+
+A generic implementation can store projected types, such as a predicate
+over `I::Item`. The [layout checker](../crates/kagari-exec/src/layout/definition.rs)
+checks identities, permissions and all fixed parts locally. MIR and Compact
+each check exact types with the declaring template and the linked proof
+scope. Construction checks use the same normalization for applied receiver
+and interface types. Substitution can identify two bound subjects and
+projection can then identify two required operations. Each distinct fixed
+operation needs one selection. A checked existing interface view supplies
+its own dynamic member slots. An unrelated impl on the same boxed type
+still needs its own evidence.
 
 Compiler-generated interface bridges retain either installed host mappings or
 existing intrinsic protocol evidence. Intrinsic bridges call the ordinary checked

@@ -492,7 +492,8 @@ These are shared capabilities, not storage layouts. Readonly interfaces are live
 shallow views and do not prohibit mutation through another alias.
 
 ```text
-trait List<T>: Index<u64, Output = T> + Iterable<Item = T> {
+trait List<T>: Index<u64, Output = T> {
+    dyn_iter(self) -> Iterator<Item = T>
     len(self) -> u64
     is_empty(self) -> bool
     get(self, index: u64) -> Option<T>
@@ -506,7 +507,8 @@ trait MutableList<T>: List<T> {
     set(self, index: u64, value: T) -> ()
     sort_by(self, compare: fn(T, T) -> Ordering) -> ()
 }
-trait Map<K, V>: Iterable<Item = (K, V)> {
+trait Map<K, V> {
+    dyn_iter(self) -> Iterator<Item = (K, V)>
     len(self) -> u64
     is_empty(self) -> bool
     contains_key(self, key: K) -> bool
@@ -517,7 +519,8 @@ trait MutableMap<K, V>: Map<K, V> {
     remove(self, key: K) -> Option<V>
     clear(self) -> ()
 }
-trait Set<T>: Iterable<Item = T> {
+trait Set<T> {
+    dyn_iter(self) -> Iterator<Item = T>
     len(self) -> u64
     is_empty(self) -> bool
     contains(self, value: T) -> bool
@@ -529,6 +532,9 @@ trait MutableSet<T>: Set<T> {
 }
 ```
 
+Each of these six applied interfaces implements `Iterable` through
+`dyn_iter`. Concrete collections implement `Iterable` with their own
+cursor. A generic requiring both capabilities declares both bounds.
 Map/Set interfaces do **not** require Hash or Ord; concrete storage selects its
 membership requirements. Concrete fluent mutators below differ from interface
 unit-returning methods. Do not silently substitute Rust's insert return types.
@@ -909,7 +915,8 @@ trait Iterator {
 }
 trait Iterable {
     type Item
-    iter(self) -> Iterator<Item = Self::Item>
+    type Iter: Iterator<Item = Self::Item>
+    iter(self) -> Self::Iter
 }
 trait FromIterator<T> {
     from_iter<I: Iterable<Item = T>>(source: I) -> Self
@@ -922,26 +929,29 @@ trait Product<T> {
 }
 ```
 
-Core's identity `Iterable` implementation returns the same iterator at its current
-position. A collection supplies its own cursor type; no `CollectionCursor` or
-stdlib registration is required. In the blocks below, `T` abbreviates `Self::Item`.
+The applied `Iterator` interface and the eight adapters return
+themselves at the current position. In the blocks below, `I` denotes
+the cursor type and `T` abbreviates `I::Item`.
 
-**Implemented** — shared Iterator adapters and consumers. Call `iter()` first on an Iterable container:
+**Implemented** — shared Iterator adapters and consumers.
+Call `iter()` first on an Iterable container.
 
 ```text
-Iterator<Item = T> {
-    map<U>(self, transform: fn(T) -> U) -> MapIterator<T, U>
-    filter(self, predicate: fn(T) -> bool) -> FilterIterator<T>
-    filter_map<U>(self, transform: fn(T) -> Option<U>) -> FilterMapIterator<T, U>
-    take(self, count: u64) -> TakeIterator<T>
-    skip(self, count: u64) -> SkipIterator<T>
-    enumerate(self) -> EnumerateIterator<T>
-    zip<I: Iterable>(self, other: I) -> ZipIterator<T, I::Item>
-    chain<I: Iterable<Item = T>>(self, other: I) -> ChainIterator<T>
+IteratorExt for I: Iterator {
+    map<U>(self, transform: fn(T) -> U) -> MapIterator<I, U>
+    filter(self, predicate: fn(T) -> bool) -> FilterIterator<I>
+    filter_map<U>(self, transform: fn(T) -> Option<U>) -> FilterMapIterator<I, U>
+    take(self, count: u64) -> TakeIterator<I>
+    skip(self, count: u64) -> SkipIterator<I>
+    enumerate(self) -> EnumerateIterator<I>
+    zip<R: Iterable>(self, other: R) -> ZipIterator<I, R::Iter>
+    chain<R: Iterable<Item = T>>(self, other: R) -> ChainIterator<I, R::Iter>
     collect<C: FromIterator<T>>(self) -> C
     fold<A>(self, initial: A, step: fn(A, T) -> A) -> A
     sum<S: Sum<T>>(self) -> S
     product<P: Product<T>>(self) -> P
+}
+Iterator<Item = T> {
     count(self) -> u64
     find(self, predicate: fn(T) -> bool) -> Option<T>
     any(self, predicate: fn(T) -> bool) -> bool

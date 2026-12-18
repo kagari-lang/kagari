@@ -4,13 +4,13 @@ use crate::{
     abi::representation::semantic_representation,
     call_contracts::{
         construction::{evidence::ConstructionWitness, requirements::constructions_valid},
-        witness::required_operations,
+        witness::operations_valid,
     },
     declarations::TraitDef,
     exec_types::{
         PublicItem, TraitContract, identity::last_segment, proofs::ProofCatalog, trait_contract,
     },
-    native_import::callables::{NativeCallableApplication, normalize_requirement},
+    native_import::callables::NativeCallableApplication,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -320,28 +320,13 @@ impl InterfaceCallContract {
         )? {
             return Ok(false);
         }
-        let expected =
-            required_operations(&signature.bounds, &|id| catalog.trait_contract(id), cancel)?
-                .iter()
-                .map(|required| normalize_requirement(required, catalog, cancel))
-                .collect::<Result<Vec<_>, _>>()?;
-        if expected.len() != self.operations.len()
-            || expected.iter().any(|required| {
-                self.operations
-                    .iter()
-                    .filter(|operation| operation.requirement() == required)
-                    .count()
-                    != 1
-            })
-        {
-            return Ok(false);
-        }
-        for operation in &self.operations {
-            if !operation.valid(catalog, cancel)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        operations_valid(
+            &self.operations,
+            &self.constructions,
+            &signature.bounds,
+            catalog,
+            cancel,
+        )
     }
 }
 

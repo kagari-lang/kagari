@@ -765,6 +765,16 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
         &mut budget,
     )
     .unwrap();
+    let calls = body
+        .actual_instructions
+        .iter()
+        .flat_map(|instruction| &instruction.operands)
+        .filter_map(|operand| match operand {
+            CanonicalOperand::Call(index) => Some(*index),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(calls, [0]);
     let CallRequirement::Construction(witness) = &body.requirement.calls[0] else {
         panic!()
     };

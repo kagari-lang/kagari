@@ -347,12 +347,13 @@ valid. The first completed removal or reorder invalidates them, including when
 a subsequent callback fails.
 
 Call `iter()` on a collection to use the `Iterator` transformation and terminal API described in
-[builtins](builtins.md#iteration-protocols). `MapIterator<T, U>` retains the source
-cursor as an `Iterator<Item = T>` and the transform as a `fn(T) -> U`. Construction
-does not pull or transform an item. Each `next` calls the source interface once;
-`None` skips the transform, and a trap in the transform does not undo a successful
-pull. The retained cursor is an ordinary GC edge and aliases share its progress. Reentry and structural invalidation are policies of the concrete
-cursor, not extra checks imposed by MapIterator. See [native declarations](standard-declarations.md).
+[builtins](builtins.md#iteration-protocols). `MapIterator<I, U>` retains
+the source cursor as `I` and the transform as a `fn(I::Item) -> U`.
+Construction pulls no items. Each `next` calls the source once. A `None`
+skips the transform. A trap in the transform leaves a successful pull
+consumed. The retained cursor is an ordinary GC edge and aliases share its
+progress. The concrete cursor owns reentry and structural invalidation.
+See [standard declarations](standard-declarations.md).
 
 ## Construction
 

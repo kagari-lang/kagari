@@ -124,8 +124,7 @@ impl InstancePlanner<'_> {
             }
         }
         let TyKind::Trait(applied) = self
-            .catalog
-            .normalize_type(&Ty::interface(applied))
+            .normalize_instance(&Ty::interface(applied))?
             .into_kind()
         else {
             return Err(invalid());
@@ -139,7 +138,7 @@ impl InstancePlanner<'_> {
             return Ok(None);
         }
         Ok(Some(ConstructionRequirement {
-            receiver: self.encode_type(&self.catalog.normalize_type(receiver)),
+            receiver: self.encode_type(&self.normalize_instance(receiver)?),
             interface: self.encode_nominal(&applied),
         }))
     }

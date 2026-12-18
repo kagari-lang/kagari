@@ -117,6 +117,15 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
     });
     actor.call_with_cancel(retain, (), &cancel).unwrap();
 
+    let first = actor.call_with_cancel(pull, (), &cancel).unwrap();
+    assert_eq!(
+        actor
+            .decode_dto(&first, Default::default(), &cancel)
+            .unwrap(),
+        Some((11, 31))
+    );
+    drop(first);
+
     let offset = "Vec::from([1])";
     let map_body = "item + offset[0]";
     let bias = "fn bias() -> i32 {\n    0\n}";
@@ -148,7 +157,7 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
         actor
             .decode_dto(&pair, Default::default(), &cancel)
             .unwrap(),
-        Some((111, 131))
+        Some((121, 141))
     );
 
     actor.call_with_cancel(retain, (), &cancel).unwrap();

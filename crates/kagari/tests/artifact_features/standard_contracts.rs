@@ -18,7 +18,7 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
 };
 use kagari_stdlib::portable;
-use std::{env, fs};
+use std::{env, fs, slice};
 
 fn fixture(cancel: &CancellationToken) -> VerifiedCompactProgram {
     let path = env::var_os("KAGARI_STANDARD_METHODS_ARTIFACT")
@@ -78,6 +78,9 @@ fn assert_vec_script_routes(verified: &VerifiedCompactProgram, cancel: &Cancella
         assert!(calls.contains(&CallRequirement::Direct(target.identity.clone())));
         target
     };
+    let opened = direct("iter");
+    let pulled = direct("next");
+    assert_eq!(pulled.signature.params.as_slice(), slice::from_ref(&opened.signature.result));
     let get = direct("get");
     let push = direct("push");
     let receiver = &direct("new").signature.result;

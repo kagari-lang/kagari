@@ -18,9 +18,41 @@ impl Iterable for Counted {
     }
 }
 
+struct Restart {
+    var position: i32,
+    var conversions: i32
+}
+
+impl Iterator for Restart {
+    type Item = i32;
+
+    fn next(self) -> Option<i32> {
+        if self.position == 3 {
+            return None;
+        }
+        self.position += 1;
+        Some(self.position)
+    }
+}
+
+impl Iterable for Restart {
+    type Item = i32;
+    type Iter = Self;
+
+    fn iter(self) -> Self {
+        self.conversions += 1;
+        self.position = 0;
+        self
+    }
+}
+
 impl FromIterator<i32> for Destination {
     fn from_iter<I: Iterable<Item = i32>>(source: I) -> Destination {
         var result = 10;
+        for item in source {
+            result += item;
+            break;
+        }
         for item in source {
             result += item;
             break;
@@ -38,17 +70,30 @@ fn sum<I: Iterable<Item = i32>, S: Sum<i32>>(source: I) -> S {
 }
 
 fn main() -> i32 {
+    val restart = Restart { position: 1, conversions: 0 };
+    val result = restart.collect::<Destination>();
+    if result.result != 15 || restart.position != 3 || restart.conversions != 0 {
+        return 0;
+    }
+    restart.position = 1;
+    if restart.sum::<i32>() != 5 || restart.position != 3 {
+        return 0;
+    }
+    restart.position = 2;
+    if restart.product::<i32>() != 3 || restart.position != 3 || restart.conversions != 0 {
+        return 0;
+    }
     val calls = Vec::from([0]);
     val counted = Counted { calls };
     val requested: Destination = counted.iter().collect();
-    if calls[0] != 1 || requested.result != 12 {
+    if calls[0] != 1 || requested.result != 16 {
         return 0;
     }
     val source = Vec::from([1, 2, 3]);
     val cursor = source.iter().map(|x| x * 2);
     val selected: Destination = collect(cursor);
     source.push(4);
-    if selected.result != 12 {
+    if selected.result != 16 {
         return 0;
     }
     val values: Vec<i32> = (1..4).iter().map(|x| x * 2).collect();

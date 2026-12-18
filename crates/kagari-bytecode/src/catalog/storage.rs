@@ -10,9 +10,12 @@ use crate::{
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_exec::{
     declarations::TypeDefKind,
-    exec_types::{PublicItem, proofs::ProofCatalog, verify::private_types},
+    exec_types::{PublicItem, proofs::ProofCatalog},
     ids::FunctionRef,
-    layout::{self, EnumLayout, StructLayout},
+    layout::{
+        self, EnumLayout, StructLayout,
+        definition::{FieldProof, enum_matches, struct_matches},
+    },
     statics::{StaticDescriptor, validate_access},
 };
 use kagari_types::{
@@ -161,32 +164,30 @@ pub(super) fn verify_applied_layouts(
             "open executable layout unsupported in Slice 1",
         )?;
 
-        // Linked checks for borrowed layouts use the owner's declaration, not a local copy.
-        if id.module() != &module.identity {
-            let valid = match (layout, graph.public_type(id, index)) {
-                (AppliedLayout::Struct(record), Some(item)) => layout::struct_abi_matches(
-                    slice::from_ref(record),
-                    id.module(),
-                    slice::from_ref(item),
-                    cancel,
-                )
-                .map_err(|_| VerifyError::Cancelled)?,
-                (AppliedLayout::Enum(record), Some(item)) => layout::enum_abi_matches(
-                    slice::from_ref(record),
-                    id.module(),
-                    slice::from_ref(item),
-                    cancel,
-                )
-                .map_err(|_| VerifyError::Cancelled)?,
-                (AppliedLayout::Struct(record), None) => {
-                    private_types::struct_matches(record, declaration, cancel)
-                }
-                (AppliedLayout::Enum(record), None) => {
-                    private_types::enum_matches(record, declaration, cancel)
-                }
-            };
-            check(cancel)?;
-            require(valid, "foreign layout ABI")?;
+        // The same scoped evidence discharges projected fields in owned
+        // and borrowed layouts. Always use the declaration from its owner.
+        match layout {
+            AppliedLayout::Struct(record) => require(
+                struct_matches(record, declaration, FieldProof::Linked(catalog), cancel)
+                    .map_err(type_error)?,
+                "structure layout ABI",
+            )?,
+            AppliedLayout::Enum(record) if id.module() != &module.identity => {
+                let valid = if let Some(item) = graph.public_type(id, index) {
+                    layout::enum_abi_matches(
+                        slice::from_ref(record),
+                        id.module(),
+                        slice::from_ref(item),
+                        cancel,
+                    )
+                    .map_err(|_| VerifyError::Cancelled)?
+                } else {
+                    enum_matches(record, declaration, cancel)
+                };
+                check(cancel)?;
+                require(valid, "foreign layout ABI")?;
+            }
+            AppliedLayout::Enum(_) => {}
         }
         let substitution = TypeSubstitution::for_owner(id, arguments);
         for bound in substitution

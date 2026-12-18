@@ -42,13 +42,17 @@ struct Wrapper<C: Iterable> {
     val source: C
 }
 
-impl<C: Iterable> Iterable for Wrapper<C> {
+impl<C: Iterable<Item = i32>> Iterable for Wrapper<C> {
     type Item = C::Item;
     type Iter = C::Iter;
 
     fn iter(self) -> C::Iter {
         self.source.iter()
     }
+}
+
+fn wrapped_view<C: Iterable<Item = i32>>(source: C) -> Iterable<Item = C::Item, Iter = C::Iter> {
+    Wrapper { source }
 }
 
 fn forwarded<C: Iterable<Item = i32>>(source: C) -> i32 {
@@ -84,6 +88,9 @@ fn main() -> i32 {
     discard_upcast(source);
     val values = Wrapper { source: Values {} };
     if forwarded(values) != 84 || forwarded(values) != 84 {
+        return 0;
+    }
+    if closed(wrapped_view(values)) != 42 {
         return 0;
     }
     val array: Iterable<Item = i32, Iter = core::array::ArrayCursor<i32>> = [11, 13];

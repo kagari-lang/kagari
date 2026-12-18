@@ -817,24 +817,25 @@ selects `iter` dynamically and returns the concrete array cursor.
 An implementation may instead declare `type Iter = Iterator<Item = i32>;`
 to erase the cursor explicitly. Each selection needs its own evidence.
 
-`Iterator` supplies the non-generic defaults below. The methods with their own
-type parameters are supplied by `IteratorExt`, a blanket extension trait for
-all iterators. These helpers do not occupy interface slots and cannot be
-overridden by an `Iterator` implementation. Without the standard prelude,
-import `core::iter::IteratorExt` to use them. In the table, `T = Self::Item`.
-An `Iterable` container supplies `iter()`, not the adapters: use
-`values.iter().map(f)`. A cursor, including an `Iterator` interface value, can
-call `map(f)` directly once the extension trait is in scope.
+`Iterator` owns `next` and the overridable defaults `count`, `find`, `any`,
+`all` and `for_each`. The blanket extension `IteratorExt` supplies every
+adapter below and the generic consumers `collect`, `fold`, `sum` and
+`product`. An `Iterator` implementation cannot override these extensions.
+Without the standard prelude, import `core::iter::IteratorExt` to use them.
+For a container use `values.iter().map(f)`. Cursors, including an
+`Iterator` interface value, can call `map(f)` directly.
+
+In the table `I` is the receiver's static cursor type and `T = I::Item`.
 
 | Method | Result |
 | --- | --- |
-| `map<U>(fn(T) -> U)` | `MapIterator<T, U>` |
-| `filter(fn(T) -> bool)` | `FilterIterator<T>` |
-| `filter_map<U>(fn(T) -> Option<U>)` | `FilterMapIterator<T, U>` |
-| `take(u64)` / `skip(u64)` | `TakeIterator<T>` / `SkipIterator<T>` |
-| `enumerate()` | `EnumerateIterator<T>`, Item = `(u64, T)` |
-| `zip<I: Iterable>(I)` | `ZipIterator<T, I::Item>`, Item = `(T, I::Item)` |
-| `chain<I: Iterable<Item = T>>(I)` | `ChainIterator<T>` |
+| `map<U>(fn(T) -> U)` | `MapIterator<I, U>` |
+| `filter(fn(T) -> bool)` | `FilterIterator<I>` |
+| `filter_map<U>(fn(T) -> Option<U>)` | `FilterMapIterator<I, U>` |
+| `take(u64)` / `skip(u64)` | `TakeIterator<I>` / `SkipIterator<I>` |
+| `enumerate()` | `EnumerateIterator<I>`, Item = `(u64, T)` |
+| `zip<R: Iterable>(R)` | `ZipIterator<I, R::Iter>`, Item = `(T, R::Item)` |
+| `chain<R: Iterable<Item = T>>(R)` | `ChainIterator<I, R::Iter>` |
 | `collect<C: FromIterator<T>>()` | C |
 | `fold<A>(A, fn(A, T) -> A)` | A |
 | `sum<S: Sum<T>>()` / `product<P: Product<T>>()` | S / P |
@@ -844,9 +845,12 @@ call `map(f)` directly once the extension trait is in scope.
 | `for_each(fn(T) -> ())` | () |
 
 The adapters in [core::iter](../../library/core/core/iter.kgr) are shared Script
-objects. Each stores its upstream cursor as an `Iterator` interface with the
-corresponding `Item` binding; `zip` and `chain` store both cursors. Construction
-never calls `next` or invokes an element callback.
+objects. Each stores its upstream cursor as `I`. Zip and Chain store
+the second cursor independently as `R::Iter`. For example, a map on a
+filtered `VecIter<i32>` can return
+`MapIterator<FilterIterator<VecIter<i32>>, i32>`. A map on an erased
+cursor retains the supplied interface. Callbacks retain their declared
+function types. Construction never calls `next` or invokes an element callback.
 `left.iter().zip(right)` evaluates `left.iter()` before `right`, then obtains
 the right cursor once. `chain` follows the same construction order. Copies
 share source progress and adapter state. An item stays consumed if its callback
@@ -869,11 +873,11 @@ The defaults `count`, `find`, `any`, `all`, `for_each` and `fold` call `next`
 directly and stop at the first `None`. Find, any and all short-circuit without an
 extra pull. Empty find returns None, any returns false, all returns true, count
 returns zero, for_each returns unit and fold returns its initial value. Count
-uses checked u64 addition. `collect`, `sum` and `product` pass the current cursor
-as an `Iterator<Item = T>` interface to the destination's existing constructor or
-reducer, using the interface's explicit `Iterable` implementation. These helpers
-neither require the concrete receiver to implement `Iterable` nor restart the
-traversal. Destination context or explicit method type arguments must determine
+uses checked u64 addition. `collect`, `sum` and `product` give the destination an iterable
+whose `iter()` returns the supplied cursor of type `I` unchanged. Even
+if the destination requests two traversals, the second resumes after the
+first. The cursor's own `Iterable` implementation, if any, is never called.
+Destination context or explicit method type arguments must determine
 the result type. For example, the
 [script-only collection consumer](../../crates/kagari/tests/fixtures/embedding/installation/bag-consumer.kgr)
 selects `Bag` with `val collected: Bag = bag.iter().map(|x| x * 2).collect();`.

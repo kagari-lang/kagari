@@ -9,7 +9,8 @@ use kagari_exec::{
         TypeDef, TypeDefKind,
         native::{BufferMethod, is_buffer_declaration},
     },
-    exec_types::{PublicItem, verify::private_types::struct_matches},
+    exec_types::PublicItem,
+    layout::definition::{FieldProof, struct_matches},
     native_import::NativeImport,
 };
 use kagari_types::{
@@ -162,7 +163,7 @@ fn check_guard(
         || !matches!(definition.fields.as_slice(), [field] if field.name == "state"
             && field.mutable && field.visibility == Visibility::Private
             && field.ty == Ty::builtin(BuiltinType::U64))
-        || !struct_matches(layout, definition, cancel)
+        || !struct_matches(layout, definition, FieldProof::Exact, cancel).unwrap_or(false)
     {
         poll(cancel)?;
         return Err(invalid());

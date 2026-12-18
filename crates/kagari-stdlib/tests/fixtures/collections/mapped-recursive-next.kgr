@@ -20,7 +20,7 @@ impl Iterator for Source {
 }
 
 struct Holder {
-    var cursor: Option<MapIterator<i32, i32>>
+    var cursor: Option<MapIterator<Source, i32>>
 }
 
 fn main() -> i32 {

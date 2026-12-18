@@ -10,7 +10,7 @@ use kagari_exec::ids::FunctionRef;
 use kagari_runtime::compact::Engine;
 use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
-use kagari_types::language::Protocol;
+use kagari_types::{language::Protocol, ty::TyKind};
 use std::{fs, path::Path, slice};
 
 const FIXTURES: &[&str] = &[
@@ -72,6 +72,12 @@ const FIXTURES: &[&str] = &[
     "iteration_traits/ordinary/for_evaluates_source_and_conversion_once_and_stops_next_at_break.kgr",
     "iteration_traits/ordinary/generic_iterator_bound_also_supplies_for_and_nested_associated_outputs.kgr",
     "iteration_traits/ordinary/lazy_adapters_do_not_prefetch_or_fuse_resumable_sources.kgr",
+    "iteration_traits/iterator_only_terminals.kgr",
+    "iteration_traits/ordinary/lazy_cursors_allow_edits_when_no_further_source_read_is_needed.kgr",
+    "iteration_traits/ordinary/paired_adapters_select_both_sources_and_preserve_laziness_and_resumption.kgr",
+    "iteration_traits/ordinary/short_circuit_terminals_share_progress_without_blocking_source_writes.kgr",
+    "iteration_traits/ordinary/string_cursors_use_iterable_adapters_without_prefetch.kgr",
+    "conversion_traits/iterable-terminals-delegate-and-fold-allocated-values-in-source-order.kgr",
     "conversion_traits/hash-collection-construction-reuses-custom-keys-and-last-value-wins.kgr",
     "type_inference/expected_collection_types_constrain_sources_and_callbacks.kgr",
     "numeric_operations/ordinary/fixed_width_bits_and_shifts.kgr",
@@ -231,14 +237,94 @@ fn projection_and_erasure_select_each_call_independently() {
             .all(|op| op.opcode != Opcode::MakeInterface)
     );
 
+    run_stripped(&bytes, &cancel);
+}
+
+#[test]
+fn a_chain_erases_only_the_explicit_iterator_source() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let image = build(
+        &session,
+        "memory:///iterator_chain.kgr",
+        include_str!(
+            "../fixtures/language/iteration_traits/ordinary/iterable_defaults_chain_on_containers_generic_custom_and_interface_receivers.kgr"
+        ),
+    );
+    let bytes = image.to_bytes(&cancel).unwrap();
+    let verified = load(&bytes, &cancel);
+    let mut concrete = Vec::new();
+    let mut erased = 0;
+    for (index, body) in verified.program().functions.iter().enumerate() {
+        let name = body.identity.declaration.name();
+        if body.identity.module() != &Protocol::Iterator.module() && name != Some("sum") {
+            continue;
+        }
+        let caller = FunctionRef::new(index);
+        let ops = verified.instructions(caller).unwrap();
+        assert!(ops.iter().all(|op| op.opcode != Opcode::MakeInterface));
+        let mapped = body
+            .signature
+            .params
+            .first()
+            .and_then(|ty| match ty.kind() {
+                TyKind::Struct(adapter)
+                    if name == Some("next")
+                        && adapter.declaration.name() == Some("MapIterator") =>
+                {
+                    Some(&adapter.arguments[0])
+                }
+                _ => None,
+            });
+        let mut pulls = 0;
+        for op in ops {
+            match (mapped, op.operands) {
+                (Some(source), Operands::CallInterface { contract, .. }) => {
+                    let call = verified.interface_call(caller, contract).unwrap();
+                    assert_eq!(call.interface.declaration, Protocol::Iterator.definition());
+                    assert!(matches!(source.kind(), TyKind::Trait(ty) if ty == &call.interface));
+                    erased += 1;
+                    pulls += 1;
+                }
+                (None, Operands::CallInterface { .. }) => panic!("unexpected dispatch in {name:?}"),
+                (Some(source), Operands::CallDirect { target, .. }) => {
+                    let next = verified
+                        .function(FunctionRef::new(target as usize))
+                        .unwrap();
+                    assert_eq!(next.identity.declaration.name(), Some("next"));
+                    assert_eq!(next.signature.params.as_slice(), slice::from_ref(source));
+                    let TyKind::Struct(ty) = source.kind() else {
+                        panic!("expected a concrete upstream cursor")
+                    };
+                    concrete.push(ty.declaration.name().unwrap());
+                    pulls += 1;
+                }
+                _ => {}
+            }
+        }
+        if mapped.is_some() {
+            assert_eq!(pulls, 1);
+            assert!(ops.iter().any(|op| op.opcode == Opcode::CallClosure));
+        }
+    }
+    concrete.sort_unstable();
+    assert_eq!(
+        concrete,
+        ["ArrayCursor", "Cursor", "RangeCursor", "VecIter"]
+    );
+    assert_eq!(erased, 1);
+    run_stripped(&bytes, &cancel);
+}
+
+fn run_stripped(bytes: &[u8], cancel: &CancellationToken) {
     for (engine, jit) in engines(|| {
-        portable::installation(Default::default(), &cancel)
+        portable::installation(Default::default(), cancel)
             .unwrap()
             .into_engine()
     }) {
-        let executable = engine.link(load(&bytes, &cancel), &cancel).unwrap();
+        let executable = engine.link(load(bytes, cancel), cancel).unwrap();
         let mut actor = executable.runtime(Default::default());
-        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+        assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(42));
         assert_eq!(actor.jit_entries() > 0, jit);
     }
 }

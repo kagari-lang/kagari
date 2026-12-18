@@ -6,16 +6,17 @@ use crate::{
 };
 use crate::{
     exec_types::PublicItem,
-    layout::{EnumLayout, LayoutValidationError, StructLayout},
+    layout::{
+        EnumLayout, LayoutValidationError, StructLayout,
+        definition::{FieldProof, enum_matches, struct_matches},
+    },
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, ModuleIdentity, definition::DefinitionId,
-        references::DefinitionReferenceError, references::DefinitionReferences,
+        ModuleIdentity, references::DefinitionReferenceError, references::DefinitionReferences,
     },
 };
-use kagari_types::ty::{Ty, substitution::TypeSubstitution};
 use std::collections::{HashMap, HashSet};
 
 /// Validate private declarations and every carried layout for their exact identities.
@@ -24,7 +25,8 @@ use std::collections::{HashMap, HashSet};
 /// without exposing it as a public path. Declaration shape, owner, ordered binders,
 /// bounds and member types are checked here; linked application proofs remain with
 /// the executable proof owner. A declaration need not have an executable layout,
-/// but every layout that is present must agree after substitution.
+/// but every layout that is present must agree after substitution. Closed field
+/// projections also require a proof in the linked dependency scope.
 ///
 /// Private names must be unique and disjoint from public type/trait names. This
 /// routine never adds public items or treats external host schemas as local types.
@@ -79,7 +81,7 @@ pub fn validate(
     for layout in structures {
         check_cancel(cancel)?;
         if let Some(ty) = private.get(&layout.declaration) {
-            let valid = struct_matches(layout, ty, cancel);
+            let valid = struct_matches(layout, ty, FieldProof::Local, cancel).unwrap_or(false);
             check_cancel(cancel)?;
             if !valid {
                 return Err(LayoutValidationError::Invalid);
@@ -129,84 +131,4 @@ fn declaration_limits(ty: &TypeDef) -> Result<(), LayoutValidationError> {
         limit(variant.payload.len(), MAX_NESTED_RECORDS)?;
     }
     Ok(())
-}
-
-fn arguments_match(ty: &TypeDef, arguments: &[Ty]) -> bool {
-    arguments.len() == ty.generic_params.len()
-        && arguments.iter().all(Ty::within_wire_limits)
-        && (arguments.iter().all(Ty::is_concrete)
-            || arguments
-                .iter()
-                .zip(&ty.generic_params)
-                .all(|(argument, parameter)| argument == &parameter.as_type()))
-}
-
-fn member_matches(
-    member: DefinitionId,
-    owner: DefinitionId,
-    kind: DefinitionKind,
-    name: &str,
-) -> bool {
-    (owner).child(kind, name, 0).ok() == Some(member)
-}
-
-/// Check that a concrete structure layout realizes its exact authored declaration.
-pub fn struct_matches(layout: &StructLayout, ty: &TypeDef, cancel: &CancellationToken) -> bool {
-    if ty.kind != TypeDefKind::Struct
-        || !arguments_match(ty, &layout.arguments)
-        || layout.fields.len() != ty.fields.len()
-    {
-        return false;
-    }
-    let substitution = TypeSubstitution::for_owner(&layout.declaration, &layout.arguments);
-    layout
-        .fields
-        .iter()
-        .zip(&ty.fields)
-        .all(|(field, declared)| {
-            cancel.check().is_ok()
-                && member_matches(
-                    field.declaration.clone(),
-                    layout.declaration.clone(),
-                    DefinitionKind::Field,
-                    &declared.name,
-                )
-                && field.name == declared.name
-                && field.visibility == declared.visibility
-                && field.mutable == declared.mutable
-                && substitution.apply(&declared.ty, cancel).ok().as_ref() == Some(&field.ty)
-        })
-}
-
-/// Check that a concrete enum layout realizes its exact authored declaration.
-pub fn enum_matches(layout: &EnumLayout, ty: &TypeDef, cancel: &CancellationToken) -> bool {
-    if ty.kind != TypeDefKind::Enum
-        || !arguments_match(ty, &layout.arguments)
-        || layout.variants.len() != ty.variants.len()
-    {
-        return false;
-    }
-    let substitution = TypeSubstitution::for_owner(&layout.declaration, &layout.arguments);
-    layout
-        .variants
-        .iter()
-        .zip(&ty.variants)
-        .all(|(variant, declared)| {
-            cancel.check().is_ok()
-                && member_matches(
-                    variant.declaration.clone(),
-                    layout.declaration.clone(),
-                    DefinitionKind::Variant,
-                    &declared.name,
-                )
-                && variant.shape == declared.shape
-                && variant.payload.len() == declared.payload.len()
-                && variant
-                    .payload
-                    .iter()
-                    .zip(&declared.payload)
-                    .all(|(value, declared)| {
-                        substitution.apply(declared, cancel).ok().as_ref() == Some(value)
-                    })
-        })
 }

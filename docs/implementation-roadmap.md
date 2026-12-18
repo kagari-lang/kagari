@@ -489,9 +489,12 @@ follow in execution order.
    a foreign location to a generated helper. Core, Alloc, Std and
    application providers now select `Iterable::Iter`. Dynamic collection
    views use `dyn_iter` and [W2](native-runtime-workloads-plan.md#w2-route-b-integration)
-   verifies the actual direct calls. Next carry the selected cursor
-   through adapters and reductions, then recheck surviving VL2 calls
-   with inlining off, including `Option<(K, V)>` on HashMap pulls.
+   verifies the actual direct calls. Eight lazy adapters retain their
+   input cursors. Reductions expose the current position through a
+   private iterable. Linked verification checks projected fields and
+   distinguishes existing views from fixed bound targets. Recheck
+   surviving VL2 calls with inlining off, including `Option<(K, V)>` on
+   HashMap pulls, then run paired acceptance and independent review.
 4. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)

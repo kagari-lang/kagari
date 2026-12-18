@@ -10896,6 +10896,64 @@ including setup. Nine cases had different stripped bytes. Historical
 unpaired time ratios were 1.011 VM and 1.007 JIT. Reserve comparisons
 for the paired acceptance run after adapter cutover.
 
+**Checkpoint 3, 2026-12-18.** [Core](../library/core/core/iter.kgr)
+stores the selected upstream cursor in all eight lazy adapters. The four
+additional methods with Self in their results moved to IteratorExt. Each
+Zip and Chain obtains the right cursor once. Their inputs keep independent
+types. Map and Filter still own ordinary function values. A mapped
+`VecIter` can make a direct pull while its callback is unknown. In
+[the stripped control](../crates/kagari/tests/compact_composition/language.rs)
+four concrete map instances call their corresponding pull. Repeated
+custom demand shares one instance. The erased upstream calls its
+Iterator slot. A callback remains a closure call on either route.
+
+The private Script `Current<I>` gives FromIterator, Sum and Product the
+same cursor on each conversion. [The restart control](../crates/kagari/tests/fixtures/language/conversion_traits/iterable-terminals-delegate-and-fold-allocated-values-in-source-order.kgr)
+advances the original, then asks for two traversals. Dispatching
+`I.iter()` here would start again. An Iterator-only source needs no
+Iterable impl. The previous explicit interface handoff is gone. This
+change does not attempt VL3 elimination of private objects.
+
+Three ordinary contract problems appeared on surviving calls.
+
+- A field such as `fn(I::Item) -> bool` cannot be compared literally
+  to `fn(i32) -> bool` before linking. Local checks retain the rigid
+  shape. [Linked checks](../crates/kagari-exec/src/layout/definition.rs)
+  require exact equality in the applicable dependency scope for all
+  owned and borrowed instances. MIR and Compact both reject a forged
+  callback parameter even in an unread field. The selected implementation
+  and destination of MakeInterface also normalize independently.
+- Erasing a chain with identical cursor types turned an identity equality
+  into six extra operations. Nested forwarding left a projected callback
+  receiver unresolved. [Bound planning](../crates/kagari-compiler/src/source/lower/instances/operation_dependencies.rs)
+  removes identity outputs before the closure, proves substituted
+  applications and selects distinct normalized operations. [Executable
+  validation](../crates/kagari-exec/src/call_contracts/witness.rs)
+  derives them separately. If the input is itself an interface, its
+  checked copy or parent view supplies its own slots when erasing the
+  adapter. Other bound targets still require explicit selections.
+- Erasing a Zip of two adapters serialized the same recursive selection
+  twice in MIR update evidence. The opaque copy alone took 6,056 bytes
+  against the 4,096 nested cap. [Canonical MIR](../crates/kagari-mir/src/program/updates/canonical.rs)
+  now uses the typed requirement index and the two registers. The
+  requirement still owns the full exact tree. No limit, wire version
+  or Runtime ABI changed. Rebuild affected images and caches.
+
+Local checks covered the 18 executable construction and interface
+cases, MIR update evidence, projected layouts, generic demand, native
+contracts, completion and navigation. A temporary filter override
+reported E0228 at the trait member. The ten selected Std cases included
+callback reentry and failure, captured state across GC and suspension,
+revision faults and partial traversal across publication. Three
+composition tests covered stripped language programs and actual
+Cranelift execution. Separate source-free Bag package and application
+runs checked the same alias position, conversion count and collection
+results on both engines. SDK tests included a checked sum trapping
+after the consumed item and its wrapping counterpart. The standard-only
+artifact check, image comparison, fixture format, structure, workspace
+formatting, workspace Clippy and diff checks passed. Full suites and
+platform matrices remain in CI.
+
 **Reason for the initial protocol change.** The former inherent [Vec method](../library/std/std/collections/sequence/vec.kgr)
 returned `VecIter<T>`. A `for` over the same Vec obtained the interface
 declared by [Core](../library/core/core/iter.kgr). Even an explicit
@@ -10929,28 +10987,21 @@ trait Iterable {
 | `Iterator<Item = T>` as a value | Same interface and position | Preserve explicit identity `Iterable`, one ordinary dynamic pull and no extra wrapping on reuse. |
 | Dynamic List, Map, Set and mutable variants | Explicitly erased cursor | Keep ordinary `for`, lazy pulls and collection identity across upcasts to remaining parents. |
 
-**Dynamic collections before protocol cutover.** Validate this design
-against [whole-trait compatibility](spec/traits.md#interface-compatibility-rules)
-and coherence before changing the foundation. In [Std](../library/std/std/collections.kgr)
-remove the incompletely bound `Iterable` parent from List, Map and Set.
-Retain Index and mutable-to-readonly parents. Give each base interface
-an ordinary method `dyn_iter` returning
+**Dynamic collections.** Under [whole-trait compatibility](spec/traits.md#interface-compatibility-rules),
+[Std](../library/std/std/collections.kgr) retains Index and the
+mutable-to-readonly parents. List, Map and Set no longer inherit an
+incompletely bound Iterable. Each base interface has an ordinary
+method `dyn_iter` returning
 `Iterator<Item = T>` or `Iterator<Item = (K, V)>`. A concrete implementation
 obtains its cursor once and converts it at this declared return boundary.
 The distinct method name avoids competing with static `iter`.
 
-Implement `Iterable` explicitly for each applied collection interface
-value, including mutable views. Delegate to that slot. Prefer the
-applied Iterator interface itself as `Iter`. Verify it satisfies the
-associated bound through selection, substitution, source-free proof and
-execution. Existing [identity and upcast cases](../crates/kagari-compiler/tests/fixtures/language_foundation/erased-iterator-identity.kgr)
-exercise only part of this contract. Do not infer general interface
-self-conformance. If ordinary evidence cannot express the bound, evaluate
-a single Script forwarding cursor with private inner state and public
-type where required. Test identity iteration itself to prevent recursive
-wrapping. Measure the extra object and call and drop the wrapper if
-direct binding succeeds. No blanket `Iterable for C: List<T>`, which
-would overlap concrete implementations and erase their cursor.
+Each applied collection interface value implements `Iterable`
+explicitly, including mutable views. It delegates to that slot with
+the applied Iterator itself as `Iter`. [Identity iteration](../crates/kagari-compiler/tests/fixtures/language_foundation/erased-iterator-identity.kgr)
+preserves the existing cursor. No forwarding cursor is needed.
+A blanket `Iterable for C: List<T>` would overlap concrete providers.
+These rules grant no general interface self-conformance.
 
 The approved public tradeoff is explicit. A generic `C: List<T>` needing
 static traversal also requests `Iterable<Item = T>`. Code intentionally
@@ -10998,7 +11049,7 @@ cutover. No silent rewrite of an incomplete interface to an erased one.
    invalidate stale caches. Reject incompatible live protocol changes.
 4. Migrate [W2](native-runtime-workloads-plan.md#w2-remove-integer-iteration-overhead-at-the-source)
    in this same checkpoint. The [installed loop planner](../crates/kagari-bytecode/src/verify/iteration.rs)
-   currently requires `CallInterface` and a method slot for `next`.
+   previously required `CallInterface` and a method slot for `next`.
    Derive the actual direct receiver, staged arguments, result and
    target from the new verified operands. Feed the existing lifetime,
    loop and [installation proofs](#fixed-infrastructure-across-updates).
@@ -11043,7 +11094,7 @@ applied Iterator values. Validate method lookup and override diagnostics.
   `filter`/`map` chain misses full inlining under the 256-unit budget,
   function-typed callback fields remain indirect calls and heap closures;
   prioritize internal `fold`/`try_fold` specialization (for `VecIter`,
-  `ArrayIter`, `RangeCursor`) or call-site closure-argument specialization
+  `ArrayCursor`, `RangeCursor`) or call-site closure-argument specialization
   before considering distinct unnameable closure types. Measure instance
   growth and KBC size under `max_generic_instances` and known compiler
   monomorphization costs (`CheckedBody` re-materialization and per-function

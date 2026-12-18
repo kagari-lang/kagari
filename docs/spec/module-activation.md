@@ -312,9 +312,13 @@ Shared hard admission limits are 64 MiB of canonical records, 1,000,000 records/
 and fixed-point work visits, 65,536 body applications and 4,096 entries per nested
 list, with existing type depth/transform limits. Ordered MIR frame records
 and the full initializer input table use aggregate limits. Individual
-instruction operands and nested facts remain bounded. An opaque byte operand has one
-record and no edges; its full encoded length counts against the byte budget and
-its payload remains subject to the nested length cap. Requests may tighten the
+instruction operands and nested facts remain bounded. A MIR
+`MakeInterface` record identifies its input, output and typed construction
+requirement by call index. The typed record carries the selected table,
+applied arguments, operations and nested witnesses. It counts against the
+same record, byte, depth and traversal limits as other typed requirements.
+An opaque byte operand has one record and no edges. Its full encoded length
+counts against the byte budget and remains subject to the nested length cap. Requests may tighten the
 admission bounds. Traversal observes cancellation and rejects overflow or
 exhaustion; it never truncates history or evidence to admit a publication. Retirement releases the summary; there
 is no claim of precise liveness pruning or an unlimited number of updates. The

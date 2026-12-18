@@ -1,8 +1,13 @@
 //! Checked operations supplied by a generic caller, independent of native binding.
 use crate::{
-    call_contracts::{bounds::expanded_bounds, interface::InterfaceCallContract},
+    call_contracts::{
+        bounds::expanded_bounds,
+        construction::evidence::{ConstructionSelection, ConstructionWitness},
+        interface::InterfaceCallContract,
+    },
     declarations::TraitDef,
     exec_types::{identity::last_segment, proofs::ProofCatalog},
+    native_import::callables::{NativeCallableApplication, normalize_requirement},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -12,11 +17,60 @@ use kagari_types::{
     callable::Signature,
     language::operation::NativeCallableRequirement,
     ty::{
-        GenericBound, GenericParam, inheritance,
+        GenericBound, GenericParam, TyKind, inheritance,
         substitution::{TypeSubstitution, TypeTransformError},
         validation::types_in_scope,
     },
 };
+use std::collections::HashSet;
+
+/// Does a bound member need a fixed target? A checked interface copy or
+/// upcast already supplies its own slots. Separate impls for that interface
+/// type still need concrete selections. Both inputs must come from the same
+/// applied bounds. This classification does not prove either input.
+pub fn needs_fixed_target(
+    required: &NativeCallableRequirement,
+    constructions: &[ConstructionWitness],
+) -> bool {
+    if !matches!(required.receiver.kind(), TyKind::Trait(_)) || !required.arguments.is_empty() {
+        return true;
+    }
+    !constructions.iter().any(|view| {
+        matches!(view.selection, ConstructionSelection::Interface)
+            && view.requirement.receiver == required.receiver
+            && view.requirement.interface.satisfies(&required.interface)
+            && required.member.parent() == Some(&view.requirement.interface.declaration)
+    })
+}
+
+/// Different bounds can require the same operation after projection, such
+/// as a cursor and a collection whose `Iter` is that cursor. Each distinct
+/// fixed target needs exactly one independently checked selection. The
+/// caller must also validate the complete set of constructions.
+pub(crate) fn operations_valid(
+    operations: &[NativeCallableApplication],
+    constructions: &[ConstructionWitness],
+    bounds: &[GenericBound],
+    catalog: &ProofCatalog<'_>,
+    cancel: &CancellationToken,
+) -> Result<bool, TypeTransformError> {
+    let mut expected = HashSet::new();
+    for required in required_operations(bounds, &|id| catalog.trait_contract(id), cancel)? {
+        let required = normalize_requirement(&required, catalog, cancel)?;
+        if needs_fixed_target(&required, constructions) {
+            expected.insert(required);
+        }
+    }
+    if expected.len() != operations.len() {
+        return Ok(false);
+    }
+    for operation in operations {
+        if !operation.valid(catalog, cancel)? || !expected.remove(operation.requirement()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 
 /// Enumerate the member operations guaranteed by these bounds, including
 /// inherited traits. This is declaration work, never executable-body inspection.

@@ -51,6 +51,25 @@ pub fn impl_headers_overlap(
     true
 }
 
+/// Compare a substituted template to a concrete slot before linking.
+/// Only projections in the template can stand for an unknown type. An
+/// inconclusive comparison fails closed. The linked verifier must still
+/// normalize the template in its visible evidence and check exact equality.
+pub fn matches_except_projections(
+    template: &Ty,
+    actual: &Ty,
+    cancel: &CancellationToken,
+) -> Result<bool, TypeTransformError> {
+    shape::validate(template, Some(cancel))?;
+    shape::validate(actual, Some(cancel))?;
+    if !actual.is_concrete() || template.contains_parameter() || template.contains_self_type() {
+        return Ok(false);
+    }
+    Comparison::new()
+        .pair(template, actual)
+        .ok_or(TypeTransformError::LimitExceeded)
+}
+
 /// Checks the same combined receiver-and-arguments shape budget as overlap matching.
 /// An invalid or oversized header cannot be pruned by its receiver constructor.
 ///

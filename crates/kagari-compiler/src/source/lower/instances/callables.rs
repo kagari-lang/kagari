@@ -53,10 +53,18 @@ impl InstancePlanner<'_> {
             .ok_or(MirLoweringError::MissingBinding(
                 "checked Native operation contract",
             ))?;
-        self.bind_operations(declaration.callable_requirements.clone(), span)
+        let requirements = declaration
+            .callable_requirements
+            .iter()
+            .cloned()
+            .map(|required| self.normalize_callable_requirement(required))
+            .collect::<Result<_, _>>()?;
+        self.bind_operations(requirements, span)
     }
 
-    pub(crate) fn bind_operations(
+    // Bind normalized requirements. Native declarations preserve their
+    // original order, bound evidence is a set ordered after normalization.
+    pub(super) fn bind_operations(
         &mut self,
         requirements: Vec<NativeCallableRequirement>,
         span: Span,
@@ -76,10 +84,9 @@ impl InstancePlanner<'_> {
         &self,
         mut required: NativeCallableRequirement,
     ) -> Result<NativeCallableRequirement, MirLoweringError> {
-        let receiver = self.catalog.normalize_type(&required.receiver);
+        let receiver = self.normalize_instance(&required.receiver)?;
         let TyKind::Trait(interface) = self
-            .catalog
-            .normalize_type(&Ty::interface(required.interface.clone()))
+            .normalize_instance(&Ty::interface(required.interface))?
             .into_kind()
         else {
             return Err(MirLoweringError::MissingBinding(
@@ -95,24 +102,23 @@ impl InstancePlanner<'_> {
         required.arguments = required
             .arguments
             .iter()
-            .map(|ty| self.encode_type(&self.catalog.normalize_type(ty)))
-            .collect();
+            .map(|ty| self.normalize_instance(ty).map(|ty| self.encode_type(&ty)))
+            .collect::<Result<_, _>>()?;
         Ok(required)
     }
 
-    pub(crate) fn select_callables(
+    fn select_callables(
         &mut self,
         requirements: Vec<NativeCallableRequirement>,
         span: Span,
     ) -> Result<Vec<NativeCallableApplication>, MirLoweringError> {
         let invalid = || MirLoweringError::MissingBinding("checked callable requirement");
         let mut selected = vec![];
-        for mut required in requirements {
+        for required in requirements {
             self.options
                 .cancel
                 .check()
                 .map_err(|_| MirLoweringError::Cancelled)?;
-            required = self.normalize_callable_requirement(required)?;
             let receiver = required.receiver.clone();
             let interface = required.interface.clone();
             if !receiver.is_concrete()
@@ -194,20 +200,19 @@ impl InstancePlanner<'_> {
                 .collect();
             substitution.insert_receiver(interface.declaration.clone(), receiver.clone());
             let normalize = |ty: &Ty| {
-                self.encode_type(
-                    &self.catalog.normalize_type(
-                        &ty.substitute(&substitution)
-                            .with_associated_types(&interface, &receiver),
-                    ),
-                )
+                let applied = ty
+                    .substitute(&substitution)
+                    .with_associated_types(&interface, &receiver);
+                self.normalize_instance(&applied)
+                    .map(|ty| self.encode_type(&ty))
             };
             let applied = Signature {
                 params: signature
                     .params
                     .iter()
                     .map(|param| normalize(&param.ty))
-                    .collect(),
-                result: normalize(&signature.return_type),
+                    .collect::<Result<_, _>>()?,
+                result: normalize(&signature.return_type)?,
             };
             let kind = if let Some(declaration) = self.native_declaration(target) {
                 declaration.function.implementation.clone()

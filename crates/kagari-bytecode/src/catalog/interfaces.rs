@@ -169,31 +169,15 @@ pub(crate) fn applied_abi(
 ) -> Result<VerifiedVTableAbi, VerifyError> {
     let (declaration, template) = template(graph, owner, app)?;
     graph.references(app, owner, cancel)?;
-    let valid = app.arguments.len() == template.generic_params.len()
-        && types_in_scope(&app.arguments, &[], cancel);
-    check(cancel)?;
-    require(
-        valid,
-        "compact interface implementation application arguments",
-    )?;
-    let mut substitution = TypeSubstitution::default();
-    for (parameter, argument) in template.generic_params.iter().zip(&app.arguments) {
-        substitution.bind(&parameter.owner, parameter.position, argument);
-    }
-    let apply = |ty: &Ty| {
-        let ty = substitution.apply(ty, cancel).map_err(type_error)?;
-        if ty.contains_projection() {
-            catalog.normalize(&ty, cancel).map_err(type_error)
-        } else {
-            Ok(ty)
-        }
-    };
+    let (receiver, interface) = catalog
+        .applied_interface_types(template, &app.arguments, cancel)
+        .map_err(type_error)?;
     Ok(VerifiedVTableAbi {
         supplier: None,
         declaration,
         ancestors: Box::default(),
-        receiver: apply(&template.for_type)?,
-        interface: apply(&template.trait_type)?,
+        receiver,
+        interface,
     })
 }
 

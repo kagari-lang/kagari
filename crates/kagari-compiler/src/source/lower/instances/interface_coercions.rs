@@ -21,10 +21,10 @@ pub(crate) struct InterfacePlan {
 impl InstancePlanner<'_> {
     /// Encode an exact interface application as a value type.
     fn interface_value(&self, interface: &NominalTy) -> Result<NominalTy, MirLoweringError> {
-        let TyKind::Trait(value) = self
-            .encode_type(&Ty::interface(interface.clone()))
-            .into_kind()
-        else {
+        // Substitution can leave projections in a concrete impl's associated
+        // outputs. A constructed view and its target need the same normal form.
+        let applied = self.normalize_instance(&Ty::interface(interface.clone()))?;
+        let TyKind::Trait(value) = self.encode_type(&applied).into_kind() else {
             return Err(MirLoweringError::MissingBinding("interface value type"));
         };
         Ok(value)

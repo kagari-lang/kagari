@@ -101,11 +101,19 @@ fn main() -> i32 {
         }
     };
     val first = Cursor { log: Vec::new(), id: 0, step: 0 };
-    val last = Cursor { log: Vec::new(), id: 0, step: 0 };
-    val chained = first.chain(last);
+    val effects = Vec::new();
+    val chained: Iterator<Item = i32> = first.chain(make(effects, 5));
+    if effects.len() != 2u64 || effects[0] != 5 || effects[1] != 15 || first.step != 0 {
+        return 0;
+    }
     if chained.next() != Some(1) || chained.next() != Some(1) || chained.next() != None ||
         chained.next() != Some(3) ||
-        first.step != 2 {
+        first.step != 2 ||
+        effects.len() != 5u64 {
+        return 0;
+    }
+    val mixed = [1, 2].iter().chain(3..5);
+    if mixed.fold(0, |acc, item| acc * 10 + item) != 1234 {
         return 0;
     }
     val skipped = Cursor { log: Vec::new(), id: 0, step: 0 }.skip(2u64);
@@ -115,6 +123,11 @@ fn main() -> i32 {
     val counted: Iterable<Item = i32, Iter = Cursor> = Source { log: Vec::new(), id: 0 };
     val erased: Iterator<Item = String> = Vec::from(["a", "b"]).iter();
     if pairs(counted, erased) != 1u64 {
+        return 0;
+    }
+    val tail: Iterator<Item = String> = erased.chain(["c"]);
+    if tail.next() != Some("b") || erased.next() != None || tail.next() != Some("c") ||
+        tail.next() != None {
         return 0;
     }
     val list: List<i32> = Vec::from([10, 20]);

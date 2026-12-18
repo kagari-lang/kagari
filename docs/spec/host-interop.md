@@ -212,8 +212,10 @@ Compile-time resolution chooses the checked field/method and receiver carrier.
 ### Interaction with traits
 
 Whole object-safe trait values preserve their exact applied associated types.
-For example, `Iterable<Item = i32>::iter` returns `Iterator<Item = i32>` through
-its checked table. `IteratorExt` operations are ordinary checked methods and
+For example, a [Native provider](../../crates/kagari/tests/fixtures/embedding/native-results/cursor-provider.kgr)
+can expose `Iterable<Item = i32, Iter = ScalarBox>`. Calling `iter`
+through its checked table returns the opaque `ScalarBox` cursor.
+Its `next` still requires the registered receiver loan. `IteratorExt` operations are ordinary checked methods and
 retain callback/iteration behavior through the selected body. Dynamic interface
 boxing cannot turn a scoped Host receiver into a durable one or authorize
 private members. Reflection remains within the linked metadata and declared
