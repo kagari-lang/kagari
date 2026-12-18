@@ -3467,7 +3467,9 @@ prove the absence of a wrapper or the route actually used.
 ### Measurement gates
 
 Use [NA05 stability controls](native-execution-architecture-design.md#na05-optimization-stability).
-For a release decision use matched builds, four fresh paired processes
+For daily work and P0-R acceptance follow the [bounded full-input protocol](native-execution-architecture-design.md#p0-r4-bounded-acceptance).
+Keep allocation counts, route diagnostics and GC stress outside timed runs.
+For a precision release decision use matched builds, four fresh paired processes
 per side in AB, BA, BA, AB order and at least seven warmed samples per
 process. Report process medians, paired ratios and spread. Record revision,
 inputs, hardware, toolchain, features, parallelism, cache state and GC

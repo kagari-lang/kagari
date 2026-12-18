@@ -1,19 +1,107 @@
 """AWFY evidence cannot silently substitute smaller inputs or a different backend."""
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
+import os
 from pathlib import Path
 import re
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 import awfy
+import awfy_controls
+import awfy_pair
 from awfy_results import observation, summarize
+import awfy_screen as screen
 from environment import ROOT
 
 
 class AwfyTests(unittest.TestCase):
+    def test_only_precision_can_filter_the_official_screen(self):
+        for action, flags in (("quick", []), ("accept", ["--baseline", "base"])):
+            _, args, cases = screen.options(action, flags)
+            self.assertEqual((len(cases), args.scale, args.engines), (14, "full", ["vm", "jit"]))
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                screen.options(action, [*flags, "--only", "list"])
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            screen.options("accept", [])
+        _, args, cases = screen.options("precise", ["--only", "list", "--engines", "jit"])
+        self.assertEqual(([c["name"] for c in cases], args.engines, args.scale), (["list"], ["jit"], "full"))
+
+    @staticmethod
+    def output(case, engine, args, probe):
+        frames = {"interpreted": int(engine == "vm"), "jit": int(engine == "jit"), "aot": 0}
+        header = "".join(f"execution_frames_{k},{case['name']},kagari_{engine},{case['input']},1,0,0,{v}\n"
+                         for k, v in frames.items()) if probe else ""
+        return header + "BATCH,1\n" + "".join(f"SAMPLE,{i},30,1\n" for i in range(args.samples)) + "OK\n"
+
+    def test_live_pairs_reverse_and_probe_each_jit_process(self):
+        _, args, cases = screen.options("accept", ["--baseline", "base"])
+        seen = []
+
+        def run(worker, engine, group, args, artifacts, probe, *, deadline):
+            seen.append((worker, engine, probe, deadline))
+            return [self.output(group[0], engine, args, probe)]
+
+        workers = {"A": "before", "B": "after"}
+        with TemporaryDirectory() as tmp, patch.object(awfy, "rust_worker", run), redirect_stdout(io.StringIO()):
+            awfy_pair.collect(Path(tmp), cases[:1], dict.fromkeys(workers, args), workers, workers, deadline=42)
+        self.assertEqual(seen, [(worker, engine, engine == "jit" or i == 0, 42)
+                                for i, order in enumerate((("before", "after"), ("after", "before")))
+                                for engine in ("vm", "jit") for worker in order])
+
+    def test_frozen_screen_validates_environment_and_raw_samples(self):
+        _, args, cases = screen.options("quick", [])
+        driver = dict.fromkeys((*screen.snapshots.BUILD, "machine", "profile", "environment", "parallelism",
+                                "workload_sha256"), "original")
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            saved, worker = out / "saved", out / screen.WORKER
+            worker.write_bytes(b"worker")
+            meta = dict(action="quick", status="complete", cases=cases, driver=driver, settings=vars(args),
+                        B={"binary_sha256": screen.digest(worker)})
+            for case in cases:
+                for engine in args.engines:
+                    log = out / f"{case['name']}-{engine}-0-B.log"
+                    log.write_text(self.output(case, engine, args, True), encoding="utf-8")
+            screen.freeze(saved, out, meta, worker)
+            self.assertEqual(len(screen.load(saved, meta)[1]), 28)
+            with self.assertRaisesRegex(ValueError, "machine"):
+                screen.load(saved, meta | {"driver": driver | {"machine": "different"}})
+            (saved / log.name).write_text("OK", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "changed baseline samples"):
+                screen.load(saved, meta)
+
+    def test_timed_out_screen_cannot_publish_a_baseline(self):
+        with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()), patch.dict(os.environ, {}, clear=True):
+            root = Path(tmp)
+            worker = root / screen.WORKER
+            worker.write_bytes(b"worker")
+            with (patch.object(screen, "ROOT", root), patch.object(screen, "directory", return_value=root / "base"),
+                  patch.object(screen, "run_metadata", return_value={"binary_sha256": screen.digest(worker)}),
+                  patch.object(screen, "build_benchmark", return_value=worker),
+                  patch.object(awfy, "prepare", side_effect=TimeoutError),
+                  self.assertRaisesRegex(ValueError, "inconclusive")):
+                screen.main("quick", ["--save", "base"])
+            self.assertFalse((root / "base").exists())
+            path, = root.rglob("metadata.json")
+            self.assertEqual(json.loads(path.read_bytes())["status"], "inconclusive")
+            self.assertFalse(path.with_name("results.json").exists())
+        with self.assertRaises(TimeoutError):
+            awfy.remaining(0)
+
+    def test_retained_gate_is_per_cancellation_mode(self):
+        values = {"off/loop": [1.05, 1.15], "on/loop": [1.20, 1.22], "off/entry": [2, 2]}
+        with (patch.object(awfy_controls, "embedding", return_value={"retained_ratios": values}),
+              patch.object(awfy_controls, "calls") as calls,
+              self.assertRaisesRegex(ValueError, "cancellation on")):
+            awfy_controls.measure(None, {}, 0)
+        calls.assert_not_called()
+
     def test_manifest_matches_upstream_and_all_ports_exist(self):
         upstream = ROOT / "benchmarks/upstream/awfy"
         sizes = dict(re.findall(r"- (\w+):\s+extra_args: (\d+)", (upstream / "rebench.conf").read_text()))

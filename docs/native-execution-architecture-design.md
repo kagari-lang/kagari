@@ -7872,9 +7872,10 @@ screens used different sampling. Do not use their difference as a gate.
    preparation with independent inputs. Preserve the C entry, one logical
    internal handoff, work bounds, original polls and failure publication.
    The shared graph owns semantic decisions. Keep each backend a translator.
-4. **P0-R4, acceptance.** Repeat the matched screen and the [P0 exit controls](#p0-exit-controls),
-   including the full serial VM, JIT, Java and Go comparison. Require the
-   [stability checks](#na05-optimization-stability), source and stripped
+4. **[P0-R4, bounded acceptance](#p0-r4-bounded-acceptance).** Pair the
+   local R3 and integrated workers on full VM and JIT inputs. Reuse
+   verified Go and Java references separately. Keep the [P0 exit controls](#p0-exit-controls),
+   the [stability checks](#na05-optimization-stability), source and stripped
    regression checks in both cancellation modes, existing LLVM coverage,
    zero wrapper growth for legal transfers and the 1.20 warm retained
    handler limit. Audit the final diff and code counts independently.
@@ -8241,7 +8242,7 @@ or the [R1 call fixture](#p0-r1-matched-comparison) for ns per
 iteration. Use separate diagnostic runs for the counters, budgets,
 projected SSA, target IR and machine instructions. Compare the
 pre-proof projection at `ba79ec632` for attribution. R4 rechecks
-the retained set over the longer protocol.
+the retained set with the bounded paired protocol.
 
 **Representation and successful checks.** [Rust 1.91 scalar tag
 lowering](https://github.com/rust-lang/rust/blob/1.91.0/compiler/rustc_codegen_ssa/src/mir/operand.rs#L425-L465)
@@ -8476,7 +8477,55 @@ The independent game loop and both final states still matched Rust.
 Per tick VM took 102.06 → 101.84 µs (0.999), JIT took 5.75 → 5.63 µs
 (0.975) and JIT without expansion took 12.17 → 12.17 µs (1.000).
 JIT load/bind went from 11.38 to 11.21 ms and peak RSS from
-36.68 to 36.61 MiB. Keep the longer matched comparisons for R4.
+36.68 to 36.61 MiB.
+
+##### P0-R4 bounded acceptance
+
+**Protocol decision, 2026-12-18.** Reserve the [R1 sampling depth](#p0-r1-matched-comparison)
+for explicit precision work. With two workers, four pairs and 30 + 11
+invocations, R1 executes each official VM input 328 times before probes.
+For example, at two seconds per invocation Havlak alone would take almost
+eleven minutes. Use [the full-input workflow](../benchmarks/suites/awfy/README.md#daily-workflow)
+to reduce repetition while preserving inputs, oracles, arithmetic and
+actual execution routes.
+
+[OpenJDK JMH 1.37](https://github.com/openjdk/jmh/blob/1.37/jmh-samples/src/main/java/org/openjdk/jmh/samples/JMHSample_12_Forking.java#L43-L50)
+isolates tests in fresh processes to avoid profile interference. Kagari
+keeps process isolation and separates probe and execution state. The
+runner owns worker identity, order and the wall deadline. Each worker
+owns its runtime and checks results. Two warmups are a local VM/JIT
+regression screen. Retain HotSpot's own longer warmup in its reference.
+
+| Use | Sampling at checked official sizes | Evidence |
+| --- | --- | --- |
+| Daily, 180 s | One candidate, two warmups and three samples, all 14 VM and JIT | Optional frozen historical comparison, always labelled unpaired. |
+| Acceptance, 600 s | Two alternating live pairs, two warmups and five samples, all 14 VM and JIT | Median of paired process ratios and range. Include separate cancellation, reload, frame and called-CLIF controls. |
+| Precision, on request | Four rounds, 30 warmups and 11 samples on the selected inputs | Use for narrow margins or a new precise claim. Refresh external engines independently for a live language score. |
+
+Charge precompilation of scripts, worker startup, probes, warmups,
+execution and controls to the measurement budget. Report release builds
+and total wall time separately. A timeout is inconclusive. Preserve
+paired logs, check the source and stripped hashes and reject mixed JIT
+routes. The 1.20 warm retained handler gate applies separately in both
+cancellation modes. Investigate repeated VM increases above 3% overall
+or 5% per case. A wide range or a historical delta alone calls for
+inspection. Avoid inferring small speedups from a short screen.
+
+Freeze the local R3 release executable before integrating the remote
+changes. Check the machine, build and workload identity on reuse.
+Historical Go and HotSpot medians require the original raw rotation,
+matched sources, flags and toolchains. Keep these observations outside
+the live ratios. Reuse the R1–R3 evidence for unchanged mechanisms.
+Repeat affected semantic, allocation, route and LLVM checks separately.
+Keep the full platform and feature matrix in CI.
+
+**Runner checks.** The first full daily run with local R3 on the R1
+machine took 84.32 s plus 0.26 s setup with a warm release build.
+All 28 probes and oracles passed. Replaying archived controls checked
+the cancellation, retained and called-CLIF readers without rerunning
+the workloads. The Python benchmark suite passed 62 tests with two
+Windows-only profiling tests skipped. Structure, format, workspace
+Clippy and whitespace checks passed.
 
 #### NA05 resource limits and large programs
 

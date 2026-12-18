@@ -8,6 +8,63 @@ license notices. Kagari ports are derived from those sources; retain the notices
 
 ## Daily workflow
 
+Run from the repository root. Save the last known good build once under
+a new name, then compare as many candidates as needed.
+
+```sh
+uv run python scripts/bench.py quick awfy --save before
+uv run python scripts/bench.py quick awfy --baseline before
+uv run python scripts/bench.py accept awfy --baseline before
+# Optional investigation of a specific signal
+uv run python scripts/bench.py precise awfy --baseline before --engines jit --only json
+```
+
+| Action | Live workers per input and engine | Warmups / samples per process | Measurement budget |
+| --- | --- | --- | --- |
+| `quick` | Candidate once | 2 / 3 | 180 s |
+| `accept` | Two live pairs, reverse order on round two | 2 / 5 | 600 s including controls |
+| `precise` | Four rounds, paired when given a baseline | 30 / 11 | Explicit request only |
+
+Both bounded actions require **all 14 official cases on both VM and JIT**.
+Run one case per process, serially, at checked arithmetic and normal GC.
+Check every invocation, probe VM in the first round and JIT in every
+process. A mixed or fallback JIT route fails. The timer includes stripped
+artifact preparation, startup, probes, warmups and samples. Build the
+release workers first. Report setup, measurement and total time separately.
+A timeout leaves the logs and an inconclusive status. It cannot publish a
+result or a baseline. Builds, tests and diagnostic counts run separately.
+
+- `quick` needs no baseline. With `--save` it freezes the executable and
+  28 verified sample logs under `target/bench/baselines/NAME/awfy-screen`.
+  With `--baseline` it reports candidate / historical median. Check the
+  machine, toolchain, Cargo lock, harness, settings, binary, samples,
+  sources and stripped bytes before reuse. Choose a new name on mismatch.
+- `accept` reruns the saved executable beside the candidate. Take the
+  median of within-pair ratios of process medians. Report the range
+  and the geometric mean across 14 cases per engine. The driver flags
+  increases above 5% in both pairs or a ratio spread above 5% for review.
+  A noisy result does not schedule another run. Compare cancellation off
+  and on, retained and fresh handlers, direct and aggregate calls with
+  expansion enabled and disabled, and the called CLIF control separately.
+  The warmed retained loop must stay within 1.20× of fresh in each mode.
+- `accept` can display **historical**, unpaired Go and HotSpot medians
+  using `--references DIR` with the output of
+  `uv run python benchmarks/tools/go_awfy.py WORKER --java`. It checks
+  machine, toolchains, flags, input hashes and every logged observation.
+  Refresh the external rotation separately for a changed reference or a
+  new live cross-language score. No historical row enters a live pair.
+- `precise` allows `--only` and `--engines`. Use it when a small
+  difference matters. Review the per-process evidence, including spread,
+  before attributing a change. No bounded command invokes it.
+
+Each run prints its directory under `target/bench/runs`. Inspect
+`metadata.json` for build and timing context, `results.json` for
+process samples, ratios, controls and follow-up cases, and the worker
+logs for raw evidence. These names are separate from the VM-only
+historical snapshots below.
+
+## Exploratory runs
+
 ```sh
 uv run python scripts/bench.py list awfy
 uv run python scripts/bench.py run awfy

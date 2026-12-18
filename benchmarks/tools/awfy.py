@@ -94,7 +94,16 @@ def options(action: str, argv: list[str], *, pair=False):
     return args, cases
 
 
-def rust_worker(exe, mode, cases, args, artifacts, probe=False):
+def remaining(deadline):
+    if deadline is None:
+        return None
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise TimeoutError("AWFY measurement budget exhausted")
+    return seconds
+
+
+def rust_worker(exe, mode, cases, args, artifacts, probe=False, *, deadline=None):
     cmd = [exe, "awfy", mode, args.scale, str(args.warmups), str(args.samples),
            str(args.batch_ms), str(probe).lower()]
     if mode != "lua" and args.overflow_checks == "off":
@@ -103,7 +112,7 @@ def rust_worker(exe, mode, cases, args, artifacts, probe=False):
         cmd.extend([case["name"], str(case["passes"])])
         if mode != "lua":
             cmd.append(artifacts[case["name"]])
-    text = subprocess.check_output(cmd, cwd=ROOT, text=True, encoding="utf-8")
+    text = subprocess.check_output(cmd, cwd=ROOT, text=True, encoding="utf-8", timeout=remaining(deadline))
     chunks = text.split("CASE,")
     if chunks[0] or len(chunks) != 1 + len(cases):
         raise ValueError("incomplete AWFY worker output")
@@ -116,7 +125,7 @@ def rust_worker(exe, mode, cases, args, artifacts, probe=False):
     return output
 
 
-def prepare(exe: Path, meta: dict, args) -> dict:
+def prepare(exe: Path, meta: dict, args, *, deadline=None) -> dict:
     """Bound cold compiler memory; all compilers exit before the first timing."""
     root = ROOT / "target/bench/cache/awfy"
     root.mkdir(parents=True, exist_ok=True)
@@ -141,7 +150,7 @@ def prepare(exe: Path, meta: dict, args) -> dict:
             for path in paths.values():
                 path.parent.mkdir()
             with ThreadPoolExecutor(max_workers=jobs) as pool:
-                builds = [pool.submit(rust_worker, exe, "compile", missing[i::jobs], args, paths)
+                builds = [pool.submit(rust_worker, exe, "compile", missing[i::jobs], args, paths, deadline=deadline)
                           for i in range(jobs)]
                 for build in builds:
                     build.result()

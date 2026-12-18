@@ -253,3 +253,52 @@ def save(report: dict, freeze: str | None) -> None:
             raise EvidenceError(f"malformed AWFY {engine} result: {error}") from error
     for path, text in pending.items():
         _publish(path, text, reference)
+
+
+def external(path: Path, driver: dict, cases: list) -> dict:
+    """Read a completed Go/HotSpot rotation as historical context, outside live pairs."""
+    import go_awfy
+    from awfy_results import observation
+
+    meta = json.loads((path / "metadata.json").read_bytes())
+    records = json.loads((path / "results.json").read_bytes())
+    try:
+        engines = ["go", "java-jit", "jit"]
+        settings = meta["settings"]
+        runs = settings["runs"]
+        require(meta["cases"] == cases and len(cases) == 14 and meta["engines"] == engines
+                and settings == dict(scale="full", overflow_checks="on", runs=runs, warmups=30, samples=11)
+                and type(runs) is int and runs > 0 and len(records) == 42 * runs, "incomplete external rotation")
+        for key in ("machine", "environment", "parallelism"):
+            require(meta["driver"][key] == driver[key], f"external {key} mismatch")
+        require(meta["driver_sha256"] == go_awfy.digest(Path(go_awfy.__file__)), "changed Go comparison driver")
+        keys = ("GOVERSION", "GOOS", "GOARCH", "GOFLAGS", "GOEXPERIMENT", "GOAMD64", "GOARM64", "CGO_ENABLED")
+        runtime = {k: os.getenv(k) for k in ("GOGC", "GOMAXPROCS", "GOMEMLIMIT", "GODEBUG")}
+        require(meta["go_toolchain"] == json.loads(subprocess.check_output(["go", "env", "-json", *keys], cwd=ROOT))
+                and meta["runtime"] == runtime, "Go toolchain or environment mismatch")
+        go = meta["go"]
+        files = {p.name: go_awfy.digest(p) for p in sorted(go_awfy.SOURCE.glob("*.go"))}
+        require(go["files"] == files and go["cold_width"] == 0
+                and go["rap_sha256"] == hashlib.sha256(go_awfy.rap_document()).hexdigest()
+                and go["sha256"] == go_awfy.digest(path / "go" / ("worker.exe" if os.name == "nt" else "worker")),
+                "Go inputs or worker changed")
+        require(meta["java"] == java_awfy.identity(), "Java inputs, flags or toolchain changed")
+        # Replay the original schedule and verified samples. The historical Kagari
+        # rows validate the rotation but cannot enter either live comparison.
+        expected = iter(records)
+        for i in range(runs):
+            for j, case in enumerate(cases):
+                name = case["name"]
+                for k in range(len(engines)):
+                    engine = engines[(i + j + k) % len(engines)]
+                    raw = (path / f"{i}-{name}-{engine}.log").read_text(encoding="utf-8")
+                    row = observation(raw, name, engine, case["input"], settings["samples"])
+                    require(row["route"] in ("go", "java-jit", "full-native") and next(expected) == row | {"process": i},
+                            f"inconsistent historical samples for {name}/{engine}")
+        rows, _ = summarize(records, [c["name"] for c in cases], engines[:2], runs)
+        inputs = {c["name"]: meta["jit"]["cache"][c["name"]]["input_sha256"] for c in cases}
+        return dict(path=str(path.resolve()), timestamp_utc=meta["driver"]["timestamp_utc"], settings=settings,
+                    go_toolchain=meta["go_toolchain"], go_sha256=go["sha256"], java=meta["java"], inputs=inputs,
+                    records_sha256=_records_digest(records), summary=rows)
+    except (KeyError, TypeError, StopIteration) as error:
+        raise EvidenceError("malformed Go/HotSpot reference") from error

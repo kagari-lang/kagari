@@ -110,6 +110,9 @@ def route(action: str, suite: str, argv: list[str]) -> int:
     if suite == "awfy":
         if action == "profile":
             return profile(["awfy", *argv])
+        if action in ("quick", "accept", "precise"):
+            import awfy_screen
+            return awfy_screen.main(action, argv)
         import awfy
         return awfy.main(action, argv)
     if action == "list":
@@ -148,9 +151,9 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="action", required=True)
     listing = commands.add_parser("list", help="list suites or the groups and workloads in a suite")
     listing.add_argument("suite", nargs="?", choices=SUITES)
-    for action in ("check", "run", "count", "profile", "reference"):
+    for action in ("check", "run", "count", "profile", "reference", "quick", "accept", "precise"):
         command = commands.add_parser(action, help=f"{action} a suite")
-        command.add_argument("suite", choices=("awfy",) if action == "reference" else SUITES)
+        command.add_argument("suite", choices=("awfy",) if action in ("reference", "quick", "accept", "precise") else SUITES)
         command.add_argument("options", nargs=argparse.REMAINDER, help="suite options; see list SUITE")
     freeze = commands.add_parser("freeze", help="save an interpreter baseline", allow_abbrev=False)
     freeze.add_argument("--name", required=True, type=freeze_target, dest="target", metavar="NAME")

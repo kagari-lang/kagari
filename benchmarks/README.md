@@ -11,10 +11,13 @@ uv run python scripts/bench.py check matched --only calls
 uv run python scripts/bench.py run matched --only calls --interpreter-only
 ```
 
-**Are We Fast Yet? (AWFY) is the sole cross-language aggregate.** For fast
-feedback run `uv run python scripts/bench.py run awfy` (14 reduced VM cases).
-Use `--full --engines vm,lua` for live official-size comparisons. See the
-[AWFY guide](suites/awfy/README.md) for reference refresh, result freezes and scoring.
+**Are We Fast Yet? (AWFY) is the sole cross-language aggregate.** Run
+`uv run python scripts/bench.py quick awfy` for all 14 official inputs
+on the VM and JIT. Use [the bounded workflow](suites/awfy/README.md#daily-workflow)
+for paired acceptance and separate precision runs. `run awfy` still
+provides reduced VM experiments and `run awfy --full --engines vm,lua`
+compares live official-size inputs. See the [AWFY guide](suites/awfy/README.md)
+for reference refresh, result freezes and scoring.
 The suites below answer narrower questions. Compare their rows individually;
 do not combine them into a language score.
 

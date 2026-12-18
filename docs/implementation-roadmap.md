@@ -474,9 +474,11 @@ follow in execution order.
    [R3](native-execution-architecture-design.md#p0-r3-shared-native-optimization)
    shares loop membership, feasible edges, checked arithmetic and
    bounded expansion across native targets. Keep A+, one internal
-   handoff and all P0 deletions. Repeat the matched and
-   cross-language controls, record costs and stop before the protocol
-   change.
+   handoff and all P0 deletions. [R4](native-execution-architecture-design.md#p0-r4-bounded-acceptance)
+   compares local R3 with selected remote changes. Run the full 14 VM/JIT
+   cases in the three-minute daily and ten-minute paired workflows.
+   Keep precision runs separate, label reused external references,
+   audit the final diff and stop before the protocol change.
 3. **P2b — [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters) and W2.**
    Measure cursor costs and generic growth first. Migrate the approved
    `Iterable::Iter`, `dyn_iter` on `List`, `Map` and `Set`, static adapters
