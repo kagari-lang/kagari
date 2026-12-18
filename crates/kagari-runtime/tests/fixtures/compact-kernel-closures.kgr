@@ -26,19 +26,24 @@ struct Item {
     val value: i32
 }
 
-fn make_ref(first: Item) -> fn(Item) -> Item {
+fn make_ref(first: Item) -> fn(Item, (Item, i32)) -> Item {
     var held = first;
-    |next: Item| {
+    |next: Item, pair: (Item, i32)| {
         val previous = held;
         held = next;
-        previous
+        val (base, offset) = pair;
+        if base.value + offset == next.value {
+            previous
+        } else {
+            base
+        }
     }
 }
 
 pub fn ref_run() -> i32 {
     val callable = make_ref(Item { value: 7 });
-    val first = callable(Item { value: 8 });
-    val second = callable(Item { value: 9 });
+    val first = callable(Item { value: 8 }, (Item { value: 6 }, 2));
+    val second = callable(Item { value: 9 }, (Item { value: 5 }, 4));
     first.value * 10 + second.value
 }
 

@@ -53,9 +53,7 @@ impl PreparedFunc {
         if native {
             [self.bank_extents[0], self.native_extent()]
         } else {
-            self.values
-                .as_ref()
-                .map_or(self.bank_extents, |layout| layout.extent)
+            self.vm_extents
         }
     }
 }

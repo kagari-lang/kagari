@@ -947,6 +947,8 @@ pub(super) struct PreparedFunc {
     /// Physical reference and scalar spans, including outgoing storage.
     /// Each is the sum of a verified local count and a u16 outgoing count.
     pub(super) bank_extents: [usize; 2],
+    /// Full admitted VM size, including any component homes and staging.
+    pub(super) vm_extents: [usize; 2],
     pub(super) ref_param_count: usize,
     pub(super) scalar_param_count: usize,
     pub(crate) boundary: Option<Box<Boundary>>,
@@ -1202,15 +1204,17 @@ impl PreparedFunc {
             });
         }
 
+        let bank_extents = [
+            body.refs.len() + usize::from(body.max_out_refs),
+            frame.extent(),
+        ];
         let prepared = Self {
+            vm_extents: values.as_ref().map_or(bank_extents, |map| map.extent),
             values,
             local_refs: body.refs.len(),
             local_roots,
             local_scalars: frame.locals(),
-            bank_extents: [
-                body.refs.len() + usize::from(body.max_out_refs),
-                frame.extent(),
-            ],
+            bank_extents,
             ref_param_count: frame.ref_params,
             scalar_param_count: frame.scalar_params,
             boundary,

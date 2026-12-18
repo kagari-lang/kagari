@@ -148,8 +148,8 @@ fn mutable_reference_capture_and_reference_user_argument_survive_pre_call_collec
     let mut collect = |heap: &mut GcHeap, scratch: &mut Scratch, _: CallFrame, op| {
         if op == Opcode::CallClosure {
             count += 1;
-            // SAFETY: the observer runs at an instruction boundary. Both the
-            // callable with its capture graph and the staged arg are rooted.
+            // SAFETY: the observer runs at an instruction boundary. The
+            // capture, ordinary argument and staged pair all own roots.
             unsafe { heap.collect(&scratch.refs) }.unwrap();
         }
     };

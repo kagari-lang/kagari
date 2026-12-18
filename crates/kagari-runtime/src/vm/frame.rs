@@ -36,6 +36,16 @@ impl CallFrame {
     }
 }
 
+/// Drop every staged root, preserving the component locals between windows.
+/// Callers pass the active reference bank starting at this frame's base.
+#[inline(always)]
+pub(super) fn clear_arguments(refs: &mut [GcSlot], body: &PreparedFunc) {
+    refs[body.local_refs..body.bank_extents[0]].fill(GcSlot::NULL);
+    if let Some(layout) = body.values.as_deref() {
+        refs[layout.locals.roots..layout.extent[0]].fill(GcSlot::NULL);
+    }
+}
+
 impl Registers<'_> {
     #[inline]
     pub(super) fn value(&self, home: &Home) -> Value {
@@ -94,10 +104,9 @@ impl Registers<'_> {
         args: [usize; 2],
     ) -> Result<Value, Fault> {
         let mut value = Value::EMPTY;
-        let case = home
-            .layout
-            .case(ordinal)
-            .ok_or(Fault::InvalidAggregateLayout)?;
+        let Some(case) = home.layout.case(ordinal) else {
+            return Err(Fault::InvalidAggregateLayout);
+        };
         if home.layout.tagged {
             value.scalars[0] = u64::from(ordinal);
         }
@@ -133,10 +142,12 @@ impl Registers<'_> {
         if layout.tagged {
             require_variant(access.case, self.scalars[home.start.scalars] as u16)?;
         }
-        let field = layout
+        let Some(field) = layout
             .case(access.case)
             .and_then(|case| case.fields.get(usize::from(access.field)))
-            .ok_or(Fault::InvalidAggregateLayout)?;
+        else {
+            return Err(Fault::InvalidAggregateLayout);
+        };
         let start = home.start.plus(field.first);
         match &field.part {
             Part::Scalar(_) => self.scalars[dst] = self.scalars[start.scalars],
@@ -147,13 +158,6 @@ impl Registers<'_> {
             }
         }
         Ok(())
-    }
-
-    pub(super) fn clear_args(&mut self, body: &PreparedFunc) {
-        self.refs[body.local_refs..body.bank_extents[0]].fill(GcSlot::NULL);
-        if let Some(layout) = body.values.as_deref() {
-            self.refs[layout.locals.roots..layout.extent[0]].fill(GcSlot::NULL);
-        }
     }
 
     /// Local operations and Host retention checks never collect. An
@@ -180,7 +184,7 @@ impl Registers<'_> {
                     check_storage(&value.roots[..usize::from(home.layout.width.roots)])?;
                 }
                 self.assign(home, value);
-                self.clear_args(body);
+                clear_arguments(self.refs, body);
             }
             Opcode::EnumTag | Opcode::TestEnumVariant => {
                 let Some(home) = frame.home(a) else {

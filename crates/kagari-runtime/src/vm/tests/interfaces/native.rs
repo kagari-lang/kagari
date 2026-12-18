@@ -653,7 +653,7 @@ fn native_vtable_keeps_dual_bank_arguments_live_through_reentry_gc_and_reload() 
 }
 
 #[test]
-fn native_method_delivers_a_complete_tuple_to_the_suspended_machine_caller() {
+fn native_method_commits_a_complete_tuple_for_vm_and_machine_callers() {
     let cancel = CancellationToken::default();
     let product = VerifiedCompactProgram::new(compile(SOURCE, &cancel), &cancel).unwrap();
     let (wire, caller) = function(&product, "difference");
@@ -676,6 +676,21 @@ fn native_method_delivers_a_complete_tuple_to_the_suspended_machine_caller() {
             vm.run_named(&make, &[Argument::Scalar(reading as u64)], &cancel)
                 .unwrap(),
         );
+        // The same provider supplies a VM home when the machine entry declines.
+        let outcome = vm.run(caller, &[Argument::Ref(&value)], &cancel);
+        if reading < 0 {
+            let Err(error) = outcome else {
+                panic!("missing sample reached the tuple projection");
+            };
+            assert!(matches!(
+                error.fault,
+                Fault::Native(NativeFault::Failed("no sample"))
+            ));
+            assert_eq!(error.location.unwrap().pc, pc);
+        } else {
+            assert!(matches!(outcome, Ok(Value::Scalar(14))));
+        }
+        assert_idle(vm.dedicated.as_ref().unwrap());
         vm.with_execution(banks, &cancel, |execution| {
             execution.enter(caller, &[Argument::Ref(&value)]).unwrap();
             let body = execution.image.function(caller).unwrap();

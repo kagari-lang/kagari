@@ -54,37 +54,13 @@ use super::{
     Argument, CallFrame, Execution, ExecutionError, Fault, Returned, TypedRoot, Value, Vm,
     backtrace::ErrorTrace,
     call::{CallHandoff, Reply},
-    check_execution_cancel,
     driver::TaskOrigin,
     dto::{
         element::Types,
         types::{Conversion, Dto, DtoDecode, DtoEncode, DtoReference},
     },
-    scratch::Registers,
     valid_scalar,
 };
-
-impl Registers<'_> {
-    fn publish_native_return(
-        &mut self,
-        result: ResultSlot,
-        returned: Returned,
-        cancel: &CancellationToken,
-    ) -> Result<Reply, Fault> {
-        match (result, returned) {
-            (ResultSlot::Unit, Returned::Unit) => {}
-            (ResultSlot::Scalar(dst), Returned::Scalar(bits)) => {
-                self.scalars[dst as usize] = bits;
-            }
-            (ResultSlot::Ref(dst), Returned::Ref(slot)) => {
-                check_execution_cancel(cancel)?;
-                self.refs[dst as usize] = slot;
-            }
-            _ => unreachable!("link proved the adapter result carrier"),
-        }
-        Ok(Reply::Value(returned))
-    }
-}
 
 impl Vm {
     pub(crate) fn run_native_member(
@@ -588,20 +564,20 @@ impl Execution<'_> {
             linked,
             handoff.argument_bases(),
             Some(handoff),
-            |execution, returned| {
-                if frame.native_window()
-                    && let Some(home) = execution.body(frame).native_output(frame.pc)
-                {
-                    execution.check_cancel()?;
-                    return execution.commit_managed(frame, home, result, returned);
-                }
-                execution.scratch.registers(frame).publish_native_return(
-                    result,
-                    returned,
-                    execution.cancel,
-                )
-            },
+            |execution, returned| execution.publish_native_return(frame, result, returned),
         )
+    }
+
+    fn publish_native_return(
+        &mut self,
+        frame: CallFrame,
+        result: ResultSlot,
+        returned: Returned,
+    ) -> Result<Reply, Fault> {
+        if matches!(returned, Returned::Ref(_)) {
+            self.check_cancel()?;
+        }
+        self.commit_result(frame, result, returned)
     }
 
     /// Both entrances supply an admitted argument window. A frame hands back
@@ -662,7 +638,7 @@ impl Execution<'_> {
                 // caller's metadata stores must not be split by an exit poll.
                 let result = self.buffer_operation(*buffer, bases);
                 if let Some(handoff) = handoff {
-                    handoff.restore(self.scratch);
+                    handoff.restore(self.scratch, &self.image.code);
                 }
                 return publish(self, result?);
             }
@@ -685,7 +661,7 @@ impl Execution<'_> {
         // Any returned alias already owns a provider root or a temporary
         // scope entry. Clear outgoing references even on trap or cancellation.
         if let Some(handoff) = handoff {
-            handoff.restore(self.scratch);
+            handoff.restore(self.scratch, &self.image.code);
         }
         self.check_native_exit()
     }

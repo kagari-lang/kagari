@@ -168,23 +168,37 @@ fn selected_scalar_arm_keeps_the_other_arm_cold() {
             Argument::Scalar(i32::MAX as u64),
         ]
     };
-    // Only the caller fits. Both unused arms would overflow. A checked miss
-    // or running the unselected arm would require a physical helper frame.
+    // Only the caller fits. Observation and the branch inside the helper
+    // must not change admission or the failing call's PC.
     vm.limits.bytes = entry_bytes(&vm.active, caller);
+    for (observe, take) in [(false, false), (false, true), (true, false)] {
+        if observe {
+            vm.start_backend_observation();
+        }
+        let Err(error) = vm.run(caller, &args(2, take), &cancel) else {
+            panic!("the helper requires its own frame");
+        };
+        assert!(matches!(error.fault, Fault::StackOverflow));
+        let at = error.location.unwrap();
+        assert_eq!(at.body, vm.active.body_index(caller).unwrap());
+        assert_eq!(
+            vm.active
+                .function(caller)
+                .unwrap()
+                .instruction(at.pc)
+                .opcode(),
+            Opcode::CallDirect
+        );
+        assert_idle(vm.dedicated.as_ref().unwrap());
+    }
+    assert_eq!(vm.take_backend_observation().unwrap().interpreted, 1);
+    vm.limits.bytes = RuntimeLimits::default().bytes;
+    // Both unused arms would overflow.
     for (a, take, expected) in [(2, false, i32::MAX - 2), (-1, true, -i32::MAX)] {
         assert!(
             matches!(vm.run(caller, &args(a, take), &cancel), Ok(Value::Scalar(bits)) if bits == expected as u64)
         );
     }
-    assert!(
-        matches!(vm.run(caller, &args(2, true), &cancel), Err(error) if matches!(error.fault, Fault::StackOverflow))
-    );
-    vm.start_backend_observation();
-    assert!(
-        matches!(vm.run(caller, &args(2, false), &cancel), Err(error) if matches!(error.fault, Fault::StackOverflow))
-    );
-    assert_eq!(vm.take_backend_observation().unwrap().interpreted, 1);
-    vm.limits.bytes = RuntimeLimits::default().bytes;
     let Err(error) = vm.run(caller, &args(2, true), &cancel) else {
         panic!("selected product must overflow")
     };
@@ -195,8 +209,7 @@ fn selected_scalar_arm_keeps_the_other_arm_cold() {
     assert_eq!(&SCALARS[span.start as usize..span.end as usize], "a * b");
     assert_idle(vm.dedicated.as_ref().unwrap());
 
-    // Cancel after entry without installing an observer, which would turn
-    // off substitution before reaching the call poll.
+    // Cancel after entry to isolate the call poll.
     let banks = vm.active.function(caller).unwrap().bank_extents;
     vm.with_execution(banks, &cancel, |execution| {
         execution.enter(caller, &args(2, false)).unwrap();

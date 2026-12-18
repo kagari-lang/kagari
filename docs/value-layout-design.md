@@ -398,12 +398,17 @@ Derived offsets are bounded by admission of the complete stack footprint.
 They do not change the 16-bit wire selectors.
 
 [VM operations](../crates/kagari-runtime/src/vm/frame.rs) stage and
-copy whole values. A receiving frame above a component area copies
-arguments once under an infallible reservation. Ordinary narrow windows
-retain their overlap. A successful return commits before dropping the
-child or its lease. A mismatched installation converts only after actual
-target selection. A storage read, host argument or machine result enters
-through a [checked conversion](../crates/kagari-runtime/src/vm/frame/boundary.rs).
+copy whole values. [P0-R2](native-execution-architecture-design.md#p0-r2-vm-frame-transfers)
+records the full VM span beside the Compact span at installation.
+An admitted child starts above the entire component area. For each
+argument a managed cell goes to the ordinary window. A vacant cell
+with a component destination transfers its staged span directly.
+Clear both outgoing root ranges after the last copy. The caller's
+component locals between those ranges remain live. Ordinary narrow
+windows retain their overlap. A successful return commits before
+dropping the child or its lease. A mismatched installation converts
+only after actual target selection. A storage read, host argument,
+machine result or completed await enters through a [checked conversion](../crates/kagari-runtime/src/vm/frame/boundary.rs).
 An installed contiguous scalar run can go straight to a compatible
 field, array or sealed Buffer codec. The same checked transfer serves
 machine callbacks. A vacant slot still traps. A destructive Buffer move

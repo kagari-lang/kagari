@@ -467,11 +467,14 @@ follow in execution order.
    and the [14-case baseline](native-execution-architecture-design.md#checked-awfy-baseline-for-route-b)
    for interpreter costs, warmed handler ratios and measured JIT gaps.
 2. **[P0-R — Post-consolidation performance repair](native-execution-architecture-design.md#na05-c-post-consolidation-performance-repair).**
-   Pair the original and P0-5 workers on identical full-size inputs.
-   Investigate general VM frame transfers first, then shared SSA and
-   surviving native calls. Keep A+, one internal handoff and all P0
-   deletions. Repeat the matched and cross-language controls, record
-   costs and stop before the protocol change.
+   [R1](native-execution-architecture-design.md#p0-r1-matched-comparison)
+   paired the original and P0-5 workers on identical full-size inputs.
+   [R2](native-execution-architecture-design.md#p0-r2-vm-frame-transfers)
+   binds VM arguments once and resumes the admitted caller directly.
+   Follow with shared SSA and surviving native calls. Keep A+, one
+   internal handoff and all P0 deletions. Repeat the matched and
+   cross-language controls, record costs and stop before the protocol
+   change.
 3. **P2b — [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters) and W2.**
    Measure cursor costs and generic growth first. Migrate the approved
    `Iterable::Iter`, `dyn_iter` on `List`, `Map` and `Set`, static adapters

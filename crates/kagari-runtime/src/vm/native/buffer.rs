@@ -7,6 +7,7 @@ use kagari_exec::{declarations::native::BufferMethod as BufferOperation, heap::A
 use std::ops::Range;
 
 use crate::{
+    code::PreparedFunc,
     heap::{GcError, GcHeap, GcSlot, arrays::ArrayValue},
     native::{
         array::PreparedBuffer,
@@ -16,6 +17,7 @@ use crate::{
         Execution, Fault, Returned,
         arrays::{array_fault, tail_index},
         check_execution_cancel,
+        frame::clear_arguments,
         scratch::Registers,
     },
 };
@@ -77,7 +79,7 @@ impl Registers<'_> {
         heap: &mut GcHeap,
         linked: &PreparedNativeCall,
         instruction: &PreparedInstruction,
-        outgoing: Range<usize>,
+        body: &PreparedFunc,
         cancel: &CancellationToken,
     ) -> Result<bool, Fault> {
         let NativeInvoker::Buffer(buffer) = &linked.invoker else {
@@ -96,9 +98,13 @@ impl Registers<'_> {
                 &self.scalars[instruction.b() as usize..],
             )
         };
-        self.refs[outgoing].fill(GcSlot::NULL);
+        clear_arguments(self.refs, body);
+        let returned = value?;
+        if matches!(returned, Returned::Ref(_)) {
+            check_execution_cancel(cancel)?;
+        }
         let result = instruction.direct_result().expect("verified Native result");
-        self.publish_native_return(result, value?, cancel)?;
+        self.commit_result(heap, body.values.as_deref(), result, returned)?;
         Ok(true)
     }
 }

@@ -1,13 +1,13 @@
 use kagari_bytecode::{
     program::{CompactFunction, Origin},
     verify::VerifyError,
-    word::{AggregateMember, DecodedInstruction, decode_at, encode},
+    word::{AggregateMember, DecodedInstruction, ResultSlot, decode_at, encode},
 };
 use kagari_exec::abi::representation::SlotType;
 
 use crate::{
     code::{LinkError, aggregate::AggregateSite},
-    vm::scratch::Registers,
+    vm::{Returned, scratch::Registers},
 };
 
 use super::{
@@ -185,6 +185,22 @@ fn frame_values_publish_only_the_active_edges_and_fall_back_as_a_whole() {
         if frame.pc != body.entry_pc || !(frame.body == score || frame.body == points) {
             return;
         }
+        // The child owns the input now. A stale copy in either outgoing
+        // window could keep a dead alternative alive in the suspended frame.
+        let parent = scratch.frames[scratch.frames.len() - 2];
+        let owner = image.code.body(parent.body).unwrap();
+        let layout = owner.values.as_ref().unwrap();
+        let base = parent.ref_base as usize;
+        for range in [
+            owner.local_refs..owner.bank_extents[0],
+            layout.locals.roots..layout.extent[0],
+        ] {
+            assert!(
+                scratch.refs[base + range.start..base + range.end]
+                    .iter()
+                    .all(|slot| slot.is_null())
+            );
+        }
         let home = body.values.as_ref().unwrap().home(0).unwrap();
         let start = frame.absolute(home.start);
         let tag = scratch.scalars[start.scalars] as usize;
@@ -192,10 +208,16 @@ fn frame_values_publish_only_the_active_edges_and_fall_back_as_a_whole() {
             // Both needs a tuple edge. Reject its incomplete transfer before
             // replacing One's tag or either of its physical root positions.
             assert!(matches!(
-                scratch.receive_result(heap, &image.code, frame, 0, missing_payload),
+                scratch.registers(frame).commit_result(
+                    heap,
+                    body.values.as_deref(),
+                    ResultSlot::Ref(0),
+                    Returned::Ref(missing_payload)
+                ),
                 Err(Fault::InvalidAggregateLayout)
             ));
             assert_eq!(scratch.scalars[start.scalars], 1);
+            assert!(scratch.refs[frame.ref_base as usize].is_null());
         }
         let slots = &scratch.refs[start.roots..start.plus(home.layout.width).roots];
         let sample = if frame.body == score { tag } else { 3 + tag };

@@ -31,6 +31,7 @@ use super::{
     Execution, Fault, FaultOrigin, Returned, RunOutcome,
     call::{CallHandoff, ScriptCall},
     debug::DebugDispatch,
+    frame::clear_arguments,
     futures::PendingAwait,
     interfaces::{InterfaceDispatch, InterfaceMode},
     roots::RootSite,
@@ -102,8 +103,8 @@ impl Execution<'_> {
             return Ok(Some(returned));
         }
         let frame = *self.scratch.frames.last().expect("admitted VM frame");
-        self.scratch
-            .import_entry(self.heap, &self.image.code, frame)?;
+        let (body, mut registers) = self.scratch.frame_registers(&self.image.code, frame)?;
+        registers.import_inputs(self.heap, body)?;
         self.observe_interpreted();
         Ok(None)
     }
@@ -249,8 +250,8 @@ impl Execution<'_> {
                             .expect("infallible f64 arithmetic")
                     };
                 }
-                // An original word addresses the same verified operand even if
-                // its physical span has several scalar and traced positions.
+                // Script calls and Await commit their results at the receiving
+                // frame. Their logical destinations still protect old roots.
                 let mut completion = None;
                 if let Some(access) = body.access(pc)
                     && !matches!(
@@ -260,6 +261,7 @@ impl Execution<'_> {
                                 | Opcode::CallClosure
                                 | Opcode::CallInterface
                                 | Opcode::CallHelper
+                                | Opcode::Await
                         )
                     )
                 {
@@ -289,7 +291,7 @@ impl Execution<'_> {
                     if self.transfer_storage(current, body, instruction, access)? {
                         registers = self.scratch.registers(frame);
                         if access.consumes {
-                            registers.clear_args(body);
+                            clear_arguments(registers.refs, body);
                         }
                         suffix = remaining;
                         continue;
@@ -535,7 +537,6 @@ impl Execution<'_> {
                         };
                         match self.call_interface(caller, instruction, mode)? {
                             InterfaceDispatch::CompletedNative(_) => {
-                                completion = body.access(pc);
                                 registers = self.scratch.registers(frame);
                             }
                             InterfaceDispatch::InBatch => {
@@ -571,24 +572,31 @@ impl Execution<'_> {
                     }
                     Word(ReturnUnit | ReturnScalar | ReturnRef) => {
                         let final_frame = self.scratch.frames.len() == floor + 1;
-                        if final_frame || !self.return_local(current!(), body, instruction) {
-                            let returning = self.publish_pc(pc);
-                            let src = instruction.a() as usize;
-                            let returned = match instruction.dispatch {
-                                Word(ReturnUnit) => Returned::Unit,
-                                Word(ReturnScalar) => Returned::Scalar(
-                                    self.scratch.scalars[returning.scalar_base as usize + src],
-                                ),
-                                Word(ReturnRef) => {
-                                    Returned::Ref(self.reference_result(returning, body, src)?)
-                                }
-                                _ => unreachable!("verified return"),
+                        if !final_frame
+                            && let Some((caller, target)) =
+                                self.return_local(current!(), body, instruction)
+                        {
+                            let Some(target) = target else {
+                                continue 'frame;
                             };
-                            if final_frame {
-                                return Ok(RunOutcome::Complete(returned));
-                            }
-                            self.return_to_caller(returning, returned)?;
+                            resume!(caller, caller.pc, target)
                         }
+                        let returning = self.publish_pc(pc);
+                        let src = instruction.a() as usize;
+                        let returned = match instruction.dispatch {
+                            Word(ReturnUnit) => Returned::Unit,
+                            Word(ReturnScalar) => Returned::Scalar(
+                                self.scratch.scalars[returning.scalar_base as usize + src],
+                            ),
+                            Word(ReturnRef) => {
+                                Returned::Ref(self.reference_result(returning, body, src)?)
+                            }
+                            _ => unreachable!("verified return"),
+                        };
+                        if final_frame {
+                            return Ok(RunOutcome::Complete(returned));
+                        }
+                        self.return_to_caller(returning, returned)?;
                         let resumed = current!();
                         if resumed.image != 0 {
                             continue 'frame;
@@ -603,7 +611,7 @@ impl Execution<'_> {
                             self.heap,
                             linked,
                             instruction,
-                            body.local_refs..body.bank_extents[0],
+                            body,
                             self.cancel,
                         ) {
                             Ok(true) => {}
@@ -617,6 +625,8 @@ impl Execution<'_> {
                                 return Err(fault);
                             }
                         }
+                        // Both adapters own their windows through result commit.
+                        completion = None;
                     }
                     Word(Trap) => {
                         self.publish_pc(pc);

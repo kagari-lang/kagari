@@ -8035,6 +8035,195 @@ as did both sets of 24 VM pressure probes, the 112 matching native
 route checks per mode, structure, formatting, workspace Clippy and
 diff checks. Full workspace tests and the platform matrix stay in CI.
 
+##### P0-R2 VM frame transfers
+
+**Reference mechanisms.** [Lua 5.4.9](https://www.lua.org/source/5.4/)
+[places the callee over the staged arguments](https://www.lua.org/source/5.4/ldo.c.html#luaD_precall)
+after checking stack space. Its [return path](https://www.lua.org/source/5.4/ldo.c.html#luaD_poscall)
+moves results while the callee still owns its call record. Lua uses
+one tagged stack and permits variable result counts. In [.NET 10's
+Mono interpreter](https://github.com/dotnet/runtime/blob/v10.0.0/src/mono/mono/mini/interp/transform.c#L3926-L3937)
+the transformer retains the argument variables for offset allocation.
+[Instruction sizing](https://github.com/dotnet/runtime/blob/v10.0.0/src/mono/mono/mini/interp/transform.c#L8576-L8585)
+allows for additional argument moves. Kagari's verifier already knows
+the source of each staged component. Keep the Compact words and use
+those offsets. Check capacity before consuming either bank. Preserve
+the parked caller's logical roots, select ordinary calls from the
+current image and check a retained caller's layout against that
+selection. Neither reference supplies Kagari's reload guarantees.
+
+**First divergence.** Consider a caller retaining a pair while
+forwarding a `Result<Player, Enemy>`. The P0-5 link already knew the
+component offsets, but every mapped call reconstructed both root
+ranges even when no adapter needed them. It copied the vacant
+Compact cell and revisited the callee's component inputs to copy
+the tag and active edge. Returning to the same caller resolved its
+body for the destination, for cleanup and again for dispatch.
+None of this work created a wrapper.
+
+Keep both physical bank ends on the [linked function](../crates/kagari-runtime/src/code.rs).
+Remove the redundant Compact ends on the [component map](../crates/kagari-bytecode/src/verify/frame.rs).
+On this machine this adds 16 bytes per linked function and removes
+16 bytes per mapped function. Frame size and argument coordinates
+are unchanged. After capacity and lease admission the [handoff](../crates/kagari-runtime/src/vm/call.rs)
+binds each script argument once in bank order. Prefix positions count
+towards the destination index. A receiver or capture can still
+displace ordinary arguments within the child. Only a vacant cell with an installed
+component home takes its staged words. Keep supplied wrappers through
+checked import. One [cleanup](../crates/kagari-runtime/src/vm/frame.rs)
+drops the two outgoing root ranges after the copy, local operation or
+adapter. A return uses the receiving body for commit and resumption.
+A retained caller reopens its lease in the outer loop. Guard release,
+frame retirement and PC advancement now have one owner for component
+and managed replies. Construct a layout fault only on a failed
+lookup. Even a successful eager error argument had recursive drop
+glue. Keep bank admission and clearing inline in Rust so the dispatch
+loop avoids extra calls. This does not expand script functions.
+
+**Rejected variants.** For screening, alternate two process pairs
+on the fixed call inputs. Comparing successive candidates showed a
+cost for combining the direct and dynamic dispatch paths. It cut a
+wide closure by 9% but added 14% to direct and 17% to Option.
+Looking up the Compact end indirectly to save two words per function
+cost 21–23% on two closure inputs. Retain the existing separate
+admission sites and one common reservation and commit protocol.
+Passing two extra body references down the direct path gave no
+consistent improvement. These are local comparisons between
+prototypes. Use the matched workers below for the retained change.
+
+**Independent review.** The VM review found no restored evaluator,
+shape dispatch or calling convention. First, check a captured mutable reference in front of an
+ordinary argument and a mixed pair. The [closure test](../crates/kagari-runtime/src/vm/tests/closures.rs)
+forces GC at both calls and makes both components affect the result.
+Second, a successful Native adapter could retire a mapped window and
+then run generic completion over it again. [Register commit](../crates/kagari-runtime/src/vm/frame/boundary.rs)
+now checks the entire incoming value before assigning it. A returning
+script, a Native result and a resumed reference use this same write.
+The [Native interface test](../crates/kagari-runtime/src/vm/tests/interfaces/native.rs)
+checks the successful tuple and the provider failure both with the
+machine window and through a declined entry.
+
+Keep noncollecting Buffer transfers on the existing borrowed banks.
+Forcing every such transfer through full frame publication added 55%
+to the plain integer Buffer and 27% to the boolean Option Buffer in
+two matched pairs against the first VM candidate. The array control
+was within 1%. The adapter now clears its own arguments, retaining
+the reference result through commit, without another completion
+pass or an extra poll after a destructive edit.
+
+The wider test selection also reproduced a stale expectation in the
+[scalar branch test](../crates/kagari-runtime/src/vm/tests.rs) on a
+pre-repair binary. Only the caller fit, but the test still expected
+the retired evaluator to skip frame admission. Both observation modes
+now check stack exhaustion at the caller's direct call. With space,
+each unselected arm stays cold and the selected overflow still names
+the multiply in the callee. Cancellation after entry still names the
+call when enabled.
+
+The follow-up review also found that an immediately available or
+[resumed reply](../crates/kagari-runtime/src/vm/futures.rs) could
+write a Compact cell before decoding the value. Keep the source
+root through the single checked commit. The verifier already
+requires an empty outgoing window and a managed input for `Await`.
+Keep its output metadata for old-root protection but exclude it from
+the generic conversion pass. A failed decode leaves both the old
+value and the await PC intact. The independent recheck found no
+outstanding blocker.
+
+The [SDK map test](../crates/kagari/tests/sdk_values.rs) originally
+reserved only the Compact banks. That denied entry to `from_entries`
+itself, so an input conversion overflow had no script location.
+Reserve the actual installed VM banks including the `(K, V)` homes.
+Check the same conversion stage and field, and also check the exact
+word PC of the nested `HashMap::new` call. Native tests retain their
+original overlapping windows. Share only the byte accounting.
+
+**R2 worker.** Same locked build and protocol as R1. The release
+control worker SHA-256 is
+`9f825196f8b2a4b8d33c793d2f92a1d112984c08fd2af7160feea1d32b2bbef2`.
+The default, control and cancellable builds took 19.03, 21.23 and
+18.04 s on the warm Cargo target. The arm64 interpreter function
+grew from 30,528 to 30,720 bytes between symbol starts, with 155
+and 150 direct call sites respectively. These are static counts.
+The assembly interpreter is unchanged.
+
+**R2 checks.** The R1 selection and four local checks passed.
+Both modes passed 81 focused VM tests, two completion tests and six
+SDK conversions including the repaired map case. Rechecked all 77
+compact JIT cases per mode after separating the fixture budgets.
+The follow-up review confirmed the original assertions and the new
+PC check. The 112 native route checks matched across modes.
+All 24 pressure controls per mode matched the P0 exit counts, including
+zero wrappers as 101 iterations grow to 50,003, only the original
+16-byte object for mixed values, and exactly 32,000 bytes in 1,000
+real arrays. The disabled direct caller has one machine call,
+zero flag loads off and two on (call and latch). Both cold paths
+still publish through Runtime.
+
+Called CLIF took 48.07 µs against 64.30 µs with expansion off
+(1.334, range 1.329–1.349). JIT direct took 23.20 µs with expansion.
+Verify/link/text for that case were 8.12/24.73 ms and 24,836 bytes
+or 7.77/21.26 ms and 27,228 bytes with expansion off. Plain direct
+and call loops took 3,370/2,503 and 5,236/2,521 ns on/off.
+The old/fresh handler used 4,326/3,898 ns off (1.108, 1.105–1.114)
+and 5,995/5,837 ns on (1.028, 1.023–1.029). The single-entry ratios
+were 2.111 and 1.777 respectively.
+
+**VM measurements.** The same stripped call fixture took 233 ms
+to compile, 7.78–8.08 ms to verify and 1.43–1.66 ms to link for VM.
+Repeat the four-pair protocol against each saved worker separately.
+Times in the first two columns refer to the original/R2 pairs.
+Keep the P0-2 observations in the [original table](#p0-exit-controls).
+
+| Work | Original ms | R2 ms | R2 / original (range) | P0-5 → R2 ns per iteration | R2 / P0-5 (range) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| direct | 0.670 | 1.608 | 2.406 (2.380–2.414) | 35.64 → 31.66 | 0.898 (0.875–0.904) |
+| Option i64 | 5.170 | 9.226 | 1.784 (1.772–1.790) | 197.55 → 181.52 | 0.920 (0.896–0.923) |
+| tuples | 5.424 | 11.568 | 2.126 (2.105–2.147) | 245.95 → 222.24 | 0.902 (0.891–0.907) |
+| mixed | 5.642 | 13.135 | 2.325 (2.316–2.359) | 280.32 → 249.41 | 0.890 (0.882–0.892) |
+
+At 4 KiB the Option ratio to original was 1.775 (5.160/9.179 ms).
+Zero, one and three generic forwards cost 19.78/104.54/204.21 ns
+for Option and 19.77/97.44/196.99 for the tuple. With the R1
+saved value and a guarded increment, narrow/wide took 32.68/43.11 ns
+(0.893/0.890 of P0-5). Unconditional increment took 31.31/41.92 ns
+(0.875/0.864). With arithmetic alone the corresponding R2 times
+were 3.84/12.34 ns (0.976/1.041). The additional call cases
+`getter`, `writer`, `wide` and `forwarded` used 0.935, 0.928,
+0.943 and 0.919 of P0-5 time.
+
+The four transfers still exceed 1.10 of original. Retiring the
+expression evaluator adds real frames. The segment eligibility cost
+persists independently of calls, as does the cost of moving complete
+values at every handoff. Keep the single VM representation and
+measure the end-to-end effect again in R4.
+
+**Independent controls.** Use 10,000 iterations from
+[flags](../benchmarks/tests/fixtures/jit-flags.kgr),
+[niche](../benchmarks/tests/fixtures/jit-niche.kgr) and
+[readings](../benchmarks/tests/fixtures/jit-readings.kgr) with the
+same four VM pairs. R2 / P0-5 was 1.004 for `plain`, 1.009 for
+`flags`, 1.037 for `fixed`, 1.005 for `niche`, 1.015 for `readings`,
+1.018 for `buffered`, 1.038 for `latency` and 1.028 for `receipts`.
+The large Buffer penalty from the rejected candidate did not recur.
+
+Run [game_tick](../benchmarks/examples/game_tick/main.rs) with two actors,
+512 players, 2,000 ticks and seed 42. Compare every result and both
+final states against Rust. Verify routes separately over 64 ticks.
+Discard 200 ticks and take the median over four paired process medians.
+For P0-5 → R2 the VM took 107.34 → 103.79 µs per tick (0.967,
+0.963–0.973) with 8.40 → 8.37 ms load/bind and 35.34 → 35.49 MiB
+peak RSS. JIT took 5.79 → 5.81 µs (1.003, 0.979–1.015) with
+12.80 → 12.84 ms load/bind and 37.20 → 37.09 MiB peak RSS.
+Both used the same 9,118 byte KBC size.
+
+A short regression screen used the same stripped full inputs,
+two reversed pairs, two warmups and five samples. VM ratios to P0-5
+were 0.865 DeltaBlue, 0.984 JSON, 0.917 CD, 0.907 Permute, 0.913
+Queens, 0.929 Bounce and 1.047 NBody. All 14 JIT ratios were
+0.994–1.042, with JSON at the high end. Check NBody and JSON
+again in the full paired run. These screens do not replace R4.
+
 #### NA05 resource limits and large programs
 
 **Proposed, 2026-12-17.** Preserve Compact and complete verification.
@@ -8425,7 +8614,7 @@ oracle. Keep diagnostic variants outside the scored workloads.
 | Swap equivalent integer comparisons or change immediate width with matched recursion depth | Recover the right cutoff and preserve admission and the overflow proof. | Signed extrema, nondecreasing recursion or cancellation |
 | Nest an independent guard or add a cold array access | Preserve the dominated range or `Fits` fact, including on stripped KBC. | Changed receiver, conflicting join or overflowing input |
 | Add unused same-signature closures or move a cold call across a budget boundary | At 1/8/9 candidates and 128/129 sites preserve the exact forwarded target. Count surviving Runtime calls separately from expansion. | A different live closure tag or an ordinary call rebound after reload |
-| Register an unused Host type or publish only an unrelated native entry | Run identical KBC. Confirm eligible scalar dispatch and VM substitutions at the unchanged target. | A retaining store requiring Host checks or a newly selected native callee |
+| Register an unused Host type or publish only an unrelated native entry | Run identical KBC. Confirm eligible scalar dispatch and ordinary frame admission at the unchanged target. | A retaining store requiring Host checks or a newly selected native callee |
 | Reverse independent root arrival with sufficient memory | Synchronize publication in the test worker. Require all 17 entries and the same late-root tier in either order. | Actual resource exhaustion must preserve admitted code and a safe fallback |
 
 Keep the fixed pairs small. Periodically vary constants, block placement,

@@ -59,7 +59,6 @@ pub struct Access {
 pub struct Frame {
     pub extent: [usize; 2],
     pub locals: Offset,
-    pub wire: [usize; 2],
     pub inputs: Box<[u16]>,
     homes: Box<[Option<Home>]>,
     stages: Box<[Stage]>,
@@ -129,13 +128,9 @@ pub(super) fn prepare(
         cancel.check()?;
         let id = FunctionRef::new(i);
         let cursors = product.iterations.get(&id).map_or(0, |p| p.locals().len());
-        let wire = [
-            body.refs.len() + usize::from(body.max_out_refs),
-            body.scalars.len() + cursors + usize::from(body.max_out_scalars),
-        ];
         let mut next = Offset {
-            roots: wire[0],
-            scalars: wire[1],
+            roots: body.refs.len() + usize::from(body.max_out_refs),
+            scalars: body.scalars.len() + cursors + usize::from(body.max_out_scalars),
         };
         let mut homes = Vec::new();
         let mut inputs = Vec::new();
@@ -182,7 +177,6 @@ pub(super) fn prepare(
         let mut frame = Frame {
             extent: [next.roots, next.scalars],
             locals,
-            wire,
             inputs: inputs.into(),
             homes: homes.into(),
             stages: stages.into(),

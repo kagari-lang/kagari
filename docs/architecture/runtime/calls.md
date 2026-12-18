@@ -28,11 +28,21 @@ exact executable body.
 
 For a type with a [component home](../../value-layout-design.md#canonical-vm-frame-layout),
 the logical reference position also names disjoint root and scalar
-spans. The caller stages the value there. A child receiving components
-starts beyond the complete caller, copies the initialized spans and
-clears inactive roots. For example, `Result<Player, Enemy>` moves one
-tag and one active edge. A pair of those two objects moves two edges.
-A return supplies the whole value before the child is released.
+spans. The caller stages the value there. The linker records both
+bank ends including all additional positions. A child of a caller
+with component locals starts beyond the complete caller. It binds
+each incoming position once and clears the two outgoing root ranges,
+preserving every caller local between them. For example,
+`Result<Player, Enemy>` moves one tag and one active edge. A pair
+of those two objects moves two edges.
+A return supplies the whole value before guard cleanup and child
+release. A provider returning a managed value, a script result
+crossing layouts and a resumed reference use the same
+[register commit](../../../crates/kagari-runtime/src/vm/frame/boundary.rs).
+For an immediately ready or parked await, keep the reply rooted and
+the old destination intact until decoding succeeds. Advance the PC
+only on success. The active caller resumes using the body that
+accepted the value. A retained caller resumes from its own lease.
 Across different layouts the boundary keeps the source roots through
 conversion. An allocation failure leaves the destination intact.
 

@@ -22,7 +22,7 @@ use crate::{
 
 use self::reply::OwnedReply;
 use super::{
-    CallFrame, Execution, Fault, ReturnTo, TypedRoot, Value, Vm,
+    CallFrame, Execution, Fault, ReturnTo, Returned, TypedRoot, Value, Vm,
     call::{CallHandoff, CallPrefix, Captures, ScriptCall},
     driver::join::owned::{ColdPair, OwnedJoin},
     poll_heap,
@@ -273,18 +273,10 @@ impl Execution<'_> {
                 let Value::Ref(root) = wait.result(self)? else {
                     return Err(Fault::InvalidEntry);
                 };
-                let ResultSlot::Ref(dst) = pending.result else {
-                    return Err(Fault::InvalidEntry);
-                };
-                self.scratch.refs[frame.ref_base as usize + dst as usize] =
-                    self.heap.root_slot(root.root())?;
+                let slot = self.heap.root_slot(root.root())?;
+                self.commit_result(frame, pending.result, Returned::Ref(slot))?;
             }
             WaitKind::ColdPair => unreachable!("pair admitted before parking"),
-        }
-        if let ResultSlot::Ref(slot) = pending.result {
-            let root = self.scratch.refs[frame.ref_base as usize + slot as usize];
-            self.scratch
-                .receive_result(self.heap, &self.image.code, frame, slot as usize, root)?;
         }
         self.publish_pc(frame.pc.next());
         Ok(())
@@ -298,22 +290,19 @@ impl Execution<'_> {
         outcome: TaskResult,
     ) -> Result<(), Fault> {
         self.check_cancel()?;
-        match (result, outcome) {
-            (ResultSlot::Unit, TaskResult::Unit) => {}
-            (ResultSlot::Scalar(dst), TaskResult::Scalar(bits)) => {
-                self.scratch.scalars[frame.scalar_base as usize + dst as usize] = bits;
-            }
-            (ResultSlot::Ref(dst), TaskResult::Ref) => {
+        let returned = match outcome {
+            TaskResult::Unit => Returned::Unit,
+            TaskResult::Scalar(bits) => Returned::Scalar(bits),
+            TaskResult::Ref => {
                 // SAFETY: the running bank or the parked chain owns the Task
                 // root. Publication installed the traced result before waking us.
                 let &[value] = unsafe { self.heap.refs(task) }? else {
                     return Err(Fault::InvalidEntry);
                 };
-                self.scratch.refs[frame.ref_base as usize + dst as usize] = value;
+                Returned::Ref(value)
             }
-            _ => return Err(Fault::InvalidEntry),
-        }
-        Ok(())
+        };
+        self.commit_result(frame, result, returned).map(drop)
     }
 
     fn write_external_result(
@@ -324,28 +313,26 @@ impl Execution<'_> {
         outcome: PendingOutcome,
     ) -> Result<(), Fault> {
         self.check_cancel()?;
-        match (result, outcome) {
+        // A materialized reply stays rooted through the last fallible
+        // conversion, for both an already ready Future and a resumed one.
+        let root;
+        let returned = match (result, outcome) {
             (_, PendingOutcome::Cancelled) => return Err(Fault::Cancelled),
             (_, PendingOutcome::HostFailure(error)) => {
                 return Err(NativeFault::Host(error.as_ref().clone()).into());
             }
-            (ResultSlot::Unit, PendingOutcome::Unit) => {}
-            (ResultSlot::Scalar(slot), PendingOutcome::Scalar(bits)) => {
-                self.scratch.scalars[frame.scalar_base as usize + slot as usize] = bits;
+            (ResultSlot::Unit, PendingOutcome::Unit) => Returned::Unit,
+            (ResultSlot::Scalar(_), PendingOutcome::Scalar(bits)) => Returned::Scalar(bits),
+            (ResultSlot::Ref(_), PendingOutcome::String(text)) => {
+                Returned::Ref(self.materialize_pending_string(&text)?)
             }
-            (ResultSlot::Ref(slot), PendingOutcome::String(text)) => {
-                let value = self.materialize_pending_string(&text)?;
-                // No safepoint between allocation and rooting in the bank.
-                self.scratch.refs[frame.ref_base as usize + slot as usize] = value;
-            }
-            (ResultSlot::Ref(slot), PendingOutcome::Owned(reply)) => {
-                let root = self.materialize_pending_owned(pending, reply)?;
-                self.scratch.refs[frame.ref_base as usize + slot as usize] =
-                    self.heap.root_slot(root.root())?;
+            (ResultSlot::Ref(_), PendingOutcome::Owned(reply)) => {
+                root = self.materialize_pending_owned(pending, reply)?;
+                Returned::Ref(self.heap.root_slot(root.root())?)
             }
             _ => return Err(Fault::InvalidEntry),
-        }
-        Ok(())
+        };
+        self.commit_result(frame, result, returned).map(drop)
     }
 
     /// Both a direct await and a scheduled producer consume the same Rust reply

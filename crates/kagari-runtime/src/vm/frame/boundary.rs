@@ -1,22 +1,58 @@
 //! Conversions are confined to genuine layout boundaries. Compact cells
 //! for component locals are vacant between operations. A conversion
 //! always checks a complete incoming value before replacing the old one.
-use super::value::Value;
+use super::{clear_arguments, value::Value};
 use crate::{
     code::{CodeLease, PreparedFunc},
     heap::{GcHeap, GcSlot},
-    vm::{CallFrame, Execution, Fault, Scratch, scratch::Registers},
+    vm::{CallFrame, Execution, Fault, Returned, Scratch, scratch::Registers},
 };
-use kagari_bytecode::verify::frame::{Access, Home};
+use kagari_bytecode::{
+    verify::frame::{Access, Frame, Home},
+    word::ResultSlot,
+};
 use kagari_exec::layout::frame::Layout;
 use std::sync::Arc;
 
 impl Registers<'_> {
-    fn receive(&mut self, heap: &GcHeap, home: &Home, cell: usize) -> Result<(), Fault> {
-        let slot = self.refs[cell];
+    fn receive(
+        &mut self,
+        heap: &GcHeap,
+        home: &Home,
+        cell: usize,
+        slot: GcSlot,
+    ) -> Result<(), Fault> {
         let value = Value::unpack(heap, &home.layout, slot)?;
         self.assign(home, value);
         self.refs[cell] = GcSlot::NULL;
+        Ok(())
+    }
+
+    /// No safepoint can intervene between decoding a supplied root
+    /// and committing the complete logical result to the borrowed banks.
+    #[inline]
+    pub(in crate::vm) fn commit_result(
+        &mut self,
+        heap: &GcHeap,
+        values: Option<&Frame>,
+        dst: ResultSlot,
+        returned: Returned,
+    ) -> Result<(), Fault> {
+        match (dst, returned) {
+            (ResultSlot::Unit, Returned::Unit) => {}
+            (ResultSlot::Scalar(slot), Returned::Scalar(bits)) => {
+                self.scalars[slot as usize] = bits;
+            }
+            (ResultSlot::Ref(slot), Returned::Ref(root)) => {
+                let slot = slot as usize;
+                if let Some(home) = values.and_then(|map| map.home(slot)) {
+                    self.receive(heap, home, slot, root)?;
+                } else {
+                    self.refs[slot] = root;
+                }
+            }
+            _ => return Err(Fault::InvalidEntry),
+        }
         Ok(())
     }
 
@@ -30,8 +66,10 @@ impl Registers<'_> {
         if let Some(map) = &body.values {
             for &slot in &map.inputs {
                 let cell = usize::from(slot);
-                if !self.refs[cell].is_null() {
-                    self.receive(heap, map.home(cell).expect("verified input"), cell)?;
+                let root = self.refs[cell];
+                if !root.is_null() {
+                    let home = map.home(cell).expect("verified input");
+                    self.receive(heap, home, cell, root)?;
                 }
             }
         }
@@ -51,62 +89,34 @@ impl Registers<'_> {
                 .as_ref()
                 .and_then(|map| map.home(cell))
                 .expect("result home");
-            self.receive(heap, home, cell)?;
+            self.receive(heap, home, cell, self.refs[cell])?;
         }
         for input in &access.inputs {
             self.refs[usize::from(input.cell)] = GcSlot::NULL;
         }
         if access.consumes {
-            self.clear_args(body);
+            clear_arguments(self.refs, body);
         }
         Ok(())
     }
 }
 
 impl Scratch {
-    pub(in crate::vm) fn import_entry(
-        &mut self,
-        heap: &GcHeap,
-        active: &Arc<CodeLease>,
+    /// Resolve a frame and lend its own banks without retaining the lease
+    /// past any stack growth, callback or frame retirement.
+    pub(in crate::vm) fn frame_registers<'a>(
+        &'a mut self,
+        active: &'a Arc<CodeLease>,
         frame: CallFrame,
-    ) -> Result<(), Fault> {
-        let body = frame
-            .lease(active, &self.images)
-            .body(frame.body)
-            .ok_or(Fault::InvalidEntry)?;
-        let mut registers = Registers {
+    ) -> Result<(&'a PreparedFunc, Registers<'a>), Fault> {
+        let Some(body) = frame.lease(active, &self.images).body(frame.body) else {
+            return Err(Fault::InvalidEntry);
+        };
+        let registers = Registers {
             refs: &mut self.refs[frame.ref_base as usize..],
             scalars: &mut self.scalars[frame.scalar_base as usize..],
         };
-        registers.import_inputs(heap, body)
-    }
-
-    pub(in crate::vm) fn receive_result(
-        &mut self,
-        heap: &GcHeap,
-        active: &Arc<CodeLease>,
-        frame: CallFrame,
-        slot: usize,
-        root: GcSlot,
-    ) -> Result<(), Fault> {
-        if !frame.native_window()
-            && let Some(home) = frame
-                .lease(active, &self.images)
-                .body(frame.body)
-                .and_then(|body| body.values.as_ref())
-                .and_then(|map| map.home(slot))
-        {
-            let value = Value::unpack(heap, &home.layout, root)?;
-            let mut registers = Registers {
-                refs: &mut self.refs[frame.ref_base as usize..],
-                scalars: &mut self.scalars[frame.scalar_base as usize..],
-            };
-            registers.assign(home, value);
-            registers.refs[slot] = GcSlot::NULL;
-        } else {
-            self.refs[frame.ref_base as usize + slot] = root;
-        }
-        Ok(())
+        Ok((body, registers))
     }
 }
 

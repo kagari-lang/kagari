@@ -147,10 +147,7 @@ impl Execution<'_> {
             return Err(Fault::InvalidEntry);
         }
         self.commit_components(caller, slot, home, words)?;
-        if !child.plain_caller_return() {
-            self.release_guards_above(self.scratch.frames.len() - 1);
-        }
-        self.retire_child(child, caller);
+        self.retire_child(child, self.call_handoff(caller, [0, 0]));
         Ok(())
     }
 

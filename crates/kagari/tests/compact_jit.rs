@@ -44,7 +44,6 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
-use scratch::scratch_for;
 
 const MIXED_URI: &str = "memory:///reference-mixed.kgr";
 const MIXED: &str = include_str!("fixtures/embedding/jit/reference-mixed.kgr");
@@ -127,6 +126,26 @@ fn function_ref(product: &VerifiedCompactProgram, name: &str) -> FunctionRef {
         })
         .unwrap_or_else(|| panic!("missing fixture body {name}"));
     FunctionRef::new(index)
+}
+
+/// The direct native fixtures call at the start of the outgoing
+/// banks. Their callees reuse those windows, with no VM components.
+fn scratch_for(product: &VerifiedCompactProgram, chain: &[&str]) -> RuntimeLimits {
+    let (mut refs, mut scalars) = (0, 0);
+    let (mut root_end, mut scalar_end) = (0, 0);
+    for &name in chain {
+        let body = product
+            .program()
+            .functions
+            .iter()
+            .find(|f| f.identity.declaration.name() == Some(name))
+            .unwrap_or_else(|| panic!("missing fixture body {name}"));
+        refs += body.refs.len();
+        scalars += body.scalars.len();
+        root_end = root_end.max(refs + usize::from(body.max_out_refs));
+        scalar_end = scalar_end.max(scalars + usize::from(body.max_out_scalars));
+    }
+    scratch::limits(chain.len(), [root_end, scalar_end])
 }
 
 fn instructions<'a>(product: &'a VerifiedCompactProgram, name: &str) -> &'a [DecodedInstruction] {

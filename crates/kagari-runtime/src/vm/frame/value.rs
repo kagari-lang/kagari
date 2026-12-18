@@ -86,7 +86,9 @@ impl Value {
             };
             (tag, refs, heap.value_scalars(root, &mut inline)?)
         };
-        let case = layout.case(tag).ok_or(Fault::InvalidAggregateLayout)?;
+        let Some(case) = layout.case(tag) else {
+            return Err(Fault::InvalidAggregateLayout);
+        };
         if roots.len() != usize::from(case.tail.roots)
             || scalars.len() != usize::from(case.tail.scalars)
         {

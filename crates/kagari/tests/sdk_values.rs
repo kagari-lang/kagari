@@ -37,9 +37,9 @@ use kagari::{
 #[cfg(all(feature = "derive", feature = "std-collections"))]
 use kagari::{advanced::InstallError, engine::source::export};
 #[cfg(all(feature = "derive", feature = "std-collections"))]
-use kagari_base::identity::ModuleIdentity;
+use kagari_base::{cancellation::Cancelled, identity::ModuleIdentity};
 #[cfg(all(feature = "derive", feature = "std-collections"))]
-use kagari_bytecode::artifact::CompactArtifact;
+use kagari_bytecode::{artifact::CompactArtifact, word::Operands};
 #[cfg(all(feature = "derive", feature = "std-collections"))]
 use kagari_source::source::SourceFile;
 
@@ -346,6 +346,40 @@ fn packed_collections_round_trip_and_reject_duplicate_outputs() -> kagari::Resul
 }
 
 #[cfg(all(feature = "derive", feature = "std-collections"))]
+fn adapter_frame(bytes: &[u8]) -> (RuntimeLimits, usize) {
+    let cancel = CancellationToken::default();
+    let (product, _) = CompactArtifact::from_bytes(bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    let (image, ()) = product
+        .prepare_for_link(
+            true,
+            &Default::default(),
+            false,
+            &Default::default(),
+            &cancel,
+            |_| Ok::<(), Cancelled>(()),
+        )
+        .unwrap();
+    let name = |idx: usize| image.program.functions[idx].identity.declaration.name();
+    let (id, frame) = image
+        .frames
+        .iter()
+        .find(|(id, _)| name(id.index()) == Some("from_entries"))
+        .expect("the map importer holds a pair");
+    let call = image.decoded[id.index()]
+        .iter()
+        .find(|op| {
+            matches!(
+                op.operands,
+                Operands::CallDirect { target, .. } if name(target as usize) == Some("new")
+            )
+        })
+        .expect("the importer calls HashMap::new");
+    (scratch::limits(1, frame.extent), call.start_pc)
+}
+
+#[cfg(all(feature = "derive", feature = "std-collections"))]
 #[test]
 fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari::Result<()> {
     #[derive(Debug, KagariValue)]
@@ -402,12 +436,10 @@ fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari:
     let bytes = engine.export_bytes(source)?;
     let compiled = engine.compile(source)?;
     let promote = compiled.bind::<(Ranking,), Ranking>("promote")?;
-    // Admit from_entries during input conversion but leave no space for HashMap::new.
-    let (verified, _) = CompactArtifact::from_bytes(&bytes, &CancellationToken::default())
-        .unwrap()
-        .into_parts();
-    let mut constrained =
-        compiled.actor_with_limits(scratch::scratch_for(&verified, &["from_entries"]));
+    // Admit from_entries including its (K, V) component homes. The
+    // first nested call must fail at HashMap::new, after admission.
+    let (limits, new_pc) = adapter_frame(&bytes);
+    let mut constrained = compiled.actor_with_limits(limits);
     let error = constrained
         .call(
             promote,
@@ -427,6 +459,7 @@ fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari:
             .and_then(|loc| loc.function().declaration.name()),
         Some("from_entries")
     );
+    assert_eq!(error.location().unwrap().word_pc(), new_pc);
     assert!(error.to_string().contains("DTO field scores"), "{error}");
     let stripped = engine.load_bytes(&bytes)?;
     // Restoring a parked frame must leave its banks rooted when from_entries
