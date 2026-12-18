@@ -475,11 +475,14 @@ follow in execution order.
    shares loop membership, feasible edges, checked arithmetic and
    bounded expansion across native targets. Keep A+, one internal
    handoff and all P0 deletions. [R4](native-execution-architecture-design.md#p0-r4-bounded-acceptance)
-   compares local R3 with the integrated frame copies, projection offsets,
-   division proofs and tag tests. Run the full 14 VM/JIT
-   cases in the three-minute daily and ten-minute paired workflows.
-   Keep precision runs separate, label reused external references,
-   audit the final diff and stop before the protocol change.
+   compared local R3 with the integrated frame copies, projection offsets,
+   division proofs and tag tests. All 14 VM/JIT cases took 82.79 s
+   daily and 459.19 s paired with controls. Use the [bounded commands](../benchmarks/suites/awfy/README.md#daily-workflow)
+   and request precision separately. R4 / R3 was 0.955 VM and 0.996 JIT.
+   Keep the VM projection costs, surviving call and subscription gaps
+   visible. The warmed retained handlers passed in both modes. The
+   independent review closed P0-R. Stop here before the separate
+   iterator protocol change.
 3. **P2b — [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters) and W2.**
    Measure cursor costs and generic growth first. Migrate the approved
    `Iterable::Iter`, `dyn_iter` on `List`, `Map` and `Set`, static adapters

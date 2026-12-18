@@ -6585,9 +6585,10 @@ concurrent builds or tracing. Keep historical Windows results separate.
    P0-5 consolidated physical lowering and the two calling conventions.
    Keep the surviving-call, tiering and binding controls.
 8. **[P0-R — Post-consolidation performance repair](#na05-c-post-consolidation-performance-repair).**
-   Establish the paired baseline, repair general VM frame transfers and
-   shared JIT optimization losses, then repeat the exit controls. Stop
-   before changing iterator protocols.
+   R1–R3 established the baseline and repaired VM transfers and shared
+   optimization losses. [R4](#p0-r4-bounded-acceptance) records the
+   bounded comparison after integration. Stop before changing iterator
+   protocols.
 9. **P2b — [Iterator Route B](#na05-c-concrete-iterator-types-through-adapters) and W2.**
    P0-2 covers the former P2a layout work. Before cutover record current
    RangeCursor and collection costs, generic instances, words and KBC size.
@@ -7844,12 +7845,14 @@ dispatch or per-shape call entry was restored.
 
 #### NA05-C post-consolidation performance repair
 
-**P0-R, 2026-12-18.** Keep the [P0 architecture](#na05-p0-mid-end-ssa-and-specialization-consolidation)
-and close the following investigation before P2b. A local `Some(i64)`
-and one passed through three calls both allocate zero wrappers, yet the
-latter costs about twice the original VM time. The two largest JIT
-increases also appeared at different checkpoints. The P0-1 and P0-5
-screens used different sampling. Do not use their difference as a gate.
+**P0-R closed, 2026-12-18.** The [R4 review](#p0-r4-bounded-acceptance)
+kept the [P0 architecture](#na05-p0-mid-end-ssa-and-specialization-consolidation)
+and stopped before P2b. The original investigation separated two costs.
+A local `Some(i64)` and one passed through three calls both allocated
+zero wrappers, yet the latter took about twice the original VM time.
+The two largest JIT increases also appeared at different checkpoints.
+The P0-1 and P0-5 screens used different sampling. Do not use their
+difference as a gate.
 
 1. **P0-R1, paired baseline.** Compare the saved input and P0-5 release
    workers with the [paired driver](../benchmarks/tools/awfy_pair.py).
@@ -8596,6 +8599,169 @@ tick checked against Rust. R3 → integrated times in µs per tick were
 (1.002×, 0.993–1.007) and 12.33 → 12.42 without expansion
 (1.007×, 1.000–1.017). JIT load/bind was 11.40 → 11.38 ms, peak RSS
 36.74 → 37.05 MiB. Both workers used 9,118 bytes of bytecode.
+
+**R4 results, 2026-12-18.** The baseline freeze used `a84b91afd` as A with
+`quick awfy --save r3-local` using the runner from `9530c4649` in
+development. Its release executable matched the existing R3 image
+byte for byte. B was the clean integration at `dd8a24d01`. We ran
+`quick awfy --baseline r3-local`, then
+`accept awfy --baseline r3-local --references DIR` through
+[bench.py](../scripts/bench.py) with the completed [Go and Java
+rotation](#checked-awfy-baseline-for-route-b) as DIR. Both used the default
+locked release worker with source, JIT, stdlib and normal GC. The host
+was an Apple M1 Max with 10 logical CPUs and 32 GiB, macOS 26.6.2,
+arm64, Rust and Cargo 1.100.0, default build parallelism. Execution
+was single-threaded and serial.
+
+| Release worker | SHA-256 |
+| --- | --- |
+| A | `58f385f4696b311c3574a22c1f423e5bb8d45c3518ac2fada6cacb1facdf1e48` |
+| B | `64bb801f6705e46d25cd39fd9bbdae71486fc0a46bdba3c80157dd8368a2df56` |
+
+The daily B command took **82.79 s** with a warm build, including
+1.83 s to prepare all 14 missing artifacts on four compiler workers.
+Its unpaired B/A screen gave 0.972 VM and 1.009 JIT. The paired
+command took **459.19 s** including 0.87 s setup, 398.38 s for the
+AWFY workers and 59.87 s for controls. All 28 artifact cache
+entries hit. The source and bytecode digests matched each other
+across workers and also matched the R1 inputs. Independent
+recomputation checked all 112 process logs in order, 560 samples,
+28 VM probes and 56 fully native JIT probes. No precision run was
+scheduled. Prior incremental release builds took 31.66 s for the
+default executable, 17.96 s for the control group including the game
+loop and 31.08 s for the cancellation build. Those builds and the
+separate correctness and diagnostic checks are outside both commands.
+
+The two right-hand columns replay the checked 2026-12-17 21:28 UTC
+rotation of Go 1.27.3 and Zulu HotSpot 17.0.7. The driver verified
+the toolchains, environment, pinned inputs, Go binary and all 126
+logs. Its three rounds used 30 warmups and 11 samples per worker.
+These medians give context only. No new live cross-language score
+is implied.
+
+| Case | VM A / B ms | Paired VM B/A (range) | JIT A / B ms | Paired JIT B/A (range) | Historical Go ms | Historical HotSpot ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| sieve | 313.91 / 314.73 | 1.003 (0.996–1.009) | 27.84 / 27.92 | 1.003 (1.000–1.005) | 26.91 | 31.55 |
+| mandelbrot | 189.21 / 187.66 | 0.992 (0.985–0.998) | 38.67 / 38.63 | 0.999 (0.999–0.999) | 36.48 | 37.70 |
+| nbody | 411.06 / 409.65 | 0.997 (0.996–0.997) | 21.03 / 20.70 | 0.985 (0.970–0.999) | 41.39 | 14.92 |
+| queens | 567.34 / 529.17 | 0.933 (0.932–0.933) | 23.96 / 23.93 | 0.999 (0.998–0.999) | 10.13 | 11.15 |
+| permute | 740.90 / 688.58 | 0.929 (0.928–0.930) | 20.76 / 21.03 | 1.013 (1.002–1.024) | 18.77 | 17.30 |
+| list | 606.20 / 580.95 | 0.958 (0.951–0.966) | 26.27 / 26.55 | 1.011 (0.994–1.027) | 17.27 | 17.41 |
+| towers | 909.38 / 840.28 | 0.924 (0.921–0.927) | 25.29 / 25.34 | 1.002 (0.999–1.004) | 13.46 | 17.39 |
+| bounce | 572.63 / 534.00 | 0.933 (0.932–0.933) | 21.78 / 21.19 | 0.973 (0.957–0.988) | 23.75 | 10.94 |
+| storage | 870.12 / 811.28 | 0.932 (0.932–0.933) | 124.28 / 119.90 | 0.965 (0.958–0.971) | 217.88 | 18.12 |
+| json | 949.58 / 904.73 | 0.953 (0.952–0.953) | 126.92 / 126.87 | 1.000 (0.999–1.000) | 14.76 | 53.22 |
+| richards | 1538.96 / 1444.90 | 0.939 (0.938–0.939) | 48.31 / 48.23 | 0.998 (0.998–0.999) | 44.75 | 72.70 |
+| deltablue | 568.85 / 578.58 | 1.017 (1.017–1.017) | 25.48 / 25.41 | 0.997 (0.996–0.999) | 8.04 | 11.47 |
+| cd | 1537.40 / 1432.39 | 0.932 (0.930–0.934) | 69.16 / 69.19 | 1.000 (0.999–1.002) | 46.02 | 25.11 |
+| havlak | 1970.21 / 1832.67 | 0.930 (0.928–0.932) | 145.02 / 144.84 | 0.999 (0.994–1.003) | 66.85 | 28.61 |
+
+| Group | VM B/A | JIT B/A |
+| --- | ---: | ---: |
+| Micro | 0.955 | 0.994 |
+| Macro | 0.954 | 0.999 |
+| All 14 | 0.955 | 0.996 |
+
+The two round scores were 0.956 and 0.953 for VM, 0.993 and 0.999
+for JIT. VM time fell about 4.5% overall. DeltaBlue was 1.7% slower
+on both pairs. JIT was close to even. Storage and Bounce improved
+while Permute and List were slightly slower. No AWFY case reached
+the 5% investigation threshold. These results isolate integration
+against R3. The [original comparison](#p0-r1-matched-comparison)
+used different sampling and feature settings. Do not multiply
+the two sets of ratios.
+
+**Transfer controls.** Use the [call fixture](../benchmarks/tests/fixtures/jit-calls.kgr)
+with `jit-call-controls`, the same stripped 16,416 bytes
+(`590a461a…`), 50,003 iterations and 11 calibrated samples. The
+acceptance runner compares the B engines in two opposite orders.
+Because the historical micro results moved in different directions,
+a separate 12.27 s check also compared the two VM control workers
+on the same artifact, AB then BA. VM columns use this live check.
+The JIT columns are B process medians from acceptance.
+
+| Work | A → B VM ns/iteration | Paired B/A (range) | B JIT µs | B JIT without expansion µs |
+| --- | ---: | ---: | ---: | ---: |
+| Direct | 30.98 → 27.37 | 0.883 (0.881–0.886) | 15.88 | 62.17 |
+| Option i64 | 179.88 → 175.44 | 0.976 (0.960–0.991) | 24.50 | 139.80 |
+| Tuples | 221.45 → 230.58 | 1.041 (1.041–1.041) | 22.08 | 124.36 |
+| Mixed | 250.02 → 258.51 | 1.034 (1.027–1.041) | 54.48 | 162.97 |
+
+Direct and Option improved. Tuples and mixed values saw small repeatable
+increases. The latter two use multiple projections per iteration.
+Each local projection now enters the out-of-line frame handler, copies
+a span and returns to dispatch. The direct scalar loop skips that
+handler. Counts exclude wrapper growth and extra calls. This test does
+not isolate the share due to dispatch versus copying. The old evaluator
+avoided some physical calls altogether. The [original VM cost gap](#p0-r2-vm-frame-transfers)
+remains, including the 1.10 investigation line.
+
+The call artifact took 212.24 ms to compile. Direct VM, JIT and disabled
+JIT verification took 7.16, 7.12 and 7.12 ms. Link took 1.42, 22.65
+and 19.67 ms, with 0, 24,516 and 27,200 native bytes. Called CLIF
+took 46.53 µs. The surviving direct call ratio remains 1.336×,
+above the later 1.25× target. Keep the uniform failure flag and
+precise origin.
+
+**Cancellation and adoption.** Use the [embedding control](../benchmarks/examples/embedding_jit/main.rs)
+and its reload mode with off/on then on/off and reverse the actor
+order on the second run. Each process uses calibrated 10 ms batches,
+three warmups and 11 samples. Ratios use process pairs.
+
+| Work | First / second ns | Ratio (range) |
+| --- | ---: | ---: |
+| Direct loop, on / off | 3,318 / 1,740 | 1.907 (1.903–1.910) |
+| Call loop, on / off | 5,179 / 1,765 | 2.935 (2.889–2.981) |
+| Scoped read, on / off | 250,206 / 247,075 | 1.013 (1.011–1.014) |
+| Old / fresh handler, off | 2,684 / 2,508 | 1.070 (1.070–1.070) |
+| Old / fresh handler, on | 5,543 / 5,263 | 1.053 (1.052–1.054) |
+| Old / fresh single entry, off | 331 / 155 | 2.137 (2.133–2.142) |
+| Old / fresh single entry, on | 361 / 192 | 1.877 (1.851–1.904) |
+| Live / fixed loop, off | 1,747 / 1,678 | 1.041 (1.038–1.044) |
+| Live / fixed loop, on | 5,213 / 5,124 | 1.017 (1.012–1.023) |
+
+Both warmed 5,000-call handlers pass the 1.20 limit. The cold
+selection through the adopted slot and the short old entry remain
+observable costs. Current execution with old state / fresh, repeated /
+once and unrelated / repeated loop ratios were 0.986–1.015 across the
+two modes. Unused Host registration gave 0.985–1.025. The off-mode
+live / fixed loop still exceeds the later [1.03 subscription target](#hot-reload-acceptance).
+Keep those costs separate from the warmed retained handler gate.
+
+**Independent review and stop.** The read-only review checked the P0
+deletions, A+ frame and root publication, numeric and enum proofs,
+failure and reload boundaries, worker identity and raw records. It found
+one build selection risk. A custom Cargo output directory could leave
+an old executable at the default path. The runner now obtains each
+executable from the current Cargo build, including cache hits. It also
+rejects empty names and selections before starting a run and flags
+repeatable aggregate VM regressions. The five candidate and control
+hashes from this check matched the measured binaries. Replaying the
+records gave the same findings. There were 63 passing Python tests
+and two Windows-only skips. All four local implementation checks passed.
+The reviewer found no remaining blocker.
+
+Use the [P0 source count](#consolidation-and-review) including tests,
+Rust, assembly and Python with renames disabled. The first-parent
+comparison counts the selected integration once.
+
+| Change | Added | Removed | Net | Replaced work |
+| --- | ---: | ---: | ---: | --- |
+| R2 | 400 | 336 | +64 | Repeated frame bounds, argument setup and result copying |
+| R3 | 906 | 257 | +649 | Separate loop walks, totality-only traversal and speculative refills |
+| R4 runner | 553 | 18 | +535 | Pair collection and reporting tied to a single command |
+| R4 integration | 459 | 153 | +306 | Repeated member lookup, unconditional unpack and second copy, conversion inside dispatch |
+| R4 review | 77 | 31 | +46 | Assumed executable paths and incomplete regression checks |
+
+R4 alone added 1,065 and removed 178 lines against R3, a net increase
+of 887. The extended Kagari test fixture adds 11 further lines outside
+this count. The complete repair since `0285f40fb` added 2,358 and
+removed 758, a net increase of 1,600. From `6f55bfe19` through R4,
+the cumulative change is 19,672 added and 19,884 removed, a reduction
+of 212 lines. Rust alone fell by 621 lines across the repository and
+654 under `crates/`. Within that total the two backends shed 8,077
+Rust lines and shared codegen gained 6,899. The performance gaps above
+remain open. This closes P0-R and leaves P2b and NA06–NA09 untouched.
 
 #### NA05 resource limits and large programs
 

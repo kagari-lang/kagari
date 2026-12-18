@@ -26,17 +26,18 @@ backends request decomposition only for surviving operations.
 may use different machine carriers. A floating value preserves its bits
 when copied through an Array or Buffer.
 
-Before Route B, [P0-R](native-execution-architecture-design.md#na05-c-post-consolidation-performance-repair)
-isolates the cost of crossing a VM frame from constructing a value in
+[P0-R](native-execution-architecture-design.md#na05-c-post-consolidation-performance-repair)
+separated the cost of crossing a VM frame from constructing a value in
 place. Preserve the same physical layout and root requirements at every
-use. Compare the original multiword, P0-2 single-word and P0-5 A+
-controls. Keep native transport eligibility independent of VM placement.
+use. Keep the original multiword, P0-2 single-word and P0-5 A+
+controls. Native transport eligibility is independent of VM placement.
 [P0-R3](native-execution-architecture-design.md#p0-r3-shared-native-optimization)
 carries the selected ordinal and the active scalar's interval across
-feasible SSA edges. A grouped ordinal is a logical component. A direct
-one-word enum tests the unique object carrier or the complete canonical
-empty word only at physical lowering. A payload, a null vacancy and
-an ordinal remain distinct.
+feasible SSA edges. A grouped ordinal is a logical component. At
+physical lowering, an immediate tag comparison uses only the installed
+ordinal bits. A direct enum comparison tests the unique object carrier
+or the complete canonical empty word. A payload, a null vacancy and an
+ordinal remain distinct.
 
 ## Goal and motivating example
 
@@ -374,8 +375,11 @@ first root. The [verifier](../crates/kagari-bytecode/src/verify/frame.rs)
 binds member offsets and widths before heap selectors replace ordinals.
 [Runtime](../crates/kagari-runtime/src/vm/frame.rs) checks the selected
 variant and any retention constraint before writing either bank. A
-nested component occupies one edge in a heap tail and several words in
-the frame. Gather and validate the complete value before committing it.
+nested component occupies one edge in a heap tail and can use several
+words in the frame. Gather and validate the complete value before
+committing it. The [R4 transfer controls](native-execution-architecture-design.md#p0-r4-bounded-acceptance)
+preserved the allocation counts. The VM still pays for projecting fields
+and crossing real call frames even without allocating a wrapper.
 
 Debugger watches and parked frames must reconstruct the same logical
 value. A retained caller uses its own layout until the checked handoff
