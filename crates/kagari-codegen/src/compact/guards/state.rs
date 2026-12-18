@@ -4,6 +4,16 @@
 use super::{Budget, Error, Interval, Tag};
 use std::collections::BTreeMap;
 
+/// After widening starts, only feedback can cause unbounded growth.
+/// A forward input still supplies a finite bound, but must not
+/// reconstruct constraints already discarded at this entry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Merge {
+    Join,
+    Widen,
+    ForwardAfterWidening,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct State {
     limit: usize,
@@ -186,9 +196,12 @@ impl State {
         Ok(())
     }
 
-    /// Join over all feasible visits. Widen growing loop endpoints,
-    /// then intersect them with the still-common difference constraints.
-    pub fn join(&mut self, other: &Self, widen: bool) -> bool {
+    /// Join over all feasible visits. At a widening point only keep
+    /// stable bounds. Rebuilding dropped links from other bounds or
+    /// tightening here can make equivalent constraints alternate forever.
+    /// Recover implied bounds in the separate narrowing pass.
+    pub fn join(&mut self, other: &Self, mode: Merge) -> bool {
+        let widen = mode == Merge::Widen;
         let old = self.clone();
         self.spans.retain_mut(|(v, r)| {
             let mut next = r.union(other.span(*v));
@@ -212,6 +225,9 @@ impl State {
             *c = (*c).max(upper);
             true
         });
+        if mode != Merge::Join {
+            return *self != old;
+        }
         // One edge can prove x <= y entirely from constants, e.g. an
         // empty scan starts at zero and every array has nonnegative size.
         for &(x, y, c) in &other.links {

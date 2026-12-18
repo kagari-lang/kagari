@@ -1,6 +1,9 @@
 //! Width, signedness, fault order and restoration of Compact scalar carriers.
 use super::{Bin, Emit, Float, Math, width};
-use crate::{compact::invalid, diagnostic::BackendCompileError};
+use crate::{
+    compact::{guards::OverflowCheck, invalid},
+    diagnostic::BackendCompileError,
+};
 use kagari_exec::{
     abi::representation::{ValueType, builtin_representation},
     jit::{JitTrap, JitVmCtx, ScalarOperand},
@@ -92,12 +95,14 @@ pub fn step<B: Emit>(
     step: i32,
 ) -> Result<u32, BackendCompileError> {
     let (ty, x) = b.scalar(index)?;
-    if !matches!(ty, ValueType::I32 | ValueType::I64) {
-        return Err(invalid("invalid native loop index"));
-    }
+    let domain = match ty {
+        ValueType::I32 => IntegerType::I32,
+        ValueType::I64 => IntegerType::I64,
+        _ => return Err(invalid("invalid native loop index")),
+    };
     let bits = width(ty)?;
     let y = b.int(bits, i64::from(step));
-    let next = arithmetic(b, pc, Math::Add, true, x, y)?;
+    let next = arithmetic(b, pc, Math::Add, domain, x, y)?;
     b.define(dst, ty, next)?;
     Ok(bits)
 }
@@ -106,14 +111,28 @@ fn arithmetic<B: Emit>(
     b: &mut B,
     pc: usize,
     op: Math,
-    signed: bool,
+    domain: IntegerType,
     x: B::V,
     y: B::V,
 ) -> Result<B::V, BackendCompileError> {
-    if b.overflow() == OverflowPolicy::Wrapping || b.guards().fits(pc) {
+    let (bits, signed) = domain.layout();
+    let check = b.guards().overflow(pc);
+    if b.overflow() == OverflowPolicy::Wrapping || check == OverflowCheck::Fits {
         return Ok(b.bin(Bin::Arithmetic(op), x, y));
     }
-    let (value, fault) = b.checked(op, signed, x, y);
+    let (value, fault) = match check {
+        OverflowCheck::RejectNegative | OverflowCheck::RejectNonnegative => {
+            let value = b.bin(Bin::Arithmetic(op), x, y);
+            let zero = b.int(bits, 0);
+            let condition = if check == OverflowCheck::RejectNegative {
+                Comparison::Lt
+            } else {
+                Comparison::Ge
+            };
+            (value, b.cmp(condition, true, value, zero))
+        }
+        _ => b.checked(op, signed, x, y),
+    };
     b.trap_if(fault, pc, JitTrap::Overflow)?;
     Ok(value)
 }
@@ -213,16 +232,15 @@ pub fn emit<B: Emit>(
                         _ => unreachable!(),
                     };
                     let y = unpack(b, y, domain)?;
-                    arithmetic(b, pc, math, domain.layout().1, x, y)?
+                    arithmetic(b, pc, math, domain, x, y)?
                 }
             };
             pack(b, value, domain)?
         }
         Op::IntegerNeg(domain) => {
-            let (bits, signed) = domain.layout();
-            let zero = b.int(bits, 0);
+            let zero = b.int(domain.layout().0, 0);
             let x = unpack(b, lhs, domain)?;
-            let value = arithmetic(b, pc, Math::Sub, signed, zero, x)?;
+            let value = arithmetic(b, pc, Math::Sub, domain, zero, x)?;
             pack(b, value, domain)?
         }
         Op::Shift { kind, count_domain } => {

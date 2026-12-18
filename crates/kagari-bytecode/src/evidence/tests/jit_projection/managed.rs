@@ -161,8 +161,10 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
         [
             ArrayBounds::InRange,
             ArrayBounds::InRange,
+            // The dynamic repeat can be empty. Only a completed write
+            // proves the following read at the same index is in range.
             ArrayBounds::Dynamic,
-            ArrayBounds::Dynamic
+            ArrayBounds::InRange
         ]
     );
     definitions(&body, [0, 1, index, loaded, comparison], [0, 1, 3, 0, 2]);

@@ -430,6 +430,19 @@ fn motion_uses_the_entered_edge_preserves_join_rows_and_rejects_alias_writes() {
     };
     assert_eq!(result.blocks[yes].instructions, body.blocks[1].instructions);
     assert!(result.blocks[1].instructions.is_empty());
+    let order = &graph.analysis(0).unwrap().guards;
+    for test in [false, true] {
+        assert_eq!(
+            order.branch(0, test, yes, 4, |_, _| unreachable!()),
+            (test, yes, 4)
+        );
+        let (jump, taken, fallthrough) = order.branch(1, test, 2, 3, |v, _| !v);
+        assert_eq!((taken, fallthrough), (3, 2));
+        assert_eq!(
+            if jump { taken } else { fallthrough },
+            if test { 2 } else { 3 }
+        );
+    }
     let join = params.get(&result.ssa.joins).unwrap();
     assert_eq!(
         join.inputs(yes as u32).unwrap().collect::<Vec<_>>(),

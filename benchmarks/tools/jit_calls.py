@@ -419,9 +419,7 @@ def main():
         # Per row, 19 checks of the left seat, 9 of its neighbour and
         # 16 against the original reservation list after the trial.
         seats = compile_source(worker, SOURCE.with_name("jit-seating.kgr"), base)
-        for enabled in (True, False):
-            probe(worker, seats, "seating", enabled, n=10_000, total=8_000,
-                  observed=44 * 500, expected=44 * 500)
+        modes(worker, seats, "seating", 10_000, 8_000, 44 * 500, 0)
 
         # Every sample evaluates the predicate. The framed consumer only
         # needs to run on success when its factory can defer materialization.

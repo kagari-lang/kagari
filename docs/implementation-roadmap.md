@@ -471,8 +471,10 @@ follow in execution order.
    paired the original and P0-5 workers on identical full-size inputs.
    [R2](native-execution-architecture-design.md#p0-r2-vm-frame-transfers)
    binds VM arguments once and resumes the admitted caller directly.
-   Follow with shared SSA and surviving native calls. Keep A+, one
-   internal handoff and all P0 deletions. Repeat the matched and
+   [R3](native-execution-architecture-design.md#p0-r3-shared-native-optimization)
+   shares loop membership, feasible edges, checked arithmetic and
+   bounded expansion across native targets. Keep A+, one internal
+   handoff and all P0 deletions. Repeat the matched and
    cross-language controls, record costs and stop before the protocol
    change.
 3. **P2b — [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters) and W2.**

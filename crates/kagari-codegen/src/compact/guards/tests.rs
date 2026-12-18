@@ -220,6 +220,19 @@ fn a_selected_payload_must_follow_the_tested_value_on_every_edge() {
     };
     *binary = false;
     assert_eq!(effect(&body), NativeEffect::Runtime);
+
+    // The first ordinal is constant. The latch can change it, so both
+    // exits must reopen before publishing a decision for the header.
+    body.blocks[0].instructions =
+        vec![JitInstruction::Constant { dst: 0, bits: 1 }, group(0, 5, 1)];
+    body.blocks[1].instructions = vec![group(8, 7, 0)];
+    body.blocks[2].instructions = vec![JitInstruction::Constant { dst: 1, bits: 0 }];
+    let facts = Guards::derive(&body, &cancel).unwrap();
+    assert_eq!(facts.branches.get(&0), Some(&BranchChange::Constant(true)));
+    assert!(!facts.branches.contains_key(&1));
+    body.blocks[2].instructions = vec![JitInstruction::Constant { dst: 1, bits: 1 }];
+    let facts = Guards::derive(&body, &cancel).unwrap();
+    assert_eq!(facts.branches.get(&1), Some(&BranchChange::Constant(false)));
 }
 
 #[test]
@@ -239,6 +252,28 @@ fn every_input_must_check_the_selected_pair() {
     };
     *no = 2;
     assert!(!proven(&body));
+
+    // Both paths to the latch now depend on the successful access at
+    // PC 10. A store to the current pair can use that fact, a store
+    // to either next input cannot, nor can the next loop iteration.
+    let store = |pc, receiver, index| JitInstruction::Array {
+        pc,
+        receiver,
+        index,
+        storage: ArrayStorage::plain(ArrayKind::I32),
+        transfer: Transfer::WriteScalar(10),
+    };
+    body.blocks[2].instructions.extend([
+        JitInstruction::Copy { dst: 11, src: 9 },
+        store(13, 8, 11),
+        store(14, 1, 11),
+        store(15, 8, 3),
+    ]);
+    let facts = Guards::derive(&body, &cancel).unwrap();
+    assert!(facts.in_range(13));
+    for pc in [10, 14, 15] {
+        assert!(!facts.in_range(pc));
+    }
 }
 
 #[test]
@@ -472,7 +507,14 @@ fn a_signed_loop_needs_nonnegative_indices_and_the_same_widened_extent() {
     };
     assert_eq!(reverse(&body), (true, true));
     body.blocks[0].instructions[1] = widen(3, 1);
+    // A short allocation faults on the forward read. Reaching the
+    // reverse loop proves the entire range even when its extent was
+    // independent of n. Reading a different owner loses that fact.
+    assert!(!proven(&body));
+    assert_eq!(reverse(&body), (true, true));
+    body.ssa.operands[1] = 15;
     assert_eq!(reverse(&body), (true, false));
+    body.ssa.operands[1] = 4;
     body.blocks[0].instructions[1] = widen(3, 0);
     // When n = 0 the other argument can still be positive. It
     // cannot share the last increment's upper bound at this join.
@@ -638,8 +680,23 @@ fn an_unknown_unsigned_limit_excludes_max_only_on_the_strict_edge() {
     assert_eq!(fits(&body), [false, true]);
     replace_step(&mut body, ScalarOperand::Immediate(2));
     assert_eq!(fits(&body), [false, false]);
-    replace_step(&mut body, ScalarOperand::Slot(2));
+    // A variable step independent of the limit can fail on a later visit.
+    replace_step(
+        &mut body,
+        ScalarOperand::Slot(14 + OptConfig::default().edge_facts as u32),
+    );
     assert_eq!(fits(&body), [false, false]);
+    // Starting at zero and adding the limit itself reaches the exit
+    // on the first visit, even when that limit is u64::MAX.
+    replace_step(&mut body, ScalarOperand::Slot(2));
+    assert_eq!(fits(&body), [true, true]);
+    assert_eq!(
+        Guards::derive(&body, &CancellationToken::default())
+            .unwrap()
+            .branches
+            .get(&2),
+        Some(&BranchChange::Constant(true))
+    );
 }
 
 #[test]
@@ -663,17 +720,46 @@ fn a_repeated_test_on_one_path_cannot_cover_another_predecessor() {
             block(vec![], branch(3, 5, 4)),
             block(vec![], branch(3, 5, 4)),
             block(vec![], exit(5)),
-            block(vec![increment(0, 6)], exit(7)),
+            block(vec![increment(0, 6)], branch(3, 6, 4)),
+            block(vec![], exit(7)),
         ],
     );
-    let fits = |body: &JitBody| {
-        Guards::derive(body, &CancellationToken::default())
-            .unwrap()
-            .fits(6)
-    };
-    assert!(fits(&body));
+    let guards = |body: &JitBody| Guards::derive(body, &CancellationToken::default()).unwrap();
+    let facts = guards(&body);
+    assert!(facts.fits(6));
+    assert_eq!(facts.branches.get(&5), Some(&BranchChange::Constant(true)));
     body.blocks[2].terminator = branch(2, 5, 4);
-    assert!(!fits(&body));
+    let facts = guards(&body);
+    assert!(!facts.fits(6));
+    assert!(!facts.branches.contains_key(&5));
+
+    // Integer equality with itself is reflexive. A floating operand
+    // can be NaN, even when both uses have the same reaching definition.
+    let compare = |domain| JitInstruction::Numeric {
+        pc: 3,
+        dst: 3,
+        op: ScalarOperation::Compare {
+            domain,
+            condition: Comparison::Eq,
+        },
+        lhs: ScalarOperand::Slot(0),
+        rhs: Some(ScalarOperand::Slot(0)),
+        fits: false,
+    };
+    let mut same = fragment(
+        vec![],
+        vec![
+            block(vec![compare(ComparisonDomain::I64)], branch(3, 1, 2)),
+            block(vec![], exit(4)),
+            block(vec![], exit(5)),
+        ],
+    );
+    assert_eq!(
+        guards(&same).branches.get(&0),
+        Some(&BranchChange::Constant(true))
+    );
+    same.blocks[0].instructions[0] = compare(ComparisonDomain::F64);
+    assert!(guards(&same).branches.is_empty());
 }
 
 #[test]
@@ -764,6 +850,91 @@ fn a_literal_limit_bounds_the_access_and_the_step_independently() {
 }
 
 #[test]
+fn a_nested_loop_keeps_the_outer_guard_on_later_entries() {
+    // The inner counter reaches widening before the outer increment
+    // runs. A larger outer input can still only come from the guard.
+    let mut joins = Vec::new();
+    let mut outer = block(
+        vec![below_four(1, 2)],
+        ScalarTerminator::Branch {
+            condition: ScalarCondition::Truthy(2),
+            yes: 2,
+            no: 4,
+        },
+    );
+    outer.parameters.push(&mut joins, &[0, 3], 1, [0, 6]);
+    let mut inner = block(
+        vec![increment(3, 4), below_four(4, 5)],
+        ScalarTerminator::Branch {
+            condition: ScalarCondition::Truthy(5),
+            yes: 2,
+            no: 3,
+        },
+    );
+    inner.parameters.push(&mut joins, &[1, 2], 3, [0, 4]);
+    let mut body = fragment(
+        joins,
+        vec![
+            block(
+                vec![JitInstruction::Constant { dst: 0, bits: 0 }],
+                ScalarTerminator::Jump {
+                    target: 1,
+                    kind: JumpKind::Fallthrough,
+                },
+            ),
+            outer,
+            inner,
+            block(
+                vec![increment(1, 6)],
+                ScalarTerminator::Jump {
+                    target: 1,
+                    kind: JumpKind::BackEdge(7),
+                },
+            ),
+            block(
+                vec![],
+                ScalarTerminator::Return {
+                    pc: 8,
+                    value: JitSlot::Scalar(1),
+                },
+            ),
+        ],
+    );
+    let cancel = CancellationToken::default();
+    let bounded = Guards::derive(&body, &cancel).unwrap();
+    assert!(bounded.fits(4));
+    assert!(bounded.fits(6));
+
+    // A guard on another input does not constrain the outer counter.
+    body.blocks[1].instructions[0] = below_four(7, 2);
+    let unrelated = Guards::derive(&body, &cancel).unwrap();
+    assert!(unrelated.fits(4));
+    assert!(!unrelated.fits(6));
+}
+
+#[test]
+fn widening_cannot_rebuild_a_growing_bound_through_another_name() {
+    // Two independent zeroes both bound x. If each iteration drops
+    // one link but reconstructs its equivalent, analysis can advance
+    // one integer at a time until the work limit discards all facts.
+    let state = |upper, anchors: &[u32]| {
+        let mut s = State::new(OptConfig::default().edge_facts);
+        s.restrict(0, Interval { lo: 0, hi: upper });
+        s.restrict(1, Interval::exact(0));
+        s.restrict(2, Interval::exact(0));
+        for &anchor in anchors {
+            s.assume(0, anchor, upper);
+        }
+        s
+    };
+    let mut header = state(5, &[1]);
+    assert!(header.join(&state(6, &[1, 2]), Merge::Widen));
+    assert!(!header.join(&state(7, &[1, 2]), Merge::Widen));
+    assert_eq!(header.span(0).lo, 0);
+    assert_eq!(header.span(0).hi, Interval::UNKNOWN.hi);
+}
+
+#[test]
 fn mathematical_bounds_cover_negative_products_remainders_and_both_machine_limits() {
     let full = Interval::domain(IntegerType::I64);
     let unsigned = Interval::domain(IntegerType::U64);
@@ -775,6 +946,25 @@ fn mathematical_bounds_cover_negative_products_remainders_and_both_machine_limit
         }
     );
     assert!(unsigned.arithmetic(Mul, unsigned).is_none());
+    // The result sign cannot detect a second wrap or distinguish
+    // legitimate zero from a negative product of exactly -2^width.
+    for ty in [IntegerType::I8, IntegerType::I32, IntegerType::I64] {
+        let domain = Interval::domain(ty);
+        let word = 1i128 << ty.layout().0;
+        for (lo, hi, expected) in [
+            (0, word - 1, OverflowCheck::RejectNegative),
+            (0, word, OverflowCheck::Full),
+            (-word, -1, OverflowCheck::RejectNonnegative),
+            (-word, 0, OverflowCheck::Full),
+            (-word - 1, -1, OverflowCheck::Full),
+        ] {
+            assert_eq!(Interval { lo, hi }.overflow(domain), expected);
+        }
+    }
+    assert_eq!(
+        Interval { lo: 0, hi: 256 }.overflow(Interval::domain(IntegerType::U8)),
+        OverflowCheck::Full
+    );
     assert_eq!(
         full.remainder(Interval::exact(-127)),
         Interval { lo: -126, hi: 126 }

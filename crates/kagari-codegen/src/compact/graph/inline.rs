@@ -91,6 +91,11 @@ struct Cost {
     steps: usize,
     bytes: usize,
     growth: usize,
+    // Lower bound including mandatory direct descendants resolved by
+    // the acyclic worklist. A cycle can leave a residual transfer.
+    minimum: usize,
+    total: bool,
+    reaches_cycle: bool,
 }
 
 impl Cost {
@@ -114,6 +119,9 @@ impl Cost {
             steps,
             bytes,
             growth,
+            minimum: growth,
+            total: false,
+            reaches_cycle: false,
         }
     }
 }
@@ -143,7 +151,6 @@ struct Expander<'a> {
     costs: &'a [Cost],
     facts: &'a Analysis,
     original_guards: &'a [Option<Arc<Guards>>],
-    total: &'a [bool],
     index: usize,
     depth: usize,
     budget: &'a mut Budget,
@@ -169,7 +176,8 @@ impl Expander<'_> {
             return Ok(false);
         };
         let cost = self.costs[site.target];
-        if cost.growth > *growth
+        if cost.minimum > *growth
+            || cost.reaches_cycle && body.banked()
             || depth > self.depth
             || site.args.roots != 0 && !site.args.deferred
             || child.overflow != body.overflow
@@ -221,21 +229,6 @@ impl Expander<'_> {
     /// then smaller bodies. Site order breaks ties reproducibly.
     fn candidates(&mut self, body: &JitBody) -> Result<Vec<DirectCall>, Error> {
         let dom = &self.facts.dominance;
-        let mut loops = BTreeSet::new();
-        for (i, b) in body.blocks.iter().enumerate() {
-            if b.terminator.is_latch() {
-                let head = b.terminator.successors().next().expect("latch target");
-                let mut todo = vec![i];
-                while let Some(at) = todo.pop() {
-                    self.budget.spend(1, 48)?;
-                    if dom.dominates(head, at) && loops.insert(at) && at != head {
-                        todo.extend(dom.predecessors[at].iter().filter_map(|&id| {
-                            ((id as usize) < body.blocks.len()).then_some(id as usize)
-                        }));
-                    }
-                }
-            }
-        }
         let mut sites = Vec::new();
         for (b, block) in body.blocks.iter().enumerate() {
             check_cancel(self.cancel)?;
@@ -246,12 +239,12 @@ impl Expander<'_> {
                 let Some(cost) = self.costs.get(site.target) else {
                     continue;
                 };
-                if cost.growth == 0 || cost.growth > self.budget.growth {
+                if cost.growth == 0 || cost.minimum > self.budget.growth {
                     continue;
                 }
                 self.budget.spend(1, 128)?;
                 let key = (
-                    !loops.contains(&b),
+                    !dom.repeated.contains(&b),
                     site.args.roots == 0 && site.captures.is_none() && !matches!(op, Op::Call(_)),
                     cost.growth,
                     site.pc,
@@ -266,7 +259,7 @@ impl Expander<'_> {
     fn transform(&mut self) -> Result<Option<(JitBody, Analysis)>, Error> {
         let original = self.input[self.index].as_ref().expect("present source");
         let cost = self.costs[self.index];
-        let sites = if self.depth == 0 {
+        let mut sites = if self.depth == 0 {
             Vec::new()
         } else {
             self.candidates(original)?
@@ -282,10 +275,11 @@ impl Expander<'_> {
             let mut remaining = self.budget.growth;
             let mut queue = VecDeque::from(sites.clone());
             let mut tried = BTreeSet::new();
+            let mut admitted = BTreeSet::new();
             while let Some(site) = queue.pop_front() {
                 check_cancel(self.cancel)?;
                 tried.insert(site.pc);
-                if skipped.contains(&site.pc) || self.costs[site.target].growth > remaining {
+                if skipped.contains(&site.pc) || self.costs[site.target].minimum > remaining {
                     continue;
                 }
                 let (steps, bytes) = footprint(&body);
@@ -306,6 +300,7 @@ impl Expander<'_> {
                 if self.expand(&mut candidate, at, site.clone(), 1, &mut growth)?
                     && let Some(left) = remaining.checked_sub(added_operations(&body, &candidate))
                 {
+                    admitted.insert(site.pc);
                     body = candidate;
                     remaining = growth.min(left);
                     if let JitSlot::Root(_) = site.result {
@@ -325,6 +320,10 @@ impl Expander<'_> {
                     }
                 }
             }
+            // Reuse released capacity only for proven total calls. Replacing
+            // a failed allocation with another speculative site can burn
+            // the entire work budget and lose unrelated expansions.
+            sites.retain(|s| self.costs[s.target].total || admitted.contains(&s.pc));
             self.guarded(&mut body, &mut remaining, &partial_skipped)?;
             let expanded = !body.ssa.working.scopes.is_empty();
             if !expanded && !escape::has_candidates(&body) {
@@ -335,11 +334,18 @@ impl Expander<'_> {
             let before = footprint(&body).0;
             let (changed, sinks) =
                 escape::replace(&mut body, original, &facts, self.budget, self.cancel)?;
-            // A partial copy earns its keep only by sinking an allocation
-            // to the very same residual call.
+            // A fragment must either bypass a recursive transfer or
+            // sink an allocation to the very same residual call.
             let old = partial_skipped.len();
             for f in &body.ssa.working.fragments {
-                if !sinks.contains(&f.residual) {
+                if !sinks.contains(&f.residual)
+                    && !body
+                        .ssa
+                        .working
+                        .scopes
+                        .iter()
+                        .any(|s| s.call == f.call && self.costs[s.target].reaches_cycle)
+                {
                     partial_skipped.insert(f.call);
                 }
             }
@@ -451,16 +457,18 @@ impl Graph<'_> {
                 budget.growth = budget.growth.min(cap);
             }
         }
-        let total = if depth == 0 {
-            vec![]
-        } else {
-            prefix::pure_bodies(self.input, cancel)?
-        };
-        let costs = self
+        let mut costs = self
             .input
             .iter()
             .map(|b| b.as_ref().map_or_else(Cost::default, Cost::measure))
             .collect::<Vec<_>>();
+        if depth != 0
+            && let Err(e) =
+                prefix::summarize(self.input, &mut costs, Budget::new(self.config), cancel)
+            && !e.is_unsupported()
+        {
+            return Err(e);
+        }
         // Callees always come from the canonical image, independent
         // of which wire happened to be optimized first.
         let original_guards = self
@@ -476,7 +484,6 @@ impl Graph<'_> {
             let mut pass = Expander {
                 input: self.input,
                 costs: &costs,
-                total: &total,
                 facts: self.facts[index].as_ref().expect("available body"),
                 original_guards: &original_guards,
                 index,

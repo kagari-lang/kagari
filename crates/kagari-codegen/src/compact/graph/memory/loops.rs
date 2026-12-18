@@ -63,20 +63,6 @@ impl Move {
 }
 
 impl Search<'_> {
-    fn natural_loop(&mut self, head: usize, latches: Vec<usize>) -> Result<BTreeSet<usize>, Error> {
-        let mut members = BTreeSet::from([head]);
-        let mut todo = latches;
-        while let Some(id) = todo.pop() {
-            check_cancel(self.cancel)?;
-            if members.insert(id) {
-                let preds = &self.dom.predecessors[id];
-                self.budget.spend(preds.len() + 1, 64 + preds.len() * 8)?;
-                todo.extend(preds.iter().map(|&p| p as usize));
-            }
-        }
-        Ok(members)
-    }
-
     fn hoist_header(
         &mut self,
         header: usize,
@@ -165,17 +151,16 @@ impl Search<'_> {
                 unique[r as usize] = false;
             }
         }
-        for &head in self.dom.order.iter().skip(1) {
+        for (head, members) in &self.dom.loops {
             check_cancel(self.cancel)?;
-            let (latches, external): (Vec<_>, Vec<_>) = self.dom.predecessors[head]
+            let mut external = self.dom.predecessors[*head]
                 .iter()
                 .map(|&p| p as usize)
-                .partition(|&p| self.dom.dominates(head, p));
-            if !latches.is_empty()
-                && let &[from] = external.as_slice()
+                .filter(|p| !members.contains(p));
+            if let (Some(from), None) = (external.next(), external.next())
+                && from < self.body.blocks.len()
             {
-                let members = self.natural_loop(head, latches)?;
-                self.hoist_header(head, from, &members, edits, &unique)?;
+                self.hoist_header(*head, from, members, edits, &unique)?;
             }
         }
         Ok(())

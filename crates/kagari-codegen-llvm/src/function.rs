@@ -12,7 +12,7 @@ use kagari_codegen::{
     compact::{
         check_cancel,
         graph::{Graph, Polls},
-        guards::Guards,
+        guards::{BranchChange, Guards},
         physical::{
             access,
             call::{self, Offline},
@@ -64,8 +64,9 @@ impl<'a> Function<'a> {
     ) -> Result<bool, BackendCompileError> {
         let bodies = graph.bodies();
         let body = bodies[index as usize].as_ref().expect("selected LLVM body");
+        let facts = graph.analysis(index as usize).expect("selected SSA");
         let mut f = Self {
-            polls: &graph.analysis(index as usize).expect("selected SSA").polls,
+            polls: &facts.polls,
             ir,
             body,
             bodies,
@@ -275,6 +276,15 @@ impl<'a> Function<'a> {
                         format!("%test{n}")
                     }
                 };
+                let (test, yes, no) =
+                    self.guards
+                        .branch(n, test, yes, no, |test, change| match change {
+                            BranchChange::Invert => {
+                                writeln!(self.ir, "  %invert{n} = xor i1 {test}, true").unwrap();
+                                format!("%invert{n}")
+                            }
+                            BranchChange::Constant(value) => value.to_string(),
+                        });
                 writeln!(
                     self.ir,
                     "  br i1 {test}, label %e{n}_{yes}, label %e{n}_{no}"

@@ -1,6 +1,6 @@
 //! Transfers use the successful result of checked operations, and the
 //! exact edge on which a comparison was taken. No speculative effects.
-use super::{ArrayBounds, Interval, Solver, Tag, state::State};
+use super::{ArrayBounds, Interval, OverflowCheck, Solver, Tag, state::State};
 use kagari_exec::{
     abi::representation::ValueType,
     jit::{
@@ -59,25 +59,25 @@ impl Solver<'_> {
         ty: IntegerType,
         op: Binary,
         [left, right]: [Operand; 2],
-    ) -> bool {
+    ) -> OverflowCheck {
         let domain = Interval::domain(ty);
         let x = self.binary_input(state, left, ty);
         let y = self.binary_input(state, right, ty);
         state.forget(dst);
         if op == Binary::Rem {
             state.restrict(dst, x.remainder(y));
-            return false;
+            return OverflowCheck::Full;
         }
         let Some(mut math) = x.arithmetic(op, y) else {
-            return false;
+            return OverflowCheck::Full;
         };
         if let (Binary::Sub, Operand::Slot(a), Operand::Slot(b)) = (op, left, right) {
             math.hi = math.hi.min(state.difference(self.id(a), self.id(b)));
             math.lo = math.lo.max(-state.difference(self.id(b), self.id(a)));
         }
-        let fits = math.inside(domain);
+        let check = math.overflow(domain);
         state.restrict(dst, math.result(domain, self.body.overflow));
-        if fits || self.body.overflow == OverflowPolicy::Checked {
+        if check == OverflowCheck::Fits || self.body.overflow == OverflowPolicy::Checked {
             let relation = match (op, left, right) {
                 (Binary::Add, Operand::Slot(a), _) if y.single().is_some() => Some((a, y.lo)),
                 (Binary::Add, _, Operand::Slot(b)) if x.single().is_some() => Some((b, x.lo)),
@@ -88,7 +88,7 @@ impl Solver<'_> {
                 state.equal(dst, self.id(src), k);
             }
         }
-        fits
+        check
     }
 
     fn convert(
@@ -147,7 +147,7 @@ impl Solver<'_> {
                 rhs,
                 fits,
             } => {
-                let safe = match (op, rhs) {
+                let check = match (op, rhs) {
                     (Scalar::Integer { domain, op }, Some(b)) => {
                         self.binary(state, dst, domain, op, [lhs, b])
                     }
@@ -175,7 +175,8 @@ impl Solver<'_> {
                     _ => return,
                 };
                 if record {
-                    self.proofs.checked(pc, fits || safe);
+                    self.proofs
+                        .checked(pc, if fits { OverflowCheck::Fits } else { check });
                 }
             }
             Op::Primitive {
@@ -190,14 +191,14 @@ impl Solver<'_> {
                     state.equal(dst, owner, 0);
                 }
             }
-            Op::Primitive { pc, kind, args } if kind.indexed() && record => {
+            Op::Primitive { pc, kind, args } if kind.indexed() => {
                 let inputs = &self.body.ssa.operands;
                 if let Some(&owner) = args.deferred_roots(inputs).first()
                     && args.scalars.count != 0
                     && let Some(&index) = inputs.get(args.scalars.first as usize)
                 {
-                    self.indexed(pc, state, owner, index);
-                } else {
+                    self.indexed(pc, state, owner, index, record);
+                } else if record {
                     self.proofs.access(pc, ArrayBounds::Dynamic);
                 }
             }
@@ -206,13 +207,36 @@ impl Solver<'_> {
                 receiver,
                 index,
                 ..
-            } if record => self.indexed(pc, state, receiver, index),
+            } => self.indexed(pc, state, receiver, index, record),
+            Op::Enum {
+                pc,
+                dst,
+                operation:
+                    EnumOp::PairPayload {
+                        receiver,
+                        payload,
+                        tag,
+                        ..
+                    },
+            } => {
+                let selected = self.ordinal(state, receiver) == Some(tag);
+                if record {
+                    self.proofs.payload(pc, selected);
+                }
+                if selected {
+                    state.restrict(dst, state.span(self.id(payload)));
+                }
+            }
             Op::Enum { pc, operation, .. } if record => {
                 let (id, tag) = match operation {
-                    EnumOp::Scalar { receiver, tag }
-                    | EnumOp::Nested { receiver, tag, .. }
-                    | EnumOp::PairPayload { receiver, tag, .. }
-                    | EnumOp::GroupRoot { receiver, tag, .. } => (receiver, Tag::Scalar(tag)),
+                    EnumOp::Scalar { receiver, tag } | EnumOp::Nested { receiver, tag, .. } => {
+                        (receiver, Tag::Scalar(tag))
+                    }
+                    EnumOp::GroupRoot { receiver, tag, .. } => {
+                        self.proofs
+                            .payload(pc, self.ordinal(state, receiver) == Some(tag));
+                        return;
+                    }
                     EnumOp::Direct { receiver } => (receiver, Tag::Direct),
                     _ => return,
                 };
@@ -235,19 +259,125 @@ impl Solver<'_> {
         }
     }
 
-    fn indexed(&mut self, pc: usize, state: &State, owner: u32, index: u32) {
+    fn indexed(&mut self, pc: usize, state: &mut State, owner: u32, index: u32, record: bool) {
         let x = self.id(index);
         let y = self.id(owner);
-        let size = state.span(y).restrict(Interval::LENGTH);
-        let index = state.span(x);
-        let bounds = if index.lo >= 0 && (index.hi < size.lo || state.difference(x, y) < 0) {
-            ArrayBounds::InRange
-        } else if let Some(n) = size.single().and_then(|n| u16::try_from(n).ok()) {
-            ArrayBounds::Exact(n)
-        } else {
-            ArrayBounds::Dynamic
+        if record {
+            let size = state.span(y).restrict(Interval::LENGTH);
+            let index = state.span(x);
+            let bounds = if index.lo >= 0 && (index.hi < size.lo || state.difference(x, y) < 0) {
+                ArrayBounds::InRange
+            } else if let Some(n) = size.single().and_then(|n| u16::try_from(n).ok()) {
+                ArrayBounds::Exact(n)
+            } else {
+                ArrayBounds::Dynamic
+            };
+            self.proofs.access(pc, bounds);
+        }
+        // An out-of-bounds access terminates at this PC. Only the
+        // continuation may rely on the successful check. Element
+        // writes and calls cannot resize an existing array or Buffer.
+        state.restrict(y, Interval::LENGTH);
+        state.restrict(x, Interval::LENGTH);
+        state.assume(x, y, -1);
+    }
+
+    /// A grouped tag is its own logical unsigned ordinal. Never use
+    /// a tagged heap word or a payload component as that ordinal.
+    fn ordinal(&self, state: &State, receiver: u32) -> Option<u16> {
+        let id = self.id(receiver);
+        match state.tag(id) {
+            Some(Tag::Scalar(tag)) => Some(tag),
+            _ => state.span(id).single().and_then(|n| u16::try_from(n).ok()),
+        }
+    }
+
+    fn predicate(
+        &self,
+        condition: ScalarCondition,
+    ) -> Option<(IntegerType, Comparison, [Operand; 2])> {
+        Some(match condition {
+            ScalarCondition::LessI32 { lhs, rhs } => {
+                (IntegerType::I32, Comparison::Lt, [Operand::Slot(lhs), rhs])
+            }
+            ScalarCondition::EqualI32 { lhs, rhs } => (
+                IntegerType::I32,
+                Comparison::Eq,
+                [Operand::Slot(lhs), Operand::Slot(rhs)],
+            ),
+            ScalarCondition::Truthy(id) => {
+                let &Op::Numeric {
+                    op: Scalar::Compare { domain, condition },
+                    lhs,
+                    rhs: Some(rhs),
+                    ..
+                } = *self.tests.get(&self.id(id))?
+                else {
+                    return None;
+                };
+                let ty = match domain {
+                    ComparisonDomain::I32 => IntegerType::I32,
+                    ComparisonDomain::I64 => IntegerType::I64,
+                    ComparisonDomain::U64 => IntegerType::U64,
+                    _ => return None,
+                };
+                (ty, condition, [lhs, rhs])
+            }
+        })
+    }
+
+    /// Read the final state, never the temporary facts of an early
+    /// visit to a loop. Strict and non-strict comparisons use the
+    /// upper bounds of both differences, including singleton operands.
+    pub(super) fn known(&self, state: &State, condition: ScalarCondition) -> Option<bool> {
+        if let ScalarCondition::Truthy(id) = condition
+            && let Some(&Op::Enum {
+                operation:
+                    EnumOp::PairTag {
+                        receiver,
+                        expected: Some(tag),
+                        ..
+                    },
+                ..
+            }) = self.tests.get(&self.id(id)).copied()
+        {
+            return Some(self.ordinal(state, receiver)? == tag);
+        }
+        let (ty, test, [a, b]) = self.predicate(condition)?;
+        let upper = |x, y| {
+            let bound = self.binary_input(state, x, ty).hi - self.binary_input(state, y, ty).lo;
+            if let (Operand::Slot(x), Operand::Slot(y)) = (x, y) {
+                bound.min(state.difference(self.id(x), self.id(y)))
+            } else {
+                bound
+            }
         };
-        self.proofs.access(pc, bounds);
+        let (ab, ba) = (upper(a, b), upper(b, a));
+        let lt = |x, y| {
+            if x < 0 {
+                Some(true)
+            } else if y <= 0 {
+                Some(false)
+            } else {
+                None
+            }
+        };
+        match test {
+            Comparison::Lt => lt(ab, ba),
+            Comparison::Gt => lt(ba, ab),
+            Comparison::Le => lt(ba, ab).map(|v| !v),
+            Comparison::Ge => lt(ab, ba).map(|v| !v),
+            Comparison::Eq | Comparison::NotEq => {
+                let equal = if ab < 0 || ba < 0 {
+                    false
+                } else if ab == 0 && ba == 0 {
+                    true
+                } else {
+                    return None;
+                };
+                Some(equal == (test == Comparison::Eq))
+            }
+        }
     }
 
     pub(super) fn refine(&self, term: &Term, arm: usize, state: &mut State) {
@@ -287,36 +417,15 @@ impl Solver<'_> {
                     }
                 }
             }
-            Term::Branch { condition, .. } => match condition {
-                ScalarCondition::LessI32 { lhs, rhs } => self.compare(
-                    state,
-                    IntegerType::I32,
-                    Comparison::Lt,
-                    [Operand::Slot(lhs), rhs],
-                    taken,
-                ),
-                ScalarCondition::EqualI32 { lhs, rhs } => self.compare(
-                    state,
-                    IntegerType::I32,
-                    Comparison::Eq,
-                    [Operand::Slot(lhs), Operand::Slot(rhs)],
-                    taken,
-                ),
-                ScalarCondition::Truthy(id) => match self.tests.get(&self.id(id)).copied() {
-                    Some(&Op::Numeric {
-                        op: Scalar::Compare { domain, condition },
-                        lhs,
-                        rhs: Some(rhs),
-                        ..
-                    }) => {
-                        let ty = match domain {
-                            ComparisonDomain::I32 => IntegerType::I32,
-                            ComparisonDomain::I64 => IntegerType::I64,
-                            ComparisonDomain::U64 => IntegerType::U64,
-                            _ => return,
-                        };
-                        self.compare(state, ty, condition, [lhs, rhs], taken);
-                    }
+            Term::Branch { condition, .. } => {
+                if let Some((ty, test, args)) = self.predicate(condition) {
+                    self.compare(state, ty, test, args, taken);
+                    return;
+                }
+                let ScalarCondition::Truthy(id) = condition else {
+                    return;
+                };
+                match self.tests.get(&self.id(id)).copied() {
                     Some(&Op::Enum {
                         operation:
                             EnumOp::Tag {
@@ -349,8 +458,8 @@ impl Solver<'_> {
                         );
                     }
                     _ => {}
-                },
-            },
+                }
+            }
             _ => {}
         }
     }

@@ -8224,6 +8224,260 @@ Queens, 0.929 Bounce and 1.047 NBody. All 14 JIT ratios were
 0.994–1.042, with JSON at the high end. Check NBody and JSON
 again in the full paired run. These screens do not replace R4.
 
+##### P0-R3 shared native optimization
+
+**Ownership and evidence.** A list walk still passed through 4,294,164
+direct calls after P0-3. The loop test in machine code jumped beyond
+the recursive continuation and copied registers on each taken arm.
+A permutation, in contrast, kept entering a frame even when the
+only remaining work was to increment the counter and return.
+Restoring loop layout alone cannot fix both costs.
+
+Use the [R2 worker](#p0-r2-vm-frame-transfers) and successive locked
+release candidates. Keep R1's checked, stripped full inputs, machine,
+features and serial timing. The following local comparisons use two
+process pairs in reverse orders with two warmups and five samples,
+or the [R1 call fixture](#p0-r1-matched-comparison) for ns per
+iteration. Use separate diagnostic runs for the counters, budgets,
+projected SSA, target IR and machine instructions. Compare the
+pre-proof projection at `ba79ec632` for attribution. R4 rechecks
+the retained set over the longer protocol.
+
+**Representation and successful checks.** [Rust 1.91 scalar tag
+lowering](https://github.com/rust-lang/rust/blob/1.91.0/compiler/rustc_codegen_ssa/src/mir/operand.rs#L425-L465)
+uses layout knowledge to distinguish a niche from an explicit tag.
+Kagari's [physical lowering](../crates/kagari-codegen/src/compact/physical/enumeration.rs)
+can answer a membership test on a verified direct application using
+the unique object carrier or the complete canonical empty word.
+Keep ordinal decoding for an actual ordinal request. Other carriers,
+including a Buffer vacancy, keep their existing checks. This step
+took List from 47.89 to 44.77 ms, Towers from 28.81 to 25.86 ms and
+Richards from 54.72 to 52.88 ms.
+
+[Go 1.25.5 prove](https://github.com/golang/go/blob/go1.25.5/src/cmd/compile/internal/ssa/prove.go#L641-L653)
+records facts on the successful bounds edge. In the [shared
+solver](../crates/kagari-codegen/src/compact/guards/transfer.rs)
+a successful access adds `0 <= index < owner.length` only to its
+normal continuation. The length belongs to the SSA identity of
+an immutable extent. Element contents, occupancy, access rights and
+Host checks are separate. For example, the first store at zero into
+a dynamic repeat must still fail if the count is zero. Re-reading
+zero after the store needs no second bounds check. Permute took
+44.27 → 41.70 ms in this step.
+
+**Loop structure.** [Go 1.25.5 branch
+likelihood](https://github.com/golang/go/blob/go1.25.5/src/cmd/compile/internal/ssa/likelyadjust.go#L140-L164)
+prefers remaining in a loop. A single budgeted [dominance
+walk](../crates/kagari-codegen/src/compact/graph/flow.rs) owns
+natural loops across latches. Remove the separate inliner and load
+motion walks. Prefer the continuing arm as fallthrough, swapping
+the entire edge argument lists when negating the condition. Keep
+the CFG, fault PCs and original polls. Both translators receive
+the same decision. The List loop took 44.97 → 27.28 ms with
+unchanged calls and 46,501 allocations. Bounce and Richards took
+0.896 and 0.940 of their preceding times.
+
+**Expansion.** [LLVM 22.1's
+inliner](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.0/llvm/lib/Transforms/IPO/Inliner.cpp#L206-L226)
+uses a call graph worklist. Its [partial
+inliner](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.0/llvm/lib/Transforms/IPO/PartialInlining.cpp#L787-L811)
+accounts for the cost of outlining. Kagari must keep selected bodies,
+reloadable bindings and exact admission checks. Use the existing
+[bounded expander](../crates/kagari-codegen/src/compact/graph/inline.rs).
+Replace the totality-only traversal with a bottom-up summary that
+also charges mandatory child growth and identifies calls leading to
+cycles. Debit the work before updating any estimate. Unavailable
+summaries leave the per-body estimates in place.
+
+In Bounce the loop expanded successfully. Other factories escaped.
+Each retry filled the vacated space with more speculative work until
+the 64 MiB allowance ran out and discarded the entire expansion.
+Allow only proven total substitutions to refill such space. Retain
+previously admitted candidates that have not failed. Calls dropped
+from 7,651,400 to 151,400 with the same 153,000 allocations.
+Time fell from 29.43 to 22.33 ms. Prohibiting every refill raised
+CD's direct calls from 6,496,468 to 7,617,929. Total refills restored
+6,496,468 without losing the loop. The [independent
+test](../crates/kagari/tests/compact_jit/fields.rs) checks the hot
+loop and exact cold publications with one and 129 stores. The old
+retry rule lost the loop in the latter case.
+
+A [partial expansion](../crates/kagari-codegen/src/compact/graph/inline/prefix.rs)
+can now also bypass a recursive transfer on an early return.
+Retain only the reachable, noncollecting decision with a normal
+return. The capacity test comes first. An independent, total test
+can select the path before a checked increment. All successful
+paths must agree on the same sequence of pending polls, checked
+operations and stores. Use one ordered vector and compare prefix
+lengths at joins. Reject dependencies in a branch or join and
+prevent loads from crossing a delayed store. The bypass performs
+the original poll, effects and complete commit. The residual call
+owns its poll, the evaluated arguments and every effect on a miss.
+No cloned callable or additional ABI is needed.
+
+Permute took 40.74 → 21.11 ms with 8,659,633 → 3,619,633 calls,
+the earlier call count, and 1,002 objects both ways. The other
+13 JIT ratios were 0.978–1.013. A separate attempt to carry root
+readiness across successful accesses exposed four more temporary
+values in CD, then failed at the next materializing consumer.
+It left 3,282,844 objects and was removed. An exposed predicate
+costs 194 growth units at each of eight sites under a 256-unit
+budget. Keep the ordinary transfers. The remaining 6,496,281 calls
+and 3,282,844 objects exceed the original 4,602,695 and 2,566,064.
+Do not restore a field ABI or increase the budget for this input.
+
+**Intervals and branches.** [LLVM 22.1
+ConstantRange](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.0/llvm/lib/IR/ConstantRange.cpp#L2013-L2043)
+distinguishes directions of signed overflow. Kagari must still trap
+at the original word. If every mathematical result of a signed
+operation of width w lies in `[0, 2^w)` or `[-2^w, 0)`, the opposite
+sign in the narrowed result is an exact overflow test. Excluding
+zero in the second case and excluding a second wrap matter. Outside
+the proof keep the full check unless the operation already fits.
+Both targets use [one lowering](../crates/kagari-codegen/src/compact/physical/numeric.rs).
+The direct checked sum took 0.454 → 0.321 ns per iteration. Its
+inner test no longer materializes a separate overflow boolean.
+
+Use the same integer predicate for branch refinement and exclusion,
+including immediate comparisons and both difference bounds.
+A later predecessor or widening can reopen an edge. Only publish
+the stable decision. Preserve the graph and polls. Carry an exact
+grouped ordinal and propagate an active scalar interval only after
+selection. For an inlined choice fed by a nonnegative index,
+removing the impossible arm reduced the Option cost from 0.934 to
+0.624 ns per iteration. Carrying the ordinal through that join
+took 0.625 → 0.488 ns in a separate pair. Tuple took 0.624 → 0.442
+in the first comparison. Mixed ratios were 0.999 and 1.002.
+
+[Miné's analysis of widening on difference-bound matrices](https://arxiv.org/pdf/cs/0703073#page=8)
+explains why closing a widened left operand can prevent convergence.
+In DeltaBlue two equivalent zeroes kept rebuilding a dropped bound
+as 29, 30, 31 and so on. Only 119 bytes of analysis budget remained
+at the failing wire. Once widening starts at an entry, stop
+rebuilding links there. Widen growing bounds only on backward
+edges. Recover implied facts during the one bounded narrowing
+sweep. Kagari retains the sparse budgeted
+domain. The affected body retained ten scopes and 46,934,639 bytes
+of budget. Direct transfers fell from 2,004,870 to 1,980,568 with
+the same 780,415 allocations. Times were 25.537 and 25.536 ms.
+This is a convergence repair with no measurable timing claim.
+
+The first version also widened forward inputs arriving at an inner
+loop. A later outer index can be larger than an earlier one while
+still satisfying the same guard. Losing the upper bound put two
+overflow checks back in Sieve. The caller grew from 308 to 412 bytes.
+Four pairs measured 1.068 of R2 and 1.074 of the previous candidate.
+A [nested loop test](../crates/kagari-codegen/src/compact/guards/tests.rs)
+with two unsigned counters first failed on the outer increment
+after the inner loop. The new join retains the forward bound
+without rebuilding discarded links. A guard on another input
+still cannot protect the step. The 308-byte body and both the
+optimized CLIF and instruction dump matched the pre-widening
+candidate. Four fresh pairs gave 30.16 → 27.78 ms (0.922,
+0.917–0.931), retaining the DeltaBlue work reduction. The other
+13 ratios for this change were 0.994–1.023.
+
+**Oracles.** The first projection run still expected a dynamic
+check after the successful store and five exact length checks on
+the same index. The first length-one check already forced zero.
+Keep the [successful continuation](../crates/kagari-bytecode/src/evidence/tests/jit_projection/managed.rs)
+and use [independent indices](../crates/kagari-bytecode/src/native/jit/tests/arrays.rs)
+to retain the exact-length assertions. A loop replacement by an
+empty array still requires the dynamic check. In the range tests
+keep an independent input for the overflowing step. Check a later
+loop visit, conflicting predecessors, different owners, NaN,
+positive and negative signed limits, second wraps and unsigned
+controls. The LLVM differential checks distinguish faults on the
+first and second operations from wrapping execution.
+
+The recursive walk now needs two actual frames on the short path.
+The forced public route still enters three. Check that the outer
+increment commits before a terminal overflow and that capacity
+exhaustion wins at the call. A first draft also lost an existing
+guarded allocation by treating a nested poll as an aliasing store.
+Keep its ordering while distinguishing it from a mutation. The
+original publication assertions pass unchanged.
+
+**R3 checks and controls.** All 17 shared graph and guard tests and
+the R1 selection passed. Each cancellation mode passed 81 VM cases,
+two completion and six SDK cases, 78 Compact JIT cases, 26 Cranelift
+regressions, 22 LLVM IR cases and three compact AOT tests. The 20 projection and layout cases passed on rerun.
+The first route run still expected 22,000 physical calls with expansion
+in [seating](../benchmarks/tests/fixtures/jit-seating.kgr).
+The three sites now expand. Check zero on, 22,000 off and 22,000
+through the forced public path, with exactly two arrays in each case.
+All 112 route probes agree across cancellation modes, and the other
+111 counts match R2. All 24 pressure controls in each mode retain
+the same allocations. The unexpanded direct caller still has one
+machine call, zero atomic loads off and two on, both with cold
+publication. The structure, formatting, workspace Clippy and diff
+checks passed. Keep full workspace tests and other platforms in CI.
+
+The locked default, control and cancellation builds took 10.24,
+11.74 and 9.07 s on the existing Cargo target. The 0.12 s control
+recheck produced the same worker. Its SHA-256 is
+`d5cbf232819476033465c9fa470923a877c0db383e179f552c5451b2f15ecf10`.
+The same 16,416-byte call fixture compiled in 213 ms.
+
+Direct verify/link/text were 7.13/22.53 ms and 24,516 bytes with
+expansion and 7.15/19.54 ms and 27,200 bytes without. The original
+with expansion took 7.21/18.19 ms and 22,888 bytes. The additional
+preparation cost remains.
+
+| Stripped JIT | Ordinary µs | R3 / original | No expansion µs | R3 / original disabled | Unexpanded private calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| direct | 15.65 | 1.000 (0.999–1.000) | 62.21 | 1.230 (1.221–1.231) | 50,003 |
+| Option i64 | 24.51 | 0.629 (0.629–0.630) | 139.82 | 1.000 (0.970–1.000) | 150,009 |
+| tuples | 22.10 | 0.709 (0.706–0.717) | 124.35 | 0.942 (0.941–0.942) | 150,009 |
+| mixed | 54.44 | 0.999 (0.971–1.000) | 163.08 | 1.000 (0.999–1.000) | 150,009 |
+
+In the called-CLIF pairs direct took 62.19/46.54 µs (1.336,
+1.334–1.337). Keep the same failure and origin contract. The old
+handler took 2,682/2,508 ns against fresh with cancellation off
+(1.068, 1.067–1.101) and 5,531/5,272 ns on (1.049, 1.048–1.054).
+Single-entry ratios were 2.107 and 1.790. Plain direct and call
+loops took 3,322/1,740 and 5,179/1,737 ns on/off. The disabled
+time fell from about 2,500 ns at R2. Enabled time was similar,
+so the relative cost of polling rose. Unused Host registration
+ratios were 0.999–1.003.
+
+**Cross-checks against R2.** The seven VM regression screens were
+0.997–1.007 and the eight VM call cases 0.999–1.005. The two-pair
+JIT screen gave 0.488 Permute, 0.570 List, 0.645 Bounce, 0.910
+Towers, 0.912 Richards and 0.970 CD. All eight others were
+0.989–1.015, including Sieve at 0.994 and JSON at 1.000.
+Use the longer R1 attribution protocol with expansion on and off
+for four of these cases. All 16 R3 processes ran fully native.
+
+| Full case | Expansion on / off ms | Direct calls on / off | Objects on / off |
+| --- | ---: | ---: | ---: |
+| List | 26.10 / 30.97 | 4,294,164 / 8,509,164 | 46,501 / 46,501 |
+| Permute | 20.77 / 50.01 | 3,619,633 / 18,738,633 | 1,002 / 1,002 |
+| Bounce | 21.19 / 34.13 | 151,400 / 10,391,900 | 153,000 / 153,000 |
+| CD | 69.21 / 83.79 | 6,496,281 / 26,427,580 | 3,282,844 / 3,337,072 |
+
+Counts are from separate single-invocation diagnostics. Check the
+initial route and repeated invocation against each other. For both
+workers the two cancellation modes agreed on all 14 full inputs
+and the four disabled controls. Allocated objects, bytes and GC
+cycles matched R2 for every corresponding run. With expansion off
+all four transfer counts also matched. Summing emitted text over
+the 14 instrumented images gave 765,540 → 761,168 bytes off and
+1,007,092 → 1,004,772 on.
+
+The four-pair JIT comparisons against R2 gave 0.699 direct, 0.525
+Option, 0.709 tuples, 0.779 mixed and 0.857 wide. Across the eight
+call cases without expansion the range was 0.913–1.001. Repeat
+the R2 storage controls with [seating](../benchmarks/tests/fixtures/jit-seating.kgr).
+The nine ratios were 0.978–1.010 VM and 0.656–0.990 JIT. Seating
+alone gave 0.679 JIT and 0.906 without expansion.
+
+The independent game loop and both final states still matched Rust.
+Per tick VM took 102.06 → 101.84 µs (0.999), JIT took 5.75 → 5.63 µs
+(0.975) and JIT without expansion took 12.17 → 12.17 µs (1.000).
+JIT load/bind went from 11.38 to 11.21 ms and peak RSS from
+36.68 to 36.61 MiB. Keep the longer matched comparisons for R4.
+
 #### NA05 resource limits and large programs
 
 **Proposed, 2026-12-17.** Preserve Compact and complete verification.

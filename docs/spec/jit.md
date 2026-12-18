@@ -25,6 +25,11 @@ candidate where the ABI permits one. For both AOT and JIT, the
 [shared graph analysis](../../crates/kagari-codegen/src/compact/guards.rs)
 derives lengths from successful constructions and proves bounds at
 individual indexed operations. A known length alone still needs a check.
+After a successful access, another use of the same index and immutable
+extent may reuse the bound. This does not establish occupancy or authorize
+a write. Publish branch and arithmetic facts only after all reaching
+paths, including loop-carried arguments, agree. An equivalent sign
+test must trap at the checked operation's original word and width.
 
 Once imports are linked, exact installed adapters may authorize length, capacity,
 packed reads, Buffer reads and writes, and width-specific square roots.
@@ -136,10 +141,13 @@ A normal exit commits the complete result and retires staged roots.
 No collector or reentrant callback can observe an unrepresented
 activation or an unpublishable live root. Keep the ordinary call when
 an expansion might need such a transfer. Its evaluated arguments and
-admission checks remain intact. A read-only prefix can bypass a call
-under the [guarded allocation rule](#non-collecting-reservation). Its
-predicates must be total. The same dynamic polls run on either path
-before any visible effect. A miss cannot follow a committed store.
+admission checks remain intact. A total, read-only decision can bypass a
+recursive transfer or expose a [guarded allocation](#non-collecting-reservation).
+A bypass first checks capacity and runs the call poll before any effect.
+Keep nested polls in order with other observations. A checked operation
+or store can move to the returning path only if no decision depends on
+it and every returning path requires the same sequence. A miss cannot
+follow a committed store.
 
 A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-calls)
 may share the invocation context and overlap the caller's outgoing

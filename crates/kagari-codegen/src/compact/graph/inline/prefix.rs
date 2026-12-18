@@ -1,8 +1,8 @@
-//! Partial expansion of a total, read-only region. The original call
-//! owns every exit that could observe an effect or require a frame.
-//! Only a normal return can bypass the call, after checking its storage.
+//! Partial expansion across a total decision. Either enter the original
+//! call with the evaluated arguments or poll and commit the inline path.
+//! No failure, store or other observation can precede that choice.
 use super::{Budget, Cost, Error, Expander, Op, check_cancel, escape, footprint, splice};
-use crate::compact::graph::exhausted;
+use crate::compact::graph::{exhausted, values::Values};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     jit::{
@@ -11,7 +11,10 @@ use kagari_exec::{
     },
     numeric_exec::payload::operation::ScalarOperation as Numeric,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+};
 
 /// These expressions have no observable evaluation, even under checked
 /// integer policy. Reading a field is safe only for a verified layout
@@ -59,64 +62,68 @@ fn control(term: &Term) -> bool {
     )
 }
 
-/// A direct call is safe to speculate only after its whole call graph
-/// has proved total. Cycles and missing callees never enter the work list.
-pub(super) fn pure_bodies(
+/// Charge mandatory nested expansions before cloning a caller. The
+/// same worklist proves totality bottom up. Unresolved calls and cycles
+/// cannot be speculated and contribute only known costs.
+pub(super) fn summarize(
     input: &[Option<JitBody>],
+    costs: &mut [Cost],
+    mut budget: Budget,
     cancel: &CancellationToken,
-) -> Result<Vec<bool>, Error> {
+) -> Result<(), Error> {
+    // Complete all debits before updating the costs. On exhaustion,
+    // ordinary expansion still has the original per-body estimates.
+    budget.spend(input.len(), input.len() * 64)?;
     let mut uses = vec![vec![]; input.len()];
     let mut remaining = vec![0; input.len()];
     let mut ready = vec![];
     let mut eligible = vec![false; input.len()];
-    'body: for (id, source) in input.iter().enumerate() {
+    for (id, source) in input.iter().enumerate() {
         let Some(body) = source else { continue };
+        eligible[id] = true;
         for block in &body.blocks {
             check_cancel(cancel)?;
-            if !control(&block.terminator) {
-                continue 'body;
-            }
+            budget.spend(block.instructions.len() + 1, 0)?;
+            eligible[id] &= control(&block.terminator);
             for op in &block.instructions {
-                if let Op::Direct(call) = op {
-                    let Some(users) = uses.get_mut(call.target) else {
-                        continue 'body;
-                    };
+                if let Op::Direct(call) = op
+                    && input.get(call.target).is_some_and(Option::is_some)
+                    && let Some(users) = uses.get_mut(call.target)
+                {
+                    budget.spend(1, 32)?;
                     users.push(id);
                     remaining[id] += 1;
-                } else if !total(op) {
-                    continue 'body;
+                } else {
+                    eligible[id] &= total(op);
                 }
             }
         }
-        eligible[id] = true;
         if remaining[id] == 0 {
             ready.push(id);
         }
     }
-    let mut pure = vec![false; input.len()];
     while let Some(id) = ready.pop() {
         check_cancel(cancel)?;
-        pure[id] = true;
+        costs[id].total = eligible[id];
         for &user in &uses[id] {
-            if !eligible[user] {
-                continue;
-            }
+            costs[user].minimum = costs[user].minimum.saturating_add(costs[id].minimum);
+            eligible[user] &= costs[id].total;
             remaining[user] -= 1;
             if remaining[user] == 0 {
                 ready.push(user);
             }
         }
     }
-    Ok(pure)
+    // Each unresolved edge now leads to a cycle of known direct calls.
+    for (cost, edges) in costs.iter_mut().zip(remaining) {
+        cost.reaches_cycle = edges != 0;
+    }
+    Ok(())
 }
 
 /// Keep only blocks reachable before a barrier and able to reach a
 /// normal return. Every other edge targets the single residual call.
-fn reduce(
-    child: &mut JitBody,
-    total_bodies: &[bool],
-    budget: &mut Budget,
-) -> Result<Vec<usize>, Error> {
+fn reduce(child: &mut JitBody, costs: &[Cost], budget: &mut Budget) -> Result<Vec<usize>, Error> {
     let n = child.blocks.len();
     budget.spend(n, n * 96)?;
     let mut parents = vec![vec![]; n];
@@ -133,8 +140,8 @@ fn reduce(
         if block.staged_entry != 0
             || !control(&block.terminator)
             || block.instructions.iter().any(|op| {
-                !total(op)
-                    && !matches!(op, Op::Direct(call) if total_bodies.get(call.target)==Some(&true))
+                (op.consumes_window() || op.effect() == NativeEffect::Runtime)
+                    && !matches!(op, Op::Direct(call) if costs.get(call.target).is_some_and(|c| c.total))
             })
         {
             barrier = true;
@@ -214,52 +221,86 @@ fn reduce(
     Ok(retained)
 }
 
-/// An ordinary call will poll on the residual edge. On the early exit
-/// execute precisely the polls for that path before committing results.
-/// Never move one past a loop, write, trap, safepoint or other effect.
+/// The residual call owns its poll and all effects on that path. Defer
+/// observable operations and their dependents to the normal return merge
+/// after its poll. Every path to the merge must have the same pending
+/// instructions in the same order. No branch or join may need their results.
 fn finish(body: &mut JitBody, start: usize, budget: &mut Budget) -> Result<bool, Error> {
     let fragment = body.ssa.working.fragments.last().ok_or_else(exhausted)?;
-    let mut todo = vec![(start, vec![fragment.call])];
+    // Each block is visited once. Paths name prefixes of one sequence,
+    // so a merge needs only compare lengths, even for many returns.
+    let mut commit = vec![Op::Poll { pc: fragment.call }];
+    let mut todo = vec![(start, commit.len(), false)];
     let mut incoming = BTreeMap::new();
-    while let Some((b, mut path)) = todo.pop() {
+    let mut deferred = BTreeSet::new();
+    let depends = |node: &Values, pending: &BTreeSet<u32>| {
+        node.reads.iter().any(|(src, _)| pending.contains(src))
+    };
+    while let Some((b, mut count, mut effect)) = todo.pop() {
         if b == fragment.residual {
             continue;
         }
-        budget.spend(1 + path.len(), path.len() * 8 + 64)?;
+        budget.spend(1, 64)?;
         if let Some(prior) = incoming.get(&b) {
-            if prior != &path {
+            if *prior != count {
                 return Ok(false);
             }
             continue;
         }
-        incoming.insert(b, path.clone());
+        incoming.insert(b, count);
         if b == fragment.success {
             continue;
         }
-        let block = &mut body.blocks[b];
-        if !control(&block.terminator) {
+        if !control(&body.blocks[b].terminator) {
             return Ok(false);
         }
-        for op in &block.instructions {
-            budget.spend(1, 0)?;
-            if let Op::Poll { pc } = *op {
-                path.push(pc);
-            } else if !total(op) {
-                return Ok(false);
+        for op in mem::take(&mut body.blocks[b].instructions) {
+            budget.spend(1, 96 + mem::size_of::<Op>())?;
+            let node = Values::instruction(&op, body, budget)?;
+            // A delayed store may alias any subsequent load. Only
+            // independent scalar calculations may cross such effects.
+            // A poll alone cannot change heap contents or local roots.
+            if !total(&op)
+                || effect
+                    && !matches!(
+                        op,
+                        Op::Copy { .. } | Op::Constant { .. } | Op::Numeric { .. }
+                    )
+                || depends(&node, &deferred)
+            {
+                if count != commit.len() {
+                    return Ok(false);
+                }
+                effect |= !matches!(op, Op::Poll { .. });
+                deferred.extend(node.writes.into_iter().map(|(dst, _)| dst));
+                commit.push(op);
+                count += 1;
+            } else {
+                body.blocks[b].instructions.push(op);
             }
         }
-        block
-            .instructions
-            .retain(|op| !matches!(op, Op::Poll { .. }));
+        let block = &body.blocks[b];
+        if depends(&Values::terminator(&block.terminator), &deferred) {
+            return Ok(false);
+        }
         for to in block.terminator.successors() {
-            budget.spend(path.len() + 1, path.len() * 8 + 32)?;
-            todo.push((to, path.clone()));
+            if let Some(join) = body.blocks[to].parameters.get(&body.ssa.joins) {
+                let mut inputs = join.inputs(b as u32).ok_or_else(exhausted)?;
+                budget.spend(inputs.len(), 0)?;
+                if inputs.any(|(_, src)| deferred.contains(&src)) {
+                    return Ok(false);
+                }
+            }
+            budget.spend(1, 32)?;
+            todo.push((to, count, effect));
         }
     }
-    let path = incoming.remove(&fragment.success).ok_or_else(exhausted)?;
+    if incoming.get(&fragment.success) != Some(&commit.len()) {
+        return Ok(false);
+    }
     body.blocks[fragment.success]
         .instructions
-        .splice(0..0, path.into_iter().map(|pc| Op::Poll { pc }));
+        .splice(0..0, commit);
     Ok(true)
 }
 
@@ -285,7 +326,7 @@ impl Expander<'_> {
         let cost = self.costs[site.target];
         self.budget.spend(cost.steps, cost.bytes)?;
         let mut region = child.clone();
-        let blocks = reduce(&mut region, self.total, self.budget)?;
+        let blocks = reduce(&mut region, self.costs, self.budget)?;
         if blocks.is_empty() {
             return Ok(false);
         }
@@ -324,16 +365,15 @@ impl Expander<'_> {
         finish(body, range.start, self.budget)
     }
 
-    /// Partial inlining pays for itself only when it exposes a fresh
-    /// identity to scalar replacement. The caller keeps an ordinary
-    /// call with the same evaluated arguments for all other paths.
+    /// A residual call can either hide a fresh identity from scalar
+    /// replacement or force a physical frame even on non-recursive paths.
     pub(super) fn guarded(
         &mut self,
         body: &mut JitBody,
         growth: &mut usize,
         skipped: &BTreeSet<usize>,
     ) -> Result<(), Error> {
-        if self.depth == 0 || !escape::has_candidates(body) {
+        if self.depth == 0 {
             return Ok(());
         }
         let mut fresh = BTreeSet::new();
@@ -362,11 +402,15 @@ impl Expander<'_> {
             if let Op::Direct(site) = op
                 && !skipped.contains(&site.pc)
                 && body.ssa.working.scope(site.pc).is_none()
-                && site
-                    .args
-                    .deferred_roots(&body.ssa.operands)
-                    .iter()
-                    .any(|r| fresh.contains(r))
+                && (self
+                    .costs
+                    .get(site.target)
+                    .is_some_and(|cost| cost.reaches_cycle)
+                    || site
+                        .args
+                        .deferred_roots(&body.ssa.operands)
+                        .iter()
+                        .any(|r| fresh.contains(r)))
             {
                 sites.push(site.clone());
             }

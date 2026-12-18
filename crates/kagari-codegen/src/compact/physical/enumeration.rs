@@ -308,6 +308,17 @@ pub fn emit<B: Memory>(
                 );
             }
             let word = b.root(receiver)?;
+            // A direct application has exactly one object variant.
+            // Every other case is its complete canonical empty word.
+            // Only an ordinal request needs to decode both carriers.
+            if let (TagStorage::Direct(object), Some(case)) = (storage, expected) {
+                let matches = if case == object {
+                    pointer(b, word)
+                } else {
+                    cmp(b, Comparison::Eq, word, prefix(case))
+                };
+                return b.define(dst, ValueType::Bool, matches);
+            }
             let value = tag(b, word, storage);
             return read_tag(b, dst, value, expected);
         }

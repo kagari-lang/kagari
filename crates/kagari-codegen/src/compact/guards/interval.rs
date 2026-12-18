@@ -1,6 +1,7 @@
 //! Mathematical bounds on successful integer operations. i128 covers
 //! both 64-bit domains independently. A large unsigned product can still
 //! exceed the analysis domain and leaves its original check intact.
+use super::OverflowCheck;
 use kagari_types::{
     arithmetic::{
         IntegerBinaryOp::{self, Add, Div, Mul, Rem, Sub},
@@ -80,6 +81,25 @@ impl Interval {
             }
             Div | Rem => return None,
         })
+    }
+
+    /// Over a single nonnegative word or a single strictly negative
+    /// word of mathematical results, only the opposite signed half can
+    /// overflow. Exclude zero on the negative side and all second wraps.
+    pub(super) fn overflow(self, domain: Self) -> OverflowCheck {
+        if self.inside(domain) {
+            return OverflowCheck::Fits;
+        }
+        if domain.lo < 0 && self.lo <= self.hi {
+            let modulus = domain.hi - domain.lo + 1;
+            if self.lo >= 0 && self.hi < modulus {
+                return OverflowCheck::RejectNegative;
+            }
+            if self.hi < 0 && self.lo >= -modulus {
+                return OverflowCheck::RejectNonnegative;
+            }
+        }
+        OverflowCheck::Full
     }
 
     /// Wrapping can make either endpoint reachable. A checked exit

@@ -68,6 +68,8 @@ pub struct Dominance {
     pub order: Vec<usize>,
     parent: Vec<usize>,
     interval: Vec<(usize, usize)>,
+    pub(super) loops: Vec<(usize, BTreeSet<usize>)>,
+    pub(super) repeated: BTreeSet<usize>,
 }
 
 impl Dominance {
@@ -166,7 +168,58 @@ impl Dominance {
             order,
             parent,
             interval,
+            loops: Vec::new(),
+            repeated: BTreeSet::new(),
         })
+    }
+
+    /// Collect all latches of each natural loop. An irreducible
+    /// edge alone establishes neither membership nor preference.
+    fn find_loops(
+        &mut self,
+        body: &JitBody,
+        guards: &mut Guards,
+        budget: &mut Budget,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        if !body.has_loop() {
+            return Ok(());
+        }
+        let mut todo = Vec::new();
+        for &head in &self.order {
+            check_cancel(cancel)?;
+            budget.spend(
+                self.predecessors[head].len(),
+                self.predecessors[head].len() * 8,
+            )?;
+            todo.extend(self.predecessors[head].iter().filter_map(|&p| {
+                (p != BlockParams::ENTRY && self.dominates(head, p as usize)).then_some(p as usize)
+            }));
+            if todo.is_empty() {
+                continue;
+            }
+            budget.spend(1, 192)?;
+            let mut members = BTreeSet::from([head]);
+            while let Some(id) = todo.pop() {
+                check_cancel(cancel)?;
+                if members.insert(id) {
+                    let preds = &self.predecessors[id];
+                    budget.spend(preds.len() + 1, 192 + preds.len() * 8)?;
+                    todo.extend(preds.iter().map(|&p| p as usize));
+                }
+            }
+            for &id in &members {
+                self.repeated.insert(id);
+                if let ScalarTerminator::Branch { yes, no, .. } = body.blocks[id].terminator
+                    && members.contains(&yes)
+                    && !members.contains(&no)
+                {
+                    guards.prefer_fallthrough(id);
+                }
+            }
+            self.loops.push((head, members));
+        }
+        Ok(())
     }
 }
 
@@ -195,13 +248,15 @@ impl Analysis {
         if !body.refs.is_empty() || !body.ssa.working.roots.is_empty() {
             facts.liveness(body, &values, budget, cancel)?;
         }
-        facts.guards = Arc::new(Guards::analyze(
-            body,
-            &facts.dominance.order,
-            &values,
-            budget,
-            cancel,
-        )?);
+        let mut guards = Guards::analyze(body, &facts.dominance.order, &values, budget, cancel)?;
+        if let Err(e) = facts
+            .dominance
+            .find_loops(body, &mut guards, budget, cancel)
+            && !e.is_unsupported()
+        {
+            return Err(e);
+        }
+        facts.guards = Arc::new(guards);
         Ok(facts)
     }
 

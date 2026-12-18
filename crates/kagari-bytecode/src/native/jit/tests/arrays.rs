@@ -19,12 +19,16 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
             text.clone(),
             Ty::builtin(I32),
             Ty::builtin(Bool),
+            Ty::builtin(I32),
+            Ty::builtin(I32),
+            Ty::builtin(I32),
+            Ty::builtin(I32),
         ],
         text.clone(),
     );
     body.refs = vec![SlotType::Value(array); 8];
     body.refs[1] = SlotType::Value(text);
-    body.scalars = [I32, Bool, U64, U64]
+    body.scalars = [I32, Bool, I32, I32, I32, I32, U64, U64]
         .map(|ty| SlotType::Value(Ty::builtin(ty)))
         .into();
     fixture.0.modules[1].constants.push(TypedConstant {
@@ -40,13 +44,13 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     }
     // Capture the count by value and overwrite its source. The second
     // count has identical low 16 bits but cannot use the narrow proof.
-    body.emit(Opcode::LoadImmI, Operands::Imm { dst: 2, imm: 1 });
-    body.emit(Opcode::MoveScalar, Operands::Ab { a: 3, b: 2 });
-    body.emit(Opcode::LoadConst, Operands::Index { reg: 2, index: 0 });
+    body.emit(Opcode::LoadImmI, Operands::Imm { dst: 6, imm: 1 });
+    body.emit(Opcode::MoveScalar, Operands::Ab { a: 7, b: 6 });
+    body.emit(Opcode::LoadConst, Operands::Index { reg: 6, index: 0 });
     let first_pc = body.words.len();
-    body.emit(Opcode::ArrayRepeatRef, Operands::Abc { a: 3, b: 1, c: 3 });
+    body.emit(Opcode::ArrayRepeatRef, Operands::Abc { a: 3, b: 1, c: 7 });
     let second_pc = body.words.len();
-    body.emit(Opcode::ArrayRepeatRef, Operands::Abc { a: 4, b: 1, c: 2 });
+    body.emit(Opcode::ArrayRepeatRef, Operands::Abc { a: 4, b: 1, c: 6 });
     body.emit(Opcode::MoveRef, Operands::Ab { a: 5, b: 4 });
     body.emit(Opcode::ArrayGetRef, Operands::Abc { a: 5, b: 0, c: 1 });
     body.emit(Opcode::MoveRef, Operands::Ab { a: 5, b: 3 });
@@ -60,8 +64,11 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
             count: 1,
         },
     );
-    for a in [0, 2, 5, 6, 3, 0] {
-        body.emit(Opcode::ArrayGetRef, Operands::Abc { a, b: 0, c: 1 });
+    // The first length-one check forces s0 to zero. Reuse it for
+    // r2, then use independent indices to test the exact lengths.
+    // The final r0 can be empty even with a known zero index.
+    for (a, b) in [(0, 0), (2, 0), (2, 2), (5, 3), (6, 4), (3, 5), (0, 0)] {
+        body.emit(Opcode::ArrayGetRef, Operands::Abc { a, b, c: 1 });
     }
     body.emit(
         Opcode::JumpIfTrue,
@@ -122,14 +129,14 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
         JitInstruction::ArrayRepeat {
             pc: first,
             dst: repeated,
-            value: JitSlot::Root(3),
+            value: JitSlot::Root(7),
             count: short_count,
             ..
         },
         JitInstruction::ArrayRepeat {
             pc: second,
             dst: long,
-            value: JitSlot::Root(3),
+            value: JitSlot::Root(7),
             count: long_count,
             ..
         },
@@ -161,13 +168,13 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
             .iter()
             .all(|op| matches!(op, JitInstruction::Array { .. }))
     );
-    assert_eq!((body.param_count, body.ref_count), (2, 2));
-    assert_eq!([2, initial].map(home), [Home::Root(0); 2]);
-    assert_ne!(initial, 2);
+    assert_eq!((body.param_count, body.ref_count), (6, 2));
+    assert_eq!([6, initial].map(home), [Home::Root(0); 2]);
+    assert_ne!(initial, 6);
     assert_eq!([fixed, old, empty].map(home), [2, 6, 7].map(Home::Root));
 
     // The first count was copied before the second replaced its home.
-    assert_eq!([one, saved, large].map(home), [2, 3, 2].map(Home::Scalar));
+    assert_eq!([one, saved, large].map(home), [6, 7, 6].map(Home::Scalar));
     assert_ne!(one, large);
     assert_eq!((src, short_count, long_count), (one, saved, large));
     assert_eq!((first, second), (first_pc, second_pc));
@@ -181,11 +188,11 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     assert_eq!(pc, code[ordinal].start_pc);
     assert_eq!([array, part, text].map(home), [6, 1, 1].map(Home::Root));
     assert_ne!(array, old);
-    assert_ne!(part, 3);
-    assert!(![3, part].contains(&text));
-    assert_eq!(body.ssa.operands.as_ref(), [3, 3, part]);
-    assert_eq!(first_args.root_values(&body.ssa.operands), [3]);
-    assert_eq!(fixed_args.root_values(&body.ssa.operands), [3]);
+    assert_ne!(part, 7);
+    assert!(![7, part].contains(&text));
+    assert_eq!(body.ssa.operands.as_ref(), [7, 7, part]);
+    assert_eq!(first_args.root_values(&body.ssa.operands), [7]);
+    assert_eq!(fixed_args.root_values(&body.ssa.operands), [7]);
     assert_eq!(args.root_values(&body.ssa.operands), [part]);
     for (first, inputs) in [first_args, fixed_args, args].into_iter().enumerate() {
         assert_eq!(
@@ -229,6 +236,7 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     let [
         (before, ArrayBounds::Dynamic, _),
         (original, ArrayBounds::Exact(1), _),
+        (known, ArrayBounds::InRange, _),
         (constant, ArrayBounds::Exact(1), _),
         (after, ArrayBounds::Exact(1), _),
         (temporary, ArrayBounds::Exact(1), _),
@@ -239,8 +247,8 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
         panic!("unexpected array reads {uses:?}")
     };
     assert_eq!(
-        (before, original, constant, after, temporary),
-        (wide, initial, fixed, short, array)
+        (before, original, known, constant, after, temporary),
+        (wide, initial, fixed, fixed, short, array)
     );
     assert_ne!(last, text);
     assert!(

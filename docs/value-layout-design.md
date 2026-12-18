@@ -31,6 +31,12 @@ isolates the cost of crossing a VM frame from constructing a value in
 place. Preserve the same physical layout and root requirements at every
 use. Compare the original multiword, P0-2 single-word and P0-5 A+
 controls. Keep native transport eligibility independent of VM placement.
+[P0-R3](native-execution-architecture-design.md#p0-r3-shared-native-optimization)
+carries the selected ordinal and the active scalar's interval across
+feasible SSA edges. A grouped ordinal is a logical component. A direct
+one-word enum tests the unique object carrier or the complete canonical
+empty word only at physical lowering. A payload, a null vacancy and
+an ordinal remain distinct.
 
 ## Goal and motivating example
 

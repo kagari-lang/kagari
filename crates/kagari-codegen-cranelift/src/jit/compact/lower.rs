@@ -34,6 +34,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::{
         graph::Polls,
+        guards::BranchChange,
         physical::{
             access,
             call::{self as handoff, Environment},
@@ -543,6 +544,18 @@ impl<'a> BodyLowering<'a> {
             ScalarTerminator::Branch { condition, yes, no } => {
                 let (yes, no) = (self.edge(from, yes)?, self.edge(from, no)?);
                 let condition = self.condition(condition)?;
+                let (condition, yes, no) =
+                    self.plan
+                        .summary
+                        .guards
+                        .branch(from, condition, yes, no, |test, change| match change {
+                            BranchChange::Constant(value) => {
+                                self.builder.ins().iconst(types::I8, i64::from(value))
+                            }
+                            BranchChange::Invert => {
+                                self.builder.ins().icmp_imm_u(IntCC::Equal, test, 0)
+                            }
+                        });
                 Edge::branch(&mut self.builder, condition, &yes, &no);
             }
             ScalarTerminator::Switch {

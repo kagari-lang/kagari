@@ -401,6 +401,7 @@ fn a_recursive_exit_materializes_only_the_visits_that_cannot_expand() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
     let recursive = record_pc(&product, "walk", Opcode::CallDirect);
+    let increment = record_pc(&product, "walk", Opcode::AddI32Imm);
     let limits = scratch_for(&product, &["traverse", "walk", "walk"]);
     let program = link_jit(product, &cancel);
     let walk = program.bind::<(i32,), ()>("traverse").unwrap();
@@ -415,7 +416,9 @@ fn a_recursive_exit_materializes_only_the_visits_that_cannot_expand() {
     assert_eq!(actor.call(inspect, ()).unwrap(), 29);
     let before = actor.jit_entries();
     actor.call(walk, (1,)).unwrap();
-    assert_eq!(actor.jit_entries() - before, counted_entries(1, 3));
+    // The outer visit takes the residual call. The terminating visit
+    // commits its increment in the caller after admission and polling.
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 2));
     assert_eq!(actor.call(inspect, ()).unwrap(), 41);
 
     // Both materialized visits increment. Neither resumes after the denied child.
@@ -433,6 +436,17 @@ fn a_recursive_exit_materializes_only_the_visits_that_cannot_expand() {
     let mut roomy = program.runtime(RuntimeLimits::default());
     roomy.call(walk, (2,)).unwrap();
     assert_eq!(roomy.call(inspect, ()).unwrap(), 40);
+
+    // The terminating visit traps after the outer write. Neither the
+    // uncommitted increment nor the post-call update may run on unwind.
+    let set = program.bind::<(i32, i32), i32>("write_read").unwrap();
+    assert_eq!(roomy.call(set, (i32::MAX - 1, 1)).unwrap(), i32::MAX - 1);
+    let error = roomy.call(walk, (1,)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    let at = error.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("walk"));
+    assert_eq!(at.word_pc(), increment);
+    assert_eq!(roomy.call(inspect, ()).unwrap(), i32::MAX);
 }
 
 #[test]
@@ -1229,5 +1243,53 @@ fn repeated_region_precedes_equal_cost_callbacks_on_either_exit() {
             &SOURCE[span.start as usize..span.end as usize],
             "value + bonus"
         );
+    }
+}
+
+#[test]
+fn escaping_factories_do_not_displace_an_independent_loop() {
+    let cancel = CancellationToken::default();
+    for count in [1, 129] {
+        let source = format!(
+            "use core::cmp::PartialOrd;
+             struct Row {{ val a: i32, val b: i32 }}
+             struct View {{ var row: Row }}
+             static val VIEW: View = View {{ row: Row {{ a: 0, b: 0 }} }};
+             fn step(x: i32) -> i32 {{ x + 1 }}
+             fn make(x: i32) -> Row {{ Row {{ a: step(step(x)), b: step(x) }} }}
+             pub fn run(n: i32) -> i32 {{
+                 if n < 0 {{
+                     val v = VIEW;
+                     {}
+                     return v.row.b;
+                 }}
+                 var i = 0;
+                 var total = 0;
+                 while i < n {{
+                     total += step(i);
+                     i += 1;
+                 }}
+                 total
+             }}",
+            "v.row = make(v.row.a);\n".repeat(count),
+        );
+        let product = compile("memory:///factories.kgr", &source, &cancel);
+        let image = jit::project_image(&product, &cancel).unwrap();
+        let graph =
+            Graph::optimized(&image, Default::default(), Binding::Current, &cancel).unwrap();
+        let run = graph.bodies()[function_ref(&product, "run").index()]
+            .as_ref()
+            .unwrap();
+        let scopes = &run.ssa.working.scopes;
+        assert_eq!(scopes.len(), 1, "factory count {count}");
+        assert_eq!(scopes[0].target, function_ref(&product, "step").index());
+        let program = link_jit(product, &cancel);
+        let mut actor = program.runtime(Default::default());
+        let run = program.bind::<(i32,), i32>("run").unwrap();
+        assert_eq!(actor.call(run, (9,)).unwrap(), 45);
+        let before = actor.jit_entries();
+        assert_eq!(actor.call(run, (9,)).unwrap(), 45);
+        assert_eq!(actor.jit_entries() - before, 1);
+        assert_eq!(actor.call(run, (-1,)).unwrap(), 2 * count as i32 - 1);
     }
 }

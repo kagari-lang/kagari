@@ -8,7 +8,10 @@ mod transfer;
 #[cfg(test)]
 mod tests;
 
-use self::{interval::Interval, state::State};
+use self::{
+    interval::Interval,
+    state::{Merge, State},
+};
 use super::{
     check_cancel,
     graph::{self, Budget, OptConfig, flow, values::Values},
@@ -43,8 +46,28 @@ pub enum ArrayBounds {
 #[derive(Clone, Default)]
 pub struct Guards {
     accesses: BTreeMap<usize, ArrayBounds>,
-    arithmetic: BTreeMap<usize, bool>,
+    arithmetic: BTreeMap<usize, OverflowCheck>,
     selected: BTreeMap<usize, bool>,
+    branches: BTreeMap<usize, BranchChange>,
+}
+
+/// Physical test after range analysis and loop layout. Keep the
+/// projected CFG and its edge arguments intact for both translators.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BranchChange {
+    Constant(bool),
+    Invert,
+}
+
+/// How to detect overflow in the result at the operation's declared
+/// width. A sign test still reports a checked fault at the original PC.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
+pub(super) enum OverflowCheck {
+    #[default]
+    Full,
+    Fits,
+    RejectNegative,
+    RejectNonnegative,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,6 +78,27 @@ enum Tag {
 }
 
 impl Guards {
+    pub(super) fn prefer_fallthrough(&mut self, block: usize) {
+        self.branches.entry(block).or_insert(BranchChange::Invert);
+    }
+
+    /// Jump to a loop exit when possible. Swap both complete edge
+    /// argument lists with the negation, never just the destinations.
+    pub fn branch<T, E>(
+        &self,
+        from: usize,
+        test: T,
+        yes: E,
+        no: E,
+        change: impl FnOnce(T, BranchChange) -> T,
+    ) -> (T, E, E) {
+        match self.branches.get(&from).copied() {
+            Some(BranchChange::Invert) => (change(test, BranchChange::Invert), no, yes),
+            Some(op) => (change(test, op), yes, no),
+            None => (test, yes, no),
+        }
+    }
+
     pub fn bounds(&self, pc: usize) -> ArrayBounds {
         self.accesses
             .get(&pc)
@@ -67,7 +111,11 @@ impl Guards {
     }
 
     pub fn fits(&self, pc: usize) -> bool {
-        self.arithmetic.get(&pc) == Some(&true)
+        self.overflow(pc) == OverflowCheck::Fits
+    }
+
+    pub(super) fn overflow(&self, pc: usize) -> OverflowCheck {
+        self.arithmetic.get(&pc).copied().unwrap_or_default()
     }
 
     pub fn selected(&self, pc: usize) -> bool {
@@ -81,11 +129,15 @@ impl Guards {
             .or_insert(ok);
     }
 
-    fn checked(&mut self, pc: usize, ok: bool) {
+    fn checked(&mut self, pc: usize, check: OverflowCheck) {
         self.arithmetic
             .entry(pc)
-            .and_modify(|fits| *fits &= ok)
-            .or_insert(ok);
+            .and_modify(|prior| {
+                if *prior != check {
+                    *prior = OverflowCheck::Full;
+                }
+            })
+            .or_insert(check);
     }
 
     fn access(&mut self, pc: usize, bounds: ArrayBounds) {
@@ -249,7 +301,7 @@ impl<'a> Solver<'a> {
         for (r, &id) in order.iter().enumerate() {
             rank[id] = r;
         }
-        let mut widened = false;
+        let mut widening = vec![false; n];
         incoming[0] = Some(State::new(budget.edge_facts));
         let mut queue = VecDeque::from([0usize]);
         let mut queued = vec![false; n];
@@ -266,12 +318,20 @@ impl<'a> Solver<'a> {
                 if to == 0 {
                     continue;
                 }
-                let edge = solver.edge(&state, id, arm, to, budget)?;
+                let Some(edge) = solver.edge(&state, id, arm, to, budget)? else {
+                    continue;
+                };
                 if let Some(current) = &mut incoming[to] {
                     current.charge(budget)?;
-                    let widen = rank[id] >= rank[to] && changes[to] >= 2;
-                    widened |= widen;
-                    if !current.join(&edge, widen) {
+                    let mode = if rank[id] >= rank[to] && changes[to] >= 2 {
+                        widening[to] = true;
+                        Merge::Widen
+                    } else if widening[to] {
+                        Merge::ForwardAfterWidening
+                    } else {
+                        Merge::Join
+                    };
+                    if !current.join(&edge, mode) {
                         continue;
                     }
                     changes[to] += 1;
@@ -284,7 +344,7 @@ impl<'a> Solver<'a> {
                 }
             }
         }
-        if widened {
+        if widening.contains(&true) {
             solver.narrow(order, &rank, &mut incoming, budget, cancel)?;
         }
         for (id, state) in incoming.into_iter().enumerate() {
@@ -303,7 +363,16 @@ impl<'a> Solver<'a> {
         arm: usize,
         to: usize,
         budget: &mut Budget,
-    ) -> Result<State, Error> {
+    ) -> Result<Option<State>, Error> {
+        // A later incoming or widening can reopen the other arm. Every
+        // changed entry is queued again. Publish only the final decision.
+        if let ScalarTerminator::Branch { condition, .. } = self.body.blocks[id].terminator
+            && self
+                .known(state, condition)
+                .is_some_and(|yes| yes != (arm == 0))
+        {
+            return Ok(None);
+        }
         state.charge(budget)?;
         let mut edge = state.clone();
         self.refine(&self.body.blocks[id].terminator, arm, &mut edge);
@@ -313,7 +382,7 @@ impl<'a> Solver<'a> {
                 .ok_or_else(|| Error::unsupported("missing join inputs"))?;
             edge.rename(args.map(|(dst, src)| (dst, self.id(src))), budget)?;
         }
-        Ok(edge)
+        Ok(Some(edge))
     }
 
     /// One bounded narrowing sweep. Seed every cyclic cut with its
@@ -346,17 +415,20 @@ impl<'a> Solver<'a> {
                 }
                 let input = if backward { &incoming[id] } else { &next[id] };
                 let Some(input) = input else {
-                    return Err(Error::unsupported("absent narrowing entry"));
+                    // Every incoming edge was proven infeasible.
+                    continue;
                 };
                 input.charge(budget)?;
                 let mut state = input.clone();
                 self.block(id, &mut state, false, budget, cancel)?;
                 for (arm, to) in edges() {
                     check_cancel(cancel)?;
-                    let edge = self.edge(&state, id, arm, to, budget)?;
+                    let Some(edge) = self.edge(&state, id, arm, to, budget)? else {
+                        continue;
+                    };
                     if let Some(other) = &mut next[to] {
                         other.charge(budget)?;
-                        other.join(&edge, false);
+                        other.join(&edge, Merge::Join);
                     } else {
                         next[to] = Some(edge);
                     }
@@ -388,6 +460,14 @@ impl<'a> Solver<'a> {
             check_cancel(cancel)?;
             self.transfer(op, state, record);
         }
+        if record
+            && let ScalarTerminator::Branch { condition, .. } = block.terminator
+            && let Some(truth) = self.known(state, condition)
+        {
+            self.proofs
+                .branches
+                .insert(id, BranchChange::Constant(truth));
+        }
         if let ScalarTerminator::ForLoop {
             pc,
             index,
@@ -399,9 +479,9 @@ impl<'a> Solver<'a> {
             let ty = self.loop_type(index);
             let lhs = ScalarOperand::Slot(index);
             let rhs = ScalarOperand::Immediate(step);
-            let fits = self.binary(state, next, ty, IntegerBinaryOp::Add, [lhs, rhs]);
+            let check = self.binary(state, next, ty, IntegerBinaryOp::Add, [lhs, rhs]);
             if record {
-                self.proofs.checked(pc as usize, fits);
+                self.proofs.checked(pc as usize, check);
             }
         }
         Ok(())

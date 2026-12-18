@@ -14,8 +14,9 @@ pub struct WorkingSet {
     pub roots: Vec<SlotType>,
 }
 
-/// A pure prefix can return inside the caller. Its other exit enters the
-/// original callee with the original arguments and full admission checks.
+/// A total decision can select a normal return inside the caller. Its
+/// other exit enters the original callee with full admission checks.
+/// The success block owns the bypass poll and all deferred effects.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fragment {
     pub call: usize,

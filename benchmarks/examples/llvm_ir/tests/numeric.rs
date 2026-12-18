@@ -97,6 +97,13 @@ fn integer_domains() {
         compare!(pair, "sub_word", (i16 = i16::MIN, i16 = 1) -> i16);
         compare!(pair, "sub_unsigned_word", (u16 = 0, u16 = 1) -> u16);
         compare!(pair, "mul_wide", (u64 = 1 << 63, u64 = 2) -> u64);
+        // The same one-sided range can cross the sign bit at either
+        // checked operation. Wrapping must continue at both sites.
+        for negative in [false, true] {
+            for value in [i64::MAX - 3, i64::MAX - 1, i64::MAX] {
+                compare!(pair, "signed_chain", (i64 = value, bool = negative) -> i64);
+            }
+        }
         compare!(pair, "signed_div_rem", (i64 = i64::MIN, i64 = -1, bool = true) -> i64);
         compare!(pair, "unsigned_div_rem", (u64 = u64::MAX, u64 = 3, bool = false) -> u64);
         compare!(pair, "unsigned_less", (u32 = u32::MAX, u32 = 1) -> bool);
