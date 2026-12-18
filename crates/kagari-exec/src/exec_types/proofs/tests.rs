@@ -612,6 +612,12 @@ fn recursive_growth_is_bounded_and_host_candidates_participate_in_uniqueness() {
         catalog.holds(&marker, &scalar(), &[], &cancel),
         Err(TypeTransformError::LimitExceeded)
     );
+    // Even a table that no query selects must meet the header budget.
+    growing.generic_params.resize(MAX_TYPE_NODES + 1, parameter);
+    assert!(matches!(
+        ProofCatalog::new(vec![&growing], [], [], [], &cancel),
+        Err(TypeTransformError::LimitExceeded)
+    ));
     let host = id(DefinitionKind::HostType, "proof_host");
     let member = marker
         .declaration

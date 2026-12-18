@@ -4,7 +4,7 @@ use super::{List, Map, Set, Vec, inconsistent_collection_length};
 
 use core::cmp::{Eq, PartialEq};
 
-use core::iter::{Iterable, Iterator};
+use core::iter::Iterator;
 
 use core::option::{Some, None};
 
@@ -14,8 +14,8 @@ pub fn list_content_equal<T>(left: List<T>, right: List<T>) -> bool where T: Par
     if count != right.len() {
         return false;
     }
-    val left_items = left.iter();
-    val right_items = right.iter();
+    val left_items = left.dyn_iter();
+    val right_items = right.dyn_iter();
     var index = 0u64;
     while index < count {
         val a = comparison_item(left_items);
@@ -36,8 +36,8 @@ pub fn set_content_equal<T>(left: Set<T>, right: Set<T>) -> bool where T: Eq {
     if count != right.len() {
         return false;
     }
-    val left_items = left.iter();
-    val right_items = right.iter();
+    val left_items = left.dyn_iter();
+    val right_items = right.dyn_iter();
     unordered_content_equal(left_items, right_items, count, |a, b| a == b)
 }
 
@@ -47,8 +47,8 @@ pub fn map_content_equal<K, V>(left: Map<K, V>, right: Map<K, V>) -> bool where 
     if count != right.len() {
         return false;
     }
-    val left_items = left.iter();
-    val right_items = right.iter();
+    val left_items = left.dyn_iter();
+    val right_items = right.dyn_iter();
     unordered_content_equal(
         left_items,
         right_items,

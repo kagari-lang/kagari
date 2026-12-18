@@ -14,7 +14,7 @@ use alloc::string::{String, StringBuilder};
 
 use core::cmp::{Ord, Ordering};
 
-use core::iter::{Iterable, Iterator};
+use core::iter::Iterator;
 
 use core::option::Some;
 
@@ -37,7 +37,7 @@ pub trait ListExt<T> {
 impl<T> ListExt<T> for List<T> {
     fn sorted_by(self, compare: fn(T, T) -> Ordering) -> List<T> {
         val copy: Vec<T> = Vec::new();
-        val cursor = self.iter();
+        val cursor = self.dyn_iter();
         while val Some(item) = cursor.next() {
             copy.push(item);
         }

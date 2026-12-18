@@ -334,12 +334,18 @@ impl ProofCatalog<'_> {
             let mut applications = vec![];
             'candidate: for implementation in self.implementations.iter() {
                 budget.step(depth)?;
+                let implemented = implementation
+                    .interface()
+                    .ok_or(TypeTransformError::InvalidContract)?;
+                // Admission validated every header. Avoid walking the full
+                // query receiver for each table of an unrelated trait.
+                if implemented.declaration != interface.declaration {
+                    continue;
+                }
                 let pattern = ImplementationPattern {
                     parameters: &implementation.generic_params,
                     receiver: &implementation.for_type,
-                    interface: implementation
-                        .interface()
-                        .ok_or(TypeTransformError::InvalidContract)?,
+                    interface: implemented,
                 };
                 let Some(substitution) = match_header(pattern, interface, receiver, budget.cancel)?
                 else {

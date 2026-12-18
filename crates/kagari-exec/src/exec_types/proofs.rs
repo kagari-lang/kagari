@@ -34,7 +34,7 @@ use kagari_base::{
 };
 use kagari_types::ty::{
     GenericBound, GenericParam, NominalTy, Ty, TyKind, inheritance,
-    substitution::{TypeSubstitution, TypeTransformError},
+    substitution::{MAX_TYPE_NODES, TypeSubstitution, TypeTransformError},
 };
 use std::{
     cell::Cell,
@@ -168,6 +168,9 @@ impl<'a> ProgramProofs<'a> {
             preparation_tests::record(cancel);
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
 
+            if implementation.generic_params.len() > MAX_TYPE_NODES {
+                return Err(TypeTransformError::LimitExceeded);
+            }
             validate_reference_shape(implementation, cancel)?;
             if let Some(declaration) = implementation.key.authored() {
                 for method in &implementation.methods {

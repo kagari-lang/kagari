@@ -6,43 +6,43 @@ use alloc::string::{String, StringBuilder};
 
 use core::fmt::Debug;
 
-use core::iter::{Iterable, Iterator};
+use core::iter::Iterator;
 
 use core::option::Some;
 
 impl<T: Debug> Debug for List<T> {
     fn debug(self) -> String {
-        debug_items(self.iter(), "[", "]")
+        debug_items(self.dyn_iter(), "[", "]")
     }
 }
 
 impl<T: Debug> Debug for MutableList<T> {
     fn debug(self) -> String {
-        debug_items(self.iter(), "[", "]")
+        debug_items(self.dyn_iter(), "[", "]")
     }
 }
 
 impl<T: Debug> Debug for Set<T> {
     fn debug(self) -> String {
-        debug_items(self.iter(), "Set(", ")")
+        debug_items(self.dyn_iter(), "Set(", ")")
     }
 }
 
 impl<T: Debug> Debug for MutableSet<T> {
     fn debug(self) -> String {
-        debug_items(self.iter(), "Set(", ")")
+        debug_items(self.dyn_iter(), "Set(", ")")
     }
 }
 
 impl<K: Debug, V: Debug> Debug for Map<K, V> {
     fn debug(self) -> String {
-        debug_map(self.iter())
+        debug_map(self.dyn_iter())
     }
 }
 
 impl<K: Debug, V: Debug> Debug for MutableMap<K, V> {
     fn debug(self) -> String {
-        debug_map(self.iter())
+        debug_map(self.dyn_iter())
     }
 }
 

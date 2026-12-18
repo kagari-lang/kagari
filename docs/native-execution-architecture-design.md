@@ -10987,6 +10987,61 @@ body and correctly failed installation comparison. Fixture and image
 checks, structure, formatting, workspace Clippy and diff checks passed.
 Full suites remain in CI.
 
+**Checkpoint 5, cost review.** The first paired screen on `f366d158a`
+against R4 took 495.77 s including setup and the retained controls.
+The VM and JIT ratios were 0.998 and 1.000 with no trigger. Two
+narrow controls exposed redundant work. With two independent List
+implementations, 1,000 three-item comparisons published 3,016 frames
+instead of 1,016. Each already-erased operand passed through a new
+Iterable method before calling the dynamic slot. Use the declared
+slot directly in Std operations taking those views. Preserve generic
+calls and their actual selected implementations.
+
+Eight filter/map pairs also grew stripped verification from about
+27 to 58 ms. A stack sample found repeated shape walks under header
+matching, including a full walk of the nested cursor for tables of
+unrelated traits. [Rust 1.90](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_middle/src/ty/trait_def.rs#L118-L153)
+enumerates implementations per trait and narrows non-blanket candidates
+by receiver. Keep Kagari's scoped, budgeted scan. Reject unrelated
+trait identities before recursive header matching. Validate all
+tables at admission, including parameter counts, retain cancellation
+and charge each entry. Every candidate of the requested trait still
+needs full matching, bound and output checks, including blankets.
+The same locked release reader with only the proof edit and the same
+Std dependencies read each `f366d158a` product 13 times in memory per
+process. In A/B then B/A order, the two depth-eight medians fell from
+57.60 and 57.75 ms to 38.54 and 38.56 ms. Depth one fell from about
+21.9 to 21.3 ms. Scope-local verification of the additional projected
+fields and nested bounds still costs time. Loading the old product
+under the changed Std correctly failed the dependency check.
+
+The [Std comparison](../library/std/std/collections/comparison.kgr)
+now publishes 1,016 frames with 2,000 dynamic calls. The two process
+medians changed from 645 and 643 µs to 541 and 540 µs per thousand
+comparisons on the R4 host, close to the original 543 and 543 µs.
+The same change covers view formatting and sorted copies. Generic
+traversal of an erased view retains one ordinary forwarding body per
+opening. An unresolved nested dispatch needs a frame under the
+[current expansion rules](../crates/kagari-codegen/src/compact/graph/inline.rs).
+Do not encode a redirect for that type or bypass call selection.
+
+The 19 executable proof cases include a table over the header limit
+without any consuming query. Eight Std cases, the offline image client
+and three stripped composition cases covered comparator order, debug
+callbacks, sorting, alias changes, GC and retained cursors. Rebuilt
+the three affected Std images and checked the result. Structure,
+format, workspace Clippy and diff checks passed. CI covers full suites.
+
+**Checkpoint 6, generic storage.** A source probe declared
+`Open<C: Iterable>` with a field or variant containing `C::Iter`. Constructing
+it inside a function taking `C: Iterable<Item = i32>` produced E0218
+or E0204 for the same projected output. Even with identical bounds
+the variant failed MIR preparation with InvalidPublicAbi. Use the
+[associated type identity](spec/traits.md#ordinary-associated-types)
+for the symbolic comparison, retaining the evidence on each applied
+trait. Check enum payloads with the same local and linked authority as
+fields, including rejection of substituted payloads of the wrong type.
+
 **Reason for the initial protocol change.** The former inherent [Vec method](../library/std/std/collections/sequence/vec.kgr)
 returned `VecIter<T>`. A `for` over the same Vec obtained the interface
 declared by [Core](../library/core/core/iter.kgr). Even an explicit

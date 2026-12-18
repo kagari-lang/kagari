@@ -494,9 +494,12 @@ follow in execution order.
    private iterable. Linked verification checks projected fields and
    distinguishes existing views from fixed bound targets. Retained
    construction proofs now survive removal of the last erasure site.
-   Both map pair shapes cross adoption and GC in both directions. Recheck
-   surviving VL2 calls with inlining off, including `Option<(K, V)>` on
-   HashMap pulls, then run paired acceptance and independent review.
+   Both map pair shapes cross adoption and GC in both directions,
+   including surviving VL2 calls with expansion disabled. Std operations
+   on applied views now call their slot directly. Linked proofs prune
+   unrelated traits before walking nested cursors. Close the remaining
+   symbolic and enum storage checks for `C::Iter`, then recheck paired
+   acceptance and review the complete migration independently.
 4. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
