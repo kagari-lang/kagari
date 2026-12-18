@@ -28,6 +28,8 @@ def options(action, argv):
     parser = argparse.ArgumentParser(prog=f"bench.py {action} awfy", allow_abbrev=False)
     parser.add_argument("--baseline", required=action == "accept", type=directory, metavar="NAME",
                         help="name saved by quick awfy --save")
+    parser.add_argument("--compare-producers", action="store_true",
+                        help="compare the same inputs compiled by different workers")
     parser.set_defaults(save=None, references=None, only=None, engines="vm,jit")
     if action == "quick":
         parser.add_argument("--save", type=directory, metavar="NAME",
@@ -38,6 +40,8 @@ def options(action, argv):
         parser.add_argument("--only", help="comma-separated cases")
         parser.add_argument("--engines", choices=("vm", "jit", "vm,jit"), default="vm,jit")
     flags = parser.parse_args(argv)
+    if flags.compare_producers and not flags.baseline:
+        parser.error("--compare-producers requires --baseline")
     runs, warmups, samples = SAMPLING[action]
     args, cases = awfy.options("run", ["--full", "--engines", flags.engines, "--runs", str(runs),
                                       "--warmups", str(warmups), "--samples", str(samples),
@@ -98,11 +102,18 @@ def load(path, current):
         raise ValueError(f"invalid AWFY freeze {path}") from error
 
 
-def same_inputs(cases, left, right):
+def compare_inputs(cases, before, candidate, *, producers=False):
+    """Always require the frozen inputs and each producer's own stripped product."""
+    changed = []
     for case in cases:
         name = case["name"]
-        for key in ("input_sha256", "artifact_sha256"):
-            require(left[name][key] == right[name][key], f"{name} differs in {key}")
+        left, right = before["cache"][name], candidate["cache"][name]
+        require(left["input_sha256"] == right["input_sha256"], f"{name} differs in input_sha256")
+        if left["artifact_sha256"] != right["artifact_sha256"]:
+            require(producers and before["binary_sha256"] != candidate["binary_sha256"],
+                    f"{name} differs in artifact_sha256")
+            changed.append(name)
+    return changed
 
 
 def investigation(report):
@@ -137,10 +148,13 @@ def measure(out, meta, args, workers, previous, controls, deadline):
         print(f"Historical Go and HotSpot medians from {refs['timestamp_utc']} (unpaired)")
     if previous:
         saved, _ = previous
-        same_inputs(cases, saved["B"]["cache"], meta["B"]["cache"])
         if "A" in workers:
             require(meta["A"]["binary_sha256"] == saved["B"]["binary_sha256"], "changed baseline worker")
-            same_inputs(cases, meta["A"]["cache"], meta["B"]["cache"])
+            compare_inputs(cases, saved["B"], meta["A"])
+        changed = compare_inputs(cases, saved["B"], meta["B"], producers=meta["compare_producers"])
+        if meta["compare_producers"]:
+            meta["changed_artifacts"] = changed
+            print(f"Checked producer comparison. Different artifacts for {changed}", flush=True)
     meta["precompile_wall_seconds"] = time.monotonic() - start
     start = time.monotonic()
     records = awfy_pair.collect(out, cases, dict.fromkeys(workers, args), workers, artifacts, deadline=deadline)
@@ -187,7 +201,8 @@ def main(action, argv):
     driver["workload_sha256"] = digest_inputs(Path("benchmarks") / name for name in (
         "src/awfy.rs", "src/artifact.rs", "src/main.rs", "src/comparison.rs", "suites/awfy/cases.csv",
         "tools/awfy.py", "tools/awfy_pair.py", "tools/awfy_results.py"))
-    meta = dict(action=action, driver=driver, cases=cases, settings=vars(args), budget_seconds=BUDGET[action])
+    meta = dict(action=action, driver=driver, cases=cases, settings=vars(args), budget_seconds=BUDGET[action],
+                compare_producers=flags.compare_producers)
     saved = flags.save
     if saved:
         require(not saved.exists(), f"baseline already exists at {saved}")

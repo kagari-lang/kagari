@@ -65,6 +65,14 @@ process samples, ratios, controls and follow-up cases, and the worker
 logs for raw evidence. These names are separate from the VM-only
 historical snapshots below.
 
+For a compiler or foundation change that can alter stripped bytecode, add
+`--compare-producers` to the command with `--baseline`. The driver still
+requires identical sources, cases, policies and harness. Each binary
+uses its own checked artifact cache. A live baseline must reproduce
+the saved hashes. The report lists changed artifacts in `metadata.json`.
+The ratio includes the effect of changed generated code. Omit this flag
+for a comparison that requires byte-identical products across workers.
+
 ## Exploratory runs
 
 ```sh

@@ -10737,7 +10737,7 @@ scorecards remain open.
 
 ##### NA05-C Concrete iterator types through adapters
 
-**Route B public protocol approved, 2026-12-17. Implementation pending.**
+**Route B public protocol approved, 2026-12-17. P2b active.**
 Preserve the concrete cursor until an explicit dynamic boundary. Keep
 [MC01](compiler-mir-architecture-design.md)'s ordinary interface slots,
 concrete instance collection and independent executable validation.
@@ -10749,6 +10749,85 @@ until the coordinated migration. User approved the public changes below
 the erased method `dyn_iter`, and moving `filter`/`take`/`skip`/`enumerate`
 to `IteratorExt`). Use the [NA05 sequence](#na05-execution-order) and E
 controls throughout.
+
+**Implementation checkpoints (2026-12-18).**
+
+1. Freeze the clean R4 worker at `05ab77d82` and measure surviving calls,
+   allocations and concrete demand before changing Core. Keep the bounded
+   [AWFY workflow](../benchmarks/suites/awfy/README.md#daily-workflow).
+   Explicit producer comparisons allow different stripped bytes across
+   revisions. Match all sources, cases, policies and oracles, verify
+   the frozen producer against its own digest and use each worker's
+   own products. Preserve byte identity by default.
+2. Cut over both associated outputs, selection, checked generic applications,
+   Core, Alloc, Std, custom providers, consumers and installed W2 together.
+   Check a fully bound dynamic parent with a concrete result, a generic
+   projected result and an explicitly erased cursor independently. A
+   surviving direct call must work with expansion disabled. Exercise
+   stripped installation, failure, escape, polling and retained callers.
+3. Carry both source types through lazy adapters and the current position
+   through reductions. Check short circuit, resumable sources, aliases,
+   reentry, revision checks, async suspension and GC. Measure direct,
+   dynamic and escaping cases and increasing chain depth. Keep the P0
+   expansion cap and the compiler's generic limit. Use the surviving
+   P0 controls, since separate summary substitution was retired.
+4. Recheck VM and actual native work on rebuilt products, including
+   W2 enabled and disabled, HashMap tuple returns and the bounded
+   daily and paired screen. Review the complete diff independently.
+   Leave VL3 elimination, new transports, backend changes and broad
+   performance work in their scheduled phases.
+
+The [Rust for-expression lowering](https://doc.rust-lang.org/reference/expressions/loop-expr.html#iterator-loops)
+separates the one conversion from the repeated pull. The Rust 1.90
+sources below also retain the input cursor inside each adapter.
+Kagari owns the selection in Sema and substitutes the two applications
+in ordinary method planning. Its shared cursor can be copied and resumed
+through an alias. Unlike Rust's [method exclusions](https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility),
+Kagari checks the entire interface, so adapters returning a type containing
+`Self` belong on the static extension. The installed range proof needs
+two executed roots once the conversion stops constructing a vtable.
+Compare both bodies and their transitive dependencies against the existing
+Core client. A replacement successor adding two must still yield 1 and 3
+for `1..5`, including in a stripped product.
+
+**R4 input, 2026-12-18.** The clean worker matched R4 B byte for byte.
+`quick awfy --save p2b-r4-05ab77d82` took 80.42 s plus 0.31 s setup.
+All 28 probes and oracles passed. Use the [R4 host and settings](#p0-r4-bounded-acceptance)
+and a separate locked release `kagari-bench --features jit-dump` worker
+for attribution. Compile once per input via `jit-calls compile SOURCE KBC`.
+Use `jit-calls KBC run 1000 EXPECTED` with `KAGARI_JIT_METRICS=1`, optionally
+`KAGARI_CALL_VM=1`, `KAGARI_JIT_NO_INLINE=1` or `KAGARI_NO_COUNTED_RANGES=1`.
+Use the final invocation with ordinary entry selection. Count original
+PCs independently via `drive_observed` on a checked main returning 1.
+Original PCs can stand for replaced actions in W2. Count actual allocations
+and physical calls separately.
+
+Fill a Vec with 0 through 999 using a while loop. Sum via `for`, a
+generic `C: Iterable<Item = i32>` loop or an explicitly erased cursor.
+Each checked 499500 with 1,001 VM interface pulls and one conversion.
+Repeat `.filter(|x| x >= 0).map(|x| x + 1)` before `.sum::<i32>()` and
+check 499500 + 1000 times depth. Count non-generated Compact identities
+with type arguments, all words including cold bodies and complete stripped
+bytes. These are emitted instances, not a compiler limit estimate.
+
+| Input | Instances | Words | KBC bytes | VM interface / closure calls | JIT interface helpers / objects |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Range 0 to n exclusive | 14 | 324 | 10279 | 1001 / 0 | 0 / 0 |
+| Vec | 17 | 1994 | 22777 | 1001 / 0 | 0 / 16 |
+| Generic Vec | 18 | 1998 | 23035 | 1001 / 0 | 0 / 16 |
+| Array of n ones | 11 | 202 | 9658 | 1001 / 0 | 0 / 3 |
+| Depth 1 | 41 | 2304 | 40978 | 3003 / 2000 | 2002 / 22 |
+| Depth 8 | 41 | 2430 | 41782 | 17017 / 16000 | 16016 / 64 |
+
+One observed blocker belongs to cutover. Exporting a Script
+`HashMap<i32, Cell>` cursor as `Iterator<Item = (i32, Cell)>` failed
+Compact validation with `origin file outside body module`. Direct pulls
+and two Script object types succeeded. Keep independent origin validation.
+The two-reference control uses an integer-backed key with Script Eq and
+Hash. Formatting integer keys into strings introduced an interpreted
+frame in the original JIT and cannot serve as a full-native control.
+The baseline checks passed for the AWFY driver, structure, formatting,
+workspace Clippy and diff. Full workspace and platform tests remain in CI.
 
 **Why change the protocol first.** The inherent [Vec method](../library/std/std/collections/sequence/vec.kgr)
 returns `VecIter<T>`. A `for` over the same Vec obtains the interface

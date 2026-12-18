@@ -481,10 +481,11 @@ follow in execution order.
    and request precision separately. R4 / R3 was 0.955 VM and 0.996 JIT.
    Keep the VM projection costs, surviving call and subscription gaps
    visible. The warmed retained handlers passed in both modes. The
-   independent review closed P0-R. Stop here before the separate
-   iterator protocol change.
+   independent review closed P0-R.
 3. **P2b — [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters) and W2.**
-   Measure cursor costs and generic growth first. Migrate the approved
+   The R4 worker and [cursor controls](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
+   are frozen. Compare rebuilt products with `--compare-producers`.
+   Resolve the erased map origin failure during cutover. Migrate the approved
    `Iterable::Iter`, `dyn_iter` on `List`, `Map` and `Set`, static adapters
    on `IteratorExt` and W2 together. Recheck surviving VL2 calls with
    inlining off, including `Option<(K, V)>` on HashMap pulls.

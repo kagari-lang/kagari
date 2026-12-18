@@ -79,6 +79,26 @@ class AwfyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed baseline samples"):
                 screen.load(saved, meta)
 
+    def test_only_a_different_producer_can_change_stripped_bytes_for_the_same_work(self):
+        flags, _, cases = screen.options("accept", ["--baseline", "base", "--compare-producers"])
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            screen.options("quick", ["--compare-producers"])
+        case = cases[0]
+        name = case["name"]
+
+        def worker(binary, source, artifact):
+            return {"binary_sha256": binary, "cache": {name: {"input_sha256": source, "artifact_sha256": artifact}}}
+
+        frozen = worker("A", "official", "old")
+        current = worker("B", "official", "new")
+        self.assertEqual(screen.compare_inputs([case], frozen, current, producers=flags.compare_producers), [name])
+        with self.assertRaisesRegex(ValueError, "artifact_sha256"):
+            screen.compare_inputs([case], frozen, current)
+        with self.assertRaisesRegex(ValueError, "artifact_sha256"):
+            screen.compare_inputs([case], frozen, worker("A", "official", "new"), producers=True)
+        with self.assertRaisesRegex(ValueError, "input_sha256"):
+            screen.compare_inputs([case], frozen, worker("B", "reduced", "old"), producers=True)
+
     def test_timed_out_screen_cannot_publish_a_baseline(self):
         with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()), patch.dict(os.environ, {}, clear=True):
             root = Path(tmp)
