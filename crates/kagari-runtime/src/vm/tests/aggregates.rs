@@ -163,9 +163,10 @@ fn frame_values_publish_only_the_active_edges_and_fall_back_as_a_whole() {
     let product = compile(include_str!(
         "../../../tests/fixtures/compact-frame-values.kgr"
     ));
-    let [player, enemy, exercise, score, points, large] =
-        ["player", "enemy", "exercise", "score", "points", "large"]
-            .map(|name| wire_body(&product, name));
+    let [player, enemy, exercise, score, points, large, replace] = [
+        "player", "enemy", "exercise", "score", "points", "large", "replace",
+    ]
+    .map(|name| wire_body(&product, name));
     let image = StagedProgram::link(product, &cancel).unwrap().image;
     let mut vm = Vm::dedicated(image.clone(), RuntimeLimits::default());
     let [p, e] = [player, enemy].map(|entry| {
@@ -180,8 +181,35 @@ fn frame_values_publish_only_the_active_edges_and_fall_back_as_a_whole() {
     // SAFETY: the deliberately short tail remains rooted for all attempted commits.
     let _kept = unsafe { vm.heap.root(missing_payload) }.unwrap();
     let mut visits = [0; 5];
-    let mut inspect = |heap: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, _| {
+    let replacement = image.body_index(replace).unwrap();
+    let mut checked_empty = false;
+    let mut inspect = |heap: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, op| {
         let body = image.code.body(frame.body).unwrap();
+        if frame.body == replacement
+            && op == Opcode::MakeEnum
+            && let Some(access) = body.access(frame.pc)
+            && access.case == 1
+        {
+            // Reuse a populated home, first for a managed reply and then
+            // for the actual constructor feeding a wide array store.
+            let dst = access.output.unwrap();
+            let layout = body.values.as_deref().unwrap();
+            let first = layout.home(usize::from(dst)).unwrap().start.scalars;
+            let mut registers = scratch.registers(frame);
+            let empty = heap.alloc_leaf(1, &[]).unwrap();
+            registers.scalars[first..first + 2].copy_from_slice(&[0, 7]);
+            registers
+                .commit_result(
+                    heap,
+                    Some(layout),
+                    ResultSlot::Ref(dst.into()),
+                    Returned::Ref(empty),
+                )
+                .unwrap();
+            assert_eq!(registers.scalars[first..first + 2], [1, 0]);
+            registers.scalars[first..first + 2].copy_from_slice(&[0, 7]);
+            checked_empty = true;
+        }
         if frame.pc != body.entry_pc || !(frame.body == score || frame.body == points) {
             return;
         }
@@ -260,11 +288,21 @@ fn frame_values_publish_only_the_active_edges_and_fall_back_as_a_whole() {
             .unwrap();
         assert!(matches!(called, Value::Scalar(total) if total == 3 * i + 20));
     }
+    assert_idle(execution.scratch);
+    assert_eq!(execution.heap.live_bytes(), bytes);
+    assert!(execution.heap.fail_object_allocation);
+    execution.heap.fail_object_allocation = false;
+    let Value::Ref(array) = execution.run(replace, &[Argument::Scalar(7)]).unwrap() else {
+        panic!("expected a wide array")
+    };
     drop(execution);
     assert_eq!(visits, [5; 5]);
+    assert!(checked_empty);
+    let slot = vm.heap.root_slot(array.root()).unwrap();
+    // SAFETY: the returned array remains rooted while reading its first element.
+    assert_eq!(unsafe { vm.heap.array_wide(slot, 0) }.unwrap(), [1, 0]);
     assert_idle(scratch);
-    assert_eq!(vm.heap.live_bytes(), bytes);
-    assert!(vm.heap.fail_object_allocation);
+    vm.heap.fail_object_allocation = true;
 
     // A large alternative disqualifies the type, even on the small arm.
     let Err(error) = vm.run(large, &[], &cancel) else {

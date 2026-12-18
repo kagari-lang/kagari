@@ -35,10 +35,9 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
-                local_roots: None,
                 homes: Box::new([Scalar(0), Scalar(1), Scalar(0)]),
                 operands: Box::new([2]),
-                joins: Box::new([]),
+                ..Default::default()
             },
             overflow: Default::default(),
             slots: vec![F64, F64],
@@ -57,6 +56,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
                         dst: 2,
                         lhs: Slot(0),
                         rhs: Some(Slot(1)),
+                        fits: false,
                     },
                     // Escaping the high end of the stage area requires a real large frame.
                     Call(CallSite {

@@ -319,6 +319,18 @@ pub fn emit<B: Memory>(
                 };
                 return b.define(dst, ValueType::Bool, matches);
             }
+            if let (TagStorage::Immediate, Some(case)) = (storage, expected) {
+                // Test the ordinal in place, ignoring the payload and both flags.
+                let mask = i64::from(u16::MAX) << heap::TAG_SHIFT;
+                let masked = bin(b, Bin::And, word, mask);
+                let matches = cmp(
+                    b,
+                    Comparison::Eq,
+                    masked,
+                    i64::from(case) << heap::TAG_SHIFT,
+                );
+                return b.define(dst, ValueType::Bool, matches);
+            }
             let value = tag(b, word, storage);
             return read_tag(b, dst, value, expected);
         }

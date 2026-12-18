@@ -22,8 +22,7 @@ impl Registers<'_> {
         cell: usize,
         slot: GcSlot,
     ) -> Result<(), Fault> {
-        let value = Value::unpack(heap, &home.layout, slot)?;
-        self.assign(home, value);
+        Value::unpack_into(heap, home, slot, self)?;
         self.refs[cell] = GcSlot::NULL;
         Ok(())
     }

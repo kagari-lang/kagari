@@ -935,6 +935,83 @@ fn widening_cannot_rebuild_a_growing_bound_through_another_name() {
 }
 
 #[test]
+fn division_guards_survive_only_on_the_proven_paths() {
+    let divide = |pc, dst, lhs, op| JitInstruction::Numeric {
+        pc,
+        op: ScalarOperation::Integer {
+            domain: IntegerType::I32,
+            op,
+        },
+        dst,
+        lhs,
+        rhs: Some(ScalarOperand::Slot(0)),
+        fits: false,
+    };
+    let exit = |pc| ScalarTerminator::Return {
+        pc,
+        value: JitSlot::Empty,
+    };
+    let positive = ScalarOperand::Immediate(17);
+    let any = ScalarOperand::Slot(1);
+    let mut body = fragment(
+        vec![],
+        vec![
+            block(
+                vec![],
+                ScalarTerminator::Branch {
+                    condition: ScalarCondition::LessI32 {
+                        lhs: 0,
+                        rhs: ScalarOperand::Immediate(1),
+                    },
+                    yes: 1,
+                    no: 2,
+                },
+            ),
+            block(vec![divide(2, 2, positive, IntegerBinaryOp::Rem)], exit(3)),
+            block(
+                vec![
+                    divide(4, 3, positive, IntegerBinaryOp::Div),
+                    divide(5, 4, any, IntegerBinaryOp::Rem),
+                ],
+                exit(6),
+            ),
+        ],
+    );
+    let cancel = CancellationToken::default();
+    let facts = Guards::derive(&body, &cancel).unwrap();
+    let proven = Division {
+        nonzero: true,
+        no_overflow: true,
+        unsigned: true,
+    };
+    assert_eq!(facts.division(4), proven);
+    assert_eq!(
+        facts.division(5),
+        Division {
+            unsigned: false,
+            ..proven
+        }
+    );
+    assert_eq!(
+        facts.division(2),
+        Division {
+            no_overflow: true,
+            ..Default::default()
+        }
+    );
+
+    // The same source site can also be reached with zero or MIN / -1.
+    // Do not retain a proof from whichever block was visited first.
+    body.blocks[1]
+        .instructions
+        .push(divide(4, 5, any, IntegerBinaryOp::Div));
+    assert_eq!(
+        Guards::derive(&body, &cancel).unwrap().division(4),
+        Division::default()
+    );
+}
+
+#[test]
 fn mathematical_bounds_cover_negative_products_remainders_and_both_machine_limits() {
     let full = Interval::domain(IntegerType::I64);
     let unsigned = Interval::domain(IntegerType::U64);

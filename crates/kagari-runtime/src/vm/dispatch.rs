@@ -31,7 +31,6 @@ use super::{
     Execution, Fault, FaultOrigin, Returned, RunOutcome,
     call::{CallHandoff, ScriptCall},
     debug::DebugDispatch,
-    frame::clear_arguments,
     futures::PendingAwait,
     interfaces::{InterfaceDispatch, InterfaceMode},
     roots::RootSite,
@@ -265,40 +264,14 @@ impl Execution<'_> {
                         )
                     )
                 {
-                    match registers.local_value(body, instruction, access, |roots| {
-                        if needs_host_checks {
-                            self.heap.reject_host_edges(roots)?;
-                        }
-                        Ok(())
-                    }) {
-                        Ok(true) => {
-                            suffix = remaining;
-                            continue;
-                        }
-                        Err(fault) => {
-                            self.publish_pc(pc);
-                            return Err(fault);
-                        }
-                        Ok(false) => {}
-                    }
-                    let current = self.publish_pc(pc);
-                    if matches!(
-                        instruction.dispatch,
-                        Word(Opcode::CallNative | Opcode::MakeFuture)
-                    ) {
-                        poll!({});
-                    }
-                    if self.transfer_storage(current, body, instruction, access)? {
-                        registers = self.scratch.registers(frame);
-                        if access.consumes {
-                            clear_arguments(registers.refs, body);
-                        }
+                    let completed =
+                        self.prepare_frame_access(pc, body, access, needs_host_checks)?;
+                    registers = self.scratch.registers(frame);
+                    if completed {
                         suffix = remaining;
                         continue;
                     }
-                    self.export_inputs(current, body, access)?;
                     completion = Some(access);
-                    registers = self.scratch.registers(frame);
                 }
                 match instruction.dispatch {
                     Dispatch::AddF64 => float64!(FloatAdd),

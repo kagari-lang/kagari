@@ -364,6 +364,19 @@ For example, replacing `Some((player, enemy))` with `None` retires both
 edges. Keep the previous value and incoming roots protected until all
 fallible work succeeds. Commit the new tag and components together,
 clearing inactive roots before the next collection or observation.
+Also zero the unused scalar positions. In particular `Some(7i64)` followed
+by `None` must leave a zero payload for a direct wide array store.
+
+[Exec](../crates/kagari-exec/src/layout/frame.rs) records the start of
+the payload when both ordinary tail spans can be copied intact. Scalar
+payloads align at the high end of the home. Root payloads start at its
+first root. The [verifier](../crates/kagari-bytecode/src/verify/frame.rs)
+binds member offsets and widths before heap selectors replace ordinals.
+[Runtime](../crates/kagari-runtime/src/vm/frame.rs) checks the selected
+variant and any retention constraint before writing either bank. A
+nested component occupies one edge in a heap tail and several words in
+the frame. Gather and validate the complete value before committing it.
+
 Debugger watches and parked frames must reconstruct the same logical
 value. A retained caller uses its own layout until the checked handoff
 to the selected body. Convert compatible representations at the boundary

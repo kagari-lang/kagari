@@ -41,6 +41,14 @@ pub struct Input {
     pub layout: u16,
 }
 
+/// Copy a whole member relative to its source home. The destination
+/// already names a Compact slot or a verified component home.
+#[derive(Clone, Copy, Debug)]
+pub struct Projection {
+    pub first: Width,
+    pub width: Width,
+}
+
 /// Residual conversions at managed operations. Member ordinals are
 /// captured here before heap offsets replace the original selectors.
 #[derive(Debug, Default)]
@@ -48,8 +56,9 @@ pub struct Access {
     pub inputs: Box<[Input]>,
     pub output: Option<u16>,
     pub case: u16,
-    pub field: u16,
     pub consumes: bool,
+    /// Pre-resolved static coordinates for `GetEnumPayload*` and `GetTupleField*`.
+    pub projection: Option<Projection>,
     /// The untraced operand or result occupies this contiguous run.
     /// Only a compatible physical store may use the run directly.
     pub scalars: Option<Range<u32>>,
@@ -303,18 +312,29 @@ impl Frame {
             let (case, field) = match op.operands {
                 Operands::Construct {
                     variant: Some(tag), ..
-                } => (tag, 0),
+                }
+                | Operands::AggregateRead {
+                    member: AggregateMember::Variant(tag),
+                    ..
+                } => (tag, None),
                 Operands::AggregateRead {
                     member: AggregateMember::Payload { variant, field },
                     ..
-                } => (variant, field),
-                Operands::AggregateRead {
-                    member: AggregateMember::Variant(tag),
-                    ..
-                } => (tag, 0),
-                Operands::TupleField { field, .. } => (0, field),
-                _ => (0, 0),
+                } => (variant, Some(field)),
+                Operands::TupleField { field, .. } => (0, Some(field)),
+                _ => (0, None),
             };
+            let projection = field.and_then(|index| {
+                let Slot::Root(src) = role.reads[0]? else {
+                    return None;
+                };
+                let home = self.home(usize::from(src))?;
+                let member = home.layout.case(case as u16)?.fields.get(index as usize)?;
+                Some(Projection {
+                    first: member.first,
+                    width: member.part.width(),
+                })
+            });
             let consumes = matches!(role.outgoing, Outgoing::Consume { .. });
             if inputs.is_empty()
                 && output.is_none()
@@ -328,8 +348,8 @@ impl Frame {
                     inputs: inputs.into(),
                     output,
                     case: case as u16,
-                    field: field as u16,
                     consumes,
+                    projection,
                 });
             }
         }

@@ -47,8 +47,18 @@ pub enum ArrayBounds {
 pub struct Guards {
     accesses: BTreeMap<usize, ArrayBounds>,
     arithmetic: BTreeMap<usize, OverflowCheck>,
+    divisions: BTreeMap<usize, Division>,
     selected: BTreeMap<usize, bool>,
     branches: BTreeMap<usize, BranchChange>,
+}
+
+/// Independent facts for division and remainder. Even wrapping arithmetic
+/// must reject zero and the signed minimum divided by minus one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Division {
+    pub nonzero: bool,
+    pub no_overflow: bool,
+    pub unsigned: bool,
 }
 
 /// Physical test after range analysis and loop layout. Keep the
@@ -116,6 +126,26 @@ impl Guards {
 
     pub(super) fn overflow(&self, pc: usize) -> OverflowCheck {
         self.arithmetic.get(&pc).copied().unwrap_or_default()
+    }
+
+    pub(super) fn division(&self, pc: usize) -> Division {
+        self.divisions.get(&pc).copied().unwrap_or_default()
+    }
+
+    fn record_division(&mut self, pc: usize, domain: Interval, x: Interval, y: Interval) {
+        let proof = Division {
+            nonzero: y.lo > 0 || y.hi < 0,
+            no_overflow: domain.lo == 0 || x.lo > domain.lo || y.lo > -1 || y.hi < -1,
+            unsigned: x.lo >= 0 && y.lo > 0,
+        };
+        self.divisions
+            .entry(pc)
+            .and_modify(|known| {
+                known.nonzero &= proof.nonzero;
+                known.no_overflow &= proof.no_overflow;
+                known.unsigned &= proof.unsigned;
+            })
+            .or_insert(proof);
     }
 
     pub fn selected(&self, pc: usize) -> bool {

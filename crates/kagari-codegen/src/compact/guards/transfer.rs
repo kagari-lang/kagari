@@ -64,10 +64,6 @@ impl Solver<'_> {
         let x = self.binary_input(state, left, ty);
         let y = self.binary_input(state, right, ty);
         state.forget(dst);
-        if op == Binary::Rem {
-            state.restrict(dst, x.remainder(y));
-            return OverflowCheck::Full;
-        }
         let Some(mut math) = x.arithmetic(op, y) else {
             return OverflowCheck::Full;
         };
@@ -148,6 +144,25 @@ impl Solver<'_> {
                 fits,
             } => {
                 let check = match (op, rhs) {
+                    (
+                        Scalar::Integer {
+                            domain,
+                            op: kind @ (Binary::Div | Binary::Rem),
+                        },
+                        Some(b),
+                    ) => {
+                        let x = self.binary_input(state, lhs, domain);
+                        let y = self.binary_input(state, b, domain);
+                        state.forget(dst);
+                        if kind == Binary::Rem {
+                            state.restrict(dst, x.remainder(y));
+                        }
+                        if record {
+                            self.proofs
+                                .record_division(pc, Interval::domain(domain), x, y);
+                        }
+                        return;
+                    }
                     (Scalar::Integer { domain, op }, Some(b)) => {
                         self.binary(state, dst, domain, op, [lhs, b])
                     }

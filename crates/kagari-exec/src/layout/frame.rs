@@ -96,6 +96,9 @@ pub struct Field {
 pub struct Case {
     pub fields: Box<[Field]>,
     pub tail: Width,
+    /// Start of an unchanged pair of tail spans. A nested value needs
+    /// recursive conversion between its heap edge and its frame components.
+    pub copy_at: Option<Width>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -193,20 +196,29 @@ impl Layouts {
             cases.push(Some(Case {
                 fields: fields.into(),
                 tail,
+                copy_at: None,
             }));
         }
         // Keep payloads at the high end of the scalar bank. A shorter
         // alternative can share the same data position as a nested one
         // without turning the nested discriminant into user data.
-        if tagged {
-            for case in cases.iter_mut().flatten() {
-                cancel.check()?;
-                if let Some(last) = case.fields.last() {
-                    let used = last.first.scalars + last.part.width().scalars;
-                    for field in &mut case.fields {
-                        field.first.scalars += width.scalars - used;
-                    }
+        for case in cases.iter_mut().flatten() {
+            cancel.check()?;
+            if tagged && let Some(last) = case.fields.last() {
+                let used = last.first.scalars + last.part.width().scalars;
+                for field in &mut case.fields {
+                    field.first.scalars += width.scalars - used;
                 }
+            }
+            if !case
+                .fields
+                .iter()
+                .any(|field| matches!(field.part, Part::Value(_)))
+            {
+                case.copy_at = Some(Width {
+                    roots: 0,
+                    scalars: width.scalars - case.tail.scalars,
+                });
             }
         }
         if width.words() != 0 {

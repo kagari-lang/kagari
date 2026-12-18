@@ -65,3 +65,14 @@ pub fn exercise(p: Player, e: Enemy, i: i32) -> i32 {
 pub fn large() -> Large {
     Large::Small(42i64)
 }
+
+enum Reading {
+    Present(i64),
+    Empty
+}
+
+pub fn replace(n: i64) -> [Reading] {
+    val values = [Reading::Present(n)];
+    values[0u64] = Reading::Empty;
+    values
+}

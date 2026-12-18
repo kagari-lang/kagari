@@ -7,7 +7,7 @@ pub(super) mod value;
 use self::value::Value;
 use super::{CallFrame, Execution, Fault, aggregate::require_variant, scratch::Registers};
 use crate::{
-    code::{PreparedFunc, aggregate::AggregateSite},
+    code::{ExecPc, PreparedFunc, aggregate::AggregateSite},
     heap::GcSlot,
     native::binding::NativeInvoker,
 };
@@ -19,9 +19,9 @@ use kagari_bytecode::{
     },
 };
 use kagari_exec::{
-    abi::representation::SlotBank,
+    abi::{native_call::EXECUTION_CANCELLATION, representation::SlotBank},
     layout::{
-        frame::{Offset, Part, Width},
+        frame::{Case, Offset, Part, Width},
         transport::GroupLayout,
     },
 };
@@ -52,9 +52,20 @@ impl Registers<'_> {
         Value::load(home.start, home.layout.width, self.refs, self.scalars)
     }
 
+    /// Commit a validated tag and clear every inactive word. The payload
+    /// follows immediately, without any fallible operation or safepoint.
+    /// Wide storage also requires the inactive scalar positions to be zero.
     #[inline]
-    pub(super) fn assign(&mut self, home: &Home, value: Value) {
-        value.store(home.start, home.layout.width, self);
+    fn prepare_copy(&mut self, home: &Home, tag: u16, first: Width, tail: Width) -> Offset {
+        let start = home.start;
+        let payload = start.plus(first);
+        if home.layout.tagged {
+            let end = start.plus(home.layout.width);
+            self.scalars[start.scalars] = u64::from(tag);
+            self.scalars[start.scalars + 1..payload.scalars].fill(0);
+            self.refs[payload.plus(tail).roots..end.roots].fill(GcSlot::NULL);
+        }
+        payload
     }
 
     /// Copies between whole homes are infallible. No frame can observe a
@@ -95,18 +106,16 @@ impl Registers<'_> {
         self.refs[dst] = self.refs[src];
     }
 
-    #[inline]
-    fn construct(
+    /// Only a nested payload needs to gather fields from distinct stages.
+    fn construct_nested(
         &self,
         frame: &Frame,
         home: &Home,
+        case: &Case,
         ordinal: u16,
         args: [usize; 2],
-    ) -> Result<Value, Fault> {
+    ) -> Value {
         let mut value = Value::EMPTY;
-        let Some(case) = home.layout.case(ordinal) else {
-            return Err(Fault::InvalidAggregateLayout);
-        };
         if home.layout.tagged {
             value.scalars[0] = u64::from(ordinal);
         }
@@ -127,7 +136,7 @@ impl Registers<'_> {
                 }
             }
         }
-        Ok(value)
+        value
     }
 
     #[inline]
@@ -142,28 +151,24 @@ impl Registers<'_> {
         if layout.tagged {
             require_variant(access.case, self.scalars[home.start.scalars] as u16)?;
         }
-        let Some(field) = layout
-            .case(access.case)
-            .and_then(|case| case.fields.get(usize::from(access.field)))
-        else {
-            return Err(Fault::InvalidAggregateLayout);
-        };
-        let start = home.start.plus(field.first);
-        match &field.part {
-            Part::Scalar(_) => self.scalars[dst] = self.scalars[start.scalars],
-            Part::Root => self.refs[dst] = self.refs[start.roots],
-            Part::Value(child) => {
-                let target = frame.home(dst).expect("verified child layout");
-                self.copy_value(start, target.start, child.width);
+        let field = access.projection.ok_or(Fault::InvalidAggregateLayout)?;
+        let target = if access.output.is_some() {
+            frame.home(dst).expect("verified child layout").start
+        } else {
+            // An ordinary Compact destination names just one bank.
+            Offset {
+                roots: dst,
+                scalars: dst,
             }
-        }
+        };
+        self.copy_value(home.start.plus(field.first), target, field.width);
         Ok(())
     }
 
     /// Local operations and Host retention checks never collect. An
     /// operand with a managed representation uses the usual heap operation.
     #[inline]
-    pub(super) fn local_value(
+    fn local_value(
         &mut self,
         body: &PreparedFunc,
         record: &PreparedInstruction,
@@ -179,11 +184,28 @@ impl Registers<'_> {
                 let Some(home) = frame.home(record.c() as usize) else {
                     return Ok(false);
                 };
-                let value = self.construct(frame, home, access.case, [a, b])?;
-                if home.layout.tagged && home.layout.width.roots != 0 {
-                    check_storage(&value.roots[..usize::from(home.layout.width.roots)])?;
+                let case = home
+                    .layout
+                    .case(access.case)
+                    .ok_or(Fault::InvalidAggregateLayout)?;
+                if let Some(first) = case.copy_at {
+                    // Both outgoing windows precede every component home.
+                    let src = Offset {
+                        roots: a,
+                        scalars: b,
+                    };
+                    if home.layout.tagged && case.tail.roots != 0 {
+                        check_storage(&self.refs[a..src.plus(case.tail).roots])?;
+                    }
+                    let dst = self.prepare_copy(home, access.case, first, case.tail);
+                    self.copy_value(src, dst, case.tail);
+                } else {
+                    let value = self.construct_nested(frame, home, case, access.case, [a, b]);
+                    if home.layout.tagged && home.layout.width.roots != 0 {
+                        check_storage(&value.roots[..usize::from(home.layout.width.roots)])?;
+                    }
+                    value.store(home.start, home.layout.width, self);
                 }
-                self.assign(home, value);
                 clear_arguments(self.refs, body);
             }
             Opcode::EnumTag | Opcode::TestEnumVariant => {
@@ -213,11 +235,58 @@ impl Registers<'_> {
 }
 
 impl Execution<'_> {
+    /// Keep component preparation outside the ordinary Compact loop. A
+    /// completed transfer consumes the instruction. Otherwise its managed
+    /// operation still owns the result and must finish the conversion.
+    #[inline(never)]
+    pub(super) fn prepare_frame_access(
+        &mut self,
+        pc: ExecPc,
+        body: &PreparedFunc,
+        access: &Access,
+        needs_host_checks: bool,
+    ) -> Result<bool, Fault> {
+        let frame = *self.scratch.frames.last().expect("active compact frame");
+        let record = body.record(pc);
+        let mut registers = self.scratch.registers(frame);
+        match registers.local_value(body, record, access, |roots| {
+            if needs_host_checks {
+                self.heap.reject_host_edges(roots)?;
+            }
+            Ok(())
+        }) {
+            Ok(true) => return Ok(true),
+            Err(fault) => {
+                self.publish_pc(pc);
+                return Err(fault);
+            }
+            Ok(false) => {}
+        }
+        let current = self.publish_pc(pc);
+        if EXECUTION_CANCELLATION
+            && matches!(
+                record.dispatch,
+                Dispatch::Word(Opcode::CallNative | Opcode::MakeFuture)
+            )
+            && self.cancel.check().is_err()
+        {
+            return Err(Fault::Cancelled);
+        }
+        if self.transfer_storage(current, body, record, access)? {
+            if access.consumes {
+                clear_arguments(self.scratch.registers(current).refs, body);
+            }
+            return Ok(true);
+        }
+        self.export_inputs(current, body, access)?;
+        Ok(false)
+    }
+
     /// Pass a complete, untraced operand to the installed storage codec.
     /// The heap and the linked Buffer operation own validation, polling
     /// and publication, just as for a machine caller. Non-contiguous
     /// literals and managed element layouts use the boundary conversion.
-    pub(super) fn transfer_storage(
+    fn transfer_storage(
         &mut self,
         current: CallFrame,
         body: &PreparedFunc,

@@ -8527,6 +8527,76 @@ the workloads. The Python benchmark suite passed 62 tests with two
 Windows-only profiling tests skipped. Structure, format, workspace
 Clippy and whitespace checks passed.
 
+**Integration decision.** Use local R2 (`5db64b718`) and R3
+(`a84b91afd`) as the first-parent implementation. The independent
+Windows branch (`0d7b27646`, `f7bd2d562`) reported 0.892× JIT time
+over 14 and 0.982× VM over seven cases against `282c9e274`. That
+branch used a different target, control build and sample counts.
+Its measured ratios do not predict this integration.
+
+- Use the [R2 ownership rules](#p0-r2-vm-frame-transfers). Exec marks
+  [contiguous tails](value-layout-design.md#canonical-vm-frame-layout)
+  and the verifier binds a projected member to its relative offset and
+  width. Move conversion and storage preparation outside the dispatch
+  loop. Keep local call reservation, caller publication and cleanup.
+  Reject width-specific copy arms and a second unsafe heap decoder.
+  Keep a single checked gather for nested boundary values.
+- Comparing `Some(7i64)` with `None` only by tag can miss stale data.
+  A store into a wide array requires both the correct tag and a zero
+  inactive payload. The remote direct writes cleared only roots.
+  [Check a populated destination](../crates/kagari-runtime/src/vm/tests/aggregates.rs)
+  through a managed return and a local constructor followed by a wide
+  array store. Keep the existing failed commit and forced GC checks.
+- Reuse the [R3 range solver](#p0-r3-shared-native-optimization).
+  On the final pass, meet the independent divisor, signed overflow
+  and sign facts at each PC. For example, `n > 0` excludes both
+  division faults in `x / n`. Requiring `x >= 0` as well permits
+  unsigned division. The same checks protect remainder under both
+  arithmetic policies. Preserve negative results, zero traps and
+  signed minimum with divisor minus one whenever the proof is absent.
+  Compare an immediate enum tag in place using its installed bit range.
+  Both targets consume the same [physical decisions](../crates/kagari-codegen/src/compact/physical.rs).
+- Retain R3's successful-access constraints, expansion budget and
+  shared loop layout. Omit the competing backend loop scan, same-block
+  escape filter and repeated scans of staged arguments. Cranelift
+  translates physical address scales to shifts or multiplications.
+  Its Windows object fixture now supplies the current SSA fields.
+  No change to Compact, assembly segments, the two calling conventions
+  or the compiler and scheduler for retained calls.
+
+**Integration checks.** The [R1 local selection](#p0-r1-matched-comparison)
+passed, including the 18 shared graph and guard tests. Each cancellation
+mode passed 81 focused VM tests, 78 compact JIT tests, 26 Cranelift
+tests, 22 LLVM tests with the local toolchain and three compact AOT
+tests. This samples the modified frame, heap, numeric and enum paths
+and their fault, GC, Host, parking, source-free and reload boundaries.
+Structure, format, workspace Clippy, fixture format and diff checks
+passed. The Windows object test and full workspace remain CI work.
+
+Both modes matched all 112 R3 native routes and 24 VM pressure controls.
+At 101 and 50,003 iterations direct, wide Option, tuple and nested calls
+allocated no objects. Mixed values kept one 16-byte object. With 4 KiB,
+1,000 real arrays used 32,000 bytes and forced collection. With expansion
+disabled the direct loop retained one machine call and 50,003 private
+entries. The caller had zero flag loads off and two on, at the call and
+latch. The child had none.
+
+Diagnostic execution on the same 14 checked artifacts and the four
+[R3 disabled controls](#p0-r3-shared-native-optimization) kept each
+case's entry, direct call, allocation and GC counts in both modes.
+Total instrumented text for the 14 cases changed from 761,168 to
+760,568 bytes off and from 1,004,772 to 1,004,136 on. CD still uses
+6,496,281 calls and 3,282,844 objects. Do not infer a timing win from
+text size.
+
+The independent [game loop](../benchmarks/examples/game_tick/main.rs)
+used the same R2 four-pair protocol with both actor states and every
+tick checked against Rust. R3 → integrated times in µs per tick were
+103.79 → 100.79 for VM (0.971×, 0.969–0.974), 5.70 → 5.71 for JIT
+(1.002×, 0.993–1.007) and 12.33 → 12.42 without expansion
+(1.007×, 1.000–1.017). JIT load/bind was 11.40 → 11.38 ms, peak RSS
+36.74 → 37.05 MiB. Both workers used 9,118 bytes of bytecode.
+
 #### NA05 resource limits and large programs
 
 **Proposed, 2026-12-17.** Preserve Compact and complete verification.

@@ -5,6 +5,7 @@ use crate::{
     heap::{GcHeap, GcSlot},
     vm::{Fault, scratch::Registers},
 };
+use kagari_bytecode::verify::frame::Home;
 use kagari_exec::{
     abi::representation::valid_scalar_bits,
     layout::frame::{Case, Layout, Offset, Part, WORDS, Width},
@@ -65,62 +66,26 @@ impl Value {
         );
     }
 
-    /// The input has the declared type of a verified, rooted boundary
-    /// argument or result. Validate the whole tail before publishing anything.
-    pub(in crate::vm) fn unpack(
+    /// Keep the old home intact through every fallible read. A simple
+    /// tail can then move straight from the rooted owner to both banks.
+    pub(super) fn unpack_into(
         heap: &GcHeap,
-        layout: &Layout,
+        home: &Home,
         root: GcSlot,
-    ) -> Result<Self, Fault> {
+        to: &mut Registers<'_>,
+    ) -> Result<(), Fault> {
         let mut inline = 0;
-        // SAFETY: the input stays live in its owner throughout these
-        // non-collecting reads, including every recursive descent.
-        let (tag, roots, scalars) = unsafe {
-            let (tag, refs) = if layout.tagged {
-                (heap.layout_tag(root)?, heap.refs(root)?)
-            } else {
-                (
-                    0,
-                    heap.tuple_refs(root).ok_or(Fault::InvalidAggregateLayout)?,
-                )
-            };
-            (tag, refs, heap.value_scalars(root, &mut inline)?)
-        };
-        let Some(case) = layout.case(tag) else {
-            return Err(Fault::InvalidAggregateLayout);
-        };
-        if roots.len() != usize::from(case.tail.roots)
-            || scalars.len() != usize::from(case.tail.scalars)
-        {
-            return Err(Fault::InvalidAggregateLayout);
+        let tail = Tail::read(heap, &home.layout, root, &mut inline)?;
+        if let Some(first) = tail.case.copy_at {
+            let dst = to.prepare_copy(home, tail.tag, first, tail.case.tail);
+            let end = dst.plus(tail.case.tail);
+            to.refs[dst.roots..end.roots].copy_from_slice(tail.roots);
+            to.scalars[dst.scalars..end.scalars].copy_from_slice(tail.scalars);
+        } else {
+            let value = tail.gather(heap, &home.layout)?;
+            value.store(home.start, home.layout.width, to);
         }
-        let mut value = Self::EMPTY;
-        if layout.tagged {
-            value.scalars[0] = u64::from(tag);
-        }
-        for field in &case.fields {
-            match &field.part {
-                Part::Root => {
-                    let slot = roots[usize::from(field.tail.roots)];
-                    if slot.is_null() {
-                        return Err(Fault::InvalidAggregateLayout);
-                    }
-                    value.roots[usize::from(field.first.roots)] = slot;
-                }
-                Part::Scalar(ty) => {
-                    let bits = scalars[usize::from(field.tail.scalars)];
-                    if !valid_scalar_bits(*ty, bits) {
-                        return Err(Fault::InvalidAggregateLayout);
-                    }
-                    value.scalars[usize::from(field.first.scalars)] = bits;
-                }
-                Part::Value(child) => {
-                    let root = roots[usize::from(field.tail.roots)];
-                    value.insert(field.first, child.width, Self::unpack(heap, child, root)?);
-                }
-            }
-        }
-        Ok(value)
+        Ok(())
     }
 
     fn selected(self, layout: &Layout) -> Result<(u16, &Case), Fault> {
@@ -192,5 +157,86 @@ impl Value {
                 heap.alloc_tuple(refs, scalars)
             }
         }?)
+    }
+}
+
+/// A borrowed, validated outer tail. Its owner stays rooted while
+/// nested children are checked and gathered into an unpublished value.
+struct Tail<'a> {
+    tag: u16,
+    case: &'a Case,
+    roots: &'a [GcSlot],
+    scalars: &'a [u64],
+}
+
+impl<'a> Tail<'a> {
+    fn read(
+        heap: &'a GcHeap,
+        layout: &'a Layout,
+        root: GcSlot,
+        inline: &'a mut u64,
+    ) -> Result<Self, Fault> {
+        // SAFETY: the input stays live in its owner throughout these
+        // non-collecting reads, including every recursive descent.
+        let (tag, roots, scalars) = unsafe {
+            let (tag, refs) = if layout.tagged {
+                (heap.layout_tag(root)?, heap.refs(root)?)
+            } else {
+                (
+                    0,
+                    heap.tuple_refs(root).ok_or(Fault::InvalidAggregateLayout)?,
+                )
+            };
+            (tag, refs, heap.value_scalars(root, inline)?)
+        };
+        let Some(case) = layout.case(tag) else {
+            return Err(Fault::InvalidAggregateLayout);
+        };
+        if roots.len() != usize::from(case.tail.roots)
+            || scalars.len() != usize::from(case.tail.scalars)
+        {
+            return Err(Fault::InvalidAggregateLayout);
+        }
+        for field in &case.fields {
+            let valid = match &field.part {
+                Part::Root => !roots[usize::from(field.tail.roots)].is_null(),
+                Part::Scalar(ty) => {
+                    valid_scalar_bits(*ty, scalars[usize::from(field.tail.scalars)])
+                }
+                Part::Value(_) => true,
+            };
+            if !valid {
+                return Err(Fault::InvalidAggregateLayout);
+            }
+        }
+        Ok(Self {
+            tag,
+            case,
+            roots,
+            scalars,
+        })
+    }
+
+    fn gather(self, heap: &GcHeap, layout: &Layout) -> Result<Value, Fault> {
+        let mut value = Value::EMPTY;
+        if layout.tagged {
+            value.scalars[0] = u64::from(self.tag);
+        }
+        for field in &self.case.fields {
+            let index = usize::from(field.tail.roots);
+            match &field.part {
+                Part::Root => value.roots[usize::from(field.first.roots)] = self.roots[index],
+                Part::Scalar(_) => {
+                    value.scalars[usize::from(field.first.scalars)] =
+                        self.scalars[usize::from(field.tail.scalars)];
+                }
+                Part::Value(child) => {
+                    let mut inline = 0;
+                    let nested = Tail::read(heap, child, self.roots[index], &mut inline)?;
+                    value.insert(field.first, child.width, nested.gather(heap, child)?);
+                }
+            }
+        }
+        Ok(value)
     }
 }
