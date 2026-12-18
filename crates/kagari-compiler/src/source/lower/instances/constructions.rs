@@ -77,16 +77,9 @@ impl InstancePlanner<'_> {
             if implementation.key.module() != self.owner_identity() {
                 return Err(invalid());
             }
-            if let Some(id) = implementation.key.authored()
-                && !self
-                    .catalog
-                    .implementation_signature(id)
-                    .ok_or_else(invalid)?
-                    .bounds
-                    .is_empty()
-            {
-                proofs.push(parent);
-            }
+            // Even an unbounded parent may be selected through a projection.
+            // Carry its exact application so emission never reselects a table.
+            proofs.push(parent);
         }
         if !proofs.is_empty() {
             self.boxing_proofs.push(BoxingProofs {

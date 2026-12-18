@@ -13,7 +13,10 @@ use crate::source::{
 };
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, references::DefinitionReferenceError},
+    identity::{
+        ModuleIdentity,
+        references::{DefinitionReferenceError, check_cancel},
+    },
 };
 use kagari_exec::{
     call_contracts::construction::{
@@ -42,6 +45,7 @@ struct ProductCursor {
     interfaces: usize,
     boxing_proofs: usize,
     activated: bool,
+    proof_owners: usize,
     structures: usize,
     enumerations: usize,
     classifications: usize,
@@ -60,6 +64,12 @@ impl ProductCursor {
     ) -> Result<(), DefinitionReferenceError> {
         if !self.activated {
             required.declaration(owner, products.abi, cancel)?;
+        }
+        if self.proof_owners != products.proof_owners.len() {
+            for supplier in products.proof_owners {
+                check_cancel(cancel)?;
+                required.edge(owner, supplier);
+            }
         }
         for item in &products.structures[self.structures..] {
             required.observe(item, cancel)?;
@@ -318,6 +328,7 @@ impl Discovery {
                 interfaces: products.interface_instances.len(),
                 boxing_proofs: products.boxing_proofs.len(),
                 activated: true,
+                proof_owners: products.proof_owners.len(),
                 structures: products.structures.len(),
                 enumerations: products.enumerations.len(),
                 classifications: products.classifications.len(),

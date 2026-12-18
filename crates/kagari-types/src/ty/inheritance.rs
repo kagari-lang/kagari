@@ -23,6 +23,8 @@ pub struct TraitAncestry<'a> {
 
 /// Exact checked upcast targets, including the source interface itself.
 /// Every target must bind exactly its declaration's associated outputs.
+/// Resolve projected parents in the caller's proof scope before assigning
+/// positions. Two paths to the same resolved view share its first position.
 ///
 /// # Errors
 /// Returns an error for invalid declaration contracts, exceeded ancestry/type
@@ -32,11 +34,9 @@ pub fn interface_upcast_targets<'a>(
     receiver: &Ty,
     cancel: &CancellationToken,
     lookup: &impl Fn(&DefinitionId) -> Option<TraitAncestry<'a>>,
+    normalize: &impl Fn(&Ty) -> Result<Ty, TypeTransformError>,
 ) -> Result<Vec<NominalTy>, TypeTransformError> {
-    let targets = trait_closure(interface, receiver, cancel, lookup)?;
-    for target in &targets {
-        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        let contract = lookup(&target.declaration).ok_or(TypeTransformError::InvalidContract)?;
+    walk(interface, receiver, cancel, lookup, |target, contract| {
         if target.associated_types.len() != contract.associated_types.len()
             || contract.associated_types.iter().any(|output| {
                 !output.generic_params.is_empty()
@@ -45,8 +45,19 @@ pub fn interface_upcast_targets<'a>(
         {
             return Err(TypeTransformError::InvalidContract);
         }
-    }
-    Ok(targets)
+        if !target
+            .arguments
+            .iter()
+            .chain(target.associated_types.values())
+            .any(Ty::contains_projection)
+        {
+            return Ok(target);
+        }
+        let TyKind::Trait(resolved) = normalize(&Ty::interface(target))?.into_kind() else {
+            return Err(TypeTransformError::InvalidContract);
+        };
+        Ok(resolved)
+    })
 }
 
 /// Preserve applied arguments and associated bindings while walking supertraits.
@@ -57,6 +68,16 @@ pub fn trait_closure<'a>(
     receiver: &Ty,
     cancel: &CancellationToken,
     lookup: &impl Fn(&DefinitionId) -> Option<TraitAncestry<'a>>,
+) -> Result<Vec<NominalTy>, TypeTransformError> {
+    walk(interface, receiver, cancel, lookup, |target, _| Ok(target))
+}
+
+fn walk<'a>(
+    interface: &NominalTy,
+    receiver: &Ty,
+    cancel: &CancellationToken,
+    lookup: &impl Fn(&DefinitionId) -> Option<TraitAncestry<'a>>,
+    prepare: impl Fn(NominalTy, TraitAncestry<'a>) -> Result<NominalTy, TypeTransformError>,
 ) -> Result<Vec<NominalTy>, TypeTransformError> {
     let empty = TypeSubstitution::default();
     let root = empty.apply_nominal(interface, cancel)?;
@@ -71,15 +92,17 @@ pub fn trait_closure<'a>(
             return Err(TypeTransformError::LimitExceeded);
         }
         remaining -= 1;
+        let contract = lookup(&applied.declaration).ok_or(TypeTransformError::InvalidContract)?;
+        if contract.generic_params.len() != applied.arguments.len() {
+            return Err(TypeTransformError::InvalidContract);
+        }
+        // Parent substitutions and diamond identity must use the same view.
+        let applied = prepare(applied, contract)?;
         if !seen.insert(applied.clone()) {
             continue;
         }
         if result.len() >= MAX_TRAITS {
             return Err(TypeTransformError::LimitExceeded);
-        }
-        let contract = lookup(&applied.declaration).ok_or(TypeTransformError::InvalidContract)?;
-        if contract.generic_params.len() != applied.arguments.len() {
-            return Err(TypeTransformError::InvalidContract);
         }
         if contract.supertraits.len() > remaining
             || pending.len() > remaining - contract.supertraits.len()

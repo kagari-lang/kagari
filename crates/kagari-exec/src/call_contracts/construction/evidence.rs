@@ -1,7 +1,6 @@
 //! Portable construction selections; a method list is not a conformance proof.
 use crate::{
     call_contracts::{evidence::EvidenceRef, interface::linked_dynamic_interface_valid},
-    declarations::TraitDef,
     exec_types::{InterfaceTableApplication, proofs::ProofCatalog},
     native_import::callables::NativeCallableApplication,
 };
@@ -10,7 +9,6 @@ use kagari_base::{
 };
 use kagari_types::ty::{
     GenericBound, GenericParam, NominalTy, Ty, TyKind,
-    inheritance::interface_upcast_targets,
     substitution::{TypeSubstitution, TypeTransformError},
     validation::types_in_scope,
 };
@@ -199,12 +197,9 @@ impl ConstructionWitness {
                 let TyKind::Trait(source) = self.requirement.receiver.kind() else {
                     return Ok(false);
                 };
-                Ok(
-                    interface_upcast_targets(source, &self.requirement.receiver, cancel, &|id| {
-                        catalog.trait_contract(id).map(TraitDef::ancestry)
-                    })?
-                    .contains(&self.requirement.interface),
-                )
+                Ok(catalog
+                    .upcast_targets(source, cancel)?
+                    .contains(&self.requirement.interface))
             }
         }
     }

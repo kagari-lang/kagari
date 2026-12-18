@@ -17,7 +17,7 @@ use crate::{
         check::{self, MethodComparison},
         constraints, families, interfaces,
     },
-    types::{NominalTyExt, TyExt, TypeSubstitution},
+    types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
 };
 use kagari_hir::{hir::item::Item, lower::LoweredModule};
 use kagari_types::{
@@ -29,6 +29,7 @@ use kagari_types::{
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 
+mod dependencies;
 mod predicates;
 
 const REQUIREMENT_LIMITS: ImplementationSearchLimits = ImplementationSearchLimits {
@@ -356,6 +357,29 @@ fn validate_outputs(
     Ok(())
 }
 
+fn application_contract<'a>(
+    catalog: &CatalogView<'a>,
+    ty: &Ty,
+    instance: &NominalTy,
+) -> Option<(&'a [NamedGenericParam], &'a GenericBounds)> {
+    let id = &instance.declaration;
+    match ty.kind() {
+        TyKind::NativeObject(_) => catalog
+            .native_type(id)
+            .map(|s| (s.generic_params.as_slice(), &s.bounds)),
+        TyKind::Struct(_) => catalog
+            .structure(id)
+            .map(|s| (s.generic_params.as_slice(), &s.bounds)),
+        TyKind::Enum(_) => catalog
+            .enumeration(id)
+            .map(|s| (s.generic_params.as_slice(), &s.bounds)),
+        TyKind::Trait(_) => catalog
+            .trait_(id)
+            .map(|s| (s.generic_params.as_slice(), &s.bounds)),
+        _ => None,
+    }
+}
+
 fn validate_inner(
     context: ApplicationContext<'_>,
     ty: &Ty,
@@ -484,21 +508,7 @@ fn validate_inner(
             | TyKind::Struct(instance)
             | TyKind::Enum(instance)
             | TyKind::Trait(instance) => {
-                let contract = match ty.kind() {
-                    TyKind::NativeObject(_) => catalog
-                        .native_type(&instance.declaration)
-                        .map(|s| (&s.generic_params, &s.bounds)),
-                    TyKind::Struct(_) => catalog
-                        .structure(&instance.declaration)
-                        .map(|s| (&s.generic_params, &s.bounds)),
-                    TyKind::Enum(_) => catalog
-                        .enumeration(&instance.declaration)
-                        .map(|s| (&s.generic_params, &s.bounds)),
-                    TyKind::Trait(_) => catalog
-                        .trait_(&instance.declaration)
-                        .map(|s| (&s.generic_params, &s.bounds)),
-                    _ => unreachable!(),
-                };
+                let contract = application_contract(catalog, ty, instance);
                 if let Some((parameters, required)) = contract {
                     let mut substitution: TypeSubstitution = parameters
                         .iter()

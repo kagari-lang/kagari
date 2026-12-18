@@ -1,0 +1,3 @@
+pub trait Source<C: Iterable>: Iterable<Item = C::Item, Iter = C::Iter> {}
+
+pub type View = Source<[i32]>;

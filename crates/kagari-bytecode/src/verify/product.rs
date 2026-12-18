@@ -8,7 +8,7 @@ use kagari_exec::{
     declarations::{
         FieldDef, TypeDeclaration, TypeDefKind, host::HostFieldRef, native::NativeStorageLayout,
     },
-    exec_types::{ConcreteFunctionIdentity, PublicItem},
+    exec_types::{ConcreteFunctionIdentity, PublicItem, proofs::ProofCatalog},
     source::AuthoredDeclaration,
 };
 use std::collections::{HashMap, hash_map::Entry};
@@ -16,6 +16,7 @@ use std::collections::{HashMap, hash_map::Entry};
 pub(super) struct Product<'a> {
     program: &'a CompactProgram,
     graph: Graph<'a>,
+    proofs: &'a [ProofCatalog<'a>],
     closures: &'a [Option<ClosureEntry>],
     vtables: &'a [Vec<VerifiedVTableAbi>],
     anchors: HashMap<&'a DefinitionId, &'a AuthoredDeclaration>,
@@ -27,6 +28,7 @@ pub(super) struct Product<'a> {
 impl<'a> Product<'a> {
     pub(super) fn new(
         graph: Graph<'a>,
+        proofs: &'a [ProofCatalog<'a>],
         closures: &'a [Option<ClosureEntry>],
         vtables: &'a [Vec<VerifiedVTableAbi>],
         budget: &Budget<'_>,
@@ -71,6 +73,7 @@ impl<'a> Product<'a> {
         Ok(Self {
             program,
             graph,
+            proofs,
             closures,
             vtables,
             anchors,
@@ -99,6 +102,12 @@ impl<'a> Product<'a> {
             .ok_or(VerifyError::InvalidProduct(
                 "compact interface vtable index",
             ))
+    }
+
+    pub(super) fn proofs(&self, owner: usize) -> Result<&ProofCatalog<'a>, VerifyError> {
+        self.proofs
+            .get(owner)
+            .ok_or(VerifyError::InvalidProduct("compact interface proof scope"))
     }
 
     pub(super) fn graph(&self) -> &Graph<'a> {

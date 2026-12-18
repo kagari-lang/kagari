@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
-    mem,
+    iter, mem,
 };
 
 use kagari_base::{
@@ -29,10 +29,7 @@ use kagari_exec::{
 };
 use kagari_types::{
     callable::Signature,
-    ty::{
-        NominalTy, Ty, TyKind, inheritance::interface_upcast_targets,
-        substitution::TypeTransformError,
-    },
+    ty::{NominalTy, Ty, TyKind, substitution::TypeTransformError},
 };
 
 use crate::native::binding::NativeLinkFault;
@@ -241,9 +238,41 @@ pub(super) struct InterfaceSlots {
 #[derive(Clone, Debug)]
 struct View {
     id: ViewId,
+    // Reflection uses the exact ordered parent types already checked at
+    // admission. An observed call can precede the first materialized table.
+    parents: Option<Box<[Ty]>>,
     // One erased ABI per exact view/ordinal, including observed call sites with
     // no materialized table yet. Never consulted by the VM.
     methods: HashMap<u32, Signature>,
+}
+
+impl View {
+    fn bind_parents<'a>(
+        &mut self,
+        parents: impl ExactSizeIterator<Item = &'a Ty>,
+        slot: u32,
+        cancel: &CancellationToken,
+    ) -> Result<(), LinkError> {
+        if let Some(previous) = &self.parents {
+            if previous.len() != parents.len() {
+                return Err(LinkError::IncompatibleInterface { slot });
+            }
+            for (expected, actual) in previous.iter().zip(parents) {
+                poll(cancel)?;
+                if expected != actual {
+                    return Err(LinkError::IncompatibleInterface { slot });
+                }
+            }
+        } else {
+            let mut applied = Vec::with_capacity(parents.len());
+            for parent in parents {
+                poll(cancel)?;
+                applied.push(parent.clone());
+            }
+            self.parents = Some(applied.into_boxed_slice());
+        }
+        Ok(())
+    }
 }
 
 impl InterfaceSlots {
@@ -253,6 +282,7 @@ impl InterfaceSlots {
             Entry::Occupied(view) => Ok(view.into_mut()),
             Entry::Vacant(view) if next < MAX_TABLE_RECORDS => Ok(view.insert(View {
                 id: ViewId(next as u32),
+                parents: None,
                 methods: HashMap::new(),
             })),
             _ => Err(LinkError::InterfaceSlotLimit),
@@ -324,22 +354,13 @@ impl StagedProgram {
         };
         self.public_trait(&interface.declaration)?;
         let slots = &self.reload.interface_slots;
-        let source = slots.views.get(interface)?.id;
-        let cancel = CancellationToken::default();
-        let self_type = Ty::self_type(interface.declaration.clone());
-        let targets = interface_upcast_targets(interface, &self_type, &cancel, &|id| {
-            let contract = self.reload.facts.module_contract(id.module())?;
-            trait_contract(
-                id.module(),
-                &contract.public_items,
-                &contract.trait_contracts,
-                id,
-            )
-            .map(TraitDef::ancestry)
-        })
-        .ok()?;
+        let view = slots.views.get(interface)?;
+        let source = view.id;
         let mut selected = None;
-        for target in targets {
+        for target in iter::once(receiver).chain(view.parents.as_deref()?) {
+            let TyKind::Trait(target) = target.kind() else {
+                return None;
+            };
             let Some(trait_def) = self.public_trait(&target.declaration) else {
                 continue;
             };
@@ -360,7 +381,7 @@ impl StagedProgram {
                 return None;
             }
             let slot = u32::try_from(slot).ok()?;
-            let view = slots.views.get(&target)?;
+            let view = slots.views.get(target)?;
             let signature = view.methods.get(&slot)?;
             selected = Some((
                 ReflectedInterfaceCall {
@@ -503,6 +524,13 @@ impl<'a> InterfaceLink<'a> {
                         table: application,
                     },
                     old_slot,
+                )?;
+                slots.view(view)?.bind_parents(
+                    abi.ancestors
+                        .iter()
+                        .map(|&index| &abis[index as usize].interface),
+                    slot,
+                    cancel,
                 )?;
                 // Generated Hash bridges have module-local receivers.
                 let bridge = table

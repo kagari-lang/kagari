@@ -6,11 +6,12 @@ use crate::source::{
     program::{SourceProgramError, lower_program_with_demands},
 };
 use crate::tests::common::compilation;
-use kagari_exec::{declarations::TypeDefKind, exports::TypeExport};
+use kagari_exec::{declarations::TypeDefKind, exec_types::PublicItem, exports::TypeExport};
 
 use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use kagari_types::{
+    language::Protocol,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
@@ -157,6 +158,59 @@ fn unused_nonobject_exports_retain_enum_layouts_for_structural_bound_proofs() {
             .iter()
             .all(|body| body.identity.module() != &root.identity),
         "type proofs do not demand executable bodies"
+    );
+}
+
+#[test]
+fn exported_view_keeps_the_unnamed_implementation_for_parent_projections() {
+    let mut sources = SourceDatabase::default();
+    let root = insert(
+        &mut sources,
+        "root",
+        include_str!("../../../tests/fixtures/type_exports/projected-supertrait.kgr"),
+    );
+    let checked = checked(&sources, root);
+    // Mirror the SDK's demand-driven platform. An eager test compilation
+    // admits the entire standard library through the prelude.
+    let packages = checked
+        .modules()
+        .iter()
+        .map(|module| module.lowered.source.module_identity().package())
+        .filter(|package| package.as_str() != "pkg")
+        .cloned()
+        .collect();
+    let input = compilation(&checked).with_bundled_platform(&packages);
+    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let stripped = stripped(&mir, &Default::default());
+    let program = stripped.program();
+    let root = &program.modules[program.root.index()];
+    let TypeExport::Closed(view) = &program.exports.namespaces[&root.identity].types["View"] else {
+        panic!("expected a closed interface export")
+    };
+    let TyKind::Trait(view) = view.kind() else {
+        panic!("expected the child interface")
+    };
+    assert_eq!(view.declaration.name(), Some("Source"));
+    assert_eq!(
+        view.arguments,
+        [Ty::array(Box::new(Ty::builtin(BuiltinType::I32)))]
+    );
+    assert!(root.dependencies.iter().any(|owner| {
+        program.modules[owner.index()].contract.public_items.iter().any(|item| {
+            matches!(item, PublicItem::InterfaceTable(table)
+                if matches!(table.for_type.kind(), TyKind::Array(_))
+                && matches!(table.trait_type.kind(), TyKind::Trait(trait_) if trait_.declaration == Protocol::Iterable.definition()))
+        })
+    }));
+    assert!(
+        program
+            .functions
+            .iter()
+            .all(|body| body.identity.module() != &root.identity)
+    );
+    assert!(
+        root.vtables.is_empty(),
+        "a proof alone does not construct a value"
     );
 }
 

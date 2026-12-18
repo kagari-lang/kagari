@@ -1021,6 +1021,10 @@ impl SignatureFacts {
         self.type_refs.get(id.index())
     }
 
+    pub(crate) fn declaration_types(&self) -> impl Iterator<Item = &Ty> {
+        self.type_refs.values().map(|reference| &reference.ty)
+    }
+
     /// Returns the recorded semantic field type from the matching lowering.
     pub fn field_type(&self, field: FieldId) -> Option<Ty> {
         self.field_types.get(&field).cloned()

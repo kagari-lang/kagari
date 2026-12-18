@@ -312,6 +312,7 @@ impl<'a> ModuleLowering<'a> {
             native_targets: &self.instances.native_targets,
             interface_instances: &self.instances.interface_instances,
             boxing_proofs: &self.instances.boxing_proofs,
+            proof_owners: &self.layouts.proof_owners,
             structures: &self.layouts.structures,
             enumerations: &self.layouts.enumerations,
             abi: &self.abi,

@@ -323,6 +323,23 @@ impl<'a> ProofCatalog<'a> {
         })
     }
 
+    /// Ordered dynamic views of an applied interface in this dependency scope.
+    /// The source occupies slot zero. Each parent has its own exact outputs.
+    pub fn upcast_targets(
+        &self,
+        source: &NominalTy,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<NominalTy>, TypeTransformError> {
+        validate_reference_shape(source, cancel)?;
+        inheritance::interface_upcast_targets(
+            source,
+            &Ty::interface(source.clone()),
+            cancel,
+            &|id| self.trait_contract(id).map(TraitDef::ancestry),
+            &|ty| self.normalize(ty, cancel),
+        )
+    }
+
     /// A protocol slot from a validated carried trait declaration.
     pub fn method(&self, interface: &DefinitionId, slot: usize) -> Option<&FnDecl> {
         self.contracts.get(interface)?.methods.get(slot)

@@ -25,7 +25,7 @@ where
     G: Fn(&DefinitionId) -> Option<(TypeDefKind, usize)>,
 {
     /// Linked applications use the proof scope of their defining module.
-    /// Shape-only callers and exports that check obligations separately pass `None`.
+    /// Shape-only callers pass `None`.
     pub fn new(
         cancel: &'a CancellationToken,
         proofs: Option<&'a ProofCatalog<'a>>,

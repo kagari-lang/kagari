@@ -1,5 +1,4 @@
 use crate::{
-    declarations::TraitDef,
     exec_types::{
         InterfaceTable,
         proofs::{Budget, ProofCatalog, satisfies, validate_reference_shape},
@@ -10,7 +9,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_types::{
     language::Protocol,
     ty::{
-        GenericBound, NominalTy, Ty, TyKind, inheritance,
+        GenericBound, NominalTy, Ty, TyKind,
         matching::{ImplementationPattern, match_header},
         substitution::{
             MAX_TYPE_NODES, TypeSubstitution, TypeTransformError, normalize_projections,
@@ -273,11 +272,16 @@ impl ProofCatalog<'_> {
             }
         }
         if let TyKind::Trait(view) = receiver.kind()
-            && inheritance::trait_closure(view, receiver, budget.cancel, &|id| {
-                self.trait_contract(id).map(TraitDef::ancestry)
-            })?
-            .iter()
-            .any(|parent| satisfies(parent, interface))
+            && self
+                .matching_view(
+                    self.ancestry(view, receiver, budget.cancel)?,
+                    interface,
+                    assumptions,
+                    search,
+                    budget,
+                    depth,
+                )?
+                .is_some()
         {
             return Ok(true);
         }

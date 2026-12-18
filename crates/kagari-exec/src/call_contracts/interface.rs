@@ -380,6 +380,21 @@ pub(crate) fn dynamic_interface_valid<'a>(
     catalog: Option<&ProofCatalog<'_>>,
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
+    visit_dynamic_interface(parameters, interface, lookup, catalog, cancel, |_, _, _| {
+        Ok(())
+    })
+}
+
+/// Visit the resolved obligations of each view before proving them. Type
+/// exports charge their graph-wide admission budget on this same walk.
+pub(crate) fn visit_dynamic_interface<'a>(
+    parameters: &[GenericParam],
+    interface: &NominalTy,
+    lookup: &impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
+    catalog: Option<&ProofCatalog<'_>>,
+    cancel: &CancellationToken,
+    mut visit: impl FnMut(&NominalTy, &TraitDef, &[GenericBound]) -> Result<(), TypeTransformError>,
+) -> Result<bool, TypeTransformError> {
     let normalize = &|ty: &Ty| match catalog {
         Some(catalog) => normalize_closed_surface(ty, catalog, cancel),
         None => Ok(ty.clone()),
@@ -439,6 +454,7 @@ pub(crate) fn dynamic_interface_valid<'a>(
         if !bounds_in_scope(&bounds, parameters, cancel) {
             return Ok(false);
         }
+        visit(&view, contract, &bounds)?;
         // A closed view fixes every output, including siblings used in a
         // bound. Prove them even if this call never mentions the output.
         // Open templates carry assumptions until concrete application.

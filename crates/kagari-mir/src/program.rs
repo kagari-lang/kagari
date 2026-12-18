@@ -53,7 +53,7 @@ use kagari_exec::{
 };
 use kagari_types::{
     arithmetic::OverflowPolicy,
-    ty::{Ty, TyKind, inheritance, substitution::TypeTransformError},
+    ty::{Ty, TyKind, substitution::TypeTransformError},
 };
 use std::collections::{HashMap, HashSet};
 
@@ -526,20 +526,6 @@ fn link_program(
                 return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
             }
         }
-        let ancestry_contract = |id: &DefinitionId| {
-            let owner = *indices.get(id.module())?;
-            if owner != index && !dependencies.contains(&owner) {
-                return None;
-            }
-            let abi = &modules[owner].abi;
-            abi::trait_contract(
-                &modules[owner].identity,
-                &abi.public_items,
-                &abi.trait_contracts,
-                id,
-            )
-            .map(|record| record.ancestry())
-        };
         for (caller, instruction) in module.functions.iter().flat_map(|caller| {
             caller.blocks.iter().flat_map(move |block| {
                 block
@@ -552,13 +538,11 @@ fn link_program(
                 .check()
                 .map_err(|_| error(&module.identity, ProgramErrorKind::Cancelled))?;
             if let Instruction::UpcastInterface { source, target, .. } = instruction {
-                let ancestry = inheritance::interface_upcast_targets(
-                    source,
-                    &Ty::interface(source.clone()),
-                    cancel,
-                    &ancestry_contract,
-                );
+                let ancestry = catalog.upcast_targets(source, cancel);
                 if !ancestry.is_ok_and(|parents| parents.contains(target)) {
+                    cancel
+                        .check()
+                        .map_err(|_| error(&module.identity, ProgramErrorKind::Cancelled))?;
                     return Err(error(
                         &module.identity,
                         ProgramErrorKind::InterfaceContract(target.declaration.clone()),
@@ -603,13 +587,9 @@ fn link_program(
                                     };
                                     position == 0
                                         && contract.receiver.is_none()
-                                        && inheritance::interface_upcast_targets(
-                                            source,
-                                            actual,
-                                            cancel,
-                                            &ancestry_contract,
+                                        && catalog.upcast_targets(source, cancel).is_ok_and(
+                                            |targets| targets.contains(&contract.interface),
                                         )
-                                        .is_ok_and(|targets| targets.contains(&contract.interface))
                                 },
                             )
                             && linked_result(caller, *dst, &signature.result)

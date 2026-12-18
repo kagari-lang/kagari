@@ -68,7 +68,7 @@ impl Checker<'_, '_> {
         budget: &mut Budget<'_>,
     ) -> Result<u16, VerifyError> {
         let views =
-            interfaces::upcast_targets(self.product.graph(), self.owner, source, budget.cancel)?;
+            interfaces::upcast_targets(self.product.proofs(self.owner)?, source, budget.cancel)?;
         budget.work(views.len())?;
         // The applied trait closure has at most 4096 distinct views.
         views

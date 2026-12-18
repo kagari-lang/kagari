@@ -30,7 +30,7 @@ const FIXTURES: &[&str] = &[
     "callable_traits/closures_and_objects_share_callable_bounds.kgr",
     "callable_traits/shared_constraint_operations_forward_and_survive_closure_capture.kgr",
     "callable_traits/shared_interface_methods_receive_callable_operations_for_closures_and_objects.kgr",
-    "collection_interfaces/ordinary/explicit_interface_target_preserves_iterator_result_adaptation.kgr",
+    "collection_interfaces/ordinary/closed_iterable_targets_preserve_cursor_types_across_joins.kgr",
     "default_methods/bounded_generic_interface_default_forwards_its_constraint.kgr",
     "default_methods/default_body_calls_the_implementation_override_through_static_and_dynamic_dispatch.kgr",
     "default_methods/default_closures_and_bound_helpers_substitute_the_concrete_self_receiver.kgr",
@@ -70,7 +70,7 @@ const FIXTURES: &[&str] = &[
     "standard_traits/explicit_formatting_uses_normal_static_dispatch.kgr",
     "iteration_traits/ordinary/derived_iterable_satisfies_nested_impl_bounds.kgr",
     "iteration_traits/ordinary/for_evaluates_source_and_conversion_once_and_stops_next_at_break.kgr",
-    "iteration_traits/ordinary/generic_iterator_bound_also_supplies_for_and_nested_associated_outputs.kgr",
+    "iteration_traits/ordinary/erased_iteration_and_nested_cursor_projections.kgr",
     "iteration_traits/ordinary/lazy_adapters_do_not_prefetch_or_fuse_resumable_sources.kgr",
     "iteration_traits/iterator_only_terminals.kgr",
     "iteration_traits/ordinary/lazy_cursors_allow_edits_when_no_further_source_read_is_needed.kgr",
@@ -224,6 +224,7 @@ fn projection_and_erasure_select_each_call_independently() {
         calls("closed"),
         (vec![*pull], vec![Protocol::Iterable.definition()])
     );
+    assert_eq!(calls("inherited"), calls("closed"));
     let (identity, dynamic) = calls("erased");
     assert_eq!(dynamic, [Protocol::Iterator.definition()]);
     assert_eq!(identity.len(), 1);

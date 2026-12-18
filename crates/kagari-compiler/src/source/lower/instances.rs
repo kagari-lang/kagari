@@ -733,22 +733,23 @@ impl<'a> InstancePlanner<'a> {
     ) -> Result<(), MirLoweringError> {
         let parents = self
             .catalog
-            .trait_closure(interface, receiver, &self.options.cancel)
-            .map_err(|_| MirLoweringError::MissingBinding("checked inheritance closure"))?;
+            .trait_closure(interface, receiver, &self.options.cancel)?;
         for parent in parents.into_iter().skip(1) {
-            let selected = self
-                .catalog
-                .concrete_interface_implementation(
-                    &parent,
-                    receiver,
-                    assumptions,
-                    ImplementationSearchLimits {
-                        max_checks: 100_000,
-                        max_depth: 64,
-                    },
-                    &self.options.cancel,
-                )
-                .map_err(|_| MirLoweringError::MissingBinding("parent interface search"))?;
+            let TyKind::Trait(parent) =
+                self.normalize_instance(&Ty::interface(parent))?.into_kind()
+            else {
+                return Err(MirLoweringError::MissingBinding("parent interface type"));
+            };
+            let selected = self.catalog.concrete_interface_implementation(
+                &parent,
+                receiver,
+                assumptions,
+                ImplementationSearchLimits {
+                    max_checks: 100_000,
+                    max_depth: 64,
+                },
+                &self.options.cancel,
+            )?;
             let Some((declaration, arguments)) = selected else {
                 // Static-only parents keep operation evidence. A compatible
                 // parent additionally needs a table for dynamic upcasts.
@@ -760,10 +761,7 @@ impl<'a> InstancePlanner<'a> {
                 ) {
                     if self
                         .catalog
-                        .interface_incompatibility(&parent, &self.options.cancel)
-                        .map_err(|_| {
-                            MirLoweringError::MissingBinding("parent interface compatibility")
-                        })?
+                        .interface_incompatibility(&parent, &self.options.cancel)?
                         .is_none()
                     {
                         self.intrinsic_interface_bridge(receiver, &parent, span)?;
@@ -775,15 +773,6 @@ impl<'a> InstancePlanner<'a> {
                 ));
             };
             self.record_interface(&declaration, &arguments, span)?;
-            if self.owns(&declaration) {
-                let signature = self.catalog.implementation_signature(&declaration).ok_or(
-                    MirLoweringError::MissingBinding("parent interface contract"),
-                )?;
-                let methods = self.catalog.implementation_methods(signature);
-                for method in methods {
-                    self.enqueue_interface_method(&method, &arguments, span)?;
-                }
-            }
         }
         Ok(())
     }
@@ -1002,7 +991,7 @@ impl<'a> InstancePlanner<'a> {
                     0,
                     span,
                 )
-                .and_then(|ty| self.normalize_instance(&ty))
+                .and_then(|ty| self.normalize_instance(&ty).map_err(Into::into))
             })
             .collect()
     }

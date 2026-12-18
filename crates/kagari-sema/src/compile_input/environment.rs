@@ -7,7 +7,7 @@ use crate::{
     declarations::Declarations,
     resolver::resolved::ResolvedName,
     semantic::signatures::BodySignatures,
-    typeck::scalar::ScalarValue,
+    typeck::{scalar::ScalarValue, table::SignatureFacts},
     typed_imports::{constants::ImportedConstants, statics::ImportedStatics},
 };
 use kagari_base::identity::definition::DefinitionId;
@@ -24,6 +24,7 @@ use kagari_types::ty::Ty;
 pub struct CheckedEnvironment<'a> {
     declarations: &'a Declarations,
     signatures: &'a BodySignatures,
+    signature_facts: &'a SignatureFacts,
     aggregates: &'a AggregateCatalog,
     statics: &'a ImportedStatics,
     constants: &'a ImportedConstants,
@@ -36,6 +37,7 @@ impl<'a> CheckedEnvironment<'a> {
         Self {
             declarations: &module.declarations,
             signatures: module.typed.signatures(),
+            signature_facts: module.signatures.facts().signature_facts(),
             aggregates: &module.aggregates,
             statics: &module.imported_statics,
             constants: &module.imported_constants,
@@ -95,6 +97,12 @@ impl<'a> CheckedEnvironment<'a> {
     /// Borrows normalized local callable and static contracts.
     pub fn signatures(self) -> &'a BodySignatures {
         self.signatures
+    }
+
+    /// Checked declaration types, including aliases with no body or layout.
+    /// The iterator exposes no syntax keys and grants no executable authority.
+    pub fn declaration_types(self) -> impl Iterator<Item = &'a Ty> {
+        self.signature_facts.declaration_types()
     }
 
     /// Borrows the fixed nominal/trait environment used to select implementations.

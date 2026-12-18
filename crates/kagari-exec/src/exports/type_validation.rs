@@ -1,11 +1,12 @@
 //! Shared source-free authority and application proofs for public type exports.
 
 use crate::{
+    call_contracts::interface::visit_dynamic_interface,
     declarations::{
         TraitDef, TypeDeclaration, TypeDef, TypeDefKind, applications::ApplicationValidator,
     },
     decode_limits::MAX_NESTED_RECORDS,
-    exec_types::{PublicItem, applications, proofs::ProofCatalog},
+    exec_types::{PublicItem, proofs::ProofCatalog},
     exports::{MAX_EXPORT_RECORDS, TypeExport},
     layout::{
         StructLayout,
@@ -17,7 +18,7 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::ty::{
-    GenericBound, GenericParam, NominalTy, Ty, TyKind, inheritance,
+    GenericBound, GenericParam, NominalTy, Ty, TyKind,
     substitution::{TypeSubstitution, TypeTransformError},
     validation::{bounds_valid, concrete_type_valid, parameters},
 };
@@ -233,7 +234,7 @@ impl<'a> TypeExportValidator<'a> {
         require(concrete_type_valid(ty, self.cancel) && ty.is_concrete())?;
         let applications = ApplicationValidator::new(
             self.cancel,
-            None,
+            Some(self.catalog),
             |id| self.catalog.trait_contract(id),
             |id| {
                 self.dependency_nominals
@@ -241,7 +242,7 @@ impl<'a> TypeExportValidator<'a> {
                     .map(|record| (record.kind, record.generic_params.len()))
             },
         );
-        applications::validate_types(&applications, [ty], self.cancel)?;
+        applications.validate_type(ty)?;
         let mut pending = vec![ty];
         while let Some(ty) = pending.pop() {
             self.spend(1)?;
@@ -275,7 +276,24 @@ impl<'a> TypeExportValidator<'a> {
                     if public {
                         require(self.public_traits.contains_key(&applied.declaration))?;
                     }
-                    self.trait_obligations(ty, applied)?;
+                    // Private parents supply proofs, never public names. Charge
+                    // the same normalized applications that are actually proved.
+                    require(visit_dynamic_interface(
+                        &[],
+                        applied,
+                        &|id| self.catalog.trait_contract(id),
+                        Some(self.catalog),
+                        self.cancel,
+                        |view, contract, bounds| {
+                            self.spend(1 + contract.associated_types.len())?;
+                            self.binders(
+                                view.declaration.clone(),
+                                &contract.generic_params,
+                                &contract.bounds,
+                            )?;
+                            self.charge_bounds(bounds)
+                        },
+                    )?)?;
                 }
                 TyKind::Host(id) => {
                     if public {
@@ -301,52 +319,34 @@ impl<'a> TypeExportValidator<'a> {
         Ok(())
     }
 
-    fn trait_obligations(&self, ty: &Ty, applied: &NominalTy) -> Result<(), TypeTransformError> {
-        // Private supertraits are dependency proofs, not additional public names.
-        for view in inheritance::interface_upcast_targets(applied, ty, self.cancel, &|id| {
-            self.catalog.trait_contract(id).map(TraitDef::ancestry)
-        })? {
-            self.spend(1)?;
-            let contract = self
-                .catalog
-                .trait_contract(&view.declaration)
-                .ok_or(TypeTransformError::InvalidContract)?;
-            self.binders(
-                view.declaration.clone(),
-                &contract.generic_params,
-                &contract.bounds,
-            )?;
-            let mut bounds = contract.bounds.clone();
-            for member in &contract.associated_types {
-                self.spend(1)?;
-                let output = view
-                    .associated_types
-                    .get(&member.declaration)
-                    .ok_or(TypeTransformError::InvalidContract)?;
-                bounds.push(GenericBound {
-                    ty: output.clone(),
-                    constraints: member.bounds.clone(),
-                });
-            }
-            self.obligations(&Ty::interface(view.clone()), &view, &bounds)?;
-        }
-        Ok(())
-    }
-
     fn obligations(
         &self,
         ty: &Ty,
         applied: &NominalTy,
         bounds: &[GenericBound],
     ) -> Result<(), TypeTransformError> {
-        self.spend(1 + bounds.len())?;
         if bounds.is_empty() {
-            return Ok(());
+            return self.spend(1);
         }
         let mut substitution =
             TypeSubstitution::for_owner(&applied.declaration, &applied.arguments);
         substitution.bind_receiver(&applied.declaration, ty);
-        for bound in substitution.apply_bounds(bounds, self.cancel)? {
+        let bounds = substitution.apply_bounds(bounds, self.cancel)?;
+        self.charge_bounds(&bounds)?;
+        for bound in bounds {
+            require(self.catalog.constraints_hold(
+                &bound.ty,
+                &bound.constraints,
+                &[],
+                self.cancel,
+            )?)?;
+        }
+        Ok(())
+    }
+
+    fn charge_bounds(&self, bounds: &[GenericBound]) -> Result<(), TypeTransformError> {
+        self.spend(1 + bounds.len())?;
+        for bound in bounds {
             self.charge_type(&bound.ty)?;
             for constraint in &bound.constraints {
                 self.spend(1)?;
@@ -358,12 +358,6 @@ impl<'a> TypeExportValidator<'a> {
                     self.charge_type(argument)?;
                 }
             }
-            require(self.catalog.constraints_hold(
-                &bound.ty,
-                &bound.constraints,
-                &[],
-                self.cancel,
-            )?)?;
         }
         Ok(())
     }

@@ -26,15 +26,15 @@ impl Iterable for Values {
     }
 }
 
-trait Source: Iterable<Item = i32, Iter = Cursor> {}
+trait Source<C: Iterable>: Iterable<Item = C::Item, Iter = C::Iter> {}
 
-impl Source for Values {}
+impl Source<Values> for Values {}
 
-fn upcast(value: Source) -> Iterable<Item = i32, Iter = Cursor> {
+fn upcast(value: Source<Values>) -> Iterable<Item = i32, Iter = Cursor> {
     value
 }
 
-fn discard_upcast(value: Source) {
+fn discard_upcast(value: Source<Values>) {
     val _: Iterable<Item = i32, Iter = Cursor> = value;
 }
 
@@ -62,6 +62,14 @@ fn forwarded<C: Iterable<Item = i32>>(source: C) -> i32 {
     }
     val nested = Wrapper { source };
     for value in nested {
+        total += value;
+    }
+    total
+}
+
+fn inherited(values: Source<Values>) -> i32 {
+    var total = 0;
+    for value in values {
         total += value;
     }
     total
@@ -121,8 +129,11 @@ fn open_range<C: Iterable<Item = i32, Iter = core::ops::RangeCursor<i32>>>(sourc
 }
 
 fn main() -> i32 {
-    val source: Source = Values {};
+    val source: Source<Values> = Values {};
     discard_upcast(source);
+    if inherited(source) != 42 || closed(wrapped_view(source)) != 42 {
+        return 0;
+    }
     val values = Wrapper { source: Values {} };
     if forwarded(values) != 84 || forwarded(values) != 84 {
         return 0;

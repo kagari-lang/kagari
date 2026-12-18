@@ -25,9 +25,9 @@ use search::{BoundCheck, ProofOutcome, RootSearch, SearchCost, SelectionOutcome}
 
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{DefinitionKind, definition::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Cancellation or resource exhaustion during bounded trait implementation search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +68,8 @@ struct SearchBudget<'a> {
     cancel: &'a CancellationToken,
     assumptions: &'a GenericBounds,
     defaults: HashSet<(Protocol, Ty)>,
+    // Only a dependency query keeps the owners selected in recursive obligations.
+    owners: Option<&'a mut BTreeSet<ModuleIdentity>>,
 }
 
 impl<'a> SearchBudget<'a> {
@@ -85,6 +87,7 @@ impl<'a> SearchBudget<'a> {
             cancel: context.cancel,
             assumptions: context.assumptions,
             defaults: HashSet::default(),
+            owners: None,
         })
     }
 
@@ -775,7 +778,8 @@ impl<'a> CatalogView<'a> {
             && let Some(protocol) = Protocol::from_definition(&trait_type.declaration)
         {
             let intrinsic = if protocol.iteration() {
-                self.iteration_interface_holds(trait_type, receiver, budget)?
+                self.receiver_view(trait_type, receiver, &mut visiting, budget)?
+                    .is_some()
             } else if protocol.equality_protocol()
                 && trait_type.arguments.is_empty()
                 && trait_type.associated_types.is_empty()
@@ -800,22 +804,26 @@ impl<'a> CatalogView<'a> {
         Ok(count)
     }
 
-    fn iteration_interface_holds(
+    fn receiver_view(
         &self,
         required: &NominalTy,
         receiver: &Ty,
+        visiting: &mut HashSet<(NominalTy, Ty)>,
         budget: &mut SearchBudget<'_>,
-    ) -> Result<bool, ImplementationSearchError> {
+    ) -> Result<Option<NominalTy>, ImplementationSearchError> {
         let TyKind::Trait(interface) = receiver.kind() else {
-            return Ok(false);
+            return Ok(None);
         };
         for parent in self.trait_closure(interface, receiver, budget.cancel)? {
-            budget.observe_application(&parent);
+            if parent.declaration != required.declaration {
+                continue;
+            }
+            let parent = self.normalize_requirement(parent, visiting, budget)?;
             if parent.satisfies(required) {
-                return Ok(true);
+                return Ok(Some(parent));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     fn explicit_applications(
@@ -841,6 +849,9 @@ impl<'a> CatalogView<'a> {
                     break;
                 }
             }
+        }
+        if let (Some(owners), [(selected, _)]) = (&mut budget.owners, applications.as_slice()) {
+            owners.insert(selected.id.module().clone());
         }
         Ok(applications)
     }
@@ -888,7 +899,8 @@ impl<'a> CatalogView<'a> {
                 }
             }
             let intrinsic = if protocol.iteration() {
-                self.iteration_interface_holds(&required, actual, budget)?
+                self.receiver_view(&required, actual, visiting, budget)?
+                    .is_some()
             } else {
                 traits::intrinsic_applies_bounded(
                     &required,

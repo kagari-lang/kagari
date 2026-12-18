@@ -39,7 +39,7 @@ impl ProofCatalog<'_> {
             };
             linked_dynamic_interface_valid(&[], receiver, self, cancel)?
                 && self
-                    .ancestry(receiver, &required.receiver, cancel)?
+                    .upcast_targets(receiver, cancel)?
                     .contains(&required.interface)
         } else {
             self.holds(&required.interface, &required.receiver, assumptions, cancel)?

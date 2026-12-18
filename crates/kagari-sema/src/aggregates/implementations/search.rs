@@ -3,14 +3,15 @@
 use super::{ImplementationSearchContext, ImplementationSearchError, SearchBudget};
 use crate::{
     aggregates::CatalogView,
-    types::{NominalTyExt, TypeSubstitution},
+    types::{NominalTyExt, TyExt, TypeSubstitution},
 };
-use kagari_base::identity::definition::DefinitionId;
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_hir::collections::HashSet;
 use kagari_types::{
     language::Protocol,
     ty::{NominalTy, Ty, TyKind},
 };
+use std::collections::BTreeSet;
 
 /// Declaration matching ignores caller bounds; checked normalization verifies them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -78,6 +79,35 @@ impl<'view, 'catalog, 'context> RootSearch<'view, 'catalog, 'context> {
             catalog,
             budget: SearchBudget::new(context)?,
         })
+    }
+
+    pub(crate) fn record_application_owners(
+        mut self,
+        owners: &'context mut BTreeSet<ModuleIdentity>,
+        subject: &Ty,
+        requirement: &NominalTy,
+        substitution: &TypeSubstitution,
+        view: Option<&NominalTy>,
+    ) -> Result<(), ImplementationSearchError> {
+        self.budget
+            .check_expansion(&Ty::interface(requirement.clone()), substitution)?;
+        let mut required = requirement.substitute(substitution);
+        let actual = if let Some(view) = view {
+            let TyKind::Trait(applied) = Ty::interface(required)
+                .with_associated_types(view, &Ty::self_type(view.declaration.clone()))
+                .into_kind()
+            else {
+                unreachable!("associated output substitution preserves the trait")
+            };
+            required = applied;
+            subject.clone()
+        } else {
+            self.budget.check_expansion(subject, substitution)?;
+            subject.substitute(substitution)
+        };
+        self.budget.owners = Some(owners);
+        self.proof(&required, &actual)?;
+        Ok(())
     }
 
     pub(crate) fn proof(

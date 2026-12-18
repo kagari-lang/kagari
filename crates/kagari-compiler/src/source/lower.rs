@@ -32,7 +32,7 @@ use kagari_mir::{
 use kagari_mir::{passes::optimize, verify::VerifiedMirModule};
 use kagari_sema::aggregates::{CatalogView, implementations::ImplementationSearchError};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 mod abi;
 mod completion;
@@ -257,6 +257,7 @@ pub(crate) struct ModuleLoweringProducts<'a> {
     pub native_targets: &'a [NativeImport],
     pub interface_instances: &'a [InterfaceTableApplication],
     pub boxing_proofs: &'a [BoxingProofs],
+    pub proof_owners: &'a BTreeSet<ModuleIdentity>,
     pub structures: &'a [StructLayout],
     pub enumerations: &'a [EnumLayout],
     pub abi: &'a ModuleContract,

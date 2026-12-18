@@ -1,5 +1,4 @@
 use crate::{
-    declarations::TraitDef,
     exec_types::proofs::{
         Budget, ProofCatalog, satisfies, search::Search, validate_reference_shape,
     },
@@ -7,7 +6,7 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::ty::{
-    GenericBound, NominalTy, Ty, TyKind, inheritance,
+    GenericBound, NominalTy, Ty, TyKind,
     matching::applied_output,
     substitution::{TypeTransformError, normalize_projections},
 };
@@ -17,6 +16,50 @@ impl ProofCatalog<'_> {
     pub fn normalize(&self, ty: &Ty, cancel: &CancellationToken) -> Result<Ty, TypeTransformError> {
         validate_reference_shape(ty, cancel)?;
         self.normalize_with(ty, &[], &mut Search::default(), &Budget::new(cancel), 0)
+    }
+
+    /// Match a parent under the active proof and depth budgets. Starting a
+    /// fresh normalization root here would let cyclic requirements escape them.
+    pub(super) fn matching_view(
+        &self,
+        views: Vec<NominalTy>,
+        required: &NominalTy,
+        assumptions: &[GenericBound],
+        search: &mut Search,
+        budget: &Budget<'_>,
+        depth: usize,
+    ) -> Result<Option<NominalTy>, TypeTransformError> {
+        for view in views {
+            budget.step(depth)?;
+            if view.declaration != required.declaration {
+                continue;
+            }
+            let mut applied = view;
+            if applied
+                .arguments
+                .iter()
+                .chain(applied.associated_types.values())
+                .any(Ty::contains_projection)
+            {
+                let TyKind::Trait(resolved) = self
+                    .normalize_with(
+                        &Ty::interface(applied),
+                        assumptions,
+                        search,
+                        budget,
+                        depth + 1,
+                    )?
+                    .into_kind()
+                else {
+                    return Err(TypeTransformError::InvalidContract);
+                };
+                applied = resolved;
+            }
+            if satisfies(&applied, required) {
+                return Ok(Some(applied));
+            }
+        }
+        Ok(None)
     }
 
     pub(super) fn normalize_with(
@@ -53,12 +96,15 @@ impl ProofCatalog<'_> {
                         return Ok(Some(output));
                     }
                     if let TyKind::Trait(view) = receiver.kind()
-                        && let Some(output) =
-                            inheritance::trait_closure(view, receiver, budget.cancel, &|id| {
-                                self.trait_contract(id).map(TraitDef::ancestry)
-                            })?
-                            .into_iter()
-                            .find(|parent| satisfies(parent, interface))
+                        && let Some(output) = self
+                            .matching_view(
+                                self.ancestry(view, receiver, budget.cancel)?,
+                                interface,
+                                assumptions,
+                                *search.borrow_mut(),
+                                budget,
+                                depth,
+                            )?
                             .and_then(|parent| parent.associated_types.get(member).cloned())
                     {
                         return Ok(Some(output));

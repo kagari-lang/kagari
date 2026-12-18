@@ -3,14 +3,20 @@ use crate::source::{
     admission::CheckedModule,
     lower::{MirLoweringError, instances::InstancePlanner, interface_bridges::InterfaceBridges},
 };
-use kagari_base::{identity::ModuleIdentity, span::Span};
-use kagari_exec::layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, span::Span};
+use kagari_exec::{
+    layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
+    slots::FunctionTypeFacts,
+};
 use kagari_mir::function::MirFunction;
-use kagari_sema::{aggregates::EnumSignature, types::TypeSubstitution};
+use kagari_sema::{
+    aggregates::{CatalogView, EnumSignature, implementations::ImplementationSearchLimits},
+    types::TypeSubstitution,
+};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::ty::{NominalTy, Ty, TyKind};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{BTreeSet, HashSet, VecDeque},
     mem, slice,
 };
 
@@ -20,6 +26,7 @@ pub(super) type LayoutRoot = (Ty, Site);
 
 #[derive(Default)]
 pub(super) struct Layouts {
+    pub proof_owners: BTreeSet<ModuleIdentity>,
     pub structures: Vec<StructLayout>,
     pub enumerations: Vec<EnumLayout>,
     seen: HashSet<Ty>,
@@ -31,6 +38,42 @@ pub(super) struct Layouts {
 }
 
 impl Layouts {
+    // A nested view in a cold declaration or a local slot may require a
+    // projection proof even when no layout, box or call is demanded. Share
+    // repeated occurrences within this signature/slot batch and scope only.
+    fn collect_view_owners<'a>(
+        &mut self,
+        roots: impl Iterator<Item = &'a Ty>,
+        catalog: &CatalogView<'_>,
+        limits: ImplementationSearchLimits,
+        cancel: &CancellationToken,
+    ) -> Result<(), MirLoweringError> {
+        let mut seen = HashSet::new();
+        let mut pending = Vec::new();
+        for root in roots {
+            cancel.check()?;
+            if !root.contains_interface() {
+                continue;
+            }
+            pending.push(root);
+            while let Some(ty) = pending.pop() {
+                cancel.check()?;
+                if !seen.insert(ty) {
+                    continue;
+                }
+                if matches!(ty.kind(), TyKind::Trait(_)) && ty.is_concrete() {
+                    catalog.application_proof_owners(ty, &mut self.proof_owners, limits, cancel)?;
+                }
+                ty.for_each_child(|child| {
+                    if child.contains_interface() {
+                        pending.push(child);
+                    }
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub fn collect(
         &mut self,
         module: &CheckedModule<'_>,
@@ -39,12 +82,22 @@ impl Layouts {
         bridges: &InterfaceBridges,
     ) -> Result<(), MirLoweringError> {
         let mut pending = VecDeque::new();
+        let limits = ImplementationSearchLimits {
+            max_checks: planner.options.max_type_nodes,
+            max_depth: planner.options.max_type_depth,
+        };
         if !self.seeded {
             // Seed declaration-owned layouts in stable order. A foreign type
             // visible during resolution needs storage only when a closed use
             // below (including a field or a selected adapter) demands it.
             let owner = module.source().module_identity();
             let catalog = planner.module_catalog;
+            self.collect_view_owners(
+                module.environment().declaration_types(),
+                catalog,
+                limits,
+                &planner.options.cancel,
+            )?;
             let mut structures: Vec<_> = catalog
                 .structures()
                 .filter(|s| s.id.module() == owner && s.generic_params.is_empty())
@@ -118,6 +171,12 @@ impl Layouts {
         // Their source-context function is not their executable type contract.
         for (function, source) in new_functions.chain(new_bridges) {
             planner.check()?;
+            self.collect_view_owners(
+                function.semantic.value_types(),
+                planner.catalog,
+                limits,
+                &planner.options.cancel,
+            )?;
             for ty in function
                 .semantic
                 .params
@@ -200,6 +259,12 @@ impl Layouts {
             if !self.seen.insert(ty.clone()) {
                 continue;
             }
+            planner.catalog.application_proof_owners(
+                &ty,
+                &mut self.proof_owners,
+                limits,
+                &planner.options.cancel,
+            )?;
             match ty.into_kind() {
                 TyKind::Host(id) => {
                     planner.host_types.insert(id);

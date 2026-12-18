@@ -151,7 +151,16 @@ impl<'a> BodyChecker<'a> {
             && self
                 .aggregates
                 .trait_closure(child, &source, self.cancel)
-                .is_ok_and(|parents| parents.iter().any(|parent| parent.satisfies(interface)))
+                .is_ok_and(|parents| {
+                    parents.into_iter().any(|parent| {
+                        if parent.declaration != interface.declaration {
+                            return false;
+                        }
+                        let applied =
+                            self.normalize_applied_type(&Ty::interface(parent), env, expr_id);
+                        matches!(applied.kind(), TyKind::Trait(view) if view.satisfies(interface))
+                    })
+                })
         {
             self.type_table.insert_interface_coercion(
                 expr_id,

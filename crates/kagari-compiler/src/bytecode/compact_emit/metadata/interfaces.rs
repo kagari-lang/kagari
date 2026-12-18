@@ -20,10 +20,7 @@ use kagari_mir::{
     program::VerifiedMirProgram,
     verify::VerifiedMirModule,
 };
-use kagari_types::language::Protocol;
-use kagari_types::ty::{
-    NominalTy, Ty, TyKind, inheritance::trait_closure, substitution::TypeTransformError,
-};
+use kagari_types::{language::Protocol, ty::TyKind};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -226,23 +223,22 @@ impl Links<'_> {
                 declarations.insert(&table.key, table);
             }
         }
-        let mut candidates = Vec::new();
-        let mut required_parents = HashMap::<Ty, HashSet<NominalTy>>::new();
+        let mut tables = Vec::new();
         for app in apps {
             check_cancel(cancel)?;
             if app.key.module() != &module.identity {
                 return Err(unsupported());
+            }
+            // The construction inventory includes the selected transitive
+            // parent applications. Static demands have no physical table.
+            if !required.contains(app) {
+                continue;
             }
             let abi = declarations
                 .get(&app.key)
                 .ok_or(EmitError::UnsupportedMetadata(
                     "compact interface application has no declaration in its owner module",
                 ))?;
-            // A bounded specialization selected only by static dispatch has no
-            // boxed construction witness. Keep its authored proof, not a vtable.
-            if !abi.generic_params.is_empty() && !abi.bounds.is_empty() && !required.contains(app) {
-                continue;
-            }
             let abi = if abi.generic_params.is_empty() && app.arguments.is_empty() {
                 Cow::Borrowed(abi.as_ref())
             } else {
@@ -260,32 +256,6 @@ impl Links<'_> {
                     "compact interface application has no trait declaration",
                 ),
             )?;
-            let Some(parents) = self.boxed_parents(interface, &abi.for_type, contract, cancel)?
-            else {
-                continue;
-            };
-            // Static selection needs the authored proof and body, not a boxed
-            // dispatch table. `PartialEq::eq` can, for example, take a second
-            // exact `Self` even when the implementation is closed and all Script.
-            let demanded = required.contains(app);
-            if demanded && !parents.is_empty() {
-                required_parents
-                    .entry(abi.for_type.clone())
-                    .or_default()
-                    .extend(parents);
-            }
-            candidates.push((app, abi, contract, demanded));
-        }
-
-        let mut tables = Vec::new();
-        for (app, abi, contract, demanded) in candidates {
-            check_cancel(cancel)?;
-            // Ordinary static selection of a generic impl is not a boxing demand.
-            if !demanded && !required_parents.get(&abi.for_type).is_some_and(|parents| {
-                matches!(abi.trait_type.kind(), TyKind::Trait(view) if parents.contains(view))
-            }) {
-                continue;
-            }
             check_limit(tables.len() + 1, u16::MAX as usize, "compact vtables")?;
             check_limit(
                 contract.methods.len(),
@@ -371,67 +341,4 @@ impl Links<'_> {
         }
         Ok(tables)
     }
-
-    fn boxed_parents(
-        &self,
-        interface: &NominalTy,
-        receiver: &Ty,
-        contract: &TraitDef,
-        cancel: &CancellationToken,
-    ) -> Result<Option<Vec<NominalTy>>, EmitError> {
-        if static_surface(interface, contract, cancel)? {
-            return Ok(None);
-        }
-        if contract.supertraits.is_empty() {
-            return Ok(Some(Vec::new()));
-        }
-        let mut parents = trait_closure(interface, receiver, cancel, &|id| {
-            self.interface_trait(id).map(TraitDef::ancestry)
-        })
-        .map_err(|error| match error {
-            TypeTransformError::Cancelled => EmitError::Cancelled,
-            _ => EmitError::UnsupportedMetadata("compact interface ancestry"),
-        })?;
-        for parent in parents.iter().skip(1) {
-            let contract =
-                self.interface_trait(&parent.declaration)
-                    .ok_or(EmitError::UnsupportedMetadata(
-                        "compact interface parent declaration",
-                    ))?;
-            if static_surface(parent, contract, cancel)? {
-                return Ok(None);
-            }
-        }
-        parents.remove(0);
-        Ok(Some(parents))
-    }
-}
-
-fn static_surface(
-    interface: &NominalTy,
-    contract: &TraitDef,
-    cancel: &CancellationToken,
-) -> Result<bool, EmitError> {
-    // This is only a materialization filter. A table we do emit must still
-    // pass the linked dynamic-surface and construction proofs independently.
-    if !contract.associated_consts.is_empty()
-        || contract
-            .associated_types
-            .iter()
-            .any(|member| !member.generic_params.is_empty())
-    {
-        return Ok(true);
-    }
-    for method in &contract.methods {
-        check_cancel(cancel)?;
-        if !method.signature.generic_params.is_empty()
-            || !method.signature.params.first().is_some_and(|p| {
-                p.name == "self"
-                    && matches!(p.ty.kind(), TyKind::SelfType(id) if id == &interface.declaration)
-            })
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }

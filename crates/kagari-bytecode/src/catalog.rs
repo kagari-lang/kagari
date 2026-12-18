@@ -43,7 +43,7 @@ use kagari_types::{
 
 pub(super) struct AdmittedCatalog<'a> {
     pub(super) graph: Graph<'a>,
-    pub(super) proofs: ProofCatalog<'a>,
+    pub(super) proofs: Vec<ProofCatalog<'a>>,
     pub(super) vtables: Vec<Vec<VerifiedVTableAbi>>,
 }
 
@@ -65,7 +65,10 @@ pub(super) fn verify_product<'a>(
         check(cancel)?;
         bodies[graph.owner(body.identity.module())?].push((index, body));
     }
-    let mut full = None;
+    // The operand pass checks upcast positions in the same scopes as
+    // supplier tables. Keep the charged index selections over shared records
+    // through admission only. The root closure cannot prove a sibling's call.
+    let mut scopes = Vec::with_capacity(program.modules.len());
     let mut vtables = Vec::with_capacity(program.modules.len());
     for (index, bodies) in bodies.iter().enumerate() {
         let scope = graph.scope(index);
@@ -90,16 +93,16 @@ pub(super) fn verify_product<'a>(
         vtables.push(declarations::verify_module(
             &graph, index, bodies, &catalog, &storage, &boxing, cancel,
         )?);
-        if index == program.root.index() {
-            full = Some(catalog);
-        }
+        scopes.push(catalog);
     }
-    let full = full.ok_or(VerifyError::InvalidProduct("root module"))?;
-    exports::verify(&graph, &full, cancel)?;
+    let full = scopes
+        .get(program.root.index())
+        .ok_or(VerifyError::InvalidProduct("root module"))?;
+    exports::verify(&graph, full, cancel)?;
     let vtables = interfaces::resolve_vtable_aliases(&graph, vtables, cancel)?;
     Ok(AdmittedCatalog {
         graph,
-        proofs: full,
+        proofs: scopes,
         vtables,
     })
 }

@@ -1159,6 +1159,13 @@ still be used as a static bound; it cannot be used as an interface value.
 Inherited output equality bindings currently belong in the parent clause;
 binding an inherited output directly on a child type is not yet supported.
 
+A parent may project an output of a bound input. Given
+`trait Source<C: Iterable>: Iterable<Item = C::Item, Iter = C::Iter> {}`,
+`Source<[i32]>` has the parent
+`Iterable<Item = i32, Iter = core::array::ArrayCursor<i32>>`.
+The same applied parent determines inherited calls, generic bound proofs,
+iteration and upcasts. Opening that interface returns the concrete array cursor.
+
 An expected parent type converts a child interface to a parent view. Calls to
 inherited parent methods use that same view. Both views retain the same concrete
 payload and original execution family. Parent method tables, including generic Script

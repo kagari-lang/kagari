@@ -2,7 +2,9 @@
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_base::identity::definition::DefinitionId;
 use kagari_sema::{
-    aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
+    aggregates::implementations::{
+        ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
+    },
     language::semantics::ProtocolSemantics,
     typeck::GenericBounds,
     types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
@@ -79,14 +81,25 @@ impl InstancePlanner<'_> {
                 .collect();
             contracts.insert(declaration, (parameters, &signature.supertraits, outputs));
         }
-        interface_upcast_targets(source, receiver, cancel, &|id| {
-            let (generic_params, supertraits, associated_types) = contracts.get(id)?;
-            Some(TraitAncestry {
-                generic_params,
-                supertraits,
-                associated_types,
-            })
-        })
+        interface_upcast_targets(
+            source,
+            receiver,
+            cancel,
+            &|id| {
+                let (generic_params, supertraits, associated_types) = contracts.get(id)?;
+                Some(TraitAncestry {
+                    generic_params,
+                    supertraits,
+                    associated_types,
+                })
+            },
+            &|ty| {
+                self.normalize_instance(ty).map_err(|error| match error {
+                    ImplementationSearchError::Cancelled => TypeTransformError::Cancelled,
+                    ImplementationSearchError::LimitExceeded => TypeTransformError::LimitExceeded,
+                })
+            },
+        )
         .map_err(|error| match error {
             TypeTransformError::Cancelled => MirLoweringError::Cancelled,
             TypeTransformError::LimitExceeded => {
@@ -98,11 +111,11 @@ impl InstancePlanner<'_> {
 
     // A concrete application can constrain one output while projecting
     // another. The impl's substituted output may itself need normalization.
-    pub(super) fn normalize_instance(&self, ty: &Ty) -> Result<Ty, MirLoweringError> {
+    pub(super) fn normalize_instance(&self, ty: &Ty) -> Result<Ty, ImplementationSearchError> {
         if !ty.contains_projection() {
             return Ok(ty.clone());
         }
-        Ok(self.catalog.normalize_application(
+        self.catalog.normalize_application(
             ty,
             ImplementationSearchContext {
                 assumptions: &GenericBounds::default(),
@@ -112,7 +125,7 @@ impl InstancePlanner<'_> {
                 },
                 cancel: &self.options.cancel,
             },
-        )?)
+        )
     }
 
     pub(crate) fn protocol_adapter_result(
@@ -133,6 +146,7 @@ impl InstancePlanner<'_> {
                 .with_self(&method.owner, receiver)
                 .with_associated_types(interface, receiver),
         )
+        .map_err(Into::into)
     }
 
     pub(crate) fn has_protocol_application(

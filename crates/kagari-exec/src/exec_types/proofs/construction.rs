@@ -5,16 +5,14 @@ use crate::{
         requirements::constructions_valid,
     },
     call_contracts::witness::operations_valid,
-    declarations::TraitDef,
     exec_types::{
         InterfaceTable, InterfaceTableApplication,
-        proofs::{ProofCatalog, satisfies},
+        proofs::{Budget, ProofCatalog, search::Search},
     },
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_types::ty::{
     GenericBound, GenericParam, Ty, TyKind,
-    inheritance::trait_closure,
     substitution::{TypeSubstitution, TypeTransformError},
     validation::types_in_scope,
 };
@@ -135,12 +133,16 @@ impl ProofCatalog<'_> {
         {
             return Ok(None);
         }
-        let views = trait_closure(&interface, &requirement.receiver, cancel, &|id| {
-            self.trait_contract(id).map(TraitDef::ancestry)
-        })?;
-        if !views
-            .iter()
-            .any(|view| satisfies(view, &requirement.interface))
+        if self
+            .matching_view(
+                self.ancestry(&interface, &requirement.receiver, cancel)?,
+                &requirement.interface,
+                assumptions,
+                &mut Search::default(),
+                &Budget::new(cancel),
+                0,
+            )?
+            .is_none()
         {
             return Ok(None);
         }

@@ -341,7 +341,7 @@ impl VerifiedCompactProgram {
         } = catalog::verify_product(&program, &evidence, checks, cancel)?;
         let closures = closures::collect(&program, cancel)?;
         let mut budget = Budget::new(cancel);
-        let mut product = Product::new(graph, &closures, &vtable_abis, &budget)?;
+        let mut product = Product::new(graph, &proofs, &closures, &vtable_abis, &budget)?;
         let mut decoded = Vec::with_capacity(program.functions.len());
         let mut known_receivers = Vec::new();
         let mut length_bindings = Vec::new();
@@ -367,7 +367,7 @@ impl VerifiedCompactProgram {
         }
         evidence::verify_evidence(
             product.graph(),
-            &proofs,
+            &proofs[program.root.index()],
             &decoded,
             &closures,
             &mut evidence,

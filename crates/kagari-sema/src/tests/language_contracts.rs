@@ -54,8 +54,9 @@ fn portable_collection_upcast_requires_exact_associated_bindings() {
         associated_types: Default::default(),
     };
     let receiver = Ty::interface(list.clone());
+    let closed = |ty: &Ty| Ok(ty.clone());
     let targets =
-        inheritance::interface_upcast_targets(&list, &receiver, &cancel, &lookup).unwrap();
+        inheritance::interface_upcast_targets(&list, &receiver, &cancel, &lookup, &closed).unwrap();
     let declaration = Protocol::Index.definition();
     let output = declaration
         .child(DefinitionKind::AssociatedType, "Output", 0)
@@ -73,7 +74,8 @@ fn portable_collection_upcast_requires_exact_associated_bindings() {
             &missing,
             &Ty::interface(missing.clone()),
             &cancel,
-            &lookup
+            &lookup,
+            &closed,
         ),
         Err(TypeTransformError::InvalidContract)
     );

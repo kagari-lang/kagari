@@ -11083,14 +11083,54 @@ six executable, three MIR and three stripped composition cases passed,
 as did fixture and image checks, structure, formatting, workspace
 Clippy and diff checks. Workspace tests remain in CI.
 
-The review also found ancestry cases in the same protocol. In
-`kg build`, a parent `Iterable<Item = C::Item, Iter = C::Iter>` of
-`Source<C: Iterable>` can leave a closed method unbound during MIR
-lowering. A public alias of `Source<[i32]>` can fail with InvalidGraph.
-Two static paths to Iterable with compatible refinements disagree on
-`iter` lookup (E0112), and binding only a concrete Iter can fail its
-sibling bound (E0208). Resolve these at the existing proof and lookup
-owners before closing the review.
+**Audit, projected parents.** Given
+`Source<C: Iterable>: Iterable<Item = C::Item, Iter = C::Iter>`,
+a loop on `Source<Bag>` could reach MIR with an unbound opener.
+An upcast failed with E0218 and passing the same value to a generic
+consumer failed with E0225. Even the unused type `Source<[i32]>`
+could fail linked validation. Its array argument names no declaration
+in the module implementing the bound. An unrelated call to array
+`iter` accidentally supplied the edge.
+
+[Rust 1.90 vtable construction](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_trait_selection/src/traits/vtable.rs#L110-L126)
+instantiates and normalizes supertrait references before testing
+applied identity. Kagari uses that ordering in the
+[bounded ancestry walk](../crates/kagari-types/src/ty/inheritance.rs).
+Keep Kagari's checked table per view, existing stable slots and original
+payload. Rust's prefix sharing and vptr layout do not apply. Signature
+and instance demand use [bounded implementation search](../crates/kagari-sema/src/typeck/applications/dependencies.rs)
+to retain the owners required by structural arguments, including
+nested obligations. Cold declarations and slots request no body or
+box. Declarations use the defining scope. Closed layouts and bodies
+use the admitted compilation including private type arguments.
+
+The compiler carries each selected parent in construction evidence,
+including parents with no additional bounds. Compact emission no
+longer reselects parents by raw table shape. MIR and Compact check
+ancestor slots in the using module's proof scope. Compact keeps the
+charged selections over shared records through operand validation and
+then drops them. Public type exports charge the resolved bounds on
+the same admission walk. Reflection reads the verified parent types
+retained with the view. Reload and other suppliers must agree on
+their order. A child in the [composition fixture](../crates/kagari/tests/fixtures/language/collection_interfaces/closed_iterable_view.kgr)
+has one dynamic opener and the same concrete pull as the parent.
+The [export test](../crates/kagari-compiler/src/tests/source_programs/type_exports.rs)
+uses demand-loaded providers so an eager prelude cannot hide a
+missing dependency. A separate package exported a projected view,
+its array alias and a Bag cursor. Both engines observed three opens
+for the child loop and two generic calls after source removal with
+separate KBC dependencies and with KAPP. Local checks passed for
+four Sema, 21 executable, two MIR, 17 compiler and one Compact
+operand test, plus stripped reflection, Native result adaptation and
+four composition cases including the authored language corpus.
+The compiler cases exercise Compact admission of mutated products.
+Fixture formatting, standard images and all four engineering checks
+passed. The workspace and platform suites remain in CI.
+
+Two static paths to Iterable with compatible refinements can still
+disagree on `iter` lookup (E0112), and binding only a concrete Iter
+can fail its sibling bound (E0208). Resolve these at the existing
+proof and lookup owners before closing the review.
 
 **Route B measurements, 2026-12-18.** Compare `05ab77d82` and
 `0590ab7f5` with the R4 procedure above. Apple M1 Max arm64 (ten

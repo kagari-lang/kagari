@@ -36,8 +36,8 @@ use kagari_types::{
     language::Protocol,
     scalar::BuiltinType,
     ty::{
-        GenericBound, GenericParam, NominalTy, Ty, TyKind, inheritance::interface_upcast_targets,
-        substitution::TypeSubstitution, validation::types_in_scope,
+        GenericBound, GenericParam, NominalTy, Ty, TyKind, substitution::TypeSubstitution,
+        validation::types_in_scope,
     },
 };
 use std::collections::{HashMap, HashSet};
@@ -102,15 +102,11 @@ pub(crate) fn trait_abi<'a>(
 }
 
 pub(crate) fn upcast_targets(
-    graph: &Graph<'_>,
-    owner: usize,
+    catalog: &ProofCatalog<'_>,
     source: &NominalTy,
     cancel: &CancellationToken,
 ) -> Result<Vec<NominalTy>, VerifyError> {
-    interface_upcast_targets(source, &Ty::interface(source.clone()), cancel, &|id| {
-        graph.ancestry_trait(id, owner).map(TraitDef::ancestry)
-    })
-    .map_err(type_error)
+    catalog.upcast_targets(source, cancel).map_err(type_error)
 }
 
 fn template<'a>(
@@ -486,7 +482,7 @@ pub(super) fn verify_tables(
             boxing.prove(graph, owner, &witness, catalog, &mut work, cancel)?,
             "compact interface construction witness",
         )?;
-        let parents = upcast_targets(graph, owner, interface, cancel)?;
+        let parents = upcast_targets(catalog, interface, cancel)?;
         work.charge(parents.len())?;
         abi.ancestors = parents
             .into_iter()

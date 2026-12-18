@@ -212,15 +212,8 @@ impl CatalogView<'_> {
                     return Ok((output != ty).then(|| output.clone()));
                 }
             }
-            if let TyKind::Trait(view) = receiver.as_ref().kind() {
-                let parent = self
-                    .trait_closure(view, receiver, budget.cancel)?
-                    .into_iter()
-                    .find(|parent| parent.satisfies(interface));
-                if let Some(parent) = parent {
-                    budget.observe_application(&parent);
-                    return Ok(parent.associated_types.get(member).cloned());
-                }
+            if let Some(parent) = self.receiver_view(interface, receiver, visiting, budget)? {
+                return Ok(parent.associated_types.get(member).cloned());
             }
         }
         let applications = self.explicit_applications(interface, receiver, visiting, budget)?;
