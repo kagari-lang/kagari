@@ -20,13 +20,18 @@ impl Index<u64> for Sequence {
 
 impl Iterable for Sequence {
     type Item = i32;
+    type Iter = std::collections::VecIter<i32>;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> std::collections::VecIter<i32> {
         self.items.iter()
     }
 }
 
 impl List<i32> for Sequence {
+    fn dyn_iter(self) -> Iterator<Item = i32> {
+        self.iter()
+    }
+
     fn len(self) -> u64 {
         self.items.len()
     }

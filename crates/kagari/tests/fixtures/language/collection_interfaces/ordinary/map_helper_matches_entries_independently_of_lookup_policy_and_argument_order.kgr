@@ -28,13 +28,18 @@ struct Pairs {
 
 impl Iterable for Pairs {
     type Item = (Key, Value);
+    type Iter = std::collections::VecIter<(Key, Value)>;
 
-    fn iter(self) -> Iterator<Item = (Key, Value)> {
+    fn iter(self) -> std::collections::VecIter<(Key, Value)> {
         self.entries.iter()
     }
 }
 
 impl Map<Key, Value> for Pairs {
+    fn dyn_iter(self) -> Iterator<Item = (Key, Value)> {
+        self.iter()
+    }
+
     fn len(self) -> u64 {
         self.entries.len()
     }

@@ -31,8 +31,9 @@ fn make(calls: Calls) -> Range {
 
 impl Iterable for Range {
     type Item = i32;
+    type Iter = Counter;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> Counter {
         self.calls.into += 1;
         Counter { calls: self.calls }
     }

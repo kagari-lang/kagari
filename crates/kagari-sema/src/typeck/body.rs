@@ -3,7 +3,10 @@
 #[cfg(test)]
 use crate::tests::cancellation::{Checkpoint, checkpoint};
 use crate::{
-    aggregates::{CatalogView, implementations::search::BoundCheck},
+    aggregates::{
+        CatalogView,
+        implementations::{ImplementationSearchError, search::BoundCheck},
+    },
     declarations::Declarations,
     resolver::resolved::{ResolvedName, ResolvedNames},
     typeck::{
@@ -242,6 +245,31 @@ impl<'a> BodyChecker<'a> {
             explicit_arguments: Default::default(),
             used_explicit_arguments: Default::default(),
             propagation_defaults: Vec::new(),
+        }
+    }
+
+    fn normalize_applied_type(&mut self, ty: &Ty, env: &BodyTypeEnv, site: ExprId) -> Ty {
+        match self.trait_solver.normalize(
+            ty,
+            BoundCheck::VerifyBounds,
+            Some(&env.generic_bounds),
+            BODY_SEARCH_LIMITS,
+        ) {
+            Ok(ty) => ty,
+            Err(ImplementationSearchError::Cancelled) => {
+                self.stopped = true;
+                Ty::error()
+            }
+            Err(ImplementationSearchError::LimitExceeded) => {
+                self.diagnostics.push(
+                    Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
+                        resource: "trait implementation search",
+                        limit: BODY_SEARCH_LIMITS.max_checks,
+                    })
+                    .with_span(self.lowered.module.expr_span(site)),
+                );
+                Ty::error()
+            }
         }
     }
 

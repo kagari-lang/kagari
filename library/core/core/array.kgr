@@ -60,7 +60,8 @@ impl<T> Index<u64> for [T] {
     native fn index(self, key: u64) -> T;
 }
 
-struct ArrayCursor<T> {
+/// A shared position in an array. Call `values.iter()` to start at index zero.
+pub struct ArrayCursor<T> {
     val values: [T],
     var index: u64
 }
@@ -79,10 +80,20 @@ impl<T> Iterator for ArrayCursor<T> {
     }
 }
 
+impl<T> Iterable for ArrayCursor<T> {
+    type Item = T;
+    type Iter = Self;
+
+    fn iter(self) -> Self {
+        self
+    }
+}
+
 impl<T> Iterable for [T] {
     type Item = T;
+    type Iter = ArrayCursor<T>;
 
-    fn iter(self) -> Iterator<Item = T> {
+    fn iter(self) -> ArrayCursor<T> {
         ArrayCursor<T> { values: self, index: 0u64 }
     }
 }

@@ -24,8 +24,9 @@ impl Iterator for Mixed {
 
 impl Iterable for Mixed {
     type Item = i32;
+    type Iter = Cursor;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> Cursor {
         Cursor {}
     }
 }

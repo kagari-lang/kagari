@@ -76,16 +76,6 @@ impl<T> HashSet<T> where T: Eq + Hash {
         self.table.clear();
         self
     }
-
-    /// Starts a new live cursor without taking a snapshot.
-    pub fn iter(self) -> HashSetIter<T> {
-        set_iter(self)
-    }
-}
-
-fn set_iter<T>(values: HashSet<T>) -> HashSetIter<T> where T: Eq + Hash {
-    values.table.guard.check_read();
-    HashSetIter<T> { values, index: 0u64, revision: values.table.revision }
 }
 
 impl<T> Iterator for HashSetIter<T> where T: Eq + Hash {
@@ -104,21 +94,29 @@ impl<T> Iterator for HashSetIter<T> where T: Eq + Hash {
 
 impl<T> Iterable for HashSetIter<T> where T: Eq + Hash {
     type Item = T;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = T> {
+    fn iter(self) -> Self {
         self
     }
 }
 
 impl<T> Iterable for HashSet<T> where T: Eq + Hash {
     type Item = T;
+    type Iter = HashSetIter<T>;
 
-    fn iter(self) -> Iterator<Item = T> {
-        set_iter(self)
+    /// Starts a new live cursor without taking a snapshot.
+    fn iter(self) -> HashSetIter<T> {
+        self.table.guard.check_read();
+        HashSetIter<T> { values: self, index: 0u64, revision: self.table.revision }
     }
 }
 
 impl<T> Set<T> for HashSet<T> where T: Eq + Hash {
+    fn dyn_iter(self) -> Iterator<Item = T> {
+        self.iter()
+    }
+
     fn len(self) -> u64 {
         self.table.len()
     }

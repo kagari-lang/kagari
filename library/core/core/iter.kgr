@@ -202,14 +202,19 @@ pub trait Iterable {
     /// The value bound to the loop pattern on each successful pull.
     type Item;
 
+    /// The cursor returned by this source. A generic bound may leave it
+    /// open. An interface value binds both `Item` and `Iter`.
+    type Iter: Iterator<Item = Self::Item>;
+
     /// Obtains a cursor without requesting its first item.
-    fn iter(self) -> Iterator<Item = Self::Item>;
+    fn iter(self) -> Self::Iter;
 }
 
 impl<T> Iterable for Iterator<Item = T> {
     type Item = T;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = T> {
+    fn iter(self) -> Self {
         self
     }
 }
@@ -321,8 +326,9 @@ impl<T, U> Iterator for MapIterator<T, U> {
 
 impl<T, U> Iterable for MapIterator<T, U> {
     type Item = U;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = U> {
+    fn iter(self) -> Self {
         self
     }
 }
@@ -349,8 +355,9 @@ impl<T> Iterator for FilterIterator<T> {
 
 impl<T> Iterable for FilterIterator<T> {
     type Item = T;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = T> {
+    fn iter(self) -> Self {
         self
     }
 }
@@ -376,8 +383,9 @@ impl<T> Iterator for TakeIterator<T> {
 
 impl<T> Iterable for TakeIterator<T> {
     type Item = T;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = T> {
+    fn iter(self) -> Self {
         self
     }
 }
@@ -404,8 +412,9 @@ impl<T, U> Iterator for FilterMapIterator<T, U> {
 
 impl<T, U> Iterable for FilterMapIterator<T, U> {
     type Item = U;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = U> {
+    fn iter(self) -> Self {
         self
     }
 }
@@ -431,8 +440,9 @@ impl<T> Iterator for SkipIterator<T> {
 
 impl<T> Iterable for SkipIterator<T> {
     type Item = T;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = T> {
+    fn iter(self) -> Self {
         self
     }
 }
@@ -460,8 +470,9 @@ impl<T> Iterator for EnumerateIterator<T> {
 
 impl<T> Iterable for EnumerateIterator<T> {
     type Item = (u64, T);
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = (u64, T)> {
+    fn iter(self) -> Self {
         self
     }
 }
@@ -485,8 +496,9 @@ impl<L, R> Iterator for ZipIterator<L, R> {
 
 impl<L, R> Iterable for ZipIterator<L, R> {
     type Item = (L, R);
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = (L, R)> {
+    fn iter(self) -> Self {
         self
     }
 }
@@ -514,8 +526,9 @@ impl<T> Iterator for ChainIterator<T> {
 
 impl<T> Iterable for ChainIterator<T> {
     type Item = T;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = T> {
+    fn iter(self) -> Self {
         self
     }
 }

@@ -35,7 +35,7 @@ identities, including associated members, constructors, documentation and naviga
 | `core::hash` | Hash |
 | `core::fmt` | Debug and Display |
 | `core::convert` | From, Into, TryFrom and TryInto |
-| `core::iter` | Iterator, Iterable, FromIterator, Sum, Product and eight authored lazy adapter types |
+| `core::iter` | Iterator, Iterable, IteratorExt, FromIterator, Sum, Product and eight authored lazy adapter types |
 | `core::str` | FromStr |
 | `core::default` | Default |
 | `core::num` | ParseError, TryFromIntError, scalar conversions, defaults, parsing, aggregation, integer policies and float utilities |
@@ -804,9 +804,18 @@ trait Iterator {
 }
 trait Iterable {
     type Item;
-    fn iter(self) -> Iterator<Item = Self::Item>;
+    type Iter: Iterator<Item = Self::Item>;
+    fn iter(self) -> Self::Iter;
 }
 ```
+
+A bound such as `C: Iterable<Item = i32>` leaves the cursor type
+`C::Iter` available for substitution. Its `next` yields `Option<i32>`.
+An interface value must also bind `Iter`, including through every parent.
+For example, `Iterable<Item = i32, Iter = core::array::ArrayCursor<i32>>`
+selects `iter` dynamically and returns the concrete array cursor.
+An implementation may instead declare `type Iter = Iterator<Item = i32>;`
+to erase the cursor explicitly. Each selection needs its own evidence.
 
 `Iterator` supplies the non-generic defaults below. The methods with their own
 type parameters are supplied by `IteratorExt`, a blanket extension trait for
@@ -871,8 +880,8 @@ selects `Bag` with `val collected: Bag = bag.iter().map(|x| x * 2).collect();`.
 
 `for pattern in expression` requires the source to satisfy `Iterable`. It
 evaluates the expression once, calls `iter` once, and repeatedly calls `next` on
-the returned ordinary interface value. `Some` supplies the next item; `None` ends
-the loop. Continue proceeds to the next call; break and return perform normal
+the returned cursor. `Some` supplies the next item and `None` ends the loop.
+Continue proceeds to the next call. Break and return perform normal
 resource cleanup. A custom cursor's `next` is an ordinary call, with the same
 cancellation, GC roots, trap behavior and current implementation selection as
 other ordinary methods.
@@ -881,21 +890,22 @@ A concrete `Iterator` does not implicitly satisfy `Iterable`, and neither does a
 generic `I: Iterator` bound. A custom cursor can implement both traits explicitly;
 normal same-trait overlap rules still apply. Core supplies explicit `Iterable`
 implementations for the eight concrete adapters and for the applied interface
-`Iterator<Item = T>`. The adapters return themselves through ordinary interface
-conversion, and the already-boxed interface returns itself without another
-wrapper. Both preserve the current cursor position. A custom source can return any
-ordinary iterator interface with exactly the declared `Item`.
+`Iterator<Item = T>`. Each has `Iter = Self` and returns the same cursor,
+including the existing box for the interface. Copies share progress.
 
-Generic code does not require a particular cursor class. Core supplies `Iterable`
-for builtin arrays and for `Range<T>` / `RangeInclusive<T>` over the signed and
-unsigned 8-, 16-, 32-, and 64-bit integers. Empty and reversed ranges yield no
+Core arrays return `core::array::ArrayCursor<T>`. Both `Range<T>` and
+`RangeInclusive<T>` return `core::ops::RangeCursor<T>` for signed and unsigned
+8-, 16-, 32- and 64-bit integers. The cursor types are public. Their state,
+construction helpers and the integer stepping trait remain private.
+Empty and reversed ranges yield no
 items. A closed range yields its upper endpoint once, including the type's
 maximum, without incrementing past it. Unbounded ranges are not iterable.
 String does not implement `Iterable`; its
 [explicit traversal methods](#explicit-string-traversal) return cursors. Optional Std
-collections and their concrete cursors implement `Iterable`. A cursor's `iter()`
-retains its position; starting another traversal of the collection creates an
-independent cursor.
+collections and their concrete cursors implement `Iterable`. Each library
+cursor's `iter()` retains its position. Each collection conversion creates
+an independent cursor. The [six Std interfaces](collection-access.md#shared-interface-surface)
+use an explicit erased traversal method.
 
 Iter construction retains the source and reads each slot on demand, without
 copying all items. Contained objects retain their identity. Copying a cursor shares

@@ -1,16 +1,15 @@
 //! Compare the executed integer range protocol with the installed Core witness.
 //! All IDs returned here belong to the candidate product only.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, slice};
 
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferenceError},
 };
 use kagari_bytecode::{
-    program::CompactTarget,
     verify::VerifiedCompactProgram,
-    word::{AggregateMember, DecodedInstruction, Opcode, Operands},
+    word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot},
 };
 use kagari_exec::{
     declarations::TraitDef,
@@ -30,8 +29,11 @@ use kagari_exec::{
     updates::{BodyClassification, BodyRecord},
 };
 use kagari_types::{
-    language::{Protocol, binding::bound_declaration},
-    ty::{Ty, TyKind},
+    language::{
+        Protocol,
+        binding::{bound_declaration, option},
+    },
+    ty::TyKind,
 };
 
 use crate::code::{LinkError, poll};
@@ -40,7 +42,7 @@ pub(in crate::code) fn admit(
     product: &VerifiedCompactProgram,
     official: Option<&'static VerifiedCompactProgram>,
     cancel: &CancellationToken,
-) -> Result<HashMap<FunctionRef, u32>, LinkError> {
+) -> Result<HashMap<FunctionRef, FunctionRef>, LinkError> {
     poll(cancel)?;
     let Some(official) = official else {
         return Ok(HashMap::new());
@@ -56,44 +58,56 @@ fn compare(
     product: &VerifiedCompactProgram,
     official: &VerifiedCompactProgram,
     cancel: &CancellationToken,
-) -> Option<HashMap<FunctionRef, u32>> {
+) -> Option<HashMap<FunctionRef, FunctionRef>> {
     let bound = bound_declaration();
-    let mut candidates = Vec::new();
-    for (index, body) in product.program().functions.iter().enumerate() {
+    let mut candidate_found = false;
+    for body in &product.program().functions {
         cancel.check().ok()?;
         if body.identity.module() == bound.module()
             && matches!(body.signature.params.as_slice(), [ty] if matches!(ty.kind(), TyKind::Range(..)))
-            && matches!(body.signature.result.kind(), TyKind::Trait(view)
-                if view.declaration == Protocol::Iterator.definition())
+            && matches!(body.signature.result.kind(), TyKind::Struct(_))
         {
-            candidates.push(FunctionRef::new(index));
+            candidate_found = true;
+            break;
         }
     }
-    if candidates.is_empty() || iterator(product, cancel)? != iterator(official, cancel)? {
+    if !candidate_found {
         return None;
+    }
+    for role in [Protocol::Iterable, Protocol::Iterator] {
+        if contract(product, role, cancel)? != contract(official, role, cancel)? {
+            return None;
+        }
     }
     let mut correspondence = DeclarationCorrespondence::new();
     let reference = Index::new(official, &mut correspondence, cancel)?;
     let candidate = Index::new(product, &mut correspondence, cancel)?;
-    let roots = reference.roots()?;
+    let methods = candidate.methods()?;
     let mut admitted = HashMap::new();
-    for id in candidates {
+    for (identity, (official_open, official_pull)) in reference.roots()? {
         cancel.check().ok()?;
-        if let Some(identity) = candidate.normalize(&product.function(id)?.identity)
-            && let Some(&(root, slot)) = roots.get(&identity)
-            && same_chain(&reference, root, &candidate, id, slot).is_some()
+        let next = &official.function(official_pull)?.identity;
+        if let Some(&open) = methods.get(&identity)
+            && let Some(&pull) = methods.get(&reference.normalize(next)?)
+            && same_chain(
+                &reference,
+                &candidate,
+                [(official_open, open), (official_pull, pull)],
+            )
+            .is_some()
         {
-            admitted.insert(id, slot);
+            admitted.insert(open, pull);
         }
     }
     Some(admitted)
 }
 
-fn iterator<'a>(
+fn contract<'a>(
     product: &'a VerifiedCompactProgram,
+    role: Protocol,
     cancel: &CancellationToken,
 ) -> Option<&'a TraitDef> {
-    let id = Protocol::Iterator.definition();
+    let id = role.definition();
     for module in &product.program().modules {
         cancel.check().ok()?;
         if &module.identity == id.module() {
@@ -178,9 +192,9 @@ impl<'a> Index<'a> {
             .ok()
     }
 
-    // The bundled synthetic client pairs an actual direct iter call with
-    // its next dispatch. Never search the candidate by a method name or slot.
-    fn roots(&self) -> Option<HashMap<ConcreteFunctionIdentity, (FunctionRef, u32)>> {
+    // The bundled client calls iter and then next on its actual result.
+    // Both roots are direct, and the two range kinds can share a pull.
+    fn roots(&self) -> Option<HashMap<ConcreteFunctionIdentity, (FunctionRef, FunctionRef)>> {
         let program = self.product.program();
         let entry = program.exports.entry.as_ref()?;
         let mut main = None;
@@ -191,33 +205,74 @@ impl<'a> Index<'a> {
                 break;
             }
         }
-        let main = main?;
         let mut roots = HashMap::new();
-        let mut pending = None;
-        for op in self.product.instructions(main)? {
+        let mut code = self.product.instructions(main?)?.iter();
+        while let Some(op) = code.next() {
             self.cancel.check().ok()?;
-            match (op.opcode, op.operands) {
-                (Opcode::CallDirect, Operands::CallDirect { target, .. }) if pending.is_none() => {
-                    pending = Some(FunctionRef::new(target as usize));
-                }
-                (Opcode::CallInterface, Operands::CallInterface { contract, .. }) => {
-                    let root = pending.take()?;
-                    let body = self.product.function(root)?;
-                    let call = self.product.interface_call(main, contract)?;
-                    if call.interface.declaration != Protocol::Iterator.definition()
-                        || body.signature.result != Ty::interface(call.interface.clone())
-                        || roots
-                            .insert(self.normalize(&body.identity)?, (root, call.method_slot))
-                            .is_some()
-                    {
-                        return None;
-                    }
-                }
-                (Opcode::CallDirect, _) => return None,
-                _ => {}
+            if op.opcode != Opcode::CallDirect {
+                continue;
+            }
+            let Operands::CallDirect {
+                target,
+                result: ResultSlot::Ref(cursor),
+                ..
+            } = op.operands
+            else {
+                return None;
+            };
+            let open = FunctionRef::new(target as usize);
+            let stage = code.next()?;
+            let call = code.next()?;
+            let Operands::CallDirect {
+                target,
+                ref_base,
+                result: ResultSlot::Ref(_),
+                ..
+            } = call.operands
+            else {
+                return None;
+            };
+            let pull = FunctionRef::new(target as usize);
+            let source = self.product.function(open)?;
+            let next = self.product.function(pull)?;
+            let [range] = source.signature.params.as_slice() else {
+                return None;
+            };
+            let TyKind::Range(item, _) = range.kind() else {
+                return None;
+            };
+            if stage.opcode != Opcode::MoveToOutRef
+                || !matches!(stage.operands, Operands::Ab { a, b } if a == ref_base && b == cursor)
+                || call.opcode != Opcode::CallDirect
+                || next.signature.params.as_slice() != slice::from_ref(&source.signature.result)
+                || next.signature.result != option((**item).clone())
+                || roots
+                    .insert(self.normalize(&source.identity)?, (open, pull))
+                    .is_some()
+            {
+                return None;
             }
         }
-        pending.is_none().then_some(roots)
+        Some(roots)
+    }
+
+    // Resolve both executed roots in a single pass over the candidate.
+    // A normalized identity must designate exactly one executable slot.
+    fn methods(&self) -> Option<HashMap<ConcreteFunctionIdentity, FunctionRef>> {
+        let owner = bound_declaration();
+        let mut methods = HashMap::new();
+        for (index, body) in self.product.program().functions.iter().enumerate() {
+            self.cancel.check().ok()?;
+            // Only corresponding authored roots can qualify. An inherited
+            // default placed in Core may have no local named declaration.
+            if body.identity.module() == owner.module()
+                && let Some(identity) = self.normalize(&body.identity)
+                && methods.insert(identity, FunctionRef::new(index)).is_some()
+            {
+                return None;
+            }
+        }
+        Some(methods)
     }
 
     fn body(&self, id: FunctionRef) -> Option<(&BodyRecord, Option<&NamedDeclaration>)> {
@@ -231,24 +286,12 @@ impl<'a> Index<'a> {
         Some((body, author))
     }
 
-    fn dependency(
-        &self,
-        id: FunctionRef,
-        op: &DecodedInstruction,
-        slot: u32,
-    ) -> Option<Dependency<'_>> {
+    fn dependency(&self, id: FunctionRef, op: &DecodedInstruction) -> Option<Dependency<'_>> {
         Some(match op.operands {
             Operands::CallDirect { target, .. }
                 if matches!(op.opcode, Opcode::CallDirect | Opcode::CallHelper) =>
             {
                 Dependency::Call(FunctionRef::new(target as usize))
-            }
-            Operands::MakeInterface { table, .. } => {
-                let (supplier, _) = self.product.interface_vtable(id, table)?;
-                let CompactTarget::Function(next) = *supplier.targets.get(slot as usize)? else {
-                    return None;
-                };
-                Dependency::Next(next)
             }
             Operands::Construct {
                 layout,
@@ -315,19 +358,15 @@ enum Dependency<'a> {
     Struct(&'a StructLayout),
     Enum(&'a EnumLayout),
     Call(FunctionRef),
-    Next(FunctionRef),
 }
 
 fn same_chain(
     reference: &Index<'_>,
-    root: FunctionRef,
     candidate: &Index<'_>,
-    id: FunctionRef,
-    slot: u32,
+    roots: [(FunctionRef, FunctionRef); 2],
 ) -> Option<()> {
-    let mut pending = vec![(root, id)];
+    let mut pending = roots.to_vec();
     let mut seen = HashMap::new();
-    let mut found_next = false;
     while let Some((left, right)) = pending.pop() {
         reference.cancel.check().ok()?;
         // One candidate per official body. Only matching streams can enqueue
@@ -361,18 +400,14 @@ fn same_chain(
         for (a, b) in expected.iter().zip(actual) {
             reference.cancel.check().ok()?;
             match (
-                reference.dependency(left, a, slot)?,
-                candidate.dependency(right, b, slot)?,
+                reference.dependency(left, a)?,
+                candidate.dependency(right, b)?,
             ) {
                 (Dependency::Call(x), Dependency::Call(y)) => pending.push((x, y)),
-                (Dependency::Next(x), Dependency::Next(y)) => {
-                    found_next = true;
-                    pending.push((x, y));
-                }
                 (a, b) if a == b => {}
                 _ => return None,
             }
         }
     }
-    found_next.then_some(())
+    Some(())
 }

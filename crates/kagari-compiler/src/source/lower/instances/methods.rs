@@ -152,7 +152,7 @@ impl InstancePlanner<'_> {
             let source = ty
                 .substitute(&substitution)
                 .with_associated_types(interface, receiver);
-            let result = self.encode_type(&self.catalog.normalize_type(&source));
+            let result = self.encode_type(&self.normalize_instance(&source)?);
             let source = self.encode_type(&source);
             if source != result
                 && !facts
@@ -262,18 +262,18 @@ impl InstancePlanner<'_> {
             .collect();
         substitution.insert_receiver(contract.id.clone(), receiver.clone());
         let instantiate = |ty: &Ty| {
-            self.catalog.normalize_type(
+            self.normalize_instance(
                 &ty.with_self(&contract.id, &receiver)
                     .substitute(&substitution)
                     .with_associated_types(&interface, &receiver),
             )
         };
-        let result = instantiate(&signature.return_type);
+        let result = instantiate(&signature.return_type)?;
         let params = signature
             .params
             .iter()
             .map(|param| instantiate(&param.ty))
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, _>>()?;
         // Only the interface's own ancestry uses its vtable. A separate impl
         // for the boxed interface type (such as Iterable for Iterator) is static.
         if parents.contains(&interface) {

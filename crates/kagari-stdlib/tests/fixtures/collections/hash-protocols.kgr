@@ -39,9 +39,8 @@ fn map_protocols() -> bool {
     if first.number != 21 || read.len() != 2 || !read.contains_key(2) || read.get(3) != None {
         return false;
     }
-    val entries: Iterable<Item = (i32, Label)> = read;
     var total = 0;
-    for (key, label) in entries {
+    for (key, label) in read {
         total += key + label.number;
     }
     val copy = HashMap<i32, Label>::from_iter([(2, second), (1, second), (1, Label { number: 21 })]);

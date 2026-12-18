@@ -1,12 +1,12 @@
 use test::async_sdk::request;
 
-use std::iter::CollectionCursor;
+use alloc::string::CharIndices;
 
-pub fn cursor() -> CollectionCursor<(u64, char)> {
+pub fn cursor() -> CharIndices {
     "a-é-🙂".replace("-", "").char_indices()
 }
 
-pub async fn traverse(cursor: CollectionCursor<(u64, char)>) -> i32 {
+pub async fn traverse(cursor: CharIndices) -> i32 {
     var total = 0;
     for (offset, scalar) in cursor {
         val input = if offset == 0u64 && scalar == 'a' {

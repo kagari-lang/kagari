@@ -77,12 +77,14 @@ enum Site {
         end: u32,
     },
     Open {
+        pull: FunctionRef,
         range: usize,
         iterator: usize,
         inclusive: bool,
         ty: BuiltinType,
     },
     Next {
+        pull: FunctionRef,
         iterator: usize,
         test: u32,
         item: u32,
@@ -103,6 +105,58 @@ fn range_type(body: &CompactFunction, slot: usize) -> Option<(BuiltinType, bool)
     Some((*ty, kind.inclusive()))
 }
 
+struct DirectCall {
+    receiver: usize,
+    target: FunctionRef,
+    result: u32,
+}
+
+// A stage consumes a local, then the call consumes precisely that one
+// outgoing argument. The layout proof owns relative and absolute indices.
+fn direct_call(
+    flow: &VerifiedFlow,
+    code: &[DecodedInstruction],
+    index: usize,
+) -> Option<DirectCall> {
+    let [stage, call, ..] = code else { return None };
+    if stage.opcode != Opcode::MoveToOutRef || call.opcode != Opcode::CallDirect {
+        return None;
+    }
+    let Operands::CallDirect {
+        target,
+        ref_base,
+        result: ResultSlot::Ref(result),
+        ..
+    } = call.operands
+    else {
+        return None;
+    };
+    let stage = &flow.operands.operations[index];
+    let [Some(Slot::Root(receiver)), None, None] = stage.reads else {
+        return None;
+    };
+    let Outgoing::Move(argument @ Slot::Root(_)) = stage.outgoing else {
+        return None;
+    };
+    let consumer = &flow.operands.operations[index + 1];
+    let Outgoing::Consume { ancestor: 0, id } = consumer.outgoing else {
+        return None;
+    };
+    let (window, arguments) = flow.operands.window(id);
+    if window.counts != [1, 0]
+        || u32::from(window.bases[0]) != ref_base
+        || arguments != [argument]
+        || !matches!(consumer.write, Some(Slot::Root(dst)) if u32::from(dst) == result)
+    {
+        return None;
+    }
+    Some(DirectCall {
+        receiver: usize::from(receiver),
+        target: FunctionRef::new(target as usize),
+        result,
+    })
+}
+
 // All predecessors of the payload must pass through the successful test.
 // An extra entry could observe a stale item or repeat the step.
 fn next(
@@ -111,39 +165,19 @@ fn next(
     code: &[DecodedInstruction],
     block: usize,
     incoming: &[usize],
-    method: u32,
+    call: DirectCall,
 ) -> Option<Site> {
     let range = flow.operations(block);
-    if range.len() < 3 {
-        return None;
-    }
     let [yes, _] = *flow.successors(block) else {
         return None;
     };
     if incoming[yes as usize] != 1 || flow.operations(yes as usize).start != range.end {
         return None;
     }
-    let index = range.end - 3;
-    let [call, test, branch, payload] = code.get(index..=range.end)? else {
+    let [test, branch, payload, ..] = code else {
         return None;
     };
-    let Operands::CallInterface {
-        receiver,
-        result: ResultSlot::Ref(result),
-        contract,
-        ..
-    } = call.operands
-    else {
-        return None;
-    };
-    if call.opcode != Opcode::CallInterface
-        || test.opcode != Opcode::TestEnumVariant
-        || body.interface_calls[contract as usize].method_slot != method
-        || !matches!(
-            flow.operands.operations[index].outgoing,
-            Outgoing::Consume { ancestor: 0, id } if flow.operands.window(id).0.counts == [0, 0]
-        )
-    {
+    if test.opcode != Opcode::TestEnumVariant {
         return None;
     }
     let Operands::AggregateRead {
@@ -167,8 +201,8 @@ fn next(
     else {
         return None;
     };
-    if tested != result
-        || read != result
+    if tested != call.result
+        || read != call.result
         || !matches!(branch.opcode, Opcode::JumpIfFalse | Opcode::JumpIfFalseLong)
         || !matches!(branch.operands, Operands::Branch { condition, .. } if condition == dst)
         || payload.opcode != Opcode::GetEnumPayloadScalar
@@ -180,43 +214,20 @@ fn next(
     };
     IntegerType::from_builtin(*ty)?;
     Some(Site::Next {
-        iterator: receiver as usize,
+        iterator: call.receiver,
+        pull: call.target,
         test: dst,
         item,
         ty: *ty,
     })
 }
 
-fn open(
-    body: &CompactFunction,
-    code: &[DecodedInstruction],
-    targets: &HashMap<FunctionRef, u32>,
-    method: u32,
-) -> Option<Site> {
-    let [stage, call, ..] = code else { return None };
-    let (Opcode::MoveToOutRef, Operands::Ab { a, b }) = (stage.opcode, stage.operands) else {
-        return None;
-    };
-    let (
-        Opcode::CallDirect,
-        Operands::CallDirect {
-            target,
-            ref_base,
-            result: ResultSlot::Ref(iterator),
-            ..
-        },
-    ) = (call.opcode, call.operands)
-    else {
-        return None;
-    };
-    if a != ref_base || targets.get(&FunctionRef::new(target as usize)) != Some(&method) {
-        return None;
-    }
-    let range = b as usize;
-    let (ty, inclusive) = range_type(body, range)?;
+fn open(body: &CompactFunction, call: DirectCall, pull: FunctionRef) -> Option<Site> {
+    let (ty, inclusive) = range_type(body, call.receiver)?;
     Some(Site::Open {
-        range,
-        iterator: iterator as usize,
+        range: call.receiver,
+        iterator: call.result as usize,
+        pull,
         inclusive,
         ty,
     })
@@ -226,8 +237,7 @@ fn recognize(
     body: &CompactFunction,
     flow: &VerifiedFlow,
     code: &[DecodedInstruction],
-    targets: &HashMap<FunctionRef, u32>,
-    method: u32,
+    targets: &HashMap<FunctionRef, FunctionRef>,
     cancel: &CancellationToken,
 ) -> Result<BTreeMap<usize, Site>, Cancelled> {
     let incoming = flow.incoming(cancel)?;
@@ -235,17 +245,9 @@ fn recognize(
     for block in 0..flow.len() {
         cancel.check()?;
         let range = flow.operations(block);
-        let mut staged = flow.staged_entry(block) != 0;
+        let mut staged = !flow.clean_entry(block);
         for i in range.clone() {
             cancel.check()?;
-            // A loop with an unconditional return or break has no back
-            // edge. Its test is a suffix of the opening block.
-            if !staged
-                && range.end - i == 3
-                && let Some(site) = next(body, flow, code, block, &incoming, method)
-            {
-                sites.insert(i, site);
-            }
             match code[i].operands {
                 Operands::MakeRange {
                     dst,
@@ -259,14 +261,24 @@ fn recognize(
                     }
                 }
                 Operands::Ab { .. } if !staged && code[i].opcode == Opcode::MoveToOutRef => {
-                    if let Some(site) = open(body, &code[i..range.end], targets, method) {
-                        sites.insert(i, site);
+                    if let Some(call) = direct_call(flow, &code[i..range.end], i) {
+                        let site = if let Some(&pull) = targets.get(&call.target) {
+                            open(body, call, pull)
+                        } else if range.end - i == 4 {
+                            // The connected opening must prove this exact pull.
+                            next(body, flow, &code[i + 2..], block, &incoming, call)
+                        } else {
+                            None
+                        };
+                        if let Some(site) = site {
+                            sites.insert(i, site);
+                        }
                     }
                 }
                 _ => {}
             }
             match flow.operands.operations[i].outgoing {
-                Outgoing::Move(Slot::Root(_)) => staged = true,
+                Outgoing::Move(_) => staged = true,
                 Outgoing::Consume { .. } => staged = false,
                 _ => {}
             }
@@ -280,9 +292,36 @@ impl Site {
         match self {
             Self::Bounds { .. } => &[0],
             Self::Open { .. } => &[0, 1],
-            Self::Next { .. } => &[0, 1, 3],
+            Self::Next { .. } => &[0, 1, 2, 4],
         }
     }
+}
+
+// Lifetime analysis connects definitions, including across joins. Every
+// pull in the component must name the method certified for every opener.
+fn complete(
+    ordinals: &[usize],
+    sites: &BTreeMap<usize, Site>,
+    cancel: &CancellationToken,
+) -> Result<bool, Cancelled> {
+    let mut bounds = false;
+    let mut opened = None;
+    let mut called = None;
+    for ordinal in ordinals {
+        cancel.check()?;
+        let (slot, target) = match sites[ordinal] {
+            Site::Bounds { .. } => {
+                bounds = true;
+                continue;
+            }
+            Site::Open { pull, .. } => (&mut opened, pull),
+            Site::Next { pull, .. } => (&mut called, pull),
+        };
+        if *slot.get_or_insert(target) != target {
+            return Ok(false);
+        }
+    }
+    Ok(bounds && opened.is_some() && opened == called)
 }
 
 // Every private component has closed definitions. Reuse scalar storage
@@ -308,10 +347,11 @@ fn assign(
     let mut reserved = Vec::new();
     for ordinals in groups.into_values() {
         cancel.check()?;
+        if !complete(&ordinals, sites, cancel)? {
+            continue;
+        }
         let before = plan.locals.len();
         reserved.clear();
-        let mut bounds = false;
-        let mut traversal = false;
         let mut reserve = |id: usize, types: &[BuiltinType]| {
             if bases[id].is_none() {
                 reserved.push(id);
@@ -321,21 +361,18 @@ fn assign(
         };
         for &ordinal in &ordinals {
             cancel.check()?;
-            match sites[&ordinal] {
-                Site::Bounds { .. } => bounds = true,
-                Site::Open {
-                    range,
-                    iterator,
-                    ty,
-                    ..
-                } => {
-                    reserve(range, &[ty, ty]);
-                    reserve(iterator, &[ty, ty, BuiltinType::Bool, ty]);
-                }
-                Site::Next { .. } => traversal = true,
+            if let Site::Open {
+                range,
+                iterator,
+                ty,
+                ..
+            } = sites[&ordinal]
+            {
+                reserve(range, &[ty, ty]);
+                reserve(iterator, &[ty, ty, BuiltinType::Bool, ty]);
             }
         }
-        if !bounds || !traversal || plan.locals.len() > capacity {
+        if plan.locals.len() > capacity {
             plan.locals.truncate(before);
             for &id in &reserved {
                 cancel.check()?;
@@ -371,6 +408,7 @@ impl Iteration {
                 iterator,
                 ty,
                 inclusive,
+                ..
             } => {
                 let first = bases[range].expect("private range");
                 let cursor = bases[iterator].expect("private iterator");
@@ -391,13 +429,15 @@ impl Iteration {
                 test,
                 item,
                 ty,
+                ..
             } => {
                 let cursor = bases[iterator].expect("private iterator");
                 self.actions.insert(i, Action::Skip);
+                self.actions.insert(i + 1, Action::Skip);
                 self.actions
-                    .insert(i + 1, Action::Test { cursor, dst: test });
+                    .insert(i + 2, Action::Test { cursor, dst: test });
                 self.actions.insert(
-                    i + 3,
+                    i + 4,
                     Action::Yield {
                         cursor,
                         dst: item,
@@ -413,7 +453,7 @@ pub(super) fn bind(
     body: &CompactFunction,
     flow: &mut VerifiedFlow,
     code: &[DecodedInstruction],
-    targets: &HashMap<FunctionRef, u32>,
+    targets: &HashMap<FunctionRef, FunctionRef>,
     cancel: &CancellationToken,
 ) -> Result<Option<Iteration>, Cancelled> {
     if body.is_async
@@ -424,13 +464,7 @@ pub(super) fn bind(
     {
         return Ok(None);
     }
-    let Some(method) = targets.values().copied().next() else {
-        return Ok(None);
-    };
-    if targets.values().any(|&slot| slot != method) {
-        return Ok(None);
-    }
-    let sites = recognize(body, flow, code, targets, method, cancel)?;
+    let sites = recognize(body, flow, code, targets, cancel)?;
     if !sites.values().any(|site| matches!(site, Site::Next { .. })) {
         return Ok(None);
     }

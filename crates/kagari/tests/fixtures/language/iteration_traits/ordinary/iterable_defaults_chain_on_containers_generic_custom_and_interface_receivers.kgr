@@ -19,8 +19,9 @@ struct Values {}
 
 impl Iterable for Values {
     type Item = i32;
+    type Iter = Cursor;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> Cursor {
         Cursor { position: 0 }
     }
 }
@@ -30,7 +31,7 @@ fn total<I: Iterable<Item = i32>>(values: I) -> i32 {
 }
 
 fn main() -> i32 {
-    val values: Iterable<Item = i32> = Values {};
+    val values: Iterable<Item = i32, Iter = Cursor> = Values {};
     val cursor: Iterator<Item = i32> = Cursor { position: 0 };
     val mapped = cursor.map(|x| x + 10);
     val alias = mapped;

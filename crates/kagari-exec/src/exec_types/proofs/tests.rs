@@ -779,7 +779,14 @@ fn iterator_and_iterable_require_independent_proofs_for_the_same_receiver() {
         interface
     };
     let iterator = applied(Protocol::Iterator);
-    let iterable = applied(Protocol::Iterable);
+    let mut iterable = applied(Protocol::Iterable);
+    let iter_output = iterable
+        .declaration
+        .child(DefinitionKind::AssociatedType, "Iter", 0)
+        .unwrap();
+    iterable
+        .associated_types
+        .insert(iter_output.clone(), cursor.clone());
     let next = table("cursor_iterator", iterator.clone(), cursor.clone());
     let iter = table("cursor_iterable", iterable.clone(), cursor.clone());
 
@@ -791,6 +798,10 @@ fn iterator_and_iterable_require_independent_proofs_for_the_same_receiver() {
     assert!(both.overrides_valid(&cancel).unwrap());
     assert!(both.holds(&iterator, &cursor, &[], &cancel).unwrap());
     assert!(both.holds(&iterable, &cursor, &[], &cancel).unwrap());
+    iterable
+        .associated_types
+        .insert(iter_output, Ty::interface(iterator));
+    assert!(!both.holds(&iterable, &cursor, &[], &cancel).unwrap());
 }
 
 #[test]

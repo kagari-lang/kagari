@@ -10,8 +10,9 @@ struct Counted {
 
 impl Iterable for Counted {
     type Item = i32;
+    type Iter = std::collections::VecIter<i32>;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> std::collections::VecIter<i32> {
         self.calls[0] += 1;
         Vec::from([2, 4]).iter()
     }

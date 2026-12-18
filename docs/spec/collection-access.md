@@ -59,8 +59,12 @@ leaves the pending edit unapplied and completed effects intact.
 
 Hash cursors are live: value overwrite preserves existing map cursors and is
 visible to subsequent reads. A map cursor advances only after its checked
-`Option<(K, V)>` result is constructed; a failed result allocation does not
-consume an entry. Adding a new entry, removing an existing entry or clearing
+`Option<(K, V)>` result is constructed. A failed allocation during construction
+leaves the entry available for retry. When the result fits in the VM frame,
+construction can finish without allocation. A later failure materializing the
+returned value for the host preserves the completed advance. See
+[heap accounting](runtime.md#collection-pressure-and-failure).
+Adding a new entry, removing an existing entry or clearing
 the table invalidates existing cursors; the next read traps. Duplicate set
 insertion and missed removal do not invalidate cursors.
 
@@ -154,20 +158,28 @@ Views do not copy collection storage.
 
 | Interface | Members, in addition to its parents |
 | --- | --- |
-| `List<T>` | `len`, `is_empty`, `get`; inherits `Index<u64, Output=T>` and `Iterable<Item=T>` |
+| `List<T>` | `len`, `is_empty`, `get`, `dyn_iter` and inherited `Index<u64, Output=T>` |
 | `MutableList<T>` | `push`, `pop`, `insert`, `remove`, `clear`, `set`, `sort_by` |
-| `Map<K,V>` | `len`, `is_empty`, `contains_key`, `get`; inherits `Iterable<Item=(K,V)>` |
+| `Map<K,V>` | `len`, `is_empty`, `contains_key`, `get`, `dyn_iter` |
 | `MutableMap<K,V>` | `insert`, `remove`, `clear` |
-| `Set<T>` | `len`, `is_empty`, `contains`; inherits `Iterable<Item=T>` |
+| `Set<T>` | `len`, `is_empty`, `contains`, `dyn_iter` |
 | `MutableSet<T>` | `insert`, `remove`, `clear` |
 
-`Iterable` binds only `Item` and returns an ordinary `Iterator<Item = Self::Item>`
-interface. Concrete implementations choose the cursor behind that interface; the
-contract requires no particular cursor class. A generic `C: List<T>` has the
-applied `Iterable<Item = T>` bound, and a `List<T>` interface value upcasts to that
-same parent interface through the ordinary parent view. The parent view retains the
-collection receiver, not a copy or a cursor. Calling `iter()` on it obtains the
-cursor with exactly the declared item type.
+Each mutable interface inherits its read-only counterpart. Each base
+interface requires `dyn_iter(self)` returning `Iterator<Item = T>` for lists
+and sets or `Iterator<Item = (K, V)>` for maps. A provider can obtain its
+concrete cursor once and return it through this ordinary interface boundary.
+
+All six applied interface values have explicit `Iterable` implementations.
+For example, `for value in list` on a `List<i32>` calls that implementation,
+which delegates once to the receiver's `dyn_iter`. Its `Iter` is exactly
+`Iterator<Item = i32>`. Upcasts preserve collection identity and revision
+checks. There is no `Iterable` parent or blanket traversal for implementers.
+
+A generic `C: List<T>` can call `dyn_iter`. Add `+ Iterable<Item = T>` to
+use `for` or `iter` with the selected `C::Iter`. With `C = Vec<T>`, the
+conversion and each pull use the concrete `VecIter<T>` methods. A custom
+container can provide an independent `Iterable` implementation in the same way.
 
 Standard collection lengths and capacities use `u64`. List interface indices use
 `u64`; unsuffixed literals receive that context. Nominal Vec indexing uses its
@@ -197,7 +209,7 @@ return unit.
 The linked Script declarations define the signatures. Import these types from
 `std::collections`, not from their private implementation modules.
 
-| Type | Construction | Concrete cursor from `iter()` | Other inherent operations |
+| Type | Construction | Cursor from `Iterable::iter` | Inherent operations |
 | --- | --- | --- | --- |
 | [`Vec<T>`](../../library/std/std/collections/sequence/vec.kgr) | `new`, `from([T])` | `VecIter<T>` | `reserve(additional)`, `swap(left, right)`, `sort`, `sort_by_key`, `retain`, `dedup` |
 | [`VecDeque<T>`](../../library/std/std/collections/sequence/deque.kgr) | `new`, `with_capacity(capacity)` | `DequeIter<T>` | `len`, `is_empty`, `get`, `front`, `back`, `push_front`, `push_back`, `pop_front`, `pop_back`, `clear` |
@@ -368,10 +380,10 @@ source items' shared identity and checks source revisions before subsequent read
 
 ## Compiler, artifacts and host boundaries
 
-The six authored Std traits own their signatures, documentation and parent contracts. Their `Iterable` and `Index` parents refer to authored core
-traits; navigation to those parents resolves to the actual `.kgr` definitions,
-not generated views. Runtime implements the shared storage operations, not the
-container types. Sema checks coercions and implementation selection.
+The six authored Std traits own their methods and parents. Navigation resolves
+the List `Index` parent, each `dyn_iter` and the six `Iterable` implementations
+to their authored declarations. Runtime implements shared storage operations.
+Sema checks coercions and implementation selection.
 Completion exposes only
 the members of the visible type. Native entries are checked against concrete
 signatures; interface contracts and parent tables are verified/linked before

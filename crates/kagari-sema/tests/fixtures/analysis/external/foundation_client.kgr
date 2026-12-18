@@ -1,6 +1,6 @@
 use core::char::CharTryFromError;
 
-use std::collections::List;
+use std::collections::{List, MutableList};
 
 fn arithmetic(a: i32, b: i32) -> i32 {
     a + b * 2
@@ -15,7 +15,7 @@ fn iteration(values: Iterator<Item = i32>) -> i32 {
     result + values.sum() + values.product()
 }
 
-fn list_iteration<C: List<i32>>(values: C) -> i32 {
+fn list_iteration<C: List<i32> + Iterable<Item = i32>>(values: C) -> i32 {
     var result = 0;
     for value in values {
         result += value;
@@ -23,8 +23,8 @@ fn list_iteration<C: List<i32>>(values: C) -> i32 {
     result
 }
 
-fn interface_iteration(values: List<i32>) -> i32 {
-    val source: Iterable<Item = i32> = values;
+fn interface_iteration(values: MutableList<i32>) -> i32 {
+    val source: List<i32> = values;
     var result = 0;
     for value in source {
         result += value;

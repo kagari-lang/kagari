@@ -97,11 +97,11 @@ fn branch_interfaces_require_supplied_targets() {
             true,
         ),
         (
-            "val view: Iterable<Item = i32> = Vec::from([1]); val joined = match tag { 0 => Vec::from([2]), _ => view }; val exact: Iterable<Item = i32> = joined; 42",
+            "val view: Iterable<Item = i32, Iter = std::collections::VecIter<i32>> = Vec::from([1]); val joined = match tag { 0 => Vec::from([2]), _ => view }; val exact: Iterable<Item = i32, Iter = std::collections::VecIter<i32>> = joined; 42",
             false,
         ),
         (
-            "val view: Iterable<Item = i32> = Vec::from([1]); val joined = match tag { 0 => view, _ => Vec::from([2]) }; val exact: Iterable<Item = i32> = joined; 42",
+            "val view: Iterable<Item = i32, Iter = std::collections::VecIter<i32>> = Vec::from([1]); val joined = match tag { 0 => view, _ => Vec::from([2]) }; val exact: Iterable<Item = i32, Iter = std::collections::VecIter<i32>> = joined; 42",
             false,
         ),
     ] {
@@ -269,7 +269,7 @@ fn sibling_interfaces_do_not_authorize_nested_boxing() {
                     "sibling-context.kgr",
                     format!(
                         "
-fn choose(flag: bool, view: Iterable<Item = i32>) {{ val joined = {branch}; }}"
+fn choose(flag: bool, view: Iterable<Item = i32, Iter = std::collections::VecIter<i32>>) {{ val joined = {branch}; }}"
                     ),
                 );
                 let analysis = analyze_with_standard(&source).unwrap();

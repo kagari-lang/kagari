@@ -29,19 +29,31 @@ struct Wrap<T> {
     val inner: T
 }
 
-impl<T: Iterator<Item = i32>> Iterable for Wrap<T> {
-    type Item = i32;
+impl<T: Iterator> Iterable for Wrap<T> {
+    type Item = T::Item;
+    type Iter = T;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> T {
         self.inner
     }
 }
 
-fn main() -> i32 {
-    val a = Wrap { inner: Counter { value: 21 } };
-    var total = consume(Counter { value: 21 });
-    for value in a {
-        total += value;
+fn first<I: Iterator>(it: I) -> Option<I::Item> {
+    val wrapped = Wrap { inner: it };
+    for value in wrapped {
+        return Some(value);
     }
-    total
+    None
+}
+
+fn main() -> i32 {
+    val cursor = Counter { value: 21 };
+    val initial = match first(cursor) {
+        Some(value) => value,
+        None => 0
+    };
+    if cursor.next() != None {
+        return 0;
+    }
+    initial + consume(Counter { value: 21 })
 }

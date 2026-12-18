@@ -1,0 +1,34 @@
+use core::iter::{Iterable, Iterator};
+
+use core::option::Option;
+
+pub trait SequenceView: Iterable<Item = i32, Iter = ScalarBox> {
+    fn len(self) -> u64;
+}
+
+pub struct Maker {}
+
+pub native struct ScalarBox;
+
+impl Iterable for Maker {
+    type Item = i32;
+    type Iter = ScalarBox;
+
+    native fn iter(self) -> ScalarBox;
+}
+
+impl Iterator for ScalarBox {
+    type Item = i32;
+
+    native fn next(self) -> Option<i32>;
+}
+
+impl SequenceView for Maker {
+    fn len(self) -> u64 {
+        2u64
+    }
+}
+
+pub fn values() -> SequenceView {
+    Maker {}
+}

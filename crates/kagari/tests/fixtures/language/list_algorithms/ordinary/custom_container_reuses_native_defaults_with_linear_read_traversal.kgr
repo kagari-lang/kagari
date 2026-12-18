@@ -18,13 +18,18 @@ impl Index<u64> for Sequence {
 
 impl Iterable for Sequence {
     type Item = i32;
+    type Iter = std::collections::VecIter<i32>;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> std::collections::VecIter<i32> {
         self.items.iter()
     }
 }
 
 impl List<i32> for Sequence {
+    fn dyn_iter(self) -> Iterator<Item = i32> {
+        self.iter()
+    }
+
     fn len(self) -> u64 {
         self.items.len()
     }
@@ -77,8 +82,8 @@ fn main() -> bool {
     }
     val writable: MutableList<i32> = source;
     writable.sort();
-    writable.dedup();
-    writable.reverse();
-    writable.retain(|item| item != 2);
+    source.items.dedup();
+    writable.sort_by(|x, y| y.cmp(x));
+    source.items.retain(|item| item != 2);
     source.items.len() == 2u64 && source.items[0] == 3 && source.items[1] == 1
 }

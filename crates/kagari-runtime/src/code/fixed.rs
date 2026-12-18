@@ -21,7 +21,7 @@ pub(super) struct FixedBodies {
     pub(super) records: Vec<(DefinitionId, BodyRecord)>,
     // A retained caller can still execute a previously selected counted
     // loop. Recheck its complete proof, including non-authored edges.
-    iterations: Vec<ConcreteFunctionIdentity>,
+    iterations: Vec<(ConcreteFunctionIdentity, ConcreteFunctionIdentity)>,
 }
 
 /// Increasing indices into this exact verified inventory. Move the records
@@ -29,7 +29,7 @@ pub(super) struct FixedBodies {
 #[derive(Default)]
 pub(super) struct FixedSelection {
     records: Vec<(usize, DefinitionId)>,
-    pub(super) iterations: HashMap<FunctionRef, u32>,
+    pub(super) iterations: HashMap<FunctionRef, FunctionRef>,
 }
 
 impl FixedSelection {
@@ -79,15 +79,18 @@ impl FixedSelection {
             if !old.records.is_empty() {
                 selected.check(evidence, old, plan, cancel)?;
             }
-            'prior: for identity in &old.iterations {
+            'prior: for (old_open, old_pull) in &old.iterations {
                 poll(cancel)?;
-                for &wire in selected.iterations.keys() {
-                    let body = product.function(wire).expect("verified iterator");
-                    if plan.equivalent(identity, &body.identity, cancel)? {
+                for (&open, &pull) in &selected.iterations {
+                    let open = product.function(open).expect("verified range opener");
+                    let pull = product.function(pull).expect("verified range pull");
+                    if plan.equivalent(old_open, &open.identity, cancel)?
+                        && plan.equivalent(old_pull, &pull.identity, cancel)?
+                    {
                         continue 'prior;
                     }
                 }
-                return Err(LinkError::FixedImplementation(identity.declaration.clone()));
+                return Err(LinkError::FixedImplementation(old_open.declaration.clone()));
             }
         }
         Ok(selected)
@@ -136,8 +139,13 @@ impl FixedSelection {
     ) -> Result<FixedBodies, LinkError> {
         let iterations = self
             .iterations
-            .into_keys()
-            .map(|id| program.functions[id.index()].identity.clone())
+            .into_iter()
+            .map(|(open, pull)| {
+                (
+                    program.functions[open.index()].identity.clone(),
+                    program.functions[pull.index()].identity.clone(),
+                )
+            })
             .collect();
         let mut bodies = Vec::with_capacity(self.records.len());
         for (index, author) in self.records.into_iter().rev() {

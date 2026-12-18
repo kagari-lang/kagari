@@ -755,12 +755,14 @@ impl<'a> BodyChecker<'a> {
         let param_types = params
             .clone()
             .map(|(_, param)| {
-                self.normalize_header(
+                self.normalize_applied_type(
                     &param
                         .ty
                         .with_self(self_owner, &self_ty)
                         .substitute(&substitution)
                         .with_associated_types(interface, &self_ty),
+                    env,
+                    callee,
                 )
             })
             .collect::<Vec<_>>();
@@ -851,10 +853,15 @@ impl<'a> BodyChecker<'a> {
             if self.interrupted() {
                 return Some(Ty::unknown());
             }
+            let parameter = self.normalize_applied_type(
+                &param_types[index].substitute(&substitution),
+                env,
+                callee,
+            );
             self.check_arg_type(
                 name,
                 &param.name,
-                &self.normalize_header(&param_types[index].substitute(&substitution)),
+                &parameter,
                 arg_tys.get(index),
                 proven.then_some(SelectedParameter {
                     call: call_expr,
@@ -864,7 +871,8 @@ impl<'a> BodyChecker<'a> {
             );
         }
 
-        let return_type = self.normalize_header(&return_pattern.substitute(&substitution));
+        let return_type =
+            self.normalize_applied_type(&return_pattern.substitute(&substitution), env, callee);
         if proven {
             self.record_protocol_application(call_expr, &self_ty, return_type.clone());
         }

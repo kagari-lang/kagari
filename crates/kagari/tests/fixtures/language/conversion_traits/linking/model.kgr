@@ -24,8 +24,9 @@ impl<T> Iterator for Wrapper<T> {
 
 impl<T> Iterable for Wrapper<T> {
     type Item = T;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = T> {
+    fn iter(self) -> Self {
         self
     }
 }

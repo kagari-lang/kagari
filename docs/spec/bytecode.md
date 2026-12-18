@@ -1165,9 +1165,17 @@ does not enable storing host handles in default script-owned heap payloads.
 
 ## Native iteration instructions
 
-There is no dedicated `Iter` ABI type or adapter instruction. `for` calls the
-selected `Iterable::iter`, roots the returned ordinary `Iterator<Item = T>`
-interface, and calls its checked `next` slot.
+A `for` loop calls the selected `Iterable::iter` once and keeps its
+`Iter` result live across pulls. Each method uses its own ordinary direct
+or interface call. For a closed view returning a concrete cursor this can
+be a dynamic conversion followed by a direct `next`. Linked verification
+checks the applied outputs, sibling constraints and parent contracts even
+when an interface appears only in a value slot. An array or range boxed
+as a view retains its exact element and range kind where applicable.
+
+A private integer loop can use the [installed range proof](../native-runtime-workloads-plan.md#w2-route-b-integration).
+Its verified direct targets, staging, lifetime and current Core dependencies
+are installation facts. They add no wire hint or iterator instruction.
 Core adapters such as `MapIterator` and bundled array, bounded integer range,
 String and Std collection cursors compile to ordinary Script structs and
 methods. Cursor invalidation is library policy, not a bytecode rule. The existing JIT

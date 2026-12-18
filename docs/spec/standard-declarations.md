@@ -91,9 +91,9 @@ combinators, including mapping, paired traversal and typed reductions.
 `IteratorExt::map<U>` accepts `fn(Self::Item) -> U` and returns
 `core::iter::MapIterator<Self::Item, U>`. Filter, take, filter_map, skip,
 enumerate, zip and chain return element-only adapters in the same module; the full signatures and consumption rules are in
-[builtins](builtins.md#iteration-protocols). `Iterable::iter` returns the ordinary
-`Iterator<Item = Self::Item>` interface: a collection or generic iterable calls
-`iter().map(f)`, while a cursor uses `map(f)` directly. A concrete cursor needs
+[builtins](builtins.md#iteration-protocols). `Iterable::iter` returns `Self::Iter`,
+whose `Iterator::Item` equals `Self::Item`. A collection or generic iterable
+calls `iter().map(f)`, while a cursor uses `map(f)` directly. A cursor needs
 an explicit `Iterable` impl to be used directly as an iterable. Core's identity
 impl on the applied `Iterator` interface preserves the current cursor progress.
 `collect`, `sum` and `product` pass that interface to the selected destination's

@@ -97,12 +97,15 @@ impl CatalogView<'_> {
                 Some("associated constants only support static dispatch")
             } else if !contract.associated_type_parameters.is_empty() {
                 Some("generic associated types only support static dispatch")
-            } else if contract
+            } else if let Some(missing) = contract
                 .associated_types
                 .keys()
-                .any(|member| !parent.associated_types.contains_key(member))
+                .find(|member| !parent.associated_types.contains_key(*member))
             {
-                Some("interface values require bindings for all associated types")
+                let name = missing.name().unwrap_or("<unknown>");
+                return Ok(Some(format!(
+                    "trait `{owner}`: interface values require bindings for all associated types, missing `{name}`. Bind `{name}` explicitly or use a generic bound"
+                )));
             } else if parent.associated_types.len() != contract.associated_types.len() {
                 Some("interface values cannot bind undeclared associated types")
             } else {

@@ -129,11 +129,6 @@ impl<T> Vec<T> {
         }
     }
 
-    /// Starts a new cursor at the first element, without taking a snapshot.
-    pub fn iter(self) -> VecIter<T> {
-        vec_iter(self)
-    }
-
     /// Sorts in place by the element order, stably.
     pub fn sort(self) where T: Ord {
         self.order_by(|left, right| left.cmp(right));
@@ -392,11 +387,6 @@ fn mapped_slot(mapping: [u64], index: u64) -> u64 {
     }
 }
 
-fn vec_iter<T>(values: Vec<T>) -> VecIter<T> {
-    values.guard.check_read();
-    VecIter<T> { values, index: 0u64, revision: values.revision }
-}
-
 impl<T> Iterator for VecIter<T> {
     type Item = T;
 
@@ -414,17 +404,21 @@ impl<T> Iterator for VecIter<T> {
 
 impl<T> Iterable for VecIter<T> {
     type Item = T;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = T> {
+    fn iter(self) -> Self {
         self
     }
 }
 
 impl<T> Iterable for Vec<T> {
     type Item = T;
+    type Iter = VecIter<T>;
 
-    fn iter(self) -> Iterator<Item = T> {
-        vec_iter(self)
+    /// Starts a new live cursor without taking a snapshot.
+    fn iter(self) -> VecIter<T> {
+        self.guard.check_read();
+        VecIter<T> { values: self, index: 0u64, revision: self.revision }
     }
 }
 
@@ -441,6 +435,10 @@ impl<T> Index<u64> for Vec<T> {
 }
 
 impl<T> List<T> for Vec<T> {
+    fn dyn_iter(self) -> Iterator<Item = T> {
+        self.iter()
+    }
+
     fn len(self) -> u64 {
         self.size()
     }

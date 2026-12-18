@@ -322,6 +322,7 @@ pub(super) fn verify_module(
 
     let validator = ApplicationValidator::new(
         cancel,
+        Some(catalog),
         |id| visible_traits.get(id),
         |id| {
             graph

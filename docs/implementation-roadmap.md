@@ -486,10 +486,12 @@ follow in execution order.
    The R4 worker and [cursor controls](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
    are frozen. Compare rebuilt products with `--compare-producers`.
    Erased map export now preserves default method origins without assigning
-   a foreign location to a generated helper. Migrate the approved
-   `Iterable::Iter`, `dyn_iter` on `List`, `Map` and `Set`, static adapters
-   on `IteratorExt` and W2 together. Recheck surviving VL2 calls with
-   inlining off, including `Option<(K, V)>` on HashMap pulls.
+   a foreign location to a generated helper. Core, Alloc, Std and
+   application providers now select `Iterable::Iter`. Dynamic collection
+   views use `dyn_iter` and [W2](native-runtime-workloads-plan.md#w2-route-b-integration)
+   verifies the actual direct calls. Next carry the selected cursor
+   through adapters and reductions, then recheck surviving VL2 calls
+   with inlining off, including `Option<(K, V)>` on HashMap pulls.
 4. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)

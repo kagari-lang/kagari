@@ -371,8 +371,9 @@ impl Iterator for Chars {
 
 impl Iterable for Chars {
     type Item = char;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = char> {
+    fn iter(self) -> Self {
         self
     }
 }
@@ -399,8 +400,9 @@ impl Iterator for CharIndices {
 
 impl Iterable for CharIndices {
     type Item = (u64, char);
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = (u64, char)> {
+    fn iter(self) -> Self {
         self
     }
 }
@@ -426,8 +428,9 @@ impl Iterator for Bytes {
 
 impl Iterable for Bytes {
     type Item = u8;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = u8> {
+    fn iter(self) -> Self {
         self
     }
 }
@@ -465,8 +468,9 @@ impl Iterator for Lines {
 
 impl Iterable for Lines {
     type Item = String;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = String> {
+    fn iter(self) -> Self {
         self
     }
 }
@@ -514,8 +518,9 @@ impl Iterator for Split {
 
 impl Iterable for Split {
     type Item = String;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = String> {
+    fn iter(self) -> Self {
         self
     }
 }
@@ -545,8 +550,9 @@ impl Iterator for SplitWhitespace {
 
 impl Iterable for SplitWhitespace {
     type Item = String;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = String> {
+    fn iter(self) -> Self {
         self
     }
 }

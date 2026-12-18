@@ -24,8 +24,9 @@ struct Range {
 
 impl Iterable for Range {
     type Item = i32;
+    type Iter = Counter;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> Counter {
         Counter { value: self.start, end: self.end }
     }
 }
@@ -46,6 +47,6 @@ fn sum<C: Iterable<Item = i32>>(values: C) -> i32 {
 
 fn main() -> i32 {
     val a = Range { start: 0, end: 7 };
-    val b = Counter { value: 0, end: 7 };
+    val b: Iterator<Item = i32> = Counter { value: 0, end: 7 };
     sum(a) + sum(b)
 }

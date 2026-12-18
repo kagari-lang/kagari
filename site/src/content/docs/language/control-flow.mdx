@@ -67,7 +67,7 @@ also covers targets that disappear during those effects.
 ## Choose an iterable, not an implicit array
 
 `for` requires `Iterable`. It evaluates its source once, calls `Iterable::iter`
-once, then calls `next` on the returned `Iterator<Item = T>` until `None`. A
+once, then calls `next` on the selected cursor until `None`. A
 Script collection can implement this protocol without stdlib. A concrete cursor
 that only implements `Iterator` is not a loop source. The `Iterator<Item = T>`
 interface and core adapters explicitly implement `Iterable`, so looping over one

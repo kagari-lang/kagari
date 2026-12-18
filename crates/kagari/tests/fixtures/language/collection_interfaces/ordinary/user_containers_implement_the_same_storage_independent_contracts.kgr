@@ -16,8 +16,9 @@ mod storage {
     }
     impl Iterable for Sequence {
         type Item = i32;
+        type Iter = std::collections::VecIter<i32>;
 
-        fn iter(self) -> Iterator<Item = i32> {
+        fn iter(self) -> std::collections::VecIter<i32> {
             self.items.iter()
         }
     }
@@ -26,6 +27,10 @@ mod storage {
 use self::storage::Sequence;
 
 impl List<i32> for Sequence {
+    fn dyn_iter(self) -> Iterator<Item = i32> {
+        self.iter()
+    }
+
     fn len(self) -> u64 {
         self.items.len()
     }
@@ -89,13 +94,18 @@ impl PartialEq for Singleton {
 
 impl Iterable for Singleton {
     type Item = f64;
+    type Iter = std::collections::VecIter<f64>;
 
-    fn iter(self) -> Iterator<Item = f64> {
+    fn iter(self) -> std::collections::VecIter<f64> {
         Vec::from([self.value]).iter()
     }
 }
 
 impl Set<f64> for Singleton {
+    fn dyn_iter(self) -> Iterator<Item = f64> {
+        self.iter()
+    }
+
     fn len(self) -> u64 {
         1u64
     }

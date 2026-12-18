@@ -290,10 +290,7 @@ impl Projection<'_> {
                 check(self.cancel)?;
                 let instruction = self.code[index];
                 if let Some(action) = self.iteration.and_then(|plan| plan.action(index)) {
-                    if matches!(
-                        instruction.opcode,
-                        Opcode::CallDirect | Opcode::CallInterface
-                    ) {
+                    if instruction.opcode == Opcode::CallDirect {
                         instructions.push(JitInstruction::Poll {
                             pc: instruction.start_pc,
                         });

@@ -19,31 +19,82 @@ struct Values {}
 
 impl Iterable for Values {
     type Item = i32;
+    type Iter = Cursor;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> Cursor {
         Cursor { done: false }
     }
 }
 
-trait Source: Iterable<Item = i32> {}
+trait Source: Iterable<Item = i32, Iter = Cursor> {}
 
 impl Source for Values {}
 
-fn upcast(value: Source) -> Iterable<Item = i32> {
+fn upcast(value: Source) -> Iterable<Item = i32, Iter = Cursor> {
     value
 }
 
 fn discard_upcast(value: Source) {
-    val _: Iterable<Item = i32> = value;
+    val _: Iterable<Item = i32, Iter = Cursor> = value;
 }
 
-fn main() -> i32 {
-    val source: Source = Values {};
-    discard_upcast(source);
-    val values = upcast(source);
+struct Wrapper<C: Iterable> {
+    val source: C
+}
+
+impl<C: Iterable> Iterable for Wrapper<C> {
+    type Item = C::Item;
+    type Iter = C::Iter;
+
+    fn iter(self) -> C::Iter {
+        self.source.iter()
+    }
+}
+
+fn forwarded<C: Iterable<Item = i32>>(source: C) -> i32 {
+    var total = 0;
+    for value in source {
+        total += value;
+    }
+    val nested = Wrapper { source };
+    for value in nested {
+        total += value;
+    }
+    total
+}
+
+fn closed(values: Iterable<Item = i32, Iter = Cursor>) -> i32 {
     var total = 0;
     for value in values {
         total += value;
     }
     total
+}
+
+fn erased(cursor: Iterator<Item = i32>) -> i32 {
+    var total = 0;
+    for value in cursor {
+        total += value;
+    }
+    total
+}
+
+fn main() -> i32 {
+    val source: Source = Values {};
+    discard_upcast(source);
+    val values = Wrapper { source: Values {} };
+    if forwarded(values) != 84 || forwarded(values) != 84 {
+        return 0;
+    }
+    val array: Iterable<Item = i32, Iter = core::array::ArrayCursor<i32>> = [11, 13];
+    val cursor: Iterator<Item = i32> = array.iter();
+    if cursor.next() != Some(11) || erased(cursor) != 13 || cursor.next() != None {
+        return 0;
+    }
+    val range: Iterable<Item = i32, Iter = core::ops::RangeCursor<i32>> = 9..=10;
+    val numbers = range.iter();
+    if numbers.next() != Some(9) || numbers.next() != Some(10) || numbers.next() != None {
+        return 0;
+    }
+    closed(upcast(source))
 }

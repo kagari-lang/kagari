@@ -194,6 +194,24 @@ impl CatalogView<'_> {
                 // A reflexive caller equality names the symbolic projection itself.
                 return Ok((output != *ty).then_some(output));
             }
+            // For a nested projection such as C::Iter::Item, the declaration
+            // of C::Iter supplies the equality with the sibling C::Item.
+            if matches!(receiver.kind(), TyKind::Projection { .. }) {
+                let bounds =
+                    self.assumed_interfaces(receiver, budget.assumptions, budget.cancel)?;
+                let mut outputs = bounds
+                    .iter()
+                    .filter(|bound| bound.satisfies(interface))
+                    .filter_map(|bound| bound.associated_types.get(member));
+                if let Some(output) = outputs.next() {
+                    budget.observe_type(output);
+                    if outputs.any(|other| other != output) {
+                        budget.exclude_replay();
+                        return Ok(Some(Ty::error()));
+                    }
+                    return Ok((output != ty).then(|| output.clone()));
+                }
+            }
             if let TyKind::Trait(view) = receiver.as_ref().kind() {
                 let parent = self
                     .trait_closure(view, receiver, budget.cancel)?

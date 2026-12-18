@@ -127,6 +127,49 @@ fn double_step(original: &VerifiedCompactProgram, cancel: &CancellationToken) ->
     )
 }
 
+fn change_pull(original: &VerifiedCompactProgram, cancel: &CancellationToken) -> Vec<u8> {
+    let bound = bound_declaration();
+    let index = original
+        .program()
+        .functions
+        .iter()
+        .position(|f| {
+            f.identity.module() == bound.module()
+                && f.identity.declaration.name() == Some("next")
+                && f.identity.arguments == [Ty::builtin(BuiltinType::I32)]
+        })
+        .unwrap();
+    let comparison = original
+        .instructions(FunctionRef::new(index))
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::JumpIfLtI32)
+        .unwrap();
+    let Operands::CompareBranch {
+        rhs,
+        invert,
+        offset,
+        ..
+    } = comparison.operands
+    else {
+        unreachable!()
+    };
+    // Comparing end with itself bypasses the less arm. The first pull
+    // of 1..5 now takes the excluded equal arm and returns None.
+    change_instruction(
+        original,
+        index,
+        comparison,
+        Operands::CompareBranch {
+            lhs: rhs,
+            rhs,
+            invert,
+            offset,
+        },
+        cancel,
+    )
+}
+
 #[test]
 fn stripped_range_iteration_obeys_the_installed_step_and_current_user_calls() {
     const SOURCE: &str = include_str!("../fixtures/embedding/fixed-range.kgr");
@@ -135,6 +178,7 @@ fn stripped_range_iteration_obeys_the_installed_step_and_current_user_calls() {
     let compile = |source: &str| build(&session, "memory:///fixed-range.kgr", source);
     let initial = compile(SOURCE);
     let changed = double_step(initial.program(), &cancel);
+    let stopped = change_pull(initial.program(), &cancel);
     let initial = initial.to_bytes(&cancel).unwrap();
     let revised = compile(
         &SOURCE
@@ -144,12 +188,13 @@ fn stripped_range_iteration_obeys_the_installed_step_and_current_user_calls() {
     .to_bytes(&cancel)
     .unwrap();
     for (engine, jit) in engines(|| core_engine(&cancel).unwrap()) {
-        // A different first application is valid, but cannot use a unit step.
-        let other = engine.link(load(&changed, &cancel), &cancel).unwrap();
-        let score = other.bind::<(), i32>("score").unwrap();
-        let mut actor = other.runtime(Default::default());
-        assert_eq!(actor.call(score, ()).unwrap(), 11 + 13);
-        assert_eq!(actor.jit_entries() > 0, jit);
+        for (bytes, expected) in [(&changed, 11 + 13), (&stopped, 0)] {
+            let other = engine.link(load(bytes, &cancel), &cancel).unwrap();
+            let score = other.bind::<(), i32>("score").unwrap();
+            let mut actor = other.runtime(Default::default());
+            assert_eq!(actor.call(score, ()).unwrap(), expected);
+            assert_eq!(actor.jit_entries() > 0, jit);
+        }
 
         let program = engine
             .link(load(&initial, &cancel), &cancel)
@@ -164,6 +209,10 @@ fn stripped_range_iteration_obeys_the_installed_step_and_current_user_calls() {
         let right = faults.call(first, (1, 1)).unwrap_err();
         assert_eq!(right.kind(), RuntimeErrorKind::IndexOutOfBounds);
         assert_eq!(faults.call(first, (1, 0)).unwrap(), 1);
+        let other_pull = program.bind::<(), i32>("alternate").unwrap();
+        let escaped = program.bind::<(), i32>("escaped").unwrap();
+        assert_eq!(faults.call(other_pull, ()).unwrap(), 2 + 4);
+        assert_eq!(faults.call(escaped, ()).unwrap(), 1 + 20 + 3 + 40);
 
         // A cold Option use can reuse the iterator result's slot between
         // traversals. Keep its real allocation off the hot path. A zero
@@ -175,6 +224,8 @@ fn stripped_range_iteration_obeys_the_installed_step_and_current_user_calls() {
         });
         assert_eq!(probe.call(sweep, (50_001,)).unwrap(), 500_031);
         assert_eq!(probe.jit_entries() > 0, jit);
+        let manual = program.bind::<(i32,), i32>("manual").unwrap();
+        assert_eq!(probe.call(manual, (1001,)).unwrap(), 500_500);
         let overflow = probe.call(sweep, (65_536,)).unwrap_err();
         assert_eq!(overflow.kind(), RuntimeErrorKind::ScriptTrap);
         assert_eq!(overflow.to_string(), "integer overflow");
@@ -183,6 +234,7 @@ fn stripped_range_iteration_obeys_the_installed_step_and_current_user_calls() {
         let mut actor = program.runtime(Default::default());
         assert_eq!(actor.call(score, ()).unwrap(), 50);
         reject(&program, &changed, "successor", &cancel);
+        reject(&program, &stopped, "next", &cancel);
         assert_eq!(actor.call(score, ()).unwrap(), 50);
         program
             .publish(update(&program, &revised, &cancel).unwrap())

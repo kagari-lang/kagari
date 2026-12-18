@@ -36,7 +36,9 @@ pub fn source_module(identity: &ModuleIdentity) -> String {
 
 pub fn trait_owner(name: &str) -> ModuleIdentity {
     match name {
-        "Iterator" | "Iterable" | "FromIterator" | "Sum" | "Product" => module("core", "iter"),
+        "Iterator" | "IteratorExt" | "Iterable" | "FromIterator" | "Sum" | "Product" => {
+            module("core", "iter")
+        }
         "PartialEq" | "Eq" | "PartialOrd" | "Ord" => module("core", "cmp"),
         "Hash" => module("core", "hash"),
         "Debug" | "Display" => module("core", "fmt"),
@@ -58,7 +60,10 @@ pub fn trait_owner(name: &str) -> ModuleIdentity {
 
 pub fn type_owner(name: &str) -> ModuleIdentity {
     match name {
-        "String" => module("alloc", "string"),
+        "String" | "Chars" | "CharIndices" | "Bytes" | "Lines" | "Split" | "SplitWhitespace" => {
+            module("alloc", "string")
+        }
+        "ArrayCursor" => module("core", "array"),
 
         "Option" => module("core", "option"),
         "Result" => module("core", "result"),
@@ -69,10 +74,11 @@ pub fn type_owner(name: &str) -> ModuleIdentity {
         "ParseError" | "TryFromIntError" => module("core", "num"),
         "CharTryFromError" => module("core", "char"),
         "ControlFlow" | "Bound" | "Range" | "RangeInclusive" | "RangeFrom" | "RangeTo"
-        | "RangeToInclusive" | "RangeFull" => module("core", "ops"),
-        "CollectionCursor" | "MapIterator" | "FilterIterator" | "TakeIterator"
-        | "FilterMapIterator" | "SkipIterator" | "EnumerateIterator" | "ZipIterator"
-        | "ChainIterator" => module("core", "iter"),
+        | "RangeToInclusive" | "RangeFull" | "RangeCursor" => module("core", "ops"),
+        "MapIterator" | "FilterIterator" | "TakeIterator" | "FilterMapIterator"
+        | "SkipIterator" | "EnumerateIterator" | "ZipIterator" | "ChainIterator" => {
+            module("core", "iter")
+        }
         "Vec" | "VecIter" => module("std", "collections::sequence::vec"),
         "VecDeque" | "DequeIter" => module("std", "collections::sequence::deque"),
         "HashMap" | "HashMapIter" => module("std", "collections::hash::map"),

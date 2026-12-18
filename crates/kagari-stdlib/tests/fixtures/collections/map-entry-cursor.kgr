@@ -22,3 +22,19 @@ pub fn ref_key() -> Option<(String, u8)> {
     map.insert("key", 231u8);
     map.iter().next()
 }
+
+static var WIDE: Option<HashMapIter<i32, (u64, String)>> = None;
+
+pub fn start_wide() {
+    val map: HashMap<i32, (u64, String)> = HashMap::new();
+    map.insert(-7, (99u64, "current"));
+    WIDE = Some(map.iter());
+}
+
+pub fn read_wide() -> Option<(i32, (u64, String))> {
+    WIDE?.next()
+}
+
+pub fn wide_pair() ->(i32, (u64, String)) {
+    (-7, (99u64, "current"))
+}

@@ -18,8 +18,9 @@ fn make(log: Vec<i32>, id: i32) -> Source {
 
 impl Iterable for Source {
     type Item = i32;
+    type Iter = Cursor;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> Cursor {
         self.log.push(self.id + 10);
         Cursor { log: self.log, id: self.id, step: 0 }
     }
@@ -41,8 +42,9 @@ impl Iterator for Cursor {
 
 impl Iterable for Cursor {
     type Item = i32;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> Self {
         self
     }
 }
@@ -110,7 +112,7 @@ fn main() -> i32 {
     if skipped.next() != None || skipped.next() != None {
         return 0;
     }
-    val counted: Iterable<Item = i32> = Source { log: Vec::new(), id: 0 };
+    val counted: Iterable<Item = i32, Iter = Cursor> = Source { log: Vec::new(), id: 0 };
     val erased: Iterator<Item = String> = Vec::from(["a", "b"]).iter();
     if pairs(counted, erased) != 1u64 {
         return 0;

@@ -42,8 +42,9 @@ struct Values {}
 
 impl Iterable for Values {
     type Item = i32;
+    type Iter = Counter;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> Counter {
         Counter { remaining: 1 }
     }
 }
@@ -68,9 +69,9 @@ fn main() -> i32 {
     if alias.next() != None {
         return 0;
     }
-    val erased: Preview<i32> = values;
+    val erased: Iterable<Item = i32, Iter = Counter> = values;
     first + generic(values) +
-        match erased.deferred(|item| item + 1).next() {
+        match erased.iter().map(|item| item + 1).next() {
         Some(item) => item,
         None => 0
     }

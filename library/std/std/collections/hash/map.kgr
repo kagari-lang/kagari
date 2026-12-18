@@ -101,16 +101,6 @@ impl<K, V> HashMap<K, V> where K: Eq + Hash {
         self.table.clear();
         self
     }
-
-    /// Starts a new live cursor without taking a snapshot.
-    pub fn iter(self) -> HashMapIter<K, V> {
-        map_iter(self)
-    }
-}
-
-fn map_iter<K, V>(values: HashMap<K, V>) -> HashMapIter<K, V> where K: Eq + Hash {
-    values.table.guard.check_read();
-    HashMapIter<K, V> { values, index: 0u64, revision: values.table.revision }
 }
 
 impl<K, V> Iterator for HashMapIter<K, V> where K: Eq + Hash {
@@ -130,21 +120,29 @@ impl<K, V> Iterator for HashMapIter<K, V> where K: Eq + Hash {
 
 impl<K, V> Iterable for HashMapIter<K, V> where K: Eq + Hash {
     type Item = (K, V);
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = (K, V)> {
+    fn iter(self) -> Self {
         self
     }
 }
 
 impl<K, V> Iterable for HashMap<K, V> where K: Eq + Hash {
     type Item = (K, V);
+    type Iter = HashMapIter<K, V>;
 
-    fn iter(self) -> Iterator<Item = (K, V)> {
-        map_iter(self)
+    /// Starts a new live cursor without taking a snapshot.
+    fn iter(self) -> HashMapIter<K, V> {
+        self.table.guard.check_read();
+        HashMapIter<K, V> { values: self, index: 0u64, revision: self.table.revision }
     }
 }
 
 impl<K, V> Map<K, V> for HashMap<K, V> where K: Eq + Hash {
+    fn dyn_iter(self) -> Iterator<Item = (K, V)> {
+        self.iter()
+    }
+
     fn len(self) -> u64 {
         self.table.len()
     }

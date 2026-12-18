@@ -1,5 +1,0 @@
-use example::interface_adapter::{SequenceView, values};
-
-pub fn make() -> SequenceView {
-    values()
-}

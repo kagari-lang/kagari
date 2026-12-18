@@ -19,13 +19,14 @@ struct Items {}
 
 impl Iterable for Items {
     type Item = i32;
+    type Iter = Cursor;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> Cursor {
         Cursor { current: 0 }
     }
 }
 
-trait Bag: Iterable<Item = i32> {}
+trait Bag: Iterable<Item = i32, Iter = Cursor> {}
 
 impl Bag for Items {}
 

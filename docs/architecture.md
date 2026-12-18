@@ -1553,8 +1553,11 @@ Each actor has private roots, mutable state and a lazily allocated VM scratch.
 Kagari uses a nonmoving paged heap. Enums use the [managed slot ABI](architecture/runtime.md#values-and-roots),
 with immediate storage for eligible small values on 64-bit targets. Whole
 object-safe dynamic interfaces retain exact associated type applications.
-`Iterable` returns its associated `Iterator<Item = Self::Item>` contract, and
-`IteratorExt` uses ordinary checked iterator calls. Direct Host fields match exact
+`Iterable::iter` returns its selected `Iter` with `Iterator<Item = Self::Item>`.
+Sema records both applications. Instance planning substitutes each separately,
+including nested output projections. A dynamic conversion can still have a
+direct pull. The [collection interfaces](spec/collection-access.md#shared-interface-surface)
+choose erasure through `dyn_iter`. Direct Host fields match exact
 registered identities and access. Rust state is external to the heap. Native apps
 and Host reentry use scoped loans and validate carrier, actor and generation.
 
@@ -2060,9 +2063,8 @@ invocations use their current implementations.
 Invocation, cancellation, stack checks, roots and trap cleanup use checked calls.
 
 Generated protocol adapter identities distinguish value-type arguments from their
-applied protocol contract. Encoding Iterable's contract as an interface value would
-invent an erased Iter output and change the adapter identity. Lowering encodes that
-application as declaration metadata; executable validation requires an exact match
+applied protocol contract. A bound may leave `Iter` open. Lowering encodes
+that application as declaration metadata. Executable validation requires an exact match
 between identity arguments, signature and the checked protocol requirement.
 Primitive Neg/Add/Sub/Mul/Div/Rem adapters also retain their original applied
 interface in that identity. Bound and unbound associated Output applications can

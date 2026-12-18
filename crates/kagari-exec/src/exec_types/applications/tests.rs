@@ -43,7 +43,12 @@ fn declaration() -> (DefinitionId, TraitDef) {
 fn linked_trait_arity_and_members_come_from_the_exact_owner() {
     let (id, record) = declaration();
     let cancel = CancellationToken::default();
-    let check = ApplicationValidator::new(&cancel, |key| (key == &id).then_some(&record), |_| None);
+    let check = ApplicationValidator::new(
+        &cancel,
+        None,
+        |key| (key == &id).then_some(&record),
+        |_| None,
+    );
     let mut applied = NominalTy {
         declaration: id.clone(),
         arguments: vec![Ty::builtin(BuiltinType::I32)],
@@ -94,7 +99,12 @@ fn projections_check_trait_arguments_member_identity_and_family_arity() {
             position: 0,
         });
     let cancel = CancellationToken::default();
-    let check = ApplicationValidator::new(&cancel, |key| (key == &id).then_some(&record), |_| None);
+    let check = ApplicationValidator::new(
+        &cancel,
+        None,
+        |key| (key == &id).then_some(&record),
+        |_| None,
+    );
     let interface = NominalTy {
         declaration: id.clone(),
         arguments: vec![Ty::builtin(BuiltinType::I32)],
@@ -143,7 +153,7 @@ fn projections_check_trait_arguments_member_identity_and_family_arity() {
 fn unused_declarations_and_semantic_slots_cannot_hide_unknown_traits() {
     let (id, _) = declaration();
     let cancel = CancellationToken::default();
-    let check = ApplicationValidator::new(&cancel, |_| None, |_| None);
+    let check = ApplicationValidator::new(&cancel, None, |_| None, |_| None);
     let module = id.module().clone();
     let unknown = Ty::new(TyKind::Function {
         params: vec![],
@@ -229,6 +239,7 @@ fn native_storage_applications_require_the_actual_owner_and_declared_arity() {
     let cancel = CancellationToken::default();
     let check = ApplicationValidator::new(
         &cancel,
+        None,
         |_| None,
         |key| {
             type_contract(&module, &items, key)
@@ -268,6 +279,7 @@ fn native_storage_applications_require_the_actual_owner_and_declared_arity() {
     // Even a matching layout and arity cannot authorize another owner.
     let spoofed = ApplicationValidator::new(
         &cancel,
+        None,
         |_| None,
         |_| Some((TypeDefKind::NativeStorage(NativeStorageLayout::Opaque), 1)),
     );
@@ -283,6 +295,7 @@ fn ordinary_enum_applications_require_a_declared_owner_and_exact_arity() {
     let cancel = CancellationToken::default();
     let check = ApplicationValidator::new(
         &cancel,
+        None,
         |_| None,
         |key| (key == &id).then_some((TypeDefKind::Enum, 1)),
     );
@@ -310,13 +323,14 @@ fn ordinary_enum_applications_require_a_declared_owner_and_exact_arity() {
             Err(TypeTransformError::InvalidContract)
         );
     }
-    let missing = ApplicationValidator::new(&cancel, |_| None, |_| None);
+    let missing = ApplicationValidator::new(&cancel, None, |_| None, |_| None);
     assert_eq!(
         missing.validate_type(&applied(vec![Ty::builtin(BuiltinType::I32)])),
         Err(TypeTransformError::InvalidContract)
     );
     let wrong = ApplicationValidator::new(
         &cancel,
+        None,
         |_| None,
         |key| (key == &id).then_some((TypeDefKind::Struct, 1)),
     );
@@ -358,8 +372,12 @@ fn incompatible_traits_remain_static_contracts_but_cannot_hide_in_value_position
         if compatible {
             record.methods[0].signature.return_type = Ty::builtin(BuiltinType::I32);
         }
-        let check =
-            ApplicationValidator::new(&cancel, |key| (key == &id).then_some(&record), |_| None);
+        let check = ApplicationValidator::new(
+            &cancel,
+            None,
+            |key| (key == &id).then_some(&record),
+            |_| None,
+        );
         assert!(
             validate_declarations(
                 &check,

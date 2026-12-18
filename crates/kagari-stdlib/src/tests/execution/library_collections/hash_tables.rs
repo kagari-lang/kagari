@@ -87,64 +87,117 @@ fn hash_nc04b_cursor_returns_exact_mixed_pairs_from_source_and_stripped_bytecode
 }
 
 #[test]
-fn hash_nc04b_cursor_retries_the_same_entry_after_the_option_exceeds_quota() {
+fn hash_nc04b_cursor_commits_after_construction_before_host_materialization() {
+    type Wide = (i32, (u64, String));
+
     let cancel = CancellationToken::default();
     let program = linked_compact(ENTRY_NAME, ENTRY_SOURCE, &cancel);
-    let start = program.bind::<(), ()>("start").unwrap();
-    let read = program.bind::<(), DtoRoot<Entry>>("read").unwrap();
-    let plain_pair = program
+    let ballast = "x".repeat(4096);
+    let quota_error = |error: ExecutionError| {
+        assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+        assert_eq!(error.to_string(), "actor managed heap limit exceeded");
+    };
+    // Calibrate each shape on a fresh actor with exactly the same live map.
+    let pair_limit =
+        |start: TypedFunc<(), ()>, pair: &dyn Fn(&mut Runtime) -> Result<(), ExecutionError>| {
+            let with_ballast = |bytes| {
+                let mut actor = program.runtime(RuntimeLimits {
+                    max_heap_bytes: bytes,
+                    ..RuntimeLimits::default()
+                });
+                actor.call_with_cancel(start, (), &cancel).unwrap();
+                let root = actor.root_string(&ballast, &cancel);
+                (actor, root)
+            };
+            let pair_fits = |bytes| {
+                let (mut actor, root) = with_ballast(bytes);
+                match root.and_then(|_keep| pair(&mut actor)) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        quota_error(error);
+                        false
+                    }
+                }
+            };
+            let (mut low, mut high) = (4096, 8192);
+            assert!(!pair_fits(low) && pair_fits(high));
+            while high - low > 1 {
+                let middle = low + (high - low) / 2;
+                if pair_fits(middle) {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
+            }
+            let (actor, keep) = with_ballast(high);
+            (actor, keep.unwrap())
+        };
+
+    // The pair fits. Its four-word Option requires managed construction
+    // inside next, before the cursor advances. Retry must return that row.
+    let wide = program.bind::<(), DtoRoot<Wide>>("wide_pair").unwrap();
+    let read = program
+        .bind::<(), DtoRoot<Option<Wide>>>("read_wide")
+        .unwrap();
+    let expected = (-7, (99, "current".to_owned()));
+    let (mut actor, keep) = pair_limit(program.bind("start_wide").unwrap(), &|actor| {
+        let pair = actor.call_with_cancel(wide, (), &cancel)?;
+        assert_eq!(
+            actor
+                .decode_dto(&pair, Default::default(), &cancel)
+                .unwrap(),
+            expected
+        );
+        Ok(())
+    });
+    let Err(error) = actor.call_with_cancel(read, (), &cancel) else {
+        panic!("managed Some must exceed quota");
+    };
+    quota_error(error);
+    drop(keep);
+    for expected in [Some(expected), None] {
+        let item = actor.call_with_cancel(read, (), &cancel).unwrap();
+        assert_eq!(
+            actor
+                .decode_dto(&item, Default::default(), &cancel)
+                .unwrap(),
+            expected
+        );
+    }
+
+    // The smaller Option completes entirely in the VM frame. Only the
+    // subsequent DTO handoff fails. Exactly one of two entries remains.
+    let pair = program
         .bind::<(), DtoRoot<(i32, String)>>("plain_pair")
         .unwrap();
-    let ballast = "x".repeat(4096);
-    let with_ballast = |bytes| {
-        let mut actor = program.runtime(RuntimeLimits {
-            max_heap_bytes: bytes,
-            ..RuntimeLimits::default()
-        });
-        actor.call_with_cancel(start, (), &cancel).unwrap();
-        let root = actor.root_string(&ballast, &cancel);
-        (actor, root)
-    };
-    let pair_fits = |bytes| {
-        let (mut actor, root) = with_ballast(bytes);
-        let result = root.and_then(|_keep| actor.call_with_cancel(plain_pair, (), &cancel));
-        match result {
-            Ok(pair) => {
-                assert_eq!(
-                    actor
-                        .decode_dto(&pair, Default::default(), &cancel)
-                        .unwrap(),
-                    (-7, "current".into())
-                );
-                true
-            }
-            Err(error) => {
-                assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-                assert_eq!(error.to_string(), "actor managed heap limit exceeded");
-                false
-            }
-        }
-    };
-    let (mut low, mut high) = (4096, 8192);
-    assert!(!pair_fits(low) && pair_fits(high));
-    while high - low > 1 {
-        let middle = low + (high - low) / 2;
-        if pair_fits(middle) {
-            high = middle;
-        } else {
-            low = middle;
-        }
-    }
-    // The same tuple fits by itself; the additional Some allocation does not.
-    let (mut actor, root) = with_ballast(high);
-    let keep = root.unwrap();
+    let read = program.bind::<(), DtoRoot<Entry>>("read").unwrap();
+    let (mut actor, keep) = pair_limit(program.bind("start").unwrap(), &|actor| {
+        let pair = actor.call_with_cancel(pair, (), &cancel)?;
+        assert_eq!(
+            actor
+                .decode_dto(&pair, Default::default(), &cancel)
+                .unwrap(),
+            (-7, "current".into())
+        );
+        Ok(())
+    });
     let Err(error) = actor.call_with_cancel(read, (), &cancel) else {
-        panic!("the pair fits but its Some wrapper must exceed quota");
+        panic!("materialized Some must exceed quota");
     };
-    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-    assert_eq!(error.to_string(), "actor managed heap limit exceeded");
+    quota_error(error);
     drop(keep);
-    assert_entries(&mut actor, read, &cancel);
+    let mut next = || {
+        let item = actor.call_with_cancel(read, (), &cancel).unwrap();
+        actor
+            .decode_dto(&item, Default::default(), &cancel)
+            .unwrap()
+    };
+    let (key, value) = next().unwrap();
+    assert!(matches!(
+        (key, value.as_str()),
+        (-7, "current") | (19, "second")
+    ));
+    assert_eq!(next(), None);
 }
 
 #[test]

@@ -6,10 +6,10 @@ pub fn advance(cursor: Iterator<Item = i32>) -> Option<i32> {
     cursor.iter().next()
 }
 
-pub trait CursorSource: Iterable<Item = i32> {}
+pub trait CursorSource: Iterable<Item = i32, Iter = Iterator<Item = i32>> {}
 
 pub fn advance_source(source: CursorSource) -> Option<i32> {
-    val iterable: Iterable<Item = i32> = source;
+    val iterable: Iterable<Item = i32, Iter = Iterator<Item = i32>> = source;
     iterable.iter().next()
 }
 
@@ -31,6 +31,7 @@ impl Iterator for Once {
 
 impl Iterable for Once {
     type Item = i32;
+    type Iter = Iterator<Item = i32>;
 
     fn iter(self) -> Iterator<Item = i32> {
         self

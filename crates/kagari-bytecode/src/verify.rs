@@ -465,7 +465,7 @@ impl VerifiedCompactProgram {
     /// Resolve installed storage and proved iteration methods before projecting
     /// native code and live roots. The installer supplies its admitted Buffer
     /// provider and only those single-range iterator entries whose complete
-    /// dependency chain and Iterator.next slot match the official image.
+    /// direct pull and complete dependency chains match the official image.
     /// For native projection, `named` additionally identifies
     /// wire bodies accessible through earlier exported handles or function
     /// values. These keep their declared external calling convention.
@@ -474,7 +474,7 @@ impl VerifiedCompactProgram {
     pub fn prepare_for_link<T, E: From<Cancelled>>(
         mut self,
         has_buffer: bool,
-        iterators: &HashMap<FunctionRef, u32>,
+        iterators: &HashMap<FunctionRef, FunctionRef>,
         group_values: bool,
         named: &HashSet<FunctionRef>,
         cancel: &CancellationToken,

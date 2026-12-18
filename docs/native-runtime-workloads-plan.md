@@ -255,13 +255,10 @@ behavior. A counted loop is an optimization of the official implementation.
 It introduces no special reload rule for `for`.
 
 [ResolvedIteration](../crates/kagari-sema/src/typeck/table.rs) identifies
-interfaces only. Before [source lowering](../crates/kagari-compiler/src/source/lower/stmt.rs)
-removes calls, prove the canonical integer range, exact Core iteration
-chain and the semantics of its comparison and successor. Preserve the
-proof through stripped artifact admission. A fixed but unknown library
-implementation cannot justify a unit step. If proof is available only at
-link time, keep the protocol calls in KBC and coordinate specialization
-with NA05-C. Continue W3 independently while admission work is pending.
+the two applied protocols, cursor and item. [Source lowering](../crates/kagari-compiler/src/source/lower/stmt.rs)
+retains the calls. A fixed but unknown library implementation cannot justify
+a unit step. The installation proof below applies to the linked program
+including a stripped artifact.
 
 For eligible loops over the eight primitive integers evaluate bounds once
 in order, handle zero trips and descending bounds, and finish inclusive
@@ -438,20 +435,44 @@ and diff checks passed after updating the test-only numeric builders.
 **Limits.** This recognizes private protocol uses. It also accepts
 an explicit `while val Some(i) = iter.next()` when verification sees
 the same private loop. Standalone calls, escaped iterators, collection
-and custom cursors remain ordinary. Poll-enabled builds, async bodies
-and offline AOT retain the original protocol. Revisit the poll route
-in W4. Keep separate platform and CI acceptance open.
+and custom cursors remain ordinary. Async bodies and offline AOT retain
+the original protocol. A polling VM or JIT installation preserves the
+displaced call polls. Separate platform and CI acceptance stays open.
 
 ### W2 Route B integration
 
-**Pending with [NA05-C](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters).**
-The installed plan above predates associated cursors. Its `next`
-recognition depends on an interface call and empty outgoing window.
-At protocol migration follow the verified direct receiver and result
-through ordinary argument staging. Reuse the selected implementation
-and dependency evidence, connected lifetimes and execution plan. Keep
-the original bounds evaluation, inclusive last step and poll rules.
-Never infer a counted loop solely from a concrete cursor type.
+**Direct pulls installed, 2026-12-18.** The bundled [Core client](../crates/kagari/src/engine/bundled_image/compact.rs)
+calls both range forms of each integer type. Its executed calls identify
+16 openers sharing eight pulls. The [installer](../crates/kagari-runtime/src/code/fixed/ranges.rs)
+checks both trait contracts, matches normalized declaration identities
+within Core ops and compares both bodies, layouts and executed dependencies
+including the step. A placed, inherited default need not have a local
+named declaration. It cannot witness either root. The retained selection
+checks the pair across publication. There is no slot search or interface
+construction requirement.
+
+For `for n in 1..5`, each call stages one local reference. The
+[verified planner](../crates/kagari-bytecode/src/verify/iteration.rs)
+requires a clean entry, an exact one-argument window including its base,
+a direct target and a reference result. A scalar-only pending write
+also makes the entry dirty. The pull result must reach the successful
+test and payload on the expected CFG edges. Require all connected opens
+and pulls to agree on the certified target. A second function with the
+same signature may consume two items. It keeps the original calls, as
+does a cursor visible through an erased alias. Failure of correspondence,
+dependency or lifetime proofs always leaves real protocol execution.
+
+[Stripped controls](../crates/kagari/tests/compact_composition/fixed_library.rs)
+passed on VM and actual Cranelift with and without cancellation. Replacing
+the pull to stop immediately gives 0. Replacing the successor to add
+two gives 24 after adding ten to each of 1 and 3. Both edits were also
+rejected against a retained selection. The old closure used the new
+ordinary helper and kept its old accumulator. The cold branch, endpoint
+fault order, overflow and explicit pull loop passed. A temporary zero-heap
+sweep with cancellation checked each integer width at closed MAX,
+exclusive MIN, equal and descending bounds. The image test keeps the
+complete width and shared-target oracle. Runtime range tests covered
+provider-free execution, narrow faults and malformed shape and authority.
 
 Compare the same checked integer work with the installed plan enabled
 and bypassed. Include `for`, an explicit private pull loop, the cold

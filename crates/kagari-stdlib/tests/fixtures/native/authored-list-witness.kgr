@@ -11,7 +11,7 @@ mod list_witness {
     pub fn sequence<T>(items: [T], length: u64) -> Sequence<T> {
         Sequence { items, length, generation: 0 }
     }
-    struct Cursor<T> {
+    pub struct Cursor<T> {
         val source: Sequence<T>,
         val generation: u64,
         var index: u64,
@@ -39,8 +39,9 @@ mod list_witness {
     }
     impl<T> Iterable for Sequence<T> {
         type Item = T;
+        type Iter = Cursor<T>;
 
-        fn iter(self) -> Iterator<Item = T> {
+        fn iter(self) -> Cursor<T> {
             Cursor { source: self, generation: self.generation, index: 0 }
         }
     }
@@ -57,6 +58,10 @@ mod list_witness {
         }
     }
     impl<T> List<T> for Sequence<T> {
+        fn dyn_iter(self) -> Iterator<Item = T> {
+            self.iter()
+        }
+
         fn len(self) -> u64 {
             self.length
         }

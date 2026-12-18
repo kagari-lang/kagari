@@ -37,7 +37,8 @@ impl Lowering<'_, '_> {
         if !matches!(self.slots.ty(dst), SlotType::Value(ty) if matches!(ty.kind(), TyKind::Trait(_)))
             || !matches!(self.slots.ty(receiver), SlotType::Value(ty)
                 if !ty.is_never() && matches!(ty.kind(), TyKind::Builtin(_) | TyKind::Struct(_)
-                    | TyKind::Host(_) | TyKind::NativeObject(_) | TyKind::Trait(_) | TyKind::Tuple(_)))
+                    | TyKind::Array(_) | TyKind::Range(..) | TyKind::Host(_) | TyKind::NativeObject(_) | TyKind::Trait(_)
+                    | TyKind::Tuple(_)))
         {
             return Err(self.unsupported(span, "compact interface receiver or result"));
         }

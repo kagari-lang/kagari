@@ -271,7 +271,7 @@ fn project_iteration(record: &mut PreparedInstruction, action: Action, ordinal: 
             // Both records fall through. The displaced next() is a
             // polling transfer, unlike a staging move. The linked jump
             // already handles publication at the original word.
-            let transfer = if record.original_opcode() == Opcode::CallInterface {
+            let transfer = if record.original_opcode() == Opcode::CallDirect {
                 Opcode::JumpBack
             } else {
                 Opcode::Jump

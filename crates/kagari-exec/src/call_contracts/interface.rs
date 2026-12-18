@@ -254,7 +254,7 @@ impl InterfaceCallContract {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
         if self.receiver.is_some()
             || !self.arguments.is_empty()
-            || !dynamic_interface_valid_with(
+            || !dynamic_interface_valid(
                 parameters,
                 &self.interface,
                 &|id| {
@@ -264,7 +264,7 @@ impl InterfaceCallContract {
                         catalog.trait_contract(id)
                     }
                 },
-                &|ty| normalize_closed_surface(ty, catalog, cancel),
+                Some(catalog),
                 cancel,
             )?
         {
@@ -350,23 +350,6 @@ mod tests;
 
 mod references;
 
-/// Validate every applied member and parent before admitting a dynamic value or call.
-/// Trait arguments and caller parameters remain valid; dynamic methods cannot
-/// introduce their own parameters or use an erased receiver outside its slot.
-/// Static constraint dispatch does not use this admission check. `lookup` supplies
-/// the complete declaration closure; `parameters` is the caller's binder scope.
-///
-/// Returns false for incompatible surfaces. Malformed declarations, cancellation
-/// and bounded traversal exhaustion return a type transformation error.
-pub fn dynamic_interface_valid<'a>(
-    parameters: &[GenericParam],
-    interface: &NominalTy,
-    lookup: &impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
-    cancel: &CancellationToken,
-) -> Result<bool, TypeTransformError> {
-    dynamic_interface_valid_with(parameters, interface, lookup, &|ty| Ok(ty.clone()), cancel)
-}
-
 /// Admit an interface using only the declarations visible to the linked proof scope.
 pub(crate) fn linked_dynamic_interface_valid(
     parameters: &[GenericParam],
@@ -374,11 +357,11 @@ pub(crate) fn linked_dynamic_interface_valid(
     catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
-    dynamic_interface_valid_with(
+    dynamic_interface_valid(
         parameters,
         interface,
         &|id| catalog.trait_contract(id),
-        &|ty| normalize_closed_surface(ty, catalog, cancel),
+        Some(catalog),
         cancel,
     )
 }
@@ -388,20 +371,34 @@ fn normalize_closed_surface(
     catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<Ty, TypeTransformError> {
-    if ty.contains_projection() && !ty.contains_self_type() {
+    if ty.contains_projection() && !ty.contains_self_type() && !ty.contains_parameter() {
         catalog.normalize(ty, cancel)
     } else {
         Ok(ty.clone())
     }
 }
 
-fn dynamic_interface_valid_with<'a>(
+/// Validate every applied member and parent before admitting a dynamic value or call.
+/// Trait arguments and caller parameters remain valid; dynamic methods cannot
+/// introduce their own parameters or use an erased receiver outside its slot.
+/// Static constraint dispatch does not use this admission check. `lookup` supplies
+/// the complete declaration closure. The caller supplies its binder scope.
+/// Linked callers prove closed bounds in their scoped catalog. Unlinked
+/// declarations can only check the structural surface.
+///
+/// Returns false for incompatible surfaces. Malformed declarations, cancellation
+/// and bounded traversal exhaustion return a type transformation error.
+pub(crate) fn dynamic_interface_valid<'a>(
     parameters: &[GenericParam],
     interface: &NominalTy,
     lookup: &impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
-    normalize: &impl Fn(&Ty) -> Result<Ty, TypeTransformError>,
+    catalog: Option<&ProofCatalog<'_>>,
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
+    let normalize = &|ty: &Ty| match catalog {
+        Some(catalog) => normalize_closed_surface(ty, catalog, cancel),
+        None => Ok(ty.clone()),
+    };
     cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
     if !types_in_scope([&Ty::interface(interface.clone())], parameters, cancel) {
         return Ok(false);
@@ -420,7 +417,8 @@ fn dynamic_interface_valid_with<'a>(
     }
     for view in erased {
         let view = normalize_nominal(&view, normalize)?;
-        if !types_in_scope([&Ty::interface(view.clone())], parameters, cancel) {
+        let applied = Ty::interface(view.clone());
+        if !types_in_scope([&applied], parameters, cancel) {
             return Ok(false);
         }
         let Some(contract) = lookup(&view.declaration) else {
@@ -455,6 +453,18 @@ fn dynamic_interface_valid_with<'a>(
         normalize_bounds(&mut bounds, normalize)?;
         if !bounds_in_scope(&bounds, parameters, cancel) {
             return Ok(false);
+        }
+        // A closed view fixes every output, including siblings used in a
+        // bound. Prove them even if this call never mentions the output.
+        // Open templates carry assumptions until concrete application.
+        if let Some(catalog) = catalog
+            && applied.is_concrete()
+        {
+            for bound in &bounds {
+                if !catalog.constraints_hold(&bound.ty, &bound.constraints, &[], cancel)? {
+                    return Ok(false);
+                }
+            }
         }
         for (slot, method) in contract.methods.iter().enumerate() {
             if !method.signature.generic_params.is_empty()

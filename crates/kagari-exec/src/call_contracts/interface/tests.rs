@@ -5,13 +5,17 @@ use crate::{
         FnDecl,
         applications::ApplicationValidator,
         callable::{CallableImplementation, MethodPolicy},
+        schema::operation_trait_shape_valid,
     },
-    exec_types::{InterfaceTable, applications::validate_function},
+    exec_types::{
+        InterfaceTable,
+        applications::{validate_function, validate_types},
+    },
 };
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     declaration::{AssociatedTypeDef, FnSignatureCore, Param},
-    language::Protocol,
+    language::{Protocol, binding},
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
@@ -417,6 +421,7 @@ fn executable_value_admission_checks_uncalled_generic_members_in_its_ancestry() 
     let validate = |parent: &TraitDef, application: &NominalTy| {
         let validator = ApplicationValidator::new(
             &cancel,
+            None,
             |id: &DefinitionId| {
                 if id == &call.interface.declaration {
                     Some(parent)
@@ -479,75 +484,127 @@ fn executable_value_admission_checks_uncalled_generic_members_in_its_ancestry() 
 }
 
 #[test]
-fn iterable_dispatch_requires_item_and_returns_the_applied_iterator() {
+fn iterable_dispatch_requires_equal_items_and_the_exact_cursor() {
     let (mut call, mut contract) = fixture();
     let cancel = CancellationToken::default();
     let iterable = Protocol::Iterable.definition();
     let iterator = Protocol::Iterator.definition();
-    let item = iterable
-        .child(DefinitionKind::AssociatedType, "Item", 0)
-        .unwrap();
-
-    let iterator_item = iterator
-        .child(DefinitionKind::AssociatedType, "Item", 0)
-        .unwrap();
-    let scalar = Ty::builtin(BuiltinType::I32);
-    call.interface = NominalTy {
-        declaration: iterable.clone(),
-        arguments: vec![],
-        associated_types: [(item.clone(), scalar.clone())].into(),
+    let member = |owner: &DefinitionId, name| {
+        owner
+            .child(DefinitionKind::AssociatedType, name, 0)
+            .unwrap()
     };
-    let project = |member: &DefinitionId| {
+    let item = member(&iterable, "Item");
+    let iter = member(&iterable, "Iter");
+    let next_item = member(&iterator, "Item");
+    let application = |owner: &DefinitionId| NominalTy {
+        declaration: owner.clone(),
+        arguments: vec![],
+        associated_types: BTreeMap::new(),
+    };
+    let project = |owner: &DefinitionId, member: &DefinitionId| {
         Ty::new(TyKind::Projection {
-            receiver: Box::new(Ty::self_type(iterable.clone())),
-            interface: Box::new(NominalTy {
-                declaration: iterable.clone(),
-                arguments: vec![],
-                associated_types: BTreeMap::new(),
-            }),
+            receiver: Box::new(Ty::self_type(owner.clone())),
+            interface: Box::new(application(owner)),
             member: member.clone(),
             arguments: vec![],
         })
     };
-    contract.name = "Iterable".into();
-    contract.generic_params.clear();
-    contract.associated_types = vec![AssociatedTypeDef {
-        declaration: item.clone(),
-        bounds: vec![],
+    let output = |declaration: &DefinitionId, bounds| AssociatedTypeDef {
+        declaration: declaration.clone(),
+        bounds,
         generic_params: vec![],
         parameter_bounds: vec![],
-    }];
+    };
+    let cursor = |ty| NominalTy {
+        associated_types: [(next_item.clone(), ty)].into(),
+        ..application(&iterator)
+    };
+    contract.name = "Iterable".into();
+    contract.generic_params.clear();
+    contract.associated_types = vec![
+        output(&item, vec![]),
+        output(&iter, vec![cursor(project(&iterable, &item))]),
+    ];
     let signature = &mut contract.methods[0].signature;
     signature.name = "iter".into();
     signature.params.truncate(1);
     signature.params[0].ty = Ty::self_type(iterable.clone());
-    signature.return_type = Ty::interface(NominalTy {
-        declaration: iterator.clone(),
-        arguments: vec![],
-        associated_types: [(iterator_item.clone(), project(&item))].into(),
-    });
+    signature.return_type = project(&iterable, &iter);
+    assert!(operation_trait_shape_valid(&iterable, &contract));
+    let mut malformed = contract.clone();
+    malformed.associated_types[1].bounds.clear();
+    assert!(!operation_trait_shape_valid(&iterable, &malformed));
+    malformed.associated_types[1]
+        .bounds
+        .push(cursor(project(&iterator, &next_item)));
+    assert!(!operation_trait_shape_valid(&iterable, &malformed));
 
-    let lookup = |id: &DefinitionId| (id == &iterable).then_some(&contract);
-    assert_eq!(
-        dynamic_interface_valid(&[], &call.interface, &lookup, &cancel),
-        Ok(true)
-    );
-
-    let applied_iterator = Ty::interface(NominalTy {
-        declaration: iterator,
-        arguments: vec![],
-        associated_types: [(iterator_item, scalar)].into(),
-    });
-    let catalog = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
+    let mut next = contract.clone();
+    next.name = "Iterator".into();
+    next.associated_types = vec![output(&next_item, vec![])];
+    let signature = &mut next.methods[0].signature;
+    signature.name = "next".into();
+    signature.params[0].ty = Ty::self_type(iterator.clone());
+    signature.return_type = binding::option(project(&iterator, &next_item));
+    assert!(operation_trait_shape_valid(&iterator, &next));
+    let catalog = ProofCatalog::new(
+        vec![],
+        [],
+        [(iterator.clone(), &next), (iterable.clone(), &contract)],
+        [],
+        &cancel,
+    )
+    .unwrap();
+    let scalar = Ty::builtin(BuiltinType::I32);
+    let applied_iterator = Ty::interface(cursor(scalar.clone()));
+    call.interface = NominalTy {
+        associated_types: [(item, scalar), (iter.clone(), applied_iterator.clone())].into(),
+        ..application(&iterable)
+    };
     assert!(call.check(&contract, &catalog, &[], &[], &cancel).unwrap());
     assert_eq!(
         call.signature(&contract, &cancel).unwrap().result,
         applied_iterator
     );
+    let validator = ApplicationValidator::new(
+        &cancel,
+        Some(&catalog),
+        |id| catalog.trait_contract(id),
+        |_| None,
+    );
+    // An unused field inside a generic tuple is still a closed view.
+    let field = |view: &NominalTy| {
+        let other = GenericParam {
+            owner: (&iterable).into(),
+            position: 0,
+        };
+        let ty = Ty::new(TyKind::Tuple(vec![
+            other.as_type(),
+            Ty::interface(view.clone()),
+        ]));
+        validate_types(&validator, [&ty], &cancel)
+    };
+    assert_eq!(field(&call.interface), Ok(()));
 
-    call.interface.associated_types.remove(&item);
+    call.interface.associated_types.insert(
+        iter.clone(),
+        Ty::interface(cursor(Ty::builtin(BuiltinType::Bool))),
+    );
+    assert!(!call.check(&contract, &catalog, &[], &[], &cancel).unwrap());
     assert_eq!(
-        dynamic_interface_valid(&[], &call.interface, &lookup, &cancel),
+        field(&call.interface),
+        Err(TypeTransformError::InvalidContract)
+    );
+    call.interface.associated_types.remove(&iter);
+    assert_eq!(
+        dynamic_interface_valid(
+            &[],
+            &call.interface,
+            &|id| catalog.trait_contract(id),
+            Some(&catalog),
+            &cancel
+        ),
         Ok(false)
     );
     assert!(matches!(
@@ -730,6 +787,7 @@ fn dynamic_admission_checks_uncalled_members_and_call_constraints() {
             &[],
             &call.interface,
             &|id| (*id == call.interface.declaration).then_some(&changed),
+            None,
             &cancel,
         );
         assert_eq!(

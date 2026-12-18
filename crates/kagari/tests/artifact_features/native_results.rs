@@ -20,13 +20,14 @@ use kagari_bytecode::{
 use kagari_exec::declarations::{
     FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
     callable::CallableImplementation, executable::ExecutableModule, native::NativeStorageLayout,
+    reference::ReferenceAccess,
 };
 use kagari_runtime::{
     compact::{
         CompactProviders, Engine, HostPackage, InstallError, LinkError, Managed, ManagedOutput,
-        ManagedType, NativeArray, NativeCtx, NativeFault, NativeFn, NativeLinkFault,
-        NativeNominalSchema, NativeRef, NativeStruct, NativeTarget, RuntimeLimits, TracedNative,
-        typed,
+        ManagedType, MutableReceiver, NativeArray, NativeCtx, NativeFault, NativeFn,
+        NativeLinkFault, NativeLoanFn, NativeNominalSchema, NativeRef, NativeStruct, NativeTarget,
+        RuntimeLimits, TracedNative, typed,
     },
     error::RuntimeErrorKind,
     native_data,
@@ -37,6 +38,7 @@ use kagari_source::{
 };
 use kagari_types::{
     declaration::{FnSignatureCore, Param},
+    language::binding::option,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
@@ -711,5 +713,123 @@ fn stripped_native_result_adapter_requires_its_exact_physical_table() {
     assert_eq!(
         VerifiedCompactProgram::new(changed, &cancel).unwrap_err(),
         VerifyError::InvalidProduct("missing native result adapter vtable")
+    );
+}
+
+struct OpenCursor;
+
+impl NativeFn for OpenCursor {
+    type Args = (Managed<FactoryValue>,);
+    type Output = ManagedOutput<ScalarBox>;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (_,): (NativeRef<'call, Managed<FactoryValue>>,),
+    ) -> Result<Self::Output, NativeFault> {
+        cx.alloc_payload(ScalarBox { value: 20 })
+    }
+}
+
+struct PullCursor;
+
+impl NativeLoanFn for PullCursor {
+    type Receiver = MutableReceiver<ScalarBox>;
+    type Args = ();
+    type Output = Option<i32>;
+
+    fn call(
+        _: &CancellationToken,
+        cursor: &mut ScalarBox,
+        (): (),
+    ) -> Result<Self::Output, NativeFault> {
+        let current = cursor.value;
+        if current > 22 {
+            return Ok(None);
+        }
+        cursor.value += 2;
+        Ok(Some(current))
+    }
+}
+
+#[test]
+fn native_iteration_returns_its_declared_cursor_across_a_dynamic_parent() {
+    let cancel = CancellationToken::default();
+    let identity = ModuleIdentity::new("example", ["results"]).unwrap();
+    let root = DefinitionId::root(identity.clone()).unwrap();
+    let maker = Ty::structure(nominal(
+        child(&root, DefinitionKind::Struct, "Maker"),
+        vec![],
+    ));
+    let storage = storage(&root, "ScalarBox");
+    let cursor = Ty::native_object(nominal(storage.declaration.clone(), vec![]));
+    let method = |index, name| {
+        let owner = root.child(DefinitionKind::Impl, "", index).unwrap();
+        child(&owner, DefinitionKind::Method, name)
+    };
+    let open = method(0, "iter");
+    let pull = method(1, "next");
+    let mut next = native(
+        pull.clone(),
+        vec![("self", cursor.clone())],
+        option(Ty::builtin(BuiltinType::I32)),
+        None,
+    );
+    next.function.method_policy.receiver_access = Some(ReferenceAccess::Mutable);
+    let provider = ExecutableModule {
+        identity,
+        native_declarations: vec![
+            native(open.clone(), vec![("self", maker)], cursor, None),
+            next,
+        ],
+        native_storage: vec![storage],
+        host_schemas: vec![],
+        host_fields: vec![],
+    };
+    let (_, checked) = authored_client(
+        CLIENT,
+        include_str!("../fixtures/embedding/native-results/cursor-client.kgr"),
+        include_str!("../fixtures/embedding/native-results/cursor-provider.kgr"),
+        provider.clone(),
+        &cancel,
+    )
+    .unwrap();
+    let bytes = export(&checked, Default::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    let (engine, ()) = HostPackage::install_with_providers(
+        CompactProviders::core(&cancel).unwrap(),
+        slice::from_ref(&provider),
+        &cancel,
+        |host| {
+            host.bind_native_storage::<ScalarBox>(&provider.native_storage[0].declaration)?;
+            host.bind_native(&open, typed::<OpenCursor>())?;
+            host.bind_native_loan::<PullCursor>(&pull)
+        },
+    )
+    .unwrap();
+    let (image, source) = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(source.is_none());
+    for id in [open, pull] {
+        let import = image
+            .program()
+            .modules
+            .iter()
+            .flat_map(|m| &m.native_imports)
+            .find(|import| import.instance.declaration == id)
+            .unwrap();
+        assert!(import.result_adapter.is_none());
+    }
+    #[cfg(all(feature = "jit", not(target_family = "wasm")))]
+    let engine = with_jit(engine).unwrap();
+    let program = engine.link(image, &cancel).unwrap();
+    let run = program.bind::<(), i32>("run").unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    assert_eq!(actor.call_with_cancel(run, (), &cancel).unwrap(), 42);
+    assert_eq!(
+        actor.jit_entries() > 0,
+        cfg!(all(feature = "jit", not(target_family = "wasm")))
     );
 }

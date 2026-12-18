@@ -1,0 +1,20 @@
+use example::results::{ScalarBox, values};
+
+use core::iter::{Iterable, Iterator};
+
+use core::option::{Some, None};
+
+pub fn run() -> i32 {
+    val source = values();
+    val cursor: ScalarBox = source.iter();
+    val alias: Iterator<Item = i32> = cursor;
+    if source.len() != 2u64 || cursor.next() != Some(20) || alias.next() != Some(22) ||
+        cursor.next() != None {
+        return 0;
+    }
+    var score = 0;
+    for value in source {
+        score += value;
+    }
+    score
+}

@@ -16,7 +16,7 @@ use kagari_source::{
 use kagari_types::{
     language::{Protocol, binding, role::LangRole},
     scalar::BuiltinType,
-    ty::Ty,
+    ty::{Ty, TyKind},
 };
 use std::sync::Arc;
 
@@ -123,16 +123,37 @@ fn authored_foundation_roles_and_forwarders_control_application() {
         .declarations()
         .member(&iterator, DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
-    for iteration in iterations {
+    let iter = file
+        .declarations()
+        .member(&iterable, DefinitionKind::AssociatedType, "Iter", 0)
+        .unwrap();
+    for iteration in &iterations {
         assert_eq!(iteration.into_interface.declaration, iterable);
         assert_eq!(iteration.next_interface.declaration, iterator);
-        assert_eq!(
-            iteration.iterator,
-            Ty::interface(iteration.next_interface.clone())
-        );
         assert_eq!(iteration.next_interface.associated_types[next_item], item);
         assert_eq!(iteration.item, item);
     }
+    let [mapped, generic, erased] = iterations.as_slice() else {
+        unreachable!()
+    };
+    assert!(matches!(mapped.iterator.kind(), TyKind::Struct(ty)
+        if ty.declaration.name() == Some("MapIterator")));
+    assert_eq!(
+        mapped.into_interface.associated_types[iter],
+        mapped.iterator
+    );
+    assert!(matches!(generic.iterator.kind(),
+        TyKind::Projection { receiver, interface, member, arguments }
+        if matches!(receiver.kind(), TyKind::Parameter(_))
+            && interface.declaration == iterable && member == iter && arguments.is_empty()));
+    assert_eq!(
+        erased.iterator,
+        Ty::interface(erased.next_interface.clone())
+    );
+    assert_eq!(
+        erased.into_interface.associated_types[iter],
+        erased.iterator
+    );
     assert!(
         expressions
             .expressions()
@@ -141,7 +162,7 @@ fn authored_foundation_roles_and_forwarders_control_application() {
                 matches!(
                     coercion.implementation,
                     ResolvedInterfaceImplementation::Upcast
-                ) && coercion.interface_type.declaration == iterable
+                ) && coercion.interface_type.declaration.name() == Some("List")
             })
     );
 

@@ -475,6 +475,11 @@ pub(super) fn verify_tables(
         let app = &table.application;
         let valid_receiver = match abi.receiver.kind() {
             TyKind::Builtin(_) => !abi.receiver.is_never(),
+            // Arrays and ranges are traced values. The application and
+            // MakeInterface operand must agree on the exact type and bounds.
+            TyKind::Array(element) | TyKind::Range(element, _) => {
+                element.is_concrete() && !app.key.is_bridge()
+            }
             TyKind::Tuple(_) => app.key.is_bridge(),
             TyKind::Struct(ty) => {
                 ty.associated_types.is_empty()

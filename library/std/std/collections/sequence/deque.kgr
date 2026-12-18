@@ -109,10 +109,6 @@ impl<T> VecDeque<T> {
         self.revision = revision;
     }
 
-    pub fn iter(self) -> DequeIter<T> {
-        deque_iter(self)
-    }
-
     fn check_revision(self, revision: u64) {
         self.guard.check_read();
         if self.revision != revision {
@@ -210,11 +206,6 @@ fn deque_slot(head: u64, index: u64, capacity: u64) -> u64 {
     }
 }
 
-fn deque_iter<T>(values: VecDeque<T>) -> DequeIter<T> {
-    values.guard.check_read();
-    DequeIter<T> { values, index: 0u64, revision: values.revision }
-}
-
 impl<T> Iterator for DequeIter<T> {
     type Item = T;
 
@@ -232,17 +223,21 @@ impl<T> Iterator for DequeIter<T> {
 
 impl<T> Iterable for DequeIter<T> {
     type Item = T;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = T> {
+    fn iter(self) -> Self {
         self
     }
 }
 
 impl<T> Iterable for VecDeque<T> {
     type Item = T;
+    type Iter = DequeIter<T>;
 
-    fn iter(self) -> Iterator<Item = T> {
-        deque_iter(self)
+    /// Starts a new live cursor without taking a snapshot.
+    fn iter(self) -> DequeIter<T> {
+        self.guard.check_read();
+        DequeIter<T> { values: self, index: 0u64, revision: self.revision }
     }
 }
 

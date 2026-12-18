@@ -438,8 +438,22 @@ fn link_program(
         })? {
             return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
         }
+        let visible = (0..modules.len())
+            .filter(|owner| *owner == index || dependencies.contains(owner))
+            .collect();
+        let (visible, catalog) = proofs.scope(visible, cancel).map_err(|cause| {
+            error(
+                &module.identity,
+                match cause {
+                    TypeTransformError::Cancelled => ProgramErrorKind::Cancelled,
+                    _ => ProgramErrorKind::InvalidGraph,
+                },
+            )
+        })?;
+        evidence_scopes.push(visible);
         applications::validate(
             module,
+            &catalog,
             cancel,
             |id| {
                 let owner = *indices.get(id.module())?;
@@ -701,19 +715,6 @@ fn link_program(
                 ));
             }
         }
-        let visible = (0..modules.len())
-            .filter(|owner| *owner == index || dependencies.contains(owner))
-            .collect();
-        let (visible, catalog) = proofs.scope(visible, cancel).map_err(|cause| {
-            error(
-                &module.identity,
-                match cause {
-                    TypeTransformError::Cancelled => ProgramErrorKind::Cancelled,
-                    _ => ProgramErrorKind::InvalidGraph,
-                },
-            )
-        })?;
-        evidence_scopes.push(visible);
         origins::validate(
             &catalog,
             &module.abi.function_origins,

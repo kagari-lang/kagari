@@ -2,7 +2,10 @@
 //! Local validation checks binder ownership and wire shape; this pass checks
 //! referenced arity and members without an implicit standard-library catalog.
 
-use crate::declarations::{FnDecl, TraitDef, TypeDefKind};
+use crate::{
+    declarations::{FnDecl, TraitDef, TypeDefKind},
+    exec_types::proofs::ProofCatalog,
+};
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::ty::{
     GenericBound, NominalTy, Ty, TyKind,
@@ -10,6 +13,7 @@ use kagari_types::ty::{
 };
 
 pub struct ApplicationValidator<'a, F, G> {
+    pub(crate) proofs: Option<&'a ProofCatalog<'a>>,
     lookup: F,
     nominal: G,
     cancel: &'a CancellationToken,
@@ -20,8 +24,16 @@ where
     F: Fn(&DefinitionId) -> Option<&'declaration TraitDef>,
     G: Fn(&DefinitionId) -> Option<(TypeDefKind, usize)>,
 {
-    pub fn new(cancel: &'a CancellationToken, lookup: F, nominal: G) -> Self {
+    /// Linked applications use the proof scope of their defining module.
+    /// Shape-only callers and exports that check obligations separately pass `None`.
+    pub fn new(
+        cancel: &'a CancellationToken,
+        proofs: Option<&'a ProofCatalog<'a>>,
+        lookup: F,
+        nominal: G,
+    ) -> Self {
         Self {
+            proofs,
             lookup,
             nominal,
             cancel,

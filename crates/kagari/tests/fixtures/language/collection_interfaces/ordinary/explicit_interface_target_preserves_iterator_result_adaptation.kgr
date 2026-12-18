@@ -1,10 +1,14 @@
+use std::collections::VecIter;
+
 trait Factory {
-    fn later<T>(self, value: T) -> fn() -> Iterable<Item = T> {
+    fn later<T>(self, value: T) -> fn() -> Iterable<Item = T, Iter = VecIter<T>> {
         val items = Vec::from([value]);
         || items
     }
 
-    fn consume<R: Reader<Iterable<Item = i32>>>(self, reader: R, value: Iterable<Item = i32>) -> i32 {
+    fn consume<R: Reader<Iterable<Item = i32, Iter = VecIter<i32>>>>(
+        self, reader: R, value: Iterable<Item = i32, Iter = VecIter<i32>>
+    ) -> i32 {
         reader.read(value)
     }
 }
@@ -15,8 +19,8 @@ trait Reader<T> {
     fn read(self, value: T) -> i32;
 }
 
-impl Reader<Iterable<Item = i32>> for i32 {
-    fn read(self, value: Iterable<Item = i32>) -> i32 {
+impl Reader<Iterable<Item = i32, Iter = VecIter<i32>>> for i32 {
+    fn read(self, value: Iterable<Item = i32, Iter = VecIter<i32>>) -> i32 {
         var total = 0;
         for item in value {
             total += item;
@@ -25,12 +29,14 @@ impl Reader<Iterable<Item = i32>> for i32 {
     }
 }
 
-fn consume<R: Reader<Iterable<Item = i32>>>(reader: R, value: Iterable<Item = i32>) -> i32 {
+fn consume<R: Reader<Iterable<Item = i32, Iter = VecIter<i32>>>>(
+    reader: R, value: Iterable<Item = i32, Iter = VecIter<i32>>
+) -> i32 {
     reader.read(value)
 }
 
-fn choose_iter(flag: bool, concrete: Vec<i32>, view: Iterable<Item = i32>) -> i32 {
-    val joined: Iterable<Item = i32> = match flag {
+fn choose_iter(flag: bool, concrete: Vec<i32>, view: Iterable<Item = i32, Iter = VecIter<i32>>) -> i32 {
+    val joined: Iterable<Item = i32, Iter = VecIter<i32>> = match flag {
         true => concrete,
         false => view
     };

@@ -26,12 +26,7 @@ fn portable_collection_upcast_requires_exact_associated_bindings() {
         .unwrap()
         .child(DefinitionKind::Trait, "List", 0)
         .unwrap();
-    let owners = [
-        list_path.module().clone(),
-        Protocol::Index.module(),
-        Protocol::Iterable.module(),
-        Protocol::Iterator.module(),
-    ];
+    let owners = [list_path.module().clone(), Protocol::Index.module()];
     let signatures = SemanticDb::default()
         .snapshot(with_standard_sources(SourceSnapshot::default()), &cancel)
         .unwrap();
@@ -61,14 +56,14 @@ fn portable_collection_upcast_requires_exact_associated_bindings() {
     let receiver = Ty::interface(list.clone());
     let targets =
         inheritance::interface_upcast_targets(&list, &receiver, &cancel, &lookup).unwrap();
-    let declaration = Protocol::Iterable.definition();
-    let item = declaration
-        .child(DefinitionKind::AssociatedType, "Item", 0)
+    let declaration = Protocol::Index.definition();
+    let output = declaration
+        .child(DefinitionKind::AssociatedType, "Output", 0)
         .unwrap();
     let expected = NominalTy {
         declaration,
-        arguments: vec![],
-        associated_types: [(item, Ty::builtin(BuiltinType::I32))].into(),
+        arguments: vec![Ty::builtin(BuiltinType::U64)],
+        associated_types: [(output, Ty::builtin(BuiltinType::I32))].into(),
     };
     assert!(targets.contains(&expected), "{targets:?}");
     let mut missing = expected;
@@ -111,20 +106,29 @@ fn iteration_rejects_missing_implementation_and_wrong_cursor_item() {
     let errors = diagnostics(include_str!(
         "../../tests/fixtures/typeck/iteration-wrong-result.kgr"
     ));
+    for output in ["Cursor", "Iterator<Item = bool>"] {
+        assert!(errors.iter().any(|error| matches!(error,
+            DiagnosticKind::InvalidAssociatedType { name, reason }
+                if name == "Iter" && reason.contains(output) && reason.contains("declared bound")
+        )), "{errors:#?}");
+    }
     assert!(
         errors.iter().any(|error| matches!(error,
-            DiagnosticKind::ReturnTypeMismatch { function_name, expected, found }
-                if function_name == "iter" && expected.contains("Iterator<Item = i32>") && found == "Cursor"
+            DiagnosticKind::InvalidInterfaceType { trait_name, reason }
+                if trait_name == "Partial" && reason.contains("missing `Iter`")
+                    && reason.contains("generic bound")
         )),
         "{errors:#?}"
     );
-    assert!(
-        errors.iter().any(|error| matches!(error,
-            DiagnosticKind::InvalidForIterable { type_name } if type_name == "T"
-        )),
-        "{errors:#?}"
-    );
-    assert_eq!(errors.len(), 2, "{errors:#?}");
+    for receiver in ["T", "C"] {
+        assert!(
+            errors.iter().any(|error| matches!(error,
+                DiagnosticKind::InvalidForIterable { type_name } if type_name == receiver
+            )),
+            "{errors:#?}"
+        );
+    }
+    assert_eq!(errors.len(), 5, "{errors:#?}");
 }
 
 #[test]

@@ -590,8 +590,9 @@ No VL step has passed production acceptance. Follow the [single-machine
 execution order](native-execution-architecture-design.md#na05-execution-order).
 Retain the earlier surviving-call, binding, VL1, integer iteration and
 VL2 controls, including calls with expansion disabled. P0-2 separated
-logical derivation, transport and storage. Recheck W2 during the
-[P2b Route B migration](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters).
+logical derivation, transport and storage. The
+[Route B range proof](native-runtime-workloads-plan.md#w2-route-b-integration)
+uses the verified direct conversions and pulls before frame placement.
 Verify VL2 across surviving direct and erased pulls before applying
 VL3 with W5 in P2c. Measure remaining VL4 storage costs in P2d.
 
@@ -716,6 +717,14 @@ and two-reference pairs through direct and erased calls. Exercise Some
 followed by None, forced GC and both directions of a boxed/grouped
 handoff across adoption. Rank further carrier work by surviving boxes
 and cost. Do not widen the scalar array to address a root constraint.
+
+The [map quota check](../crates/kagari-stdlib/src/tests/execution/library_collections/hash_tables.rs)
+distinguishes construction from host publication. `Option<(i32, String)>`
+fits the three VM words. Its pull commits before a fallible DTO
+materialization. The four-word `Option<(i32, (u64, String))>` needs a
+managed result before advancing. With room only for the tuple, removing
+a ballast root and retrying that pull returns the same row. Both use
+the same Script method and [commit rule](spec/collection-access.md).
 
 **VL2 correction.** Derive ordered fields, case activation, valid
 projections, inactive lanes and independent scalar and root requirements

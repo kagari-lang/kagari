@@ -217,13 +217,18 @@ impl Index<u64> for NarrowList {
 
 impl Iterable for NarrowList {
     type Item = i8;
+    type Iter = NarrowCursor;
 
-    fn iter(self) -> Iterator<Item = i8> {
+    fn iter(self) -> NarrowCursor {
         NarrowCursor { values: self.values, index: 0u64 }
     }
 }
 
 impl List<i8> for NarrowList {
+    fn dyn_iter(self) -> Iterator<Item = i8> {
+        self.iter()
+    }
+
     fn len(self) -> u64 {
         self.count
     }
@@ -320,13 +325,18 @@ struct NarrowSet {
 
 impl Iterable for NarrowSet {
     type Item = i8;
+    type Iter = NarrowCursor;
 
-    fn iter(self) -> Iterator<Item = i8> {
+    fn iter(self) -> NarrowCursor {
         NarrowCursor { values: self.values, index: 0u64 }
     }
 }
 
 impl Set<i8> for NarrowSet {
+    fn dyn_iter(self) -> Iterator<Item = i8> {
+        self.iter()
+    }
+
     fn len(self) -> u64 {
         self.values.len()
     }
@@ -431,8 +441,9 @@ struct PairMap {
 
 impl Iterable for PairMap {
     type Item = (MapKey, MapValue);
+    type Iter = PairCursor;
 
-    fn iter(self) -> Iterator<Item = (MapKey, MapValue)> {
+    fn iter(self) -> PairCursor {
         self.log.add(3 + self.id);
         PairCursor {
             entries: self.entries,
@@ -444,6 +455,10 @@ impl Iterable for PairMap {
 }
 
 impl Map<MapKey, MapValue> for PairMap {
+    fn dyn_iter(self) -> Iterator<Item = (MapKey, MapValue)> {
+        self.iter()
+    }
+
     fn len(self) -> u64 {
         self.log.add(1 + self.id);
         self.entries.len()

@@ -768,9 +768,12 @@ Kagari's PartialEq is incompatible because `eq` takes `other: Self`; Eq is
 incompatible through that parent. Debug, Display and Hash are checked by their
 actual signatures, not rejected by reserved identity. `Iterator`, `Iterable` and
 `Index` must satisfy the same exact applied-output and parent checks, without a
-name exemption. For example, calling `iter()` on `Iterable<Item = i32>` returns
-an ordinary `Iterator<Item = i32>` interface value; it does not erase an associated
-output or adapt the result using a special dispatch rule. GAT/constant exclusions
+name exemption. For example, `Iterable<Item = i32>` is a useful generic
+bound. As a value it lacks `Iter`. The view
+`Iterable<Item = i32, Iter = Cursor>` requires proof of
+`Cursor: Iterator<Item = i32>`. A dynamic `iter()` then returns precisely
+`Cursor`. Binding a different cursor, even with the same item, cannot
+change the implementation's associated type. GAT/constant exclusions
 are explicit support limits, not consequences of the rule about Self. Method-local
 type parameters likewise restrict the dynamic surface, not static trait use.
 
@@ -1226,8 +1229,9 @@ Applied operator inputs and associated `Output` identities are checked before
 static specialization and again when loading portable implementation metadata.
 The [structural rules](#interface-compatibility-rules) govern every applied trait.
 PartialEq is incompatible because of `other: Self`, and Eq inherits that restriction.
-Debug, Display and Hash can become dynamic interfaces. Collection interfaces and
-their Index/Iterable parents use the same applied argument/output rules. No
+Debug, Display and Hash can become dynamic interfaces. Collection interfaces,
+their parents and their explicit Iterable implementations follow the same
+applied argument and output rules. No
 reserved-role exclusion or name exemption changes eligibility. See
 [collection interfaces](collection-access.md) for access and storage contracts.
 

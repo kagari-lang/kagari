@@ -1002,7 +1002,7 @@ impl<'a> InstancePlanner<'a> {
                     0,
                     span,
                 )
-                .map(|ty| self.catalog.normalize_type(&ty))
+                .and_then(|ty| self.normalize_instance(&ty))
             })
             .collect()
     }
@@ -1023,7 +1023,7 @@ impl<'a> InstancePlanner<'a> {
             0,
             span,
         )?;
-        let ty = self.catalog.normalize_type(&ty);
+        let ty = self.normalize_instance(&ty)?;
         if !ty.is_concrete() {
             return Err(unresolved_type(&ty, span));
         }

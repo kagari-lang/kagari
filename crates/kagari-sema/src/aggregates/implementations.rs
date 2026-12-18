@@ -499,7 +499,20 @@ impl<'a> CatalogView<'a> {
         result
     }
 
-    /// Normalizes associated projections using available checked implementation/family facts.
+    /// Normalize a substituted application with bounded implementation proofs.
+    /// The caller owns the visible assumptions, cancellation and search budget.
+    /// Unselected projections remain symbolic and cannot enter a concrete instance.
+    pub fn normalize_application(
+        &self,
+        ty: &Ty,
+        context: ImplementationSearchContext<'_>,
+    ) -> Result<Ty, ImplementationSearchError> {
+        Ok(RootSearch::new(self, context)?
+            .normalize(ty, BoundCheck::VerifyBounds)?
+            .into_type(ty))
+    }
+
+    /// Normalize declaration headers without selecting an implementation under caller bounds.
     pub fn normalize_type(&self, ty: &Ty) -> Ty {
         if !ty.contains_projection() {
             return ty.clone();
@@ -859,7 +872,9 @@ impl<'a> CatalogView<'a> {
         budget: &mut SearchBudget<'_>,
     ) -> Result<bool, ImplementationSearchError> {
         let required = self.normalize_requirement(required, visiting, budget)?;
-        if budget.assumes(&required, actual) {
+        if budget.assumes(&required, actual)
+            || RootSearch::receiver_bound_holds(self, actual, &required, budget)?
+        {
             return Ok(true);
         }
         if let Some(protocol) = Protocol::from_definition(&required.declaration) {

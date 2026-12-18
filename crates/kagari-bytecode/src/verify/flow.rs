@@ -291,7 +291,9 @@ impl Flow {
         for entry in self.entries {
             budget.check()?;
             // Even a stage without a definite type can carry a root.
-            let staged = entry.state.map(|state| state.staged_refs.unwrap_or(0));
+            let staged = entry.state.map(|state| EntryWindow {
+                staged_refs: state.staged_refs,
+            });
             blocks.push((entry.range, staged));
         }
         Ok(Cfg {
@@ -329,7 +331,7 @@ impl Flow {
 
 pub(super) struct Cfg {
     indices: Vec<usize>,
-    blocks: Vec<(Range<usize>, Option<u32>)>,
+    blocks: Vec<(Range<usize>, Option<EntryWindow>)>,
 }
 
 impl Cfg {
@@ -371,9 +373,16 @@ pub(crate) struct VerifiedFlow {
 }
 
 #[derive(Debug, Clone)]
+struct EntryWindow {
+    // Some(0) carries only scalar writes. A replaced call must still
+    // retire those writes, so keep it distinct from a clean window.
+    staged_refs: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
 struct Block {
     ops: Range<u32>,
-    staged: u32,
+    staged: EntryWindow,
     edges: u32,
 }
 
@@ -461,7 +470,11 @@ impl VerifiedFlow {
     }
 
     pub(crate) fn staged_entry(&self, block: usize) -> u32 {
-        self.blocks[block].staged
+        self.blocks[block].staged.staged_refs.unwrap_or(0)
+    }
+
+    pub(crate) fn clean_entry(&self, block: usize) -> bool {
+        self.blocks[block].staged.staged_refs.is_none()
     }
 
     pub(crate) fn successors(&self, block: usize) -> &[u32] {

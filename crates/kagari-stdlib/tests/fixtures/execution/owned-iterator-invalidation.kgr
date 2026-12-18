@@ -14,8 +14,9 @@ struct Cursor {
 
 impl Iterable for Sequence {
     type Item = i32;
+    type Iter = Cursor;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> Cursor {
         Cursor { source: self, generation: self.generation, index: 0 }
     }
 }

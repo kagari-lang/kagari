@@ -1,3 +1,5 @@
+use core::iter::Sum;
+
 struct Source {
     val values: Vec<i32>
 }
@@ -23,8 +25,9 @@ impl Iterator for Cursor {
 
 impl Iterable for Source {
     type Item = i32;
+    type Iter = Cursor;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> Cursor {
         Cursor { values: self.values, index: 0u64 }
     }
 }

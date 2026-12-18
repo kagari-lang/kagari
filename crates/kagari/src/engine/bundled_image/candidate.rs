@@ -8,7 +8,6 @@ use super::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::{CompactArtifact, provider},
-    program::CompactTarget,
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands},
 };
@@ -40,12 +39,9 @@ use kagari_stdlib::{
     selection::{Selection, StdModule},
 };
 use kagari_types::{
-    language::{
-        Protocol,
-        binding::{bound_declaration, future_declaration, option},
-    },
+    language::binding::{bound_declaration, future_declaration, option},
     range::RangeKind,
-    ty::{Ty, TyKind},
+    ty::TyKind,
 };
 use std::{
     collections::HashSet,
@@ -146,36 +142,81 @@ fn check_range_witnesses(product: &VerifiedCompactProgram) {
     );
     let bound = bound_declaration();
     let mut seen = HashSet::new();
-    let mut pending = None;
-    for op in product.instructions(main).unwrap() {
+    let mut pulls = HashSet::new();
+    let mut calls = product.instructions(main).unwrap().iter().filter_map(|op| {
+        assert!(!matches!(
+            op.opcode,
+            Opcode::CallInterface | Opcode::MakeInterface
+        ));
         match (op.opcode, op.operands) {
             (Opcode::CallDirect, Operands::CallDirect { target, .. }) => {
-                assert!(pending.replace(FunctionRef::new(target as usize)).is_none());
+                Some(FunctionRef::new(target as usize))
             }
-            (Opcode::CallInterface, Operands::CallInterface { contract, .. }) => {
-                let iter = pending.take().expect("iter before next");
-                let body = product.function(iter).unwrap();
-                assert_eq!(body.identity.module(), bound.module());
-                assert_eq!(body.identity.declaration.name(), Some("iter"));
-                let [receiver] = body.signature.params.as_slice() else {
-                    panic!("iter receiver")
-                };
-                let TyKind::Range(item, kind) = receiver.kind() else {
-                    panic!("range receiver")
-                };
-                let TyKind::Builtin(integer) = item.kind() else {
-                    panic!("integer item")
-                };
-                assert!(seen.insert((integer.integer_layout().unwrap(), *kind)));
-                let call = product.interface_call(main, contract).unwrap();
-                assert_eq!(call.interface.declaration, Protocol::Iterator.definition());
-                assert_eq!(body.signature.result, Ty::interface(call.interface.clone()));
-                check_cursor_target(product, iter, call.method_slot as usize, item);
-            }
-            _ => {}
+            _ => None,
         }
+    });
+    while let Some(iter) = calls.next() {
+        let next = calls.next().expect("pull after range conversion");
+        let open = product.function(iter).unwrap();
+        assert_eq!(open.identity.module(), bound.module());
+        assert_eq!(open.identity.declaration.name(), Some("iter"));
+        let [receiver] = open.signature.params.as_slice() else {
+            panic!("iter receiver")
+        };
+        let TyKind::Range(item, kind) = receiver.kind() else {
+            panic!("range receiver")
+        };
+        let TyKind::Builtin(integer) = item.kind() else {
+            panic!("integer item")
+        };
+        assert!(seen.insert((integer.integer_layout().unwrap(), *kind)));
+
+        let TyKind::Struct(cursor) = open.signature.result.kind() else {
+            panic!("concrete cursor")
+        };
+        assert_eq!(cursor.declaration.module(), bound.module());
+        assert_eq!(cursor.declaration.name(), Some("RangeCursor"));
+        assert_eq!(cursor.arguments.as_slice(), slice::from_ref(item.as_ref()));
+        let body = product.function(next).unwrap();
+        assert_eq!(body.identity.module(), bound.module());
+        assert_eq!(body.identity.declaration.name(), Some("next"));
+        assert_eq!(
+            body.signature.params.as_slice(),
+            slice::from_ref(&open.signature.result)
+        );
+        assert_eq!(body.signature.result, option((**item).clone()));
+        pulls.insert(next);
+
+        let helper = product
+            .instructions(iter)
+            .unwrap()
+            .iter()
+            .find_map(|op| {
+                let Operands::CallDirect { target, .. } = op.operands else {
+                    return None;
+                };
+                let id = FunctionRef::new(target as usize);
+                (product.function(id)?.identity.declaration.name() == Some("range_cursor"))
+                    .then_some(id)
+            })
+            .expect("concrete range_cursor");
+        assert_eq!(
+            product.function(helper).unwrap().signature.result,
+            open.signature.result
+        );
+        assert!(
+            product
+                .instructions(helper)
+                .unwrap()
+                .iter()
+                .all(|op| op.opcode != Opcode::MakeInterface)
+        );
     }
-    assert!(pending.is_none());
+    assert_eq!(
+        pulls.len(),
+        8,
+        "both bounds share the same pull per integer"
+    );
     for width in [8, 16, 32, 64] {
         for signed in [false, true] {
             assert!(seen.remove(&((width, signed), RangeKind::Exclusive)));
@@ -183,57 +224,6 @@ fn check_range_witnesses(product: &VerifiedCompactProgram) {
         }
     }
     assert!(seen.is_empty());
-}
-
-fn check_cursor_target(
-    product: &VerifiedCompactProgram,
-    iter: FunctionRef,
-    slot: usize,
-    item: &Ty,
-) {
-    let cursor = product
-        .instructions(iter)
-        .unwrap()
-        .iter()
-        .find_map(|op| {
-            let Operands::CallDirect { target, .. } = op.operands else {
-                return None;
-            };
-            let id = FunctionRef::new(target as usize);
-            (product.function(id)?.identity.declaration.name() == Some("range_cursor"))
-                .then_some(id)
-        })
-        .expect("concrete range_cursor");
-    let table = product
-        .instructions(cursor)
-        .unwrap()
-        .iter()
-        .find_map(|op| {
-            let Operands::MakeInterface { table, .. } = op.operands else {
-                return None;
-            };
-            product.interface_vtable(cursor, table)
-        })
-        .expect("cursor interface table")
-        .0;
-    let CompactTarget::Function(next) = table.targets[slot] else {
-        panic!("Script cursor target")
-    };
-    let body = product.function(next).unwrap();
-    assert_eq!(body.identity.declaration.name(), Some("next"));
-    assert_eq!(
-        body.identity.declaration.parent(),
-        table.application.key.authored()
-    );
-    let [receiver] = body.signature.params.as_slice() else {
-        panic!("next receiver")
-    };
-    let TyKind::Struct(cursor) = receiver.kind() else {
-        panic!("concrete cursor")
-    };
-    assert_eq!(cursor.declaration.name(), Some("RangeCursor"));
-    assert_eq!(cursor.arguments.as_slice(), slice::from_ref(item));
-    assert_eq!(body.signature.result, option(item.clone()));
 }
 
 #[test]

@@ -18,8 +18,9 @@ impl Iterator for Counter {
 
 impl Iterable for Counter {
     type Item = i32;
+    type Iter = Self;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> Self {
         self
     }
 }

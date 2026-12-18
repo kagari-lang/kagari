@@ -16,8 +16,23 @@ struct Items {}
 
 impl Iterable for Items {
     type Item = i32;
+    type Iter = Cursor;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> Cursor {
         Cursor {}
     }
+}
+
+trait Partial: Iterable<Item = i32> {}
+
+fn incomplete(source: Partial) {}
+
+fn wrong_interface(source: Iterable<Item = i32, Iter = Iterator<Item = bool>>) {}
+
+trait Arrays: Iterable<Item = i32, Iter = core::array::ArrayCursor<i32>> {}
+
+trait Ranges: Iterable<Item = i32, Iter = core::ops::RangeCursor<i32>> {}
+
+fn ambiguous<C: Arrays + Ranges>(source: C) {
+    for value in source {}
 }

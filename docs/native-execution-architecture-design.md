@@ -10743,8 +10743,8 @@ Preserve the concrete cursor until an explicit dynamic boundary. Keep
 concrete instance collection and independent executable validation.
 Do not restore `InterfaceViewRecord`, `InterfaceResultAdapter`, special
 result witnesses or collection-specific vtable logic. The [current
-iteration contract](spec/builtins.md#iteration-protocols) remains in force
-until the coordinated migration. User approved the public changes below
+iteration contract](spec/builtins.md#iteration-protocols) owns the
+applied output and traversal rules. User approved the public changes below
 (`Iterable::Iter`, removing `Iterable` from `List`/`Map`/`Set`, naming
 the erased method `dyn_iter`, and moving `filter`/`take`/`skip`/`enumerate`
 to `IteratorExt`). Use the [NA05 sequence](#na05-execution-order) and E
@@ -10842,10 +10842,64 @@ origin tests passed after the correction. The original erased map
 control built and ran from KBC. Structure, format, workspace Clippy
 and diff checks passed.
 
-**Why change the protocol first.** The inherent [Vec method](../library/std/std/collections/sequence/vec.kgr)
-returns `VecIter<T>`. A `for` over the same Vec obtains the interface
+**Checkpoint 2, 2026-12-18.** The selected cursor now survives a generic
+loop. In the [forwarding case](../crates/kagari/tests/fixtures/language/collection_interfaces/closed_iterable_view.kgr),
+`Wrapper<C>` declares `Item = C::Item` and `Iter = C::Iter`. The old
+header comparison saw a projection where the caller expected `i32`
+and left the direct call result unresolved. Body checking and
+[concrete demand](../crates/kagari-compiler/src/source/lower/instances/selection.rs)
+use bounded application normalization. Projection assumptions include
+the sibling equality. Nested impl search reuses the current proof budget
+without restarting blanket discovery. Conflicting inherited cursor
+equalities fail at the loop. The [stripped oracle](../crates/kagari/tests/compact_composition/language.rs)
+checks two different conversions, one shared pull and repeated concrete
+demand. Closing the parent over a concrete cursor changes only the
+conversion to dynamic. Explicit Iterator erasure keeps the dynamic pull
+and the existing identity conversion.
+
+The [role check](../crates/kagari-types/src/language/iteration.rs)
+requires both outputs, exact projection owners and item equality.
+Linked MIR and Compact value validation use scoped executable proofs,
+including for closed interfaces nested beside generic parameters.
+Array and range views use ordinary traced receiver slots with exact
+application evidence. Core and Alloc name the cursor with private
+state. Std uses one conversion per concrete collection. Its six
+applied collection interfaces delegate to `dyn_iter` and keep an ordinary
+Iterator. The [Native test](../crates/kagari/tests/artifact_features/native_results.rs)
+returns an installed opaque cursor without a result adapter and pulls
+through a checked mutable receiver loan. Both typed and erased aliases
+advance that same object. Foundation pairs were rebuilt without changing
+schema or ABI identifiers. Rebuild pre-migration artifacts and caches.
+The ordinary declaration compatibility rules prohibit an in-place
+protocol change.
+
+The [W2 integration](native-runtime-workloads-plan.md#w2-route-b-integration)
+removed interface recognition. A zero-heap sweep caught unrelated
+inherited defaults blocking method indexing. Matching considers only
+corresponding candidates and still requires both executed roots and the
+full dependency proof. The Std quota retry test also failed on clean
+`05ab77d82`. The P0 frame completed a three-word result before failing
+at the DTO boundary. The [two current controls](value-layout-design.md#layout-consistency-review-2026-12-17)
+test that committed advance and a managed construction failure before
+the advance. No rollback or extra allocation was introduced.
+
+Local checks covered 16 executable and 18 semantic cases, four
+compiler cases, 12 Std execution cases and five composition cases
+including stripped language fixtures. The SDK image, staging, native
+results with and without JIT, async example and runtime range cases
+passed. A temporary all-eight-width zero-heap sweep supplemented the
+retained cancellation and changed-library controls. The foundation
+image check, fixture formatting, structure, workspace formatting,
+workspace Clippy and diff checks passed. Full suites remain in CI.
+The 14-case quick screen passed on VM and full native in 81.81 s
+including setup. Nine cases had different stripped bytes. Historical
+unpaired time ratios were 1.011 VM and 1.007 JIT. Reserve comparisons
+for the paired acceptance run after adapter cutover.
+
+**Reason for the initial protocol change.** The former inherent [Vec method](../library/std/std/collections/sequence/vec.kgr)
+returned `VecIter<T>`. A `for` over the same Vec obtained the interface
 declared by [Core](../library/core/core/iter.kgr). Even an explicit
-`values.iter().filter(p).map(f).sum()` loses the source type at each
+`values.iter().filter(p).map(f).sum()` lost the source type at each
 adapter and again at the terminal conversion. Monomorphization then
 sees the declared interface. Recovering an implementation requires a
 separate proof at every erased edge. A declared conversion alone cannot

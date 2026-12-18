@@ -22,7 +22,7 @@ pub use self::sequence::{DequeIter, ListExt, MutableListExt, Vec, VecDeque, VecI
 
 use core::cmp::Ordering;
 
-use core::iter::Iterable;
+use core::iter::{Iterable, Iterator};
 
 use core::ops::Index;
 
@@ -35,7 +35,10 @@ use core::option::Option;
 /// ```kgr
 /// fn first(values: std::collections::List<i32>) -> Option<i32> { values.get(0) }
 /// ```
-pub trait List<T>: Index<u64, Output = T> + Iterable<Item = T> {
+pub trait List<T>: Index<u64, Output = T> {
+    /// Opens a live cursor through this interface, erasing its implementation.
+    fn dyn_iter(self) -> Iterator<Item = T>;
+
     /// Return the number of entries.
     ///
     /// See `List` for the behavioral contract and examples.
@@ -148,6 +151,24 @@ pub trait MutableList<T>: List<T> {
     fn sort_by(self, compare: fn(T, T) -> Ordering);
 }
 
+impl<T> Iterable for List<T> {
+    type Item = T;
+    type Iter = Iterator<Item = T>;
+
+    fn iter(self) -> Iterator<Item = T> {
+        self.dyn_iter()
+    }
+}
+
+impl<T> Iterable for MutableList<T> {
+    type Item = T;
+    type Iter = Iterator<Item = T>;
+
+    fn iter(self) -> Iterator<Item = T> {
+        self.dyn_iter()
+    }
+}
+
 /// A readonly key/value interface. Lookup returns `None` for a missing key. Readonly views share storage with other aliases.
 ///
 /// # Examples
@@ -155,7 +176,10 @@ pub trait MutableList<T>: List<T> {
 /// ```kgr
 /// fn find(values: std::collections::Map<i32, String>) -> Option<String> { values.get(1) }
 /// ```
-pub trait Map<K, V>: Iterable<Item = (K, V)> {
+pub trait Map<K, V> {
+    /// Opens a live cursor through this interface, erasing its implementation.
+    fn dyn_iter(self) -> Iterator<Item = (K, V)>;
+
     /// Return the number of entries.
     ///
     /// See `Map` for the behavioral contract and examples.
@@ -243,6 +267,24 @@ pub trait MutableMap<K, V>: Map<K, V> {
     fn clear(self);
 }
 
+impl<K, V> Iterable for Map<K, V> {
+    type Item = (K, V);
+    type Iter = Iterator<Item = (K, V)>;
+
+    fn iter(self) -> Iterator<Item = (K, V)> {
+        self.dyn_iter()
+    }
+}
+
+impl<K, V> Iterable for MutableMap<K, V> {
+    type Item = (K, V);
+    type Iter = Iterator<Item = (K, V)>;
+
+    fn iter(self) -> Iterator<Item = (K, V)> {
+        self.dyn_iter()
+    }
+}
+
 /// A readonly membership interface. Equal values represent the same member. Readonly views share storage with other aliases.
 ///
 /// # Examples
@@ -250,7 +292,10 @@ pub trait MutableMap<K, V>: Map<K, V> {
 /// ```kgr
 /// fn has(values: std::collections::Set<i32>) -> bool { values.contains(1) }
 /// ```
-pub trait Set<T>: Iterable<Item = T> {
+pub trait Set<T> {
+    /// Opens a live cursor through this interface, erasing its implementation.
+    fn dyn_iter(self) -> Iterator<Item = T>;
+
     /// Return the number of entries.
     ///
     /// See `Set` for the behavioral contract and examples.
@@ -325,6 +370,24 @@ pub trait MutableSet<T>: Set<T> {
     /// fn add(values: std::collections::MutableSet<i32>) { values.insert(1); }
     /// ```
     fn clear(self);
+}
+
+impl<T> Iterable for Set<T> {
+    type Item = T;
+    type Iter = Iterator<Item = T>;
+
+    fn iter(self) -> Iterator<Item = T> {
+        self.dyn_iter()
+    }
+}
+
+impl<T> Iterable for MutableSet<T> {
+    type Item = T;
+    type Iter = Iterator<Item = T>;
+
+    fn iter(self) -> Iterator<Item = T> {
+        self.dyn_iter()
+    }
 }
 
 native fn inconsistent_collection_length() -> !;

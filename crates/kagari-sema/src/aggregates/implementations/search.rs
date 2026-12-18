@@ -236,10 +236,9 @@ impl<'view, 'catalog, 'context> RootSearch<'view, 'catalog, 'context> {
         result
     }
 
-    /// `Self` has its owner's formal application; a symbolic projection may
-    /// inherit the member's declared bounds. Inspect the normalized receiver:
-    /// an output can rewrite a different projection into this legacy branch.
-    fn receiver_bound_holds(
+    /// Inspect the normalized receiver for its declared bounds. This also
+    /// runs inside blanket impl search, so it must never select another impl.
+    pub(super) fn receiver_bound_holds(
         catalog: &CatalogView<'_>,
         actual: &Ty,
         required: &NominalTy,
@@ -259,10 +258,8 @@ impl<'view, 'catalog, 'context> RootSearch<'view, 'catalog, 'context> {
                 catalog.trait_closure(&own, actual, budget.cancel)?
             }
             TyKind::Projection { .. } => {
-                // Discovery can start independent bounded concrete selections.
-                // Sharing this budget would change cold limits and cycle semantics.
                 budget.exclude_replay();
-                catalog.declared_interfaces(actual, budget.assumptions, budget.cancel)?
+                catalog.assumed_interfaces(actual, budget.assumptions, budget.cancel)?
             }
             _ => return Ok(false),
         };

@@ -7,20 +7,24 @@ use kagari_exec::{
     declarations::{
         TraitDef, TypeDefKind, applications::ApplicationValidator, native::NativeStorageLayout,
     },
-    exec_types::applications::{
-        validate_declarations, validate_layouts, validate_native_declaration, validate_slots,
-        validate_types,
+    exec_types::{
+        applications::{
+            validate_declarations, validate_layouts, validate_native_declaration, validate_slots,
+            validate_types,
+        },
+        proofs::ProofCatalog,
     },
 };
 use kagari_types::ty::{TyKind, substitution::TypeTransformError};
 
 pub(super) fn validate<'a>(
     module: &MirModule,
+    catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
     lookup: impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
     nominal: impl Fn(&DefinitionId) -> Option<(TypeDefKind, usize)>,
 ) -> Result<(), TypeTransformError> {
-    let validator = ApplicationValidator::new(cancel, lookup, &nominal);
+    let validator = ApplicationValidator::new(cancel, Some(catalog), lookup, &nominal);
     validate_declarations(
         &validator,
         &module.identity,

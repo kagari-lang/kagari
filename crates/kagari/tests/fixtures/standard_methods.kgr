@@ -74,9 +74,8 @@ pub fn required_hash_collections() -> i32 {
     if map.len() != 2 || map.get(2) != Some(11) || map_alias.get(3) != Some(7) {
         return 0;
     }
-    val entries: Iterable<Item = (i32, i32)> = map;
     var map_total = 0;
-    for (key, value) in entries {
+    for (key, value) in map {
         map_total += key * value;
     }
     val members: HashSet<i32> = HashSet::new();

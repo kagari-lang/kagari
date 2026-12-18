@@ -14,6 +14,7 @@ pub use core::iter::{
     FromIterator,
     Iterable,
     Iterator,
+    IteratorExt,
     MapIterator,
     Product,
     SkipIterator,

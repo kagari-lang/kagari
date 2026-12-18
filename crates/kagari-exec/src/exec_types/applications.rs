@@ -138,7 +138,12 @@ where
 {
     for ty in types {
         validator.validate_type(ty)?;
-        dynamic::validate([ty], &|id| validator.trait_declaration(id), cancel)?;
+        dynamic::validate(
+            [ty],
+            &|id| validator.trait_declaration(id),
+            validator.proofs,
+            cancel,
+        )?;
     }
     Ok(())
 }
@@ -214,6 +219,7 @@ where
         outer.iter().chain(&function.signature.generic_params),
         self_owner,
         &|id| validator.trait_declaration(id),
+        validator.proofs,
         cancel,
     )
 }
@@ -265,6 +271,7 @@ where
                     .flat_map(|layout| layout.variants.iter().flat_map(|variant| &variant.payload)),
             ),
         &|id| validator.trait_declaration(id),
+        validator.proofs,
         cancel,
     )?;
     for layout in structures {
@@ -299,6 +306,7 @@ where
             .chain(slots.result())
             .chain(slots.value_types()),
         &|id| validator.trait_declaration(id),
+        validator.proofs,
         cancel,
     )?;
     validator.types(

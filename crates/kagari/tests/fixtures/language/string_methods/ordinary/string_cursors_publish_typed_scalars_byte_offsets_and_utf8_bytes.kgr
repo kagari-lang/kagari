@@ -1,13 +1,13 @@
-use std::iter::CollectionCursor;
+use alloc::string::{Bytes, CharIndices, Chars};
 
 fn source() -> String {
     "a-é-🙂".replace("-", "")
 }
 
 fn main() -> bool {
-    val chars: CollectionCursor<char> = source().chars();
-    val indices: CollectionCursor<(u64, char)> = source().char_indices();
-    val bytes: CollectionCursor<u8> = source().bytes();
+    val chars: Chars = source().chars();
+    val indices: CharIndices = source().char_indices();
+    val bytes: Bytes = source().bytes();
     val first: Option<char> = chars.next();
     val indexed: Option<(u64, char)> = indices.next();
     val byte: Option<u8> = bytes.next();

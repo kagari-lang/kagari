@@ -246,6 +246,7 @@ impl<'a> TypeExportValidator<'a> {
         require(concrete_type_valid(ty, self.cancel) && ty.is_concrete())?;
         let applications = ApplicationValidator::new(
             self.cancel,
+            None,
             |id| self.catalog.trait_contract(id),
             |id| {
                 self.dependency_nominals

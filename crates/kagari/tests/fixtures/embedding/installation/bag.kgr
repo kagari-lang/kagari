@@ -32,8 +32,9 @@ pub struct BagCursor {
 
 impl Iterable for Bag {
     type Item = i32;
+    type Iter = BagCursor;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> BagCursor {
         self.iter_calls += 1;
         BagCursor { remaining: self.sentinel.next }
     }

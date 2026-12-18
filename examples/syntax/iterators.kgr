@@ -25,8 +25,9 @@ struct Range {
 
 impl Iterable for Range {
     type Item = i32;
+    type Iter = Counter;
 
-    fn iter(self) -> Iterator<Item = i32> {
+    fn iter(self) -> Counter {
         Counter { current: self.start, end: self.end }
     }
 }

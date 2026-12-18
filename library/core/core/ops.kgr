@@ -400,7 +400,8 @@ impl RangeStep for u64 {
     }
 }
 
-struct RangeCursor<T> {
+/// A shared position in a bounded integer range. The inclusive end can be the maximum value.
+pub struct RangeCursor<T> {
     var current: Option<T>,
     val end: Bound<T>
 }
@@ -439,7 +440,16 @@ impl<T: RangeStep> Iterator for RangeCursor<T> {
     }
 }
 
-fn range_cursor<T: RangeStep>(start: Bound<T>, end: Bound<T>) -> Iterator<Item = T> {
+impl<T: RangeStep> Iterable for RangeCursor<T> {
+    type Item = T;
+    type Iter = Self;
+
+    fn iter(self) -> Self {
+        self
+    }
+}
+
+fn range_cursor<T: RangeStep>(start: Bound<T>, end: Bound<T>) -> RangeCursor<T> {
     val current = match start {
         Included(item) => Some(item),
         _ => None,
@@ -449,16 +459,18 @@ fn range_cursor<T: RangeStep>(start: Bound<T>, end: Bound<T>) -> Iterator<Item =
 
 impl<T: RangeStep> Iterable for Range<T> {
     type Item = T;
+    type Iter = RangeCursor<T>;
 
-    fn iter(self) -> Iterator<Item = T> {
+    fn iter(self) -> RangeCursor<T> {
         range_cursor(self.start_bound(), self.end_bound())
     }
 }
 
 impl<T: RangeStep> Iterable for RangeInclusive<T> {
     type Item = T;
+    type Iter = RangeCursor<T>;
 
-    fn iter(self) -> Iterator<Item = T> {
+    fn iter(self) -> RangeCursor<T> {
         range_cursor(self.start_bound(), self.end_bound())
     }
 }

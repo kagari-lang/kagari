@@ -16,13 +16,18 @@ impl Index<u64> for Bag {
 
 impl Iterable for Bag {
     type Item = f32;
+    type Iter = std::collections::VecIter<f32>;
 
-    fn iter(self) -> Iterator<Item = f32> {
+    fn iter(self) -> std::collections::VecIter<f32> {
         Vec::from([0.0f32 / 0.0f32]).iter()
     }
 }
 
 impl List<f32> for Bag {
+    fn dyn_iter(self) -> Iterator<Item = f32> {
+        self.iter()
+    }
+
     fn len(self) -> u64 {
         1u64
     }

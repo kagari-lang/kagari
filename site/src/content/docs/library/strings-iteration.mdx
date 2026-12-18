@@ -195,9 +195,11 @@ to the selected destination, without restarting the traversal.
 
 ## Implement ordinary iteration
 
-Implement `Iterable::iter` on your collection with return type
-`Iterator<Item = Self::Item>`. `Item` is the only associated type; it must match
-exactly on the returned ordinary iterator interface. Implement `Iterator::next`
+In your collection's `Iterable` implementation, set `Item` to the element
+type and `Iter` to the cursor type. For example, a collection with
+`type Item = i32;` and `type Iter = Counter;` implements
+`fn iter(self) -> Counter`. The checker requires
+`Counter: Iterator<Item = i32>`. Implement `Iterator::next`
 on the concrete cursor to return `Some(item)` or `None`. If that cursor itself
 should work as a `for` source, give it an explicit `Iterable` implementation or
 convert it to `Iterator<Item = T>` first. The applied interface already implements

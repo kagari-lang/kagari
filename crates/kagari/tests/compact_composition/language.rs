@@ -1,11 +1,17 @@
 //! Execute authored language witnesses through a stripped, independently linked image.
+use super::stripped::{build, engines, load};
 use kagari::engine::source::{SourceSession, export};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::artifact::CompactArtifact;
+use kagari_bytecode::{
+    artifact::CompactArtifact,
+    word::{Opcode, Operands},
+};
+use kagari_exec::ids::FunctionRef;
 use kagari_runtime::compact::Engine;
 use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
-use std::{fs, path::Path};
+use kagari_types::language::Protocol;
+use std::{fs, path::Path, slice};
 
 const FIXTURES: &[&str] = &[
     "array_operations/ordinary/range_values_iterate_lazily_and_preserve_integer_width.kgr",
@@ -24,6 +30,7 @@ const FIXTURES: &[&str] = &[
     "callable_traits/closures_and_objects_share_callable_bounds.kgr",
     "callable_traits/shared_constraint_operations_forward_and_survive_closure_capture.kgr",
     "callable_traits/shared_interface_methods_receive_callable_operations_for_closures_and_objects.kgr",
+    "collection_interfaces/ordinary/explicit_interface_target_preserves_iterator_result_adaptation.kgr",
     "default_methods/bounded_generic_interface_default_forwards_its_constraint.kgr",
     "default_methods/default_body_calls_the_implementation_override_through_static_and_dynamic_dispatch.kgr",
     "default_methods/default_closures_and_bound_helpers_substitute_the_concrete_self_receiver.kgr",
@@ -151,5 +158,87 @@ fn byte_literals_and_multiline_strings_preserve_payload_across_line_endings() {
         for text in [lf.clone(), lf.replace('\n', "\r\n")] {
             assert_eq!(run(&session, &engine, name, &text), 42, "{name}");
         }
+    }
+}
+
+#[test]
+fn projection_and_erasure_select_each_call_independently() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let image = build(
+        &session,
+        "memory:///closed_iterable_view.kgr",
+        include_str!("../fixtures/language/collection_interfaces/closed_iterable_view.kgr"),
+    );
+    let bytes = image.to_bytes(&cancel).unwrap();
+    let verified = load(&bytes, &cancel);
+    let program = verified.program();
+    let calls = |name: &str| {
+        let mut bodies = program.functions.iter().enumerate().filter(|(_, body)| {
+            body.identity.module() == &program.modules[program.root.index()].identity
+                && body.identity.declaration.name() == Some(name)
+        });
+        let caller = FunctionRef::new(bodies.next().unwrap().0);
+        assert!(bodies.next().is_none(), "duplicate instance of {name}");
+        let mut direct = Vec::new();
+        let mut dynamic = Vec::new();
+        for op in verified.instructions(caller).unwrap() {
+            match (op.opcode, op.operands) {
+                (Opcode::CallDirect, Operands::CallDirect { target, .. }) => {
+                    direct.push(FunctionRef::new(target as usize))
+                }
+                (Opcode::CallInterface, Operands::CallInterface { contract, .. }) => {
+                    let call = verified.interface_call(caller, contract).unwrap();
+                    dynamic.push(call.interface.declaration.clone());
+                }
+                (Opcode::MakeInterface, _) => panic!("unexpected cursor erasure in {name}"),
+                _ => {}
+            }
+        }
+        (direct, dynamic)
+    };
+    let (static_calls, dynamic) = calls("forwarded");
+    assert!(dynamic.is_empty());
+    let [outer, pull, nested, again] = static_calls.as_slice() else {
+        panic!("expected one conversion and one pull site per loop")
+    };
+    assert_ne!(outer, nested);
+    assert_eq!(pull, again);
+    let next = verified.function(*pull).unwrap();
+    assert_eq!(next.identity.declaration.name(), Some("next"));
+    for open in [outer, nested] {
+        let body = verified.function(*open).unwrap();
+        assert_eq!(body.identity.declaration.name(), Some("iter"));
+        assert_eq!(
+            next.signature.params.as_slice(),
+            slice::from_ref(&body.signature.result)
+        );
+    }
+    assert_eq!(
+        calls("closed"),
+        (vec![*pull], vec![Protocol::Iterable.definition()])
+    );
+    let (identity, dynamic) = calls("erased");
+    assert_eq!(dynamic, [Protocol::Iterator.definition()]);
+    assert_eq!(identity.len(), 1);
+    let body = verified.function(identity[0]).unwrap();
+    assert_eq!(body.identity.declaration.name(), Some("iter"));
+    assert!(
+        verified
+            .instructions(identity[0])
+            .unwrap()
+            .iter()
+            .all(|op| op.opcode != Opcode::MakeInterface)
+    );
+
+    for (engine, jit) in engines(|| {
+        portable::installation(Default::default(), &cancel)
+            .unwrap()
+            .into_engine()
+    }) {
+        let executable = engine.link(load(&bytes, &cancel), &cancel).unwrap();
+        let mut actor = executable.runtime(Default::default());
+        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+        assert_eq!(actor.jit_entries() > 0, jit);
     }
 }
