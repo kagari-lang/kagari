@@ -262,6 +262,11 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   (zero built-in crypto), debug/origin anonymization with offline Symbol Maps,
   reload-safe deterministic symbol renaming, and opt-in MIR obfuscation; not
   implemented.
+- [Transient live-ops scripts](transient-script-design.md): queued design
+  (`TS01`–`TS05`) for targeted, ephemeral actor data inspection and repair on
+  live `SharedProgram` installations via one unified Compact v2 Overlay KBC
+  (`KPAT`), opt-in `bypass_visibility`, zero global epoch bump or JIT
+  pollution, and deferred `.kmeta` compiler input (`TS05`); not implemented.
 - [Host integration follow-ups](implementation-roadmap.md#host-integration-follow-ups)
   cover actor data, callback lifetimes and owned resources. See the
   [embedding API](spec/embedding-api.md) for current behavior and

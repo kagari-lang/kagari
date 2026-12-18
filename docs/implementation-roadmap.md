@@ -3475,6 +3475,27 @@ opt-in verified MIR obfuscation remain Kagari-owned stages that preserve full
 independent verification, checked arithmetic, cancellation, and `v1 -> v2`
 reload continuity. No implementation phase is activated by this record.
 
+## Transient live-ops scripts
+
+Recorded on 2026-12-18; design is captured in
+[transient live-ops scripts](transient-script-design.md) (`TS01`–`TS05`,
+unstarted).
+
+Target use case is game-server live operations: inspecting or repairing live
+in-memory state on targeted `Runtime` actors without advancing the global
+`SharedProgram` hot-reload epoch, polluting JIT code, or restarting actors.
+Phase 1 (`TS01`–`TS04`, Option A) defines one unified **Transient Overlay KBC**
+(`KPAT`) verified over the existing Compact v2 ISA, linked into a lightweight
+`TransientLease` via `SharedProgram::link_transient_bytes`, and executed in the
+VM (`Runtime::call_transient_*`, crossing into live business JIT on ordinary
+calls). Compilation reuses `SemanticDb` with opt-in `bypass_visibility` (no
+`ReadOnly` effect system and no throwaway `.kapp -> Sema` bridge), supporting
+both in-process source-backed intranet servers and offline `kg patch build`
+delivery to source-free `.kapp` production servers. Phase 2 (`TS05`, Option B)
+adds a `.kmeta` compiler symbol source once incremental build / `kgc` metadata
+lands, leaving the runtime overlay contract unchanged. No implementation phase
+is activated by this record.
+
 ## GC library redesign
 
 The [actor heap](spec/runtime.md#gc-heap) and
