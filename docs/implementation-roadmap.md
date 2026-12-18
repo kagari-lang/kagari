@@ -507,8 +507,9 @@ follow in execution order.
    results remain visible in the measurements. Independent review
    closed two gaps in unread layout application checks. Projected
    parents now share scoped proofs from lookup through reflection,
-   including cold alias dependencies. Static diamonds and partial
-   output constraints remain under review.
+   including cold alias dependencies. Compatible static diamonds
+   now select the same projections for explicit calls and loops.
+   Partial output constraints remain under review.
 4. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)

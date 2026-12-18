@@ -34,6 +34,7 @@ trait Arrays: Iterable<Item = i32, Iter = core::array::ArrayCursor<i32>> {}
 trait Ranges: Iterable<Item = i32, Iter = core::ops::RangeCursor<i32>> {}
 
 fn ambiguous<C: Arrays + Ranges>(source: C) {
+    val cursor = source.iter();
     for value in source {}
 }
 

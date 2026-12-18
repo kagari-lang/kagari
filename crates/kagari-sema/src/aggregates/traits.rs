@@ -108,6 +108,58 @@ pub struct AssociatedConstSignature {
     pub initializer: Option<DefinitionId>,
 }
 
+/// Static lookup identifies a parent by declaration and inputs. Compatible
+/// paths refine one candidate. Keep incompatible outputs as distinct
+/// candidates so no traversal order can authorize an ambiguous operation.
+/// Dynamic admission still checks every written parent independently.
+pub(crate) fn merge_refinements(
+    applications: Vec<NominalTy>,
+    cancel: &CancellationToken,
+) -> Result<Vec<NominalTy>, ImplementationSearchError> {
+    if applications.len() < 2 {
+        return Ok(applications);
+    }
+    let mut positions = HashMap::default();
+    let mut merged: Vec<NominalTy> = Vec::new();
+    for application in applications {
+        cancel
+            .check()
+            .map_err(|_| ImplementationSearchError::Cancelled)?;
+        let key = (
+            application.declaration.clone(),
+            application.arguments.clone(),
+        );
+        let index = *positions.entry(key).or_insert(merged.len());
+        let Some(selected) = merged.get_mut(index) else {
+            merged.push(application);
+            continue;
+        };
+        if application.associated_types.iter().any(|(member, value)| {
+            selected
+                .associated_types
+                .get(member)
+                .is_some_and(|old| old != value)
+        }) {
+            merged.push(application);
+        } else {
+            let prior = selected.associated_types.len();
+            selected
+                .associated_types
+                .extend(application.associated_types);
+            if selected.associated_types.len() > prior
+                && !selected.is_unresolved()
+                && !selected.within_wire_limits(cancel)
+            {
+                cancel
+                    .check()
+                    .map_err(|_| ImplementationSearchError::Cancelled)?;
+                return Err(ImplementationSearchError::LimitExceeded);
+            }
+        }
+    }
+    Ok(merged)
+}
+
 impl CatalogView<'_> {
     /// Applied inheritance closure, preserving declaration identities and substitutions.
     /// Repeated paths to the same applied trait are deduplicated; declaration

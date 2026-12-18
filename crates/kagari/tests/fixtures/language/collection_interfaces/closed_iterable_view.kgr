@@ -30,6 +30,31 @@ trait Source<C: Iterable>: Iterable<Item = C::Item, Iter = C::Iter> {}
 
 impl Source<Values> for Values {}
 
+trait Numbers: Iterable<Item = i32> {}
+
+trait Reopen: Numbers + Source<Values> {
+    fn reopen(self) -> Self::Iter {
+        self.iter()
+    }
+}
+
+impl Numbers for Values {}
+
+impl Reopen for Values {}
+
+fn diamond<C: Reopen>(source: C) -> i32 {
+    val first: C::Iter = source.iter();
+    val second: <C as Iterable>::Iter = source.reopen();
+    if first.next() != Some(42) || second.next() != Some(42) || first.next() != None {
+        return 0;
+    }
+    var total = 0;
+    for value in source {
+        total += value;
+    }
+    total
+}
+
 fn upcast(value: Source<Values>) -> Iterable<Item = i32, Iter = Cursor> {
     value
 }
@@ -129,6 +154,9 @@ fn open_range<C: Iterable<Item = i32, Iter = core::ops::RangeCursor<i32>>>(sourc
 }
 
 fn main() -> i32 {
+    if diamond(Values {}) != 42 {
+        return 0;
+    }
     val source: Source<Values> = Values {};
     discard_upcast(source);
     if inherited(source) != 42 || closed(wrapped_view(source)) != 42 {

@@ -11127,10 +11127,28 @@ The compiler cases exercise Compact admission of mutated products.
 Fixture formatting, standard images and all four engineering checks
 passed. The workspace and platform suites remain in CI.
 
-Two static paths to Iterable with compatible refinements can still
-disagree on `iter` lookup (E0112), and binding only a concrete Iter
-can fail its sibling bound (E0208). Resolve these at the existing
-proof and lookup owners before closing the review.
+**Audit, static refinements.** A generic constrained by both
+`Iterable<Item = i32>` and a child supplying the same item and
+a cursor could loop, yet `source.iter()` was ambiguous (E0112).
+Use the [static parent identity](spec/traits.md#trait-inheritance-and-upcasting)
+for projection paths, normal methods and operators. Header lookup
+keeps the written concrete equalities while projected ones await
+the implementation catalog. A qualifier must justify its own
+bindings. Checked lookup normalizes the applications and combines
+compatible refinements. Conflicting cursor types remain ambiguous
+in either order. Dynamic parents must still be complete individually.
+
+The stripped composition case reopens the same value in a default
+method, a qualified projection and a loop. Both orders of a projected
+diamond also ran through separate KBC on VM and JIT. Conflicting
+cursors produced E0112 on the explicit call and E0304 on the loop.
+The added explicit call accounts for the seventh diagnostic in the
+negative fixture. Thirteen Sema cases, three composition cases including
+the authored corpus, standard images, fixture formatting and four local
+engineering checks passed. Exhaustive suites stay in CI.
+
+Binding only a concrete Iter can still fail its sibling bound (E0208).
+Resolve this at the existing proof owner before closing the review.
 
 **Route B measurements, 2026-12-18.** Compare `05ab77d82` and
 `0590ab7f5` with the R4 procedure above. Apple M1 Max arm64 (ten

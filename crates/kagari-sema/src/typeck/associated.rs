@@ -1,7 +1,7 @@
 //! Associated types are declaration-owned projections, never diagnostic names.
 
 use crate::{
-    aggregates::traits::trait_inheritance_closure,
+    aggregates::traits::{merge_refinements, trait_inheritance_closure},
     declarations::{DeclarationId, Declarations},
     resolver::resolved::ResolvedName,
     typeck::{
@@ -403,7 +403,7 @@ pub(super) fn resolve_projection_path(
                 target: None,
             };
         };
-        let mut owners = inherited_traits(
+        let owners = inherited_traits(
             module,
             context.declarations,
             interface,
@@ -411,18 +411,13 @@ pub(super) fn resolve_projection_path(
             table,
             cancel,
         );
-        owners.retain(|owner| {
-            members(module, context.declarations, &owner.declaration)
-                .iter()
-                .any(|name| name == member)
-        });
-        if owners.len() != 1 {
+        let Some(owner) = projection_owner(module, context.declarations, owners, member, cancel)
+        else {
             return ResolvedTypeRef {
                 ty: Ty::error(),
                 target: None,
             };
-        }
-        let owner = owners.remove(0);
+        };
         let Some(id) = context.declarations.member(
             &owner.declaration,
             DefinitionKind::AssociatedType,
@@ -446,6 +441,55 @@ pub(super) fn resolve_projection_path(
         return projection_reference(ty, id.clone());
     }
     let receiver = resolve_path_reference(module, base, context, true).ty;
+    let candidates = projection_sources(module, &receiver, context, table, cancel);
+    let Some(owner) = projection_owner(module, context.declarations, candidates, member, cancel)
+    else {
+        return ResolvedTypeRef {
+            ty: Ty::error(),
+            target: None,
+        };
+    };
+    let Some(id) = context.declarations.member(
+        &owner.declaration,
+        DefinitionKind::AssociatedType,
+        member,
+        0,
+    ) else {
+        return ResolvedTypeRef {
+            ty: Ty::error(),
+            target: None,
+        };
+    };
+    // Shorthand already selected its declaring bound above, including for
+    // Self in a default body. Only an explicit qualifier needs a second
+    // proof of the equalities that the user supplied.
+    let ty = if member_arity(module, context.declarations, &owner.declaration, member)
+        != Some(arguments.len())
+    {
+        Ty::error()
+    } else if arguments.is_empty()
+        && !owner.is_unresolved()
+        && let Some(value) = owner.associated_types.get(id)
+    {
+        value.clone()
+    } else {
+        Ty::new(TyKind::Projection {
+            arguments,
+            receiver: Box::new(receiver),
+            interface: Box::new(owner),
+            member: id.clone(),
+        })
+    };
+    projection_reference(ty, id.clone())
+}
+
+fn projection_sources(
+    module: &Module,
+    receiver: &Ty,
+    context: TypeContext<'_>,
+    table: &mut TypeCheckState,
+    cancel: &CancellationToken,
+) -> Vec<NominalTy> {
     let mut candidates = Vec::new();
     if let TyKind::SelfType(owner) = receiver.kind() {
         candidates.push(NominalTy {
@@ -466,10 +510,7 @@ pub(super) fn resolve_projection_path(
                 .generic_type(*param)
                 .is_some_and(|p| &p.identity == parameter)
         }) else {
-            return ResolvedTypeRef {
-                ty: Ty::error(),
-                target: None,
-            };
+            return Vec::new();
         };
         let references = module
             .headers
@@ -491,58 +532,58 @@ pub(super) fn resolve_projection_path(
             }
         }
     }
-    candidates = candidates
+    candidates
         .into_iter()
         .flat_map(|interface| {
             inherited_traits(
                 module,
                 context.declarations,
                 &interface,
-                &receiver,
+                receiver,
                 table,
                 cancel,
             )
         })
-        .collect();
-    let mut unique = Vec::new();
-    for candidate in candidates {
-        if members(module, context.declarations, &candidate.declaration)
+        .collect()
+}
+
+fn projection_owner(
+    module: &Module,
+    declarations: &Declarations,
+    mut candidates: Vec<NominalTy>,
+    member: &str,
+    cancel: &CancellationToken,
+) -> Option<NominalTy> {
+    candidates.retain(|candidate| {
+        members(module, declarations, &candidate.declaration)
             .iter()
             .any(|name| name == member)
-            && !unique.contains(&candidate)
-        {
-            unique.push(candidate);
+    });
+    projection_bound(candidates, cancel)
+}
+
+// Header resolution precedes the implementation catalog. A projected
+// equality cannot contradict a written concrete one until its own receiver
+// is checked. Use only directly established refinements in that case and
+// leave the projection for the checked search.
+fn projection_bound(candidates: Vec<NominalTy>, cancel: &CancellationToken) -> Option<NominalTy> {
+    let mut merged = merge_refinements(candidates, cancel).ok()?;
+    if merged.len() > 1 {
+        let concrete: HashSet<_> = merged
+            .iter()
+            .flat_map(|bound| &bound.associated_types)
+            .filter(|(_, ty)| !ty.contains_projection())
+            .map(|(name, _)| name.clone())
+            .collect();
+        for bound in &mut merged {
+            bound
+                .associated_types
+                .retain(|member, ty| !ty.contains_projection() || !concrete.contains(member));
         }
+        merged = merge_refinements(merged, cancel).ok()?;
     }
-    let mut candidates = unique;
-    if candidates.len() != 1 {
-        return ResolvedTypeRef {
-            ty: Ty::error(),
-            target: None,
-        };
-    }
-    let owner = candidates.remove(0);
-    let Some(id) = context.declarations.member(
-        &owner.declaration,
-        DefinitionKind::AssociatedType,
-        member,
-        0,
-    ) else {
-        return ResolvedTypeRef {
-            ty: Ty::error(),
-            target: None,
-        };
-    };
-    let ty = qualified_projection(
-        module,
-        receiver,
-        Ty::interface(owner),
-        (member, arguments),
-        context,
-        table,
-        cancel,
-    );
-    projection_reference(ty, id.clone())
+    let [owner] = merged.try_into().ok()?;
+    Some(owner)
 }
 
 // Generic IDs in the parameter vectors identify the declaration owner; names
@@ -647,64 +688,29 @@ pub(super) fn qualified_projection(
             arguments,
         });
     }
-    if let TyKind::Parameter(parameter) = receiver.kind() {
-        // A qualified projection must be justified by a bound on its receiver.
-        let Some(param) = context.generics.iter().copied().find(|param| {
-            context
-                .declarations
-                .generic_type(*param)
-                .is_some_and(|p| &p.identity == parameter)
-        }) else {
+    if matches!(receiver.kind(), TyKind::Parameter(_)) {
+        // A qualifier can only refer to equalities already supplied by
+        // this receiver's bounds. Distinct input arguments never combine.
+        let mut available = projection_sources(module, &receiver, context, table, cancel);
+        available.retain(|bound| {
+            bound.declaration == interface.declaration
+                && bound.arguments == interface.arguments
+                && !bound.is_unresolved()
+        });
+        if !interface.associated_types.iter().all(|(member, value)| {
+            available
+                .iter()
+                .any(|bound| bound.associated_types.get(member) == Some(value))
+        }) {
             return Ty::error();
-        };
-        let references = module
-            .headers
-            .generic_parameter(param)
-            .bounds
-            .iter()
-            .chain(owner_predicates(module, context, param));
-        let mut justified = None;
-        for reference in references {
-            let bound = match table.constraint(reference.ty) {
-                Some(bound) => Some(bound),
-                _ => {
-                    match resolve_type_in(module, reference.ty, context, table, cancel).into_kind()
-                    {
-                        TyKind::Trait(bound) => Some(bound),
-                        _ => None,
-                    }
-                }
-            };
-            if let Some(bound) = bound {
-                for parent in inherited_traits(
-                    module,
-                    context.declarations,
-                    &bound,
-                    &receiver,
-                    table,
-                    cancel,
-                ) {
-                    if parent.satisfies(&interface)
-                        && !parent
-                            .arguments
-                            .iter()
-                            .chain(parent.associated_types.values())
-                            .any(Ty::is_unresolved)
-                    {
-                        justified = Some(parent);
-                    }
-                }
-            }
         }
-        let Some(bound) = justified else {
+        let Some(bound) = projection_bound(available, cancel) else {
             return Ty::error();
         };
         interface = bound;
-    }
-    if matches!((receiver).kind(), TyKind::Parameter(_))
-        && let Some(ty) = interface.associated_types.get(id)
-    {
-        return ty.clone();
+        if let Some(ty) = interface.associated_types.get(id) {
+            return ty.clone();
+        }
     }
     if !arguments.is_empty() {
         return Ty::new(TyKind::Projection {

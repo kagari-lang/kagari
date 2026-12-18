@@ -3,7 +3,10 @@
 use crate::{
     aggregates::{
         CatalogView,
-        implementations::{ImplementationSearchError, ImplementationSearchLimits},
+        implementations::{
+            ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
+        },
+        traits::merge_refinements,
     },
     typeck::{GenericBounds, generic_match},
     types::{NominalTyExt, TyExt, TypeSubstitution},
@@ -82,13 +85,32 @@ impl CatalogView<'_> {
             }
         }
         if open_receiver {
-            for bound in self.assumed_interfaces(ty, assumptions, cancel)? {
-                if !roots.contains(&bound) {
-                    roots.push(bound);
+            roots.extend(self.assumed_interfaces(ty, assumptions, cancel)?);
+        }
+        for application in &mut roots {
+            if application
+                .arguments
+                .iter()
+                .chain(application.associated_types.values())
+                .any(Ty::contains_projection)
+            {
+                let normalized = self.normalize_application(
+                    &Ty::interface(application.clone()),
+                    ImplementationSearchContext {
+                        assumptions,
+                        limits: ImplementationSearchLimits {
+                            max_checks: 100_000,
+                            max_depth: 64,
+                        },
+                        cancel,
+                    },
+                )?;
+                if let TyKind::Trait(resolved) = normalized.into_kind() {
+                    *application = resolved;
                 }
             }
         }
-        Ok(roots)
+        merge_refinements(roots, cancel)
     }
 
     /// Find a key context for a partially inferred receiver, not evidence for a checked call.
@@ -170,17 +192,8 @@ impl CatalogView<'_> {
             arguments,
         } = ty.kind()
             && let Some(contract) = self.trait_(&interface.declaration)
+            && let Some(applied) = projection_source(interface, receiver, assumptions, cancel)?
         {
-            let mut applied = (**interface).clone();
-            for available in assumptions.get(receiver.as_ref()).into_iter().flatten() {
-                if available.declaration == applied.declaration
-                    && available.arguments == applied.arguments
-                {
-                    applied
-                        .associated_types
-                        .extend(available.associated_types.clone());
-                }
-            }
             let mut substitution: TypeSubstitution = contract
                 .generic_params
                 .iter()
@@ -223,6 +236,26 @@ impl CatalogView<'_> {
                 }
             }
         }
-        Ok(roots)
+        merge_refinements(roots, cancel)
     }
+}
+
+// A conflicting sibling cannot justify an output bound. Preserve direct
+// constraints and their parents even if this projection has no unique owner.
+fn projection_source(
+    interface: &NominalTy,
+    receiver: &Ty,
+    assumptions: &GenericBounds,
+    cancel: &CancellationToken,
+) -> Result<Option<NominalTy>, ImplementationSearchError> {
+    let mut sources = vec![interface.clone()];
+    for available in assumptions.get(receiver).into_iter().flatten() {
+        if available.declaration == interface.declaration
+            && available.arguments == interface.arguments
+        {
+            sources.push(available.clone());
+        }
+    }
+    let mut sources = merge_refinements(sources, cancel)?;
+    Ok((sources.len() == 1).then(|| sources.remove(0)))
 }

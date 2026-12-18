@@ -1148,8 +1148,12 @@ to 64 declaration levels and 4,096 applied nodes.
 Child bounds expose transitive parent methods and associated projections.
 For example, `trait Child: Reader<Item = i32>` permits `T::Item` and
 `<T as Reader>::Item` under `T: Child`, and permits `Self::Item` in child methods.
-The same applied parent reached through a diamond is deduplicated by declaration
-and arguments. Distinct declarations with the same member name remain ambiguous.
+Static lookup combines compatible output equalities on paths to the same
+parent declaration with the same positional arguments. For example, paths to
+`Iterable<Item = i32>` and `Iterable<Item = i32, Iter = Cursor>` select one
+`iter` and expose `Cursor` as `T::Iter`. Conflicting output equalities cannot
+select a method by path order. Distinct declarations with the same member
+name remain ambiguous.
 An implementation defines only its own trait's associated outputs and methods.
 
 A dynamic child interface must satisfy the interface compatibility rules for

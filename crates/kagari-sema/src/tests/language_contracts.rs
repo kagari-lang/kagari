@@ -122,6 +122,12 @@ fn iteration_requires_the_selected_receiver_and_matching_cursor_item() {
         )),
         "{errors:#?}"
     );
+    assert!(
+        errors.iter().any(|error| matches!(error,
+            DiagnosticKind::AmbiguousMethod {name} if name == "iter"
+        )),
+        "{errors:#?}"
+    );
     for receiver in ["T", "C"] {
         assert!(
             errors.iter().any(|error| matches!(error,
@@ -138,7 +144,7 @@ fn iteration_requires_the_selected_receiver_and_matching_cursor_item() {
         }),
         "{errors:#?}"
     );
-    assert_eq!(errors.len(), 6, "{errors:#?}");
+    assert_eq!(errors.len(), 7, "{errors:#?}");
 }
 
 #[test]

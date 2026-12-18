@@ -314,27 +314,11 @@ impl<'a> BodyChecker<'a> {
         )
         .or_else(|| {
             self.cancel.check().ok()?;
-            // Inherited bounds may constrain different outputs of the same
-            // application. Neither their order nor a partial request selects
-            // between conflicting equalities.
             let mut candidates = self.trait_bounds_for(ty, env).into_iter().filter(|bound| {
                 bound.declaration == requested.declaration && bound.arguments == requested.arguments
             });
-            let mut selected = candidates.next()?;
-            for bound in candidates {
-                self.cancel.check().ok()?;
-                for (member, output) in bound.associated_types {
-                    if selected
-                        .associated_types
-                        .get(&member)
-                        .is_some_and(|old| old != &output)
-                    {
-                        return None;
-                    }
-                    selected.associated_types.insert(member, output);
-                }
-            }
-            selected.satisfies(&requested).then_some(selected)
+            let selected = candidates.next()?;
+            (candidates.next().is_none() && selected.satisfies(&requested)).then_some(selected)
         })?;
         let contract = self.queries().trait_signature(&interface.declaration)?;
         let method = contract.methods.first()?;
