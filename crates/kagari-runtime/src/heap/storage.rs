@@ -759,6 +759,67 @@ impl GcPtr {
         }
     }
 
+    #[inline]
+    pub(super) unsafe fn unpack_parts<'a>(
+        self,
+        tagged: bool,
+    ) -> Result<(u16, &'a [GcSlot], &'a [u64]), GcError> {
+        // SAFETY: the caller ties all returned borrows to shared access to the
+        // initialized object, excluding shape changes and writes.
+        let header = unsafe { &*self.0.as_ptr() };
+        if !tagged && (header.gc_color & TUPLE_VALUE == 0) {
+            return Err(GcError::InvalidSlot);
+        }
+        let tag = if tagged { header.layout_tag } else { 0 };
+        match header.kind {
+            ObjKind::Fields => {
+                let counts = FieldCounts(header.aux);
+                let rc = counts.refs();
+                let sc = counts.scalars();
+                // SAFETY: `counts` describes the checked Fields layout.
+                let refs = if rc == 0 {
+                    &[]
+                } else {
+                    unsafe { slice::from_raw_parts(self.at(HEADER_SIZE), rc) }
+                };
+                // SAFETY: `scalar_offset` and `sc` describe the checked Fields tail.
+                let scalars = if sc == 0 {
+                    &[]
+                } else {
+                    unsafe { slice::from_raw_parts(self.at(counts.scalar_offset()), sc) }
+                };
+                Ok((tag, refs, scalars))
+            }
+            ObjKind::WithTailHeader | ObjKind::Future => {
+                let rc = header.aux as usize;
+                // SAFETY: this object kind has an initialized tail shape header.
+                let tail = unsafe { &*self.at::<TailHeader>(TAIL_HEADER) };
+                let sc = tail.scalar_count as usize;
+                let refs = if rc == 0 {
+                    &[]
+                } else {
+                    // SAFETY: `EXTENDED_REFS` and `rc` match the initialized ref tail.
+                    unsafe { slice::from_raw_parts(self.at(EXTENDED_REFS), rc) }
+                };
+                let scalars = if sc == 0 {
+                    &[]
+                } else {
+                    let refs_end = EXTENDED_REFS + rc * size_of::<GcSlot>();
+                    let offset = refs_end.next_multiple_of(align_of::<u64>());
+                    // SAFETY: `offset` and `sc` match the initialized scalar tail.
+                    unsafe { slice::from_raw_parts(self.at(offset), sc) }
+                };
+                Ok((tag, refs, scalars))
+            }
+            ObjKind::Array
+            | ObjKind::String
+            | ObjKind::Interface
+            | ObjKind::HostHandle
+            | ObjKind::Native
+            | ObjKind::RetiredNative => Err(GcError::InvalidSlot),
+        }
+    }
+
     pub(super) unsafe fn scalars<'a>(self) -> &'a [u64] {
         // SAFETY: the caller ties the result lifetime to shared access to the
         // initialized object, excluding shape changes and tail writes.

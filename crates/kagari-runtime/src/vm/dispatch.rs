@@ -6,14 +6,18 @@ mod effects;
 
 use std::sync::Arc;
 
-use kagari_bytecode::word::{
-    Opcode::{
-        self, AddI32, AddI32Imm, AddI64, CallDirect, EqI32, Jump, JumpBack, JumpBackLong,
-        JumpIfFalse, JumpIfFalseLong, JumpIfTrue, JumpIfTrueLong, JumpLong, LoadConst,
-        LoadConstWide, LoadImmI, LtI32, LtI64, MoveRef, MoveScalar, MoveToOutRef, MoveToOutScalar,
-        MulI32, MulI32Imm, ReturnRef, ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Trap,
+use kagari_bytecode::{
+    verify::frame::Access,
+    word::{
+        Opcode::{
+            self, AddI32, AddI32Imm, AddI64, CallDirect, EqI32, Jump, JumpBack, JumpBackLong,
+            JumpIfFalse, JumpIfFalseLong, JumpIfTrue, JumpIfTrueLong, JumpLong, LoadConst,
+            LoadConstWide, LoadImmI, LtI32, LtI64, MoveRef, MoveScalar, MoveToOutRef,
+            MoveToOutScalar, MulI32, MulI32Imm, ReturnRef, ReturnScalar, ReturnUnit, SubI32,
+            SubI32Imm, SubI64, Trap,
+        },
+        read::Dispatch::{self, Word},
     },
-    read::Dispatch::{self, Word},
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
@@ -35,7 +39,7 @@ use super::{
     interfaces::{InterfaceDispatch, InterfaceMode},
     roots::RootSite,
 };
-use crate::code::ExecPc;
+use crate::code::{ExecPc, PreparedFunc};
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
 
@@ -106,6 +110,65 @@ impl Execution<'_> {
             .import_entry(self.heap, &self.image.code, frame)?;
         self.observe_interpreted();
         Ok(None)
+    }
+
+    /// Out-of-line component preparation with 4 register arguments so
+    /// `interpret()` stays compact and avoids spilling registers on x64.
+    #[inline(never)]
+    fn prepare_frame_access(
+        &mut self,
+        pc: ExecPc,
+        body: &PreparedFunc,
+        access: &Access,
+    ) -> Result<bool, Fault> {
+        let frame = *self.scratch.frames.last().expect("active frame");
+        let instruction = body.record(pc);
+        if matches!(
+            instruction.opcode(),
+            Opcode::MakeEnum
+                | Opcode::MakeTuple
+                | Opcode::EnumTag
+                | Opcode::TestEnumVariant
+                | Opcode::GetTupleFieldRef
+                | Opcode::GetTupleFieldScalar
+                | Opcode::GetEnumPayloadRef
+                | Opcode::GetEnumPayloadScalar
+        ) {
+            let needs_host_checks = !self.no_host_handles();
+            let mut registers = self.scratch.registers(frame);
+            match registers.local_value(body, instruction, access, needs_host_checks, |roots| {
+                self.heap.reject_host_edges(roots)?;
+                Ok(())
+            }) {
+                Ok(true) => return Ok(true),
+                Err(fault) => {
+                    self.publish_pc(pc);
+                    return Err(fault);
+                }
+                Ok(false) => {}
+            }
+        }
+        let needs_poll = matches!(
+            instruction.dispatch,
+            Word(Opcode::CallNative | Opcode::MakeFuture)
+        );
+        if !needs_poll && access.inputs.is_empty() && access.scalars.is_none() {
+            return Ok(false);
+        }
+        let current = self.publish_pc(pc);
+        if needs_poll && EXECUTION_CANCELLATION && self.cancel.check().is_err() {
+            return Err(Fault::Cancelled);
+        }
+        if self.transfer_storage(current, body, instruction, access)? {
+            if access.consumes {
+                self.scratch.registers(frame).clear_args(body);
+            }
+            return Ok(true);
+        }
+        if !access.inputs.is_empty() {
+            self.export_inputs(current, body, access)?;
+        }
+        Ok(false)
     }
 
     fn interpret(
@@ -263,38 +326,11 @@ impl Execution<'_> {
                         )
                     )
                 {
-                    match registers.local_value(body, instruction, access, |roots| {
-                        if needs_host_checks {
-                            self.heap.reject_host_edges(roots)?;
-                        }
-                        Ok(())
-                    }) {
-                        Ok(true) => {
-                            suffix = remaining;
-                            continue;
-                        }
-                        Err(fault) => {
-                            self.publish_pc(pc);
-                            return Err(fault);
-                        }
-                        Ok(false) => {}
-                    }
-                    let current = self.publish_pc(pc);
-                    if matches!(
-                        instruction.dispatch,
-                        Word(Opcode::CallNative | Opcode::MakeFuture)
-                    ) {
-                        poll!({});
-                    }
-                    if self.transfer_storage(current, body, instruction, access)? {
+                    if self.prepare_frame_access(pc, body, access)? {
                         registers = self.scratch.registers(frame);
-                        if access.consumes {
-                            registers.clear_args(body);
-                        }
                         suffix = remaining;
                         continue;
                     }
-                    self.export_inputs(current, body, access)?;
                     completion = Some(access);
                     registers = self.scratch.registers(frame);
                 }
@@ -571,7 +607,7 @@ impl Execution<'_> {
                     }
                     Word(ReturnUnit | ReturnScalar | ReturnRef) => {
                         let final_frame = self.scratch.frames.len() == floor + 1;
-                        if final_frame || !self.return_local(current!(), body, instruction) {
+                        if final_frame || !self.return_local(body, instruction) {
                             let returning = self.publish_pc(pc);
                             let src = instruction.a() as usize;
                             let returned = match instruction.dispatch {

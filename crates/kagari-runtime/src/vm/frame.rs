@@ -12,7 +12,7 @@ use crate::{
     native::binding::NativeInvoker,
 };
 use kagari_bytecode::{
-    verify::frame::{Access, Frame, Home},
+    verify::frame::{Access, Frame, Home, ProjectedKind},
     word::{
         Opcode,
         read::{Dispatch, PreparedInstruction},
@@ -21,7 +21,7 @@ use kagari_bytecode::{
 use kagari_exec::{
     abi::representation::SlotBank,
     layout::{
-        frame::{Offset, Part, Width},
+        frame::{Case, Offset, Part, Width},
         transport::GroupLayout,
     },
 };
@@ -53,11 +53,36 @@ impl Registers<'_> {
     /// the original home is also valid.
     #[inline(always)]
     pub(super) fn copy_value(&mut self, src: Offset, dst: Offset, width: Width) {
-        for i in 0..usize::from(width.roots) {
-            self.refs[dst.roots + i] = self.refs[src.roots + i];
+        match width.roots {
+            0 => {}
+            1 => self.refs[dst.roots] = self.refs[src.roots],
+            2 => {
+                self.refs[dst.roots] = self.refs[src.roots];
+                self.refs[dst.roots + 1] = self.refs[src.roots + 1];
+            }
+            n => {
+                for i in 0..usize::from(n) {
+                    self.refs[dst.roots + i] = self.refs[src.roots + i];
+                }
+            }
         }
-        for i in 0..usize::from(width.scalars) {
-            self.scalars[dst.scalars + i] = self.scalars[src.scalars + i];
+        match width.scalars {
+            0 => {}
+            1 => self.scalars[dst.scalars] = self.scalars[src.scalars],
+            2 => {
+                self.scalars[dst.scalars] = self.scalars[src.scalars];
+                self.scalars[dst.scalars + 1] = self.scalars[src.scalars + 1];
+            }
+            3 => {
+                self.scalars[dst.scalars] = self.scalars[src.scalars];
+                self.scalars[dst.scalars + 1] = self.scalars[src.scalars + 1];
+                self.scalars[dst.scalars + 2] = self.scalars[src.scalars + 2];
+            }
+            n => {
+                for i in 0..usize::from(n) {
+                    self.scalars[dst.scalars + i] = self.scalars[src.scalars + i];
+                }
+            }
         }
     }
 
@@ -73,8 +98,13 @@ impl Registers<'_> {
                     self.copy_value(home.start, stage.start, home.layout.width);
                     end = end.plus(home.layout.width);
                 }
-                if end.roots < stage.start.roots + usize::from(stage.capacity.roots) {
-                    self.refs[end.roots..stage.start.plus(stage.capacity).roots].fill(GcSlot::NULL);
+                let cap_end = stage.start.roots + usize::from(stage.capacity.roots);
+                if end.roots < cap_end {
+                    self.refs[end.roots..cap_end].fill(GcSlot::NULL);
+                }
+                if source.is_some() {
+                    self.refs[dst] = GcSlot::NULL;
+                    return;
                 }
             } else if let Some(source) = source {
                 let target = frame.home(dst).expect("exact value copy");
@@ -86,18 +116,62 @@ impl Registers<'_> {
     }
 
     #[inline]
-    fn construct(
-        &self,
+    fn construct_into(
+        &mut self,
         frame: &Frame,
         home: &Home,
         ordinal: u16,
         args: [usize; 2],
-    ) -> Result<Value, Fault> {
-        let mut value = Value::EMPTY;
+        needs_host_checks: bool,
+        check_storage: impl FnOnce(&[GcSlot]) -> Result<(), Fault>,
+    ) -> Result<(), Fault> {
         let case = home
             .layout
             .case(ordinal)
             .ok_or(Fault::InvalidAggregateLayout)?;
+        let root_slots = usize::from(home.layout.width.roots);
+        if needs_host_checks && home.layout.tagged && root_slots != 0 {
+            let value = self.construct_staged(frame, home, case, ordinal, args);
+            check_storage(&value.roots[..root_slots])?;
+            self.assign(home, value);
+            return Ok(());
+        }
+        let dst = home.start;
+        if root_slots != 0 {
+            self.refs[dst.roots..dst.roots + root_slots].fill(GcSlot::NULL);
+        }
+        if home.layout.tagged {
+            self.scalars[dst.scalars] = u64::from(ordinal);
+        }
+        for field in &case.fields {
+            let r = args[0] + usize::from(field.tail.roots);
+            match &field.part {
+                Part::Root => {
+                    self.refs[dst.roots + usize::from(field.first.roots)] = self.refs[r];
+                }
+                Part::Scalar(_) => {
+                    self.scalars[dst.scalars + usize::from(field.first.scalars)] =
+                        self.scalars[args[1] + usize::from(field.tail.scalars)];
+                }
+                Part::Value(child) => {
+                    let start = frame.stage(r).start;
+                    self.copy_value(start, dst.plus(field.first), child.width);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn construct_staged(
+        &self,
+        frame: &Frame,
+        home: &Home,
+        case: &Case,
+        ordinal: u16,
+        args: [usize; 2],
+    ) -> Value {
+        let mut value = Value::EMPTY;
         if home.layout.tagged {
             value.scalars[0] = u64::from(ordinal);
         }
@@ -118,52 +192,47 @@ impl Registers<'_> {
                 }
             }
         }
-        Ok(value)
+        value
     }
 
     #[inline]
-    fn project(
-        &mut self,
-        frame: &Frame,
-        home: &Home,
-        access: &Access,
-        dst: usize,
-    ) -> Result<(), Fault> {
-        let layout = &home.layout;
-        if layout.tagged {
-            require_variant(access.case, self.scalars[home.start.scalars] as u16)?;
+    fn project(&mut self, frame: &Frame, access: &Access, dst: usize) -> Result<(), Fault> {
+        let projected = access.projected.ok_or(Fault::InvalidAggregateLayout)?;
+        if let Some(tag_slot) = projected.tag_slot {
+            require_variant(access.case, self.scalars[tag_slot] as u16)?;
         }
-        let field = layout
-            .case(access.case)
-            .and_then(|case| case.fields.get(usize::from(access.field)))
-            .ok_or(Fault::InvalidAggregateLayout)?;
-        let start = home.start.plus(field.first);
-        match &field.part {
-            Part::Scalar(_) => self.scalars[dst] = self.scalars[start.scalars],
-            Part::Root => self.refs[dst] = self.refs[start.roots],
-            Part::Value(child) => {
+        match projected.kind {
+            ProjectedKind::Scalar => self.scalars[dst] = self.scalars[projected.start.scalars],
+            ProjectedKind::Root => self.refs[dst] = self.refs[projected.start.roots],
+            ProjectedKind::Value(width) => {
                 let target = frame.home(dst).expect("verified child layout");
-                self.copy_value(start, target.start, child.width);
+                self.copy_value(projected.start, target.start, width);
             }
         }
         Ok(())
     }
 
+    #[inline]
     pub(super) fn clear_args(&mut self, body: &PreparedFunc) {
-        self.refs[body.local_refs..body.bank_extents[0]].fill(GcSlot::NULL);
-        if let Some(layout) = body.values.as_deref() {
+        if body.local_refs < body.bank_extents[0] {
+            self.refs[body.local_refs..body.bank_extents[0]].fill(GcSlot::NULL);
+        }
+        if let Some(layout) = body.values.as_deref()
+            && layout.locals.roots < layout.extent[0]
+        {
             self.refs[layout.locals.roots..layout.extent[0]].fill(GcSlot::NULL);
         }
     }
 
     /// Local operations and Host retention checks never collect. An
     /// operand with a managed representation uses the usual heap operation.
-    #[inline]
+    #[inline(never)]
     pub(super) fn local_value(
         &mut self,
         body: &PreparedFunc,
         record: &PreparedInstruction,
         access: &Access,
+        needs_host_checks: bool,
         check_storage: impl FnOnce(&[GcSlot]) -> Result<(), Fault>,
     ) -> Result<bool, Fault> {
         let frame = body.values.as_deref().expect("component frame");
@@ -175,11 +244,14 @@ impl Registers<'_> {
                 let Some(home) = frame.home(record.c() as usize) else {
                     return Ok(false);
                 };
-                let value = self.construct(frame, home, access.case, [a, b])?;
-                if home.layout.tagged && home.layout.width.roots != 0 {
-                    check_storage(&value.roots[..usize::from(home.layout.width.roots)])?;
-                }
-                self.assign(home, value);
+                self.construct_into(
+                    frame,
+                    home,
+                    access.case,
+                    [a, b],
+                    needs_host_checks,
+                    check_storage,
+                )?;
                 self.clear_args(body);
             }
             Opcode::EnumTag | Opcode::TestEnumVariant => {
@@ -197,10 +269,10 @@ impl Registers<'_> {
             | Opcode::GetTupleFieldScalar
             | Opcode::GetEnumPayloadRef
             | Opcode::GetEnumPayloadScalar => {
-                let Some(home) = frame.home(a) else {
+                if access.projected.is_none() {
                     return Ok(false);
-                };
-                self.project(frame, home, access, b)?;
+                }
+                self.project(frame, access, b)?;
             }
             _ => return Ok(false),
         }

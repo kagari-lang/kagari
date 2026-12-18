@@ -44,6 +44,7 @@ impl FrameLayout {
 }
 
 impl PreparedFunc {
+    #[inline]
     pub(crate) fn access(&self, pc: ExecPc) -> Option<&Access> {
         self.values.as_ref()?.access(pc.0 as usize)
     }

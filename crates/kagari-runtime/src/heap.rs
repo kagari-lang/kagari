@@ -563,6 +563,32 @@ impl GcHeap {
         Ok(unsafe { ptr.scalars() })
     }
 
+    /// Decode an enum or tuple's tag, reference tail, and scalar tail in one header read.
+    ///
+    /// # Safety
+    /// Object slots must satisfy `refs` and `scalars`' liveness contracts.
+    #[inline]
+    pub(super) unsafe fn unpack_parts<'a>(
+        &'a self,
+        slot: GcSlot,
+        tagged: bool,
+        inline: &'a mut u64,
+    ) -> Result<(u16, &'a [GcSlot], &'a [u64]), GcError> {
+        if tagged && let Some((tag, payload)) = slot.inline_parts() {
+            let scalars = match payload {
+                Some(bits) => {
+                    *inline = bits;
+                    slice::from_ref(inline)
+                }
+                None => &[],
+            };
+            return Ok((tag, &[], scalars));
+        }
+        let ptr = slot.ptr().ok_or(GcError::InvalidSlot)?;
+        // SAFETY: the caller established ownership and liveness for 'a.
+        unsafe { ptr.unpack_parts(tagged) }
+    }
+
     /// Borrow an object's scalar tail or unpack an inline enum's optional
     /// field into caller storage. Null returns an error.
     ///

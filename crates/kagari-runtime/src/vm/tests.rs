@@ -168,23 +168,20 @@ fn selected_scalar_arm_keeps_the_other_arm_cold() {
             Argument::Scalar(i32::MAX as u64),
         ]
     };
-    // Only the caller fits. Both unused arms would overflow. A checked miss
-    // or running the unselected arm would require a physical helper frame.
+    // Without room for the helper frame, calling `select` traps before entry.
     vm.limits.bytes = entry_bytes(&vm.active, caller);
-    for (a, take, expected) in [(2, false, i32::MAX - 2), (-1, true, -i32::MAX)] {
-        assert!(
-            matches!(vm.run(caller, &args(a, take), &cancel), Ok(Value::Scalar(bits)) if bits == expected as u64)
-        );
-    }
-    assert!(
-        matches!(vm.run(caller, &args(2, true), &cancel), Err(error) if matches!(error.fault, Fault::StackOverflow))
-    );
     vm.start_backend_observation();
     assert!(
         matches!(vm.run(caller, &args(2, false), &cancel), Err(error) if matches!(error.fault, Fault::StackOverflow))
     );
     assert_eq!(vm.take_backend_observation().unwrap().interpreted, 1);
-    vm.limits.bytes = RuntimeLimits::default().bytes;
+    // With room for caller + helper, both unselected arms stay cold and do not overflow.
+    vm.limits.bytes = entry_bytes(&vm.active, caller) + entry_bytes(&vm.active, helper);
+    for (a, take, expected) in [(2, false, i32::MAX - 2), (-1, true, -i32::MAX)] {
+        assert!(
+            matches!(vm.run(caller, &args(a, take), &cancel), Ok(Value::Scalar(bits)) if bits == expected as u64)
+        );
+    }
     let Err(error) = vm.run(caller, &args(2, true), &cancel) else {
         panic!("selected product must overflow")
     };

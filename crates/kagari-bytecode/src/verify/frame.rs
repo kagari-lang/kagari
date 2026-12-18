@@ -13,7 +13,7 @@ use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     abi::representation::SlotType,
     ids::FunctionRef,
-    layout::frame::{Layout, Layouts, Offset, Width},
+    layout::frame::{Layout, Layouts, Offset, Part, Width},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -41,6 +41,20 @@ pub struct Input {
     pub layout: u16,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum ProjectedKind {
+    Scalar,
+    Root,
+    Value(Width),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Projected {
+    pub tag_slot: Option<usize>,
+    pub start: Offset,
+    pub kind: ProjectedKind,
+}
+
 /// Residual conversions at managed operations. Member ordinals are
 /// captured here before heap offsets replace the original selectors.
 #[derive(Debug, Default)]
@@ -50,6 +64,8 @@ pub struct Access {
     pub case: u16,
     pub field: u16,
     pub consumes: bool,
+    /// Pre-resolved static coordinates for `GetEnumPayload*` and `GetTupleField*`.
+    pub projected: Option<Projected>,
     /// The untraced operand or result occupies this contiguous run.
     /// Only a compatible physical store may use the run directly.
     pub scalars: Option<Range<u32>>,
@@ -322,6 +338,32 @@ impl Frame {
                 _ => (0, 0),
             };
             let consumes = matches!(role.outgoing, Outgoing::Consume { .. });
+            let projected = if matches!(
+                op.opcode,
+                Opcode::GetTupleFieldRef
+                    | Opcode::GetTupleFieldScalar
+                    | Opcode::GetEnumPayloadRef
+                    | Opcode::GetEnumPayloadScalar
+            ) && let Some(Slot::Root(src)) = role.reads[0]
+                && let Some(home) = self.home(usize::from(src))
+                && let Some(member) = home
+                    .layout
+                    .case(case as u16)
+                    .and_then(|c| c.fields.get(usize::from(field as u16)))
+            {
+                let kind = match &member.part {
+                    Part::Scalar(_) => ProjectedKind::Scalar,
+                    Part::Root => ProjectedKind::Root,
+                    Part::Value(child) => ProjectedKind::Value(child.width),
+                };
+                Some(Projected {
+                    tag_slot: home.layout.tagged.then_some(home.start.scalars),
+                    start: home.start.plus(member.first),
+                    kind,
+                })
+            } else {
+                None
+            };
             if inputs.is_empty()
                 && output.is_none()
                 && !(consumes && self.extent[0] > self.locals.roots)
@@ -336,6 +378,7 @@ impl Frame {
                     case: case as u16,
                     field: field as u16,
                     consumes,
+                    projected,
                 });
             }
         }

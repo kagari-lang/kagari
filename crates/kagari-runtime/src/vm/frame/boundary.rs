@@ -12,16 +12,17 @@ use kagari_exec::layout::frame::Layout;
 use std::sync::Arc;
 
 impl Registers<'_> {
+    #[inline]
     fn receive(&mut self, heap: &GcHeap, home: &Home, cell: usize) -> Result<(), Fault> {
         let slot = self.refs[cell];
-        let value = Value::unpack(heap, &home.layout, slot)?;
-        self.assign(home, value);
+        Value::unpack_into(heap, &home.layout, slot, home.start, self)?;
         self.refs[cell] = GcSlot::NULL;
         Ok(())
     }
 
     /// Host entries, closure/Future prefixes and C callbacks arrive with
     /// checked managed arguments. A VM handoff has already copied components.
+    #[inline]
     pub(in crate::vm) fn import_inputs(
         &mut self,
         heap: &GcHeap,
@@ -38,6 +39,7 @@ impl Registers<'_> {
         Ok(())
     }
 
+    #[inline(never)]
     pub(in crate::vm) fn complete_effect(
         &mut self,
         heap: &GcHeap,
@@ -96,12 +98,11 @@ impl Scratch {
                 .and_then(|body| body.values.as_ref())
                 .and_then(|map| map.home(slot))
         {
-            let value = Value::unpack(heap, &home.layout, root)?;
             let mut registers = Registers {
                 refs: &mut self.refs[frame.ref_base as usize..],
                 scalars: &mut self.scalars[frame.scalar_base as usize..],
             };
-            registers.assign(home, value);
+            Value::unpack_into(heap, &home.layout, root, home.start, &mut registers)?;
             registers.refs[slot] = GcSlot::NULL;
         } else {
             self.refs[frame.ref_base as usize + slot] = root;

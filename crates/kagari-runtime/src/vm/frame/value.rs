@@ -75,17 +75,7 @@ impl Value {
         let mut inline = 0;
         // SAFETY: the input stays live in its owner throughout these
         // non-collecting reads, including every recursive descent.
-        let (tag, roots, scalars) = unsafe {
-            let (tag, refs) = if layout.tagged {
-                (heap.layout_tag(root)?, heap.refs(root)?)
-            } else {
-                (
-                    0,
-                    heap.tuple_refs(root).ok_or(Fault::InvalidAggregateLayout)?,
-                )
-            };
-            (tag, refs, heap.value_scalars(root, &mut inline)?)
-        };
+        let (tag, roots, scalars) = unsafe { heap.unpack_parts(root, layout.tagged, &mut inline)? };
         let case = layout.case(tag).ok_or(Fault::InvalidAggregateLayout)?;
         if roots.len() != usize::from(case.tail.roots)
             || scalars.len() != usize::from(case.tail.scalars)
@@ -119,6 +109,74 @@ impl Value {
             }
         }
         Ok(value)
+    }
+
+    /// Validate and unpack directly into `start` without a 48-byte intermediate
+    /// copy on flat variants (no nested `Part::Value` fields).
+    #[inline(never)]
+    pub(in crate::vm) fn unpack_into(
+        heap: &GcHeap,
+        layout: &Layout,
+        root: GcSlot,
+        start: Offset,
+        to: &mut Registers<'_>,
+    ) -> Result<(), Fault> {
+        let mut inline = 0;
+        // SAFETY: the input stays live in its owner throughout these reads.
+        let (tag, roots, scalars) = unsafe { heap.unpack_parts(root, layout.tagged, &mut inline)? };
+        let case = layout.case(tag).ok_or(Fault::InvalidAggregateLayout)?;
+        if roots.len() != usize::from(case.tail.roots)
+            || scalars.len() != usize::from(case.tail.scalars)
+        {
+            return Err(Fault::InvalidAggregateLayout);
+        }
+        // Validate every field before mutating any destination bank slot.
+        let mut nested = false;
+        for field in &case.fields {
+            match &field.part {
+                Part::Root => {
+                    if roots[usize::from(field.tail.roots)].is_null() {
+                        return Err(Fault::InvalidAggregateLayout);
+                    }
+                }
+                Part::Scalar(ty) => {
+                    if !valid_scalar_bits(*ty, scalars[usize::from(field.tail.scalars)]) {
+                        return Err(Fault::InvalidAggregateLayout);
+                    }
+                }
+                Part::Value(_) => {
+                    nested = true;
+                    break;
+                }
+            }
+        }
+        if nested {
+            let value = Self::unpack(heap, layout, root)?;
+            value.store(start, layout.width, to);
+            return Ok(());
+        }
+        // Clear inactive root slots of wider alternatives so GC never sees stale edges.
+        let root_slots = usize::from(layout.width.roots);
+        if root_slots != 0 {
+            to.refs[start.roots..start.roots + root_slots].fill(GcSlot::NULL);
+        }
+        if layout.tagged {
+            to.scalars[start.scalars] = u64::from(tag);
+        }
+        for field in &case.fields {
+            match &field.part {
+                Part::Root => {
+                    to.refs[start.roots + usize::from(field.first.roots)] =
+                        roots[usize::from(field.tail.roots)];
+                }
+                Part::Scalar(_) => {
+                    to.scalars[start.scalars + usize::from(field.first.scalars)] =
+                        scalars[usize::from(field.tail.scalars)];
+                }
+                Part::Value(_) => unreachable!("nested handled above"),
+            }
+        }
+        Ok(())
     }
 
     fn selected(self, layout: &Layout) -> Result<(u16, &Case), Fault> {
