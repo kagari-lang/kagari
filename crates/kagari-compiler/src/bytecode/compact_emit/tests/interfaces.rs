@@ -18,6 +18,7 @@ use kagari_exec::{
 };
 use kagari_mir::passes::OptLevel;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
+use std::slice;
 
 const INTERFACES: &str = include_str!("../../../../tests/fixtures/compact-interfaces.kgr");
 const DEAD_CONSTRUCTION: &str =
@@ -173,14 +174,36 @@ fn release_keeps_the_historical_construction_demand_without_a_construction_instr
     let mir = mir_with_level(DEAD_CONSTRUCTION, OptLevel::Release);
     let mut product = emit_with_level(&mir, OptLevel::Release, &cancel).unwrap();
     let id = function_id(&product, "dead_construction");
-    assert!(
-        evidence(&product, id)
-            .requirement
-            .calls
-            .iter()
-            .any(|edge| matches!(edge, CallRequirement::Construction(_)))
+    let demand = evidence(&product, id)
+        .requirement
+        .calls
+        .iter()
+        .find(|edge| matches!(edge, CallRequirement::Construction(_)))
+        .unwrap();
+    // A retained selection is an explicit promise to supply the table, even
+    // after the originating body no longer carries the call.
+    let mut retained = product.clone();
+    retained.update_evidence.selections.push(demand.clone());
+    let body = retained
+        .update_evidence
+        .bodies
+        .iter_mut()
+        .find(|body| body.requirement.origin == retained.functions[id.index()].identity)
+        .unwrap();
+    body.requirement.calls.retain(|call| call != demand);
+    let bytes = wire::encode(&retained, &cancel).unwrap();
+    let loaded =
+        VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap();
+    assert_eq!(
+        &loaded.program().update_evidence.selections,
+        slice::from_ref(demand)
     );
-    // Materialization is optional when the application is only a historical demand.
+    retained.modules[retained.root.index()].vtables.clear();
+    assert_eq!(
+        VerifiedCompactProgram::new(retained, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("compact update evidence"),
+    );
+    // A dead instruction's preoptimization edge alone grants no such promise.
     product.modules[product.root.index()].vtables.clear();
     let verified = VerifiedCompactProgram::new(product, &cancel).unwrap();
     assert!(

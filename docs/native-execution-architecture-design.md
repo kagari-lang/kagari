@@ -10954,6 +10954,39 @@ artifact check, image comparison, fixture format, structure, workspace
 formatting, workspace Clippy and diff checks passed. Full suites and
 platform matrices remain in CI.
 
+**Checkpoint 4, retained map pulls, 2026-12-18.** The
+[pair handoff](value-layout-design.md#layout-consistency-review-2026-12-17)
+exposed a projection defect. A generic pull erased `HashMapIter<K, Cell>`
+to Iterator and a later edit restored direct pulls. Staging the original
+stripped product by itself correctly lacked the additional table demands.
+Relowering against the installation did request the applied tables and
+both placements of the primitive Hash bridge. Compact emission could
+only find the new bodies' constructions. It lost the tables and the
+verifier correctly rejected the unselected generated bodies.
+
+The [compiler](../crates/kagari-compiler/src/source/program/boxing_evidence.rs)
+now records each remaining imported construction in the existing
+publication selections, preserving the first demand after declaration
+correspondence. This separates historical obligations from fixed body
+identity as required by the [installation comparison](#fixed-infrastructure-across-updates).
+Each [linked inventory](../crates/kagari-exec/src/updates/admission.rs)
+independently checks the root and nested declared applications. Compact
+requires the physical supplier, even if its importer no longer has a
+MakeInterface. The existing catalog checks the types, bounds and methods.
+The retained proof never authorizes a body or table by itself. The
+complete witness stays under the original budgets and wire commitment.
+Ordinary static dispatch still requests no boxed table.
+
+Six executable update cases, seven MIR evidence cases, six compiler
+cases and four SDK composition cases passed. They cover missing
+root and bound tables, duplicate and non-construction claims, stripped
+commitment and both update directions on VM and actual Cranelift.
+The reverse edit uses the original artifact's lowering options.
+Changing the optimization level also changed the fixed Core default
+body and correctly failed installation comparison. Fixture and image
+checks, structure, formatting, workspace Clippy and diff checks passed.
+Full suites remain in CI.
+
 **Reason for the initial protocol change.** The former inherent [Vec method](../library/std/std/collections/sequence/vec.kgr)
 returned `VecIter<T>`. A `for` over the same Vec obtained the interface
 declared by [Core](../library/core/core/iter.kgr). Even an explicit

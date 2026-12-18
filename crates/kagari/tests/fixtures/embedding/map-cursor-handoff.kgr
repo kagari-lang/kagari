@@ -1,0 +1,83 @@
+use core::hash::Hash;
+
+use std::collections::HashMap;
+
+struct Cell {
+    val value: i32
+}
+
+impl PartialEq for Cell {
+    fn eq(self, other: Self) -> bool {
+        self.value == other.value
+    }
+}
+
+impl Eq for Cell {}
+
+impl Hash for Cell {
+    fn hash(self) -> i64 {
+        self.value as i64
+    }
+}
+
+static var TRACE: i32 = 0;
+
+static var READ: Option<fn() ->(i32, i32, i32, i32)> = None;
+
+fn pull<I: Iterator>(cursor: I) -> Option<I::Item> {
+    TRACE += 1;
+    cursor.next()
+}
+
+fn pressure() -> i32 {
+    var sum = 0;
+    for i in 1..=32 {
+        val scratch = [i; 256];
+        sum += scratch[i];
+    }
+    sum
+}
+
+fn retain<K: Eq + Hash>(key: K, project: fn(K) -> i32) -> fn() -> i32 {
+    val table: HashMap<K, Cell> = HashMap::new();
+    table.insert(key, Cell { value: 7 });
+    val cursor = table.iter();
+    || {
+        val entry = pull(cursor);
+        if val Some(_) = pull(cursor) {
+            return -1;
+        }
+        table.clear();
+        if pressure() != 528 {
+            return -2;
+        }
+        match entry {
+            Some((k, v)) => 10 * project(k) + v.value,
+            None => -3
+        }
+    }
+}
+
+pub fn start() {
+    TRACE = 0;
+    val mixed = retain(3, |k| k);
+    val roots = retain(Cell { value: 5 }, |k| k.value);
+    READ = Some(
+        || {
+            val origin = 1;
+            (origin, mixed(), roots(), TRACE)
+        }
+    );
+}
+
+pub fn finish() ->(i32, i32, i32, i32) {
+    match READ {
+        Some(read) => read(),
+        None => (0, 0, 0, 0)
+    }
+}
+
+fn main() ->(i32, i32, i32, i32) {
+    start();
+    finish()
+}

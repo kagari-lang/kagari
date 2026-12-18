@@ -492,7 +492,9 @@ follow in execution order.
    verifies the actual direct calls. Eight lazy adapters retain their
    input cursors. Reductions expose the current position through a
    private iterable. Linked verification checks projected fields and
-   distinguishes existing views from fixed bound targets. Recheck
+   distinguishes existing views from fixed bound targets. Retained
+   construction proofs now survive removal of the last erasure site.
+   Both map pair shapes cross adoption and GC in both directions. Recheck
    surviving VL2 calls with inlining off, including `Option<(K, V)>` on
    HashMap pulls, then run paired acceptance and independent review.
 4. **P2c — VL3 temporary elimination.** Eliminate private cursors,

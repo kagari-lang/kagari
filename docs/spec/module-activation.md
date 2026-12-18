@@ -305,6 +305,11 @@ admissible new implementations for new types without changing old relationships.
 Prepared/source-free reload rejects missing current coverage rather than substituting
 an old specialization, inferring types or compiling source in Runtime. Candidate
 claims do not replace the installation's own history or executable verification.
+For example, a retained generic caller can still require a checked interface
+construction after a newer `pull` uses only direct calls. Staging against
+the installed demands can preserve that table independently of the new
+function bodies. A replacement built in isolation must supply the same
+coverage to be admitted.
 Cross-function optimization must not fold, inline or remove a replaceable call in a
 way that hides its required current-version selection from retained callers.
 

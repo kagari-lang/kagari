@@ -2,7 +2,10 @@
 use super::stripped::{build, change_instruction, engines, load, update};
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
 use kagari::engine::with_jit;
-use kagari::engine::{core_engine, source::SourceSession};
+use kagari::engine::{
+    core_engine,
+    source::{ArtifactOptions, SourceSession, export},
+};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
@@ -17,6 +20,7 @@ use kagari_runtime::{
     compact::{DriveStatus, DtoRoot, FutureRoot, Program, RuntimeLimits},
     error::RuntimeErrorKind,
 };
+use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
 use kagari_types::{
     language::binding,
@@ -178,6 +182,71 @@ fn assert_storage(
                     .unwrap(),
                 SUM,
                 "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn retained_map_cursors_cross_current_direct_and_erased_pulls_with_live_pairs() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/map-cursor-handoff.kgr");
+    type Read = (i32, i32, i32, i32);
+
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let uri = "memory:///map-cursor-handoff.kgr";
+    let original = session
+        .compile_source(SourceFile::new(uri, SOURCE))
+        .unwrap();
+    let direct = export(&original, Default::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    let changed = SOURCE
+        .replace("val origin = 1;", "val origin = 2;")
+        .replace(
+            "TRACE += 1;\n    cursor.next()",
+            "TRACE += 10; val view: Iterator<Item = I::Item> = cursor; val values = [view.next()]; values[0]",
+        );
+    let erased = build(&session, uri, &changed).to_bytes(&cancel).unwrap();
+    for (engine, jit) in engines(|| {
+        portable::installation(Default::default(), &cancel)
+            .unwrap()
+            .into_engine()
+    }) {
+        let program = engine
+            .link(load(&direct, &cancel), &cancel)
+            .unwrap()
+            .into_shared();
+        let start = program.bind::<(), ()>("start").unwrap();
+        let finish = program.bind::<(), DtoRoot<Read>>("finish").unwrap();
+        let mut actor = program.runtime(RuntimeLimits {
+            max_heap_bytes: 8192,
+            ..Default::default()
+        });
+        // The closure owns both cursors. Each current pull returns Some and then
+        // None. After clear, only the saved pair holds its key and value across
+        // scratch allocations that exceed the heap several times over.
+        for (erasing, expected) in [(true, (1, 37, 57, 40)), (false, (2, 37, 57, 4))] {
+            actor.call(start, ()).unwrap();
+            let staged = if erasing {
+                update(&program, &erased, &cancel).unwrap()
+            } else {
+                // The erased version added construction demands. Relower the
+                // direct body against those retained requirements.
+                session
+                    .prepare_update(&program, &original, &ArtifactOptions::default().lowering)
+                    .unwrap()
+            };
+            program.publish(staged).unwrap();
+            let before = actor.jit_entries();
+            let result = actor.call(finish, ()).unwrap();
+            assert_eq!(actor.jit_entries() > before, jit);
+            assert_eq!(
+                actor
+                    .decode_dto(&result, Default::default(), &cancel)
+                    .unwrap(),
+                expected
             );
         }
     }

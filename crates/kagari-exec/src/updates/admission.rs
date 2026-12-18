@@ -1,13 +1,14 @@
 //! Inventory reconciliation and local evidence validation, shared by extractors.
 mod semantic;
 use crate::{
-    exec_types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
+    call_contracts::construction::evidence::ConstructionSelection,
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, proofs::ProofCatalog},
     native_import::NativeImport,
     updates::{
         BodyClassification, BodyRecord, CallRequirement, CanonicalOperand, CurrentTarget,
         StaticInitializer, UpdateEvidence,
         limits::{Budget, MAX_APPLICATIONS, MAX_NESTED, UpdateError},
-        wire::UpdateEvidenceRecord,
+        wire::{UpdateEvidenceRecord, shape::LeafShape},
     },
 };
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
@@ -23,7 +24,8 @@ pub struct Inventory<'a> {
     pub bodies: &'a [ConcreteFunctionIdentity],
     pub targets: &'a [CurrentTarget],
     pub initializers: &'a [StaticInitializer],
-    pub selections: &'a [CallRequirement],
+    /// Checked MIR applications or physical supplier tables in delivered code.
+    pub constructions: &'a [&'a InterfaceTableApplication],
 }
 
 /// Reject omitted, duplicated and invented records, then charge the complete wire
@@ -80,11 +82,49 @@ pub fn validate_inventory_and_commit(
         || evidence.bodies.len() != inventory.bodies.len()
         || evidence.targets != inventory.targets
         || evidence.initializers != inventory.initializers
-        || evidence.selections != inventory.selections
     {
         return Err(UpdateError::InvalidEvidence);
     }
+    validate_selections(&evidence.selections, inventory, budget)?;
     UpdateEvidenceRecord::account(evidence, budget, commitment)
+}
+
+/// A candidate can carry an extra boxing demand independent of any surviving
+/// caller. Its proof cannot introduce a callable, a table or a nested table.
+fn validate_selections(
+    selections: &[CallRequirement],
+    inventory: &Inventory<'_>,
+    budget: &mut Budget<'_>,
+) -> Result<(), UpdateError> {
+    if selections.is_empty() {
+        return Ok(());
+    }
+    let mut supplied = HashSet::new();
+    for &application in inventory.constructions {
+        budget.visit()?;
+        application.check_leaf(budget)?;
+        supplied.insert(application);
+    }
+    let mut seen = HashSet::new();
+    for call in selections {
+        budget.visit()?;
+        let CallRequirement::Construction(root) = call else {
+            return Err(UpdateError::InvalidEvidence);
+        };
+        root.check_leaf(budget)?;
+        if !matches!(root.selection, ConstructionSelection::Declared { .. }) || !seen.insert(root) {
+            return Err(UpdateError::InvalidEvidence);
+        }
+        for witness in root.tree() {
+            budget.visit()?;
+            if let ConstructionSelection::Declared { implementation, .. } = &witness.selection
+                && !supplied.contains(implementation)
+            {
+                return Err(UpdateError::InvalidEvidence);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Validate signature scopes and every executable semantic call/witness using the

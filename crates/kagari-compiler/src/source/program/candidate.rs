@@ -89,6 +89,8 @@ pub(super) fn build(
     };
     let mut budget = Budget::new(Default::default(), &options.cancel).map_err(boxing_error)?;
     boxing_evidence::attach(&mut evidence, &boxing_proofs, &mut budget).map_err(boxing_error)?;
+    boxing_evidence::retain_constructions(&mut evidence, inputs.retained, &mut budget)
+        .map_err(boxing_error)?;
     evidence.source_manifest = Some(manifest);
     if let Some(notify) = before_optimization {
         let cancelled = |_| SourceProgramError::Lowering {

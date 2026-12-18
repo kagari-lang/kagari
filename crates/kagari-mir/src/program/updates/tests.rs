@@ -790,6 +790,49 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
     assert_eq!(implementation, &application);
     assert_eq!(operations, &[operation]);
     assert_eq!(constructions, &[construction]);
+    // Once the originating body disappears, a selection must still be backed
+    // by both the View application and the Read application of its bound.
+    let ConstructionSelection::Declared {
+        implementation: dependency,
+        ..
+    } = &constructions[0].selection
+    else {
+        unreachable!()
+    };
+    let check = |selections, applications: &[&InterfaceTableApplication]| {
+        admission::validate_inventory(
+            &UpdateEvidence {
+                selections,
+                ..Default::default()
+            },
+            &admission::Inventory {
+                sources: &[],
+                bodies: &[],
+                targets: &[],
+                initializers: &[],
+                constructions: applications,
+            },
+            &mut Budget::new(Limits::default(), &cancel).unwrap(),
+        )
+    };
+    let tables = [implementation, dependency];
+    let retained = &body.requirement.calls[0];
+    check(vec![retained.clone()], &tables).unwrap();
+    assert_eq!(
+        check(vec![retained.clone()], &tables[..1]),
+        Err(UpdateError::InvalidEvidence)
+    );
+    assert_eq!(
+        check(vec![retained.clone(); 2], &tables),
+        Err(UpdateError::InvalidEvidence)
+    );
+    assert_eq!(
+        check(
+            vec![CallRequirement::Layout(requirement.receiver.clone())],
+            &tables
+        ),
+        Err(UpdateError::InvalidEvidence)
+    );
     let catalog = ProofCatalog::new(
         module
             .abi

@@ -4,48 +4,48 @@ use crate::program::updates::context::Context;
 use kagari_base::cancellation::CancellationToken;
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
-    exec_types::{ConcreteFunctionIdentity, named::NamedContract},
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, named::NamedContract},
     ids::FunctionRef,
     updates::{
-        BodyClassification, BodyRecord, CallRequirement, CurrentTarget, StaticInitializer,
+        BodyClassification, BodyRecord, CurrentTarget, StaticInitializer,
         admission::Inventory,
         limits::{Budget, UpdateError},
     },
 };
 use std::collections::{HashMap, HashSet};
 
-pub(super) struct Index {
+pub(super) struct Index<'a> {
     pub sources: Vec<DefinitionId>,
     pub bodies: Vec<ConcreteFunctionIdentity>,
     pub targets: Vec<CurrentTarget>,
     pub initializers: Vec<StaticInitializer>,
-    pub selections: Vec<CallRequirement>,
+    constructions: Vec<&'a InterfaceTableApplication>,
 }
 
-impl Index {
+impl Index<'_> {
     pub fn borrowed(&self) -> Inventory<'_> {
         Inventory {
             sources: &self.sources,
             bodies: &self.bodies,
             targets: &self.targets,
             initializers: &self.initializers,
-            selections: &self.selections,
+            constructions: &self.constructions,
         }
     }
 }
 
-pub(super) fn collect(
-    modules: &[&MirModule],
+pub(super) fn collect<'a>(
+    modules: &[&'a MirModule],
     bodies: &[BodyRecord],
     cancel: &CancellationToken,
     budget: &mut Budget<'_>,
-) -> Result<Index, UpdateError> {
+) -> Result<Index<'a>, UpdateError> {
     let mut index = Index {
         sources: vec![],
         bodies: vec![],
         targets: vec![],
         initializers: vec![],
-        selections: vec![],
+        constructions: vec![],
     };
     let extraction = Context::new(modules, cancel, budget)?;
     let mut body_index = HashMap::new();
@@ -57,6 +57,10 @@ pub(super) fn collect(
     }
     let mut sources = HashSet::new();
     for (module_index, module) in modules.iter().enumerate() {
+        for application in &module.interface_instances {
+            budget.visit()?;
+            index.constructions.push(application);
+        }
         for declaration in &module.abi.named_declarations {
             budget.visit()?;
             if !matches!(declaration.contract, NamedContract::Alias(_))

@@ -1,15 +1,58 @@
-//! Preserve owner-checked table proofs on the body that demands their construction.
+//! Preserve checked table proofs for current bodies and retained constructions.
 
 use crate::source::lower::BoxingProofs;
 use kagari_exec::{
     call_contracts::construction::evidence::{ConstructionSelection, ConstructionWitness},
     exec_types::InterfaceTableApplication,
     updates::{
-        CallRequirement, UpdateEvidence,
+        CallRequirement, DemandEnvelope, UpdateEvidence,
         limits::{Budget, UpdateError},
     },
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    slice,
+};
+
+/// The last MakeInterface can disappear while a retained caller still needs
+/// the table. Keep its imported demand independent of the new body graph.
+/// Linked admission rechecks the entire witness against this candidate.
+pub(super) fn retain_constructions(
+    evidence: &mut UpdateEvidence,
+    retained: &DemandEnvelope,
+    budget: &mut Budget<'_>,
+) -> Result<(), UpdateError> {
+    let mut demands = HashSet::new();
+    for call in &retained.requirements {
+        budget.visit()?;
+        if let CallRequirement::Construction(witness) = call {
+            demands.insert(witness);
+        }
+    }
+    if demands.is_empty() {
+        return Ok(());
+    }
+    for call in evidence.preserved_calls() {
+        budget.visit()?;
+        if let CallRequirement::Construction(witness) = call {
+            demands.remove(witness);
+        }
+    }
+    // Preserve first-publication order even when two imported identities coalesce.
+    for call in &retained.requirements {
+        if demands.is_empty() {
+            break;
+        }
+        budget.visit()?;
+        if let CallRequirement::Construction(witness) = call
+            && demands.remove(witness)
+        {
+            budget.records(1)?;
+            evidence.selections.push(call.clone());
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn attach(
     evidence: &mut UpdateEvidence,
@@ -34,7 +77,7 @@ pub(super) fn attach(
             match call {
                 CallRequirement::Construction(witness) => {
                     carried.insert(witness.as_ref());
-                    collect_apps([witness.as_ref()], &mut apps, budget)?;
+                    collect_apps(slice::from_ref(witness.as_ref()), &mut apps, budget)?;
                 }
                 CallRequirement::Interface(call) => {
                     collect_apps(&call.constructions, &mut apps, budget)?;
@@ -55,7 +98,7 @@ pub(super) fn attach(
                 continue;
             }
             if let Some(proofs) = by_app.get(app) {
-                collect_apps(*proofs, &mut apps, budget)?;
+                collect_apps(proofs, &mut apps, budget)?;
                 for proof in *proofs {
                     budget.visit()?;
                     if carried.insert(proof) {
@@ -73,21 +116,14 @@ pub(super) fn attach(
 }
 
 pub(super) fn collect_apps<'a>(
-    witnesses: impl IntoIterator<Item = &'a ConstructionWitness>,
+    witnesses: &'a [ConstructionWitness],
     apps: &mut Vec<&'a InterfaceTableApplication>,
     budget: &mut Budget<'_>,
 ) -> Result<(), UpdateError> {
-    let mut pending: Vec<_> = witnesses.into_iter().collect();
-    while let Some(witness) = pending.pop() {
+    for witness in witnesses.iter().rev().flat_map(ConstructionWitness::tree) {
         budget.visit()?;
-        if let ConstructionSelection::Declared {
-            implementation,
-            constructions,
-            ..
-        } = &witness.selection
-        {
+        if let ConstructionSelection::Declared { implementation, .. } = &witness.selection {
             apps.push(implementation);
-            pending.extend(constructions);
         }
     }
     Ok(())

@@ -205,6 +205,16 @@ do not grant executable coverage. The runtime checks the receiver,
 retains the selected generation and preserves roots, trap order and
 cancellation.
 
+The [retained-demand inventory](module-activation.md#retained-demand-coverage-and-bounds)
+can also carry a construction after its last originating body disappears.
+Each independent selection must be a distinct declared construction.
+MIR checks the applied implementations against the module inventories.
+Compact requires the supplier's physical tables for the root and all
+declared bounds. An importer alias alone cannot satisfy that check.
+The witness is subject to the same linked proof and delivery commitment
+as a construction on a body. A preoptimization edge left by a dead
+instruction alone does not certify a physical table.
+
 Interface calls use a dedicated `CallTarget::InterfaceMethod` containing the
 trait owner's module slot, applied interface identity and declared method
 ordinal. IR and bytecode verification check the trait signature, physical

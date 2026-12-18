@@ -322,17 +322,10 @@ impl<'a> BoxingProofs<'a> {
             return Ok(Self(witnesses));
         }
         let mut work = Work::new(cancel);
-        let calls = evidence
-            .bodies
-            .iter()
-            .flat_map(|body| &body.requirement.calls)
-            .chain(evidence.sources.iter().flat_map(|source| &source.calls))
-            .chain(&evidence.selections);
-        for call in calls {
+        for call in evidence.preserved_calls() {
             check(cancel)?;
             if let CallRequirement::Construction(witness) = call {
-                let mut pending = vec![witness.as_ref()];
-                while let Some(witness) = pending.pop() {
+                for witness in witness.tree() {
                     work.charge(1)?;
                     if let ConstructionSelection::Declared {
                         implementation,
@@ -350,7 +343,6 @@ impl<'a> BoxingProofs<'a> {
                             "compact construction application identity or arguments",
                         )?;
                         witnesses.entry(implementation).or_default().push(witness);
-                        pending.extend(constructions);
                     }
                 }
             }

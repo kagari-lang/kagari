@@ -366,7 +366,7 @@ fn missing_unused_body_is_not_an_empty_certificate() {
         bodies: &bodies,
         targets: &old.targets,
         initializers: &old.initializers,
-        selections: &old.selections,
+        constructions: &[],
     };
     validate_inventory(&old, &inventory, &mut f.budget()).unwrap();
     let mut candidate = old.clone();

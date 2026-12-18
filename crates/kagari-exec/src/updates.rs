@@ -45,8 +45,21 @@ pub struct UpdateEvidence {
     pub bodies: Vec<BodyRecord>,
     pub initializers: Vec<StaticInitializer>,
     pub targets: Vec<CurrentTarget>,
-    /// Complete checked selection relationships, including otherwise unused ones.
+    /// Retained construction demands without a current source or body edge.
+    /// Each needs an independently inventoried table and a valid linked proof.
     pub selections: Vec<CallRequirement>,
+}
+
+impl UpdateEvidence {
+    /// Enumerate the complete preoptimization inventory, including selections
+    /// retained after the last body that needed them has disappeared.
+    pub fn preserved_calls(&self) -> impl Iterator<Item = &CallRequirement> {
+        self.bodies
+            .iter()
+            .flat_map(|body| &body.requirement.calls)
+            .chain(self.sources.iter().flat_map(|source| &source.calls))
+            .chain(&self.selections)
+    }
 }
 
 /// Authored executable provenance and local static initializer facts.

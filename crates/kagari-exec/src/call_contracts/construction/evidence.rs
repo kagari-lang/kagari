@@ -14,6 +14,7 @@ use kagari_types::ty::{
     substitution::{TypeSubstitution, TypeTransformError},
     validation::types_in_scope,
 };
+use std::{iter, slice};
 
 /// For `erase<T: Read>(x: T) -> Read`, receiver is T and interface is Read.
 /// Both types belong to the supplying caller's binder scope.
@@ -94,6 +95,25 @@ pub enum ConstructionSelection {
 }
 
 impl ConstructionWitness {
+    /// Visit this witness and all nested construction bounds. Keep one slice
+    /// per depth so consumers can charge each node before visiting children.
+    /// Siblings follow the stack order used for construction discovery.
+    pub fn tree(&self) -> impl Iterator<Item = &Self> {
+        let mut pending = vec![slice::from_ref(self)];
+        iter::from_fn(move || {
+            let (witness, siblings) = pending.pop()?.split_last()?;
+            if !siblings.is_empty() {
+                pending.push(siblings);
+            }
+            if let ConstructionSelection::Declared { constructions, .. } = &witness.selection
+                && !constructions.is_empty()
+            {
+                pending.push(constructions);
+            }
+            Some(witness)
+        })
+    }
+
     /// Bound the combined construction and method dependency tree before recursion.
     pub(crate) fn check_shape(
         &self,

@@ -718,6 +718,18 @@ followed by None, forced GC and both directions of a boxed/grouped
 handoff across adoption. Rank further carrier work by surviving boxes
 and cost. Do not widen the scalar array to address a root constraint.
 
+The [map cursor handoff](../crates/kagari/tests/fixtures/embedding/map-cursor-handoff.kgr)
+retains two closures over `HashMapIter<i32, Cell>` and
+`HashMapIter<Cell, Cell>`. After adoption each old closure calls the
+current generic pull twice, clears the table and allocates 32 KiB
+of scratch array elements under an 8 KiB heap quota before reading the saved
+pair. [Both engines](../crates/kagari/tests/compact_composition/enum_storage.rs)
+check Some then None, both key and value, the old closure generation
+and four current body effects on the direct-to-erased and reverse paths.
+This checks concrete and interface calls under one layout policy. The
+adjacent wide-transport case separately changes physical transport
+across publication.
+
 The [map quota check](../crates/kagari-stdlib/src/tests/execution/library_collections/hash_tables.rs)
 distinguishes construction from host publication. `Option<(i32, String)>`
 fits the three VM words. Its pull commits before a fallible DTO

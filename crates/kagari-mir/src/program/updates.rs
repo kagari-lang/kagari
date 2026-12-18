@@ -33,8 +33,7 @@ use kagari_exec::{
     exec_types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
     updates::{
         BodyClassification, BodyRecord, CallRequirement, CanonicalOperand, InitializerCode,
-        SourceRecord, StaticInitializer, UpdateEvidence,
-        admission::{self, Inventory},
+        SourceRecord, StaticInitializer, UpdateEvidence, admission,
         limits::{Budget, Limits, MAX_NESTED, UpdateError},
         wire::UpdateEvidenceRecord,
     },
@@ -181,14 +180,7 @@ pub(crate) fn verify(
 ) -> Result<(), UpdateError> {
     let mut budget = Budget::new(Limits::default(), cancel)?;
     let index = inventory::collect(modules, &evidence.bodies, cancel, &mut budget)?;
-    admission::validate_inventory(
-        evidence,
-        &Inventory {
-            bodies: &index.bodies,
-            ..index.borrowed()
-        },
-        &mut budget,
-    )?;
+    admission::validate_inventory(evidence, &index.borrowed(), &mut budget)?;
     let actual = extract(modules, evidence, cancel, &mut budget)?;
     let sources = evidence
         .sources

@@ -144,7 +144,7 @@ impl SplitHeaders {
                 bodies: &bodies,
                 targets: &self.evidence.targets,
                 initializers: &self.evidence.initializers,
-                selections: &self.evidence.selections,
+                constructions: &[],
             },
             &mut self.fixture.budget(),
         )

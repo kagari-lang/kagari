@@ -93,26 +93,15 @@ impl Links<'_> {
         let mut seen = HashSet::new();
         let mut required = HashSet::new();
         let evidence = self.mir.update_evidence();
-        let calls = evidence
-            .bodies
-            .iter()
-            .flat_map(|body| &body.requirement.calls)
-            .chain(evidence.sources.iter().flat_map(|source| &source.calls))
-            .chain(&evidence.selections);
-        for call in calls {
+        for call in evidence.preserved_calls() {
             check_cancel(cancel)?;
             if let CallRequirement::Construction(witness) = call {
-                let mut pending = vec![witness.as_ref()];
-                while let Some(witness) = pending.pop() {
+                for witness in witness.tree() {
                     check_cancel(cancel)?;
-                    if let ConstructionSelection::Declared {
-                        implementation,
-                        constructions,
-                        ..
-                    } = &witness.selection
+                    if let ConstructionSelection::Declared { implementation, .. } =
+                        &witness.selection
                     {
                         required.insert(implementation);
-                        pending.extend(constructions);
                     }
                 }
             }

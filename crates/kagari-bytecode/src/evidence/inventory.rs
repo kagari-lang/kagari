@@ -13,11 +13,11 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId},
 };
 use kagari_exec::{
-    call_contracts::construction::evidence::ConstructionSelection,
+    call_contracts::construction::evidence::{ConstructionSelection, ConstructionWitness},
     declarations::{TypeDefKind, callable::CallableImplementation, host::HostTypeOwnership},
     exec_types::{
-        ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, PublicItem, named::NamedContract,
-        proofs::ProofCatalog,
+        ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication,
+        PublicItem, named::NamedContract, proofs::ProofCatalog,
     },
     ids::FunctionRef,
     native_import::{NativeImport, callables::NativeCallableOrigin, foundation::FoundationNative},
@@ -36,6 +36,7 @@ pub(super) struct Index<'a> {
     executable_bodies: HashMap<&'a ConcreteFunctionIdentity, &'a CompactFunction>,
     pub(super) targets: Vec<CurrentTarget>,
     initializers: Vec<StaticInitializer>,
+    constructions: Vec<&'a InterfaceTableApplication>,
     pub(super) direct: HashSet<DefinitionId>,
     classifications: Vec<BodyClassification>,
 }
@@ -52,6 +53,7 @@ impl<'a> Index<'a> {
             executable_bodies: HashMap::new(),
             targets: Vec::new(),
             initializers: Vec::new(),
+            constructions: Vec::new(),
             direct: HashSet::new(),
             classifications: Vec::new(),
         };
@@ -59,6 +61,12 @@ impl<'a> Index<'a> {
         let mut statics = HashMap::new();
         for module in &graph.program.modules {
             check(cancel)?;
+            for table in &module.vtables {
+                budget.visit().map_err(update_error)?;
+                if table.application.key.module() == &module.identity {
+                    index.constructions.push(&table.application);
+                }
+            }
             for record in &module.contract.named_declarations {
                 budget.visit().map_err(update_error)?;
                 if !matches!(record.contract, NamedContract::Alias(_))
@@ -186,7 +194,7 @@ impl<'a> Index<'a> {
             bodies: &self.bodies,
             targets: &self.targets,
             initializers: &self.initializers,
-            selections: &[],
+            constructions: &self.constructions,
         }
     }
 
@@ -411,6 +419,16 @@ pub(super) fn validate_references<'a>(
             budget,
         )?;
     }
+    graph.references(&evidence.selections, root, cancel)?;
+    for call in &evidence.selections {
+        budget.visit().map_err(update_error)?;
+        let CallRequirement::Construction(witness) = call else {
+            return Err(VerifyError::InvalidProduct(
+                "unsupported retained selection",
+            ));
+        };
+        validate_construction(graph, witness, &checks)?;
+    }
     graph.references(&evidence.initializers, root, cancel)?;
     graph.references(&evidence.targets, root, cancel)
 }
@@ -483,24 +501,12 @@ fn validate_executable_targets(
         }
     }
     if !pending_helpers.is_empty() {
-        let preserved = evidence
-            .bodies
-            .iter()
-            .flat_map(|body| &body.requirement.calls)
-            .chain(evidence.sources.iter().flat_map(|source| &source.calls))
-            .chain(&evidence.selections);
-        for call in preserved {
+        for call in evidence.preserved_calls() {
             budget.visit().map_err(update_error)?;
             if let CallRequirement::Construction(witness) = call {
-                let mut pending = vec![witness.as_ref()];
-                while let Some(witness) = pending.pop() {
+                for witness in witness.tree() {
                     budget.visit().map_err(update_error)?;
-                    if let ConstructionSelection::Declared {
-                        operations,
-                        constructions,
-                        ..
-                    } = &witness.selection
-                    {
+                    if let ConstructionSelection::Declared { operations, .. } = &witness.selection {
                         for operation in operations {
                             budget.visit().map_err(update_error)?;
                             if operation.origin == NativeCallableOrigin::ProtocolAdapter {
@@ -509,7 +515,6 @@ fn validate_executable_targets(
                                 pending_helpers.remove(&operation.instance);
                             }
                         }
-                        pending.extend(constructions);
                     }
                 }
             }
@@ -680,29 +685,7 @@ fn validate_preserved_calls(
                 interfaces::call_trait(graph, owner, call)?;
             }
             CallRequirement::Construction(witness) => {
-                let ConstructionSelection::Declared { implementation, .. } = &witness.selection
-                else {
-                    return Err(VerifyError::InvalidProduct(
-                        "unsupported compact construction selection",
-                    ));
-                };
-                let supplier = graph.owner(implementation.key.module())?;
-                let abi = interfaces::applied_abi(
-                    graph,
-                    supplier,
-                    implementation,
-                    checks.catalog,
-                    checks.cancel,
-                )?;
-                require(
-                    witness.requirement
-                        == interfaces::construction(implementation, &abi.receiver, &abi.interface)?
-                            .requirement,
-                    "compact construction differs from its checked table",
-                )?;
-                // A historical construction needs a checked application, not
-                // a materialized vtable. Executable MakeInterface still indexes
-                // independently verified vtables.
+                validate_construction(graph, witness, checks)?;
             }
             CallRequirement::Operation(_) | CallRequirement::Unknown(_) => {
                 return Err(VerifyError::InvalidProduct(
@@ -712,4 +695,29 @@ fn validate_preserved_calls(
         }
     }
     Ok(())
+}
+
+fn validate_construction(
+    graph: &Graph<'_>,
+    witness: &ConstructionWitness,
+    checks: &PreservedCallChecks<'_, '_>,
+) -> Result<(), VerifyError> {
+    let ConstructionSelection::Declared { implementation, .. } = &witness.selection else {
+        return Err(VerifyError::InvalidProduct(
+            "unsupported compact construction selection",
+        ));
+    };
+    let supplier = graph.owner(implementation.key.module())?;
+    let abi = interfaces::applied_abi(
+        graph,
+        supplier,
+        implementation,
+        checks.catalog,
+        checks.cancel,
+    )?;
+    require(
+        witness.requirement
+            == interfaces::construction(implementation, &abi.receiver, &abi.interface)?.requirement,
+        "compact construction differs from its checked table",
+    )
 }
