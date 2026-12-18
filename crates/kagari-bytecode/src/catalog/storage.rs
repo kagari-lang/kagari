@@ -14,14 +14,11 @@ use kagari_exec::{
     ids::FunctionRef,
     layout::{
         EnumLayout, StructLayout,
-        definition::{FieldProof, enum_matches, struct_matches},
+        definition::{FieldProof, application_bounds_hold, enum_matches, struct_matches},
     },
     statics::{StaticDescriptor, validate_access},
 };
-use kagari_types::{
-    ty::{Ty, substitution::TypeSubstitution},
-    visibility::Visibility,
-};
+use kagari_types::{ty::Ty, visibility::Visibility};
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct Storage<'a> {
@@ -179,18 +176,11 @@ pub(super) fn verify_applied_layouts(
                 },
             )?,
         }
-        let substitution = TypeSubstitution::for_owner(id, arguments);
-        for bound in substitution
-            .apply_bounds(&declaration.bounds, cancel)
-            .map_err(type_error)?
-        {
-            require(
-                catalog
-                    .constraints_hold(&bound.ty, &bound.constraints, &[], cancel)
-                    .map_err(type_error)?,
-                "layout application bounds",
-            )?;
-        }
+        require(
+            application_bounds_hold(id, arguments, declaration, catalog, cancel)
+                .map_err(type_error)?,
+            "layout application bounds",
+        )?;
     }
     Ok(())
 }

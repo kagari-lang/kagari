@@ -24,6 +24,35 @@ fn arguments_match(ty: &TypeDef, arguments: &[Ty]) -> bool {
                 .all(|(argument, parameter)| argument == &parameter.as_type()))
 }
 
+/// Prove all declared bounds of a closed aggregate in its using module.
+/// A cold declaration template keeps only its own parameter identities.
+/// Resolving a member projection alone does not prove unrelated bounds.
+pub fn application_bounds_hold(
+    owner: &DefinitionId,
+    arguments: &[Ty],
+    ty: &TypeDef,
+    catalog: &ProofCatalog<'_>,
+    cancel: &CancellationToken,
+) -> Result<bool, TypeTransformError> {
+    cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+    if ty.generic_params.len() != arguments.len() {
+        return Ok(false);
+    }
+    if !arguments.iter().all(Ty::is_concrete) {
+        return Ok(arguments_match(ty, arguments));
+    }
+    if ty.bounds.is_empty() {
+        return Ok(true);
+    }
+    let substitution = TypeSubstitution::for_owner(owner, arguments);
+    for bound in substitution.apply_bounds(&ty.bounds, cancel)? {
+        if !catalog.constraints_hold(&bound.ty, &bound.constraints, &[], cancel)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn member_matches(
     member: &DefinitionId,
     owner: &DefinitionId,

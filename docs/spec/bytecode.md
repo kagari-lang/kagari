@@ -248,7 +248,10 @@ template can still contain a projection. Linked verification checks
 every closed field and variant payload against its exact normalized
 type in the admitted dependency scope. Examples include `C::Iter` and
 a callback of type `fn(I::Item) -> bool`. This applies to owned and
-imported instances even when no instruction reads the member. Only
+imported instances even when no instruction reads the member. For each
+closed layout, prove every bound on the declaration independently of
+which projections occur. Validate nested interface values in the layout
+arguments, including parameters unused by fields or variants. Only
 closed layouts can supply executable operands.
 The VM checks the actual receiver's retained layout before slot access. Reflection
 resolves names explicitly from this metadata and shares the checked write path.

@@ -8,16 +8,26 @@ impl Family for Tag {
     type Item = i32;
 }
 
+impl Family for bool {
+    type Item = i32;
+}
+
+pub trait Marker {}
+
+impl Marker for Tag {}
+
 pub struct Envelope<F: Family> {
     val accept: fn(F::Item) -> bool
 }
 
-pub enum Delivery<F: Family> {
+pub enum Delivery<F: Family + Marker, Source> {
     Value(F::Item),
     Missing
 }
 
-pub fn forward(input: Delivery<Tag>) -> Delivery<Tag> {
+pub fn forward(input: Delivery<Tag, Iterable<Item = i32, Iter = Iterator<Item = i32>>>) -> Delivery<
+    Tag, Iterable<Item = i32, Iter = Iterator<Item = i32>>
+> {
     input
 }
 

@@ -2,7 +2,7 @@ use crate::tests::common;
 use crate::tests::common::lower_root;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::ConstantOperand,
+    program::{CompactProgram, ConstantOperand},
     verify::{VerifiedCompactProgram, VerifyError},
     word::{Opcode, Operands, encode},
 };
@@ -21,7 +21,7 @@ use kagari_mir::{
     function::{BasicBlock, MirModule, MirTemp},
     ids::{BlockId, InstanceId, LocalId, TempId},
     instruction::{CallTarget, Instruction, MirValue, Terminator},
-    program::{ProgramErrorKind, verify_program as verify_mir_program},
+    program::{ProgramErrorKind, records::MirProgram, verify_program as verify_mir_program},
     verify::{MirVerificationErrorKind as Error, verify_mir},
 };
 use kagari_types::{
@@ -368,6 +368,74 @@ fn reject(module: MirModule) -> Error {
     common::verify_edited(module).unwrap_err().kind
 }
 
+fn concrete_delivery(layout: &EnumLayout) -> bool {
+    layout.declaration.name() == Some("Delivery") && layout.arguments.iter().all(Ty::is_concrete)
+}
+
+fn check_unread_delivery_arguments(
+    mir: &MirProgram,
+    compact: &CompactProgram,
+    cancel: &CancellationToken,
+) {
+    let extra_application = |edit: fn(&mut EnumLayout)| {
+        let mut forged = mir.clone();
+        let root = forged
+            .modules
+            .iter_mut()
+            .find(|module| module.identity == forged.root)
+            .unwrap();
+        let mut extra = root
+            .enumerations
+            .iter()
+            .find(|layout| concrete_delivery(layout))
+            .unwrap()
+            .clone();
+        let declaration = extra.declaration.clone();
+        edit(&mut extra);
+        root.enumerations.push(extra.clone());
+        common::verify_edited(root.clone()).unwrap();
+        let mut forged_compact = compact.clone();
+        forged_compact.modules[forged_compact.root.index()]
+            .enumerations
+            .push(extra);
+        (
+            declaration,
+            verify_mir_program(forged, cancel)
+                .err()
+                .map(|error| error.kind),
+            VerifiedCompactProgram::new(forged_compact, cancel).err(),
+        )
+    };
+    // bool has the same Family::Item as Tag. Its missing Marker bound
+    // must invalidate an unused application even though its payload fits.
+    let (id, mir_error, compact_error) = extra_application(|extra| {
+        extra.arguments[0] = Ty::builtin(BuiltinType::Bool);
+    });
+    assert!(matches!(mir_error, Some(ProgramErrorKind::EnumContract(found)) if found == id));
+    assert_eq!(
+        compact_error,
+        Some(VerifyError::InvalidProduct("layout application bounds"))
+    );
+
+    // Source is a phantom argument. A missing cursor cannot hide in it.
+    let (_, mir_error, compact_error) = extra_application(|extra| {
+        let TyKind::Trait(mut view) = extra.arguments[1].clone().into_kind() else {
+            panic!("expected an applied iterable");
+        };
+        view.associated_types
+            .retain(|key, _| key.name() != Some("Iter"));
+        extra.arguments[1] = Ty::interface(view);
+    });
+    assert!(
+        matches!(mir_error, Some(ProgramErrorKind::InvalidGraph)),
+        "unexpected linked errors {mir_error:?} / {compact_error:?}"
+    );
+    assert_eq!(
+        compact_error,
+        Some(VerifyError::InvalidProduct("linked type proofs"))
+    );
+}
+
 #[test]
 fn linked_layouts_prove_unread_projected_fields_and_payloads() {
     let source = include_str!("../../tests/fixtures/projected-layout.kgr");
@@ -377,13 +445,12 @@ fn linked_layouts_prove_unread_projected_fields_and_payloads() {
         .into_parts()
         .program;
     let mut mir = mir.into_unverified();
+    check_unread_delivery_arguments(&mir, &compact, &cancel);
+
     let forge_payload = |layouts: &mut [EnumLayout]| {
         let layout = layouts
             .iter_mut()
-            .find(|layout| {
-                layout.declaration.name() == Some("Delivery")
-                    && layout.arguments.iter().all(Ty::is_concrete)
-            })
+            .find(|layout| concrete_delivery(layout))
             .unwrap();
         let payload = &mut layout.variants[0].payload;
         assert_eq!(payload, &[Ty::builtin(BuiltinType::I32)]);

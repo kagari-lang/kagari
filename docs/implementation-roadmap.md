@@ -504,7 +504,9 @@ follow in execution order.
    and 1.002 JIT. Concrete chains drop all observed interface helpers.
    Generic opening of an already erased List still publishes an extra
    frame. Deep projections, distinct module growth and managed map
-   results remain visible in the measurements.
+   results remain visible in the measurements. Independent review
+   closed two gaps in unread layout application checks. Projected
+   parents and partial output constraints remain under review.
 4. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)

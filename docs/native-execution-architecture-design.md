@@ -10735,7 +10735,7 @@ scorecards remain open.
 
 ##### NA05-C Concrete iterator types through adapters
 
-**Route B public protocol approved, 2026-12-17. P2b local acceptance, 2026-12-18.**
+**Route B public protocol approved, 2026-12-17. P2b in independent review.**
 Preserve the concrete cursor until an explicit dynamic boundary. Keep
 [MC01](compiler-mir-architecture-design.md)'s ordinary interface slots,
 concrete instance collection and independent executable validation.
@@ -11069,6 +11069,28 @@ Bag and array cursors on both engines after removing sources, with
 separate KBC dependencies and with KAPP. Standard images, fixtures,
 structure, formatting, workspace Clippy and diff checks passed. Full
 suites and platform coverage remain in CI.
+
+**Audit, layout applications.** An unused
+[Delivery](../crates/kagari-compiler/tests/fixtures/projected-layout.kgr)
+with the right i32 payload but a missing Marker passed MIR. A missing
+Iter inside the unused second argument passed both verifiers. Proving
+Family::Item covers neither obligation. Both linked inventories now
+apply the [declaration bounds](../crates/kagari-exec/src/layout/definition.rs)
+in the using scope and check every nested layout argument as a value
+type. Keep static bounds separate. The strengthened negative control
+checks the intended failures after local acceptance. Five compiler,
+six executable, three MIR and three stripped composition cases passed,
+as did fixture and image checks, structure, formatting, workspace
+Clippy and diff checks. Workspace tests remain in CI.
+
+The review also found ancestry cases in the same protocol. In
+`kg build`, a parent `Iterable<Item = C::Item, Iter = C::Iter>` of
+`Source<C: Iterable>` can leave a closed method unbound during MIR
+lowering. A public alias of `Source<[i32]>` can fail with InvalidGraph.
+Two static paths to Iterable with compatible refinements disagree on
+`iter` lookup (E0112), and binding only a concrete Iter can fail its
+sibling bound (E0208). Resolve these at the existing proof and lookup
+owners before closing the review.
 
 **Route B measurements, 2026-12-18.** Compare `05ab77d82` and
 `0590ab7f5` with the R4 procedure above. Apple M1 Max arm64 (ten

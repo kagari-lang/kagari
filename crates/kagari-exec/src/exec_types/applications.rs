@@ -261,26 +261,14 @@ where
     F: Fn(&DefinitionId) -> Option<&'declaration TraitDef>,
     G: Fn(&DefinitionId) -> Option<(TypeDefKind, usize)>,
 {
-    dynamic::validate(
-        structures
-            .iter()
-            .flat_map(|layout| layout.fields.iter().map(|field| &field.ty))
-            .chain(
-                enumerations
-                    .iter()
-                    .flat_map(|layout| layout.variants.iter().flat_map(|variant| &variant.payload)),
-            ),
-        &|id| validator.trait_declaration(id),
-        validator.proofs,
-        cancel,
-    )?;
+    // Layout arguments are nested value types even when no member stores them.
     for layout in structures {
-        validator.types(&layout.arguments)?;
-        validator.types(layout.fields.iter().map(|field| &field.ty))?;
+        let fields = layout.fields.iter().map(|field| &field.ty);
+        validate_types(validator, layout.arguments.iter().chain(fields), cancel)?;
     }
     for layout in enumerations {
-        validator.types(&layout.arguments)?;
-        validator.types(layout.variants.iter().flat_map(|variant| &variant.payload))?;
+        let payloads = layout.variants.iter().flat_map(|variant| &variant.payload);
+        validate_types(validator, layout.arguments.iter().chain(payloads), cancel)?;
     }
     Ok(())
 }

@@ -16,11 +16,11 @@ use kagari_exec::{
         },
         proofs::ProofCatalog,
     },
-    layout::definition::{FieldProof, enum_matches, struct_matches},
+    layout::definition::{FieldProof, application_bounds_hold, enum_matches, struct_matches},
 };
-use kagari_types::ty::{TyKind, substitution::TypeTransformError};
+use kagari_types::ty::{Ty, TyKind, substitution::TypeTransformError};
 
-/// Discharge local and imported layout projections in the using module's scope.
+/// Discharge local and imported layout bounds and projections in the using scope.
 pub(super) fn verify_members<'a>(
     module: &MirModule,
     catalog: &ProofCatalog<'_>,
@@ -28,22 +28,31 @@ pub(super) fn verify_members<'a>(
     definition: impl Fn(&DefinitionId) -> Option<&'a TypeDef>,
 ) -> Result<(), ProgramErrorKind> {
     let proof = FieldProof::Linked(catalog);
+    let resolve = |id: &DefinitionId, arguments: &[Ty]| {
+        let ty = definition(id).ok_or(TypeTransformError::InvalidContract)?;
+        if !application_bounds_hold(id, arguments, ty, catalog, cancel)? {
+            return Err(TypeTransformError::InvalidContract);
+        }
+        Ok(ty)
+    };
     let check =
         |result, id: &DefinitionId, mismatch: fn(DefinitionId) -> ProgramErrorKind| match result {
-            Some(Ok(true)) => Ok(()),
-            Some(Err(TypeTransformError::Cancelled)) => Err(ProgramErrorKind::Cancelled),
+            Ok(true) => Ok(()),
+            Err(TypeTransformError::Cancelled) => Err(ProgramErrorKind::Cancelled),
             _ => Err(mismatch(id.clone())),
         };
     for layout in &module.structures {
         check(
-            definition(&layout.declaration).map(|ty| struct_matches(layout, ty, proof, cancel)),
+            resolve(&layout.declaration, &layout.arguments)
+                .and_then(|ty| struct_matches(layout, ty, proof, cancel)),
             &layout.declaration,
             ProgramErrorKind::StructContract,
         )?;
     }
     for layout in &module.enumerations {
         check(
-            definition(&layout.declaration).map(|ty| enum_matches(layout, ty, proof, cancel)),
+            resolve(&layout.declaration, &layout.arguments)
+                .and_then(|ty| enum_matches(layout, ty, proof, cancel)),
             &layout.declaration,
             ProgramErrorKind::EnumContract,
         )?;
