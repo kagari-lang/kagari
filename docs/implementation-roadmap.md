@@ -499,8 +499,12 @@ follow in execution order.
    on applied views now call their slot directly. Linked proofs prune
    unrelated traits before walking nested cursors. Generic fields,
    enum payloads and calls now carry `C::Iter` with the caller's
-   equalities. Recheck paired acceptance on rebuilt products and
-   review the complete migration independently.
+   equalities. The 14-case quick screen took 81.93 s and the paired
+   screen took 496.26 s including controls. Route B / R4 was 1.003 VM
+   and 1.002 JIT. Concrete chains drop all observed interface helpers.
+   Generic opening of an already erased List still publishes an extra
+   frame. Deep projections, distinct module growth and managed map
+   results remain visible in the measurements.
 4. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
@@ -3398,8 +3402,9 @@ budget. The [canonical VM layout](value-layout-design.md#canonical-vm-frame-layo
 has its own component positions and root map for each application.
 Preserve the [target architecture](value-layout-design.md#target-architecture)
 and [layout acceptance criteria](value-layout-design.md#layout-acceptance-criteria).
-Revisit the remaining RangeCursor results under [Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
-before attributing interface calls or boxes to layout.
+[Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
+separates the [remaining cursor costs](value-layout-design.md#vl4-full-width-fields-and-managed-returns-2026-12-17)
+from the [managed tuple fallback](value-layout-design.md#layout-consistency-review-2026-12-17).
 
 **Active since 2026-12-16.** The [value layout design](value-layout-design.md)
 replaces the deferred enum proposal and owns VL1–VL4 for existing enums

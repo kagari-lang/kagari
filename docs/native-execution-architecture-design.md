@@ -6498,7 +6498,7 @@ retained entry costs, platform checks and final scorecard remain open.
 | [Tiered JIT](#na05-p0-tiered-jit-publication) | Incremental publication and bounded scheduling implemented. Measured queue pressure, executable mappings and mixed execution separately. |
 | [NA05-A](#na05-a-nonallocating-enum-construction) | Isolated Host eligibility and added linked enum execution. Track the boxed control and JSON build sensitivity under E. |
 | [NA05-B](#na05-b-mir-value-and-loop-simplification) | Pruned proven dead edges before promotion. Added scalar reuse, comparison normalization, return reconstruction and loop controls. |
-| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). [P0](#na05-p0-mid-end-ssa-and-specialization-consolidation) includes typed VM frames, one shared native graph and two calling conventions. Run [P0-R](#na05-c-post-consolidation-performance-repair) before [Route B](#na05-c-concrete-iterator-types-through-adapters). |
+| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). [P0](#na05-p0-mid-end-ssa-and-specialization-consolidation) includes typed VM frames, one shared native graph and two calling conventions. [P0-R](#na05-c-post-consolidation-performance-repair) and [Route B](#na05-c-concrete-iterator-types-through-adapters) completed the repair and protocol checkpoints. |
 | [NA05-D](#na05-d-guarded-vm-inlining) | Retired at P0-4 under Option A+. |
 | [NA05-E](#na05-e-workload-and-regression-acceptance) | Ran the checked screen. Adopted hash hit changes, retained string materialization and rejected the loop-only division filter. |
 
@@ -6550,7 +6550,9 @@ concurrent builds or tracing. Keep historical Windows results separate.
    The 2026-12-17 checked arm64 run removed all 60,162 DeltaBlue
    interface calls and all 60,160 tuples. Both expansion controls off
    still preserve 50,003 user calls in the game while retiring its
-   private iterator. The polled and offline paths retain the protocol.
+   private iterator. The polling
+   path now retains displaced call polls. Async and offline AOT retain
+   ordinary protocol execution.
 5. **P1 — [VL2](value-layout-design.md#vl2-small-groups-through-real-calls).**
    Start with a wide Option across an ordinary and a generic call.
    Require zero wrapper growth without inlining, independent decoding,
@@ -6590,19 +6592,15 @@ concurrent builds or tracing. Keep historical Windows results separate.
    bounded comparison after integration. Stop before changing iterator
    protocols.
 9. **P2b — [Iterator Route B](#na05-c-concrete-iterator-types-through-adapters) and W2.**
-   P0-2 covers the former P2a layout work. Before cutover record current
-   RangeCursor and collection costs, generic instances, words and KBC size.
-   Migrate `Iterable::Iter`, dynamic boundaries, typed adapters and W2
-   direct-call recognition together. Replace the old [loop matcher](../crates/kagari-bytecode/src/verify/iteration.rs)
-   only when the general path matches its work and semantics. Preserve
-   [installed Core identity checks](../crates/kagari-runtime/src/code/fixed/ranges.rs)
-   while any optimization assumes the implementation of `next`.
-   Recheck VL2 without inlining on `HashMapIter.next` returning
-   `Option<(K, V)>`. Distinguish simultaneous tuple roots from exclusive
-   [variant payloads](value-layout-design.md#layout-consistency-review-2026-12-17).
-   Measure indirect callbacks on `filter`/`map` chains before widening
-   budgets or specializing folds. Resolve any `max_generic_instances`
-   blocker at its owner without raising policy limits implicitly.
+   P0-2 covers the former P2a layout work. Concrete pulls now survive
+   loops, adapters, terminal delegation and ordinary calls. The
+   [loop planner](../crates/kagari-bytecode/src/verify/iteration.rs)
+   recognizes only verified direct pairs with [installed Core evidence](../crates/kagari-runtime/src/code/fixed/ranges.rs).
+   Keep it until general lowering matches both work and semantics.
+   The [VL2 check](value-layout-design.md#layout-consistency-review-2026-12-17)
+   found two managed objects per successful map pull on JIT and zero
+   on VM. The measured chains fit the unchanged compiler limits. Keep
+   the dynamic opening, proof walk and code growth costs visible.
 10. **P2c — [VL3 temporary elimination](value-layout-design.md#delivery-sequence).**
    Eliminate private cursors, adapters and temporary aggregates after
    Route B. Keep an escaping and a genuinely dynamic control. Preserve
@@ -10737,7 +10735,7 @@ scorecards remain open.
 
 ##### NA05-C Concrete iterator types through adapters
 
-**Route B public protocol approved, 2026-12-17. P2b active.**
+**Route B public protocol approved, 2026-12-17. P2b local acceptance, 2026-12-18.**
 Preserve the concrete cursor until an explicit dynamic boundary. Keep
 [MC01](compiler-mir-architecture-design.md)'s ordinary interface slots,
 concrete instance collection and independent executable validation.
@@ -11072,6 +11070,170 @@ separate KBC dependencies and with KAPP. Standard images, fixtures,
 structure, formatting, workspace Clippy and diff checks passed. Full
 suites and platform coverage remain in CI.
 
+**Route B measurements, 2026-12-18.** Compare `05ab77d82` and
+`0590ab7f5` with the R4 procedure above. Apple M1 Max arm64 (ten
+logical cores, 32 GiB), macOS 26.6.2, Rust 1.100.0, Cranelift 0.137.1,
+locked release, default Cargo parallelism, checked integers, warm file
+cache, fresh processes and serial runs. Use the diagnostic worker only
+for attribution. Separate source preparation, verification, JIT link
+and execution. Of 27 controls, nine matched checkpoint 3 byte for
+byte. Reuse their unexpanded, VM and original-PC observations. Rerun
+all 18 affected by the Std edit. All 27 matched checkpoint 5 on the
+final build. R4 could not export the erased scalar-key map.
+
+| Input | Named generic bodies | Compact words | Stripped bytes | VM interface / closure calls | JIT interface helpers / objects |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Range | 5 | 171 | 8,284 | 0 / 0 | 0 / 0 |
+| Vec | 7 | 1,688 | 20,491 | 0 / 0 | 0 / 14 |
+| Generic Vec | 8 | 1,692 | 20,718 | 0 / 0 | 0 / 14 |
+| Array | 2 | 86 | 8,111 | 0 / 0 | 0 / 1 |
+| Standalone Iterator | 3 | 171 | 24,884 | 0 / 0 | 0 / 1 |
+| Explicit Iterator over Vec | 13 | 1,779 | 21,660 | 1,001 / 0 | 0 / 16 |
+| Alternating List | 45 | 2,470 | 28,291 | 5,012 / 0 | 1,002 / 3,011 |
+| Depth 1 | 14 | 1,778 | 37,947 | 0 / 2,000 | 0 / 20 |
+| Depth 2 | 18 | 1,851 | 38,662 | 0 / 4,000 | 0 / 24 |
+| Depth 4 | 26 | 1,997 | 39,981 | 0 / 8,000 | 0 / 32 |
+| Depth 8 | 42 | 2,289 | 42,635 | 0 / 16,000 | 0 / 48 |
+
+**Surviving work.** With expansion disabled, inspect the same
+`CheckedModule::lower` result via `render_mir` and stripped export.
+Match the bytes, read the Compact targets, then use the [JIT dump](../benchmarks/README.md#inspect-jit-code)
+and relocated arm64 BL targets resolved against the image's perf map.
+The generic Vec sum has two MIR Script calls, a test and a payload.
+Compact PCs 2 and 5 select the Vec opener and VecIter pull at 84 and
+85. The 744-byte native loop body calls the corresponding framed and
+leaf entries at +0xd4 and +0xfc. No interface conversion or dispatch.
+There are 6,030 private transfers for the entire run, including Vec
+construction, and one outer entry. Normal expansion leaves 2,013.
+The plain integer hand loop has no calls or allocations.
+
+The same check follows Sum → Map → Filter → VecIter through real
+private calls. At eight pairs of stages, 16,016 interface helpers
+and 17 conversions disappear. The inner loop still checks 17,017
+variants and extracts 17,000 payloads. Struct reads move from 47,048
+to 47,049. Staging the direct arguments also raises MoveToOutRef
+from 8,108 to 25,125. Total original PC visits increase 5.4% from
+315,557 to 332,557. With expansion off, 38,064 private transfers, one outer
+entry and zero interface or closure helpers remain. The VM still calls
+all 16,000 callbacks. Comparing 32, 1,000 and 2,000 items to plain
+Vec on the VM and the unexpanded JIT adds a constant five objects
+at depth one and 33 at depth eight. These are the current wrapper,
+adapters and closures. The R4 increments were six and 48. At an
+8,100-byte quota, depth eight visits 60 roots over two collections
+against 32 before. The last live requested bytes remain 2,120.
+The larger set of reference slots did not disappear with erasure.
+
+Choose one of two capturing callbacks `x + bias` and `x - bias` by
+the input sign, with bias equal to length modulo 31. At ±1,000 they
+give 507,500 and 491,500. Compact executes 1,000 closure calls. The
+Map body in native code calls VecIter directly and selects between
+two checked leaf targets at the callback PC. This is a closed target
+set. For a second control, index an array of 12 such closures by
+length modulo 12 and add the index in the corresponding callback.
+Lengths 1,000 and 1,001 return 511,500 and 514,514. The projected
+Map at PC 13 now uses ClosureDispatch followed by a CLIF indirect
+call. VecIter remains a direct leaf. The 8,034 private transfers,
+one outer entry and zero closure helpers at 1,000 with expansion
+off include an indirect callback per item.
+
+Alternate Vec and a delegating List over [1, 2, 3] for 1,000 sums followed by
+`list_content_equal`. Both versions check 6,000 and preserve all
+5,012 interface calls on VM and 1,002 actual JIT helpers. A known
+explicit Iterator on Vec needs a conversion and 1,001 logical pulls
+but no JIT interface helper.
+
+The [revision pair](../benchmarks/examples/runtime_storage/revisions.kgr)
+retains 1,001 variant tests and 11,018 conditional branches for the
+iterator over 1,000 elements. VM allocations fall from 16 to 15,
+against 14 for growth alone. [vec_iter and vec_each](../benchmarks/suites/matched/micro_ops/abstraction.kgr)
+both return 4,500. The latter preserves 1,000 callbacks. Both drop
+125 direct calls over 125 traversals. See [W2](native-runtime-workloads-plan.md#w2-route-b-integration)
+for private and escaping loops and [the layout review](value-layout-design.md#layout-consistency-review-2026-12-17)
+for managed pair results.
+
+**Growth.** Depth counts one Filter and one Map. R4 emitted 41
+generic bodies independent of depth. Its KBC grew from 40,978 to
+41,782 bytes, verification from 26 to 27 ms and native text from
+95,904 to 113,652 bytes. On the typed path, lower the same checked
+module with smaller `max_generic_instances` and `max_type_depth`
+values to find the minimum passing limits. One lower gives E0503 or
+an implementation search depth error respectively. This measures the
+compiler's actual aggregate debit and required depth for nested
+projection and bound search. Counting named bodies alone undercounts
+the first. The unchanged limits are 1,024 and 64.
+
+| Depth | Minimum instances / depth | Source to KBC ms | Max RSS MiB | Verify / JIT link ms | Native bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 76 / 7 | 251 | 76.8 | 22 / 47 | 69,956 |
+| 2 | 86 / 11 | 258 | 77.1 | 23 / 51 | 75,652 |
+| 4 | 106 / 19 | 266 | 77.6 | 26 / 58 | 88,636 |
+| 8 | 146 / 35 | 303 | 79.5 | 40 / 74 | 120,700 |
+
+These are single diagnostic process observations, including the SDK
+in process RSS (`/usr/bin/time -l`). The compile clock starts after
+SDK preparation. Ten separate one-stage functions over the same Vec
+instead of one keep 14 named generic bodies and both minima 76 / 7.
+KBC rises from 38,173 to 39,782 bytes. Ten different modules, each
+implementing a distinct custom cursor over 0 to n with those two
+stages, grow from 7 to 70 bodies, 257 to 2,182 words and 26,310 to
+35,608 bytes. Branch on the sign of the input so nine modules can
+stay cold, then check all ten. A warm-file offline CLI build without
+incremental reuse takes 0.44 to 0.52 s, process peak 72.6 to 83.1
+MiB. Verification and link rise from 13/12 to 24/86 ms and native
+text from 14,260 to 138,404 bytes. The corresponding R4 ten-module
+product had 24 generic bodies, 35,245 bytes and 107,736 bytes of
+text. Distinct concrete applications have a real code-size cost.
+Keep this input with the existing compiler scale review.
+
+**Execution and tradeoffs.** Freeze the uninstrumented release
+workers separately. Use the [ordinary call runner](../benchmarks/src/jit_calls.rs)
+on each worker's checked product with the same expected result.
+Calibrate to 20 ms, warm six batches and take the median of eleven.
+Run A/B then B/A. Report median times in µs per whole invocation and
+the median paired candidate / R4 time ratio. No compilation, load
+or link time is included. These small controls isolate effects on
+the same machine. They do not predict a suite-wide gain.
+
+| Work per call | VM R4 → Route B | VM ratio | JIT R4 → Route B | JIT ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Generic Vec sum | 292.85 → 269.08 | 0.919 | 12.48 → 10.85 | 0.869 |
+| One Filter and Map | 527.90 → 451.04 | 0.854 | 323.84 → 18.12 | 0.056 |
+| Eight Filter and Map pairs | 2,006.01 → 1,683.75 | 0.839 | 3,105.13 → 81.52 | 0.026 |
+| Generic over alternating List views | 848.78 → 862.51 | 1.016 | 344.89 → 396.26 | 1.149 |
+
+The last input opens a new cursor for each three-item sum. Removing
+the Iterable parent means that calling the ordinary Iterable method
+on a List value now enters a Script body and dispatches `dyn_iter`
+inside it. The JIT publishes 2,009 frames instead of 1,009. Holding
+the receivers, item count, oracle and helper count fixed but opening
+through the dynamic slot directly gives 1,009 and 345 µs (R4 348).
+Increasing length to 64 keeps the extra 1,000 publications with
+generic opening and gives 565 µs (R4 516). The separate comparison
+control takes 544 µs (R4 550). Retain the costs of the generic view
+and deep proofs in the shared call and compiler reviews. Keep normal
+dispatch and the existing expansion caps.
+
+**Integrated comparison.** Run
+`uv run python scripts/bench.py accept awfy --baseline p2b-r4-05ab77d82 --compare-producers`
+using frozen R4 (`64bb801f6705`) and the clean `0590ab7f5`
+worker (`d31a024cbab6`, SHA-256 prefixes). Rechecked both worker hashes
+and every input and stripped digest. All 14 R4 cache hits matched the
+frozen screen. All 14 newly built products matched the checkpoint 3
+quick screen. Nine differed from R4. Use two live processes per case
+and engine on each side with two warmups, five samples and reversed
+order in round two. All 112 observations passed. Every JIT probe was
+full native. The warmed retained / fresh loop ratios were 1.069 and
+1.070 with cancellation off, 1.037 and 1.038 with cancellation on.
+
+The screen took 496.26 s including setup (48.65 s) and the call,
+cancellation and retained controls (59.01 s). The 14-case geometric
+mean candidate / R4 ratios were 1.0027 VM (0.9935–1.0129) and 1.0016
+JIT (0.9891–1.0235). No investigation trigger. The bounded screen
+does not resolve small timing differences. Keep earlier P0 gaps,
+the dynamic view cost, general pair transport and code growth open
+at their owners. Full workspace tests, platform matrices and the
+later NA gates remain separate.
+
 **Reason for the initial protocol change.** The former inherent [Vec method](../library/std/std/collections/sequence/vec.kgr)
 returned `VecIter<T>`. A `for` over the same Vec obtained the interface
 declared by [Core](../library/core/core/iter.kgr). Even an explicit
@@ -11208,16 +11370,12 @@ applied Iterator values. Validate method lookup and override diagnostics.
   exact-target and capture proofs independently of cursor selection.
   Created closures retain their selected bodies and environments. Inner
   ordinary calls still select current bodies. Unknown callbacks stay
-  indirect without erasing the source. Note that when a multi-stage
-  `filter`/`map` chain misses full inlining under the 256-unit budget,
-  function-typed callback fields remain indirect calls and heap closures;
-  prioritize internal `fold`/`try_fold` specialization (for `VecIter`,
-  `ArrayCursor`, `RangeCursor`) or call-site closure-argument specialization
-  before considering distinct unnameable closure types. Measure instance
-  growth and KBC size under `max_generic_instances` and known compiler
-  monomorphization costs (`CheckedBody` re-materialization and per-function
-  `DefTable` overhead). New closure semantics require a separate product
-  decision.
+  indirect without erasing the source. At the 256-unit expansion
+  limit, a callback can stay indirect even when its cursor is concrete.
+  The P0 contract rules out restoring specialized folds, per-cursor
+  optimizers or a second closure ABI. Measure instance growth and KBC
+  size under `max_generic_instances` and known compiler costs.
+  New closure semantics require a separate product decision.
 
 **Optimization order and evidence**
 
@@ -11248,8 +11406,9 @@ applied Iterator values. Validate method lookup and override diagnostics.
   unchanged DeltaBlue for W2. The historical counted prototype and later installed W2
   results cannot establish Route B gains. Rebuild matched source for the
   protocol change. Compare configurations on identical stripped products
-  within each revision. Run normal, substitution off, expansion off and
-  both off. Separate W2-enabled and ordinary protocol execution.
+  within each revision. P0 retired the separate substitution pass.
+  Toggle the surviving expansion control and W2 independently, including
+  both off.
 - Trace source → MIR → Compact → NativeSsa → backend IR → machine code.
   On statically resolved edges require no unnecessary interface creation,
   lookup or dispatch and no unrelated Runtime detour when inlining misses.
@@ -11278,9 +11437,9 @@ retains the associated cursor. Its [for_each](https://github.com/rust-lang/rust/
 uses fold, and [Map](https://github.com/rust-lang/rust/blob/1.90.0/library/core/src/iter/adapters/map.rs#L117-L122)
 and [Filter](https://github.com/rust-lang/rust/blob/1.90.0/library/core/src/iter/adapters/filter.rs#L141-L146)
 compose callbacks into the upstream fold. Kagari uses shared mutable
-objects, whole-trait compatibility and live replacement. Start with
-the existing pull loop. Reconsider fold specialization only if measured
-residual work justifies it and progress, overrides and traps agree.
+objects, whole-trait compatibility and live replacement. Keep its
+ordinary pull loop so callbacks, overrides, progress and traps retain
+their specified order.
 
 ##### NA05-C JIT inline budget allocation
 

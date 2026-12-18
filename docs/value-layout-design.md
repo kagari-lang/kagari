@@ -593,8 +593,9 @@ VL2 controls, including calls with expansion disabled. P0-2 separated
 logical derivation, transport and storage. The
 [Route B range proof](native-runtime-workloads-plan.md#w2-route-b-integration)
 uses the verified direct conversions and pulls before frame placement.
-Verify VL2 across surviving direct and erased pulls before applying
-VL3 with W5 in P2c. Measure remaining VL4 storage costs in P2d.
+[VL2 map pulls](#layout-consistency-review-2026-12-17) retain a managed
+native fallback across surviving direct and erased calls. VL3 with W5
+belongs to P2c. Measure remaining VL4 storage costs in P2d.
 
 Keep layout eligibility, executable transport and temporary elimination
 separate. A missing binding proof keeps the fallback. A missing analysis
@@ -710,13 +711,40 @@ with two active references require distinct locations even if both
 happen to point to the same object. Keep managed fallback until the
 entry, return marker, tracing and adapters support the complete shape.
 
-Under [Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
-measure the actual [HashMapIter.next](../library/std/std/collections/hash/map.kgr)
-result `Option<(K, V)>` with expansion disabled. Compare scalar-plus-root
-and two-reference pairs through direct and erased calls. Exercise Some
-followed by None, forced GC and both directions of a boxed/grouped
-handoff across adoption. Rank further carrier work by surviving boxes
-and cost. Do not widen the scalar array to address a root constraint.
+**Route B observation, 2026-12-18.** The
+[checked release controls](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
+exercise [HashMapIter.next](../library/std/std/collections/hash/map.kgr)
+returning `Option<(K, V)>`. Fill 1,000 distinct rows with key i and
+Cell(i). Key is either an i32 or a Script object with integer Eq and
+Hash. After opening the
+same iterator, compare zero pulls with all 1,000 successful pulls and
+two observations of None. Verify both members, row count and sum
+499,500. Both direct and explicitly erased calls use the same product
+for expansion on and off.
+
+- The three VM words cover the tag and both members. Reading the
+  whole table adds zero requested bytes or objects for either shape.
+  Explicit erasure adds one 16-byte object at setup. The same holds for
+  the R4 controls that built. R4 could not emit the erased i32 case.
+- The JIT adds 2,000 objects and 48,000 requested bytes with either
+  setting for each pair. At the surviving pull the tuple is still
+  managed. Compact PC 30 constructs it, PC 33 allocates Some with one
+  reference to it, and the advance follows both. The NativeSsa result
+  has no group. A fast allocation can avoid a helper while still
+  creating a heap object. Returning a tuple with an interior root
+  through the current enum carrier needs more than widening its scalar
+  payload. This cost also occurs on the direct call. Erasure separately
+  triggers 1,002 interface helpers.
+- At a 104,000-byte quota on the direct mixed case, the final VM/JIT
+  calls collect 2/3 times, visit 48/54 roots and report 77,032/78,872
+  live requested bytes after the last collection. At 120,000 bytes on
+  the erased two-object case the corresponding values are 2/3, 50/68
+  and 93,048/94,888. These observations match R4. Collection points
+  can differ across paths. Live bytes here include the table.
+
+Keep the managed fallback. The pair result itself accounts for the
+remaining per-row allocation cost. Review it with the general transport
+work under the existing root, payload and commit constraints.
 
 The [map cursor handoff](../crates/kagari/tests/fixtures/embedding/map-cursor-handoff.kgr)
 retains two closures over `HashMapIter<i32, Cell>` and
@@ -3250,14 +3278,31 @@ and the changed projections were resampled after that distinction.
 Structure, format, workspace Clippy and diff checks passed. Full matrix
 and 32-bit runs remain CI work.
 
-The cursor **misses** the boxed-path time gate. It still crosses
-Runtime 10,003 times at CallInterface and boxes 10,001 successful
-returns. Making field reads faster cannot cure that cost. Keep this
-control for the surviving interface and result transport review.
-After [Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters),
-compare a typed cursor with an explicitly erased one on the same pulls,
-without counted-loop substitution. Keep the original time gate and
-separate removed dispatch from boxes saved by result transport.
+The 2026-12-17 cursor missed the boxed-path time gate. At that point
+it crossed Runtime 10,003 times and boxed 10,001 successes.
+[Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
+repeated the [inclusive test](../benchmarks/tests/fixtures/jit-history.kgr)
+from 10,000 below the maximum u64 through that maximum, then None
+twice. Check 50,005,000.
+Compare the declared cursor and a local annotated `Iterator<Item = u64>`.
+Neither form qualifies for the private counted loop. Bypass agrees.
+
+R4 already had no per-item allocation slope or JIT interface helper
+with this single known target. With Route B the typed VM path drops
+all 10,003 logical interface calls. It uses 6 objects / 128 requested
+bytes, against 7 / 144 for explicit erasure and both R4 forms. JIT uses
+4 / 96 and 5 / 112 respectively. With expansion disabled the 20,007
+private calls remain. With expansion, both forms fall from 10,007 to
+four. Improved execution therefore cannot all be credited to removing
+erasure. Retain the original storage gate.
+
+Use the same paired release procedure as Route B. The controls at
+`f366d158a` matched the final bytes. Typed VM/JIT execution ratios
+against R4 were 0.926/0.772, or 0.943/0.771 with a 4 KiB quota.
+Explicit erasure gave 0.986/0.763 and 0.989/0.770. These comparisons
+do not establish a 15% VM time reduction against the original boxed
+path.
+
 At tenfold scale only the true owner count, physical field bytes and
 remaining boundary conversions should grow. Keep one declared storage
 rule and one complete-window proof, independent of the number of targets.

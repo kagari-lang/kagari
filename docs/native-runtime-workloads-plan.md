@@ -10,7 +10,7 @@ required to begin shared work.
 | Study | Next action in the shared sequence |
 | --- | --- |
 | W1 | Reuse the build isolation and route checks. Refresh affected baselines on the measured product. |
-| W2 | Keep the installed VM and JIT loop proof through the [Route B cutover](#w2-route-b-integration). Keep the polled route for W4. |
+| W2 | [Route B](#w2-route-b-integration) completed the direct-call migration. VM and JIT keep the installed proof, including displaced polls. W4 owns the cancellation cost review. |
 | W3 | Retain the existing heap decisions. Isolate Buffer wrappers at VL1. Repeat page and reservation measurements after VL3 and VL4. |
 | W4 | Compare cancellation on and off after the surviving-call and shared-effect controls. Keep required polls. |
 | W5 | Use the same escape and identity proofs as VL3. Keep one implementation in the existing shared optimizer. |
@@ -474,15 +474,46 @@ exclusive MIN, equal and descending bounds. The image test keeps the
 complete width and shared-target oracle. Runtime range tests covered
 provider-free execution, narrow faults and malformed shape and authority.
 
-Compare the same checked integer work with the installed plan enabled
-and bypassed. Include `for`, an explicit private pull loop, the cold
-branch and reused span, an escaping cursor and a changed provider.
-Require no return of eliminated cursor allocations, per-item wrappers
-or interface traffic on eligible paths. On failed proof, check the
-actual selected methods and their effects. Rerun unchanged DeltaBlue
-and the game control on matched builds. Preserve unrelated tick calls.
-Record polled, async and offline routes separately. General collection
-traversal stays under NA05-B/C. Do not add a W2 matcher per collection.
+**Route B execution check, 2026-12-18.** Use the locked, checked
+[producer comparison](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
+on Apple arm64. Compile each script once per producer. Toggle
+`KAGARI_NO_COUNTED_RANGES` and independently `KAGARI_JIT_NO_INLINE`
+in fresh diagnostic processes. Counts below use the final unobserved
+call with metrics, after the separate backend check. Original VM
+instruction observations include displaced PCs.
+
+- Both `for x in 0..n` and an explicit private `while val Some(x)`
+  give 499,500 for 1,000 inputs. VM and JIT use zero heap objects
+  with W2. The unexpanded JIT enters only the 96-byte loop for the
+  first script. Bypassing W2 leaves 2 objects / 64 bytes and 2,005
+  private calls with expansion off, against 3 / 80 and 2,005 at R4.
+  Two traversals of `1..=n` on either side of a cold negative branch,
+  followed by `0..n`, give 1,250,125,003 at 50,003. The installed
+  path also allocates nothing. Bypass drops from 8 to 5 objects.
+- Store a range iterator as an applied Iterator in a static, pull once
+  and finish through the alias. Another pull through the original
+  observes None. Both switches leave 1,002 logical interface calls,
+  one conversion and four objects. Selection of a single known target
+  in native code can remove helper traffic without admitting a counted
+  loop. See also the [inclusive u64 control](value-layout-design.md#vl4-full-width-fields-and-managed-returns-2026-12-17).
+- In the alternating game control with 50,003 ticks, the original VM
+  count falls from 100,007 interface calls to exactly 50,003. The JIT
+  keeps all 50,003 ticks, with four objects and no interface helper.
+  Disabling expansion retains 50,003 helpers, as on R4. Bypassing W2
+  adds two objects in both engines. All modes return 572,371.
+- On unchanged full DeltaBlue (12,000), both installed revisions
+  allocate 780,528 objects on VM and 780,415 on JIT (780,555 without
+  expansion). Neither JIT mode uses a range or interface helper.
+  Ordinary protocol execution adds 40 allocations and 1,280 bytes,
+  including 20 range constructions and 40 bound reads. R4 added
+  another 20 interface objects. The 60,016 closure helper calls remain
+  in either case. Unrelated callback costs stay with the shared call
+  work. No collection-specific matcher was added.
+
+This closes the Route B migration of W2. Keep the installed proof until
+the general path meets the same semantics and work. Offline AOT and
+async bodies keep their protocol. Platform, W4 and integrated acceptance
+remain separate.
 
 ## W3. Reduce allocation and page churn
 

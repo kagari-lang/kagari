@@ -800,7 +800,10 @@ All optimizations MUST preserve Kagari's observable semantics:
 
 ## 8. Phased Roadmap Integration (`RE00` + `MC01`–`MC03` ↔ `RE01`–`RE04`)
 
-This sequence avoids any throwaway bridge between compiler and runtime:
+The sequence below records the original cutover. The
+[NA05-C Route B protocol](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
+supersedes the MC01 return type. It keeps the concrete collector and
+ordinary method tables. The old result adapters remain retired.
 
 | Stage | Scope | Retires / Replaces | Primary Unlock |
 | --- | --- | --- | --- |
