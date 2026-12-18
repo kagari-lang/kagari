@@ -358,21 +358,39 @@ impl Expander<'_> {
             }
         }
         let mut sites = vec![];
-        for op in body.blocks.iter().flat_map(|b| &b.instructions) {
-            if let Op::Direct(site) = op
-                && !skipped.contains(&site.pc)
-                && body.ssa.working.scope(site.pc).is_none()
-                && site
-                    .args
-                    .deferred_roots(&body.ssa.operands)
-                    .iter()
-                    .any(|r| fresh.contains(r))
-            {
-                sites.push(site.clone());
+        for (b, block) in body.blocks.iter().enumerate() {
+            for (i, op) in block.instructions.iter().enumerate() {
+                if let Op::Direct(site) = op
+                    && !skipped.contains(&site.pc)
+                    && site.captures.is_none()
+                    && body.ssa.working.scope(site.pc).is_none()
+                    && splice::staged_at(body, b, i) == 0
+                    && let Some(child) = self.input.get(site.target).and_then(Option::as_ref)
+                    && child.overflow == body.overflow
+                    && self.original_guards[site.target].is_some()
+                    && JitCapacity::frame(body, site, child).is_some()
+                    && site
+                        .args
+                        .deferred_roots(&body.ssa.operands)
+                        .iter()
+                        .any(|r| fresh.contains(r))
+                {
+                    sites.push(site.clone());
+                }
             }
         }
         for site in sites {
             check_cancel(self.cancel)?;
+            let Some(child) = self.input.get(site.target).and_then(Option::as_ref) else {
+                continue;
+            };
+            let cost = self.costs[site.target];
+            self.budget.spend(cost.steps, cost.bytes)?;
+            let mut region = child.clone();
+            let blocks = reduce(&mut region, self.total, self.budget)?;
+            if blocks.is_empty() || Cost::measure(&region).growth + 4 > *growth {
+                continue;
+            }
             let (steps, bytes) = footprint(body);
             self.budget.spend(steps, bytes)?;
             let mut candidate = body.clone();

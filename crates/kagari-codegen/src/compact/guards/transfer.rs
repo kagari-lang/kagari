@@ -1,6 +1,6 @@
 //! Transfers use the successful result of checked operations, and the
 //! exact edge on which a comparison was taken. No speculative effects.
-use super::{ArrayBounds, Interval, Solver, Tag, state::State};
+use super::{ArrayBounds, DivProof, Interval, Solver, Tag, state::State};
 use kagari_exec::{
     abi::representation::ValueType,
     jit::{
@@ -149,6 +149,23 @@ impl Solver<'_> {
             } => {
                 let safe = match (op, rhs) {
                     (Scalar::Integer { domain, op }, Some(b)) => {
+                        if record && matches!(op, Binary::Div | Binary::Rem) {
+                            let bounds = Interval::domain(domain);
+                            let x = self.binary_input(state, lhs, domain);
+                            let y = self.binary_input(state, b, domain);
+                            let signed = domain.layout().1;
+                            self.proofs.record_division(
+                                pc,
+                                DivProof {
+                                    nonzero: y.lo > 0 || y.hi < 0,
+                                    no_overflow: !signed
+                                        || x.lo > bounds.lo
+                                        || y.lo > -1
+                                        || y.hi < -1,
+                                    unsigned: signed && x.lo >= 0 && y.lo > 0,
+                                },
+                            );
+                        }
                         self.binary(state, dst, domain, op, [lhs, b])
                     }
                     (Scalar::IntegerNeg(ty), _) => {
@@ -190,14 +207,14 @@ impl Solver<'_> {
                     state.equal(dst, owner, 0);
                 }
             }
-            Op::Primitive { pc, kind, args } if kind.indexed() && record => {
+            Op::Primitive { pc, kind, args } if kind.indexed() => {
                 let inputs = &self.body.ssa.operands;
                 if let Some(&owner) = args.deferred_roots(inputs).first()
                     && args.scalars.count != 0
                     && let Some(&index) = inputs.get(args.scalars.first as usize)
                 {
-                    self.indexed(pc, state, owner, index);
-                } else {
+                    self.indexed(pc, state, owner, index, record);
+                } else if record {
                     self.proofs.access(pc, ArrayBounds::Dynamic);
                 }
             }
@@ -206,7 +223,7 @@ impl Solver<'_> {
                 receiver,
                 index,
                 ..
-            } if record => self.indexed(pc, state, receiver, index),
+            } => self.indexed(pc, state, receiver, index, record),
             Op::Enum { pc, operation, .. } if record => {
                 let (id, tag) = match operation {
                     EnumOp::Scalar { receiver, tag }
@@ -235,19 +252,40 @@ impl Solver<'_> {
         }
     }
 
-    fn indexed(&mut self, pc: usize, state: &State, owner: u32, index: u32) {
+    fn indexed(&mut self, pc: usize, state: &mut State, owner: u32, index: u32, record: bool) {
         let x = self.id(index);
         let y = self.id(owner);
         let size = state.span(y).restrict(Interval::LENGTH);
-        let index = state.span(x);
-        let bounds = if index.lo >= 0 && (index.hi < size.lo || state.difference(x, y) < 0) {
-            ArrayBounds::InRange
-        } else if let Some(n) = size.single().and_then(|n| u16::try_from(n).ok()) {
-            ArrayBounds::Exact(n)
-        } else {
-            ArrayBounds::Dynamic
-        };
-        self.proofs.access(pc, bounds);
+        let span = state.span(x);
+        if record {
+            let bounds = if span.lo >= 0 && (span.hi < size.lo || state.difference(x, y) < 0) {
+                ArrayBounds::InRange
+            } else if let Some(n) = size.single().and_then(|n| u16::try_from(n).ok()) {
+                ArrayBounds::Exact(n)
+            } else {
+                ArrayBounds::Dynamic
+            };
+            self.proofs.access(pc, bounds);
+        }
+        // A succeeding indexed access proves `0 <= index < owner.len()` for
+        // dominated accesses to the same fixed-length array or buffer.
+        if size.hi > 0 {
+            state.restrict(
+                y,
+                Interval {
+                    lo: size.lo.max(1),
+                    hi: size.hi,
+                },
+            );
+            state.restrict(
+                x,
+                Interval {
+                    lo: 0,
+                    hi: size.hi - 1,
+                },
+            );
+            state.assume(x, y, -1);
+        }
     }
 
     pub(super) fn refine(&self, term: &Term, arm: usize, state: &mut State) {

@@ -38,12 +38,31 @@ pub enum ArrayBounds {
     InRange,
 }
 
+/// Graph-derived safety and signedness proofs for an integer division/remainder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DivProof {
+    pub nonzero: bool,
+    pub no_overflow: bool,
+    pub unsigned: bool,
+}
+
+impl DivProof {
+    fn meet(self, other: Self) -> Self {
+        Self {
+            nonzero: self.nonzero && other.nonzero,
+            no_overflow: self.no_overflow && other.no_overflow,
+            unsigned: self.unsigned && other.unsigned,
+        }
+    }
+}
+
 /// All issuers at one Compact PC must agree. A word can project more
 /// than one operation, especially in a lowered iteration.
 #[derive(Clone, Default)]
 pub struct Guards {
     accesses: BTreeMap<usize, ArrayBounds>,
     arithmetic: BTreeMap<usize, bool>,
+    divisions: BTreeMap<usize, DivProof>,
     selected: BTreeMap<usize, bool>,
 }
 
@@ -70,6 +89,10 @@ impl Guards {
         self.arithmetic.get(&pc) == Some(&true)
     }
 
+    pub fn division(&self, pc: usize) -> DivProof {
+        self.divisions.get(&pc).copied().unwrap_or_default()
+    }
+
     pub fn selected(&self, pc: usize) -> bool {
         self.selected.get(&pc) == Some(&true)
     }
@@ -86,6 +109,13 @@ impl Guards {
             .entry(pc)
             .and_modify(|fits| *fits &= ok)
             .or_insert(ok);
+    }
+
+    fn record_division(&mut self, pc: usize, proof: DivProof) {
+        self.divisions
+            .entry(pc)
+            .and_modify(|known| *known = known.meet(proof))
+            .or_insert(proof);
     }
 
     fn access(&mut self, pc: usize, bounds: ArrayBounds) {

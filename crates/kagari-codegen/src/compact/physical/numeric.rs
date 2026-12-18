@@ -133,7 +133,8 @@ fn divide<B: Emit>(
         ScalarOperand::Immediate(n) => Some(n as u64 & mask),
         ScalarOperand::Slot(_) => None,
     };
-    if known.is_none_or(|n| n == 0) {
+    let proof = b.guards().division(pc);
+    if !proof.nonzero && known.is_none_or(|n| n == 0) {
         let zero = b.int(bits, 0);
         let fault = b.cmp(Comparison::Eq, false, y, zero);
         let trap = if rem {
@@ -144,7 +145,7 @@ fn divide<B: Emit>(
         b.trap_if(fault, pc, trap)?;
     }
     // MIN % -1 also traps under wrapping arithmetic.
-    if signed && known.is_none_or(|n| n == mask) {
+    if signed && !proof.no_overflow && known.is_none_or(|n| n == mask) {
         let min = b.int(bits, domain.bounds().0 as i64);
         let minus_one = b.int(bits, -1);
         let lhs = b.cmp(Comparison::Eq, false, x, min);
@@ -152,10 +153,11 @@ fn divide<B: Emit>(
         let fault = b.bin(Bin::And, lhs, rhs);
         b.trap_if(fault, pc, JitTrap::Overflow)?;
     }
+    let use_signed = signed && !proof.unsigned;
     let op = if rem {
-        Bin::Rem { signed }
+        Bin::Rem { signed: use_signed }
     } else {
-        Bin::Div { signed }
+        Bin::Div { signed: use_signed }
     };
     Ok(b.bin(op, x, y))
 }

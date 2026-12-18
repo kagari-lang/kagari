@@ -10,8 +10,8 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     decode_limits::MAX_INSTRUCTIONS,
     jit::{
-        CallTarget, ClosureInputs, ConstructorKind, DirectCall, JitBody, JitInstruction as Op,
-        JitSlot, NativeEffect,
+        CallTarget, ClosureInputs, ConstructorKind, DirectCall, Home, JitBody,
+        JitInstruction as Op, JitSlot, NativeEffect,
     },
 };
 #[cfg(feature = "jit-call-controls")]
@@ -136,6 +136,37 @@ fn added_operations(before: &JitBody, after: &JitBody) -> usize {
                 .sum::<usize>()
     };
     count(after).saturating_sub(count(before))
+}
+
+fn escapes_in_same_block(body: &JitBody, block: usize, after: usize, dst: u32) -> bool {
+    let mut tracked = dst;
+    for op in &body.blocks[block].instructions[after + 1..] {
+        match op {
+            Op::CopyRoot { dst: next, src } if *src == tracked => tracked = *next,
+            Op::StageRoot { src, .. } if *src == tracked => return true,
+            Op::Field { receiver, .. } if *receiver == tracked => return false,
+            _ => {
+                if let Some(args) = snapshot(op) {
+                    let used = if args.deferred {
+                        args.deferred_roots(&body.ssa.operands).contains(&tracked)
+                    } else if args.roots != 0 {
+                        matches!(
+                            body.ssa.homes.get(tracked as usize),
+                            Some(Home::Root(slot))
+                                if *slot >= args.ref_base
+                                    && *slot < args.ref_base.saturating_add(args.roots)
+                        )
+                    } else {
+                        false
+                    };
+                    if used {
+                        return matches!(op, Op::Construct(_) | Op::Allocate(_));
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 struct Expander<'a> {
@@ -288,8 +319,17 @@ impl Expander<'_> {
                 if skipped.contains(&site.pc) || self.costs[site.target].growth > remaining {
                     continue;
                 }
-                let (steps, bytes) = footprint(&body);
-                self.budget.spend(steps, bytes)?;
+                let Some(child) = self.input.get(site.target).and_then(Option::as_ref) else {
+                    skipped.insert(site.pc);
+                    continue;
+                };
+                if self.original_guards[site.target].is_none()
+                    || (site.args.roots != 0 && !site.args.deferred)
+                    || child.overflow != body.overflow
+                {
+                    skipped.insert(site.pc);
+                    continue;
+                }
                 let location = body.blocks.iter().enumerate().find_map(|(b, block)| {
                     block
                         .instructions
@@ -301,6 +341,25 @@ impl Expander<'_> {
                         .map(|i| (b, i))
                 });
                 let Some(at) = location else { continue };
+                if splice::staged_at(&body, at.0, at.1) != 0
+                    && child
+                        .blocks
+                        .iter()
+                        .flat_map(|b| &b.instructions)
+                        .any(Op::consumes_window)
+                {
+                    skipped.insert(site.pc);
+                    continue;
+                }
+                if let JitSlot::Root(dst) = site.result
+                    && escape::has_candidates(child)
+                    && escapes_in_same_block(&body, at.0, at.1, dst)
+                {
+                    skipped.insert(site.pc);
+                    continue;
+                }
+                let (steps, bytes) = footprint(&body);
+                self.budget.spend(steps, bytes)?;
                 let mut candidate = body.clone();
                 let mut growth = remaining;
                 if self.expand(&mut candidate, at, site.clone(), 1, &mut growth)?

@@ -104,8 +104,20 @@ impl Memory for BodyLowering<'_> {
         index: Self::V,
         stride: usize,
     ) -> Self::V {
-        let offset = self.builder.ins().imul_imm_u(index, stride as i64);
-        let data = self.builder.ins().iadd_imm_s(base, i64::from(start));
+        let offset = if stride == 1 {
+            index
+        } else if stride.is_power_of_two() {
+            self.builder
+                .ins()
+                .ishl_imm_u(index, i64::from(stride.trailing_zeros()))
+        } else {
+            self.builder.ins().imul_imm_u(index, stride as i64)
+        };
+        let data = if start == 0 {
+            base
+        } else {
+            self.builder.ins().iadd_imm_s(base, i64::from(start))
+        };
         self.builder.ins().iadd(data, offset)
     }
 

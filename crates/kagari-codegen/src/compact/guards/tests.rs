@@ -471,8 +471,16 @@ fn a_signed_loop_needs_nonnegative_indices_and_the_same_widened_extent() {
         (guards.fits(14), guards.in_range(15))
     };
     assert_eq!(reverse(&body), (true, true));
+    // With a mismatched array extent, the forward access must still check
+    // bounds; once it succeeds, the dominated reverse scan inherits `i < len`.
     body.blocks[0].instructions[1] = widen(3, 1);
+    assert!(!proven(&body));
+    assert_eq!(reverse(&body), (true, true));
+    // Without the dominating forward access, the mismatched extent rejects the
+    // reverse scan too.
+    let saved_access = body.blocks[2].instructions.remove(1);
     assert_eq!(reverse(&body), (true, false));
+    body.blocks[2].instructions.insert(1, saved_access);
     body.blocks[0].instructions[1] = widen(3, 0);
     // When n = 0 the other argument can still be positive. It
     // cannot share the last increment's upper bound at this join.

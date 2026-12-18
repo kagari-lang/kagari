@@ -308,6 +308,26 @@ pub fn emit<B: Memory>(
                 );
             }
             let word = b.root(receiver)?;
+            if let Some(expected_tag) = expected {
+                match storage {
+                    TagStorage::Direct(ordinal) => {
+                        let matches = if expected_tag == ordinal {
+                            pointer(b, word)
+                        } else {
+                            cmp(b, Comparison::Eq, word, prefix(expected_tag))
+                        };
+                        return b.define(dst, ValueType::Bool, matches);
+                    }
+                    TagStorage::Immediate => {
+                        let mask = (u64::from(u16::MAX) << heap::TAG_SHIFT) as i64;
+                        let masked = bin(b, Bin::And, word, mask);
+                        let target = (u64::from(expected_tag) << heap::TAG_SHIFT) as i64;
+                        let matches = cmp(b, Comparison::Eq, masked, target);
+                        return b.define(dst, ValueType::Bool, matches);
+                    }
+                    TagStorage::Header => {}
+                }
+            }
             let value = tag(b, word, storage);
             return read_tag(b, dst, value, expected);
         }

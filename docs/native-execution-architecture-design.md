@@ -8035,6 +8035,88 @@ as did both sets of 24 VM pressure probes, the 112 matching native
 route checks per mode, structure, formatting, workspace Clippy and
 diff checks. Full workspace tests and the platform matrix stay in CI.
 
+##### P0-R2 and P0-R3 Windows x64 repairs
+
+**Implemented locally on Windows x64, 2026-12-18 (base `282c9e274`).**
+All repairs stay strictly inside the P0 architecture (canonical A+ VM
+frames, one shared mid-end SSA, one shared physical lowering, and the
+two calling conventions). No evaluator, shape dispatch, synthetic VM
+operation, second private ABI or workload matcher was restored.
+
+**P0-R2 VM repairs (`kagari-bytecode`, `kagari-runtime`):**
+
+- Precomputed component field projection offsets (`Projected` /
+  `ProjectedKind`) on `Access` in `kagari-bytecode::verify::frame` so
+  tuple/enum field projections avoid walking `Arc<Layout>` chains.
+- Added single-header `GcPtr::unpack_parts` / `GcHeap::unpack_parts`
+  and direct-into-home `Value::unpack_into` / `Registers::construct_into`,
+  unrolled `copy_value` for widths `0..=3`, and skipped empty
+  `GcSlot::NULL` clears on empty staging ranges.
+- Outlined component preparation (`prepare_frame_access`, 4 register
+  arguments) and local returns (`return_local`, 3 register arguments,
+  1-byte `bool` return) out of `Execution::interpret` so x64 register
+  allocation in the main dispatch loop avoids stack spills, and split
+  `CallHandoff::try_enter_direct` so plain non-component calls skip
+  `ReservedCall` staging and `copy_arguments` stays out-of-line.
+- Updated stale `vm::tests::selected_scalar_arm_keeps_the_other_arm_cold`
+  to reflect the retired `ScalarExpr` evaluator (physical helper frame
+  admission required) while retaining cold-arm overflow and cancellation
+  checks.
+
+**P0-R3 shared SSA, physical and Cranelift repairs (`kagari-codegen`,
+`kagari-codegen-cranelift`):**
+
+- Added `DivProof` (`nonzero`, `no_overflow`, `unsigned`) in shared
+  `guards` and consumed it in `physical::numeric::divide` to elide
+  proven-safe zero/overflow checks and emit unsigned `udiv`/`urem` when
+  operands are proven nonnegative.
+- Propagated `0 <= index < owner.len()` post-conditions in
+  `guards::transfer::indexed` after succeeding fixed-length array/buffer
+  accesses, eliminating redundant bounds checks and length reloads on
+  repeated accesses (e.g. `swap`, `queens`, `permute`, `havlak`).
+- Pre-filtered structurally ineligible expansion sites (`staged_at != 0`
+  window conflicts, non-deferred roots, overflow mismatches, and
+  same-block unconditionally escaping allocating factories including
+  in-place `deferred: false` `Construct`/`Allocate` consumers) in
+  `graph::inline` and `inline::prefix` before cloning the body or
+  charging `temporary_bytes`, preventing budget exhaustion from
+  discarding hot in-loop expansions such as `Ball::bounce`.
+- Restored exact-tag fast paths for `EnumOp::Tag` (`Direct` /
+  `Immediate`) in `physical::enumeration`.
+- Lowered power-of-2 array strides with shift (omitting `* 1` and
+  `+ 0`) in `cranelift::lower::payload::address`, inverted in-loop
+  `ScalarTerminator::Branch` edges in `cranelift::lower` so the
+  in-loop continuation is Cranelift's fallthrough block, and skipped
+  dead `vmctx.runtime` loads for pure unframed scalar leaves.
+- Fixed missing `NativeSsa` / `JitInstruction::Numeric` fields in
+  Windows AOT unit test `kagari-codegen-cranelift::object::tests`.
+
+**Paired Windows x64 measurements (`awfy_pair.py` vs clean `282c9e274`
+release baseline with `jit-call-controls`, checked arithmetic, full
+scale, alternating AB/BA, 2 rounds):**
+
+- **Full 14-case JIT** (`--warmups 15 --samples 7`, all 56 JIT runs
+  verified `full-native`): overall geometric mean **0.892×** (−10.8%).
+  Largest improvements: `bounce` **0.668×** (28.25 → 18.88 ms),
+  `permute` **0.683×** (47.44 → 32.40 ms), `list` **0.687×**
+  (40.02 → 27.47 ms), `richards` **0.796×** (45.05 → 35.86 ms),
+  `queens` **0.933×** (20.10 → 18.75 ms), `havlak` **0.945×**
+  (161.57 → 152.61 ms), `nbody` **0.963×**, `deltablue` **0.966×**,
+  `mandelbrot` **0.978×**, `storage` **0.980×**, `sieve` **0.995×**,
+  `cd` **0.999×**, `json` **1.013×**, `towers` **1.026×**.
+- **Focused 7-case VM after x64 register-spill fix** (`--warmups 3
+  --samples 5`): `sieve` **0.926×** (646.5 → 598.9 ms), `mandelbrot`
+  **0.943×** (269.4 → 254.0 ms), `permute` **0.974×** (769.3 → 749.6 ms),
+  `towers` **0.994×** (1375.4 → 1367.0 ms), `json` **0.998×**
+  (949.6 → 947.9 ms), `deltablue` **1.008×** (598.3 → 603.0 ms),
+  `cd` **1.034×** (1583.8 → 1636.9 ms).
+- **Remaining / pending P0-R4 scope:** macOS ARM64 paired re-baseline
+  (including the P0-R1 M1 Max VM/JIT scorecard and `arm64/segment.s`
+  eligibility impact on component-local functions), remaining `cd`
+  P0-4 delta (`recurse` partial-inlining growth across 8 recursive
+  sites without restoring `Entry::Fields`), LLVM-binary-backed tests
+  (`KAGARI_LLVM_BIN`), and CI full-workspace / platform matrices.
+
 #### NA05 resource limits and large programs
 
 **Proposed, 2026-12-17.** Preserve Compact and complete verification.

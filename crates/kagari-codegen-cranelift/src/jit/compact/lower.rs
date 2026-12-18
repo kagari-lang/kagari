@@ -151,12 +151,30 @@ pub(super) fn define_linked(
     let error = builder.create_block();
     builder.append_block_param(error, types::I32);
     builder.set_cold_block(error);
-    let runtime = builder.ins().load(
-        pointer,
-        MemFlagsData::trusted(),
-        vmctx,
-        offset_of!(JitVmCtx, runtime) as i32,
-    );
+    let pure_leaf = declared.is_some_and(|core| !core.framed())
+        && !plan.polls.active()
+        && !body.banked()
+        && body.blocks.iter().all(|b| {
+            b.instructions.iter().all(|op| {
+                matches!(
+                    op,
+                    JitInstruction::Constant { .. }
+                        | JitInstruction::Copy { .. }
+                        | JitInstruction::Numeric { .. }
+                        | JitInstruction::Poll { .. }
+                )
+            })
+        });
+    let runtime = if pure_leaf {
+        builder.ins().iconst(pointer, 0)
+    } else {
+        builder.ins().load(
+            pointer,
+            MemFlagsData::trusted(),
+            vmctx,
+            offset_of!(JitVmCtx, runtime) as i32,
+        )
+    };
 
     let calls = CallLowering::new(&mut builder, credit, body)?;
 
@@ -177,6 +195,7 @@ pub(super) fn define_linked(
             offset_of!(JitVmCtx, cancel_flag) as i32,
         )
     });
+    let loop_blocks = compute_loop_blocks(body);
     let mut lower = BodyLowering {
         cancel_flag,
         pending,
@@ -184,6 +203,7 @@ pub(super) fn define_linked(
         plan,
         cancel,
         flow: Flow::new(&mut builder, body, ingress, cancel)?,
+        loop_blocks,
         root_base,
         root_bindings: Vec::new(),
         sync_masks: Vec::new(),
@@ -274,6 +294,7 @@ struct BodyLowering<'a> {
     plan: &'a Plan,
     cancel: &'a CancellationToken,
     flow: Flow<'a>,
+    loop_blocks: Vec<bool>,
     builder: FunctionBuilder<'a>,
     overflow: OverflowPolicy,
     root_base: Option<Variable>,
@@ -541,9 +562,16 @@ impl<'a> BodyLowering<'a> {
                 self.edge(from, target)?.jump(&mut self.builder);
             }
             ScalarTerminator::Branch { condition, yes, no } => {
-                let (yes, no) = (self.edge(from, yes)?, self.edge(from, no)?);
-                let condition = self.condition(condition)?;
-                Edge::branch(&mut self.builder, condition, &yes, &no);
+                let (yes_edge, no_edge) = (self.edge(from, yes)?, self.edge(from, no)?);
+                // Make the hot continuation Cranelift's fallthrough (`blocks[1]`) when
+                // `yes` stays inside a loop and `no` exits the loop.
+                if self.loop_blocks[from] && self.loop_blocks[yes] && !self.loop_blocks[no] {
+                    let inv = self.inverted_condition(condition)?;
+                    Edge::branch(&mut self.builder, inv, &no_edge, &yes_edge);
+                } else {
+                    let condition = self.condition(condition)?;
+                    Edge::branch(&mut self.builder, condition, &yes_edge, &no_edge);
+                }
             }
             ScalarTerminator::Switch {
                 slot,
@@ -619,6 +647,39 @@ impl<'a> BodyLowering<'a> {
             }
         }
         Ok(())
+    }
+
+    fn inverted_condition(
+        &mut self,
+        condition: ScalarCondition,
+    ) -> Result<ir::Value, BackendCompileError> {
+        match condition {
+            ScalarCondition::Truthy(slot) => {
+                let (ty, value) = self.read(slot)?;
+                if ty != ValueType::Bool {
+                    return Err(internal_error("Compact JIT truth test requires Bool"));
+                }
+                Ok(self.builder.ins().icmp_imm_u(IntCC::Equal, value, 0))
+            }
+            ScalarCondition::EqualI32 { lhs, rhs } => {
+                let lhs = self.read_as(lhs, ValueType::I32)?;
+                let rhs = self.read_as(rhs, ValueType::I32)?;
+                Ok(self.builder.ins().icmp(IntCC::NotEqual, lhs, rhs))
+            }
+            ScalarCondition::LessI32 { lhs, rhs } => {
+                let lhs = self.read_as(lhs, ValueType::I32)?;
+                let rhs = match rhs {
+                    ScalarOperand::Slot(slot) => self.read_as(slot, ValueType::I32)?,
+                    ScalarOperand::Immediate(value) => {
+                        self.builder.ins().iconst(types::I32, i64::from(value))
+                    }
+                };
+                Ok(self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedGreaterThanOrEqual, lhs, rhs))
+            }
+        }
     }
 
     fn condition(&mut self, condition: ScalarCondition) -> Result<ir::Value, BackendCompileError> {
@@ -1021,4 +1082,45 @@ impl<'a> BodyLowering<'a> {
             _ => unreachable!("only scalar slot types are declared"),
         }
     }
+}
+
+fn compute_loop_blocks(body: &JitBody) -> Vec<bool> {
+    let n = body.blocks.len();
+    let mut in_loop = vec![false; n];
+    if !body.has_loop() {
+        return in_loop;
+    }
+    let mut preds = vec![Vec::new(); n];
+    for (from, block) in body.blocks.iter().enumerate() {
+        for to in block.terminator.successors() {
+            if to < n {
+                preds[to].push(from);
+            }
+        }
+    }
+    for (latch, block) in body.blocks.iter().enumerate() {
+        if !block.terminator.is_latch() {
+            continue;
+        }
+        let Some(head) = block.terminator.successors().next() else {
+            continue;
+        };
+        if head >= n {
+            continue;
+        }
+        in_loop[head] = true;
+        let mut work = vec![latch];
+        while let Some(cur) = work.pop() {
+            if cur == head || in_loop[cur] {
+                continue;
+            }
+            in_loop[cur] = true;
+            for &p in &preds[cur] {
+                if !in_loop[p] {
+                    work.push(p);
+                }
+            }
+        }
+    }
+    in_loop
 }

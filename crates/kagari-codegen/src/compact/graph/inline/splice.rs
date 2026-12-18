@@ -231,6 +231,20 @@ fn ingress(
 
 /// Substitute one call. The owner discards the private candidate if an
 /// operand or a budget prevents completing the entire nested expansion.
+/// Compute the active outgoing root staging depth right before `(from, at)`.
+pub(super) fn staged_at(body: &JitBody, from: usize, at: usize) -> u32 {
+    let block = &body.blocks[from];
+    let mut staged = block.staged_entry;
+    for op in &block.instructions[..at] {
+        if let Op::StageRoot { dst, .. } = *op {
+            staged = staged.max(dst + 1 - body.refs.len() as u32);
+        } else if op.consumes_window() {
+            staged = 0;
+        }
+    }
+    staged
+}
+
 pub(super) fn apply(
     body: &mut JitBody,
     child: &JitBody,
