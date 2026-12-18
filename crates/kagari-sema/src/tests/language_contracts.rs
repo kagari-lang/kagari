@@ -126,6 +126,13 @@ fn iteration_requires_the_selected_receiver_and_matching_cursor_item() {
     }
     assert!(
         errors.iter().any(|error| matches!(error,
+            DiagnosticKind::InvalidAssociatedType { name, reason }
+                if name == "Iter" && reason.contains("conflicting associated outputs")
+        )),
+        "{errors:#?}"
+    );
+    assert!(
+        errors.iter().any(|error| matches!(error,
             DiagnosticKind::AmbiguousMethod {name} if name == "iter"
         )),
         "{errors:#?}"
@@ -146,7 +153,7 @@ fn iteration_requires_the_selected_receiver_and_matching_cursor_item() {
         }),
         "{errors:#?}"
     );
-    assert_eq!(errors.len(), 9, "{errors:#?}");
+    assert_eq!(errors.len(), 10, "{errors:#?}");
 }
 
 #[test]

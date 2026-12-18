@@ -30,6 +30,34 @@ impl CatalogView<'_> {
         limits: ImplementationSearchLimits,
         cancel: &CancellationToken,
     ) -> Result<(), ImplementationSearchError> {
+        let search = ImplementationSearchContext {
+            assumptions: &Default::default(),
+            limits,
+            cancel,
+        };
+        let TyKind::Trait(view) = ty.kind() else {
+            return self.collect_contract_owners(ty, owners, search);
+        };
+        // The outer view may have no requirements of its own. Applying
+        // Rows<T>: Source<[T]> introduces both the array obligation on
+        // Source and the projections on its Iterable parent.
+        for parent in self.trait_closure(view, ty, cancel)? {
+            let mut applied = Ty::interface(parent);
+            if applied.contains_projection() {
+                applied =
+                    RootSearch::new(self, search)?.record_projection_owners(owners, &applied)?;
+            }
+            self.collect_contract_owners(&applied, owners, search)?;
+        }
+        Ok(())
+    }
+
+    fn collect_contract_owners(
+        &self,
+        ty: &Ty,
+        owners: &mut BTreeSet<ModuleIdentity>,
+        search: ImplementationSearchContext<'_>,
+    ) -> Result<(), ImplementationSearchError> {
         let (TyKind::Struct(instance)
         | TyKind::Enum(instance)
         | TyKind::NativeObject(instance)
@@ -48,11 +76,6 @@ impl CatalogView<'_> {
             .cloned()
             .zip(instance.arguments.iter().cloned())
             .collect();
-        let search = ImplementationSearchContext {
-            assumptions: &Default::default(),
-            limits,
-            cancel,
-        };
         for (actual, required) in bounds {
             if matches!(actual.kind(), TyKind::SelfType(_)) {
                 continue;

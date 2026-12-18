@@ -1,7 +1,7 @@
 //! Associated types are declaration-owned projections, never diagnostic names.
 
 use crate::{
-    aggregates::traits::{merge_refinements, trait_inheritance_closure},
+    aggregates::{refinements::merge_refinements, traits::trait_inheritance_closure},
     declarations::{DeclarationId, Declarations},
     resolver::resolved::ResolvedName,
     typeck::{
@@ -562,25 +562,22 @@ fn projection_owner(
     projection_bound(candidates, cancel)
 }
 
-// Header resolution precedes the implementation catalog. A projected
-// equality cannot contradict a written concrete one until its own receiver
-// is checked. Use only directly established refinements in that case and
-// leave the projection for the checked search.
+// Header resolution precedes the implementation catalog. Two projected
+// equalities can name the same output through different receivers. Keep
+// the projection symbolic until checked lookup can compare both paths.
 fn projection_bound(candidates: Vec<NominalTy>, cancel: &CancellationToken) -> Option<NominalTy> {
     let mut merged = merge_refinements(candidates, cancel).ok()?;
     if merged.len() > 1 {
-        let concrete: HashSet<_> = merged
-            .iter()
-            .flat_map(|bound| &bound.associated_types)
-            .filter(|(_, ty)| !ty.contains_projection())
-            .map(|(name, _)| name.clone())
-            .collect();
         for bound in &mut merged {
             bound
                 .associated_types
-                .retain(|member, ty| !ty.contains_projection() || !concrete.contains(member));
+                .retain(|_, ty| !ty.contains_projection());
         }
         merged = merge_refinements(merged, cancel).ok()?;
+        let [owner] = merged.as_mut_slice() else {
+            return None;
+        };
+        owner.associated_types.clear();
     }
     let [owner] = merged.try_into().ok()?;
     Some(owner)

@@ -81,6 +81,17 @@ impl<'view, 'catalog, 'context> RootSearch<'view, 'catalog, 'context> {
         })
     }
 
+    pub(crate) fn record_projection_owners(
+        mut self,
+        owners: &'context mut BTreeSet<ModuleIdentity>,
+        application: &Ty,
+    ) -> Result<Ty, ImplementationSearchError> {
+        self.budget.owners = Some(owners);
+        Ok(self
+            .normalize(application, BoundCheck::VerifyBounds)?
+            .into_type(application))
+    }
+
     pub(crate) fn record_application_owners(
         mut self,
         owners: &'context mut BTreeSet<ModuleIdentity>,

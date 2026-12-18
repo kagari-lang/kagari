@@ -511,7 +511,9 @@ follow in execution order.
    now select the same projections for explicit calls and loops.
    Static bounds can specify the cursor alone and use its declared
    item equality in the body. Dynamic values still require both
-   bindings. Recheck final products after the review repairs.
+   bindings. The follow-up review covered two projected paths,
+   generic forwarding and inherited proof providers in a cold
+   export. Recheck final products after these repairs.
 4. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)

@@ -488,15 +488,31 @@ fn validate_inner(
                         }
                     }
                 }
+                // Compatible paths are already combined in expanded_bounds.
+                // An unresolved header projection must not select the first
+                // of two different outputs, even in an unused signature.
+                let conflicting = bounds.get(receiver.as_ref()).is_some_and(|available| {
+                    available
+                        .iter()
+                        .filter(|candidate| {
+                            candidate.declaration == interface.declaration
+                                && candidate.arguments == interface.arguments
+                        })
+                        .nth(1)
+                        .is_some()
+                });
                 if !receiver.is_unresolved()
-                    && !catalog.proves_requirement(interface, receiver, search)?
+                    && (conflicting || !catalog.proves_requirement(interface, receiver, search)?)
                 {
                     diagnostics.push(
                         Diagnostic::error(DiagnosticKind::InvalidAssociatedType {
                             name: member.name().expect("named declaration").to_owned(),
-                            reason:
+                            reason: if conflicting {
+                                "conflicting associated outputs for the same trait application"
+                            } else {
                                 "projection receiver must satisfy its declaring trait and bounds"
-                                    .into(),
+                            }
+                            .into(),
                         })
                         .with_span(span),
                     );

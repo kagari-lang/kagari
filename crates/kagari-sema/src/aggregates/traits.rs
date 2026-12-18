@@ -2,11 +2,7 @@
 
 use crate::{
     aggregates::{
-        CatalogView, ModuleIndexes,
-        implementations::{
-            ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
-        },
-        indexed_items,
+        CatalogView, ModuleIndexes, implementations::ImplementationSearchError, indexed_items,
     },
     declarations::{Declaration, DeclarationId, Declarations},
     language::items::conversion,
@@ -26,10 +22,7 @@ use kagari_hir::{
 };
 use kagari_types::{
     language::conversion::ConversionAdapter,
-    ty::{
-        GenericParam, NominalTy, Ty, TyKind,
-        substitution::{TypeSubstitution, TypeTransformError},
-    },
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -115,58 +108,6 @@ pub struct AssociatedConstSignature {
     pub initializer: Option<DefinitionId>,
 }
 
-/// Static lookup identifies a parent by declaration and inputs. Compatible
-/// paths refine one candidate. Keep incompatible outputs as distinct
-/// candidates so no traversal order can authorize an ambiguous operation.
-/// Dynamic admission still checks every written parent independently.
-pub(crate) fn merge_refinements(
-    applications: Vec<NominalTy>,
-    cancel: &CancellationToken,
-) -> Result<Vec<NominalTy>, ImplementationSearchError> {
-    if applications.len() < 2 {
-        return Ok(applications);
-    }
-    let mut positions = HashMap::default();
-    let mut merged: Vec<NominalTy> = Vec::new();
-    for application in applications {
-        cancel
-            .check()
-            .map_err(|_| ImplementationSearchError::Cancelled)?;
-        let key = (
-            application.declaration.clone(),
-            application.arguments.clone(),
-        );
-        let index = *positions.entry(key).or_insert(merged.len());
-        let Some(selected) = merged.get_mut(index) else {
-            merged.push(application);
-            continue;
-        };
-        if application.associated_types.iter().any(|(member, value)| {
-            selected
-                .associated_types
-                .get(member)
-                .is_some_and(|old| old != value)
-        }) {
-            merged.push(application);
-        } else {
-            let prior = selected.associated_types.len();
-            selected
-                .associated_types
-                .extend(application.associated_types);
-            if selected.associated_types.len() > prior
-                && !selected.is_unresolved()
-                && !selected.within_wire_limits(cancel)
-            {
-                cancel
-                    .check()
-                    .map_err(|_| ImplementationSearchError::Cancelled)?;
-                return Err(ImplementationSearchError::LimitExceeded);
-            }
-        }
-    }
-    Ok(merged)
-}
-
 impl CatalogView<'_> {
     /// Applied inheritance closure, preserving declaration identities and substitutions.
     /// Repeated paths to the same applied trait are deduplicated; declaration
@@ -190,147 +131,6 @@ impl CatalogView<'_> {
             })
         })
     }
-
-    /// Exposes applied parents and direct sibling equalities in a static proof scope.
-    ///
-    /// # Errors
-    ///
-    /// Returns cancellation or bounded/cyclic inheritance expansion failure.
-    pub fn expanded_bounds(
-        &self,
-        bounds: &GenericBounds,
-        cancel: &CancellationToken,
-    ) -> Result<GenericBounds, ImplementationSearchError> {
-        let mut result = bounds.clone();
-        for (receiver, constraints) in bounds {
-            for interface in constraints {
-                for bound in self.trait_closure(interface, receiver, cancel)? {
-                    let available = result.entry(receiver.clone()).or_default();
-                    if !available.contains(&bound) {
-                        available.push(bound);
-                    }
-                }
-            }
-        }
-        // Resolve every consequence under the same assumptions. Neither
-        // declaration order nor map iteration can supply another premise.
-        let search = ImplementationSearchContext {
-            assumptions: &result,
-            limits: ImplementationSearchLimits {
-                max_checks: 4096,
-                max_depth: 64,
-            },
-            cancel,
-        };
-        let mut refinements = Vec::new();
-        for (receiver, constraints) in &result {
-            for (index, bound) in constraints.iter().enumerate() {
-                if let Some(refined) = self.refine_siblings(bound, receiver, search)? {
-                    refinements.push((receiver.clone(), index, refined));
-                }
-            }
-        }
-        for (receiver, index, refined) in refinements {
-            result.get_mut(&receiver).expect("existing bound")[index] = refined;
-        }
-        Ok(result)
-    }
-
-    // For `type Reader: Read<Value = Self::Element>` and `Reader = R`,
-    // the missing Element is exactly <R as Read>::Value. Proving the
-    // resulting Read constraint on R is still mandatory. Keep the declared
-    // application unchanged for dynamic completeness and exported contracts.
-    pub(crate) fn refine_siblings(
-        &self,
-        bound: &NominalTy,
-        receiver: &Ty,
-        search: ImplementationSearchContext<'_>,
-    ) -> Result<Option<NominalTy>, ImplementationSearchError> {
-        if bound.associated_types.is_empty() || bound.is_unresolved() {
-            return Ok(None);
-        }
-        let Some(contract) = self.trait_(&bound.declaration) else {
-            return Ok(None);
-        };
-        if bound.associated_types.len() >= contract.associated_types.len() {
-            return Ok(None);
-        }
-        let mut refined = None;
-        for (member, actual) in &bound.associated_types {
-            for constraint in contract.associated_types.get(member).into_iter().flatten() {
-                search
-                    .cancel
-                    .check()
-                    .map_err(|_| ImplementationSearchError::Cancelled)?;
-                for (output, value) in &constraint.associated_types {
-                    let Some(sibling) = direct_sibling(contract, value) else {
-                        continue;
-                    };
-                    if bound.associated_types.contains_key(sibling) || constraint.is_unresolved() {
-                        continue;
-                    }
-                    // Only the inputs identify the projected application.
-                    // Including the equality itself would prove it circularly.
-                    let mut substitution =
-                        TypeSubstitution::for_owner(&bound.declaration, &bound.arguments);
-                    substitution.bind_receiver(&bound.declaration, receiver);
-                    let inputs = NominalTy {
-                        declaration: constraint.declaration.clone(),
-                        arguments: constraint.arguments.clone(),
-                        associated_types: Default::default(),
-                    };
-                    let inputs = substitution.apply_nominal(&inputs, search.cancel).map_err(
-                        |e| match e {
-                            TypeTransformError::Cancelled => ImplementationSearchError::Cancelled,
-                            _ => ImplementationSearchError::LimitExceeded,
-                        },
-                    )?;
-                    let projection = Ty::new(TyKind::Projection {
-                        receiver: Box::new(actual.clone()),
-                        interface: Box::new(inputs),
-                        member: output.clone(),
-                        arguments: vec![],
-                    });
-                    let ty = self.normalize_application(&projection, search)?;
-                    let target = refined.get_or_insert_with(|| bound.clone());
-                    // Every written constraint is checked against this same
-                    // witness, including a second equation for this sibling.
-                    target.associated_types.entry(sibling.clone()).or_insert(ty);
-                    if !target.within_wire_limits(search.cancel) {
-                        search
-                            .cancel
-                            .check()
-                            .map_err(|_| ImplementationSearchError::Cancelled)?;
-                        return Err(ImplementationSearchError::LimitExceeded);
-                    }
-                }
-            }
-        }
-        Ok(refined)
-    }
-}
-
-// Inspect the declaration before substitution. A parameter or another
-// receiver that happens to become Self cannot establish this equation.
-fn direct_sibling<'a>(contract: &TraitSignature, value: &'a Ty) -> Option<&'a DefinitionId> {
-    let TyKind::Projection {
-        receiver,
-        interface,
-        member,
-        arguments,
-    } = value.kind()
-    else {
-        return None;
-    };
-    (matches!(receiver.kind(), TyKind::SelfType(id) if id == &contract.id)
-        && interface.declaration == contract.id
-        && interface.associated_types.is_empty()
-        && interface.arguments.iter().cloned().eq(contract
-            .generic_params
-            .iter()
-            .map(NamedGenericParam::as_type))
-        && arguments.is_empty())
-    .then_some(member)
 }
 
 impl ModuleIndexes {

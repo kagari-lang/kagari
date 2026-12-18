@@ -10735,7 +10735,7 @@ scorecards remain open.
 
 ##### NA05-C Concrete iterator types through adapters
 
-**Route B public protocol approved, 2026-12-17. P2b in independent review.**
+**Route B public protocol approved, 2026-12-17. Final product checks pending.**
 Preserve the concrete cursor until an explicit dynamic boundary. Keep
 [MC01](compiler-mir-architecture-design.md)'s ordinary interface slots,
 concrete instance collection and independent executable validation.
@@ -11161,7 +11161,7 @@ for both `T: IntoIterator<IntoIter = Range<i32>>` and
 Kagari's two checked loop calls require the direct equality to
 be usable when either output is omitted.
 
-[Static bound expansion](../crates/kagari-sema/src/aggregates/traits.rs)
+[Static bound expansion](../crates/kagari-sema/src/aggregates/refinements.rs)
 recognizes an exact declaring Self projection before substitution.
 It projects the corresponding output using only the applied inputs.
 Every written requirement must still hold under bounded search.
@@ -11183,6 +11183,33 @@ opens on VM and JIT. Nineteen Sema and three composition cases
 including the authored corpus passed, along with fixture formatting,
 standard image comparison and all four engineering checks. The
 workspace and platform matrices remain in CI.
+
+**Independent follow-up.** The second read-only pass found two cases
+where applied ancestors were still compared too early. Two paths
+through `Source<A>` and `Source<B>` could supply the same cursor but
+lose `Self::Iter` in a default, `C::Iter` in a local or a qualified
+projection. A caller with `T: Source<[i32]>` could iterate yet fail to
+forward T to a consumer expecting `Iterable<Item = i32>`. Header
+resolution now defers projected conflicts. The [static proof scope](../crates/kagari-sema/src/aggregates/refinements.rs)
+normalizes parents before combining them, both for lookup and generic
+obligations. Different cursors still reject a projection in an unused
+signature. When a sibling equality rewrites a symbolic output, carry
+its declaration and where constraints on that exact subject in the
+same scope. A different receiver cannot use those methods.
+
+The [cold export](../crates/kagari-compiler/tests/fixtures/type_exports/projected-supertrait.kgr)
+now uses `Rows<T>: Source<[T]>`. The outer declaration needs no
+implementation itself, but its ancestor needs the array provider.
+The demand walk records both applied constraints and projections in
+the bounded ancestry, including a projection appearing only as a
+positional input. The export needs neither a root body nor a table.
+Separate KBC probes ran on both engines with expansion disabled.
+Twenty-two Sema, two compiler and five composition cases passed,
+including the authored corpus, changed step and retained map cursors.
+After isolating static bound preparation, six of those Sema cases,
+the export and the double projection case were rechecked. Fixture,
+standard image and four engineering checks passed. Exhaustive
+workspace and platform validation remains with CI.
 
 **Route B measurements, 2026-12-18.** Compare `05ab77d82` and
 `0590ab7f5` with the R4 procedure above. Apple M1 Max arm64 (ten

@@ -47,6 +47,7 @@ mod interfaces;
 mod native;
 pub mod protocols;
 mod reachability;
+pub(crate) mod refinements;
 mod relationships;
 pub mod traits;
 

@@ -179,16 +179,22 @@ impl CatalogView<'_> {
             return Ok(None);
         };
         if arguments.is_empty() {
-            let known = interface.associated_types.get(member).cloned().or_else(|| {
-                let (bound, output) = budget
-                    .assumptions
-                    .get(receiver.as_ref())?
-                    .iter()
-                    .filter(|bound| bound.satisfies(interface))
-                    .find_map(|bound| Some((bound, bound.associated_types.get(member)?)))?;
-                budget.replay_safe &= !bound.is_unresolved();
-                Some(output.clone())
-            });
+            let mut known = interface.associated_types.get(member).cloned();
+            if known.is_none()
+                && let Some(bounds) = budget.assumptions.get(receiver.as_ref())
+            {
+                for bound in bounds.iter().filter(|bound| bound.satisfies(interface)) {
+                    let Some(value) = bound.associated_types.get(member) else {
+                        continue;
+                    };
+                    budget.observe_application(bound);
+                    if known.as_ref().is_some_and(|previous| previous != value) {
+                        budget.exclude_replay();
+                        return Ok(Some(Ty::error()));
+                    }
+                    known = Some(value.clone());
+                }
+            }
             let known = known.or_else(|| self.primitive_projection(interface, receiver, member));
             if let Some(output) = known {
                 // A reflexive caller equality names the symbolic projection itself.

@@ -34,8 +34,18 @@ fn concrete(source: Source<i32>, proof: Needs<Source<i32>, Destination, i32>) {
     take::<Source<i32>, Destination, i32>(source);
 }
 
+trait Marker {
+    fn read(self) -> i32;
+}
+
+impl Marker for i32 {
+    fn read(self) -> i32 {
+        self
+    }
+}
+
 trait Route<S> {
-    type Item;
+    type Item: Marker;
     type Target: Forward<S, Output = Self::Item>;
 }
 
@@ -44,5 +54,6 @@ fn apply<R: Route<Source<i32>, Target = Destination>>(route: R, value: R::Item) 
 }
 
 fn project<S, D: Forward<S>, R: Route<S, Target = D>>(route: R, value: <D as Forward<S>>::Output) -> R::Item {
+    val _: i32 = value.read();
     value
 }

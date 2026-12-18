@@ -190,11 +190,8 @@ fn exported_view_keeps_the_unnamed_implementation_for_parent_projections() {
     let TyKind::Trait(view) = view.kind() else {
         panic!("expected the child interface")
     };
-    assert_eq!(view.declaration.name(), Some("Source"));
-    assert_eq!(
-        view.arguments,
-        [Ty::array(Box::new(Ty::builtin(BuiltinType::I32)))]
-    );
+    assert_eq!(view.declaration.name(), Some("Rows"));
+    assert_eq!(view.arguments, [Ty::builtin(BuiltinType::I32)]);
     assert!(root.dependencies.iter().any(|owner| {
         program.modules[owner.index()].contract.public_items.iter().any(|item| {
             matches!(item, PublicItem::InterfaceTable(table)

@@ -32,7 +32,13 @@ impl Source<Values> for Values {}
 
 trait Numbers: Iterable<Item = i32> {}
 
-trait Reopen: Numbers + Source<Values> {
+trait Nested: Source<Wrapper<Values>> {}
+
+impl Source<Wrapper<Values>> for Values {}
+
+impl Nested for Values {}
+
+trait Reopen: Numbers + Source<Values> + Nested {
     fn reopen(self) -> Self::Iter {
         self.iter()
     }
@@ -45,6 +51,9 @@ impl Reopen for Values {}
 fn diamond<C: Reopen>(source: C) -> i32 {
     val first: C::Iter = source.iter();
     val second: <C as Iterable>::Iter = source.reopen();
+    if head::<C, Cursor>(source) != Some(42) {
+        return 0;
+    }
     if first.next() != Some(42) || second.next() != Some(42) || first.next() != None {
         return 0;
     }

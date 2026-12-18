@@ -1,3 +1,5 @@
 pub trait Source<C: Iterable>: Iterable<Item = C::Item, Iter = C::Iter> {}
 
-pub type View = Source<[i32]>;
+pub trait Rows<T>: Source<[T]> {}
+
+pub type View = Rows<i32>;

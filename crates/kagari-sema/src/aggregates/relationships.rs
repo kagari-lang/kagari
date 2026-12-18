@@ -6,7 +6,7 @@ use crate::{
         implementations::{
             ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
         },
-        traits::merge_refinements,
+        refinements::merge_refinements,
     },
     typeck::{GenericBounds, generic_match},
     types::{NominalTyExt, TyExt, TypeSubstitution},
@@ -87,30 +87,17 @@ impl CatalogView<'_> {
         if open_receiver {
             roots.extend(self.assumed_interfaces(ty, assumptions, cancel)?);
         }
-        for application in &mut roots {
-            if application
-                .arguments
-                .iter()
-                .chain(application.associated_types.values())
-                .any(Ty::contains_projection)
-            {
-                let normalized = self.normalize_application(
-                    &Ty::interface(application.clone()),
-                    ImplementationSearchContext {
-                        assumptions,
-                        limits: ImplementationSearchLimits {
-                            max_checks: 100_000,
-                            max_depth: 64,
-                        },
-                        cancel,
-                    },
-                )?;
-                if let TyKind::Trait(resolved) = normalized.into_kind() {
-                    *application = resolved;
-                }
-            }
-        }
-        merge_refinements(roots, cancel)
+        self.checked_refinements(
+            roots,
+            ImplementationSearchContext {
+                assumptions,
+                limits: ImplementationSearchLimits {
+                    max_checks: 100_000,
+                    max_depth: 64,
+                },
+                cancel,
+            },
+        )
     }
 
     /// Find a key context for a partially inferred receiver, not evidence for a checked call.

@@ -42,6 +42,10 @@ fn ambiguous<C: Arrays + Ranges>(source: C) {
     for value in source {}
 }
 
+trait Via<T: Iterable>: Iterable<Item = T::Item, Iter = T::Iter> {}
+
+fn ambiguous_output<C: Via<[i32]> + Via<[bool]>>(cursor: C::Iter) {}
+
 fn wrong_receiver<C: Iterable, D: Iterable<Item = i32>>(source: D) -> C::Iter {
     source.iter()
 }

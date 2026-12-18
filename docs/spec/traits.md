@@ -540,7 +540,8 @@ on the declaring `Self`. It does not infer parameters by inverting a type
 constructor or supply missing bindings on an interface value. A generic
 projection can use `F::Element` or `<F as Family>::Element`. An explicit
 equality inside a qualifier must already appear in the receiver's bounds
-at declaration resolution.
+at declaration resolution. Constraints on `F::Element` remain available
+on the equal projection in the scope that proves the equality.
 
 Implementation checking substitutes the concrete receiver for the declaring
 trait's `Self` in output bounds. For `Reader { type Item: Describe<Self>; }`, an
