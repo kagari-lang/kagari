@@ -121,9 +121,19 @@ fn interpolation_checks_name_resolution_and_each_format_protocol() {
         let analysis = analyze_with_standard(&source).unwrap();
         assert!(analysis.diagnostics().iter().any(|d| matches!(&d.kind, DiagnosticKind::InvalidCallTarget { type_name } if type_name.contains(&format!("interpolation requires {protocol}")))), "{:?}", analysis.diagnostics());
     }
-    let source = SourceFile::new("missing.kgr", r#"fn render() -> String { "{missing}" }"#);
+    let text = r#"fn render() -> String { "{e.message} {missing}" }"#;
+    let source = SourceFile::new("missing.kgr", text);
     let analysis = analyze_with_standard(&source).unwrap();
-    assert!(!analysis.diagnostics().is_empty());
+    let mut errors: Vec<_> = analysis
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| {
+            let span = diagnostic.span.unwrap();
+            (diagnostic.kind.code(), &text[span.start..span.end])
+        })
+        .collect();
+    errors.sort_unstable();
+    assert_eq!(errors, [("E0101", "missing"), ("E0213", "e.message")]);
 }
 
 #[test]

@@ -16,7 +16,7 @@ use crate::{
         path::Path,
         ty::{LoweredType, LoweredTypeArgument, LoweredTypeArguments},
     },
-    lower::context::{Lowerer, syntax_span},
+    lower::context::{Lowerer, syntax_span, token_span},
 };
 
 pub(super) fn lower_path(path: Option<Ast<'_, AstPath>>) -> Path<'_> {
@@ -33,14 +33,18 @@ impl Lowerer {
     ) -> Vec<TypeRefId> {
         payload
             .type_entries()
-            .map(|entry| match entry {
-                Required::Present(ty) => self.lower_type(&ty),
-                Required::Missing { at } => self.alloc_type(
-                    Span::new(at as usize, at as usize),
-                    LoweredType::named("<missing>"),
-                ),
-            })
+            .map(|entry| self.lower_required_type(entry))
             .collect()
+    }
+
+    fn lower_required_type(&mut self, entry: Required<Ast<'_, TypeSyntax>>) -> TypeRefId {
+        match entry {
+            Required::Present(ty) => self.lower_type(&ty),
+            Required::Missing { at } => self.alloc_type(
+                Span::new(at as usize, at as usize),
+                LoweredType::named("<missing>"),
+            ),
+        }
     }
 
     pub(crate) fn lower_type(&mut self, ty: &Ast<'_, TypeSyntax>) -> TypeRefId {
@@ -72,15 +76,25 @@ impl Lowerer {
             ),
             TypeView::Function(function) => LoweredType::Function {
                 params: function.params().map(|ty| self.lower_type(&ty)).collect(),
-                result: function
-                    .result()
-                    .map(|ty| self.lower_type(&ty))
-                    .unwrap_or_else(|| self.synthetic_named_type("<missing>")),
+                result: self.lower_callable_result(function.result(), token_span(ty).end),
             },
             TypeView::Qualified(qualified) => self.projection_kind(&qualified),
             TypeView::Error(_) => LoweredType::named("<missing>"),
         };
         self.alloc_type(syntax_span(ty), kind)
+    }
+
+    /// Both `fn(T)` and `Fn(T)` default to unit at the end of the input list.
+    /// The parser owns diagnostics for a written arrow with a missing type.
+    pub(super) fn lower_callable_result(
+        &mut self,
+        result: Option<Required<Ast<'_, TypeSyntax>>>,
+        end: usize,
+    ) -> TypeRefId {
+        match result {
+            Some(entry) => self.lower_required_type(entry),
+            None => self.alloc_type(Span::new(end, end), LoweredType::Tuple(Default::default())),
+        }
     }
 
     pub(crate) fn lower_qualified_type(&mut self, qualified: &Ast<'_, QualifiedType>) -> TypeRefId {

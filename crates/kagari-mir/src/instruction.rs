@@ -8,7 +8,7 @@ use kagari_exec::{
     },
     declarations::host::HostFieldRef,
     effects::{EffectSet, runtime_primitive_effects},
-    exec_types::bridges::InterfaceTableKey,
+    exec_types::{ConcreteFunctionIdentity, bridges::InterfaceTableKey},
     native_import::NativeImport,
     native_import::callables::NativeCallableApplication,
     numeric_exec::{NumericConversion, NumericOperation},
@@ -162,6 +162,11 @@ pub enum Instruction {
         arguments: ValueBuffer,
         future: Ty,
     },
+    /// A named value supplied by a dependency. The destination carries its signature.
+    MakeSourceFunction {
+        dst: MirValue,
+        target: Box<ConcreteFunctionIdentity>,
+    },
     MakeClosure {
         dst: MirValue,
         function: InstanceId,
@@ -303,7 +308,10 @@ impl Instruction {
         let delete_if_unused = effects == EffectSet::default()
             && !matches!(
                 self,
-                Self::Call { .. } | Self::MakeClosure { .. } | Self::MakeFuture { .. }
+                Self::Call { .. }
+                    | Self::MakeSourceFunction { .. }
+                    | Self::MakeClosure { .. }
+                    | Self::MakeFuture { .. }
             );
         let reuse = match self {
             Self::ReadAggregateField { .. }
@@ -396,6 +404,7 @@ impl Instruction {
             | Self::MakeArray { .. }
             | Self::RepeatArray { .. }
             | Self::MakeFuture { .. }
+            | Self::MakeSourceFunction { .. }
             | Self::MakeClosure { .. }
             | Self::MakeCell { .. }
             | Self::MakeInterface { .. }

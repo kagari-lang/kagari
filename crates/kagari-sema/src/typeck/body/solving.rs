@@ -66,24 +66,28 @@ impl BodyChecker<'_> {
                     ExprKind::Call { callee, .. } => callee,
                     _ => site,
                 };
-                if self.local_function_id(callee).is_none() {
-                    return;
-                }
                 let ExprKind::Name {
                     path: ExprPath::Applied { application, .. },
                 } = &self.lowered.module.expr(callee).kind
                 else {
                     return;
                 };
+                if self.named_function_target(callee).is_none() {
+                    return;
+                }
                 let TypeKind::Generic { arguments, .. } =
                     self.lowered.module.type_ref(*application).kind
                 else {
                     return;
                 };
                 if arguments.bindings().next().is_some() {
-                    self.diagnostics.push(Diagnostic::error(DiagnosticKind::InvalidCallTarget {
-                        type_name: "local function values accept positional type arguments only".into(),
-                    }).with_span(self.lowered.module.expr_span(callee)));
+                    self.diagnostics.push(
+                        Diagnostic::error(DiagnosticKind::InvalidCallTarget {
+                            type_name: "function values accept positional type arguments only"
+                                .into(),
+                        })
+                        .with_span(self.lowered.module.expr_span(callee)),
+                    );
                 }
                 (callee, None, Some(arguments))
             }

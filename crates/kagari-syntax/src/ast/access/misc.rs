@@ -196,13 +196,9 @@ impl<'a> Ast<'a, CallableTrait> {
         self.list(&self.node.inputs)
     }
 
-    pub fn output(self) -> Option<Ast<'a, TypeSyntax>> {
-        self.node
-            .output
-            .as_ref()?
-            .ty
-            .as_ref()
-            .map(|ty| self.with(ty))
+    /// An omitted arrow has no slot. A written arrow retains any missing type.
+    pub fn output(self) -> Option<Required<Ast<'a, TypeSyntax>>> {
+        Some(self.with_required(&self.node.output.as_ref()?.ty))
     }
 
     pub fn input_span(self) -> Span {
@@ -355,9 +351,6 @@ impl<'a> Ast<'a, TuplePayload> {
             .types
             .entries
             .iter()
-            .map(move |entry| match &entry.element {
-                Required::Present(ty) => Required::Present(self.with(ty)),
-                Required::Missing { at } => Required::Missing { at: *at },
-            })
+            .map(move |entry| self.with_required(&entry.element))
     }
 }

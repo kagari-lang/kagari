@@ -131,6 +131,9 @@ pub(super) fn validate<'a>(
                 | Instruction::WriteAggregateField { field, .. } => {
                     validator.nominal_arguments(&field.owner)?
                 }
+                Instruction::MakeSourceFunction { target, .. } => {
+                    validator.types(&target.arguments)?
+                }
                 Instruction::Call {
                     callee: CallTarget::SourceFunction(contract),
                     ..

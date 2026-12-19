@@ -10,7 +10,7 @@ use crate::{
         expr::{Expr, Literal, PathExpr, Pattern, PatternLiteral},
         item::{Attribute, AttributeValue, Item, Member},
         misc::{Name, Path},
-        site::{RecoveryPosition, SeparatedList, SyntaxSite, Unexpected},
+        site::{RecoveryPosition, Required, SeparatedList, SyntaxSite, Unexpected},
         stmt::Stmt,
         tokens::{OperatorToken, Token},
         ty::TypeSyntax,
@@ -214,6 +214,13 @@ impl<'a, T: ?Sized> Ast<'a, T> {
     /// Borrows explicit grammar fields; mutation and construction remain parser-owned.
     pub fn data(self) -> &'a T {
         self.node
+    }
+
+    pub(crate) fn with_required<U>(self, slot: &'a Required<U>) -> Required<Ast<'a, U>> {
+        match slot {
+            Required::Present(node) => Required::Present(self.with(node)),
+            Required::Missing { at } => Required::Missing { at: *at },
+        }
     }
 
     pub(crate) fn with<U: ?Sized>(self, node: &'a U) -> Ast<'a, U> {

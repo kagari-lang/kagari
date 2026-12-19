@@ -193,6 +193,9 @@ pub(super) enum InstructionRecord {
         field: PortableDefinitionRef,
         value: MirValue,
     },
+    MakeSourceFunction {
+        dst: MirValue,
+    },
 }
 
 impl InstructionRecord {
@@ -316,6 +319,7 @@ impl InstructionRecord {
                 arguments: arguments.clone(),
                 future: WireType::encode(future, encoding, cancel)?,
             },
+            Instruction::MakeSourceFunction { dst, .. } => Self::MakeSourceFunction { dst: *dst },
             Instruction::MakeClosure {
                 dst,
                 function,

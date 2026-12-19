@@ -39,7 +39,8 @@ impl Instruction {
                 iter::once(*lhs).chain(rhs.iter().copied()).collect()
             }
 
-            Instruction::LoadConst { .. }
+            Instruction::MakeSourceFunction { .. }
+            | Instruction::LoadConst { .. }
             | Instruction::LoadLocal { .. }
             | Instruction::LoadModule { .. } => smallvec::smallvec![],
             Instruction::StoreLocal { src, .. }
@@ -111,6 +112,7 @@ impl Instruction {
             | Instruction::RepeatArray { dst, .. }
             | Instruction::MakeRange { dst, .. }
             | Instruction::MakeFuture { dst, .. }
+            | Instruction::MakeSourceFunction { dst, .. }
             | Instruction::MakeClosure { dst, .. }
             | Instruction::MakeCell { dst, .. }
             | Instruction::ReadCell { dst, .. }

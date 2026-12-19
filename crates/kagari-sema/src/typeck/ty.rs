@@ -31,9 +31,17 @@ use kagari_types::{
     names::NameNamespace,
     scalar::BuiltinType,
     surface::builtin_types,
-    ty::{NominalTy, Ty, TyKind},
+    ty::{NominalTy, Ty, TyKind, TypeFlags},
 };
 use std::iter;
+
+/// A missing syntax slot already has a parser diagnostic. An unresolvable
+/// written name or an unsolved inference variable still needs a diagnostic,
+/// including when it occurs beside a missing slot in the same signature.
+pub(super) fn needs_type_diagnostic(ty: &Ty) -> bool {
+    let flags = ty.flags();
+    flags.contains(TypeFlags::HAS_ERROR) || flags.contains(TypeFlags::HAS_INFER)
+}
 
 /// Borrowed declaration environment for resolving one written type.
 #[derive(Debug, Clone, Copy)]
@@ -370,6 +378,7 @@ fn resolve_type_bounded(
     };
     let mut target = None;
     let resolved = match module.type_ref(ty).kind {
+        TypeKind::Named(path) if path.single_name() == Some("<missing>") => Ty::unknown(),
         TypeKind::Named(path)
             if path.single_name() == Some("Self") && context.implementation.is_some() =>
         {

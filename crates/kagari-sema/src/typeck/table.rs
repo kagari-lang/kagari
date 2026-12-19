@@ -80,7 +80,7 @@ pub enum CallTarget<F = FunctionId> {
     },
 }
 
-/// Type-checking result for a call/operator/protocol or named local callable value.
+/// Type-checking result for a call/operator/protocol or named Script function value.
 /// For a callable value, the expression site records specialization without a call.
 ///
 /// ```text

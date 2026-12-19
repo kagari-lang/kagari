@@ -88,6 +88,9 @@ pub(super) fn requirement(
                 CallRequirement::Unknown(UnknownReason::NativeReentry)
             }
         },
+        Instruction::MakeSourceFunction { target, .. } => {
+            CallRequirement::Direct((**target).clone())
+        }
         Instruction::MakeClosure {
             function: target, ..
         }

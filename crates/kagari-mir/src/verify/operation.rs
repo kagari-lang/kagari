@@ -518,6 +518,12 @@ pub(super) fn verify(
                 exact(*value, ty, "tuple element")?;
             }
         }
+        Instruction::MakeSourceFunction { dst, target } => {
+            context.expect(dst.ty, ValueType::HeapObject, "named function destination")?;
+            if target.generated.is_some() {
+                return Err(invalid_type(context, "expected a named source function"));
+            }
+        }
         Instruction::MakeClosure {
             dst,
             function: target,

@@ -1,8 +1,8 @@
-//! Lexical declarations and noncapturing callable boundaries.
+//! Named declarations and noncapturing callable boundaries.
 
 use crate::tests::analyze_with_standard;
 use kagari_hir::hir::{ids::BodyOwner, item::function::FunctionKind};
-use kagari_source::source::SourceFile;
+use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
 use rstest::rstest;
 
 #[rstest]
@@ -58,5 +58,41 @@ fn local_function_scope_and_callable_contracts(#[case] text: &str) {
             "body was not checked successfully: {} in {text}",
             function.name
         );
+    }
+}
+
+#[test]
+fn function_types_default_to_unit_and_recover_a_missing_result_once() {
+    let valid =
+        "fn visit<T>(x: T) {} fn consume(f: fn(i32)) { f(1); } fn test() { consume(visit); }";
+    let analysis = analyze_with_standard(&SourceFile::new("callback.kgr", valid)).unwrap();
+    assert!(
+        analysis.diagnostics().is_empty(),
+        "{:?}",
+        analysis.diagnostics()
+    );
+
+    let text = "fn consume(f: fn(i32) ->) -> i32 { f(1) }";
+    let analysis = analyze_with_standard(&SourceFile::new("callback.kgr", text)).unwrap();
+    let [error] = analysis.diagnostics() else {
+        panic!("{:?}", analysis.diagnostics());
+    };
+    assert!(matches!(error.kind, DiagnosticKind::ExpectedType));
+    assert_eq!(error.span.unwrap().start, text.find(") -> i32").unwrap());
+    assert!(analysis.into_codegen().is_err());
+}
+
+#[test]
+fn named_function_values_require_a_concrete_specialization() {
+    for (binding, code) in [
+        ("val f = id;", "E0224"),
+        ("val f: fn(bool) -> i32 = id::<i32>;", "E0218"),
+    ] {
+        let text = format!("fn id<T>(x: T) -> T {{ x }} fn test() {{ {binding} }}");
+        let analysis = analyze_with_standard(&SourceFile::new("generic.kgr", text)).unwrap();
+        let [error] = analysis.diagnostics() else {
+            panic!("{:?}", analysis.diagnostics());
+        };
+        assert_eq!(error.kind.code(), code);
     }
 }

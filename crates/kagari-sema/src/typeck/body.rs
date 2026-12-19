@@ -53,9 +53,9 @@ mod places;
 mod statements;
 mod trait_calls;
 
+mod function_values;
 mod iteration;
 mod joins;
-mod local_functions;
 mod numeric;
 mod operators;
 mod relations;
@@ -421,7 +421,7 @@ impl<'a> BodyChecker<'a> {
             return ty;
         }
 
-        if let Some(ty) = self.infer_local_function_value(expr_id, expected) {
+        if let Some(ty) = self.infer_named_function_value(expr_id, expected) {
             return ty;
         }
         let expr = self.lowered.module.expr(expr_id);
@@ -438,11 +438,16 @@ impl<'a> BodyChecker<'a> {
                 );
                 Ty::unknown()
             }
-            ExprKind::Name { path }
-                if path.explicit_type().is_some() || self.enum_member(expr_id).is_some() =>
+            ExprKind::Name { .. }
+                if let Some(ty) = self.infer_enum_constructor(
+                    expr_id,
+                    expr_id,
+                    [].into_iter(),
+                    env,
+                    expected,
+                ) =>
             {
-                self.infer_enum_constructor(expr_id, expr_id, [].into_iter(), env, expected)
-                    .expect("resolved enum member owner")
+                ty
             }
             ExprKind::Name { path } => self
                 .names

@@ -171,15 +171,15 @@ fn former_helper_spellings_resolve_as_ordinary_functions_and_parameters() {
 #[test]
 fn invalid_values_and_type_only_names_are_rejected_without_losing_neighbor_targets() {
     for name in [
-        "answer",
         "Point",
         "Mode",
         "View",
-        "bindings::choose",
+        "bindings::echo",
+        "bindings::echo::<i32>",
         "bindings",
     ] {
         let text = format!(
-            "use demo::bindings; fn answer() -> i32 {{ 42 }} struct Point {{}} enum Mode {{ Ready }} trait View {{}} fn bad() {{ val value = {name}; }} fn good(x: i32) -> i32 {{ x }}"
+            "use demo::bindings; struct Point {{}} enum Mode {{ Ready }} trait View {{}} fn bad() {{ val value = {name}; }} fn good(x: i32) -> i32 {{ x }}"
         );
         let (snapshot, file) = analyze(&text);
         let file = snapshot.module(file).unwrap();

@@ -588,6 +588,53 @@ through artifact loading, loop inference and fallback, array and custom indexing
 collection mutation and VM/JIT execution. Full workspace and platform matrices
 remain in CI.
 
+**ArenaSim and RayCraft feedback.** The [function rules](spec/syntax.md#functions)
+cover module and imported Script functions. An omitted result defaults to unit.
+A written arrow with a missing type retains a recovery slot so its uses do
+not produce spurious unit mismatches. Malformed interpolation retains the
+syntax error without inventing a name. [Named function lowering](architecture/hir.md)
+reuses checked specializations and Compact closure emission without an ABI
+change. [JSON](spec/json.md) has an explicit lossy numeric conversion.
+
+Local checks passed for parser and analyzer recovery, formatting, generic
+function values, cross-package linking and reload, source-free JSON, VM
+and JIT samples, structure, workspace Clippy and diff hygiene. Regenerating
+the JSON image after formatting restored source map alignment and the
+standard image check passed. Full workspace tests and backend matrices
+remain in CI.
+
+Keep the following workloads with the existing phases. Treat demo timings
+as observations from one machine.
+
+- H0/H7 should include a shader-only edit across 13 modules and a rules edit
+  under eight active actors. Compare `reload_files` with `reload_package`,
+  measuring each VM and JIT installation alone and together. The reported
+  527–621 ms and 1,035 ms include concurrent work. Track each actor's
+  progress, rejection and state across publication, including old callbacks.
+- At P2c and NA07 split the reported 9.2× BVH delta into independent changes
+  to the 14-scalar helper, float min/max and a prefilled Vec with a stack
+  cursor. Compare the combined case too. Keep exceptional float inputs
+  (including NaN and signed zero), bounds, cancellation and identical output
+  as controls. Profile recursion, tuple returns, shape matches and material
+  dispatch before attributing different VM/JIT ratios to compiler defects.
+- At NA07 compare direct, closure, trait and mixed behavior-tree calls. Sample
+  actor-local `jit_entries()` deltas only around timed ticks, excluding warmup,
+  resets and rendering. Record the counting feature and actual dispatch cost.
+  The demo reports cumulative entries. Check parallel tiles against actual
+  pixel data as well as ray counts.
+- For Host interop, compare 2,560 locked 15-pixel calls per 240 × 160 frame
+  with per-tile copies, scoped Script array reads and a Host-owned exchange
+  buffer. Measure synchronization, format conversion, copies and frame time.
+  Any direct view needs exact scalar layout, checked bounds, disjoint writer
+  loans, a completion barrier, revocation on exit or failure and explicit
+  rules for reentry, suspension, reload and cancellation. No raw pointers
+  or escaping Rust references. No new public buffer contract is selected.
+- Keep [interpolation](spec/syntax.md#interpolated-strings) identifier-only.
+  Revisit field chains separately with Host getter effects, ordering and
+  formatting diagnostics. Raw strings and wrapping arithmetic already cover
+  embedded JSON and seed overflow. Method values, associated functions and
+  Native callbacks remain separate design questions.
+
 Apply [NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance)
 at every step. Keep Compact authoritative. Classify [information loss](native-execution-architecture-design.md#compact-and-ssa-reconstruction)
 before considering extra KBC metadata. Carry the JSON VM and cold-edge

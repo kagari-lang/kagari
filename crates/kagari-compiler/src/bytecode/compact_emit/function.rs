@@ -334,11 +334,27 @@ impl Lowering<'_, '_> {
                 ref arguments,
                 ref future,
             } => self.make_future(dst, function, arguments, future, span),
+            MirInstruction::MakeSourceFunction { dst, ref target } => {
+                let target = self
+                    .links
+                    .mir
+                    .function(target)
+                    .expect("sealed source function value");
+                self.make_closure(dst, target, &[], span)
+            }
             MirInstruction::MakeClosure {
                 dst,
                 function,
                 ref captures,
-            } => self.make_closure(dst, function, captures, span),
+            } => self.make_closure(
+                dst,
+                ProgramFunctionRef {
+                    module: self.module,
+                    function,
+                },
+                captures,
+                span,
+            ),
             MirInstruction::Convert {
                 dst,
                 src,

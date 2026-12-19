@@ -297,7 +297,7 @@ pub enum SyntaxKind {
     ClosureParamList,
     /// A closure parameter with an optional type annotation. See [`ClosureParam`](crate::ast::expr::ClosureParam).
     ClosureParam,
-    /// A `fn(...) -> ...` type with separate input list and result. See [`FunctionType`](crate::ast::ty::FunctionType).
+    /// A `fn(...)` type with an optional result clause. See [`FunctionType`](crate::ast::ty::FunctionType).
     FunctionType,
     /// A pattern binding, iterable expression and loop body. See [`ForExpr`](crate::ast::expr::ForExpr).
     ForExpr,

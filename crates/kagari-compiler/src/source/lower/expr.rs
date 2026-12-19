@@ -30,7 +30,6 @@ mod propagation;
 
 mod equality;
 mod interfaces;
-mod local_functions;
 mod operators;
 mod standard;
 
@@ -189,9 +188,18 @@ impl FunctionLowerer<'_, '_> {
             CheckedExprKind::FunctionValue {
                 declaration,
                 arguments,
-            } => self
-                .lower_local_function_value(expr_id, declaration, &arguments)
-                .map(Normal),
+            } => {
+                let span = self.expression_span(expr_id);
+                let arguments =
+                    self.planner
+                        .arguments(&arguments, &self.instance.substitution, span)?;
+                let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
+                let instruction =
+                    self.planner
+                        .function_value(dst, &declaration, arguments, span)?;
+                self.emit(instruction);
+                Ok(Normal(dst))
+            }
             CheckedExprKind::AssociatedConstant(fact) => {
                 let value = self.planner.associated_constant(
                     &fact,

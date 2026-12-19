@@ -108,14 +108,19 @@ impl Builder<'_, '_> {
         }
         if matches!(syntax, ExprKind::Name { .. })
             && let Some(call) = &facts.call
-            && let CallTarget::Function(function) = call.target
+            && let Some(declaration) = match &call.target {
+                CallTarget::Function(function) => Some(
+                    self.require(
+                        self.environment
+                            .definition(ResolvedName::Function(*function)),
+                        Some(span),
+                        "missing function declaration",
+                    )?,
+                ),
+                CallTarget::SourceFunction(declaration) => Some(declaration),
+                _ => None,
+            }
         {
-            let declaration = self.require(
-                self.environment
-                    .definition(ResolvedName::Function(function)),
-                Some(span),
-                "missing local function declaration",
-            )?;
             return Ok(CheckedExprKind::FunctionValue {
                 declaration: declaration.clone(),
                 arguments: call.type_arguments.clone(),

@@ -264,6 +264,8 @@ fn package_edits_follow_the_winning_directory_and_revision() -> kagari::Result<(
     let value = shared.bind::<(), i32>("value")?;
     let mut actor = shared.actor();
     assert_eq!(actor.call(value, ())?, 12);
+    // The tens digit calls the imported function saved during static
+    // initialization. The units digit uses an ordinary direct call.
     let a = "pub fn value() -> i32 { 3 }";
     let b = "pub fn value() -> i32 { 4 }";
     shared.reload_files([("src/a.kgr", a)])?;

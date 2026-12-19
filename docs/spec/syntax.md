@@ -50,7 +50,7 @@ method calls, tuple/struct/enum destructuring, `for` over values that satisfy th
 Structural modification through aliases invalidates existing collection cursors;
 the next source read traps. Closures use lexical capture; `var` captures share a GC-managed
 cell, and `val` captures copy the value under the ordinary value model.
-Function types use `fn(T, ...) -> R`.
+Function types use `fn(T, ...) -> R`. Omitting `-> R` means `-> ()`.
 
 ## Grammar Notation
 
@@ -450,6 +450,25 @@ Notes:
 - parameters are local bindings and cannot be rebound.
 - functions may declare generic parameters and a trailing `where` clause.
 - trait bounds may use parameterized trait references such as `From<String>`
+
+A block-local or module-level Script function can be stored, passed or
+returned by name, including through an import alias. A saved function value
+uses the [current implementation](module-activation.md#live-installations-and-call-selection)
+of its resolved declaration. Generic functions require a concrete specialization
+from explicit arguments or an expected function type. Native declarations,
+associated functions and methods cannot be used as bare function values.
+
+```text
+fn identity<T>(x: T) -> T { x }
+fn consume(f: fn(i32)) { f(42); }
+fn visit(x: i32) {}
+
+fn example() {
+    consume(visit);
+    val f = identity::<i32>;
+    val g: fn(i32) -> i32 = identity;
+}
+```
 
 ### Transparent Type Aliases
 
@@ -873,7 +892,7 @@ type            ::= path generic_args?
                   | parenthesized_type
                   | qualified_type ;
 
-function_type   ::= "fn" "(" type_list? ")" "->" type ;
+function_type   ::= "fn" "(" type_list? ")" return_type? ;
 
 array_type      ::= "[" type "]" ;
 
@@ -983,12 +1002,8 @@ Calling `outer(41)` returns `42`. Reading `base` directly inside `add` is an err
   trait and impl parameters and contextual `Self` are unavailable. A local may
   declare a new parameter with the same spelling. Callers may pass their own types
   to that independent declaration.
-- Concrete local functions are ordinary function values and may be stored, passed
-  or returned. Generic values require specialization through explicit arguments or
-  an expected function type, for example `val f = identity::<i32>;` or
-  `val f: fn(i32) -> i32 = identity;`. Polymorphic first-class values are unsupported.
-  Leaving the block does not invalidate the callable. This rule does not add
-  name-as-value support for arbitrary module/native functions or methods.
+- Local functions follow the [named function value rules](#functions).
+  Leaving the block does not invalidate a saved callable.
 - A declaration executes no initialization or body code. Its body is checked even
   when unused or unreachable. Return, propagation, loop control and await stay
   inside their own callable boundaries. Recursion retains execution storage limits and

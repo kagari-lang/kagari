@@ -169,6 +169,10 @@ pub(crate) fn valid_module(
                 | Instruction::MakeFuture { function, .. } => {
                     module.functions.get(function.index())
                 }
+                Instruction::MakeSourceFunction { target, .. } => modules
+                    .iter()
+                    .flat_map(|module| &module.functions)
+                    .find(|function| function.instance == **target),
                 Instruction::Call {
                     callee: CallTarget::SourceFunction(contract),
                     ..

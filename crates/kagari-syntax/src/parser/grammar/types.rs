@@ -86,8 +86,7 @@ impl Parser<'_> {
                     0,
                 );
                 let close = self.expect(TokenKind::RParen, DiagnosticKind::ExpectedClosingParen);
-                let arrow = self.expect(TokenKind::Arrow, DiagnosticKind::ExpectedType);
-                let result = self.parse_type_ref();
+                let result = self.parse_return_type();
                 let site = self.end(mark);
                 Built::present(
                     TypeSyntax::Function(Box::new(FunctionType {
@@ -96,8 +95,7 @@ impl Parser<'_> {
                         open,
                         parameters,
                         close,
-                        arrow,
-                        result: result.node,
+                        result,
                     })),
                     self.completed_depth,
                 )

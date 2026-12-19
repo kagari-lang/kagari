@@ -22,8 +22,12 @@ JsonValue = Null | Bool(bool) | Int(i64) | Uint(u64) | Float(f64)
 `as_object()` return `Option` for their corresponding tags; arrays and objects
 return aliases to their backing collections, not snapshots. `as_i64()` and
 `as_u64()` accept either integer tag when its value fits their return type.
-`as_f64()` accepts only `Float`; it never rounds an integer. `get(key: String)`
-and `get_index(index: u64)` return `Option<JsonValue>` for object keys and
+`as_f64()` accepts only `Float`. For schemas that accept any JSON number,
+`to_f64_lossy() -> Option<f64>` preserves `Float`, converts `Int` and `Uint`
+with `as f64`, and returns `None` for other tags, including numeric strings.
+Large integers can round. For example, 9007199254740993 becomes 9007199254740992.0.
+
+`get(key: String)` and `get_index(index: u64)` return `Option<JsonValue>` for object keys and
 zero-based array indices. On the wrong receiver or a missing entry they return
 `None`, distinct from `Some(JsonValue::Null)`.
 

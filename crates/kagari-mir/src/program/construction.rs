@@ -89,6 +89,12 @@ pub fn function_construction(
                     arguments: arguments.clone(),
                 }));
             }
+            Instruction::MakeSourceFunction { target, .. } => {
+                steps.push(ConstructionStep::Call {
+                    body: (**target).clone(),
+                    arguments: vec![],
+                });
+            }
             Instruction::MakeClosure {
                 function: target, ..
             }

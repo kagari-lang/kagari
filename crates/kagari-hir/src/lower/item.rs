@@ -651,15 +651,7 @@ impl Lowerer {
             let input_span = callable.input_span();
             let inputs = callable.inputs().map(|ty| self.lower_type(&ty)).collect();
             let tuple = self.alloc_type(input_span, LoweredType::Tuple(inputs));
-            let output = if let Some(output) = callable.output() {
-                self.lower_type(&output)
-            } else {
-                let end = token_span(trait_ref).end;
-                self.alloc_type(
-                    Span { start: end, end },
-                    LoweredType::Tuple(Default::default()),
-                )
-            };
+            let output = self.lower_callable_result(callable.output(), token_span(trait_ref).end);
             LoweredType::Generic {
                 path: lower_path(path),
                 arguments: [

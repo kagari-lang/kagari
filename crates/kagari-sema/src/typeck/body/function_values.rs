@@ -1,33 +1,38 @@
-//! Checked applications of noncapturing local declarations as callable values.
+//! Checked applications of noncapturing Script functions as callable values.
 
 use crate::{
     resolver::resolved::ResolvedName,
+    semantic::signatures::FunctionImplementation,
     typeck::{body::BodyChecker, table::CallTarget},
     types::TypeSubstitution,
 };
-use kagari_hir::hir::{
-    expr::ExprKind,
-    ids::{ExprId, FunctionId},
-    item::function::FunctionKind,
-};
+use kagari_base::identity::DefinitionKind;
+use kagari_hir::hir::{expr::ExprKind, ids::ExprId, item::function::FunctionKind};
 use kagari_types::ty::{Ty, TyKind};
 
 impl BodyChecker<'_> {
-    /// Selects only a lexical named function, never a module function or method.
-    pub(super) fn local_function_id(&self, site: ExprId) -> Option<FunctionId> {
-        let ResolvedName::Function(id) = self.names.expr_resolution(site)? else {
-            return None;
-        };
-        matches!(
-            self.lowered.module.headers.functions[id.index()].kind,
-            FunctionKind::Local { .. }
-        )
-        .then_some(id)
+    /// Preserve lexical resolution, including aliases and block-local shadowing.
+    /// Methods have their own receiver and application rules.
+    pub(super) fn named_function_target(&self, site: ExprId) -> Option<CallTarget> {
+        match self.names.expr_resolution(site)? {
+            ResolvedName::Function(id)
+                if matches!(
+                    self.lowered.module.headers.functions[id.index()].kind,
+                    FunctionKind::Local { .. } | FunctionKind::User
+                ) =>
+            {
+                Some(CallTarget::Function(id))
+            }
+            ResolvedName::Definition(id) if id.kind() == Some(DefinitionKind::Function) => {
+                Some(CallTarget::SourceFunction(id))
+            }
+            _ => None,
+        }
     }
 
-    /// Specializes a local function value using its own binders and ordinary bounds.
+    /// Specializes a named function value using its own binders and ordinary bounds.
     /// The application shares checked callable facts with calls; no body executes here.
-    pub(super) fn infer_local_function_value(
+    pub(super) fn infer_named_function_value(
         &mut self,
         site: ExprId,
         expected: Option<&Ty>,
@@ -35,8 +40,15 @@ impl BodyChecker<'_> {
         if !matches!(self.lowered.module.expr(site).kind, ExprKind::Name { .. }) {
             return None;
         }
-        let id = self.local_function_id(site)?;
-        let function = self.queries().local_function(id)?;
+        let target = self.named_function_target(site)?;
+        let function = match &target {
+            CallTarget::Function(id) => self.queries().local_function(*id)?,
+            CallTarget::SourceFunction(id) => self.queries().source_function(id)?.signature,
+            _ => unreachable!("named function target"),
+        };
+        if function.implementation != FunctionImplementation::Script {
+            return None;
+        }
         let template = Ty::new(TyKind::Function {
             params: function.params.iter().map(|p| p.ty.clone()).collect(),
             result: Box::new(function.return_type.clone()),
@@ -62,8 +74,7 @@ impl BodyChecker<'_> {
             return Some(Ty::unknown());
         };
         self.check_generic_call_bounds(&function.bounds, &substitution, site);
-        self.type_table
-            .insert_call(site, CallTarget::Function(id), None);
+        self.type_table.insert_call(site, target, None);
         self.type_table.insert_type_arguments(site, arguments);
         let signature = self.apply_callable_signature(function, &substitution);
         let value = Ty::new(TyKind::Function {

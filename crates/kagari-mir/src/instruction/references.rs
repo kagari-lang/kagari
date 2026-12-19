@@ -34,6 +34,7 @@ impl DefinitionReferences for Instruction {
             Self::Await { future, .. } | Self::MakeFuture { future, .. } => {
                 future.visit_definition_ids(visit, cancel)
             }
+            Self::MakeSourceFunction { target, .. } => target.visit_definition_ids(visit, cancel),
             Self::Call { callee, .. } => callee.visit_definition_ids(visit, cancel),
             Self::MakeRange { ty, .. } => ty.visit_definition_ids(visit, cancel),
             Self::RepeatArray { element, .. } | Self::MakeArray { element, .. } => {

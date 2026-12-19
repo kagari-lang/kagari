@@ -3,6 +3,7 @@
 use crate::ast::{
     borrow::Ast,
     misc::{GenericArgList, Name, Path, TraitRef},
+    site::Required,
     ty::{AppliedType, ArrayType, FunctionType, GroupedType, QualifiedType, TupleType, TypeSyntax},
 };
 
@@ -29,7 +30,10 @@ impl<'a> Ast<'a, ArrayType> {
 }
 
 impl<'a> Ast<'a, FunctionType> {
-    required_child!(result, TypeSyntax, result);
+    /// An omitted arrow has no slot. A written arrow retains any missing type.
+    pub fn result(self) -> Option<Required<Ast<'a, TypeSyntax>>> {
+        Some(self.with_required(&self.node.result.as_ref()?.ty))
+    }
 
     pub fn params(self) -> impl Iterator<Item = Ast<'a, TypeSyntax>> {
         self.list(&self.node.parameters)

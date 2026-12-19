@@ -5,7 +5,7 @@ use crate::{
     declarations::Declarations,
     typeck::{
         state::TypeCheckState,
-        ty::{TypeContext, display_type, resolve_type_in},
+        ty::{TypeContext, display_type, needs_type_diagnostic, resolve_type_in},
     },
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
@@ -124,7 +124,7 @@ fn member_type(
     cancel: &CancellationToken,
 ) -> Ty {
     let ty = resolve_type_in(module, annotation, context, type_table, cancel);
-    if ty.is_unresolved() {
+    if needs_type_diagnostic(&ty) {
         diagnostics.push(context.unknown_type(
             module,
             annotation,

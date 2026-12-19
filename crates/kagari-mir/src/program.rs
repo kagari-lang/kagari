@@ -691,52 +691,36 @@ fn link_program(
                 }
                 continue;
             }
-            let Instruction::Call {
-                dst,
-                callee: CallTarget::SourceFunction(contract),
-                args,
-            } = instruction
-            else {
-                continue;
+            let direct;
+            let key = match instruction {
+                Instruction::MakeSourceFunction { target, .. } => target.as_ref(),
+                Instruction::Call {
+                    callee: CallTarget::SourceFunction(contract),
+                    ..
+                } => {
+                    direct = ConcreteFunctionIdentity {
+                        generated: None,
+                        declaration: contract.declaration.clone(),
+                        arguments: contract.arguments.clone(),
+                    };
+                    &direct
+                }
+                _ => continue,
             };
-            let key = ConcreteFunctionIdentity {
-                generated: None,
-                declaration: contract.declaration.clone(),
-                arguments: contract.arguments.clone(),
-            };
-            let target = bindings.get(&key).ok_or_else(|| {
-                error(
-                    &module.identity,
-                    ProgramErrorKind::UnresolvedFunction(contract.declaration.clone()),
-                )
-            })?;
-            if target.module == index || !dependencies.contains(target.module) {
-                return Err(error(
-                    &module.identity,
-                    ProgramErrorKind::UnresolvedFunction(contract.declaration.clone()),
-                ));
-            }
+            let target = bindings
+                .get(key)
+                .filter(|target| target.module != index && dependencies.contains(target.module))
+                .ok_or_else(|| {
+                    error(
+                        &module.identity,
+                        ProgramErrorKind::UnresolvedFunction(key.declaration.clone()),
+                    )
+                })?;
             let function = &modules[target.module].functions[target.function.index()];
-            if function
-                .params
-                .iter()
-                .map(|p| p.ty)
-                .ne(contract.params.iter().copied())
-                || function.return_type != contract.return_type
-                || function.effects.may_suspend
-                || args.len() != function.params.len()
-                || args.iter().zip(&function.params).any(|(arg, param)| {
-                    caller.temp_type(arg.temp) != function.local_type(param.local)
-                })
-                || !function
-                    .semantic
-                    .result
-                    .as_ref()
-                    .is_some_and(|result| linked_result(caller, *dst, result))
-            {
+            if function.effects.may_suspend || !linked_application(caller, instruction, function) {
                 return Err(error(
                     &module.identity,
-                    ProgramErrorKind::FunctionContract(contract.declaration.clone()),
+                    ProgramErrorKind::FunctionContract(key.declaration.clone()),
                 ));
             }
         }
@@ -932,6 +916,54 @@ fn link_program(
         update_evidence,
         update_coverage,
     })
+}
+
+fn linked_application(
+    caller: &MirFunction,
+    instruction: &Instruction,
+    function: &MirFunction,
+) -> bool {
+    let Some(result) = &function.semantic.result else {
+        return false;
+    };
+    match instruction {
+        Instruction::MakeSourceFunction { dst, .. } => {
+            let Some(MirTy::Value(ty)) = caller.temp_type(dst.temp) else {
+                return false;
+            };
+            let TyKind::Function {
+                params,
+                result: output,
+            } = ty.kind()
+            else {
+                return false;
+            };
+            output.as_ref() == result
+                && params.len() == function.params.len()
+                && params
+                    .iter()
+                    .zip(&function.params)
+                    .all(|(ty, param)| function.local_type(param.local) == Some(MirTy::Value(ty)))
+        }
+        Instruction::Call {
+            dst,
+            callee: CallTarget::SourceFunction(contract),
+            args,
+        } => {
+            function
+                .params
+                .iter()
+                .map(|p| p.ty)
+                .eq(contract.params.iter().copied())
+                && function.return_type == contract.return_type
+                && args.len() == function.params.len()
+                && args.iter().zip(&function.params).all(|(arg, param)| {
+                    caller.temp_type(arg.temp) == function.local_type(param.local)
+                })
+                && linked_result(caller, *dst, result)
+        }
+        _ => unreachable!("linked source application"),
+    }
 }
 
 fn linked_result(caller: &MirFunction, dst: OperationResult, result: &Ty) -> bool {

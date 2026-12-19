@@ -32,7 +32,7 @@ pub enum JsonValue {
     Float(f64),
     String(String),
     Array(Vec<JsonValue>),
-    Object(HashMap<String, JsonValue>)
+    Object(HashMap<String, JsonValue>),
 }
 
 /// A recoverable JSON error, separate from cancellation or Runtime resource faults.
@@ -44,20 +44,20 @@ pub enum JsonErrorKind {
     Cycle,
     InvalidIndent,
     TypeMismatch,
-    MissingField
+    MissingField,
 }
 
 /// Serde's source line and column, with a derived zero-based byte offset.
 pub struct JsonLocation {
     pub val byte_offset: u64,
     pub val line: u64,
-    pub val column: u64
+    pub val column: u64,
 }
 
 /// Location is absent for DOM operations and input rejected before scanning.
 pub struct JsonError {
     pub val kind: JsonErrorKind,
-    pub val location: Option<JsonLocation>
+    pub val location: Option<JsonLocation>,
 }
 
 impl JsonError {
@@ -80,11 +80,12 @@ pub trait FromJson {
 native fn input_limit() -> u64;
 
 native fn output_limit() -> u64;
+
 // The private preorder tape carries arities and length-prefixed raw UTF-8.
 // Numbers travel as bits, not decimal JSON reparsed through a second codec.
 native fn parse_tape(text: String, depth: u64) -> String;
 
-native fn read_header(tape: String, offset: u64) ->(char, u64, u64);
+native fn read_header(tape: String, offset: u64) -> (char, u64, u64);
 
 native fn format_tape(tape: String, limit: u64, pretty: bool, indent: u64) -> Option<String>;
 
@@ -95,7 +96,8 @@ pub fn parse(text: String) -> Result<JsonValue, JsonError> {
 
 /// Limit this input and its retained DOM depth without raising the host's input limit.
 pub fn parse_with_limits(text: String, max_depth: u64, max_bytes: u64) -> Result<
-    JsonValue, JsonError
+    JsonValue,
+    JsonError
 > {
     val bytes = text.len();
     if bytes > max_bytes || bytes > input_limit() {
@@ -107,11 +109,11 @@ pub fn parse_with_limits(text: String, max_depth: u64, max_bytes: u64) -> Result
 
 struct Reader {
     val tape: String,
-    var offset: u64
+    var offset: u64,
 }
 
 impl Reader {
-    fn header(self) ->(char, u64, u64) {
+    fn header(self) -> (char, u64, u64) {
         val header = read_header(self.tape, self.offset);
         self.offset = header[2];
         header
@@ -130,7 +132,8 @@ impl Reader {
             return JsonError::new(JsonErrorKind::Syntax);
         }
         JsonError {
-            kind: JsonErrorKind::Syntax, location: Some(JsonLocation { byte_offset, line, column })
+            kind: JsonErrorKind::Syntax,
+            location: Some(JsonLocation { byte_offset, line, column }),
         }
     }
 
@@ -196,7 +199,7 @@ fn encode(value: JsonValue, pretty: bool, indent: u64) -> Result<String, JsonErr
 struct Writer {
     val tape: StringBuilder,
     val path: Vec<JsonValue>,
-    var remaining: u64
+    var remaining: u64,
 }
 
 impl Writer {
@@ -343,6 +346,17 @@ impl JsonValue {
     /// Returns only Float payloads, without rounding integer payloads.
     pub fn as_f64(self) -> Option<f64> {
         match self {
+            JsonValue::Float(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Converts numeric payloads to f64, rounding integers when necessary.
+    /// Returns None for all other tags.
+    pub fn to_f64_lossy(self) -> Option<f64> {
+        match self {
+            JsonValue::Int(value) => Some(value as f64),
+            JsonValue::Uint(value) => Some(value as f64),
             JsonValue::Float(value) => Some(value),
             _ => None,
         }

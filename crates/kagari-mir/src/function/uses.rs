@@ -32,6 +32,9 @@ impl MirFunction {
         for instruction in self.blocks.iter().flat_map(|block| &block.instructions) {
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             match instruction {
+                Instruction::MakeSourceFunction { target, .. } => {
+                    uses.functions.push((**target).clone());
+                }
                 Instruction::Call {
                     callee: CallTarget::SourceFunction(call),
                     ..

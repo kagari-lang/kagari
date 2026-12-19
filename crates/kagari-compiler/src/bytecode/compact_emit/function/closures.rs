@@ -11,8 +11,8 @@ use kagari_bytecode::word::{Opcode, Operands};
 use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_mir::{
     function::MirFunction,
-    ids::InstanceId,
     instruction::{MirValue, OperationResult},
+    program::ProgramFunctionRef,
 };
 use kagari_types::ty::{Ty, TyKind};
 
@@ -49,14 +49,14 @@ impl<'a> Lowering<'a, '_> {
     pub(super) fn make_closure(
         &mut self,
         dst: MirValue,
-        target: InstanceId,
+        target: ProgramFunctionRef,
         captures: &[MirValue],
         span: Span,
     ) -> Result<(), EmitError> {
-        let callee = &self.links.mir.modules()[self.module].functions[target.index()];
+        let callee = &self.links.mir.modules()[target.module].functions[target.function.index()];
         let count = self
             .links
-            .capture_count(self.module, callee)
+            .capture_count(target.module, callee)
             .ok_or_else(|| self.unsupported(span, "closure creation target"))?;
         if callee.effects.may_suspend
             || count != captures.len()
@@ -90,7 +90,10 @@ impl<'a> Lowering<'a, '_> {
                 ref_base,
                 scalar_base,
                 dst: self.slots.value(dst).index,
-                target: self.links.function_ref(self.module, target).index() as u32,
+                target: self
+                    .links
+                    .function_ref(target.module, target.function)
+                    .index() as u32,
             },
             span,
         )

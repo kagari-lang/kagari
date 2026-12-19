@@ -413,14 +413,19 @@ value bindings; signatures use only the local's own generic context. Completion
 and navigation use the same lexical ownership. Named locals are present in the
 lowering even when their bodies have not been checked.
 
-A local function value records ordinary checked specialization/application facts.
+A named Script function value records ordinary checked specialization/application facts.
 `identity::<i32>` decodes to `Name { path: Applied { application, member: None } }`.
 The application type node retains the positional arguments; checking prepares
 these types the same way as explicit call type arguments. The function name is
 resolved as a callable, not looked up as a type.
-The compiler consumes those facts through instance planning and an empty-capture
-MakeClosure; no new environment or calling convention is introduced. Imported
-trait default bodies retain authored source/binder ownership while executable
+An imported free function stays in its defining module. MIR
+`MakeSourceFunction` carries the canonical declaration and concrete arguments.
+The linker checks dependency reachability and the destination function type
+against that instance. Update planning retains the same demand as a direct
+call. Compact emission uses the existing zero-capture `MakeClosure` with a
+named target, so a saved value follows the current implementation on reload.
+
+Imported trait default bodies retain authored source/binder ownership while executable
 identities belong to the receiving module. The receiving planner maps each authored
 local declaration to one placement for its lifetime, so recursive value references
 reuse the same identity. Runtime values retain existing GC and generation pinning.

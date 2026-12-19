@@ -12,7 +12,7 @@
 //! and required missing children remain distinct, and HIR matches `TypeView`.
 
 use crate::ast::{
-    misc::{GenericArgList, Name, Path, TraitRef},
+    misc::{GenericArgList, Name, Path, ReturnType, TraitRef},
     site::{Required, SeparatedList, SyntaxSite},
     tokens::{self, Token},
 };
@@ -81,24 +81,24 @@ node!(
 );
 
 node!(
-    /// A function type with parameter types and a required result clause.
+    /// A function type with parameter types and an optional result clause.
     ///
     /// ```text
     /// fn(i32, String) -> bool
     /// keyword = 'fn' token, open = '(' token, parameters = [Named(i32), Named(String)]
-    /// close = ')' token, arrow = '->' token, result = Named(bool)
+    /// close = ')' token, result = Some(ReturnType('->', Named(bool)))
     /// ```
     ///
     /// Present required slots and list entries are abbreviated. Parameters contain
-    /// types, not named [`Param`](crate::ast::misc::Param) nodes. Missing result
-    /// syntax retains required slots rather than inventing a type.
+    /// types, not named [`Param`](crate::ast::misc::Param) nodes. For `fn(i32)`,
+    /// `result` is absent. A written arrow keeps the required type slot even
+    /// when the type is missing.
     FunctionType {
         keyword: Token<tokens::FnKw>,
         open: Required<Token<tokens::LParen>>,
         parameters: SeparatedList<TypeSyntax>,
         close: Required<Token<tokens::RParen>>,
-        arrow: Required<Token<tokens::Arrow>>,
-        result: Required<TypeSyntax>,
+        result: Option<ReturnType>,
     }
 );
 

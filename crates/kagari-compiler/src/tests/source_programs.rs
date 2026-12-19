@@ -153,8 +153,8 @@ fn public_generic_dependency_functions_specialize_through_source_aliases() {
         "root",
         r#"
         use pkg::facade::{forward, SharedCell};
-        pub fn integer() -> i32 { forward(7) }
-        pub fn boolean() -> bool { forward(true) }
+        pub fn integer() -> i32 { val f: fn(i32) -> i32 = forward; f(7) }
+        pub fn boolean() -> bool { val f = forward::<bool>; f(true) }
         pub fn alias(value: SharedCell) -> SharedCell { forward(value) }
         pub fn target(value: pkg::generic::Cell<i32>) -> pkg::generic::Cell<i32> {
             forward(value)
@@ -217,6 +217,30 @@ fn public_generic_dependency_functions_specialize_through_source_aliases() {
     let mut actor = program.runtime(Default::default());
     assert_eq!(actor.call_with_cancel(integer, (), &cancel).unwrap(), 7);
     assert!(actor.call_with_cancel(boolean, (), &cancel).unwrap());
+
+    // Both applications exist. Substituting one for the other must fail at
+    // the destination signature check, even without an immediate invocation.
+    let mut forged = mir.into_unverified(&cancel).unwrap();
+    let target = forged
+        .modules
+        .iter_mut()
+        .flat_map(|module| &mut module.functions)
+        .flat_map(|function| &mut function.blocks)
+        .flat_map(|block| &mut block.instructions)
+        .find_map(|instruction| match instruction {
+            Instruction::MakeSourceFunction { target, .. }
+                if target.arguments == [Ty::builtin(BuiltinType::I32)] =>
+            {
+                Some(target)
+            }
+            _ => None,
+        })
+        .unwrap();
+    target.arguments[0] = Ty::builtin(BuiltinType::Bool);
+    assert!(matches!(
+        verify_program(forged, &cancel).unwrap_err().kind,
+        ProgramErrorKind::FunctionContract(_)
+    ));
 }
 
 #[test]

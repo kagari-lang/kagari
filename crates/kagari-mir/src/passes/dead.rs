@@ -491,7 +491,8 @@ fn carries_update_evidence(instruction: &Instruction) -> bool {
     // its call instruction. Retain these sites without editing the inventory.
     matches!(
         instruction,
-        Instruction::MakeClosure { .. }
+        Instruction::MakeSourceFunction { .. }
+            | Instruction::MakeClosure { .. }
             | Instruction::MakeFuture { .. }
             | Instruction::Call {
                 callee: CallTarget::Native(_),

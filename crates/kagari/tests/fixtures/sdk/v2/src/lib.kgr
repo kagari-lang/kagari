@@ -2,6 +2,8 @@ mod a;
 
 mod b;
 
+static val SAVED: fn() -> i32 = a::value;
+
 pub fn value() -> i32 {
-    a::value() * 10 + b::value()
+    SAVED() * 10 + b::value()
 }

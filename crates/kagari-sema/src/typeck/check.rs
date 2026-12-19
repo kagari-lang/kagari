@@ -37,7 +37,7 @@ use crate::{
         state::TypeCheckState,
         table::TypeTable,
         trait_solver::BoundScope,
-        ty::{TypeContext, display_type, resolve_type, resolve_type_in},
+        ty::{TypeContext, display_type, needs_type_diagnostic, resolve_type, resolve_type_in},
     },
     types::TyExt,
 };
@@ -263,7 +263,7 @@ pub(crate) fn check_signatures(
             } else {
                 resolve_type_in(&lowered.module, param.ty, context, &mut type_table, cancel)
             };
-            if param_type.is_unresolved() {
+            if needs_type_diagnostic(&param_type) {
                 diagnostics.push(context.unknown_type(
                     &lowered.module,
                     param.ty,
@@ -297,7 +297,7 @@ pub(crate) fn check_signatures(
                 } else {
                     resolve_type_in(&lowered.module, *ty_ref, context, &mut type_table, cancel)
                 };
-                if ty.is_unresolved() {
+                if needs_type_diagnostic(&ty) {
                     diagnostics.push(context.unknown_type(
                         &lowered.module,
                         *ty_ref,

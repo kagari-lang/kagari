@@ -200,12 +200,11 @@ fn canonical_instruction(
     if let Some(required) = required {
         operands.push(CanonicalOperand::Call(calls.insert(required)?));
     }
-    // MakeInterface already has a typed Construction witness at the
-    // call index. Encoding its target again in an opaque byte operand
-    // duplicates the entire recursive proof and loses its typed limits.
+    // Interface constructions and imported function values carry their
+    // complete target in the typed call directory.
     let mut references = HashSet::new();
     let mut normalized;
-    let record = if construction {
+    let record = if construction || matches!(instruction, Instruction::MakeSourceFunction { .. }) {
         instruction
     } else {
         normalized = instruction.clone();

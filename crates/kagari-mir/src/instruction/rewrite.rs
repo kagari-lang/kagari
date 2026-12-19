@@ -4,7 +4,10 @@ use crate::instruction::{CallTarget, Instruction, MirValue, Terminator};
 impl Instruction {
     pub(crate) fn rewrite_inputs(&mut self, mut rewrite: impl FnMut(&mut MirValue)) {
         match self {
-            Self::LoadConst { .. } | Self::LoadLocal { .. } | Self::LoadModule { .. } => {}
+            Self::MakeSourceFunction { .. }
+            | Self::LoadConst { .. }
+            | Self::LoadLocal { .. }
+            | Self::LoadModule { .. } => {}
             Self::Convert { src, .. }
             | Self::StoreLocal { src, .. }
             | Self::StoreModule { src, .. }

@@ -7,7 +7,7 @@ use crate::{
     typeck::{
         applications, generic_match, interfaces,
         trait_solver::BODY_SEARCH_LIMITS,
-        ty::{display_type, resolve_type_in},
+        ty::{display_type, needs_type_diagnostic, resolve_type_in},
     },
     types::{NamedGenericParam, TyExt, TypeSubstitution},
 };
@@ -90,7 +90,7 @@ impl BodyChecker<'_> {
         let span = module.type_ref_span(reference);
         let resolved = self.applied_type(reference, None);
         if !self.mode.is_solving() && !self.stop_requested() {
-            if resolved.is_unresolved() {
+            if needs_type_diagnostic(&resolved) {
                 self.diagnostics.push(self.context.unknown_type(
                     module,
                     reference,
@@ -99,7 +99,7 @@ impl BodyChecker<'_> {
                     },
                     self.cancel,
                 ));
-            } else {
+            } else if !resolved.is_unresolved() {
                 interfaces::validate_type(
                     &resolved,
                     self.declarations,

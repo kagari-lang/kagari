@@ -144,10 +144,12 @@ impl Lowerer {
                             ));
                         }
                         StringPartView::Hole(part) => {
-                            let expr = part
-                                .path()
-                                .map(|path| self.lower_expr(&ExprView::PathExpr(path)))
-                                .unwrap_or_else(|| self.missing_expr());
+                            // An invalid hole already has a syntax diagnostic. Only
+                            // lower actual names so later holes are checked normally.
+                            let Some(path) = part.path() else {
+                                continue;
+                            };
+                            let expr = self.lower_expr(&ExprView::PathExpr(path));
                             parts.push(self.alloc_expr(
                                 syntax_span(&part),
                                 LoweredExpr::FormatPart {

@@ -84,11 +84,14 @@ impl<'a> BodyChecker<'a> {
         env: &mut BodyTypeEnv,
         expected: Option<&Ty>,
     ) -> Option<Ty> {
-        if self.local_function_id(callee).is_some() {
-            return None;
-        }
         let explicit = match &self.lowered.module.expr(callee).kind {
-            ExprKind::Name { path } => path.explicit_type().map(|ty| self.annotation(ty)),
+            ExprKind::Name { path } => {
+                let ty = path.explicit_type();
+                if ty.is_some() && self.named_function_target(callee).is_some() {
+                    return None;
+                }
+                ty.map(|ty| self.annotation(ty))
+            }
             ExprKind::StructInit { path, .. } => {
                 path.constructor_application().map(|ty| self.annotation(ty))
             }
