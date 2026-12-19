@@ -96,6 +96,6 @@ pub fn first(divisor: i32, index: u64) -> i32 {
     val limits = [3];
     for i in (1 / divisor)..limits[index] {
         return i;
-    }
+    };
     -1
 }

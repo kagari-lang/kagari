@@ -123,9 +123,11 @@ fn fault_kind(fault: &Fault) -> RuntimeErrorKind {
         },
         Fault::InvalidHandle => RuntimeErrorKind::InvalidHandle,
         Fault::Cancelled => RuntimeErrorKind::Cancelled,
-        Fault::Overflow | Fault::Numeric(_) | Fault::Trap | Fault::WrongEnumVariant { .. } => {
-            RuntimeErrorKind::ScriptTrap
-        }
+        Fault::Overflow
+        | Fault::Numeric(_)
+        | Fault::InvalidClampBounds
+        | Fault::Trap
+        | Fault::WrongEnumVariant { .. } => RuntimeErrorKind::ScriptTrap,
         Fault::ArrayIndexOutOfBounds | Fault::StringSliceOutOfBounds { .. } => {
             RuntimeErrorKind::IndexOutOfBounds
         }

@@ -157,14 +157,15 @@ numeric casts. The [numeric inventory](builtins.md#numeric-scalar-methods) owns
 signatures and [value semantics](value-semantics.md#floating-point-utilities-and-math)
 owns exceptional values, power guards and precision.
 
-Authored scalar declarations feed checked Native imports. The verified core image
+Signed integer `abs` uses a Script body so negation follows the installed
+overflow policy. The other integer utilities use checked Native imports. The verified core image
 supplies executable core contracts; the corresponding std contracts and adapters
 are optional. Both use ordinary checked Native calls, not names recognized
 specially by compiler or VM loops. Integer
 checked results use the pinned standard `Option<T>`; overflowing results use
 `(T, bool)` with the normal managed-result/root handoff. Float scalar codecs retain
 the declared width and exact bit transport; this does not guarantee arithmetic NaN
-payloads. Invalid float clamp bounds produce `ScriptTrap` after normal argument
+payloads. Invalid integer or float clamp bounds produce `ScriptTrap` after normal argument
 admission, not a host panic; malformed native signatures/carriers still fail the
 usual validation boundary.
 

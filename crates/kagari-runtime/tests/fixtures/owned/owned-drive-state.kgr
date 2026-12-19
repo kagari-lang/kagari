@@ -2,7 +2,7 @@ use test::drive::step;
 
 struct State {
     var sum: i32,
-    var kept: [i32]
+    var kept: [i32],
 }
 
 fn helper(n: i32) -> i32 {
@@ -11,7 +11,7 @@ fn helper(n: i32) -> i32 {
 
 fn main() -> [i32] {
     val state = State { sum: 0, kept: [1, 2, 3] };
-    var index = 0;
+    var index = 0u64;
     while index < 3 {
         state.sum += helper(state.kept[index]);
         step("step");

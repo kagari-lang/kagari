@@ -7,9 +7,9 @@ struct Permute {
 
 impl Permute {
     fn swap(self, i: i32, j: i32) {
-        val tmp = self.v[i];
-        self.v[i] = self.v[j];
-        self.v[j] = tmp;
+        val tmp = self.v[i as u64];
+        self.v[i as u64] = self.v[j as u64];
+        self.v[j as u64] = tmp;
     }
 
     fn permute(self, n: i32) {

@@ -59,7 +59,12 @@ impl Parser<'_> {
     }
 
     pub(crate) fn parse_expr(&mut self) -> Built<Expr> {
-        self.with_nesting(Self::parse_range)
+        self.with_nesting(|parser| parser.parse_range(false))
+            .unwrap_or_else(|| Built::missing(self.anchor()))
+    }
+
+    pub(super) fn parse_statement_expr(&mut self) -> Built<Expr> {
+        self.with_nesting(|parser| parser.parse_range(true))
             .unwrap_or_else(|| Built::missing(self.anchor()))
     }
 
@@ -124,11 +129,11 @@ impl Parser<'_> {
         (condition, body)
     }
 
-    fn parse_range(&mut self) -> Built<Expr> {
+    fn parse_range(&mut self, statement: bool) -> Built<Expr> {
         let lhs = if self.at_any(&[TokenKind::DotDot, TokenKind::DotDotEq]) {
             None
         } else {
-            Some(self.parse_binary(0))
+            Some(self.parse_binary(0, statement))
         };
         if !self.at_any(&[TokenKind::DotDot, TokenKind::DotDotEq]) {
             return lhs.unwrap_or_else(|| Built::missing(self.anchor()));
@@ -148,7 +153,7 @@ impl Parser<'_> {
         );
         let rhs = (inclusive
             || self.expr_starts() && (!self.at(TokenKind::LBrace) || self.allow_struct_literals))
-            .then(|| self.parse_binary(0));
+            .then(|| self.parse_binary(0, false));
         let site = self.end(mark);
         Built::present(
             Expr::RangeExpr(Box::new(RangeExpr {
@@ -195,8 +200,8 @@ impl Parser<'_> {
         Some((operator, 1))
     }
 
-    fn parse_binary(&mut self, minimum: u8) -> Built<Expr> {
-        let mut lhs = self.parse_cast();
+    fn parse_binary(&mut self, minimum: u8, statement: bool) -> Built<Expr> {
+        let mut lhs = self.parse_cast(statement);
         while let Some((operation, pieces)) = self.binary_operator() {
             let precedence = operation.precedence();
             if precedence < minimum || !self.continue_parsing() {
@@ -208,7 +213,7 @@ impl Parser<'_> {
             }
             let mark = self.begin_at(self.first(&lhs, suffix), lhs.depth);
             let operator = Required::Present(self.operator(operation, pieces));
-            let rhs = self.parse_binary(precedence + 1);
+            let rhs = self.parse_binary(precedence + 1, false);
             let depth = lhs.depth.max(rhs.depth) + 1;
             if !self.admit(depth, suffix) {
                 self.abandon(mark, suffix);
@@ -228,8 +233,8 @@ impl Parser<'_> {
         lhs
     }
 
-    fn parse_cast(&mut self) -> Built<Expr> {
-        let mut expression = self.parse_prefix();
+    fn parse_cast(&mut self, statement: bool) -> Built<Expr> {
+        let mut expression = self.parse_prefix(statement);
         while self.at(TokenKind::AsKw) && self.continue_parsing() {
             let suffix = self.cursor();
             if !self.admit(expression.depth + 1, suffix) {
@@ -257,12 +262,12 @@ impl Parser<'_> {
         expression
     }
 
-    fn parse_prefix(&mut self) -> Built<Expr> {
-        self.with_nesting(Self::parse_prefix_inner)
+    fn parse_prefix(&mut self, statement: bool) -> Built<Expr> {
+        self.with_nesting(|parser| parser.parse_prefix_inner(statement))
             .unwrap_or_else(|| Built::missing(self.anchor()))
     }
 
-    fn parse_prefix_inner(&mut self) -> Built<Expr> {
+    fn parse_prefix_inner(&mut self, statement: bool) -> Built<Expr> {
         if self.at_any(&[TokenKind::Minus, TokenKind::Bang]) {
             let mark = self.begin();
             let operation = if self.at(TokenKind::Minus) {
@@ -271,7 +276,7 @@ impl Parser<'_> {
                 PrefixOp::Not
             };
             let operator = Required::Present(self.operator(operation, 1));
-            let expression = self.parse_prefix();
+            let expression = self.parse_prefix(false);
             let site = self.end(mark);
             Built::present(
                 Expr::PrefixExpr(Box::new(PrefixExpr {
@@ -282,12 +287,16 @@ impl Parser<'_> {
                 self.completed_depth,
             )
         } else {
-            self.parse_postfix()
+            self.parse_postfix(statement)
         }
     }
 
-    fn parse_postfix(&mut self) -> Built<Expr> {
+    fn parse_postfix(&mut self, statement: bool) -> Built<Expr> {
         let mut lhs = self.parse_atom();
+        // Only the leading bare block can end the statement before a grouped expression.
+        if statement && self.at(TokenKind::LParen) && lhs.can_omit_semicolon() {
+            return lhs;
+        }
         loop {
             let suffix = self.cursor();
             if !self.at_any(&[

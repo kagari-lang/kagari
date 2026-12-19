@@ -12,20 +12,21 @@ fn available(seat: Seat) -> bool {
         _ => false,
     }
 }
+
 // Each row has two banks separated by an aisle. Count adjacent pairs
 // sold in a trial plan. Existing and provisional bookings stay distinct.
 pub fn seating(n: i32) -> i32 {
     val seats = [Seat::Available; n as u64];
-    var row = 0;
-    while row + 20 <= n {
+    var row = 0u64;
+    while row + 20 <= seats.len() {
         seats[row + 4] = Seat::Booked(true);
         seats[row + 9] = Seat::Aisle;
         seats[row + 15] = Seat::Booked(true);
         row += 20;
     }
     val trial = seats.copy();
-    var i = 1;
-    while i < n {
+    var i = 1u64;
+    while i < seats.len() {
         if i % 20 != 0 && available(trial[i - 1]) && available(trial[i]) {
             trial[i - 1] = Seat::Booked(false);
             trial[i] = Seat::Booked(false);

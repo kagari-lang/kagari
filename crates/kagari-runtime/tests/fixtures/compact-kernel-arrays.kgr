@@ -1,5 +1,5 @@
 struct Label {
-    val code: i32
+    val code: i32,
 }
 
 fn make_numbers() -> [i32] {
@@ -7,7 +7,7 @@ fn make_numbers() -> [i32] {
 }
 
 fn set_number(items: [i32], index: i64, replacement: i32) {
-    items[index] = replacement;
+    items[index as u64] = replacement;
 }
 
 fn set_consecutive(items: [i32], first: i32) {
@@ -23,7 +23,7 @@ fn make_labels() -> [Label] {
     [Label { code: 4 }, Label { code: 6 }]
 }
 
-fn read_label(items: [Label], index: u32) -> Label {
+fn read_label(items: [Label], index: u64) -> Label {
     items[index]
 }
 

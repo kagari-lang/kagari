@@ -19,7 +19,7 @@ pub fn reduce() -> i32 {
 pub fn remaining() -> i32 {
     match VALUES.next() {
         Some(item) => item,
-        None => 0
+        None => 0,
     }
 }
 
@@ -47,13 +47,32 @@ pub fn methods(x: i32) -> bool {
         None => true,
     };
     val (sum, overflow) = x.overflowing_add(1);
-    missing && overflow && sum == -2147483648 && x.wrapping_add(1) == sum &&
-        x.saturating_add(1) == x
+    missing &&
+        overflow &&
+        sum == -2147483648 &&
+        x.wrapping_add(1) == sum &&
+        x.saturating_add(1) == x &&
+        sum.checked_abs() == None &&
+        (-7i8).checked_abs() == Some(7i8) &&
+        x.min(-1).max(-3) == -1 &&
+        18446744073709551615u64.clamp(0, 42) == 42
+}
+
+pub fn magnitude(value: i32) -> i32 {
+    value.abs()
+}
+
+pub fn limit(value: i32, lo: i32, hi: i32) -> i32 {
+    value.clamp(lo, hi)
+}
+
+pub fn float_limit(value: f64, lo: f64, hi: f64) -> f64 {
+    value.clamp(lo, hi)
 }
 
 pub fn read(i: i32) -> i32 {
     val a = [3];
-    a[i + 1]
+    a[(i + 1) as u64]
 }
 
 pub fn advance(counter: u64) -> u64 {

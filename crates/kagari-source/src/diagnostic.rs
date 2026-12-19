@@ -146,6 +146,7 @@ pub enum DiagnosticKind {
     },
     InvalidIndexTarget {
         type_name: String,
+        key_mismatch: Option<(String, String)>,
     },
     InvalidForIterable {
         type_name: String,
@@ -551,8 +552,15 @@ impl Display for DiagnosticKind {
             Self::InvalidAssociatedConst { name, reason } => {
                 write!(f, "invalid associated constant `{name}`: {reason}")
             }
-            Self::InvalidIndexTarget { type_name } => {
-                write!(f, "invalid index for type `{type_name}`")
+            Self::InvalidIndexTarget {
+                type_name,
+                key_mismatch,
+            } => {
+                write!(f, "invalid index for type `{type_name}`")?;
+                if let Some((expected, found)) = key_mismatch {
+                    write!(f, ", expected `{expected}`, found `{found}`")?;
+                }
+                Ok(())
             }
             Self::InvalidForIterable { type_name } => {
                 write!(f, "type `{type_name}` cannot be iterated by for")

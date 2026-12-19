@@ -1966,7 +1966,7 @@ determine priorities. Production dispatch and the
 [collection contract](spec/collection-access.md) are unchanged.
 
 **Why the distinction matters.** For `sum += v[i]`, a concrete array
-with a builtin integer index already has direct storage semantics. For
+with a `u64` index already has direct storage semantics. For
 a nominal Vec, the checker selects `Index<u64>`. Both `v[i]` and
 `v.index(i)` reach the installed provider. For `v.get(i)`, an invalid
 index returns None and a valid index produces Some. The caller can keep

@@ -3,7 +3,7 @@ use core::cmp::PartialOrd;
 fn walk(n: i32, fallback: fn(i32) -> i32, f: fn(i32) -> i32) -> i32 {
     if n < 0 {
         val cold: [i32] = [n; 2];
-        return fallback(cold[0i32]);
+        return fallback(cold[0]);
     }
     var i = 0;
     var total = 0;
@@ -15,17 +15,13 @@ fn walk(n: i32, fallback: fn(i32) -> i32, f: fn(i32) -> i32) -> i32 {
 }
 
 pub fn run(n: i32, x: i32) -> i32 {
-    walk(
-        n,
-        |i| i - 1,
-        |i| {
-            if i < 0 {
-                val cold: [i32] = [x; 2];
-                return cold[0i32];
-            }
-            i + x
+    walk(n, |i| i - 1, |i| {
+        if i < 0 {
+            val cold: [i32] = [x; 2];
+            return cold[0];
         }
-    )
+        i + x
+    })
 }
 
 fn other() -> fn(i32) -> i32 {

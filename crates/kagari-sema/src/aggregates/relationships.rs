@@ -108,9 +108,32 @@ impl CatalogView<'_> {
         limits: ImplementationSearchLimits,
         cancel: &CancellationToken,
     ) -> Option<Ty> {
-        let index = self.protocol(Protocol::Index)?;
+        let mut requested = self.unique_header_for_inference(Protocol::Index, receiver, cancel)?;
+        let [key] = requested.arguments.as_slice() else {
+            return None;
+        };
+        if key.is_unresolved() {
+            return None;
+        }
+        // The key is an input; its context need not wait for the output to be
+        // inferred. Still require unique, bound-checked applicability of the inputs.
+        requested.associated_types.retain(|_, ty| !ty.has_infer());
+        self.concrete_interface_implementation(&requested, receiver, assumptions, limits, cancel)
+            .ok()??;
+        Some(key.clone())
+    }
+
+    /// Substitute the sole matching impl header for inference. Its bounds
+    /// still need to be proved before selecting a method or recording a call.
+    pub(crate) fn unique_header_for_inference(
+        &self,
+        role: Protocol,
+        receiver: &Ty,
+        cancel: &CancellationToken,
+    ) -> Option<NominalTy> {
+        let declaration = self.protocol(role)?;
         let mut requested = None;
-        for candidate in self.implementation_candidates(index, receiver, cancel) {
+        for candidate in self.implementation_candidates(declaration, receiver, cancel) {
             let implementation = candidate.ok()?;
             let mut substitution = TypeSubstitution::default();
             generic_match::infer(
@@ -127,7 +150,7 @@ impl CatalogView<'_> {
                 continue;
             }
             // A different header could become applicable when the receiver resolves.
-            // Don't commit a key while that context can still change.
+            // Only use context common to every possible resolution.
             if requested.is_some()
                 || pattern != *receiver
                 || !implementation
@@ -139,19 +162,7 @@ impl CatalogView<'_> {
             }
             requested = Some(implementation.trait_type.substitute(&substitution));
         }
-        let mut requested = requested?;
-        let [key] = requested.arguments.as_slice() else {
-            return None;
-        };
-        if key.is_unresolved() {
-            return None;
-        }
-        // The key is an input; its context need not wait for the output to be
-        // inferred. Still require unique, bound-checked applicability of the inputs.
-        requested.associated_types.retain(|_, ty| !ty.has_infer());
-        self.concrete_interface_implementation(&requested, receiver, assumptions, limits, cancel)
-            .ok()??;
-        Some(key.clone())
+        requested
     }
 
     /// Return direct, projected-member and inherited assumptions for an open

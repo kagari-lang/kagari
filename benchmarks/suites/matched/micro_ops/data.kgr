@@ -26,11 +26,11 @@ pub fn array_i32_rw() -> i32 {
     val values: [i32] = [0; 256];
     var i: i32 = 0;
     while i < N {
-        val index = i & 255;
+        val index = (i & 255) as u64;
         values[index] += 1;
         i += 1;
     }
-    values[0i32] + 2 * values[127i32] + 4 * values[255i32]
+    values[0] + 2 * values[127] + 4 * values[255]
 }
 
 pub fn array_ref_rw() -> i32 {
@@ -40,13 +40,13 @@ pub fn array_ref_rw() -> i32 {
     var carry = Cell { value: 3 };
     var i: i32 = 0;
     while i < N {
-        val index = i & 7;
+        val index = (i & 7) as u64;
         val old = values[index];
         values[index] = carry;
         carry = old;
         i += 1;
     }
-    values[0i32].value + 2 * values[7i32].value + 4 * carry.value
+    values[0].value + 2 * values[7].value + 4 * carry.value
 }
 
 pub fn struct_field_flat_rw() -> i32 {

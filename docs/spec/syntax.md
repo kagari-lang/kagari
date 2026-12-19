@@ -1064,7 +1064,12 @@ binding_condition
 A final expression without `;` is the block result. An expression statement
 discards its result. Before another statement or tail, the semicolon is optional
 when the full expression is a block, `if`, `match`, `loop`, `while` or `for`.
-Extending it with a call, field, operator or other suffix removes that exemption.
+At statement start a bare expression of one of these forms ends before a
+following `(`, regardless of whitespace. In `if done { return true; } (a & b) != 0`
+the comparison is the tail. Parenthesize the callee to call a block result
+here, as in `(if ok { f } else { g })(x)`. In an initializer or another operand
+the ordinary postfix grammar still applies. Extending an expression with a
+field, operator or other suffix removes the semicolon exemption.
 A binding or assignment still requires its own semicolon.
 
 `return` exits the current callable. `break` and `continue` target the innermost
@@ -1102,7 +1107,12 @@ Binding and iteration rules apply throughout the block.
 - `for` syntax is Rust-like and requires the source to satisfy
   [the `Iterable` protocol](builtins.md#iteration-protocols). An `Iterator` bound
   alone is not enough. Core supplies `Iterable` for arrays and bounded
-  fixed-width integer ranges.
+  fixed-width integer ranges. When a unique implementation determines
+  `Iterable::Item`, uses of the loop binding can constrain that type before
+  numeric defaulting. For example, `for i in 1..=64 { a[i] += 1; }` with
+  `a: [i32]` infers `u64` for both endpoints and `i`. Without a constraint
+  these integers default to `i32`. An explicit `i32` endpoint fixes `i` to
+  `i32` and the array access then requires an explicit conversion.
 
 Ordinary declarations use one pattern, including simple names, `_`, tuples and
 owned structs. An initializer is required; its optional omission in the recoverable
@@ -1202,7 +1212,8 @@ before the loop branch or assignment commit.
 If evaluation of an assignment target's receiver or index returns, no target
 location is produced. Remaining indexes, the RHS and the final write are skipped
 for both ordinary and compound assignment.
-An index expression must produce an integer only on normally completing paths.
+A position in an Array or standard List requires `u64` on normally completing
+paths. Tuple selectors and user-defined `Index<Key>` keep their own rules.
 When index evaluation always exits, an Array retains its known element type;
 a Tuple has no selected member type. Invalid receiver kinds and Tuple binding
 writeability remain checked, including reflection index writes.
@@ -1449,7 +1460,7 @@ See [String literals](#string-literals) for decoding and delimiter rules.
   for bounded integer `Range<T>` and `RangeInclusive<T>`. Each traversal
   creates an independent cursor. Open-ended ranges describe bounds only.
 - Array length is fixed at construction; there are no type-level lengths or
-  borrowed slice views. Array indexing accepts a single integer, not a range.
+  borrowed slice views. Array positions take a single `u64`, not a range.
 - closure syntax is included at the surface level; capture behavior is specified in the non-grammatical constraints section.
 - struct literals permit field shorthand such as `Point { x, y }`.
 - Enum constructors accept `Token<i32>::Empty` and

@@ -181,13 +181,19 @@ use `for` or `iter` with the selected `C::Iter`. With `C = Vec<T>`, the
 conversion and each pull use the concrete `VecIter<T>` methods. A custom
 container can provide an independent `Iterable` implementation in the same way.
 
-Standard collection lengths and capacities use `u64`. List interface indices use
-`u64`; unsuffixed literals receive that context. Nominal Vec indexing uses its
-checked Index<u64> implementation.
+Standard collection lengths, capacities and positions use `u64`. Array,
+List and Vec subscripts provide that context to unsuffixed integer literals
+for reads and writes, including compound assignments. For example, `a[0]`
+is valid. An unconstrained local initialized with `0` can also infer
+`u64` from its subscript use. A binding already typed `i32` requires an
+explicit conversion or a change to `u64`, as in `val i = 0u64;`. Check the
+domain before converting signed positions. Tuple selectors, map keys and custom `Index<Key>`
+implementations retain their own contracts. Vec uses its checked `Index<u64>`
+implementation.
 
-For `a: [T]` with concrete `T` other than `!`, `a[i]` with a builtin integer
+For `a: [T]` with concrete `T` other than `!`, `a[i]` with a `u64`
 index reads storage directly, just as assignment writes it. Evaluate the
-receiver and index once in order and check bounds. Even for `u64` this does
+receiver and index once in order and check bounds. This does
 not select a replaceable Index provider or introduce Native call cancellation
 points. Loop polls still apply. Explicit `a.index(i)`, non-integer keys and
 protocol calls through bounds or interfaces keep method selection. The

@@ -27,6 +27,13 @@ fn formatted(text: &str, width: usize) -> String {
 }
 
 #[test]
+fn grouped_tail_breaks_after_a_bare_block() {
+    let output = formatted("fn f(){if ok{return true;}(a & b)!=0}", 100);
+    assert!(output.contains("}\n    (a & b) != 0"), "{output}");
+    assert_eq!(formatted(&output, 100), output);
+}
+
+#[test]
 fn canonical_commas_follow_each_list_role() {
     let source = include_str!("../tests/fixtures/layout/grammar-commas.input.kgr");
     let wide = formatted(source, 100);

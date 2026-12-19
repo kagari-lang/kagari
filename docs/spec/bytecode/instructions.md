@@ -247,7 +247,10 @@ a partial script destination. Prior external effects remain observable.
 
 **I8.** Array element types match exactly. Apply [window rules](../bytecode.md#outgoing-argument-windows)
 to constructors. ArrayRepeat takes a local element and U64 count.
-Check size before allocating. Array indices are integers of their
+Check size before allocating. The built-in array protocol implements
+`Index<u64>` only. Independent ArrayGet and ArraySet instructions carry
+no protocol selection and retain the integer operand domain below.
+Array instruction indices are integers of their
 declared signedness and width. Reject negative or out-of-range values
 at execution before any write. Reference copies preserve aliasing.
 Only Value(Array(T)) is an array receiver. Access to Native storage

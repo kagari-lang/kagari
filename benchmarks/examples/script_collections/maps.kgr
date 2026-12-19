@@ -29,18 +29,18 @@ fn open_table(capacity: i32) -> Open {
 impl Open {
     fn insert(self, key: i32, value: i32) {
         var p = key & self.mask;
-        while self.keys[p] != 0 && self.keys[p] != key {
+        while self.keys[p as u64] != 0 && self.keys[p as u64] != key {
             p = (p + 1) & self.mask;
         }
-        self.keys[p] = key;
-        self.values[p] = value;
+        self.keys[p as u64] = key;
+        self.values[p as u64] = value;
     }
 
     fn get(self, key: i32) -> Option<i32> {
         var p = key & self.mask;
-        while self.keys[p] != 0 {
-            if self.keys[p] == key {
-                return Some(self.values[p]);
+        while self.keys[p as u64] != 0 {
+            if self.keys[p as u64] == key {
+                return Some(self.values[p as u64]);
             }
             p = (p + 1) & self.mask;
         }
@@ -50,18 +50,18 @@ impl Open {
     // Keep the original key for equality. Only the initial bucket changes.
     fn insert_hashed(self, key: i32, value: i32) {
         var p = (key.hash() & (self.mask as i64)) as i32;
-        while self.keys[p] != 0 && self.keys[p] != key {
+        while self.keys[p as u64] != 0 && self.keys[p as u64] != key {
             p = (p + 1) & self.mask;
         }
-        self.keys[p] = key;
-        self.values[p] = value;
+        self.keys[p as u64] = key;
+        self.values[p as u64] = value;
     }
 
     fn get_hashed(self, key: i32) -> Option<i32> {
         var p = (key.hash() & (self.mask as i64)) as i32;
-        while self.keys[p] != 0 {
-            if self.keys[p] == key {
-                return Some(self.values[p]);
+        while self.keys[p as u64] != 0 {
+            if self.keys[p as u64] == key {
+                return Some(self.values[p as u64]);
             }
             p = (p + 1) & self.mask;
         }
@@ -72,13 +72,13 @@ impl Open {
         val next = open_table((self.mask + 1) * 2);
         var i = 0;
         while i <= self.mask {
-            val key = self.keys[i];
+            val key = self.keys[i as u64];
             if key != 0 {
                 // Only builtin i32 keys: rehashing would not be valid for user callbacks.
                 if hashed {
-                    next.insert_hashed(key, self.values[i]);
+                    next.insert_hashed(key, self.values[i as u64]);
                 } else {
-                    next.insert(key, self.values[i]);
+                    next.insert(key, self.values[i as u64]);
                 }
             }
             i += 1;
@@ -103,30 +103,30 @@ fn chain_table() -> Chain {
 
 impl Chain {
     fn insert(self, key: i32, value: i32) {
-        val bucket = key & 2047;
+        val bucket = (key & 2047) as u64;
         var p = self.heads[bucket] - 1;
         while p >= 0 {
-            if self.keys[p] == key {
-                self.values[p] = value;
+            if self.keys[p as u64] == key {
+                self.values[p as u64] = value;
                 return;
             }
-            p = self.links[p] - 1;
+            p = self.links[p as u64] - 1;
         }
         val row = self.size;
-        self.keys[row] = key;
-        self.values[row] = value;
-        self.links[row] = self.heads[bucket];
+        self.keys[row as u64] = key;
+        self.values[row as u64] = value;
+        self.links[row as u64] = self.heads[bucket];
         self.heads[bucket] = row + 1;
         self.size += 1;
     }
 
     fn get(self, key: i32) -> Option<i32> {
-        var p = self.heads[key & 2047] - 1;
+        var p = self.heads[(key & 2047) as u64] - 1;
         while p >= 0 {
-            if self.keys[p] == key {
-                return Some(self.values[p]);
+            if self.keys[p as u64] == key {
+                return Some(self.values[p as u64]);
             }
-            p = self.links[p] - 1;
+            p = self.links[p as u64] - 1;
         }
         None
     }
@@ -348,11 +348,11 @@ pub fn map_expanded(mode: i32, step: i32) -> i32 {
             }
             val key = i * step + 1;
             var p = key & m.mask;
-            while m.keys[p] != 0 && m.keys[p] != key {
+            while m.keys[p as u64] != 0 && m.keys[p as u64] != key {
                 p = (p + 1) & m.mask;
             }
-            m.keys[p] = key;
-            m.values[p] = i % 97;
+            m.keys[p as u64] = key;
+            m.values[p as u64] = i % 97;
             i += 1;
         }
         if mode == FILL {
@@ -363,19 +363,19 @@ pub fn map_expanded(mode: i32, step: i32) -> i32 {
             val key = i * step + 1;
             var p = key & m.mask;
             var value = -1;
-            while m.keys[p] != 0 {
-                if m.keys[p] == key {
-                    value = m.values[p];
+            while m.keys[p as u64] != 0 {
+                if m.keys[p as u64] == key {
+                    value = m.values[p as u64];
                     break;
                 }
                 p = (p + 1) & m.mask;
             }
             p = key & m.mask;
-            while m.keys[p] != 0 && m.keys[p] != key {
+            while m.keys[p as u64] != 0 && m.keys[p as u64] != key {
                 p = (p + 1) & m.mask;
             }
-            m.keys[p] = key;
-            m.values[p] = value + 1;
+            m.keys[p as u64] = key;
+            m.values[p as u64] = value + 1;
             i += 1;
         }
     }
@@ -384,11 +384,11 @@ pub fn map_expanded(mode: i32, step: i32) -> i32 {
         while i < N {
             val key = i * step + 1;
             var p = key & m.mask;
-            while m.keys[p] != 0 && m.keys[p] != key {
+            while m.keys[p as u64] != 0 && m.keys[p as u64] != key {
                 p = (p + 1) & m.mask;
             }
-            m.keys[p] = key;
-            m.values[p] = i + 1;
+            m.keys[p as u64] = key;
+            m.values[p as u64] = i + 1;
             i += 1;
         }
         return i;
@@ -403,9 +403,9 @@ pub fn map_expanded(mode: i32, step: i32) -> i32 {
         val key = i * step + offset;
         var p = key & m.mask;
         var value = -1;
-        while m.keys[p] != 0 {
-            if m.keys[p] == key {
-                value = m.values[p];
+        while m.keys[p as u64] != 0 {
+            if m.keys[p as u64] == key {
+                value = m.values[p as u64];
                 break;
             }
             p = (p + 1) & m.mask;

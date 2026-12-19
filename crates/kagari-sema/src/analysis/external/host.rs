@@ -220,6 +220,6 @@ fn host_array_fields_distinguish_builtin_subscripts_from_explicit_index_calls() 
         .analyze(&Default::default())
         .unwrap()
         .diagnostics();
-    assert!(diagnostics.iter().any(|d| matches!(&d.kind, DiagnosticKind::InvalidIndexTarget { type_name } if type_name == "Player")
+    assert!(diagnostics.iter().any(|d| matches!(&d.kind, DiagnosticKind::InvalidIndexTarget { type_name, .. } if type_name == "Player")
         && d.span.is_some_and(|span| &text[span.start..span.end] == "player[0]")), "{diagnostics:?}");
 }

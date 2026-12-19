@@ -58,7 +58,7 @@ pub async fn write_after_wait(pending: Future<i32>, values: [i32]) {
 
 pub async fn index_after_wait(pending: Future<i32>, values: [i32]) -> i32 {
     val index = pending.await;
-    values[index]
+    values[index as u64]
 }
 
 pub async fn string_after_wait(pending: Future<String>, effects: [i32]) -> String {

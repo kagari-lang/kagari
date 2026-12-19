@@ -47,7 +47,7 @@ impl ProtocolSemantics for Protocol {
             view.arguments.push(callable_arguments(params));
         }
         if self == Self::Index {
-            view.arguments.push(Ty::builtin(BuiltinType::I32));
+            view.arguments.push(Ty::builtin(BuiltinType::U64));
         }
         if let Some(output) = operator_output(&view, receiver) {
             view.associated_types.insert(

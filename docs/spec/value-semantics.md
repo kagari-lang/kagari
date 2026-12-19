@@ -582,7 +582,14 @@ in unused declarations. A lazy static initializer executes under the script
 policy. An index computed by wrapping arithmetic still needs an in-bounds
 result at its full width.
 
-Explicit methods are independent of the profile. The exact signatures and finite
+Integer `min` and `max` select the smaller and larger operand respectively.
+`clamp(min, max)` returns the nearest value in the inclusive interval and
+raises `ScriptTrap` for `min > max`. Signed `abs()` negates a negative receiver
+under the script policy. The minimum signed value traps in checked mode and
+returns itself in wrapping mode. Signed `checked_abs()` returns `None` at
+that minimum and `Some(magnitude)` otherwise, under both policies.
+
+Explicit arithmetic policy methods are independent of the profile. The exact signatures and finite
 inventory are in [builtins](builtins.md#numeric-scalar-methods).
 
 - `wrapping_add`, `wrapping_sub` and `wrapping_mul` compute modulo 2^width and

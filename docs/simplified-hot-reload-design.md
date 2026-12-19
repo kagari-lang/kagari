@@ -439,6 +439,20 @@ owner assertions where the new lifetime or patch operation differs.
 Preserve independent oracles. Do not require a complete replacement
 fixture solely to test an API that has been removed.
 
+- **H0 and H7, physics scripts (R-3/R-4).** Freeze an in-repository
+  reproduction of the Planck2D and Neon Pinball edit shapes at H0. Change a
+  leaf rule body without changing its signature, then a high-fanout rule
+  and an exported signature. Compare repeated `reload_files` and
+  `reload_package` edits on warm and cold baselines. Separate acquisition,
+  affected Sema owners, MIR bodies, Compact emission and verification,
+  JIT recompilation, publication and first use. Count reused bodies.
+  Measure each VM and JIT installation alone and both in parallel.
+  The demo reports roughly 645 and 990 ms for concurrent package reloads
+  at 1,500 and 2,900 lines. These are end-to-end observations, insufficient
+  to infer a scaling law or a speedup. Inject a rejected edit and check
+  that the failed installation retains its prior behavior and replay inputs.
+  Track the two host publications independently. A successful publication
+  on one installation cannot establish success on the other.
 - Hold one small change constant in graphs of 1,000, 10,000, 50,000 and
   100,000 functions. Reuse the [P2b-S scale inputs](native-execution-architecture-design.md#large-project-acceptance).
   Count emitted and verified

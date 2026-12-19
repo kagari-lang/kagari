@@ -582,7 +582,12 @@ impl<'a> BodyChecker<'a> {
         // Explicit array methods select Index for the actual argument even
         // when the corresponding integer subscript uses builtin storage.
         if matches!((receiver_ty).kind(), TyKind::Array(_)) && name == "index" && args.len() == 1 {
-            let index_ty = self.infer_expr_type(args.get(0).expect("one argument"), env);
+            let context = self.index_key_context(&receiver_ty);
+            let index_ty = self.infer_expr_type_expected(
+                args.get(0).expect("one argument"),
+                env,
+                context.as_ref(),
+            );
             let protocol = Protocol::Index;
             let mut requested = self.aggregates.language_trait(protocol)?;
             requested.arguments.push(index_ty);

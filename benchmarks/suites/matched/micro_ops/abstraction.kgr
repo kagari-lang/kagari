@@ -241,7 +241,7 @@ pub fn vec_push_pop() -> i32 {
 pub fn array_push_pop() -> i32 {
     var state = 0;
     val values = [0];
-    var length = 0;
+    var length = 0u64;
     var i = 0;
     while i < __N__ {
         values[length] = (i & 7) + 1;

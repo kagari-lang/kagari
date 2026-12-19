@@ -110,6 +110,9 @@ pub(super) enum Fault {
     #[error(transparent)]
     Numeric(ScalarError),
 
+    #[error("clamp requires ordered bounds with min <= max")]
+    InvalidClampBounds,
+
     #[error("compact trap")]
     Trap,
 

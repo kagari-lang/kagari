@@ -8,7 +8,7 @@ fn numbers(initial: i32, index: u64, next: i32, _flag: bool) -> i32 {
     items[index]
 }
 
-fn words(index: u32) {
+fn words(index: u64) {
     val items = ["first", "ä\n🦀"];
     items[index] = "after";
     val _read = items[index];
@@ -24,16 +24,17 @@ fn before_second() {}
 
 fn parts() {
     val _separator = "·";
-    val _read = [
-        {
-            before_first();
-            "first"
-        },
-        {
-            before_second();
-            "second"
-        }
-    ][0];
+    val _read =
+        [
+            {
+                before_first();
+                "first"
+            },
+            {
+                before_second();
+                "second"
+            },
+        ][0];
 }
 
 fn repeat_count(count: u64) -> u64 {
@@ -45,12 +46,13 @@ fn repeat_numbers(value: i32, count: u64, _other: u32) -> [i32] {
 }
 
 fn repeat_words() {
-    val _items = [
-        {
-            before_first();
-            "keep"
-        }; repeat_count(0)
-    ];
+    val _items =
+        [
+            {
+                before_first();
+                "keep"
+            }; repeat_count(0)
+        ];
 }
 
 fn set_nested(items: [[i32]], index: u64, value: [i32]) {

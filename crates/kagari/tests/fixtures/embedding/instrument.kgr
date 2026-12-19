@@ -12,10 +12,10 @@ fn pressure(index: i32) -> i32 {
     var sum = 0;
     for i in 1..=64 {
         val scratch = [i; 256];
-        sum += scratch[i];
+        sum += scratch[i as u64];
     }
     val totals = [sum];
-    totals[index]
+    totals[index as u64]
 }
 
 pub fn run(index: i32) -> i32 {

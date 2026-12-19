@@ -6,7 +6,7 @@
 //! including zero raised to zero. Float utilities include classification, rounding, correctly rounded
 //! square root and exact bit reinterpretation. Invalid clamp bounds trap.
 //!
-//! Explicit integer methods are independent of the script overflow setting.
+//! Integer abs follows script negation. Explicit policy methods ignore the script overflow setting.
 //! Operands must match the declared types. Receiver and argument are evaluated
 //! once, left to right. Runtime and allocation errors still propagate.
 //!
@@ -71,6 +71,23 @@ pub enum TryFromIntError {
 }
 
 impl i8 {
+    /// Returns the smaller operand.
+    pub native fn min(self, other: i8) -> i8;
+
+    /// Returns the larger operand.
+    pub native fn max(self, other: i8) -> i8;
+
+    /// Restricts the value to the inclusive interval. Traps if min exceeds max.
+    pub native fn clamp(self, min: i8, max: i8) -> i8;
+
+    /// Returns the magnitude. At the signed minimum, negation follows the script overflow policy.
+    pub fn abs(self) -> i8 {
+        if self < 0 { -self } else { self }
+    }
+
+    /// Returns the magnitude, or None at the signed minimum.
+    pub native fn checked_abs(self) -> Option<i8>;
+
     /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
     ///
     /// # Examples
@@ -229,6 +246,23 @@ impl i8 {
 }
 
 impl i16 {
+    /// Returns the smaller operand.
+    pub native fn min(self, other: i16) -> i16;
+
+    /// Returns the larger operand.
+    pub native fn max(self, other: i16) -> i16;
+
+    /// Restricts the value to the inclusive interval. Traps if min exceeds max.
+    pub native fn clamp(self, min: i16, max: i16) -> i16;
+
+    /// Returns the magnitude. At the signed minimum, negation follows the script overflow policy.
+    pub fn abs(self) -> i16 {
+        if self < 0 { -self } else { self }
+    }
+
+    /// Returns the magnitude, or None at the signed minimum.
+    pub native fn checked_abs(self) -> Option<i16>;
+
     /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
     ///
     /// # Examples
@@ -387,6 +421,23 @@ impl i16 {
 }
 
 impl i32 {
+    /// Returns the smaller operand.
+    pub native fn min(self, other: i32) -> i32;
+
+    /// Returns the larger operand.
+    pub native fn max(self, other: i32) -> i32;
+
+    /// Restricts the value to the inclusive interval. Traps if min exceeds max.
+    pub native fn clamp(self, min: i32, max: i32) -> i32;
+
+    /// Returns the magnitude. At the signed minimum, negation follows the script overflow policy.
+    pub fn abs(self) -> i32 {
+        if self < 0 { -self } else { self }
+    }
+
+    /// Returns the magnitude, or None at the signed minimum.
+    pub native fn checked_abs(self) -> Option<i32>;
+
     /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
     ///
     /// # Examples
@@ -545,6 +596,23 @@ impl i32 {
 }
 
 impl i64 {
+    /// Returns the smaller operand.
+    pub native fn min(self, other: i64) -> i64;
+
+    /// Returns the larger operand.
+    pub native fn max(self, other: i64) -> i64;
+
+    /// Restricts the value to the inclusive interval. Traps if min exceeds max.
+    pub native fn clamp(self, min: i64, max: i64) -> i64;
+
+    /// Returns the magnitude. At the signed minimum, negation follows the script overflow policy.
+    pub fn abs(self) -> i64 {
+        if self < 0 { -self } else { self }
+    }
+
+    /// Returns the magnitude, or None at the signed minimum.
+    pub native fn checked_abs(self) -> Option<i64>;
+
     /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
     ///
     /// # Examples
@@ -703,6 +771,15 @@ impl i64 {
 }
 
 impl u8 {
+    /// Returns the smaller operand.
+    pub native fn min(self, other: u8) -> u8;
+
+    /// Returns the larger operand.
+    pub native fn max(self, other: u8) -> u8;
+
+    /// Restricts the value to the inclusive interval. Traps if min exceeds max.
+    pub native fn clamp(self, min: u8, max: u8) -> u8;
+
     /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
     ///
     /// # Examples
@@ -870,6 +947,15 @@ impl u8 {
 }
 
 impl u16 {
+    /// Returns the smaller operand.
+    pub native fn min(self, other: u16) -> u16;
+
+    /// Returns the larger operand.
+    pub native fn max(self, other: u16) -> u16;
+
+    /// Restricts the value to the inclusive interval. Traps if min exceeds max.
+    pub native fn clamp(self, min: u16, max: u16) -> u16;
+
     /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
     ///
     /// # Examples
@@ -1037,6 +1123,15 @@ impl u16 {
 }
 
 impl u32 {
+    /// Returns the smaller operand.
+    pub native fn min(self, other: u32) -> u32;
+
+    /// Returns the larger operand.
+    pub native fn max(self, other: u32) -> u32;
+
+    /// Restricts the value to the inclusive interval. Traps if min exceeds max.
+    pub native fn clamp(self, min: u32, max: u32) -> u32;
+
     /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
     ///
     /// # Examples
@@ -1204,6 +1299,15 @@ impl u32 {
 }
 
 impl u64 {
+    /// Returns the smaller operand.
+    pub native fn min(self, other: u64) -> u64;
+
+    /// Returns the larger operand.
+    pub native fn max(self, other: u64) -> u64;
+
+    /// Restricts the value to the inclusive interval. Traps if min exceeds max.
+    pub native fn clamp(self, min: u64, max: u64) -> u64;
+
     /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
     ///
     /// # Examples

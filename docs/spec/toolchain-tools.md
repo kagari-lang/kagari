@@ -290,6 +290,7 @@ synthetic registration spans. None of this publishes files on behalf of CLI
 
 ```sh
 kg fmt                         # format selected project members
+kg fmt --check --manifest-path app/Kagari.toml
 kg fmt --workspace --check     # report differences without writing
 kg fmt -p app --max-width 80
 kg fmt script.kgr              # standalone file; no project discovery
@@ -304,6 +305,10 @@ kg explain E0204
 kg explain argument-type-mismatch
 kg explain unnecessary_var
 ```
+
+The positional argument to `kg fmt` accepts one source file or `-`. To check
+a project directory, pass its manifest as shown above or run `kg fmt --check`
+inside the project. Use repeated `-p` options to select several packages.
 
 Without a file, discovery starts at the nearest `Kagari.toml`, or the manifest
 selected by `--manifest-path`. `--input-root` narrows the approved read boundary.

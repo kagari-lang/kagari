@@ -87,7 +87,11 @@ pub fn operator_output(interface: &NominalTy, receiver: &Ty) -> Option<Ty> {
     if kind == Protocol::Index
         && let TyKind::Array(element) = receiver.kind()
     {
-        return matches!(interface.single_argument().map(Ty::kind), Some(TyKind::Builtin(ty)) if ty.integer_layout().is_some()).then(|| element.as_ref().clone());
+        return matches!(
+            interface.single_argument().map(Ty::kind),
+            Some(TyKind::Builtin(BuiltinType::U64))
+        )
+        .then(|| element.as_ref().clone());
     }
     let TyKind::Builtin(lhs) = receiver.kind() else {
         return None;

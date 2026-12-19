@@ -44,7 +44,13 @@ impl CapturedFile {
         } else {
             env::current_dir()?.join(path)
         };
-        if !fs::metadata(&path)?.is_file() {
+        let kind = fs::metadata(&path)?.file_type();
+        if kind.is_dir() {
+            return Err(failure(
+                "expected a single source file, got a directory. Run `kg fmt` in the project or use `kg fmt --manifest-path <project>/Kagari.toml`. Add `--check` to avoid writes",
+            ));
+        }
+        if !kind.is_file() {
             return Err(failure("source is not a regular file"));
         }
         let mut file = File::open(&path)?;

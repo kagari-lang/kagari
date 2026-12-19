@@ -407,9 +407,7 @@ struct RunArgs {
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, ValueEnum)]
 pub(crate) enum AotProducer {
-    /// Reloadable Windows x64 installation.
     Cranelift,
-    /// Static Windows x64 installation with LLVM 22.1.8.
     Llvm,
 }
 
@@ -426,7 +424,9 @@ struct BuildArgs {
     #[arg(long, conflicts_with_all = ["aot", "contracts"])]
     app: bool,
 
-    /// Build a native bundle (Cargo feature: aot). KAGARI_AOT_LINKER selects the linker.
+    /// Build a Windows x64 native bundle (Cargo feature: aot).
+    /// Cranelift supports reload. LLVM 22.1.8 produces a static installation.
+    /// KAGARI_AOT_LINKER selects the linker.
     #[arg(long, value_enum, num_args = 0..=1, require_equals = true, default_missing_value = "cranelift", requires_all = ["target", "output"])]
     aot: Option<AotProducer>,
 
@@ -491,8 +491,9 @@ struct CheckArgs {
 
 #[derive(Args)]
 struct FmtArgs {
-    /// A standalone source file, or '-' for stdin. Omit to format the selected project.
-    #[arg(conflicts_with = "selection")]
+    /// One source file or '-' for stdin. Omit for the nearest project.
+    /// For a directory use --manifest-path <project>/Kagari.toml.
+    #[arg(value_name = "FILE.kgr", conflicts_with = "selection")]
     target: Option<PathBuf>,
 
     /// Read stdin and write the formatted text to stdout.

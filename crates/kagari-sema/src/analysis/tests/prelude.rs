@@ -250,6 +250,62 @@ fn imported_native_function_with_a_former_helper_name_keeps_its_declaration() {
 }
 
 #[test]
+fn loop_body_constrains_the_iterable_item_before_integer_defaulting() {
+    for (body, expected) in [
+        ("for i in 1..=64 { a[i] += 1; }", BuiltinType::U64),
+        ("val r = 0..3; for i in r { take(i); }", BuiltinType::I16),
+        ("for i in 0..3 { val x = i; }", BuiltinType::I32),
+    ] {
+        let source = format!("fn take(n: i16) {{}} fn f(a: [i32]) {{ {body} }}");
+        let result =
+            crate::tests::analyze_with_standard(&SourceFile::new("loop.kgr", source)).unwrap();
+        assert!(
+            result.diagnostics().is_empty(),
+            "{body}: {:?}",
+            result.diagnostics()
+        );
+        let facts = result.facts();
+        let table = facts.typed.type_table();
+        let items: Vec<_> = facts
+            .lowered
+            .module
+            .nodes
+            .expressions()
+            .filter_map(|(id, _)| table.iteration(id).map(|iteration| iteration.item.clone()))
+            .collect();
+        assert_eq!(items, [Ty::builtin(expected)], "{body}");
+    }
+}
+
+#[test]
+fn positions_require_u64_for_reads_and_both_assignment_forms() {
+    for container in ["[i32]", "Vec<i32>"] {
+        let source = format!(
+            "fn check(a: {container}, i: i32, j: u64) {{
+                a[0] = a[j];
+                a[j] += a[2147483648];
+                a[i];
+                a[i] = 1;
+                a[i] += 2;
+            }}"
+        );
+        let result =
+            crate::tests::analyze_with_standard(&SourceFile::new("positions.kgr", source)).unwrap();
+        let errors = result.diagnostics();
+        assert_eq!(errors.len(), 3, "{container}: {errors:?}");
+        for error in errors {
+            let message = error.kind.to_string();
+            assert!(
+                message.contains("expected")
+                    && message.contains("`u64`")
+                    && message.contains("found `i32`"),
+                "{message}"
+            );
+        }
+    }
+}
+
+#[test]
 fn partial_index_errors_do_not_hide_known_noninteger_index_types() {
     for (body, invalid) in [("values[(1, missing)];", true), ("values[missing];", false)] {
         let analysis = crate::tests::analyze_with_standard(&SourceFile::new(

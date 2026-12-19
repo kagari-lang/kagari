@@ -16,7 +16,7 @@ pub fn wide_add(left: i64, right: i64) -> i64 {
     left + right
 }
 
-pub fn unit_identity(unit: ()) ->() {
+pub fn unit_identity(unit: ()) -> () {
     unit
 }
 
@@ -35,5 +35,5 @@ fn answer(value: i32) -> [i32] {
 }
 
 fn main() -> i32 {
-    answer(40)[0i32]
+    answer(40)[0]
 }

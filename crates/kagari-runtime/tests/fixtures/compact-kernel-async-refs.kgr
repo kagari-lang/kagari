@@ -9,7 +9,7 @@ use core::future::Future;
 use core::result::{Result, Ok, Err};
 
 struct Label {
-    var text: String
+    var text: String,
 }
 
 trait Read {
@@ -35,8 +35,8 @@ pub async fn assemble(wait: Future<i32>, after_swap: Future<()>, fail: bool) -> 
             after_swap.await;
         }
         val previous = label.text;
-        label.text = parts[index];
-        parts[index] = previous;
+        label.text = parts[index as u64];
+        parts[index as u64] = previous;
         index = index + 1;
         if index < limit {
             continue;

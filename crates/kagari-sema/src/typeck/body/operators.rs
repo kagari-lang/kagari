@@ -222,12 +222,12 @@ impl BodyChecker<'_> {
             return Ty::unknown();
         };
         if completes {
-            // A builtin integer subscript reads the same fixed storage that
+            // A u64 subscript reads the same fixed storage that
             // assignment writes. Keep protocol selection for other key types
             // and for elements that may be Never. Those have no result slot
             // and must still evaluate the index and trap on an empty array.
             if let TyKind::Array(element) = receiver_ty.kind()
-                && index_ty.is_integer()
+                && index_ty == Ty::builtin(BuiltinType::U64)
                 && element.is_concrete()
                 && !element.is_never()
             {
@@ -249,6 +249,9 @@ impl BodyChecker<'_> {
     }
 
     pub(super) fn index_key_context(&mut self, receiver: &Ty) -> Option<Ty> {
+        if matches!(receiver.kind(), TyKind::Array(_)) {
+            return Some(Ty::builtin(BuiltinType::U64));
+        }
         let context = self
             .trait_bounds_for(receiver)
             .into_iter()

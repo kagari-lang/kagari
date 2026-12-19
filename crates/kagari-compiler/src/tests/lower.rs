@@ -394,7 +394,7 @@ fn terminating_equality_operand_prevents_later_calls() {
 #[test]
 fn terminating_place_components_stop_remaining_indexes_and_rhs() {
     for target in [
-        "grid[index(if true { return 42; } else { return 7; })][grow(1)]",
+        "grid[index(if true { return 42; } else { return 7; })][grow(1) as u64]",
         "matrix(if true { return 42; } else { return 7; })[grow(1)][0]",
     ] {
         let analyzed = common::bare_program(&format!(

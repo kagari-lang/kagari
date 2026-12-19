@@ -111,7 +111,7 @@ fn statement_terminators_follow_the_completed_expression_kind() {
         ("{1} + 2", true),
         ("if flag {1} else {2} + 3", true),
         ("{value}.field", true),
-        ("if flag {first} else {second}()", true),
+        ("(if flag {first} else {second})()", true),
     ] {
         let text = format!("fn main() {{ {expression} val after = 3; }}");
         let parsed = parse(
@@ -138,6 +138,32 @@ fn statement_terminators_follow_the_completed_expression_kind() {
         common::parse_ok(&format!("fn main() {{ {expression}; val after = 3; }}"));
         common::parse_ok(&format!("fn main() {{ {expression} }}"));
     }
+}
+
+#[test]
+fn bare_block_separates_a_grouped_tail_only_at_statement_start() {
+    for block in [
+        "if ok { return true; }",
+        "while ok {}",
+        "loop { break; }",
+        "match x { _ => () }",
+        "for n in ns {}",
+        "{}",
+    ] {
+        let module = common::parse_ok(&format!("fn f() {{ {block}(a, b) }}"));
+        let body = common::first_function(&module).body().unwrap();
+        assert_eq!(body.statements().count(), 1, "{block}");
+        assert!(matches!(body.tail_expr(), Some(ExprView::TupleExpr(_))));
+    }
+    let module =
+        common::parse_ok("fn f() { val x = if ok { f } else { g }(a); if ok {}\n(a & b) != 0 }");
+    let body = common::first_function(&module).body().unwrap();
+    let Some(StmtView::BindingStmt(binding)) = body.statements().next() else {
+        panic!()
+    };
+    assert!(matches!(binding.initializer(), Some(ExprView::CallExpr(_))));
+    assert_eq!(body.statements().count(), 2);
+    assert!(matches!(body.tail_expr(), Some(ExprView::BinaryExpr(_))));
 }
 
 #[test]

@@ -9,20 +9,20 @@ struct Queens {
 
 impl Queens {
     fn get_row_column(self, r: i32, c: i32) -> bool {
-        self.free_rows[r] && self.free_maxs[c + r] && self.free_mins[c - r + 7]
+        self.free_rows[r as u64] && self.free_maxs[(c + r) as u64] && self.free_mins[(c - r + 7) as u64]
     }
 
     fn set_row_column(self, r: i32, c: i32, free: bool) {
-        self.free_rows[r] = free;
-        self.free_maxs[c + r] = free;
-        self.free_mins[c - r + 7] = free;
+        self.free_rows[r as u64] = free;
+        self.free_maxs[(c + r) as u64] = free;
+        self.free_mins[(c - r + 7) as u64] = free;
     }
 
     fn place_queen(self, c: i32) -> bool {
         var r = 0;
         while r < 8 {
             if self.get_row_column(r, c) {
-                self.queen_rows[r] = c;
+                self.queen_rows[r as u64] = c;
                 self.set_row_column(r, c, false);
                 if c == 7 {
                     return true;

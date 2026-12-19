@@ -329,7 +329,7 @@ fn inferred_index_key_gets_context_before_numeric_defaults() {
         panic!("{:?}", analysis.diagnostics());
     };
     assert!(
-        matches!(&diagnostic.kind, DiagnosticKind::InvalidIndexTarget { type_name } if type_name == "Bucket<i32>")
+        matches!(&diagnostic.kind, DiagnosticKind::InvalidIndexTarget { type_name, .. } if type_name == "Bucket<i32>")
     );
     let span = diagnostic.span.unwrap();
     assert_eq!(&text[span.start..span.end], "values[0i32]");

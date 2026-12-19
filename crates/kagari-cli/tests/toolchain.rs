@@ -492,6 +492,10 @@ fn help_is_discoverable_and_does_not_require_a_target() {
                     "{command_help}"
                 );
             }
+            "fmt" => assert!(
+                command_help.contains("<project>/Kagari.toml"),
+                "{command_help}"
+            ),
             "explain" => assert!(
                 command_help.contains("argument-type-mismatch"),
                 "{command_help}"
@@ -864,6 +868,14 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
     project.write(
         "app/src/child.kgr",
         "pub fn value()->i32{40}// keep this comment\n",
+    );
+    let directory = project.run(&["fmt", "--check", "app"]);
+    assert_eq!(directory.status.code(), Some(1));
+    let message = String::from_utf8_lossy(&directory.stderr);
+    assert!(
+        message.contains("KG_FORMAT_IO")
+            && message.contains("--manifest-path <project>/Kagari.toml"),
+        "{message}"
     );
     // Strict build acquisition cannot publish even the complete app root.
     project.write("admin/src/lib.kgr", "mod missing;");

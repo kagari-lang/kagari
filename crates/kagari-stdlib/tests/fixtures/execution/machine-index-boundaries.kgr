@@ -10,7 +10,7 @@ pub fn write(index: u64) {
 
 pub fn signed(index: i64) -> i32 {
     val values = [7];
-    values[index]
+    values[index as u64]
 }
 
 pub fn repeat(count: u64) -> u64 {

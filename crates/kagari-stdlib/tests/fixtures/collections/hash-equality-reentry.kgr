@@ -3,11 +3,11 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 struct Key {
-    val side: i32
+    val side: i32,
 }
 
 struct Value {
-    val number: i32
+    val number: i32,
 }
 
 static var LEFT: HashMap<Key, Value> = HashMap::new();
@@ -37,7 +37,7 @@ impl PartialEq for Key {
             // After the clear, the current left value survives only via the comparison.
             for n in 1..=32 {
                 val scratch = [n; 256];
-                WORK += scratch[n];
+                WORK += scratch[n as u64];
             }
         }
         true
@@ -65,6 +65,6 @@ pub fn attempt(mode: i32) -> bool {
     LEFT == RIGHT
 }
 
-pub fn effects() ->(bool, i32, u64, u64) {
+pub fn effects() -> (bool, i32, u64, u64) {
     (MATCHED_KEYS, WORK, LEFT.len(), RIGHT.len())
 }

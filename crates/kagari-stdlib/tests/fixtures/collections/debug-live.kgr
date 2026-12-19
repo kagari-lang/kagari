@@ -5,11 +5,11 @@ use std::collections::{HashMap, Map, MutableList};
 use std::hash::Hash;
 
 struct Key {
-    val number: i32
+    val number: i32,
 }
 
 struct Label {
-    val number: i32
+    val number: i32,
 }
 
 static var ROWS: HashMap<Key, Label> = HashMap::new();
@@ -23,7 +23,7 @@ static var TRACE: [i32] = [0; 6];
 static var CALLS: i32 = 0;
 
 fn record(number: i32) {
-    TRACE[CALLS] = number;
+    TRACE[CALLS as u64] = number;
     CALLS += 1;
 }
 
@@ -59,7 +59,7 @@ impl Debug for Key {
             // and the already-rendered first row in the builder.
             for n in 1..=32 {
                 val scratch = [n; 256];
-                WORK += scratch[n];
+                WORK += scratch[n as u64];
             }
         }
         val number = self.number;
@@ -76,7 +76,7 @@ impl Debug for Label {
 }
 
 struct Item {
-    val number: i32
+    val number: i32,
 }
 
 impl Debug for Item {
@@ -120,7 +120,7 @@ pub fn nested() -> String {
     "{values:?}"
 }
 
-pub fn effects() ->((i32, i32, i32, i32, i32, i32), i32, u64, u64) {
+pub fn effects() -> ((i32, i32, i32, i32, i32, i32), i32, u64, u64) {
     val trace = (TRACE[0], TRACE[1], TRACE[2], TRACE[3], TRACE[4], TRACE[5]);
     (trace, WORK, ROWS.len(), ITEMS.len())
 }

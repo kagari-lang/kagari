@@ -61,10 +61,10 @@ pub fn caller(values: [i32], spare: [i32], divisor: i32, mixed: bool) -> [i32] {
 }
 
 pub fn put(values: [i32], position: i64) {
-    values[position] = 19;
+    values[position as u64] = 19;
 }
 
-pub fn unit_at(position: u64, value: ()) ->() {
+pub fn unit_at(position: u64, value: ()) -> () {
     val units = [value];
     units[position]
 }
@@ -96,7 +96,7 @@ pub fn snapshots(limit: u64, index: u64) -> i32 {
 enum Choice {
     First,
     Items([i32]),
-    Last
+    Last,
 }
 
 fn update(choice: Choice, value: i32) -> i32 {
@@ -106,19 +106,19 @@ fn update(choice: Choice, value: i32) -> i32 {
         Choice::Items(items) => {
             items[0] = value;
             3
-        }
+        },
     }
 }
 
 enum Number {
     Signed(i32),
-    Unsigned(u32)
+    Unsigned(u32),
 }
 
 fn widen(number: Number) -> i64 {
     match number {
         Number::Signed(x) => x as i64,
-        Number::Unsigned(x) => x as i64
+        Number::Unsigned(x) => x as i64,
     }
 }
 
@@ -127,7 +127,8 @@ pub fn carry(items: [i32], signed: i32, unsigned: u32) -> i64 {
     val selected = Choice::Items(items);
     val last = Choice::Last;
     val options = [first, selected, last, last, first, selected, first, selected, last];
-    val tags = update(options[4], 1) * 100 + update(options[7], signed) * 10 + update(options[8], 2);
+    val tags =
+        update(options[4], 1) * 100 + update(options[7], signed) * 10 + update(options[8], 2);
     widen(Number::Signed(signed)) + widen(Number::Unsigned(unsigned)) + (tags as i64)
 }
 
@@ -144,7 +145,7 @@ fn picked(items: [i32], value: i32, unsigned: u32, divisor: i32) -> Number {
 pub fn choose_number(items: [i32], value: i32, unsigned: u32, divisor: i32) -> i64 {
     match picked(items, value, unsigned, divisor) {
         Number::Signed(x) => x as i64,
-        Number::Unsigned(x) => x as i64
+        Number::Unsigned(x) => x as i64,
     }
 }
 
@@ -158,13 +159,13 @@ fn opaque(input: Number, forward: bool) -> Number {
 pub fn forwarded_number(value: u32, forward: bool) -> i64 {
     match opaque(Number::Unsigned(value), forward) {
         Number::Signed(x) => x as i64,
-        Number::Unsigned(x) => x as i64
+        Number::Unsigned(x) => x as i64,
     }
 }
 
 struct Saved {
     val values: [i32],
-    val divisor: i32
+    val divisor: i32,
 }
 
 fn save(values: [i32], divisor: i32) -> Saved {
@@ -290,7 +291,7 @@ pub fn from_buffer(count: u64, index: u64, value: i16) -> i32 {
 
 struct Window {
     val storage: Buffer<[i32]>,
-    val limit: u64
+    val limit: u64,
 }
 
 fn window_limit(window: Window) -> u64 {
@@ -396,7 +397,7 @@ pub fn choose(items: [i32], bias: i32, value: i32, mutate: bool) -> i32 {
                 }
                 items[0] + held[0] / divisor
             },
-            value
+            value,
         )
     } else {
         through(|n| bias - n, value)
@@ -410,7 +411,7 @@ pub fn replace_capture(seed: i32, count: u64) -> i32 {
             val replacement = [first[0] + offset; count];
             replacement[0]
         },
-        5
+        5,
     )
 }
 
@@ -425,7 +426,7 @@ pub fn update_ratio(items: [i32], step: i32, divisor: i32) -> i32 {
             items[0]
         },
         |sum| sum / divisor,
-        step
+        step,
     )
 }
 

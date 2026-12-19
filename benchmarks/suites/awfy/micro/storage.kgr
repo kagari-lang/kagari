@@ -17,7 +17,7 @@ impl Storage {
             return Tree::Array(slots);
         }
         val children = [Tree::Empty, Tree::Empty, Tree::Empty, Tree::Empty];
-        var i = 0;
+        var i = 0u64;
         while i < 4 {
             children[i] = self.build_tree_depth(depth - 1, random);
             i += 1;

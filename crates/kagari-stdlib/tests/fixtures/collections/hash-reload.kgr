@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 struct Key {
-    val number: i32
+    val number: i32,
 }
 
 static var TABLE: HashMap<Key, i32> = HashMap::new();
@@ -44,7 +44,7 @@ pub fn lookup() -> Option<i32> {
     TABLE.get(Key { number: 2 })
 }
 
-pub fn effects() ->(i32, i32) {
+pub fn effects() -> (i32, i32) {
     (HASH_EFFECT, EQ_EFFECT)
 }
 
@@ -52,7 +52,7 @@ pub fn heap_pressure() -> i32 {
     var sum = 0;
     for value in 1..=32 {
         val scratch = [value; 256];
-        sum += scratch[value];
+        sum += scratch[value as u64];
     }
     sum
 }

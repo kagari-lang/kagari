@@ -1,8 +1,8 @@
 // AWFY Sieve (c) 2001-2016 SOM authors. See benchmarks/upstream/awfy/
 // for the license and original benchmarks/Java/src/Sieve.java and benchmarks/Lua/sieve.lua.
-fn sieve(flags: [bool], size: i32) -> i32 {
+fn sieve(flags: [bool], size: u64) -> i32 {
     var prime_count = 0;
-    var i = 2;
+    var i = 2u64;
     while i <= size {
         if flags[i - 1] {
             prime_count += 1;

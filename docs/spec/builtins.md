@@ -600,6 +600,10 @@ unsigned types.
 
 | Methods | Explicit arguments | Result |
 | --- | --- | --- |
+| `min`, `max` | `other: T` | `T` |
+| `clamp` | `min: T`, `max: T` | `T`, inclusive bounds |
+| `abs` (signed only) | none | `T`, script negation policy |
+| `checked_abs` (signed only) | none | `Option<T>` |
 | `wrapping_add`, `wrapping_sub`, `wrapping_mul` | `rhs: T` | `T`, modulo 2^width |
 | `checked_add`, `checked_sub`, `checked_mul`, `checked_div`, `checked_rem` | `rhs: T` | `Option<T>` |
 | `overflowing_add`, `overflowing_sub`, `overflowing_mul` | `rhs: T` | `(T, bool)`, wrapped result and arithmetic overflow flag |
@@ -733,9 +737,9 @@ from the receiver. `&&`/`||` remain bool-only short-circuit operators.
 `core::ops::Index<Key>` declares `type Output` and `fn index(self, key: Key) ->
 Self::Output`. Protocol subscripts and explicit `container.index(i)` calls use
 the selected method. For a [builtin array](collection-access.md) with a
-concrete element type other than `!`, a builtin integer subscript accesses the
-array directly, including when the index has type `u64`. Tuple indexing retains
-its specialized rules. Map and String do not supply indexing here.
+concrete element type other than `!`, a `u64` subscript accesses the
+array directly. Other integer widths and signed indices require an explicit
+conversion. Tuple indexing retains its specialized rules. Map and String do not supply indexing here.
 Returned values obey ordinary value semantics. A returned Struct shares its
 object identity: `container[i].field = value` requires a writable field but no
 container setter or writeback. A custom getter runs once during target preparation,

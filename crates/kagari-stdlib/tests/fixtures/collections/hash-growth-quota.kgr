@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 struct Key {
-    val number: i32
+    val number: i32,
 }
 
 static var TABLE: HashMap<Key, i32> = HashMap::new();
@@ -68,10 +68,10 @@ pub fn read_old_cursor() -> bool {
         var visited = 0;
         while val Some((key, value)) = cursor.next() {
             val number = key.number;
-            if number < 0 || number >= 48 || seen[number] || value != number * 10 + 1 {
+            if number < 0 || number >= 48 || seen[number as u64] || value != number * 10 + 1 {
                 return false;
             }
-            seen[number] = true;
+            seen[number as u64] = true;
             visited += 1;
         }
         return visited == 48;

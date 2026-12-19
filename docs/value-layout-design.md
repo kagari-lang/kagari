@@ -1498,6 +1498,17 @@ NA08. CI and integrated resource gates remain open.
 
 ### VL3. Eliminate temporary aggregates
 
+- **P2c collision results (R-1).** Compare the Neon Pinball 120-ball
+  segment query returning a fresh `SegHit` with an equivalent tuple and
+  manually inlined arithmetic. Vary precomputed segment data separately.
+  Keep input order, arithmetic and collision results identical. Include
+  Planck2D clipping with multiple return components and a deliberately
+  shared result as controls. Inspect the optimized MIR and native code
+  for surviving constructors, copies and call boundaries. Measure allocation
+  counts, GC work and warmed VM/JIT times. The reported 13.8× change also
+  moved arithmetic out of the hot loop. Establish the contribution of each
+  change before selecting an optimization. Preserve observable identity,
+  aliases and trap order. No change to ordinary struct semantics is implied.
 - For [typed iterator chains](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters),
   distinguish the cursor, each adapter, a terminal handoff, captures and
   per-pull Option or tuple results. Count each independently. Verify

@@ -233,7 +233,7 @@ impl<K, V> HashTable<K, V> where K: Eq + Hash {
         // Move only the dense index. Marking the victim last also handles
         // removal of the tail itself, where both slots are the same.
         self.slots[index] = tail;
-        self.positions[tail] = position;
+        self.positions[tail as u64] = position;
         self.positions[slot] = 1u32;
         self.length = last;
         self.revision = revision;

@@ -6624,7 +6624,8 @@ concurrent builds or tracing. Keep historical Windows results separate.
     [reload performance criteria](#hot-reload-acceptance) throughout.
 13. **P2c — [VL3 temporary elimination](value-layout-design.md#delivery-sequence).**
    Eliminate private cursors, adapters and temporary aggregates after
-   Route B. Keep an escaping and a genuinely dynamic control. Preserve
+   Route B. Include the [VL3 collision result comparison](value-layout-design.md#vl3-eliminate-temporary-aggregates).
+   Keep an escaping and a genuinely dynamic control. Preserve
    existing VL4 array, Buffer and enum storage. [Compact scalar fields in
    ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
    remain deferred beyond NA09 pending evidence from large live heaps.
@@ -6697,6 +6698,17 @@ concurrent builds or tracing. Keep historical Windows results separate.
     NA07 checks JIT isolation and NA09 checks sustained execution and
     live publication. Capacity fixes and initial scale validation belong
     to P2b-S above.
+    For NA07, isolate Planck2D joint dispatch (R-2/R-5). Compare matched
+    direct, single-type and mixed `Vec<Joint>` solver calls at zero, two
+    and twenty joints. Sample JIT entry deltas immediately around the
+    physics step, excluding rendering and host setup. Record the counting
+    feature, dynamic call count, resolved targets and time spent dispatching.
+    Check the same simulation state after each step. The reported 24 and
+    227 entries per frame include other calls and do not measure dispatch
+    time. Inspect existing specialization and fallback before considering
+    a cache. Require measured savings, explicit ownership and invalidation,
+    current target selection after reload, retained frames, rooted operands
+    and cancellation on all paths.
 
 #### NA05 P0 mid-end SSA and specialization consolidation
 

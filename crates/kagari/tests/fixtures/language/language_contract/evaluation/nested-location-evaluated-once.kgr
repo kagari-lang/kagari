@@ -1,10 +1,10 @@
 use std::io::print;
 
 struct Point {
-    var x: i32
+    var x: i32,
 }
 
-fn index() -> i32 {
+fn index() -> u64 {
     print("index");
     0
 }

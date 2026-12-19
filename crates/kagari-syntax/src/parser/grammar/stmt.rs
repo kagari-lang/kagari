@@ -16,6 +16,22 @@ use crate::{
     token::TokenKind,
 };
 
+impl Built<Expr> {
+    pub(super) fn can_omit_semicolon(&self) -> bool {
+        matches!(
+            self.node,
+            Required::Present(
+                Expr::IfExpr(_)
+                    | Expr::BlockExpr(_)
+                    | Expr::MatchExpr(_)
+                    | Expr::LoopExpr(_)
+                    | Expr::WhileExpr(_)
+                    | Expr::ForExpr(_)
+            )
+        )
+    }
+}
+
 impl Parser<'_> {
     /// A named body owns local statics. Anonymous bodies and initializer
     /// expressions must not inherit the enclosing declaration's identity.
@@ -82,7 +98,7 @@ impl Parser<'_> {
                 }
                 TokenKind::ValKw | TokenKind::VarKw => Some(self.parse_binding_stmt()),
                 _ if self.expr_starts() => {
-                    let expression = self.parse_expr();
+                    let expression = self.parse_statement_expr();
                     if self.assignment_operator().is_some() {
                         Some(self.parse_assignment(expression))
                     } else if self.at_any(&[TokenKind::RBrace, TokenKind::Eof]) {
@@ -95,17 +111,7 @@ impl Parser<'_> {
                         let mark = self.begin_at(self.first(&expression, before), expression.depth);
                         let terminator = if self.at(TokenKind::Semi) {
                             Some(Required::Present(self.take()))
-                        } else if matches!(
-                            expression.node,
-                            Required::Present(
-                                Expr::IfExpr(_)
-                                    | Expr::BlockExpr(_)
-                                    | Expr::MatchExpr(_)
-                                    | Expr::LoopExpr(_)
-                                    | Expr::WhileExpr(_)
-                                    | Expr::ForExpr(_)
-                            )
-                        ) {
+                        } else if expression.can_omit_semicolon() {
                             None
                         } else {
                             Some(self.expect(

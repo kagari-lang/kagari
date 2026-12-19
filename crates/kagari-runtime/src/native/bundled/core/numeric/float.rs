@@ -1,8 +1,9 @@
 //! Width-matched float utilities use ordinary exact scalar native bindings.
 use crate::native::{
-    binding::{NativeFault, Operation},
+    binding::Operation,
     bundled::{Binding, NativeModule},
 };
+use crate::vm::Fault;
 use kagari_exec::numeric_exec::payload::operation::FloatType;
 
 macro_rules! float_operations {
@@ -26,10 +27,7 @@ macro_rules! float_operations {
                 "clamp",
                 |value: $float, min: $float, max: $float| {
                     if min.is_nan() || max.is_nan() || min > max {
-                        return Err(NativeFault::Failed(concat!(
-                            stringify!($float),
-                            "::clamp requires non-NaN bounds with min <= max"
-                        )));
+                        return Err(Fault::InvalidClampBounds.into());
                     }
                     Ok(value.clamp(min, max))
                 },

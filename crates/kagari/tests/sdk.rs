@@ -135,6 +135,19 @@ fn script_overflow_is_fixed_by_the_producer_and_survives_replay() -> kagari::Res
     let loaded = wrapping.load_bytes(&checked_bytes)?;
     assert!(loaded.overflow_checks());
     let mut actor = loaded.actor();
+    let magnitude = loaded.bind::<(i32,), i32>("magnitude")?;
+    assert_eq!(actor.call(magnitude, (-42,))?, 42);
+    let error = actor.call(magnitude, (i32::MIN,)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(error.to_string(), "integer overflow");
+    let limit = loaded.bind::<(i32, i32, i32), i32>("limit")?;
+    assert_eq!(actor.call(limit, (-5, -3, 1))?, -3);
+    let error = actor.call(limit, (1, 2, 0)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert!(error.to_string().contains("min <= max"), "{error}");
+    let float_limit = loaded.bind::<(f64, f64, f64), f64>("float_limit")?;
+    let error = actor.call(float_limit, (1.0, 0.0, f64::NAN)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
     let error = actor
         .call(loaded.bind::<(), i32>("deposit")?, ())
         .unwrap_err();
@@ -165,6 +178,10 @@ fn script_overflow_is_fixed_by_the_producer_and_survives_replay() -> kagari::Res
     );
     assert_eq!(actor.call(app.bind::<(), i32>("inspect")?, ())?, i32::MIN);
     assert!(actor.call(app.bind::<(i32,), bool>("methods")?, (i32::MAX,))?);
+    assert_eq!(
+        actor.call(app.bind::<(i32,), i32>("magnitude")?, (i32::MIN,))?,
+        i32::MIN
+    );
     let bounds = actor
         .call(app.bind::<(i32,), i32>("read")?, (i32::MAX,))
         .unwrap_err();

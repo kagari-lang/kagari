@@ -13,7 +13,7 @@ struct Towers {
 }
 
 impl Towers {
-    fn push_disk(self, disk: TowersDisk, pile: i32) -> bool {
+    fn push_disk(self, disk: TowersDisk, pile: u64) -> bool {
         val top = self.piles[pile];
         if val Some(upper) = top {
             if disk.size >= upper.size {
@@ -25,14 +25,14 @@ impl Towers {
         true
     }
 
-    fn pop_disk_from(self, pile: i32) -> Option<TowersDisk> {
+    fn pop_disk_from(self, pile: u64) -> Option<TowersDisk> {
         val top = self.piles[pile]?;
         self.piles[pile] = top.next;
         top.next = None;
         Some(top)
     }
 
-    fn move_top_disk(self, from_pile: i32, to_pile: i32) {
+    fn move_top_disk(self, from_pile: u64, to_pile: u64) {
         if val Some(disk) = self.pop_disk_from(from_pile) {
             if self.push_disk(disk, to_pile) {
                 self.moves_done += 1;
@@ -40,7 +40,7 @@ impl Towers {
         }
     }
 
-    fn build_tower_at(self, pile: i32, disks: i32) -> bool {
+    fn build_tower_at(self, pile: u64, disks: i32) -> bool {
         // Java builds sizes 13 through 0, leaving the largest disk in place.
         var i = disks;
         while i >= 0 {
@@ -52,7 +52,7 @@ impl Towers {
         true
     }
 
-    fn move_disks(self, disks: i32, from_pile: i32, to_pile: i32) {
+    fn move_disks(self, disks: i32, from_pile: u64, to_pile: u64) {
         if disks == 1 {
             self.move_top_disk(from_pile, to_pile);
         } else {

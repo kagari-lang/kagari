@@ -1,5 +1,5 @@
 struct Log {
-    var sequence: i32
+    var sequence: i32,
 }
 
 fn receiver(log: Log) -> u8 {
@@ -22,8 +22,18 @@ fn offset(log: Log) -> i8 {
     -1i8
 }
 
+fn upper(log: Log) -> u8 {
+    log.sequence = log.sequence * 10 + 3;
+    9u8
+}
+
 fn main() -> bool {
     val log = Log { sequence: 0 };
+    val clipped = receiver(log).clamp(argument(log), upper(log));
+    if log.sequence != 123 || clipped != 9u8 {
+        return false;
+    }
+    log.sequence = 0;
     val wrapped = receiver(log).wrapping_add(argument(log));
     if log.sequence != 12 || wrapped != 0u8 {
         return false;
@@ -32,22 +42,22 @@ fn main() -> bool {
     val missing: Option<u8> = receiver(log).checked_add(argument(log));
     if log.sequence != 12 ||
         !(
-        match missing {
-            None => true,
-            Some(_) => false
-        }
-    ) {
+            match missing {
+                None => true,
+                Some(_) => false,
+            }
+        ) {
         return false;
     }
     log.sequence = 0;
     val present: Option<u8> = receiver(log).checked_sub(argument(log));
     if log.sequence != 12 ||
         !(
-        match present {
-            Some(n) => n == 254u8,
-            None => false
-        }
-    ) {
+            match present {
+                Some(n) => n == 254u8,
+                None => false,
+            }
+        ) {
         return false;
     }
     log.sequence = 0;
@@ -74,7 +84,7 @@ fn main() -> bool {
     val nested = receiver(log).wrapping_add(argument(log)).checked_add(argument(log));
     log.sequence == 122 &&
         match nested {
-        Some(n) => n == 1u8,
-        None => false
-    }
+            Some(n) => n == 1u8,
+            None => false,
+        }
 }

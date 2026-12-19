@@ -3,7 +3,7 @@
 pub(super) mod conversion;
 mod float;
 mod integer;
-mod power;
+mod utilities;
 use crate::native::bundled::{Binding, CompactBinding, NativeModule};
 use kagari_types::{
     conversion::checked_conversion_fallible, scalar::BuiltinType, surface::builtin_type_spec,
@@ -37,7 +37,7 @@ fn checked_conversions() -> impl Iterator<Item = (BuiltinType, BuiltinType)> {
 
 pub(crate) fn register(bindings: &mut NativeModule) {
     integer::register(bindings);
-    power::register(bindings);
+    utilities::register(bindings);
     float::register(bindings);
 
     for receiver in [BuiltinType::Unit].into_iter().chain(SCALARS) {

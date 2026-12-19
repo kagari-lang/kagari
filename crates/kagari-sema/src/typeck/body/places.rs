@@ -318,6 +318,10 @@ impl<'a> BodyChecker<'a> {
                     && self.type_table.place_index_write(place_id).is_none()
                 {
                     "indexed assignment requires an applicable write operation".to_string()
+                } else if let Some(found) = self.type_table.expr_type(*index)
+                    && let Some((expected, found)) = self.index_key_mismatch(&base_ty, &found)
+                {
+                    format!("expected index of type `{expected}`, found `{found}`")
                 } else if self.resolve_index_type(*index, &base_ty).is_none() {
                     "indexed value is not assignable".to_string()
                 } else {
@@ -454,6 +458,33 @@ impl<'a> BodyChecker<'a> {
         Some(id.declaration.clone())
     }
 
+    // A failed overload search only has an expected key if the receiver
+    // provides a single contract. Never suggest an arbitrary overload.
+    fn index_key_mismatch(&self, receiver: &Ty, found: &Ty) -> Option<(String, String)> {
+        let expected = if matches!(receiver.kind(), TyKind::Array(_)) {
+            Ty::builtin(BuiltinType::U64)
+        } else {
+            let mut keys = self
+                .trait_bounds_for(receiver)
+                .into_iter()
+                .filter(|bound| {
+                    Protocol::from_definition(&bound.declaration) == Some(Protocol::Index)
+                })
+                .filter_map(|bound| bound.arguments.into_iter().next());
+            let key = keys.next()?;
+            if keys.any(|other| other != key) {
+                return None;
+            }
+            key
+        };
+        (expected != *found && !found.is_unresolved() && !expected.is_unresolved()).then(|| {
+            (
+                self.declarations.display_type(&expected),
+                self.declarations.display_type(found),
+            )
+        })
+    }
+
     pub(super) fn checked_index_type(
         &mut self,
         index: ExprId,
@@ -469,6 +500,7 @@ impl<'a> BodyChecker<'a> {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidIndexTarget {
                     type_name: self.declarations.display_type(receiver),
+                    key_mismatch: self.index_key_mismatch(receiver, index_ty),
                 })
                 .with_span(self.lowered.module.expr_span(site)),
             );
@@ -512,14 +544,12 @@ impl<'a> BodyChecker<'a> {
                 _ => None,
             };
         }
-        if !self.type_table.expr_type(index_expr)?.is_integer()
-            && !(matches!((receiver).kind(), TyKind::Tuple(_))
-                && self.tuple_index(index_expr).is_some())
-        {
-            return None;
-        }
         match receiver.kind() {
-            TyKind::Array(element) => Some((**element).clone()),
+            TyKind::Array(element)
+                if self.type_table.expr_type(index_expr)? == Ty::builtin(BuiltinType::U64) =>
+            {
+                Some((**element).clone())
+            }
             TyKind::Tuple(elements) => self
                 .tuple_index(index_expr)
                 .and_then(|index| elements.get(index).cloned()),

@@ -57,6 +57,6 @@ pub fn hosted(feed: Feed) -> i32 {
 }
 
 pub fn state(slot: i32) -> i32 {
-    val p = PLAYERS[slot];
+    val p = PLAYERS[slot as u64];
     p.energy + 200 * (p.buff + 11 * (p.gear + 10 * p.base))
 }

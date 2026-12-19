@@ -7,7 +7,7 @@ static var HASH_CALLS: i32 = 0;
 static var EQ_CALLS: i32 = 0;
 
 struct Key {
-    val number: i32
+    val number: i32,
 }
 
 impl PartialEq for Key {
@@ -82,10 +82,10 @@ fn map_collisions() -> i32 {
                 return 8;
             },
         };
-        if seen[id] || value != expected {
+        if seen[id as u64] || value != expected {
             return 8;
         }
-        seen[id] = true;
+        seen[id as u64] = true;
         visited += 1;
     }
     if visited != 100 || map.len() != 100 {

@@ -571,6 +571,23 @@ follow in execution order.
    and sustained execution and reload at NA09 using the P2b-S inputs.
    No separate resource policy hierarchy or configuration migration.
 
+Use the physics demos to guide three matched workloads. H0 and H7 compare
+[small rule edits](simplified-hot-reload-design.md#acceptance-and-measurement),
+P2c isolates [temporary collision results](value-layout-design.md#vl3-eliminate-temporary-aggregates),
+and NA07 measures joint dispatch separately from rendering and host entry.
+The [source position rule](spec/collection-access.md) applies to all three.
+For [loop bindings](spec/syntax.md#blocks-and-statements), Sema follows Rust's
+[integer fallback](https://doc.rust-lang.org/reference/expressions/literal-expr.html#integer-literal-expressions)
+after [collecting constraints](https://rustc-dev-guide.rust-lang.org/type-inference.html#inference-variables)
+(rustc 1.100.1). Kagari uses `u64` for positions where Rust uses `usize`.
+A unique implementation header supplies `Item` during inference. Final checking
+still proves both iteration protocols and their item equality.
+
+Local coverage samples control-flow parsing and formatting, integer policies
+through artifact loading, loop inference and fallback, array and custom indexing,
+collection mutation and VM/JIT execution. Full workspace and platform matrices
+remain in CI.
+
 Apply [NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance)
 at every step. Keep Compact authoritative. Classify [information loss](native-execution-architecture-design.md#compact-and-ssa-reconstruction)
 before considering extra KBC metadata. Carry the JSON VM and cold-edge
