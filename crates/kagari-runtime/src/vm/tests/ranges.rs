@@ -14,7 +14,7 @@ use super::{
     Argument, CancellationToken, CheckedCompilation, CompactProgram, Fault, FunctionRef,
     MirLoweringOptions, Opcode, Operands, OptLevel, RuntimeLimits, SemanticDb, SourceFile,
     SourceSnapshot, StagedProgram, Value, VerifiedCompactProgram, Vm, compact_emit, function,
-    lower_program_with_demands, wire,
+    lower_program, wire,
 };
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-ranges.kgr");
@@ -52,7 +52,7 @@ fn compile(level: OptLevel, cancel: &CancellationToken) -> VerifiedCompactProgra
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
     let mut options = MirLoweringOptions::default();
     options.optimization.level = OptLevel::None;
-    let mir = lower_program_with_demands(&input, &options, None).unwrap();
+    let mir = lower_program(&input, &options).unwrap();
     let draft = compact_emit::emit_with_level(&mir, level, cancel).unwrap();
     let bytes = wire::encode(&draft, cancel).unwrap();
     VerifiedCompactProgram::new(wire::decode(&bytes, cancel).unwrap(), cancel).unwrap()

@@ -6,11 +6,12 @@ mod watchdog;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
+    patch::{Error as PatchError, Function, Part, Patch},
     program::{
         CompactProgram,
         contract::{Export, ExportTarget},
     },
-    verify::VerifiedCompactProgram,
+    verify::{Rule, VerifiedCompactProgram, VerifyError},
     word::{Opcode, Operands},
 };
 use kagari_exec::{abi::representation::SlotType, ids::FunctionRef};
@@ -22,9 +23,12 @@ use kagari_types::{
 use crate::{
     code::{
         Bindings, LinkError,
-        tests::{add_body, calling_product, emit, i32_constant, wire_draft},
+        tests::{add_body, calling_product, emit, i32_constant, patch, wire_draft},
     },
-    compact::{ConversionLimits, ConversionStage, Root, ValType, Value},
+    compact::{
+        ConversionLimits, ConversionStage, Root, SharedProgram, Update, ValType, Value,
+        patch::Error as PreparationError,
+    },
     error::RuntimeErrorKind,
     heap::GcError,
     native::bundled::CompactProviders,
@@ -44,7 +48,10 @@ const INTERPOLATION: &str =
 #[test]
 fn frozen_and_shared_actors_use_one_lineage_without_accepting_foreign_handles() {
     let cancel = CancellationToken::default();
-    let draft = aliased_entry(-7, false);
+    let draft = aliased_entry(-7);
+    let owner = draft.modules[0].identity.clone();
+    let helper = draft.functions[1].clone();
+    let alternate = draft.functions[2].identity.clone();
     let engine = Engine::new(Bindings::default());
     let program = engine
         .link(stripped(draft.clone(), &cancel), &cancel)
@@ -97,24 +104,30 @@ fn frozen_and_shared_actors_use_one_lineage_without_accepting_foreign_handles() 
             .fault,
         Fault::InvalidHandle
     ));
+    let base = shared.patch_base().0;
+    let replacement = |value| {
+        let mut part = Part::new(owner.clone());
+        part.module.constants.push(i32_constant(value));
+        Patch {
+            modules: vec![part],
+            functions: vec![Function::Replace(helper.clone())],
+            ..Patch::default()
+        }
+    };
     assert!(matches!(
-        shared.prepare_update(aliased_entry(-11, true), &cancelled),
-        Err(LinkError::Cancelled)
+        patch::prepare(&base, &replacement(-11), &cancelled),
+        Err(PreparationError::Link(LinkError::Cancelled))
     ));
-    let draft = |value| wire_draft(aliased_entry(value, true));
-    let winner = shared.prepare_update(draft(-19), &cancel).unwrap();
-    let mut changed = aliased_entry(-23, true);
-    changed.overflow = OverflowPolicy::Wrapping;
-    assert!(matches!(
-        shared.prepare_update(wire_draft(changed), &cancel),
-        Err(LinkError::IncompatibleOverflowPolicy {
-            installed: OverflowPolicy::Checked,
-            candidate: OverflowPolicy::Wrapping,
-        })
-    ));
-    assert_eq!(shared.overflow_policy(), OverflowPolicy::Checked);
+    let winner = Update(patch::prepare(&base, &replacement(-19), &cancel).unwrap());
+    let mut retarget = replacement(-23);
+    retarget.functions.push(Function::Reference(alternate));
+    retarget.modules[0].module.exports.push(Export {
+        name: "status".into(),
+        target: ExportTarget::Function(FunctionRef::new(1)),
+    });
+    assert_export_collision(&shared, &retarget, &cancel);
     assert_eq!(first.call_with_cancel(read, (), &cancel).unwrap(), -7);
-    let stale = shared.prepare_update(draft(-21), &cancel).unwrap();
+    let stale = Update(patch::prepare(&base, &replacement(-21), &cancel).unwrap());
     shared.publish(winner).unwrap();
     assert!(
         matches!(shared.publish(stale), Err(error) if matches!(error.fault, Fault::StaleImage))
@@ -127,7 +140,8 @@ fn frozen_and_shared_actors_use_one_lineage_without_accepting_foreign_handles() 
         Value::I32(-19)
     ));
     let latest = shared.bind::<(), i32>("status").unwrap();
-    assert_eq!(sibling.call_with_cancel(latest, (), &cancel).unwrap(), 77);
+    assert_eq!(sibling.call_with_cancel(latest, (), &cancel).unwrap(), -19);
+    assert_eq!(shared.overflow_policy(), OverflowPolicy::Checked);
 }
 
 #[test]
@@ -307,9 +321,31 @@ pub(super) fn stripped(
     stripped_product(wire_draft(draft), cancel)
 }
 
-fn aliased_entry(value: i32, retarget: bool) -> CompactProgram {
-    let mut draft = calling_product(i32_constant(value), retarget);
-    let helper = usize::from(!retarget);
+pub(super) fn assert_export_collision(
+    shared: &SharedProgram,
+    patch: &Patch,
+    cancel: &CancellationToken,
+) {
+    let result = patch::prepare(&shared.patch_base().0, patch, cancel);
+    assert!(
+        matches!(
+            result,
+            Err(PreparationError::Patch(PatchError::Verify(
+                VerifyError::InvalidProduct {
+                    rule: Rule::Update,
+                    reason: "installed export collision",
+                    ..
+                }
+            )))
+        ),
+        "{:?}",
+        result.err()
+    );
+}
+
+fn aliased_entry(value: i32) -> CompactProgram {
+    let mut draft = calling_product(i32_constant(value), false);
+    let helper = 1;
     let ty = Ty::builtin(BuiltinType::I32);
     let alternate = add_body(&mut draft, "alternate", ty.clone());
     let body = &mut draft.functions[alternate];
@@ -320,10 +356,9 @@ fn aliased_entry(value: i32, retarget: bool) -> CompactProgram {
     for index in [helper, alternate] {
         draft.functions[index].access = Visibility::Public;
     }
-    let target = if retarget { alternate } else { helper };
     module.exports.push(Export {
         name: "status".into(),
-        target: ExportTarget::Function(FunctionRef::new(target)),
+        target: ExportTarget::Function(FunctionRef::new(helper)),
     });
     draft
 }

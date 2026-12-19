@@ -165,7 +165,7 @@ pub struct Function {
     pub summary: Summary,
     pub handoff: Option<Handoff>,
     pub frame: FrameExposure,
-    pub literals: Option<u32>,
+    pub literals: Option<u64>,
     pub installed: bool,
     pub calls: Vec<Edge>,
 }

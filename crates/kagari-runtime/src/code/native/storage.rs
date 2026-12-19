@@ -39,37 +39,16 @@ pub(super) fn link(
     for layout in program.modules.iter().flat_map(|m| &m.layouts) {
         poll(cancel)?;
         match &layout.shape {
-            Shape::Service { ty, binding, role } if *role != ServiceRole::Host => {
+            Shape::Service { ty, role, .. } if *role != ServiceRole::Host => {
                 let TyKind::NativeObject(item) = ty.kind() else {
                     unreachable!("verified service")
                 };
                 let id = &item.declaration;
                 let fault = || LinkError::NativeStorage(id.clone());
-                let storage = NativeStorageLayout::from_definition(id);
-                if !storage.valid_for(id, item.arguments.len())
-                    || binding.owner != *id.module()
-                    || id.name() != Some(binding.symbol.as_str())
-                    || binding.arguments != item.arguments
-                {
-                    return Err(fault());
-                }
-                let expected = match storage {
-                    NativeStorageLayout::Future => ServiceRole::Future,
-                    NativeStorageLayout::Task => ServiceRole::Task,
-                    NativeStorageLayout::TaskScope => ServiceRole::Traced,
-                    NativeStorageLayout::Opaque => {
-                        linked
-                            .link_type(installed.ok_or_else(fault)?, id.clone())
-                            .map_err(|_| fault())?;
-                        if is_buffer_declaration(id) {
-                            ServiceRole::Storage
-                        } else {
-                            ServiceRole::Traced
-                        }
-                    }
-                };
-                if *role != expected {
-                    return Err(fault());
+                if layout.native_storage().ok_or_else(fault)? == NativeStorageLayout::Opaque {
+                    linked
+                        .link_type(installed.ok_or_else(fault)?, id.clone())
+                        .map_err(|_| fault())?;
                 }
             }
             _ => {}
@@ -210,8 +189,9 @@ impl<'a> BufferElements<'a> {
 mod tests {
     use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
     use kagari_bytecode::{
-        program::contract::{Key, Row},
-        verify::layout::EnumStorage,
+        patch::{Error, Part, Patch},
+        program::contract::Key,
+        verify::{Rule, VerifyError, layout::EnumStorage},
     };
     use kagari_exec::{
         declarations::{TypeDeclaration, TypeDef, TypeDefKind, native::NativeStorageLayout},
@@ -226,8 +206,8 @@ mod tests {
 
     use crate::{
         code::{
-            aggregate::AggregateContracts,
-            reload::ReloadFacts,
+            Bindings, StagedProgram,
+            patch::Binary,
             tests::{empty_product, verify},
         },
         native::{
@@ -238,6 +218,7 @@ mod tests {
     };
 
     use super::*;
+    use std::{ptr, sync::Arc};
 
     crate::native_data! {
         struct Closed {}
@@ -302,25 +283,44 @@ mod tests {
         })
     }
 
+    fn install(
+        program: CompactProgram,
+        bindings: NativeBindings,
+        cancel: &CancellationToken,
+    ) -> StagedProgram {
+        StagedProgram::link_with_bindings(
+            verify(program),
+            Bindings {
+                native: Some(Arc::new(bindings)),
+                ..Default::default()
+            },
+            cancel,
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn reload_checks_the_service_binding_and_role_before_storage_installation() {
+    fn patch_cannot_redeclare_an_installed_service_to_change_role_or_binding() {
         let cancel = CancellationToken::default();
         let declaration = Closed::TARGET.declaration();
+        let owner = declaration.module().clone();
         let mut program = empty_product("storage-link");
-        let module = &mut program.modules[0];
-        module.identity = declaration.module().clone();
-        module.layouts.push(service(
-            &declaration,
-            vec![Ty::builtin(BuiltinType::I32)],
-            ServiceRole::Traced,
-        ));
-        let original = verify(program.clone());
-        let old = ReloadFacts::capture(original.program(), &cancel).unwrap();
-        let members = AggregateContracts::default();
+        program.modules[0].identity = owner.clone();
+        let original = service(&declaration, vec![], ServiceRole::Traced);
+        program.modules[0].layouts.push(original.clone());
+        let mut bindings = NativeBindings::default();
+        bindings
+            .bind_storage::<Closed>(&opaque(declaration))
+            .unwrap();
+        let base = install(program, bindings, &cancel);
+        let authority = Binary {
+            base: &base,
+            owners: &HashSet::from([owner.clone()]),
+        };
         for change_role in [true, false] {
-            let mut changed = program.clone();
-            let Shape::Service { binding, role, .. } = &mut changed.modules[0].layouts[0].shape
-            else {
+            let mut part = Part::new(owner.clone());
+            let mut layout = original.clone();
+            let Shape::Service { binding, role, .. } = &mut layout.shape else {
                 unreachable!()
             };
             if change_role {
@@ -328,17 +328,37 @@ mod tests {
             } else {
                 binding.symbol = "Other".into();
             }
-            let candidate = verify(changed);
-            let new = ReloadFacts::capture(candidate.program(), &cancel).unwrap();
-            assert!(matches!(new.check(&old, &members, &candidate, &cancel),
-                Err(LinkError::IncompatibleAggregateLayout(id)) if id == declaration));
+            part.module.layouts.push(layout);
+            let patch = Patch {
+                modules: vec![part],
+                ..Patch::default()
+            };
+            assert!(matches!(
+                base.directory()
+                    .unwrap()
+                    .verify(patch, &authority, false, &cancel),
+                Err(Error::Verify(VerifyError::InvalidProduct {
+                    rule: Rule::Update,
+                    reason: "installed layout or new service",
+                    ..
+                }))
+            ));
         }
     }
 
     #[test]
-    fn unchanged_buffer_variant_requires_the_same_installed_storage() {
+    fn patch_resolves_buffer_variant_to_its_installed_storage() {
         let cancel = CancellationToken::default();
         let mut program = empty_product("carrier");
+        let buffer = buffer();
+        let owner = buffer.declaration.module().clone();
+        program.modules[0].identity = owner.clone();
+        let item = Ty::builtin(BuiltinType::I32);
+        program.modules[0].layouts.push(service(
+            &buffer.declaration,
+            vec![item.clone()],
+            ServiceRole::Storage,
+        ));
         let root = DefinitionId::root(program.modules[0].identity.clone()).unwrap();
         let choice = root.child(DefinitionKind::Enum, "Choice", 0).unwrap();
         let layout = Layout {
@@ -350,7 +370,7 @@ mod tests {
                     variants: vec![EnumVariantLayout {
                         shape: Default::default(),
                         declaration: choice.child(DefinitionKind::Variant, "Data", 0).unwrap(),
-                        payload: vec![application(&buffer(), Ty::builtin(BuiltinType::I32))],
+                        payload: vec![application(&buffer, item)],
                     }],
                 },
                 units: vec![false],
@@ -358,31 +378,85 @@ mod tests {
         };
         let ty = layout.ty();
         program.modules[0].layouts.push(layout);
-        let definitions = [(
-            ty.clone(),
-            Row {
-                owner: program.root,
-                index: 0,
-            },
-        )]
-        .into();
-        let installed = |storage| {
-            AggregateContracts::link(
-                &program,
-                &definitions,
-                &[(ty.clone(), storage)].into(),
-                &cancel,
-            )
-            .unwrap()
-        };
-        let previous = installed(EnumStorage::Boxed);
-        installed(EnumStorage::Boxed)
-            .check_reload(&previous, &cancel)
+        let mut bindings = NativeBindings::default();
+        StorageBinding::buffer()
+            .install(&mut bindings, &buffer)
             .unwrap();
-        assert!(
-            matches!(installed(EnumStorage::Direct(0)).check_reload(&previous, &cancel),
-            Err(LinkError::IncompatibleAggregateLayout(id)) if id == choice)
+        let base = install(program, bindings, &cancel);
+        let before = base
+            .image
+            .code
+            .descriptors
+            .aggregates
+            .enumeration(&ty)
+            .unwrap();
+        assert_eq!(
+            before.storage,
+            EnumStorage::Direct(0).for_root_bits(usize::BITS)
         );
+
+        let mut part = Part::new(owner.clone());
+        part.module.enumerations.push(ty.clone());
+        let added = service(
+            &buffer.declaration,
+            vec![Ty::builtin(BuiltinType::Bool)],
+            ServiceRole::Storage,
+        );
+        let other = added.ty();
+        part.module.layouts.push(added);
+        let mut patch = Patch {
+            modules: vec![part],
+            ..Patch::default()
+        };
+        let directory = base.directory().unwrap();
+        let authority = Binary {
+            base: &base,
+            owners: &HashSet::from([owner]),
+        };
+        let bytes = patch.encode(directory.predecessor(), &cancel).unwrap();
+        assert!(matches!(
+            directory.verify_bytes(&bytes, &authority, false, &cancel),
+            Err(Error::Verify(VerifyError::InvalidProduct {
+                rule: Rule::Update,
+                reason: "installed layout or new service",
+                ..
+            }))
+        ));
+        let mut wrong = patch.clone();
+        let Shape::Service { role, .. } = &mut wrong.modules[0].module.layouts[0].shape else {
+            unreachable!()
+        };
+        *role = ServiceRole::Traced;
+        assert!(matches!(
+            directory.verify(wrong, &authority, true, &cancel),
+            Err(Error::Verify(VerifyError::InvalidProduct {
+                rule: Rule::Update,
+                reason: "installed layout or new service",
+                ..
+            }))
+        ));
+        let Shape::Service { binding, .. } = &mut patch.modules[0].module.layouts[0].shape else {
+            unreachable!()
+        };
+        binding.arguments[0] = Ty::builtin(BuiltinType::I32);
+        assert!(matches!(
+            directory.verify(patch, &authority, true, &cancel),
+            Err(Error::Verify(VerifyError::InvalidProduct {
+                rule: Rule::Update,
+                reason: "installed layout or new service",
+                ..
+            }))
+        ));
+        let next = authority.prepare(&bytes, &cancel).unwrap();
+        assert!(next.directory().unwrap().has_layout(&other));
+        let after = next
+            .image
+            .code
+            .descriptors
+            .aggregates
+            .enumeration(&ty)
+            .unwrap();
+        assert!(ptr::eq(before, after));
     }
 
     #[test]

@@ -2,10 +2,8 @@
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_exec::{
-    declarations::callable::CallableImplementation,
-    exec_types::ConcreteFunctionIdentity,
-    native_import::{NativeImport, foundation::FoundationNative},
-    updates::NativeWitness,
+    declarations::callable::CallableImplementation, exec_types::ConcreteFunctionIdentity,
+    native_import::NativeImport,
 };
 use kagari_sema::aggregates::implementations::{
     ImplementationSearchContext, ImplementationSearchLimits,
@@ -28,41 +26,6 @@ impl InstancePlanner<'_> {
         let import = self.native_target_import(declaration, arguments, span)?;
         self.record_native_target(import, span)?;
         Ok(true)
-    }
-
-    pub(super) fn prepare_native_witness(
-        &mut self,
-        witness: &NativeWitness,
-        span: Span,
-    ) -> Result<(), MirLoweringError> {
-        self.check()?;
-        let invalid = || MirLoweringError::MissingBinding("exact retained Native witness");
-        let required = &witness.import;
-        if &witness.importer != self.owner_identity()
-            || !FoundationNative::import_allowed(required, self.owner_identity())
-        {
-            return Err(invalid());
-        }
-        if let Some(&index) = self.native_indices.get(&required.instance) {
-            return if self.native_targets[index] == *required {
-                Ok(())
-            } else {
-                Err(invalid())
-            };
-        }
-        // Re-select from candidate declarations. History is a constraint, not a
-        // source of callables, result adapters, or permission to bind a native.
-        let mut import = self.native_target_import(
-            &required.instance.declaration,
-            &required.instance.arguments,
-            span,
-        )?;
-        self.complete_native_import(&mut import, span)?;
-        if import != *required {
-            return Err(invalid());
-        }
-        self.append_native_target(import);
-        Ok(())
     }
 
     pub(super) fn prepare_native_slot(

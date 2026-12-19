@@ -1,7 +1,7 @@
 use super::function_index;
 use crate::{
     bytecode::compact_emit::emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -77,7 +77,7 @@ impl Fixture {
             cancel,
         )
         .unwrap();
-        let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+        let mir = lower_program(&input, &Default::default()).unwrap();
         let product = verify(&emit(&mir, cancel).unwrap(), cancel).unwrap();
         let body = FunctionRef::new(function_index(&product.program().functions, "run"));
         let (import, dst) = product

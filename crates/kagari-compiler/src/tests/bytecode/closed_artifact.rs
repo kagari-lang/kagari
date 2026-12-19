@@ -1,4 +1,4 @@
-use crate::source::program::lower_program_with_demands;
+use crate::source::program::lower_program;
 use crate::tests::common::{bare_compilation, bare_program, source_free_compact};
 use kagari_bytecode::{artifact::CompactArtifact, word::Opcode};
 use kagari_core_image::PAIR as CORE_PAIR;
@@ -27,8 +27,7 @@ fn a_generic_enum_executes_only_its_closed_payload_layout() {
     let checked = bare_program(include_str!(
         "../../../tests/fixtures/language_foundation/closed-enum-layout.kgr"
     ));
-    let mir =
-        lower_program_with_demands(&bare_compilation(&checked), &Default::default(), None).unwrap();
+    let mir = lower_program(&bare_compilation(&checked), &Default::default()).unwrap();
     let verified = source_free_compact(&mir, &cancel);
     let program = verified.program();
     let root = &program.modules[program.root.index()];
@@ -62,8 +61,7 @@ fn reference_named_user_types_execute_as_ordinary_structs() {
     let checked = bare_program(include_str!(
         "../../../tests/fixtures/reference_named_aggregates.kgr"
     ));
-    let mir =
-        lower_program_with_demands(&bare_compilation(&checked), &Default::default(), None).unwrap();
+    let mir = lower_program(&bare_compilation(&checked), &Default::default()).unwrap();
     let verified = source_free_compact(&mir, &cancel);
     let program = verified.program();
     let index = program

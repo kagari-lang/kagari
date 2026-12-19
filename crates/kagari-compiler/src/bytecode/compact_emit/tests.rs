@@ -31,7 +31,7 @@ mod source {
         },
         source::{
             admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-            program::lower_program_with_demands,
+            program::lower_program,
         },
     };
     use kagari_base::cancellation::CancellationToken;
@@ -80,7 +80,7 @@ mod source {
         let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
         let mut options = MirLoweringOptions::default();
         options.optimization.level = level;
-        lower_program_with_demands(&input, &options, None).unwrap()
+        lower_program(&input, &options).unwrap()
     }
 
     #[test]

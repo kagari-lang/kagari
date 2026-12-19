@@ -18,7 +18,7 @@ use kagari_bytecode::{
     evidence::Import,
     program::{
         CompactProgram, CompactTarget, ModuleRef,
-        contract::{ExportTarget, Native},
+        contract::{ExportTarget, Layout, Native},
     },
     word::{DecodedInstruction, Operands},
 };
@@ -26,7 +26,7 @@ use kagari_exec::{
     abi::representation::SlotBank, exec_types::ConcreteFunctionIdentity,
     layout::storage::PackedEnums, native_import::foundation::FoundationNative,
 };
-use kagari_types::{range::RangeKind, scalar::BuiltinType, ty::TyKind, visibility::Visibility};
+use kagari_types::{range::RangeKind, scalar::BuiltinType, ty::TyKind};
 use rpds::{HashTrieMapSync, HashTrieSetSync, VectorSync};
 
 use crate::{
@@ -49,10 +49,8 @@ use super::{
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct NativeSlots {
-    by_import: HashTrieMapSync<Import, (u32, Visibility)>,
+    by_import: HashTrieMapSync<Import, u32>,
     retained_members: HashTrieSetSync<u32>,
-    /// The next absolute slot, including the installed prefix for a patch.
-    len: usize,
 }
 
 impl NativeSlots {
@@ -61,7 +59,7 @@ impl NativeSlots {
         importer: &ModuleIdentity,
         instance: &ConcreteFunctionIdentity,
     ) -> Option<u32> {
-        let (slot, _) = self.by_import.get(&Import {
+        let slot = self.by_import.get(&Import {
             importer: importer.clone(),
             instance: instance.clone(),
         })?;
@@ -79,7 +77,7 @@ pub(super) enum NativeAdmission {
 pub(super) struct NativeDispatch {
     /// Applications have absolute slots. A patch shares the installed
     /// prefix, including its provider-specific result and callback plans.
-    calls: VectorSync<Option<PreparedNativeCall>>,
+    calls: VectorSync<PreparedNativeCall>,
     storage: Arc<ManagedStorage>,
     /// TaskScope and SpawnError were checked together in the complete module.
     /// A patch can omit either layout when introducing a new Task application.
@@ -99,9 +97,7 @@ impl NativeDispatch {
     ) -> Result<(), LinkError> {
         for i in base.map_or(0, |d| d.calls.len())..self.calls.len() {
             poll(cancel)?;
-            let Some(call) = self.calls.get_mut(i).and_then(Option::as_mut) else {
-                continue;
-            };
+            let call = self.calls.get_mut(i).expect("installed slot");
             for (target, owner) in &mut call.selected {
                 poll(cancel)?;
                 if let InterfaceTarget::Script(ClosureTarget::Exact(index)) = target {
@@ -116,15 +112,12 @@ impl NativeDispatch {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "patch-tests"))]
     pub(super) fn has_buffer(&self) -> bool {
         self.storage.has_buffer()
     }
 
     pub(crate) fn get(&self, slot: u32) -> &PreparedNativeCall {
-        self.calls[slot as usize]
-            .as_ref()
-            .expect("published coverage for the exact native call site")
+        &self.calls[slot as usize]
     }
 }
 
@@ -136,7 +129,7 @@ impl ProgramImage {
         if entry.lineage != self.code.lineage_id() {
             return None;
         }
-        self.natives.calls.get(entry.slot as usize)?.as_ref()
+        self.natives.calls.get(entry.slot as usize)
     }
 }
 
@@ -177,7 +170,6 @@ impl<'a> NativeProviders<'a> {
 impl AdmittedNatives {
     /// P3 already selected each imported contract using its importer and Key.
     /// Only new calls and newly required member witnesses enter the draft.
-    #[cfg(any(test, feature = "patch-tests"))]
     pub(super) fn patch(
         program: &CompactProgram,
         base: &StagedProgram,
@@ -189,7 +181,7 @@ impl AdmittedNatives {
             storage: Arc::clone(&base.image.natives.storage),
             patch: Some(base),
         };
-        Self::link(program, providers, None, targets, cancel)
+        Self::link(program, providers, targets, cancel)
     }
 
     /// Only direct method sites also expose a retained member handle.
@@ -226,14 +218,14 @@ impl AdmittedNatives {
     pub(super) fn link(
         program: &CompactProgram,
         providers: NativeProviders<'_>,
-        previous: Option<&NativeSlots>,
         targets: &NativeTargets<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         poll(cancel)?;
-        let task_storage = providers
-            .patch
-            .map_or(targets.task_storage, |base| base.image.natives.task_storage);
+        let task_storage = providers.patch.map_or_else(
+            || targets.task_layouts.is_some_and(valid_task_storage),
+            |base| base.image.natives.task_storage,
+        );
         let mut pending = Vec::new();
         let mut elements = BufferElements::default();
         for (importer, import) in imports(program) {
@@ -254,7 +246,7 @@ impl AdmittedNatives {
                     importer: importer.clone(),
                     instance: import.instance.clone(),
                 };
-                if let Some(&(slot, _)) = base.reload.native_slots.by_import.get(&key) {
+                if let Some(&slot) = base.reload.native_slots.by_import.get(&key) {
                     pending.push(PendingImport::Resolved(NativeAdmission::Ordinary(slot)));
                     continue;
                 }
@@ -301,7 +293,7 @@ impl AdmittedNatives {
                 }
             }
         }
-        Self::relocate(program, pending, providers, task_storage, previous, cancel)
+        Self::relocate(program, pending, providers, task_storage, cancel)
     }
 
     fn relocate(
@@ -309,20 +301,12 @@ impl AdmittedNatives {
         pending: Vec<PendingImport>,
         providers: NativeProviders<'_>,
         task_storage: bool,
-        previous: Option<&NativeSlots>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let mut slots = providers
             .patch
             .map(|base| base.reload.native_slots.clone())
             .unwrap_or_default();
-        let first = slots.len;
-        if let Some(previous) = previous {
-            slots.len = previous.len;
-            slots
-                .retained_members
-                .clone_from(&previous.retained_members);
-        }
         let mut admissions = Vec::new();
         admissions
             .try_reserve_exact(pending.len())
@@ -339,55 +323,27 @@ impl AdmittedNatives {
                         importer: importer.clone(),
                         instance: import.instance.clone(),
                     };
-                    // The installation is immutable for the whole lineage.
-                    // It fixes each binding's ABI, loan, callbacks and adapter.
-                    let slot = if let Some(&(slot, access)) =
-                        previous.and_then(|old| old.by_import.get(&key))
-                    {
-                        if access != import.access {
-                            return Err(LinkError::NativeImport {
-                                declaration: key.instance.declaration,
-                                source: NativeLinkFault::Mismatch,
-                            });
-                        }
-                        slot
-                    } else {
-                        let slot =
-                            u32::try_from(slots.len).map_err(|_| LinkError::NativeSlotLimit)?;
-                        slots.len = slots.len.checked_add(1).ok_or(LinkError::NativeSlotLimit)?;
-                        slot
-                    };
+                    let count = slots.by_import.size();
+                    count.checked_add(1).ok_or(LinkError::NativeSlotLimit)?;
+                    let slot = u32::try_from(count).map_err(|_| LinkError::NativeSlotLimit)?;
                     if slots.by_import.contains_key(&key) {
                         return Err(DefinitionReferenceError::InvalidContract.into());
                     }
-                    slots.by_import.insert_mut(key, (slot, import.access));
+                    slots.by_import.insert_mut(key, slot);
                     slot
                 }
             };
             admissions.push(NativeAdmission::Ordinary(slot));
         }
-        let mut dispatch = Vec::new();
-        let count = slots.len - first;
-        dispatch
-            .try_reserve_exact(count)
-            .map_err(|_| LinkError::Allocation("native slots"))?;
-        dispatch.resize_with(count, || None);
-        for (((_, import), entry), &admission) in imports(program).zip(pending).zip(&admissions) {
-            poll(cancel)?;
-            if let (PendingImport::Ordinary(call), NativeAdmission::Ordinary(slot)) =
-                (entry, admission)
-            {
-                dispatch[slot as usize - first] =
-                    Some(call.relocate(import, &admissions, cancel)?);
-            }
-        }
         let mut calls = providers
             .patch
             .map(|base| base.image.natives.calls.clone())
             .unwrap_or_default();
-        for call in dispatch {
+        for ((_, import), entry) in imports(program).zip(pending) {
             poll(cancel)?;
-            calls.push_back_mut(call);
+            if let PendingImport::Ordinary(call) = entry {
+                calls.push_back_mut(call.relocate(import, &admissions, cancel)?);
+            }
         }
         let mut admissions = admissions.into_iter();
         let imports = program
@@ -428,7 +384,7 @@ pub(super) struct NativeTargets<'a> {
     packed_enums: &'a PackedEnums,
     tables: &'a InterfaceLink,
     bases: Vec<usize>,
-    task_storage: bool,
+    task_layouts: Option<&'a [Layout]>,
 }
 
 impl<'a> NativeTargets<'a> {
@@ -445,7 +401,7 @@ impl<'a> NativeTargets<'a> {
             .try_reserve_exact(program.modules.len())
             .map_err(|_| LinkError::Allocation("native import bases"))?;
         let mut base = 0usize;
-        let mut task_storage = false;
+        let mut task_layouts = None;
         for module in &program.modules {
             poll(cancel)?;
             bases.push(base);
@@ -453,7 +409,7 @@ impl<'a> NativeTargets<'a> {
                 .checked_add(module.native_imports.len())
                 .ok_or(LinkError::NativeSlotLimit)?;
             if module.identity == *TASK_MODULE {
-                task_storage = valid_task_storage(module);
+                task_layouts = Some(module.layouts.as_slice());
             }
         }
         Ok(Self {
@@ -463,7 +419,7 @@ impl<'a> NativeTargets<'a> {
             packed_enums,
             tables: interfaces,
             bases,
-            task_storage,
+            task_layouts,
         })
     }
 

@@ -1,10 +1,9 @@
 # Incremental hot reload for a live installation
 
-**Active after P2b-S. H0–H5 complete locally, H6 next.** No patch reader,
-public API or wire change has shipped under this plan. The
-[activation contract](spec/module-activation.md) and
-[Runtime walkthrough](architecture/runtime/reload.md) describe today's
-complete successor. The [roadmap](implementation-roadmap.md#host-api-and-update-execution)
+**Active after P2b-S. H0–H6 complete locally, H7 next.**
+The [activation contract](spec/module-activation.md) and
+[Runtime walkthrough](architecture/runtime/reload.md) describe the
+incremental publication path. The [roadmap](implementation-roadmap.md#host-api-and-update-execution)
 tracks sequencing. H0–H7 also own tiered JIT adoption and
 [large precompiled application startup](#large-precompiled-application-startup).
 The [background compiler](spec/jit.md#optional-background-compilation)
@@ -21,11 +20,9 @@ Patching changes the shared installation for all its actors. A
 cannot publish a patch implicitly.
 
 Consider a correction to `damage` in a program with 50,000 functions.
-Today the [SDK](../crates/kagari/src/program/reload.rs) stages a complete
-product. [Bytecode](../crates/kagari-bytecode/src/verify.rs) admits the
-whole graph and [Runtime](../crates/kagari-runtime/src/code.rs) rebuilds the
-image and compares it with its base. An old closure can keep that image's
-entire code allocation alive. The number is illustrative.
+At H0 the SDK staged a complete product. Bytecode admitted the whole graph
+and Runtime rebuilt the image and compared it with its base. An old closure
+could keep the entire image's code allocation alive. The number is illustrative.
 
 Under this design a compatible edit replaces the implementation in the
 existing `damage` slot. A caller using that slot keeps its code. A caller
@@ -551,7 +548,7 @@ and limit when available. Keep cancellation and allocation failure distinct.
 Never truncate obligations or evict live owners to fit.
 
 Today's [admission rules](spec/module-activation.md#retained-demand-coverage-and-bounds)
-and [first-load fallback](../crates/kagari-runtime/src/code/demand.rs)
+and [eligibility](spec/bytecode/patches.md#eligibility)
 apply until their P2b-S replacements land. In the target, a valid base
 with complete metadata
 cannot lose patch support through exhaustion of a separate evidence
@@ -598,7 +595,7 @@ moves. No permanent dual mode.
 | [Reload facts](../crates/kagari-runtime/src/code/reload.rs) and [exports](../crates/kagari-runtime/src/code/reload/exports.rs) | Keep namespace resolution, public lookup, identity, access and addition collision checks in installation indexes. | H6 removes pairwise whole-namespace traversal and recapture/comparison of all installed contracts. |
 | [Layouts](../crates/kagari-runtime/src/code/aggregate.rs), [interfaces](../crates/kagari-runtime/src/code/interfaces.rs) and [Native slots](../crates/kagari-runtime/src/code/native.rs) | H3 shares installed descriptors and relationships. Append new applications with exact access and importer checks. H5 tracks direct method bindings and derived layouts. | H6 drops whole-map layout comparison and full table relinking. Keep per-addition checks and invalidation of dependent entries. |
 | [Cells](../crates/kagari-runtime/src/code/statics.rs) and [fixed bodies](../crates/kagari-runtime/src/code/fixed.rs) | Keep stable cells, lazy recipes, scope grants, source checks for touched declarations and installed authority for first use. | H3 replaces delivery history with [prefix adoption](#static-cell-adoption) after equivalence checks. H6 removes successor-wide recipe and fixed-code comparisons when existing records cannot be written. |
-| [Demand collection](../crates/kagari-runtime/src/code/demand.rs), [projection](../crates/kagari-bytecode/src/evidence.rs) and [source requests](../crates/kagari-compiler/src/source/program/update_requests.rs) | Keep concrete keys, importer checks, affected-instance lookup, compiler work queues and coverage for escaped and optimized-out uses. | H6 deletes historical full-set reconstruction, candidate superset scans and global re-requesting of unchanged products. |
+| Historical demand collection, [projection](../crates/kagari-bytecode/src/evidence.rs) and [source requests](../crates/kagari-compiler/src/source/program/update_requests.rs) | Keep concrete keys, importer checks, affected-instance lookup, compiler work queues and coverage for escaped and optimized-out uses. | H6 deletes historical full-set reconstruction, candidate superset scans and global re-requesting of unchanged products. |
 | [Reload evidence](../crates/kagari-exec/src/updates/admission.rs) | P2b-S removed the shared accounting and exhaustion fallback. Each [resource owner](#resource-limits) checks its own fields, allocation and cancellation. | H6 removes comparison-specific work with its last consumer and preserves the checks required for independent patch inputs. |
 | [SDK](../crates/kagari/src/program/reload.rs) and [source replay](../crates/kagari/src/engine/source/replay.rs) | H4 routes checked edits and independent patches through one transaction. Keep revision conflict and cancellation behavior. | H6 removes the old staging path and temporary comparison adapters. Migrate callers and examples together. |
 | [Compiler publication records](../crates/kagari-compiler/src/bytecode/compact_emit/metadata/publication.rs) and [F6 section 03](spec/bytecode/encoding.md#reload-contract) | H0 inventories each consumer of Recipe and Demand, including source-free eligibility, optimized-out requirements and direct static bindings. | H6 deletes only redundant fields after their last consumer moves. Remove section 03 only if all obligations are independently covered. Keep debug and reflection separate. |
@@ -1337,6 +1334,102 @@ Structure, formatting, workspace Clippy with warnings denied and
 diff checks passed. H6 removes the complete comparison oracle, the
 private patch feature and its temporary directory swap.
 
+### H6 public cutover and validation
+
+Use one cold link for each installation. An eligible installation's
+Compact directory also owns named slot lookup. An execution-only
+installation needs just the name-to-slot map. Keep provider range
+proofs at initial link and translate those immutable slot pairs only
+for supplied callers. Static AOT and required AOT keep their explicit
+denials. Expose the portable predecessor on the installed handle and
+honor required patch support at the engine. The SDK pins the same
+Runtime base and replay revision for either input. Only a checked
+source edit can advance replay. Independent bytes take explicit module
+authority from the host.
+
+Remove complete-successor admission, its comparison-only fields and
+its test pilot feature. Move tests to actual patch records at their
+semantic owner or to SDK source edits. Keep independent negative
+controls at the surviving boundary. Compiler evidence cleanup and
+the SDK and Runtime cutover deliberately share this checkpoint.
+Crates can temporarily refer to deleted APIs until those callers move.
+
+H6 found two literal lifetime problems. The inherited pool pinned
+unreferenced text indefinitely, and a module ordinal in a private native
+call could coincide with an unrelated ordinal from a different patch.
+Use weak interning within one installation. Keep constants addressed by
+each prepared body, preserving the original module table only where a
+mounted AOT image uses that ABI. Bind JIT literal access to the exact
+linked table. A heap must acquire independent backing before a VM load
+or native entry can put raw leaf pointers in its roots. Keep those
+leases through a failed mark and through any machine activation which
+can still load the table. Sweep retired leaves using the same root and
+edge trace as heap objects, without writing shared headers. This follows
+the separation between weak interning and strong resolved constants in
+[OpenJDK 21 StringTable](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/classfile/stringTable.cpp)
+and [ConstantPool](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/oops/constantPool.cpp).
+Kagari shares immutable leaves across independent actor heaps, so it
+also needs an actor lease when a raw slot outlives code.
+
+**Cutover and observations.** Source edits, file batches and package
+reacquisition consume the last committed capture. The SDK's only binary
+update input is an authorized patch. CLI run accepts `--jit=off`,
+`--jit=eager` and `--jit=tiered`. No source, file or application
+replacement reader remains. The standalone Runtime path pins a
+`PatchBase`. A host using the compiler route supplies independent
+approval of checked selections. The SDK keeps that route private.
+
+Remove the old F6 tags and their producers and consumers. Direct static
+commitments and extra structural layouts survive. Source declarations
+still freeze their binders and bounds. Changing positional argument names
+of an ordinary nongeneric function requires body and label refresh.
+The implementation shares verified function and interface views between
+admission and reflection. Execution-only installations keep just the
+lookup maps. Independent commits cannot supply extra provider authority.
+The first concrete view of an installed source trait requires evidence of
+the actual row. Substituted associated types come from that checked
+application. The declaring trait receives no new module dependency.
+Only installed Buffer storage and the two sealed asynchronous intrinsics
+support new service applications. Each new import requires its own
+authorization.
+
+Migration exposed several distinct regressions. A newly admitted static
+was needlessly reserving a retained frame even with a current native
+address, moving a stack fault before the intended store. Use the current
+address in that case and preserve older recipes' exact selection.
+The JIT controls now distinguish local wire positions, recycled native
+addresses and the stable slot. After a leaf changes, an unchanged caller
+cannot reuse a stale private expansion. Count actual public and physical
+native entries for the safe route. A separate fresh projection still
+exercises pending allocation and the expanded leaf under the tight heap
+limit. Admission of an incompatible physics signature now fails at the
+edited source declaration.
+
+Independent review reproduced unbounded actor-side literal growth with
+a function returning different text and no script allocation. Count the
+new backing since the last sweep against normal GC pacing at changed
+publication adoption. Only a new table or previously unseen backing
+contributes. Unchanged calls and literal reads never collect by themselves.
+Clear stale marks on failed cycles. Deduplicate repeated operands by
+module row during body projection. The zero managed-byte regression
+failed before this repair and passes with a retained first result and
+reclaimed intermediate text.
+
+Local validation included focused Compact, independent patch, MIR,
+Sema, source replay, native service, reflection and GC cases, the task
+and parked-frame controls, actual JIT calls, CLI modes with and without
+JIT and the migrated examples. The provider installation test caught a
+stale call to task layout validation. Select the Core module from the
+provider's checked owner map and preserve its independent scope binding
+check. Updates reuse the admitted task storage result. A fresh Buffer
+application with a forged service role fails even with storage installed.
+All seven regenerated provider pairs passed the image generator check.
+The 1k source, stripped, generic, physics and short history smoke run
+passed. Full workspace tests and exhaustive matrices stay in CI.
+
+Structure (1,948 files), rustfmt, workspace all-target Clippy, Clippy
+for both feature-gated release harnesses and diff checks passed.
+
 ### Migration boundaries
 
 Keep each intermediate build usable. Do not expose a partially supported
@@ -1362,14 +1455,13 @@ H5. Retire each old consumer at the [specified checkpoint](#reuse-and-removal-de
 
 ### Execution modes
 
-At H6 expose the existing interpreter, eager and tiered choices consistently
-through the SDK builder and [CLI](../crates/kagari-cli/src/args.rs). Use one
-selection per run across supported inputs, including precompiled KAPP.
-Today [CLI `--jit`](../crates/kagari-cli/src/compact.rs) requests eager
-preparation. The proposed spelling is `kg run --jit=off|eager|tiered` with `off` as
-the default. Reuse [the SDK entry points](../crates/kagari/src/engine.rs).
-Preserve CLI required-entry checks for eager runs. Never request
-`require_jit_entry` for tiered runs because it forces eager preparation.
+The SDK builder and [CLI](../crates/kagari-cli/src/args.rs) select one
+execution mode per run across supported inputs, including precompiled KAPP.
+[CLI execution](../crates/kagari-cli/src/compact.rs) uses
+`kg run --jit=off|eager|tiered` with `off` as the default. Reuse
+[the SDK entry points](../crates/kagari/src/engine.rs). Preserve CLI
+required-entry checks for eager runs. Never request `require_jit_entry`
+for tiered runs because it forces eager preparation.
 Check actual dispatch, invalid modes, builds without JIT and conflicts with
 `--aot`. Update help and the [JIT spec](spec/jit.md) at cutover.
 

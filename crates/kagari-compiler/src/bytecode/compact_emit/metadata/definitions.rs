@@ -9,7 +9,6 @@ use kagari_base::{
 use kagari_bytecode::program::{
     CompactProgram, CompactVTable, ModuleRef,
     contract::{Key, Layout, Method, Row, ServiceRole, Shape, View, nominal},
-    sections::Demand,
 };
 use kagari_exec::{
     declarations::{
@@ -19,6 +18,7 @@ use kagari_exec::{
     exec_types::{PublicItem, type_contract},
     exports::TypeExport,
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
+    updates::CallRequirement,
 };
 use kagari_types::{
     language::constructors::NativeTypeConstructor,
@@ -88,12 +88,6 @@ impl Types {
             module.visit_types(&mut |ty| self.add(ty));
         }
         if let Some(reload) = &program.reload {
-            for demand in &reload.demands {
-                check_cancel(cancel)?;
-                if let Demand::Layout(ty) = demand {
-                    self.add(ty);
-                }
-            }
             for key in reload.recipes.iter().flat_map(|r| &r.bindings) {
                 check_cancel(cancel)?;
                 for arg in &key.arguments {
@@ -174,6 +168,22 @@ impl Links<'_> {
         cancel: &CancellationToken,
     ) -> Result<(), EmitError> {
         let mut types = Types::default();
+        // Preserve eliminated uses as roots. Nominal applications have a
+        // layout or view row, so only structural types need an F6 reference.
+        if let Some(reload) = &mut program.reload {
+            for call in self.mir.update_evidence().preserved_calls() {
+                check_cancel(cancel)?;
+                if let CallRequirement::Layout(ty) = call {
+                    types.add(ty);
+                }
+            }
+            for ty in &types.pending {
+                check_cancel(cancel)?;
+                if declaration(ty).is_none() {
+                    reload.extra_layouts.push(ty.clone());
+                }
+            }
+        }
         types.roots(program, cancel)?;
         for ty in roots {
             check_cancel(cancel)?;
@@ -231,7 +241,7 @@ impl Links<'_> {
                 continue;
             };
             if self.base().is_some_and(|base| match ty.kind() {
-                TyKind::Trait(view) => base.has_view(view),
+                TyKind::Trait(view) => base.view(view).is_some(),
                 _ => base.has_layout(&ty),
             }) {
                 continue;

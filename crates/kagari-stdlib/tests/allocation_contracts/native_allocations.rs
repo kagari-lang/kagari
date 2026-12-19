@@ -5,8 +5,7 @@ use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram,
 use kagari_compiler::{
     bytecode::compact_emit,
     source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_with_demands,
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_program,
     },
 };
 use kagari_core_source::include_foundation;
@@ -166,7 +165,7 @@ fn program(cancel: &CancellationToken) -> Program {
         },
         ..Default::default()
     };
-    let mir = lower_program_with_demands(&input, &lowering, None).unwrap();
+    let mir = lower_program(&input, &lowering).unwrap();
     let draft = compact_emit::emit_with_level(&mir, OptLevel::None, cancel).unwrap();
     let verified = VerifiedCompactProgram::new(draft, cancel).unwrap();
     for (name, opcode) in [

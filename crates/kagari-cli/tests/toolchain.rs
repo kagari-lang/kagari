@@ -288,7 +288,7 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
         })
     ));
 
-    let rejected = project.run(&["run", "--jit", "single/output.kbc"]);
+    let rejected = project.run(&["run", "--jit=eager", "single/output.kbc"]);
     assert!(rejected.stdout.is_empty(), "artifact must not execute");
     let diagnostic = String::from_utf8(rejected.stderr).unwrap();
     if cfg!(feature = "jit") {
@@ -344,12 +344,16 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
 fn source_and_artifact_accept_explicit_jit() {
     let project = Project::new();
     project.write("scalar.kgr", include_str!("fixtures/scalar-main.kgr"));
-    let output = project.run(&["run", "--jit", "scalar.kgr"]);
+    let output = project.run(&["run", "--jit=eager", "scalar.kgr"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let built = project.run(&["build", "scalar.kgr"]);
     assert!(built.status.success(), "{built:?}");
+    let app = project.run(&["build", "--app", "scalar.kgr"]);
+    assert!(app.status.success(), "{app:?}");
     fs::remove_file(project.0.join("scalar.kgr")).unwrap();
-    let output = project.run(&["run", "--jit", "scalar.kbc"]);
+    let tiered = project.run(&["run", "--jit=tiered", "scalar.kapp"]);
+    assert!(tiered.status.success(), "{tiered:?}");
+    let output = project.run(&["run", "--jit=eager", "scalar.kbc"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
 
     let overflow = include_str!("fixtures/scalar-overflow.kgr");
@@ -358,7 +362,7 @@ fn source_and_artifact_accept_explicit_jit() {
     assert!(built.status.success(), "{built:?}");
     fs::remove_file(project.0.join("overflow.kgr")).unwrap();
     let interpreted = project.run(&["run", "overflow.kbc"]);
-    let compiled = project.run(&["run", "--jit", "overflow.kbc"]);
+    let compiled = project.run(&["run", "--jit=eager", "overflow.kbc"]);
     for output in [&interpreted, &compiled] {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");

@@ -1,15 +1,10 @@
 //! Persistent async values retain bodies while calls use the current actor state.
-use crate::engine::{
-    core_engine,
-    source::{SourceSession, export, prepare},
-};
+use super::stripped_change;
+use crate::{Engine, Executable};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::artifact::CompactArtifact;
-use kagari_runtime::compact::{DriveStatus, FutureRoot, LinkError, TaskScopeRoot};
-use kagari_source::source::SourceFile;
+use kagari_runtime::compact::{DriveStatus, FutureRoot, TaskScopeRoot};
 use rstest::rstest;
 
-const URI: &str = "memory:///persistent-async.kgr";
 const SOURCE: &str = include_str!("../../../tests/fixtures/embedding/async/persistent-values.kgr");
 
 #[rstest]
@@ -17,31 +12,27 @@ const SOURCE: &str = include_str!("../../../tests/fixtures/embedding/async/persi
 #[case::decoded_artifact(true)]
 fn persistent_static_future_and_task_keep_old_code_but_observe_shared_state(#[case] decoded: bool) {
     let cancel = CancellationToken::default();
-    let session = SourceSession::core(None, &cancel).unwrap();
-    let checked = session
-        .compile_source(SourceFile::new(URI, SOURCE))
-        .unwrap();
-    let decode = |checked| {
-        let bytes = export(checked, Default::default())
-            .unwrap()
-            .to_bytes(&cancel)
-            .unwrap();
-        let (product, source) = CompactArtifact::from_bytes(&bytes, &cancel)
-            .unwrap()
-            .into_parts();
-        assert!(source.is_none());
-        product
-    };
-    let product = if decoded {
-        decode(&checked)
+    let replacement = SOURCE
+        .replace("    10\n", "    20\n")
+        .replace(
+            "version() + STATE + response",
+            "version() + STATE + response + 100",
+        )
+        .replace("work(input).await", "work(input).await + 1000");
+    let (program, update) = if decoded {
+        let (program, update) = stripped_change(SOURCE, &replacement, &cancel);
+        (program, Some(update))
     } else {
-        prepare(&checked, &Default::default()).unwrap()
+        (
+            Engine::builder()
+                .build()
+                .unwrap()
+                .compile(SOURCE)
+                .unwrap()
+                .into_shared(),
+            None,
+        )
     };
-    let program = core_engine(&cancel)
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap()
-        .into_shared();
     let save_future = program
         .bind::<(FutureRoot<i32>,), ()>("save_future")
         .unwrap();
@@ -53,7 +44,7 @@ fn persistent_static_future_and_task_keep_old_code_but_observe_shared_state(#[ca
     let set_state = program.bind::<(i32,), ()>("set_state").unwrap();
     let state = program.bind::<(), i32>("state").unwrap();
     let requests = program.bind::<(), i32>("requests").unwrap();
-    let mut actor = program.runtime(Default::default());
+    let mut actor = program.actor();
     let scope = actor.task_scope();
     let scope_handle = scope.handle(&mut actor).unwrap();
 
@@ -70,26 +61,11 @@ fn persistent_static_future_and_task_keep_old_code_but_observe_shared_state(#[ca
     drop((future_input, task_input));
     assert_eq!(actor.call_with_cancel(requests, (), &cancel).unwrap(), 0);
 
-    let replacement = SOURCE
-        .replace("    10\n", "    20\n")
-        .replace(
-            "version() + STATE + response",
-            "version() + STATE + response + 100",
-        )
-        .replace("work(input).await", "work(input).await + 1000");
-    let replacement = session
-        .check_file_replacement(&checked, URI.into(), replacement, &cancel)
-        .unwrap();
-    let update = if decoded {
-        program
-            .prepare_update_with::<LinkError>(&cancel, |_| Ok(decode(&replacement)))
-            .unwrap()
+    if let Some(update) = update {
+        program.publish(update).unwrap();
     } else {
-        session
-            .prepare_update(&program, &replacement, &Default::default())
-            .unwrap()
-    };
-    program.publish(update).unwrap();
+        program.reload_source(&replacement).unwrap();
+    }
     actor.call_with_cancel(set_state, (5,), &cancel).unwrap();
 
     let future = actor.submit_with_cancel(await_future, (), &cancel).unwrap();

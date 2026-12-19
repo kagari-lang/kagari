@@ -1,4 +1,4 @@
-use super::{linked_compact, run_compact, verified_compact};
+use super::{edited_compact, linked_compact, run_compact};
 use crate::authored_standard;
 use kagari_analyzer::AnalyzerQueries;
 use kagari_base::cancellation::CancellationToken;
@@ -107,7 +107,17 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
     const SOURCE: &str =
         include_str!("../../../../tests/fixtures/collections/retained-custom-zip.kgr");
     let cancel = CancellationToken::default();
-    let shared = linked_compact(NAME, SOURCE, &cancel).into_shared();
+    let offset = "Vec::from([1])";
+    let map_body = "item + offset[0]";
+    let bias = "fn bias() -> i32 {\n    0\n}";
+    assert_eq!(SOURCE.matches(offset).count(), 1);
+    assert_eq!(SOURCE.matches(map_body).count(), 2);
+    assert_eq!(SOURCE.matches(bias).count(), 1);
+    let updated_source = SOURCE
+        .replace(offset, "Vec::from([100])")
+        .replace(map_body, "item + offset[0] + 1000")
+        .replace(bias, "fn bias() -> i32 {\n    100\n}");
+    let (shared, update) = edited_compact(NAME, SOURCE, &updated_source, &cancel);
     let retain = shared.bind::<(), ()>("retain").unwrap();
     let pull = shared.bind::<(), DtoRoot<Pair>>("pull").unwrap();
     let release = shared.bind::<(), ()>("release").unwrap();
@@ -126,20 +136,6 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
     );
     drop(first);
 
-    let offset = "Vec::from([1])";
-    let map_body = "item + offset[0]";
-    let bias = "fn bias() -> i32 {\n    0\n}";
-    assert_eq!(SOURCE.matches(offset).count(), 1);
-    assert_eq!(SOURCE.matches(map_body).count(), 2);
-    assert_eq!(SOURCE.matches(bias).count(), 1);
-    let updated_source = SOURCE
-        .replace(offset, "Vec::from([100])")
-        .replace(map_body, "item + offset[0] + 1000")
-        .replace(bias, "fn bias() -> i32 {\n    100\n}");
-    let replacement = verified_compact(NAME, &updated_source, &cancel);
-    let update = shared
-        .prepare_update(replacement.program().clone(), &cancel)
-        .unwrap();
     shared.publish(update).unwrap();
 
     // The saved zipper is the only owner of the old closures and captured Vec.

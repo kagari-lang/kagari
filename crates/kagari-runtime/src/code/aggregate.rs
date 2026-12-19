@@ -430,28 +430,6 @@ impl AggregateContracts {
             None => Err(NativeLinkFault::Missing),
         }
     }
-
-    pub(super) fn check_reload(
-        &self,
-        previous: &Self,
-        cancel: &CancellationToken,
-    ) -> Result<(), LinkError> {
-        for (key, layout) in &previous.0 {
-            poll(cancel)?;
-            // Members were compared with the checked directory before binding.
-            // Only physical enum storage is determined independently.
-            let LayoutContract::Enum(old) = layout else {
-                continue;
-            };
-            let preserved = matches!(self.0.get(key), Some(LayoutContract::Enum(new)) if new.storage == old.storage);
-            if !preserved {
-                return Err(LinkError::IncompatibleAggregateLayout(
-                    key.declaration.clone(),
-                ));
-            }
-        }
-        Ok(())
-    }
 }
 
 /// Temporary plans indexed like the verified module, shared by all its sites.

@@ -57,7 +57,7 @@ kagari-syntax = { workspace = true, optional = true }
 [dev-dependencies]
 fastrand = "2.5.0"
 serde_json = "1"
-kagari-runtime = { workspace = true, features = ["jit-call-controls", "patch-tests"] }
+kagari-runtime = { workspace = true, features = ["jit-call-controls"] }
 kagari-analyzer.workspace = true
 kagari-stdlib.workspace = true
 kagari-std-source.workspace = true

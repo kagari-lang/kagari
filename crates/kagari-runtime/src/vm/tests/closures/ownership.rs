@@ -19,7 +19,7 @@ use crate::{
     vm::{Argument, RuntimeLimits, SharedProgram, TypedRoot, Vm, tests::assert_idle},
 };
 
-use super::{SOURCE, URI, compile_as, compile_draft, identity, invoke, rooted};
+use super::{SOURCE, URI, compile_as, identity, invoke, patch, rooted};
 
 fn tag(vm: &Vm, closure: &TypedRoot) -> u16 {
     let rooted = vm.heap.root_slot(closure.root()).unwrap();
@@ -63,10 +63,11 @@ fn releasing_one_generation_cannot_orphan_other_live_closures() {
 
     let source = SOURCE
         .replacen("value + 10", "value + 20", 1)
-        .replace("helper(total) + bias", "helper(total) - bias");
-    let next = shared
-        .prepare(&cancel, |_| Ok(compile_draft(URI, &source, &cancel)))
-        .unwrap();
+        .replace("helper(total) + bias", "helper(total) - bias")
+        // Reproject a dynamic consumer too, so both definitions have
+        // a real dispatch guard while the older closure stays alive.
+        .replace("callable(delta)", "callable(delta) + 0");
+    let next = patch::edit(&shared.committed(), URI, SOURCE, &source, &cancel);
     shared.publish(next).unwrap();
     let fresh = create(&mut one, 100, 4);
     assert_ne!(tag(&one, &fresh), old_tag);

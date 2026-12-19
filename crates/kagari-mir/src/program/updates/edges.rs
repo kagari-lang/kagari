@@ -1,36 +1,49 @@
-//! Executable edges shared by incremental planning and canonical evidence extraction.
+//! Executable edges shared by patch selection and canonical evidence extraction.
 
 use crate::{
-    function::MirFunction,
+    function::{MirFunction, MirModule},
     instruction::{CallTarget, ConstructionTarget, Instruction},
     program::updates::CallDirectory,
 };
+use indexmap::IndexSet;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_exec::{
     call_contracts::construction::evidence::{
         ConstructionRequirement, ConstructionSelection, ConstructionWitness,
     },
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
-    updates::{BodyRequirement, CallRequirement, NativeWitness, UnknownReason, UpdateError},
+    updates::{CallRequirement, NativeWitness, UnknownReason, UpdateError},
 };
 use kagari_types::ty::{Ty, TyKind};
 
-/// Summarize a newly lowered body without encoding its instructions. Local targets
-/// index the ordinary body list; bridge wrappers are appended only after planning.
-/// `named` classifies the target at the given ordinary function index.
-pub fn summarize_demands(
-    importer: &ModuleIdentity,
-    function: &MirFunction,
-    functions: &[MirFunction],
-    named: impl Fn(usize) -> bool,
+/// Save the bindings Compact emission can still need after dead-code elimination.
+/// Ordinary calls and closure references resolve against the installation.
+pub(in crate::program) fn patch_selections(
+    module: &MirModule,
+    output: &mut Vec<CallRequirement>,
     cancel: &CancellationToken,
-) -> Result<BodyRequirement, UpdateError> {
-    let mut calls = CallDirectory::default();
-    collect_calls(importer, function, functions, named, cancel, &mut calls)?;
-    Ok(BodyRequirement {
-        origin: function.instance.clone(),
-        calls: calls.into_calls(),
-    })
+) -> Result<(), UpdateError> {
+    let mut selected = IndexSet::new();
+    for function in &module.functions {
+        cancel.check()?;
+        for block in &function.blocks {
+            cancel.check()?;
+            for instruction in &block.instructions {
+                cancel.check()?;
+                if let Some(item) = selection(&module.identity, instruction, function)? {
+                    selected
+                        .try_reserve(1)
+                        .map_err(|_| UpdateError::LimitExceeded)?;
+                    selected.insert(item);
+                }
+            }
+        }
+    }
+    output
+        .try_reserve(selected.len())
+        .map_err(|_| UpdateError::LimitExceeded)?;
+    output.extend(selected);
+    Ok(())
 }
 
 pub(super) fn collect_calls(
@@ -77,10 +90,7 @@ pub(super) fn requirement(
                 })
             }
             CallTarget::InterfaceMethod(contract) => CallRequirement::Interface(contract.clone()),
-            CallTarget::Native(import) => CallRequirement::Native(Box::new(NativeWitness::new(
-                importer,
-                import.as_ref().clone(),
-            ))),
+            CallTarget::Native(_) => return selection(importer, instruction, function),
             CallTarget::Value(_) | CallTarget::Closure { .. } => {
                 CallRequirement::Unknown(UnknownReason::FunctionValue)
             }
@@ -108,6 +118,24 @@ pub(super) fn requirement(
         Instruction::HostGetField { .. } | Instruction::HostSetField { .. } => {
             CallRequirement::Unknown(UnknownReason::NativeReentry)
         }
+        _ => return selection(importer, instruction, function),
+    };
+    Ok(Some(requirement))
+}
+
+fn selection(
+    importer: &ModuleIdentity,
+    instruction: &Instruction,
+    function: &MirFunction,
+) -> Result<Option<CallRequirement>, UpdateError> {
+    let requirement = match instruction {
+        Instruction::Call {
+            callee: CallTarget::Native(import),
+            ..
+        } => CallRequirement::Native(Box::new(NativeWitness::new(
+            importer,
+            import.as_ref().clone(),
+        ))),
         Instruction::MakeInterface {
             dst,
             value,

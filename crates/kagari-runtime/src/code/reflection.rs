@@ -100,7 +100,6 @@ impl StagedProgram {
         arguments: &[Ty],
     ) -> Result<FunctionMetadata, PublicPathError> {
         self.reload
-            .facts
             .exports
             .metadata(&self.reload.root, path, arguments)
     }
@@ -134,7 +133,7 @@ impl StagedProgram {
         let TyKind::Struct(application) = ty.kind() else {
             return None;
         };
-        if !self.reload.facts.exports.exposes(ty) {
+        if !self.reload.exports.exposes(ty) {
             return None;
         }
         let fields = self
@@ -179,7 +178,6 @@ impl StagedProgram {
     ) -> Result<(Ty, &[StructFieldLayout]), TypeMetadataError> {
         let types = self
             .reload
-            .facts
             .exports
             .types(&self.reload.root, path)
             .map_err(TypeMetadataError::Path)?;

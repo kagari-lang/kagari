@@ -1,4 +1,5 @@
 use super::*;
+use crate::code::tests::patch;
 use crate::{
     code::{
         Bindings, ProgramImage, StagedProgram,
@@ -119,11 +120,9 @@ fn actor_captures_once_per_root_even_without_a_worker_publication() {
         }
     };
     exercise();
-    let next = shared
-        .prepare(&cancel, |_| {
-            Ok(wire_draft(calling_product(i32_constant(-19), true)))
-        })
-        .unwrap();
+    let base = shared.committed();
+    let change = patch::bodies(&base, wire_draft(calling_product(i32_constant(-19), true)));
+    let next = patch::prepare(&base, &change, &cancel).unwrap();
     shared.publish(next).unwrap();
     exercise();
 }

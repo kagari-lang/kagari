@@ -3,6 +3,8 @@ use super::{
     MIXED, MIXED_URI, compile, core_engine, counted_entries, function_ref, instructions, link_jit,
     opcode_pc,
 };
+use crate::{edit::editor, release_lowering};
+use kagari::engine::source::SourceSession;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     verify::VerifiedCompactProgram,
@@ -13,6 +15,7 @@ use kagari_runtime::{
     compact::{ArrayRoot, RuntimeLimits},
     error::RuntimeErrorKind,
 };
+use kagari_source::source::SourceFile;
 
 #[test]
 fn array_bulk_operations_keep_partial_construction_private_across_collection() {
@@ -300,10 +303,11 @@ fn pending_caller_releases_dead_locals_before_child_collection() {
     drop(alias);
     let product = compile(MIXED_URI, MIXED, &cancel);
     let pc = opcode_pc(&product, "replace_repeat", Opcode::ArrayRepeatScalar);
-    let update = program
-        .prepare_update(product.program().clone(), &cancel)
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let first = session
+        .compile_source(SourceFile::new(MIXED_URI, &original))
         .unwrap();
-    program.publish(update).unwrap();
+    editor(&first, &release_lowering(&cancel))(&program, MIXED);
     actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     let warm = actor.call(replace, (3, 1)).unwrap();
@@ -317,9 +321,9 @@ fn pending_caller_releases_dead_locals_before_child_collection() {
     // has already supplied its last scalar argument at the handoff.
     let before = actor.jit_entries();
     let held = actor.call(replace, (7, 2048)).unwrap();
-    // repeat_then_call publishes at the allocation. Its leaf expands
-    // with its own original poll inside the allocating caller.
-    assert_eq!(actor.jit_entries() - before, counted_entries(1, 2));
+    // Both edges cross the patch boundary. Neither the stale alias nor
+    // a private leaf from another projection may be used.
+    assert_eq!(actor.jit_entries() - before, 3);
     assert_eq!(actor.call(read, (&held,)).unwrap(), 37);
 
     let Err(error) = actor.call(replace, (9, 2048)) else {
@@ -333,6 +337,23 @@ fn pending_caller_releases_dead_locals_before_child_collection() {
     drop(held);
     let next = actor.call(replace, (9, 2048)).unwrap();
     assert_eq!(actor.call(read, (&next,)).unwrap(), 41);
+
+    // The same tight collection must also work on a fresh projection
+    // where the leaf expands inside the allocating caller.
+    let initial = link_jit(product, &cancel);
+    let mut fresh = initial.runtime(RuntimeLimits {
+        max_heap_bytes: 12 * 1024,
+        ..RuntimeLimits::default()
+    });
+    let replace = initial
+        .bind::<(i32, u64), ArrayRoot<i32>>("replace_repeat")
+        .unwrap();
+    let read = initial.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    drop(fresh.call(replace, (3, 1)).unwrap());
+    let before = fresh.jit_entries();
+    let held = fresh.call(replace, (7, 2048)).unwrap();
+    assert_eq!(fresh.jit_entries() - before, counted_entries(1, 2));
+    assert_eq!(fresh.call(read, (&held,)).unwrap(), 37);
 }
 
 #[test]

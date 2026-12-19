@@ -2,8 +2,7 @@ use super::source::function_index;
 use crate::{
     bytecode::compact_emit::emit_with_level,
     source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_with_demands,
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_program,
     },
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
@@ -56,7 +55,7 @@ fn ordinary_structural_equality_roundtrips_compact() {
 
     for level in [OptLevel::None, OptLevel::Release] {
         options.optimization.level = level;
-        let mir = lower_program_with_demands(&input, &options, None).unwrap();
+        let mir = lower_program(&input, &options).unwrap();
         let product = emit_with_level(&mir, level, &cancel).unwrap();
         let bytes = wire::encode(&product, &cancel).unwrap();
         let verified =

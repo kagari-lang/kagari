@@ -343,7 +343,6 @@ impl<'a> CheckedCompilation<'a> {
     }
 
     /// Bind local lowering records after successful source admission.
-    /// Candidates carry no provider evidence or retained runtime demands.
     pub fn with_mir_session(mut self, session: &'a DerivedQueries) -> Self {
         self.mir_session = Some(session);
         self
@@ -360,7 +359,7 @@ impl<'a> CheckedCompilation<'a> {
 
     /// Attach field conversions to their admitted DTO owners. Registrations
     /// outside this closure are unused. Dormant modules request no conversions
-    /// until the scheduler activates them, including during retained updates.
+    /// until the scheduler activates them.
     pub fn with_collection_demands(
         mut self,
         demands: &'a [CollectionDemand],

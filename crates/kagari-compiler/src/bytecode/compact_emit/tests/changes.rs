@@ -3,7 +3,7 @@ use crate::{
     source::{
         admission::CheckedCompilation,
         lower::instances::MirLoweringOptions,
-        program::{lower_changes, lower_program_with_demands},
+        program::{lower_changes, lower_program},
     },
     tests::common::{bare_compilation, source_free_compact},
 };
@@ -55,7 +55,7 @@ fn patch_relocates_mixed_cells_and_shares_one_ordinary_reference() {
     ));
     let before = first.check_program(root, cancel).unwrap();
     let input = bare_compilation(&before);
-    let mir = lower_program_with_demands(&input, &options, None).unwrap();
+    let mir = lower_program(&input, &options).unwrap();
     let verified = source_free_compact(&mir, cancel);
     let directory = Directory::new(&verified, cancel).unwrap().unwrap();
     let baseline = input.baseline(cancel).unwrap();

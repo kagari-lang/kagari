@@ -1,5 +1,5 @@
 //! Checked resume-body IR before source async syntax is enabled.
-use crate::{source::program::lower_program_with_demands, tests::common};
+use crate::{source::program::lower_program, tests::common};
 use kagari_exec::{
     abi::representation::ValueType,
     declarations::{TypeDefKind, native::NativeStorageLayout},
@@ -32,12 +32,7 @@ fn program() -> (Vec<MirModule>, usize, UpdateEvidence) {
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let checked = snapshot.check_program(file, &Default::default()).unwrap();
-    let program = lower_program_with_demands(
-        &common::bare_compilation(&checked),
-        &Default::default(),
-        None,
-    )
-    .unwrap();
+    let program = lower_program(&common::bare_compilation(&checked), &Default::default()).unwrap();
     let root = program.root().clone();
     let program = program.into_unverified(&Default::default()).unwrap();
     let mut modules = program.modules;

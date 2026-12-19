@@ -35,14 +35,11 @@ code. In `players.iter().for_each(action)`, a closure created as `action`
 before publication keeps its body and captures. After adoption its ordinary
 `damage()` call selects the new business implementation.
 
-**Enforcement status.** Source edits exclude packaged foundation
-documents. Complete Compact replacements must preserve the verified
-executable bodies of previously installed library applications. A new
-checked application joins this set on publication. The comparison uses
-normalized instructions and can reject a different lowering of the same
-source. A first application has no prior body to compare. Code generation
-still needs [independent proof](../native-execution-architecture-design.md#fixed-infrastructure-across-updates)
-of any specific implementation or transitive assumption it uses.
+Source edits exclude packaged foundation documents. A standalone patch
+cannot write these modules. A checked compiler can supply the first
+realization of a fixed generic against the installed foundation. Once
+admitted that application is also fixed. Optimizations still require
+[proof of the implementation and its transitive assumptions](jit.md#code-lifetime-and-reload).
 
 ## Live installations and call selection
 
@@ -91,11 +88,6 @@ or a named binding survive. [Type-only retention separation](../review.md#r13--t
 remains deferred; releasing final actual owners is not proof that R13 is implemented.
 
 ## Incremental publication contract
-
-**Target for H1–H6.** The SDK still takes complete successors. The
-[compatibility table](#compatible-declaration-changes), alias retargeting
-and equal-grant comparison below describe that route until cutover.
-Fresh loading is unchanged.
 
 A [patch](bytecode/patches.md) can replace ordinary script applications and
 append definitions **inside existing script modules**. Omission preserves
@@ -165,43 +157,19 @@ This includes private named applications even if no current source calls
 them. Never scan the heap or infer that an old caller is dead to admit
 a deletion. An incompatible change requires a new installation.
 
-[Runtime](../../crates/kagari-runtime/src/code/reload.rs) compares named
-applications, layouts, views and public bindings. [Demand coverage](../../crates/kagari-runtime/src/code/demand.rs)
-checks concrete imports, dispatch relationships and types. Slot, cell and
-installed provider checks apply independently. Each successful successor
-preserves all prior obligations, so a later update can compare against
-its immediate base without retaining all earlier code.
-
-| Change | Publication decision |
-| --- | --- |
-| Replace a function or method body, including Hash/Eq or a helper called from a static initializer | Allow after normal checking and retained-demand coverage |
-| Add a module, callable, type, concrete application, static or dispatch row | Allow if the candidate is valid and preserves all existing contracts and public bindings |
-| Remove, rename, hide or change a published named application, including a private one | Reject. Preserve owner, stable key, concrete receiver and arguments, result, entry protocol, access and required effects |
-| Change an existing nominal type identity, struct layout, field permissions, enum tags or payloads | Reject even when no current object uses it |
-| Change an existing interface view, associated outputs, parent mapping, receiver or method slot binding | Reject. The body behind the same target may change |
-| Change an exported constant's type or value, or remove a public path | Reject. Function aliases follow [namespace continuity](#public-namespace-continuity) |
-| Change a published static's identity, recursive schema, access or direct recipe | Reject under [static publication compatibility](#static-publication-compatibility) |
-| Edit uninstantiated private generics, change bounds, remove unused private constants or alter source-only implementations | No separate publication test. Check the new source and every affected concrete obligation |
-
-For example, changing a private `process<T: Display>` to require `Debug`
-adds no comparison of bounds. Sema still rejects invalid calls in new
-source. If an earlier image published `process<Player>`, the successor
-must still supply it even if its last source call disappeared. Failure to
-provide it stops preparation before commit. A retained Future can resume
-and call the current implementation without a missing-target trap.
-
-A new trait implementation on an existing type is subject to normal
-source coherence. A new concrete row must be unambiguous, leave existing
-selections intact and satisfy retained dynamic calls. No row is required
-solely to report an unused source implementation. No update upgrades
-existing objects or reselects a method for an old binding.
+An edit of `process<T>` must update an earlier `process<Player>` even
+if the last source call disappeared. A parked Future can resume and call
+the new implementation. An independent patch that omits this key leaves
+the application unchanged. A source-only declaration has no independent
+binary identity until realization. Preserving installed source headers
+allows the compiler to reuse checked dependents and their selections.
 
 Named block-local functions with published applications have stable keys.
 Generated closures, resume bodies, helpers and capture layouts belong to
 their selected image. They can change or disappear from the next image
 while admitted computations retain the old state. Check their outgoing
 obligations. Initializer-owned children and fixed infrastructure have
-their own comparison rules. Native registrations and Host passing and storage
+fixed definitions. Native registrations and Host passing and storage
 contracts remain installation-owned.
 
 ## Public namespace continuity
@@ -209,8 +177,7 @@ contracts remain installation-owned.
 **Patch rule.** Keep every installed path bound to its original resolved
 target. If `hit` aliases `damage`, adding a second alias is allowed.
 Reject a patch redirecting `hit` to an identically typed `heal`. Fresh and
-retained bindings still select `damage`. Replacing its body updates both. The function
-alias exception below applies only to complete successors.
+retained bindings still select `damage`. Replacing its body updates both.
 
 Compatible publication preserves each previously public canonical namespace as a
 reachable query start, including namespaces retained through an earlier alias.
@@ -222,17 +189,10 @@ leaves the same handles observing the old contents; success exposes additions
 without reacquisition.
 
 Existing public paths and signatures, nominal type applications and the separate
-root `main` contract remain checked. Cyclic-graph comparison permits
-compatible additions and equivalent graph shapes. When retargeted aliases
-expand into distinct namespace pairs, staging bounds the expansion by the
-compared input and reports resource exhaustion before publication.
-A function alias may retarget to another public declaration with the same checked
-signature: fresh binding chooses the new declaration, while retained bindings call
-the original declaration's current implementation. Type aliases instead preserve
-normalized nominal target and arguments; another same-shaped type is not equivalent.
-[Artifact type exports](artifacts.md#public-type-exports) owns that comparison's
-portable evidence. Preserve the underlying published applications and
-direct static-initializer bindings independently of any alias changes.
+root `main` contract remain checked. Type aliases preserve the
+normalized nominal target and arguments. Another same-shaped type is
+insufficient. [Artifact type exports](artifacts.md#public-type-exports)
+define the portable evidence.
 
 Existing concrete type identities and dispatch relationships stay fixed
 within an installation. Their method bodies can change. Independently loaded copies do
@@ -254,10 +214,10 @@ state or undo completed repairs.
 
 ## Publication boundary
 
-Preparation captures the expected live publication and independently verifies and
-links the candidate against its providers, published contracts and retained
-demands. A compatibility failure rejects the update before any execution
-can depend on it. Keep the current image, handles, cells and history intact.
+Preparation captures the expected live publication and verifies changed
+bindings and additions against installed contracts and providers.
+A compatibility failure rejects the update before any execution
+can depend on it. Keep the current image, handles, cells and source baseline intact.
 `SharedProgram::publish` serializes the single publication, rechecks the
 expected base and atomically installs the candidate. A stale or cancelled
 preparation leaves the current code unchanged. Preparation and publication are
@@ -335,8 +295,8 @@ to C and an actor created at C both enter B's original recipe and call C's
 helper. Preserve Ready and Failed states, cycle handling, cancellation and
 [admission failure semantics](failure-semantics.md#static-initialization-failures).
 
-Staging builds a per-generation binding plan: existing declarations share their
-installation cells, while additions remain private until commit. No initializer
+Staging shares existing descriptors and keeps additions private until
+commit. No initializer
 runs during staging or commit. Commit rechecks the expected base and publication
 authority and publishes atomically without callbacks. Dropping a candidate or
 rejecting a stale or invalid publication does not change existing cell states,
@@ -371,7 +331,7 @@ They need not survive publication.
 
 ## Local initializer comparison and body provenance
 
-For complete successors apply the comparison below. A patch cannot
+A patch cannot
 resubmit an existing recipe. The source editor still checks direct
 commitments when the source owner changes.
 
@@ -383,10 +343,9 @@ expression binds to a different declaration is incompatible. The rule applies to
 cold, Ready and Failed cells alike, independently of live heap values.
 
 The [publication contract](bytecode/encoding.md#reload-contract) is
-optional for a fresh load. Both the installation and its successor must
-provide a valid contract before publication, even when both lists are
-empty. Missing or invalid contents disable publication. Invalid framing
-rejects the file. Neither failure changes the current installation.
+optional for a fresh load. Missing or unusable contents disable
+publication. Invalid framing rejects the file. An independent change
+uses the [patch format](bytecode/patches.md) and names the exact base.
 
 Each defining cell needs its own nonempty direct commitment and resolved
 bindings, including uses eliminated during compilation. A private constant
@@ -416,36 +375,17 @@ construction. Check changed operands, new commitments and affected
 invariants against the exact base plus additions. Keep independently
 required structural and optimized-out obligations. Reuse checks on
 unchanged inputs while their assumptions hold. Do not rebuild or
-resubmit the historical set described below on each patch. Apply the
+resubmit the historical set on each patch. Apply the
 [ordinary verification bounds](bytecode/patches.md#incremental-verification)
 and actual destination widths. A replacement consumes no additional slot.
 
-The installation retains a deduplicated, monotonic union of concrete
-obligations. Each publication contributes every named application and checked
-selection, plus the outgoing obligations of every body, including generated
-children, callbacks and initializer recipes. Local body references must resolve
-in their own candidate. The installation can discard their edges after
-validation because the exact old code stays with its execution owners.
-Unknown reentry cannot drop a published target. A change in call order or
-multiplicity alone adds no historical obligations.
+The [installation directory](../../crates/kagari-bytecode/src/patch/directory.rs)
+preserves named applications, type and interface relationships, grants,
+imports and public names. Local children resolve within their supplied
+family. Their exact code owners retain these edges as long as needed.
+No heap scan or caller-liveness estimate can remove a published obligation.
+A change in call order or multiplicity alone adds no historical obligations.
 
-Staging checks the union against the complete candidate, including all
-admissible method targets and importer-specific Native witnesses. Rejection
-leaves the committed set untouched. An old task can still call a generic
-application no longer reachable from new source. That application must resolve
-to the current implementation. The retained set owns no executable leases.
-
-Compiler preparation closes concrete function, interface, construction and
-layout demands with checked type and selection evidence. Dynamic receiver coverage includes
-admissible new rows without changing old relationships.
-Prepared/source-free reload rejects missing current coverage rather than substituting
-an old specialization, inferring types or compiling source in Runtime. Candidate
-claims do not replace the installation's own history or executable verification.
-For example, a retained generic caller can still require a checked interface
-construction after a newer `pull` uses only direct calls. Staging against
-the installed demands can preserve that table independently of the new
-function bodies. A replacement built in isolation must supply the same
-coverage to be admitted.
 Cross-function optimization must not fold, inline or remove a replaceable call in a
 way that hides its required current-version selection from retained callers.
 

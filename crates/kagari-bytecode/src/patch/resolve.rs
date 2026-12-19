@@ -12,7 +12,7 @@ use crate::{
     program::{
         CompactProgram, CompactTarget, CompactVTable, ModuleRef,
         contract::{BodyRole, ExportTarget, Row},
-        sections::{Demand, Reload, Subject},
+        sections::{Reload, Subject},
     },
     verify::{self, Record, Rule, VerifyError},
     word::{DecodedInstruction, Operands as Fields},
@@ -250,7 +250,14 @@ impl Directory {
         tables::resolve(self, &mut patch, &mut facts, &mut owners, authority, cancel)?;
         scope::operands(&mut patch, &mut facts, &mut records, grants, cancel)?;
         functions.remap(&mut patch, &facts, cancel)?;
-        scope::types(self, &mut patch, &mut owners, &mut facts, cancel)?;
+        scope::types(
+            self,
+            has_buffer,
+            &mut patch,
+            &mut owners,
+            &mut facts,
+            cancel,
+        )?;
         let program = CompactProgram {
             overflow: self.overflow,
             root: ModuleRef::default(),
@@ -268,11 +275,7 @@ impl Directory {
             reflection: patch.reflection,
             reload: Some(Reload {
                 recipes: patch.recipes,
-                demands: patch
-                    .extra_layouts
-                    .into_iter()
-                    .map(Demand::Layout)
-                    .collect(),
+                extra_layouts: patch.extra_layouts,
             }),
         };
         let verified = verify::verify_patch(

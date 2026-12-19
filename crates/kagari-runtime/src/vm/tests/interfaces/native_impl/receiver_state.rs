@@ -9,7 +9,7 @@ use kagari_base::{
 use kagari_bytecode::{program::CompactTarget, verify::VerifiedCompactProgram};
 use kagari_compiler::{
     bytecode::compact_emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 use kagari_exec::declarations::{
     FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
@@ -185,7 +185,7 @@ fn compile(cancel: &CancellationToken) -> (VerifiedCompactProgram, NativeDeclara
         cancel,
     )
     .unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     let draft = compact_emit::emit(&mir, cancel).unwrap();
     let program = source_free_product(draft, cancel);
     (program, contract)

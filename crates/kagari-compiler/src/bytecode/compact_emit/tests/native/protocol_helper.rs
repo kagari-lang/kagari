@@ -1,7 +1,7 @@
 use super::function_index;
 use crate::{
     bytecode::compact_emit::emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -103,7 +103,7 @@ fn compile(cancel: &CancellationToken) -> CompactProgram {
         cancel,
     )
     .unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     emit(&mir, cancel).unwrap()
 }
 

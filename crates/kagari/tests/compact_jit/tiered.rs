@@ -3,6 +3,7 @@
 use super::{AFTER, BEFORE, URI, compile, counted_entries, function_ref, opcode_pc, scratch_for};
 #[cfg(feature = "stdlib")]
 use super::{effect_calls::unused_host_engine, release_lowering};
+use crate::patch::replacement;
 #[cfg(feature = "stdlib")]
 use kagari::engine::source::{prepare, standard};
 use kagari::engine::{core_engine, with_tiered_jit};
@@ -118,11 +119,25 @@ fn late_images_cannot_cross_publication_or_survive_their_last_owner() {
     });
     let old = receive.recv_timeout(WAIT).unwrap();
     assert!(old.check().is_ok());
+    let product = compile(URI, AFTER, &cancel);
+    let index = product
+        .program()
+        .functions
+        .iter()
+        .position(|body| body.identity.declaration.name() == Some("step"))
+        .unwrap();
+    let (patch, owners) = replacement(product.program(), index, &cancel);
+    let bytes = patch
+        .encode(program.patch_predecessor().unwrap(), &cancel)
+        .unwrap();
     let update = program
-        .prepare_update(compile(URI, AFTER, &cancel).program().clone(), &cancel)
+        .patch_base()
+        .prepare_bytes(&bytes, &owners, &cancel)
         .unwrap();
     program.publish(update).unwrap();
-    assert!(old.check().is_err());
+    // A publication shares the installation worker. Its old image may
+    // finish but cannot publish this retired definition.
+    assert!(old.check().is_ok());
     let mut actor = program.runtime(Default::default());
     for _ in 0..128 {
         assert_eq!(actor.call_with_cancel(step, (7, 2), &cancel).unwrap(), 5);
@@ -130,6 +145,7 @@ fn late_images_cannot_cross_publication_or_survive_their_last_owner() {
     assert_eq!(actor.jit_entries(), 0);
     release.send(true).unwrap();
     let current = receive.recv_timeout(WAIT).unwrap();
+    assert_ne!(old, current);
     assert!(current.check().is_ok());
     assert_eq!(program.tiered_stats().unwrap().entries, 0);
     release.send(true).unwrap();
@@ -434,9 +450,7 @@ fn late_closure_publication_preserves_capture_banks_aliases_and_trap_origin() {
 fn required_entry_is_already_installed_before_the_first_call() {
     let cancel = CancellationToken::default();
     let engine = with_tiered_jit(core_engine(&cancel).unwrap().require_jit_entry()).unwrap();
-    let program = engine
-        .link_incremental(compile(URI, BEFORE, &cancel), &cancel)
-        .unwrap();
+    let program = engine.link(compile(URI, BEFORE, &cancel), &cancel).unwrap();
     assert!(program.native_code_bytes() > 0);
     assert!(program.tiered_stats().is_none());
     let program = program.into_shared();
@@ -510,7 +524,7 @@ fn retained_loop_rebinds_only_ordinary_edges_and_retires_their_proofs() {
     let program = core_engine(&cancel)
         .unwrap()
         .with_jit(backend)
-        .link_incremental(compile(FILE, OLD, &cancel), &cancel)
+        .link(compile(FILE, OLD, &cancel), &cancel)
         .unwrap()
         .into_shared();
     receive.recv_timeout(WAIT).unwrap();
@@ -680,7 +694,7 @@ fn patch_and_compilation_publish_in_either_order_without_losing_a_neighbor() {
             .unwrap()
             .with_tiered_jit(backend)
             .unwrap()
-            .link_incremental(compile(URI, INITIAL, &cancel), &cancel)
+            .link(compile(URI, INITIAL, &cancel), &cancel)
             .unwrap()
             .into_shared();
         let tick = program.bind::<(), i32>("tick").unwrap();

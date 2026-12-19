@@ -276,18 +276,20 @@ impl<'a> Graph<'a> {
     ) -> Result<(), VerifyError> {
         let mut seen = vec![HashSet::new(); self.program.modules.len()];
         let mut pending = Vec::new();
-        let mut validate =
-            |caller: usize, pending: &mut Vec<Ty>, type_sizes: &mut HashMap<Ty, usize>| {
-                while let Some(ty) = pending.pop() {
-                    check(cancel)?;
-                    validate_size(&ty, type_sizes, cancel)?;
-                    if seen[caller].insert(ty.clone()) {
-                        self.validate_type(&ty, caller)?;
-                        ty.for_each_child(|item| pending.push(item.clone()));
-                    }
+        let validate = |caller: usize,
+                        pending: &mut Vec<Ty>,
+                        type_sizes: &mut HashMap<Ty, usize>,
+                        checked: &mut HashSet<Ty>| {
+            while let Some(ty) = pending.pop() {
+                check(cancel)?;
+                validate_size(&ty, type_sizes, cancel)?;
+                if checked.insert(ty.clone()) {
+                    self.validate_type(&ty, caller)?;
+                    ty.for_each_child(|item| pending.push(item.clone()));
                 }
-                Ok::<_, VerifyError>(())
-            };
+            }
+            Ok::<_, VerifyError>(())
+        };
         let mut identities = HashSet::new();
         let mut body_owners = Vec::new();
         body_owners
@@ -332,11 +334,41 @@ impl<'a> Graph<'a> {
                     .map_err(at)?;
             }
             body.visit_types(&mut |ty| pending.push(ty.clone()));
-            validate(owner, &mut pending, type_sizes).map_err(at)?;
+            validate(owner, &mut pending, type_sizes, &mut seen[owner]).map_err(at)?;
         }
         check_modules(self.program, cancel, |owner, module| {
-            module.visit_types(&mut |ty| pending.push(ty.clone()));
-            validate(owner, &mut pending, type_sizes)
+            module.visit_non_view_types(&mut |ty| pending.push(ty.clone()));
+            validate(owner, &mut pending, type_sizes, &mut seen[owner])?;
+            for view in &module.interfaces {
+                check(cancel)?;
+                let id = &view.interface;
+                if self.patch.is_some_and(|patch| patch.views.contains(id)) {
+                    // Scope copied the exact installed contract and its dependencies.
+                    continue;
+                }
+                let mut applied = HashSet::new();
+                let checked = if self
+                    .patch
+                    .is_some_and(|patch| patch.approved_views.contains(id))
+                {
+                    // P4: the defining row checks the whole applied type under
+                    // its own dependencies.
+                    // Reuse only these substitutions and only inside this view.
+                    for ty in id.arguments.iter().chain(id.associated_types.values()) {
+                        check(cancel)?;
+                        applied
+                            .try_reserve(1)
+                            .map_err(|_| VerifyError::Limit("view substitutions"))?;
+                        applied.insert(ty.clone());
+                    }
+                    &mut applied
+                } else {
+                    &mut seen[owner]
+                };
+                view.visit_types(&mut |ty| pending.push(ty.clone()));
+                validate(owner, &mut pending, type_sizes, checked)?;
+            }
+            Ok(())
         })?;
         self.body_owners = body_owners;
         Ok(())

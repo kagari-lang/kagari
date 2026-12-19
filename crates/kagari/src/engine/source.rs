@@ -14,7 +14,7 @@ pub mod units;
 
 #[cfg(feature = "stdlib")]
 pub use exports::standard;
-pub use exports::{ArtifactOptions, SourceUpdateError, export, prepare};
+pub use exports::{ArtifactOptions, export, prepare};
 
 use crate::{
     CompileResult,

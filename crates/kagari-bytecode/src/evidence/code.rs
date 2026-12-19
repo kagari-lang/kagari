@@ -1,28 +1,21 @@
-//! B2/B3 comparison of final code. Resolve operand tables, erase instruction
-//! width and replace relative word offsets with instruction ordinals. A
-//! lexical edge is local to this image, ordinary calls stop at the stable key.
+//! Normalize selected code for fixed provider matching. Resolve operand
+//! tables and replace relative word offsets with instruction ordinals.
 use super::{Cell, Dispatch, Import};
 use crate::{
     program::{
-        CompactFunction, CompactModule, ConstantOperand, SwitchCase, SwitchTable, TypedConstant,
+        CompactFunction, CompactModule, SwitchCase, SwitchTable, TypedConstant,
         contract::{BodyRole, Call, HostField},
     },
     verify::VerifiedCompactProgram,
     word::{AggregateMember, DecodedInstruction, Opcode, Operands},
 };
+use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::representation::SlotType, exec_types::ConcreteFunctionIdentity, ids::FunctionRef,
     updates::UpdateError,
 };
 use kagari_types::{callable::Signature, ty::Ty, visibility::Visibility};
-use std::{
-    collections::{HashMap, HashSet},
-    hash::{Hash, Hasher},
-    ptr,
-    sync::Arc,
-};
 
-use kagari_base::cancellation::CancellationToken;
 #[derive(Debug, PartialEq, Eq)]
 pub struct Body {
     signature: Signature,
@@ -47,163 +40,11 @@ enum Reference {
     Layout(Ty),
 }
 
-/// Reuses exact literal comparisons across two immutable publications.
-#[derive(Default)]
-pub struct Comparison<'a> {
-    strings: HashSet<LiteralPair<'a>>,
-}
-
-struct LiteralPair<'a>(&'a Arc<str>, &'a Arc<str>);
-
-impl PartialEq for LiteralPair<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(self.0, other.0) && Arc::ptr_eq(self.1, other.1)
-    }
-}
-
-impl Eq for LiteralPair<'_> {}
-
-impl Hash for LiteralPair<'_> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        ptr::hash(self.0.as_ptr(), state);
-        ptr::hash(self.1.as_ptr(), state);
-    }
-}
-
-impl<'a> Comparison<'a> {
-    /// Compare exact constant values independently of local pool indices.
-    pub fn literal(
-        &mut self,
-        left: &'a TypedConstant,
-        right: &'a TypedConstant,
-        cancel: &CancellationToken,
-    ) -> Result<bool, UpdateError> {
-        if left.ty != right.ty {
-            return Ok(false);
-        }
-        let (ConstantOperand::Str(left), ConstantOperand::Str(right)) = (&left.value, &right.value)
-        else {
-            return Ok(left == right);
-        };
-        self.string(left, right, cancel)
-    }
-
-    fn string(
-        &mut self,
-        left: &'a Arc<str>,
-        right: &'a Arc<str>,
-        cancel: &CancellationToken,
-    ) -> Result<bool, UpdateError> {
-        let pair = LiteralPair(left, right);
-        if Arc::ptr_eq(left, right) || self.strings.contains(&pair) {
-            return Ok(true);
-        }
-        if left.len() != right.len() {
-            return Ok(false);
-        }
-        for (a, b) in left
-            .as_bytes()
-            .chunks(4096)
-            .zip(right.as_bytes().chunks(4096))
-        {
-            cancel.check()?;
-            if a != b {
-                return Ok(false);
-            }
-        }
-        self.strings
-            .try_reserve(1)
-            .map_err(|_| UpdateError::LimitExceeded)?;
-        self.strings.insert(pair);
-        Ok(true)
-    }
-
-    /// Compare a normalized body and its exact operand contracts.
-    pub fn body(
-        &mut self,
-        left: &'a Body,
-        right: &'a Body,
-        cancel: &CancellationToken,
-    ) -> Result<bool, UpdateError> {
-        if left.signature != right.signature
-            || left.access != right.access
-            || left.role != right.role
-            || left.refs != right.refs
-            || left.scalars != right.scalars
-            || left.instructions.len() != right.instructions.len()
-            || left.references.len() != right.references.len()
-        {
-            return Ok(false);
-        }
-        for (a, b) in left
-            .instructions
-            .chunks(1024)
-            .zip(right.instructions.chunks(1024))
-        {
-            cancel.check()?;
-            if a != b {
-                return Ok(false);
-            }
-        }
-        for (a, b) in left.references.iter().zip(&right.references) {
-            cancel.check()?;
-            let same = match (a, b) {
-                (Reference::Literal(a), Reference::Literal(b)) => self.literal(a, b, cancel)?,
-                (Reference::Host(a), Reference::Host(b)) => {
-                    a.owner == b.owner
-                        && a.ty == b.ty
-                        && a.read == b.read
-                        && a.write == b.write
-                        && self.string(&a.binding, &b.binding, cancel)?
-                }
-                _ => a == b,
-            };
-            if !same {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-}
-
-/// Compare a selected body, including the identities of referenced bodies.
-/// The caller chooses whether to follow ordinary calls (for fixed code).
+/// Capture a selected body with resolved operand identities. The provider
+/// owns traversal of the exact dependencies it requires.
 pub fn body(
     product: &VerifiedCompactProgram,
     id: FunctionRef,
-    cancel: &CancellationToken,
-) -> Result<Body, UpdateError> {
-    let mut children = Vec::new();
-    resolve(product, id, &mut children, cancel)
-}
-
-/// Capture each selected local body once, including cycles and fan-in.
-pub fn lexical(
-    product: &VerifiedCompactProgram,
-    mut pending: Vec<FunctionRef>,
-    cancel: &CancellationToken,
-) -> Result<HashMap<ConcreteFunctionIdentity, Body>, UpdateError> {
-    let mut seen = HashSet::new();
-    let mut records = HashMap::new();
-    while let Some(id) = pending.pop() {
-        cancel.check()?;
-        if !seen.insert(id) {
-            continue;
-        }
-        let body = resolve(product, id, &mut pending, cancel)?;
-        let key = &product
-            .function(id)
-            .ok_or(UpdateError::InvalidEvidence)?
-            .identity;
-        records.insert(key.clone(), body);
-    }
-    Ok(records)
-}
-
-fn resolve(
-    product: &VerifiedCompactProgram,
-    id: FunctionRef,
-    children: &mut Vec<FunctionRef>,
     cancel: &CancellationToken,
 ) -> Result<Body, UpdateError> {
     let owner = product
@@ -232,7 +73,7 @@ fn resolve(
     for &op in code {
         cancel.check()?;
         let mut args = op.operands;
-        scope.normalize(op, &mut args, &mut snapshot.references, children, cancel)?;
+        scope.normalize(op, &mut args, &mut snapshot.references, cancel)?;
         snapshot.instructions.push((canonical(op.opcode), args));
     }
     Ok(snapshot)
@@ -278,7 +119,6 @@ impl Scope<'_> {
         op: DecodedInstruction,
         args: &mut Operands,
         refs: &mut Vec<Reference>,
-        children: &mut Vec<FunctionRef>,
         cancel: &CancellationToken,
     ) -> Result<(), UpdateError> {
         let ordinal = |offset: i64| {
@@ -350,12 +190,6 @@ impl Scope<'_> {
                     .product
                     .function(id)
                     .ok_or(UpdateError::InvalidEvidence)?;
-                if matches!(
-                    callee.role,
-                    BodyRole::Captured | BodyRole::Resume | BodyRole::Helper
-                ) {
-                    children.push(id);
-                }
                 refs.push(Reference::Function(callee.identity.clone()));
                 *target = 0;
             }

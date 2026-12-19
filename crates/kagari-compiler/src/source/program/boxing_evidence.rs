@@ -1,4 +1,4 @@
-//! Preserve checked table proofs for current bodies and retained constructions.
+//! Attach checked table proofs before optimization can erase their uses.
 
 use crate::source::lower::BoxingProofs;
 use kagari_base::cancellation::CancellationToken;
@@ -24,14 +24,7 @@ pub(super) fn attach(
     let mut by_app = HashMap::new();
     for proof in proofs {
         cancel.check()?;
-        if proof.retained {
-            for witness in &proof.witnesses {
-                cancel.check()?;
-                evidence.select(CallRequirement::Construction(Box::new(witness.clone())));
-            }
-        } else {
-            by_app.insert(&proof.application, &proof.witnesses);
-        }
+        by_app.insert(&proof.application, &proof.witnesses);
     }
     evidence.extend_calls(|calls| {
         cancel.check()?;

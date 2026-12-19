@@ -10,7 +10,7 @@ pub fn other() -> i32 {
     7
 }
 
-pub use crate::other as selected;
+pub use crate::helper as selected;
 
 pub fn named() -> fn() -> i32 {
     fn local() -> i32 {
@@ -24,7 +24,7 @@ pub fn create() -> fn() -> i32 {
 }
 
 pub struct Item {
-    pub val amount: i32
+    pub val amount: i32,
 }
 
 impl Item {

@@ -2,8 +2,7 @@ use super::source::{function_index, mir, mir_with_level, replace};
 use crate::{
     bytecode::compact_emit::emit_with_level,
     source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_with_demands,
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_program,
     },
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
@@ -200,7 +199,7 @@ fn authored_mir(cancel: &CancellationToken) -> VerifiedMirProgram {
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
     let mut options = MirLoweringOptions::default();
     options.optimization.level = OptLevel::None;
-    lower_program_with_demands(&input, &options, None).unwrap()
+    lower_program(&input, &options).unwrap()
 }
 
 #[test]

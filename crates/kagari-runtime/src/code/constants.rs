@@ -1,51 +1,74 @@
-//! Lease-relative constants for the VM and native entries.
-
+//! Resolve constant loads once, keeping just the operands of each definition.
+//! Mounted AOT images retain their original module ABI.
 use super::{LinkError, PreparedFunc, poll};
 use crate::heap::{
-    GcSlot,
+    GcError, GcHeap, GcSlot,
     strings::{Literal, StringLiteralPool},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::program::{CompactModule, ConstantOperand};
-use std::{collections::HashMap, sync::Arc};
+use kagari_bytecode::{
+    program::{CompactModule, ConstantOperand},
+    word::read::PreparedInstruction,
+};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+};
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Constants {
-    owner: u32,
+    module: Option<u32>,
     entries: Box<[LinkedConstant]>,
-    // Keep only this module's leaves in a retained body. The cumulative
-    // interning table belongs to the current ProgramImage.
-    _leases: Box<[Literal]>,
+    leases: Option<Arc<[Literal]>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[repr(C, u8)]
 enum LinkedConstant {
     Scalar(u64),
     String(LiteralSlot),
 }
 
-/// Only minted for an immutable string owned by the executing code lease.
-/// Storing the actual slot keeps the load independent of Arc's representation.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[repr(transparent)]
 struct LiteralSlot(GcSlot);
 
 // SAFETY: the private linker constructs this exclusively from interned
-// immortal leaves. Their bytes and headers never change, even when traced
-// by different actors. The containing table leases each referenced leaf.
+// immutable leaves. The containing table leases each referenced leaf.
 unsafe impl Sync for LiteralSlot {}
 
-impl Constants {
+#[derive(Default)]
+pub(super) struct Selection {
+    entries: Vec<LinkedConstant>,
+    leases: Vec<Literal>,
+    rows: HashMap<u32, u32>,
+}
+
+enum Value {
+    Scalar(u64),
+    String(Literal),
+}
+
+pub(super) struct ModuleConstants {
+    values: Vec<Value>,
+    mounted: Option<Arc<Constants>>,
+}
+
+impl ModuleConstants {
     pub(super) fn link(
-        owner: u32,
+        owner: Option<u32>,
         module: &CompactModule,
-        literals: &mut StringLiteralPool,
+        literals: &StringLiteralPool,
         inputs: &mut HashMap<*const u8, Literal>,
         cancel: &CancellationToken,
-    ) -> Result<Arc<Self>, LinkError> {
-        let mut leases = Vec::new();
-        let mut constants = Vec::with_capacity(module.constants.len());
+    ) -> Result<Self, LinkError> {
+        let mut values = Vec::new();
+        if owner.is_none() {
+            values
+                .try_reserve_exact(module.constants.len())
+                .map_err(|_| LinkError::Allocation("module constants"))?;
+        }
+        let mut mounted = Selection::default();
         for value in &module.constants {
             poll(cancel)?;
             let constant = match &value.value {
@@ -54,7 +77,7 @@ impl Constants {
                     let literal = match inputs.get(&key) {
                         Some(literal) => literal.clone(),
                         None => {
-                            let literal = literals.intern(text)?;
+                            let literal = literals.link(text)?;
                             inputs
                                 .try_reserve(1)
                                 .map_err(|_| LinkError::Allocation("literal index"))?;
@@ -62,33 +85,104 @@ impl Constants {
                             literal
                         }
                     };
-                    let slot = LiteralSlot(literal.slot());
-                    leases.push(literal);
-                    LinkedConstant::String(slot)
+                    Value::String(literal)
                 }
-                _ => LinkedConstant::Scalar(value.scalar_bits().expect("verified scalar constant")),
+                _ => Value::Scalar(value.scalar_bits().expect("verified scalar constant")),
             };
-            constants.push(constant);
+            if owner.is_some() {
+                mounted.push(&constant)?;
+            } else {
+                values.push(constant);
+            }
         }
+        Ok(Self {
+            values,
+            mounted: owner.map(|module| mounted.finish(Some(module))),
+        })
+    }
 
-        Ok(Arc::new(Self {
-            owner,
-            entries: constants.into(),
-            _leases: leases.into(),
-        }))
+    pub(super) fn select(
+        &self,
+        local: &mut Selection,
+        record: &mut PreparedInstruction,
+    ) -> Result<(), LinkError> {
+        if self.mounted.is_none() {
+            let row = record.index();
+            let index = if let Some(&index) = local.rows.get(&row) {
+                index
+            } else {
+                // Each distinct module row occupies at most one local row.
+                let index = local.entries.len() as u32;
+                local
+                    .rows
+                    .try_reserve(1)
+                    .map_err(|_| LinkError::Allocation("constant relocation"))?;
+                local.rows.insert(row, index);
+                local.push(&self.values[row as usize])?;
+                index
+            };
+            record.replace_action(record.dispatch, [record.a(), 0, 0], index);
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(&self, local: Selection) -> Arc<Constants> {
+        static EMPTY: LazyLock<Arc<Constants>> = LazyLock::new(Arc::default);
+        if let Some(table) = &self.mounted {
+            return table.clone();
+        }
+        if local.entries.is_empty() {
+            return Arc::clone(&EMPTY);
+        }
+        local.finish(None)
+    }
+}
+
+impl Selection {
+    fn push(&mut self, value: &Value) -> Result<(), LinkError> {
+        self.entries
+            .try_reserve(1)
+            .map_err(|_| LinkError::Allocation("constant entries"))?;
+        self.entries.push(match value {
+            Value::Scalar(bits) => LinkedConstant::Scalar(*bits),
+            Value::String(literal) => {
+                self.leases
+                    .try_reserve(1)
+                    .map_err(|_| LinkError::Allocation("literal leases"))?;
+                self.leases.push(literal.clone());
+                LinkedConstant::String(LiteralSlot(literal.slot()))
+            }
+        });
+        Ok(())
+    }
+
+    fn finish(self, module: Option<u32>) -> Arc<Constants> {
+        Arc::new(Constants {
+            module,
+            entries: self.entries.into(),
+            leases: (!self.leases.is_empty()).then(|| self.leases.into()),
+        })
     }
 }
 
 impl PreparedFunc {
-    pub(crate) fn constant_owner(&self) -> u32 {
-        self.constants.owner
+    pub(crate) fn constant_owner(&self) -> u64 {
+        self.constants
+            .module
+            .map_or_else(|| Arc::as_ptr(&self.constants).addr() as u64, u64::from)
+    }
+
+    pub(crate) fn lease_literals(&self, heap: &mut GcHeap) -> Result<(), GcError> {
+        if let Some(literals) = &self.constants.leases {
+            heap.lease_literals(literals)?;
+        }
+        Ok(())
     }
 
     /// The executing lease owns the table and every referenced leaf.
     pub(crate) fn constants_ptr(&self) -> *const u8 {
         #[cfg(target_pointer_width = "64")]
         const _: () = {
-            // repr(C,u8) places the payload union after the aligned tag.
             assert!(size_of::<LinkedConstant>() == 16);
             assert!(align_of::<LinkedConstant>() == 8);
             assert!(size_of::<LiteralSlot>() == 8);
@@ -96,7 +190,6 @@ impl PreparedFunc {
         self.constants.entries.as_ptr().cast()
     }
 
-    /// Scalar bits in the function's owning module's constant table.
     pub(crate) fn constant_bits(&self, index: u32) -> Option<u64> {
         match self.constants.entries.get(index as usize)? {
             LinkedConstant::Scalar(bits) => Some(*bits),
@@ -104,7 +197,7 @@ impl PreparedFunc {
         }
     }
 
-    /// The caller keeps the active image's literal leases while this slot is live.
+    /// Call lease_literals before publishing a raw slot to the actor.
     pub(crate) fn literal_slot(&self, index: u32) -> GcSlot {
         let LinkedConstant::String(literal) = &self.constants.entries[index as usize] else {
             unreachable!("verified string literal");

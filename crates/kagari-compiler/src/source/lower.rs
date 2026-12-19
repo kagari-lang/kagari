@@ -18,25 +18,24 @@ use kagari_base::{
         references::DefinitionReferenceError,
     },
 };
-use kagari_bytecode::evidence::Dispatch;
 use kagari_exec::{
     call_contracts::construction::evidence::ConstructionWitness,
     declarations::collection::CollectionDemand,
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
     layout::{EnumLayout, StructLayout},
     native_import::NativeImport,
-    updates::{BodyClassification, DemandRequests, UpdateError, demands::DemandBody},
+    updates::{BodyClassification, UpdateError},
 };
 use kagari_hir::hir::ids::{ExprId, FunctionId, LocalId, PlaceId};
 use kagari_mir::{
-    function::MirFunction,
-    program::updates::planning::{PlannedFunctions, PlannedModule},
+    function::{MirFunction, MirModule},
     verify::{MirVerificationError, MirVerificationErrorKind},
 };
 #[cfg(test)]
 use kagari_mir::{passes::optimize, verify::VerifiedMirModule};
 use kagari_sema::aggregates::{CatalogView, implementations::ImplementationSearchError};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
+use kagari_types::ty::Ty;
 use std::collections::{BTreeSet, HashMap};
 
 pub(in crate::source) mod abi;
@@ -220,7 +219,7 @@ fn scope_module_catalog<'a>(
 pub(crate) struct ModuleLowering<'a> {
     owner: &'a CheckedModule<'a>,
     instances: InstanceState,
-    functions: PlannedFunctions,
+    functions: Vec<MirFunction>,
     layouts: Layouts,
     bridges: InterfaceBridges,
     abi: ModuleContract,
@@ -240,7 +239,6 @@ pub(crate) struct ModuleLowering<'a> {
 /// always index `functions`. Finishing the module assigns their final module IDs.
 pub(crate) struct ModuleLoweringProducts<'a> {
     pub functions: &'a [MirFunction],
-    pub summaries: &'a [DemandBody],
     pub bridge_functions: &'a [MirFunction],
     pub native_targets: &'a [NativeImport],
     pub interface_instances: &'a [InterfaceTableApplication],
@@ -268,33 +266,32 @@ pub fn module_contract(
 /// Checked boxing demands are distinct from proof-only table applications.
 #[derive(Default)]
 pub(crate) struct LoweringRequests {
-    pub products: DemandRequests,
+    pub functions: Vec<ConcreteFunctionIdentity>,
+    pub constructions: Vec<InterfaceTableApplication>,
+    pub layouts: Vec<Ty>,
     /// First authored origin, by ordinal in this delta's function requests.
     pub function_origins: HashMap<usize, ForeignCallOrigin>,
-    pub imports: Vec<ConcreteFunctionIdentity>,
-    pub dispatch: Vec<Dispatch>,
     pub boxes: Vec<InterfaceTableApplication>,
 }
 
 impl LoweringRequests {
     pub fn is_empty(&self) -> bool {
-        self.products.is_empty()
+        self.functions.is_empty()
+            && self.constructions.is_empty()
+            && self.layouts.is_empty()
             && self.boxes.is_empty()
-            && self.imports.is_empty()
-            && self.dispatch.is_empty()
     }
 }
 
 /// Owner-selected witnesses for a boxed application and its exact dynamic ancestors.
 pub(crate) struct BoxingProofs {
-    pub retained: bool,
     pub application: InterfaceTableApplication,
     pub witnesses: Vec<ConstructionWitness>,
 }
 
 /// Closed unoptimized products awaiting linked candidate assembly and verification.
 pub(crate) struct FinishedModule {
-    pub module: PlannedModule,
+    pub module: MirModule,
     pub boxing_proofs: Vec<BoxingProofs>,
     pub classifications: Vec<(ConcreteFunctionIdentity, BodyClassification)>,
     pub source_bodies: Vec<(DefinitionId, ConcreteFunctionIdentity)>,

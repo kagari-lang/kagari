@@ -146,6 +146,16 @@ impl Lookups {
                     {
                         return Err(reject(format!("changed installed signature: {name:?}")));
                     }
+                    // Swapping two labels can rebind a use in an otherwise
+                    // byte-identical body. Recheck it and refresh its metadata.
+                    if prev
+                        .params
+                        .iter()
+                        .zip(&next.params)
+                        .any(|(x, y)| x.name != y.name)
+                    {
+                        changes.changed.insert(name.clone());
+                    }
                 }
                 _ => {}
             }

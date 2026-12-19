@@ -104,6 +104,7 @@ impl Error for GcError {}
 /// Owns object storage, external roots, and any active handle scopes. VM roots
 /// are supplied as a borrowed slice at each safepoint, not registered here.
 pub(super) struct GcHeap {
+    literals: strings::LoadedLiterals,
     callables: CallableTable,
     futures: FutureTable,
     structure_origins: StructureOrigins,
@@ -137,6 +138,7 @@ impl Default for GcHeap {
 impl GcHeap {
     pub(super) fn with_limit(max_live_bytes: usize) -> Self {
         Self {
+            literals: Default::default(),
             callables: CallableTable::default(),
             futures: FutureTable::default(),
             structure_origins: StructureOrigins::default(),
@@ -845,6 +847,7 @@ impl GcHeap {
         #[cfg(feature = "jit-dump")]
         let sweep = Instant::now();
         cycle.heap.sweep();
+        cycle.heap.literals.sweep();
         cycle.finished = true;
         #[cfg(feature = "gc-stress")]
         if let Some((roots, handles)) = published {
@@ -965,6 +968,7 @@ impl MarkCycle<'_> {
         // A failed mark or panicking weak callback left all owners intact.
         let callables = &mut self.heap.callables;
         callables.begin_mark();
+        let literals = &mut self.heap.literals;
         #[cfg(test)]
         let fail_mark_growth = mem::take(&mut self.heap.fail_mark_growth);
         let roots = vm_roots
@@ -975,7 +979,7 @@ impl MarkCycle<'_> {
             .chain(self.heap.roots.slots());
         for ptr in roots.filter_map(GcSlot::ptr) {
             // SAFETY: explicit and registered roots are live in this heap.
-            unsafe { Self::visit(&mut gray, callables, ptr)? };
+            unsafe { Self::visit(&mut gray, callables, literals, ptr)? };
             #[cfg(test)]
             if fail_mark_growth && !gray.is_empty() {
                 return Err(GcError::AllocationFailure);
@@ -999,7 +1003,7 @@ impl MarkCycle<'_> {
                     }
                     // Inline enums and vacant slots have no tracing work.
                     for edge in edges.iter().copied().filter_map(GcSlot::ptr) {
-                        Self::visit(&mut gray, callables, edge)?;
+                        Self::visit(&mut gray, callables, literals, edge)?;
                     }
                     Ok(())
                 })?;
@@ -1014,10 +1018,13 @@ impl MarkCycle<'_> {
     unsafe fn visit(
         gray: &mut Vec<GcPtr>,
         callables: &mut CallableTable,
+        literals: &mut strings::LoadedLiterals,
         ptr: GcPtr,
     ) -> Result<(), GcError> {
         // SAFETY: the object is live in the paused heap or an immutable lease.
-        if unsafe { ptr.mark(callables) } {
+        if unsafe { ptr.is_immortal() } {
+            literals.mark(ptr);
+        } else if unsafe { ptr.mark(callables) } {
             gray.try_reserve(1)
                 .map_err(|_| GcError::AllocationFailure)?;
             gray.push(ptr);
@@ -1031,6 +1038,7 @@ impl Drop for MarkCycle<'_> {
         if !self.finished {
             // On allocation failure or a panicking weak callback, no object was freed.
             self.heap.classes.clear_marks();
+            self.heap.literals.clear_marks();
             for block in &self.heap.individual {
                 // SAFETY: this entry still owns its initialized individual object.
                 unsafe { block.object_ptr().clear_individual_mark() };

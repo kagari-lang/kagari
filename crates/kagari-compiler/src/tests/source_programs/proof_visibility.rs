@@ -1,5 +1,5 @@
 use super::{checked, insert, stripped};
-use crate::source::program::lower_program_with_demands;
+use crate::source::program::lower_program;
 use crate::tests::common::compilation;
 use kagari_bytecode::{program::ModuleRef, verify::VerifiedCompactProgram};
 use kagari_source::source_database::SourceDatabase;
@@ -22,12 +22,7 @@ fn unused_associated_bounds_do_not_require_executable_dependencies() {
         "root",
         "use pkg::consumer; use pkg::provider; fn main() -> i32 { consumer::answer() }",
     );
-    let mir = lower_program_with_demands(
-        &compilation(&checked(&sources, root)),
-        &Default::default(),
-        None,
-    )
-    .unwrap();
+    let mir = lower_program(&compilation(&checked(&sources, root)), &Default::default()).unwrap();
     let cancel = Default::default();
     let mut program = stripped(&mir, &cancel).program().clone();
     let consumer = program
@@ -79,10 +74,9 @@ fn unused_associated_bounds_do_not_require_executable_dependencies() {
     let mut sibling = SourceDatabase::default();
     insert(&mut sibling, "types", TYPES);
     let sibling_root = insert(&mut sibling, "competing", PROVIDER);
-    let mir = lower_program_with_demands(
+    let mir = lower_program(
         &compilation(&checked(&sibling, sibling_root)),
         &Default::default(),
-        None,
     )
     .unwrap();
     let verified = stripped(&mir, &cancel);

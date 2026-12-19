@@ -1,5 +1,5 @@
 use crate::tests::common::compilation;
-use crate::{source::program::lower_program_with_demands, tests::common};
+use crate::{source::program::lower_program, tests::common};
 use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::{
     verify::VerifiedCompactProgram,
@@ -76,7 +76,7 @@ fn specialized_associated_output_preserves_primitive_and_distinct_custom_results
         ),
     ] {
         let checked = common::program_ok(source);
-        match lower_program_with_demands(&compilation(&checked), &Default::default(), None) {
+        match lower_program(&compilation(&checked), &Default::default()) {
             Ok(mir) => {
                 common::source_free_compact(&mir, &Default::default());
             }
@@ -92,12 +92,7 @@ fn generic_associated_family_is_normalized_in_both_concrete_mir_bodies() {
         "../../tests/fixtures/lowering/identity_type_family_specializes_static_generic_calls.kgr"
     );
     let checked = common::bare_program(source);
-    let mir = lower_program_with_demands(
-        &common::bare_compilation(&checked),
-        &Default::default(),
-        None,
-    )
-    .unwrap();
+    let mir = lower_program(&common::bare_compilation(&checked), &Default::default()).unwrap();
     let root = mir
         .modules()
         .iter()
@@ -274,12 +269,7 @@ fn fixed_slot_arithmetic_preserves_source_width_and_checks_the_selected_adapter(
 #[test]
 fn intrinsic_bits_without_operator_declarations_retain_both_widths() {
     let checked = common::bare_program(include_str!("../../tests/fixtures/intrinsic-bits.kgr"));
-    let mir = lower_program_with_demands(
-        &common::bare_compilation(&checked),
-        &Default::default(),
-        None,
-    )
-    .unwrap();
+    let mir = lower_program(&common::bare_compilation(&checked), &Default::default()).unwrap();
     let product = common::source_free_compact(&mir, &Default::default());
     let ops: Vec<_> = product
         .instructions(FunctionRef::new(0))

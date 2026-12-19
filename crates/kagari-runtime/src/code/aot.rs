@@ -65,9 +65,8 @@ impl StagedProgram {
         if actual != expected {
             return Err(AotAdmissionError::BodyTableSize { expected, actual });
         }
-        let linked = Self::link_against(
+        let linked = Self::install(
             product,
-            None,
             HostInstallation::new(bindings.host),
             bindings.native,
             CodePreparation::Aot(Some(AotMount {

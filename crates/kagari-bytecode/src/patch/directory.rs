@@ -456,8 +456,9 @@ impl Directory {
         self.installed.layout(ty).is_some()
     }
 
-    pub fn has_view(&self, view: &NominalTy) -> bool {
-        self.installed.view(view).is_some()
+    /// The verified applied interface, including its public access and parents.
+    pub fn view(&self, view: &NominalTy) -> Option<&View> {
+        self.installed.view(view)
     }
 
     pub fn has_table(&self, receiver: &Ty, view: &Ty) -> bool {

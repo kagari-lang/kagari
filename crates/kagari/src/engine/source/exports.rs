@@ -2,7 +2,7 @@
 
 use super::{
     CheckedModule, SourceSession,
-    driver::{Driver, Lowered, Profile},
+    driver::{Driver, Profile},
     inputs::{SourceEdit, copy_source_text},
 };
 use crate::{
@@ -13,7 +13,6 @@ use crate::{
 use kagari_base::{
     cancellation::CancellationToken, identity::references::DefinitionReferenceError,
 };
-use kagari_bytecode::evidence::Demands;
 use kagari_bytecode::source_package::{SourceDocument, SourcePackage};
 use kagari_bytecode::{
     artifact::{CompactArtifact, CompactArtifactError},
@@ -30,10 +29,7 @@ use kagari_exec::{
 use kagari_mir::passes::PassOptions;
 #[cfg(feature = "stdlib")]
 use kagari_runtime::compact::Engine;
-use kagari_runtime::compact::{LinkError, SharedProgram, Update};
-use kagari_source::{
-    presentation::DiagnosticReport, source::SourceFile, source_database::SourceSnapshot,
-};
+use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 #[cfg(feature = "std-modules")]
 use kagari_stdlib::selection::StdModule;
 #[cfg(feature = "stdlib")]
@@ -156,26 +152,6 @@ pub fn standard(
     Ok((source, providers.into_engine()))
 }
 
-/// Checked source preparation or Runtime admission failed before publication.
-#[derive(Debug, thiserror::Error)]
-pub enum SourceUpdateError {
-    #[error(transparent)]
-    Source(#[from] EmbeddingError),
-
-    #[error(transparent)]
-    Link(#[from] LinkError),
-}
-
-impl SourceUpdateError {
-    /// Borrow the failed source candidate's diagnostics, if preparation produced any.
-    pub fn diagnostics(&self) -> Option<&DiagnosticReport> {
-        match self {
-            Self::Source(error) => error.diagnostics(),
-            Self::Link(_) => None,
-        }
-    }
-}
-
 impl SourceSession {
     /// Recheck a detached whole-file replacement using the captured physical mapping,
     /// package selection and settings. Does not edit the live session or grant
@@ -192,20 +168,6 @@ impl SourceSession {
             .inputs()
             .with_edits(&[SourceEdit::Replace { name, text }], cancel)?
             .recheck(cancel)
-    }
-
-    /// Stage a checked candidate from this Compact source profile against the
-    /// exact base captured by `program`. This does not publish or update the session.
-    pub fn prepare_update(
-        &self,
-        program: &SharedProgram,
-        candidate: &CheckedModule,
-        lowering: &MirLoweringOptions,
-    ) -> Result<Update, SourceUpdateError> {
-        program.prepare_update_with(&lowering.cancel, |demands| {
-            self.require_shared_capture(candidate)?;
-            Ok(prepare_retained(candidate, lowering, demands)?)
-        })
     }
 
     fn require_shared_capture(&self, checked: &CheckedModule) -> CompileResult<()> {
@@ -260,14 +222,6 @@ pub(super) fn artifact(
             CompactArtifactError::Source(error) => error.into(),
             error => compact_error("source attachment", error, cancel),
         })
-}
-
-pub(super) fn prepare_retained(
-    candidate: &CheckedModule,
-    lowering: &MirLoweringOptions,
-    demands: &Demands,
-) -> CompileResult<VerifiedCompactProgram> {
-    Lowered::new(candidate, lowering, Some(demands), Driver::default())?.into_program()
 }
 
 /// Borrow each exact physical document using the existing admitted source anchors.

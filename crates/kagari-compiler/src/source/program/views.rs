@@ -5,7 +5,6 @@ use crate::source::{
     admission::CheckedCompilation,
     lower::{MirLoweringError, instances::MirLoweringOptions},
 };
-use kagari_bytecode::evidence::Demands;
 use kagari_mir::program::records::InterfaceView;
 use kagari_sema::{
     aggregates::CatalogView,
@@ -22,7 +21,6 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 pub(super) struct Views {
     seen: HashSet<Ty>,
     pending: VecDeque<Ty>,
-    retained: HashSet<NominalTy>,
     pub closed: BTreeMap<NominalTy, InterfaceView>,
 }
 
@@ -32,19 +30,6 @@ impl Views {
             if let TypeExport::Closed(ty) = export {
                 self.add(ty);
             }
-        }
-    }
-
-    pub fn retained(&mut self, demands: &Demands) {
-        for ty in &demands.layouts {
-            if let TyKind::Trait(view) = ty.kind() {
-                self.retained.insert(view.clone());
-            }
-            self.add(ty);
-        }
-        for (_, row) in &demands.dispatch {
-            self.add(&row.receiver);
-            self.add(&Ty::interface(row.view.clone()));
         }
     }
 
@@ -93,15 +78,7 @@ impl Views {
                     .ok_or(MirLoweringError::MissingBinding(
                         "value interface declaration",
                     ))?;
-            // A published view can outlive its last caller or box.
-            if self.retained.contains(view) {
-                options.check_application(
-                    catalog,
-                    &contract.generic_params,
-                    &contract.bounds,
-                    &view.arguments,
-                )?;
-            } else if contract.generic_params.len() != view.arguments.len() {
+            if contract.generic_params.len() != view.arguments.len() {
                 return Err(MirLoweringError::MissingBinding(
                     "value interface arguments",
                 ));

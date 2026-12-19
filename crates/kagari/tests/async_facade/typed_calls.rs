@@ -1,6 +1,9 @@
-use kagari::engine::{
-    core_engine,
-    source::{ArtifactOptions, SourceSession, export},
+use kagari::{
+    Engine, Error, Executable,
+    engine::{
+        core_engine,
+        source::{SourceSession, export},
+    },
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::CompactArtifact;
@@ -20,10 +23,6 @@ fn typed_handles_and_retained_callables_follow_their_reload_contracts() {
         .unwrap()
         .to_bytes(&cancel)
         .unwrap();
-    let (product, attachment) = CompactArtifact::from_bytes(&bytes, &cancel)
-        .unwrap()
-        .into_parts();
-    assert!(attachment.is_none());
     let engine = core_engine(&cancel).unwrap();
     let independent = CompactArtifact::from_bytes(&bytes, &cancel)
         .unwrap()
@@ -33,13 +32,13 @@ fn typed_handles_and_retained_callables_follow_their_reload_contracts() {
         .link(independent, &cancel)
         .unwrap()
         .runtime(Default::default());
-    let initial = engine.link(product, &cancel).unwrap();
+    let initial = Engine::builder().build().unwrap().compile(FIRST).unwrap();
     let selected = initial.bind::<(), i32>("selected").unwrap();
     let save = initial.bind::<(), ()>("save").unwrap();
     let [named, closure, item, view] = ["saved_named", "saved_closure", "saved_item", "saved_view"]
         .map(|name| initial.bind::<(), i32>(name).unwrap());
     let shared = initial.into_shared();
-    let mut actor = shared.runtime(Default::default());
+    let mut actor = shared.actor();
     actor.call_with_cancel(save, (), &cancel).unwrap();
     assert_eq!(actor.call_with_cancel(selected, (), &cancel).unwrap(), 1);
     assert_eq!(actor.call_with_cancel(named, (), &cancel).unwrap(), 10);
@@ -47,19 +46,18 @@ fn typed_handles_and_retained_callables_follow_their_reload_contracts() {
     assert_eq!(actor.call_with_cancel(item, (), &cancel).unwrap(), 2);
     assert_eq!(actor.call_with_cancel(view, (), &cancel).unwrap(), 2);
 
-    let next = source
-        .check_file_replacement(&first, URI.into(), SECOND.into(), &cancel)
-        .unwrap();
-    let publish = |candidate| {
-        let update = source
-            .prepare_update(&shared, candidate, &ArtifactOptions::default().lowering)
-            .unwrap();
-        shared.publish(update).unwrap();
-    };
-    publish(&next);
+    // An existing public alias cannot be retargeted even to a matching signature.
+    let retargeted = SECOND.replace("crate::helper as selected", "crate::other as selected");
+    let rejected = shared.reload_source(&retargeted).unwrap_err();
+    assert!(
+        matches!(&rejected, Error::Preparation(reason) if reason.to_string().contains("changed public paths")),
+        "{rejected:?}"
+    );
+    assert_eq!(actor.call(selected, ()).unwrap(), 1);
+    shared.reload_source(SECOND).unwrap();
     let rebound = shared.bind::<(), i32>("selected").unwrap();
     assert_eq!(actor.call_with_cancel(selected, (), &cancel).unwrap(), 2);
-    assert_eq!(actor.call_with_cancel(rebound, (), &cancel).unwrap(), 7);
+    assert_eq!(actor.call_with_cancel(rebound, (), &cancel).unwrap(), 2);
     assert_eq!(actor.call_with_cancel(named, (), &cancel).unwrap(), 20);
     // The retained body adds 10. Only its ordinary helper call sees the update.
     assert_eq!(actor.call_with_cancel(closure, (), &cancel).unwrap(), 12);
@@ -68,19 +66,11 @@ fn typed_handles_and_retained_callables_follow_their_reload_contracts() {
 
     // Keep the callback alive through a second edit and a failed candidate.
     let helper = |value: &str| SECOND.replacen("\n    2\n", &format!("\n    {value}\n"), 1);
-    let third = source
-        .check_file_replacement(&next, URI.into(), helper("3"), &cancel)
-        .unwrap();
-    publish(&third);
+    shared.reload_source(&helper("3")).unwrap();
     assert_eq!(actor.call_with_cancel(closure, (), &cancel).unwrap(), 13);
-    let rejected = source
-        .check_file_replacement(&third, URI.into(), helper("false"), &cancel)
-        .unwrap_err();
+    let rejected = shared.reload_source(&helper("false")).unwrap_err();
     assert_eq!(actor.call_with_cancel(selected, (), &cancel).unwrap(), 3);
-    let fourth = source
-        .check_file_replacement(&third, URI.into(), helper("4"), &cancel)
-        .unwrap();
-    publish(&fourth);
+    shared.reload_source(&helper("4")).unwrap();
     assert_eq!(actor.call_with_cancel(selected, (), &cancel).unwrap(), 4);
     assert_eq!(actor.call_with_cancel(closure, (), &cancel).unwrap(), 14);
     actor.call_with_cancel(save, (), &cancel).unwrap();

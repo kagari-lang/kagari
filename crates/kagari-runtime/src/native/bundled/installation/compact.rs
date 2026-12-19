@@ -1,8 +1,14 @@
 //! Cold installation from trusted Compact provider image/map pairs. No source or legacy seed.
 
-use crate::native::bundled::{
-    CompactProviders, NativeModule, NativeResult, StorageBinding, core_modules,
-    image::{ImageMap, SelectedBinding, check_cancel, conflict},
+use crate::{
+    native::{
+        bundled::{
+            CompactProviders, NativeModule, NativeResult, StorageBinding, core_modules,
+            image::{ImageMap, SelectedBinding, check_cancel, conflict},
+        },
+        task::valid_task_storage,
+    },
+    task::scope::TASK_MODULE,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -35,7 +41,14 @@ pub fn install<'a>(
 
     let foundation = owners(core_image, is_core);
     let map = checked_map(core_image, text, &foundation)?;
-    CompactProviders::validate_task_storage(core_image.program())?;
+    if !foundation
+        .get(&*TASK_MODULE)
+        .is_some_and(|module| valid_task_storage(&module.layouts))
+    {
+        return Err(conflict(
+            "bundled Compact Core has invalid Task storage or SpawnError",
+        ));
+    }
     let mut providers = CompactProviders::default();
     let selected = authorize(core_image, text, map, core_modules(), cancel)?;
     install_selected(&mut providers, selected, cancel)?;

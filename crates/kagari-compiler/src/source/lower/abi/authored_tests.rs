@@ -1,7 +1,7 @@
 use crate::{
     source::{
         admission::{AdmissionError, CheckedCompilation},
-        program::lower_program_with_demands,
+        program::lower_program,
     },
     tests::common::source_free_compact,
 };
@@ -223,7 +223,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
         &cancel,
     )
     .unwrap();
-    let mir = lower_program_with_demands(&admitted, &Default::default(), None).unwrap();
+    let mir = lower_program(&admitted, &Default::default()).unwrap();
 
     let decoded = source_free_compact(&mir, &cancel);
     let program = decoded.program();

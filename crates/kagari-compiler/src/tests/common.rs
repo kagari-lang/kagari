@@ -4,7 +4,7 @@ use crate::{
     source::{
         admission::CheckedCompilation,
         lower::{MirLoweringError, instances::MirLoweringOptions},
-        program::{SourceProgramError, lower_program_with_demands},
+        program::{SourceProgramError, lower_program},
     },
 };
 use kagari_base::{
@@ -90,13 +90,10 @@ pub fn lower_root(
         .cancel
         .check()
         .map_err(|_| MirLoweringError::Cancelled)?;
-    let compiled =
-        lower_program_with_demands(&compilation(program), options, None).map_err(|error| {
-            match error {
-                SourceProgramError::Lowering { error, .. } => error,
-                error => panic!("program verification failed: {error:?}"),
-            }
-        })?;
+    let compiled = lower_program(&compilation(program), options).map_err(|error| match error {
+        SourceProgramError::Lowering { error, .. } => error,
+        error => panic!("program verification failed: {error:?}"),
+    })?;
     Ok(compiled
         .modules()
         .iter()
@@ -114,7 +111,7 @@ pub fn mir_ok_with_io(text: &str) -> VerifiedMirProgram {
 }
 
 fn mir_from_checked(checked: &CheckedProgram) -> VerifiedMirProgram {
-    lower_program_with_demands(&compilation(checked), &Default::default(), None)
+    lower_program(&compilation(checked), &Default::default())
         .expect("program IR lowering should succeed")
 }
 
@@ -169,7 +166,7 @@ pub(crate) fn mir_with_edited_root(
     checked: &CheckedProgram,
     edited: &VerifiedMirModule,
 ) -> VerifiedMirProgram {
-    let original = lower_program_with_demands(&compilation(checked), &Default::default(), None)
+    let original = lower_program(&compilation(checked), &Default::default())
         .expect("program MIR lowering should succeed");
     assert_eq!(original.root(), &edited.identity);
     let root = original.root().clone();

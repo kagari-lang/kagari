@@ -11,7 +11,7 @@ use kagari_base::{
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
-use kagari_mir::program::updates::planning::PlannedModule;
+use kagari_mir::function::MirModule;
 use kagari_types::language::{Protocol, constructors::NativeTypeConstructor};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -71,22 +71,7 @@ impl Requirements {
             check_cancel(cancel)?;
             requirements.edge(root, id);
         }
-        requirements.evidence(root, inputs.exports, cancel)?;
-        requirements.evidence(root, inputs.retained, cancel)?;
-        if let Some(published) = inputs.published {
-            for ty in &published.layouts {
-                requirements.evidence(root, ty, cancel)?;
-            }
-            for import in &published.imports {
-                requirements.edge(root, &import.importer);
-                requirements.evidence(root, &import.instance, cancel)?;
-            }
-            for (module, dispatch) in &published.dispatch {
-                requirements.edge(root, module);
-                requirements.evidence(root, &dispatch.receiver, cancel)?;
-                requirements.evidence(root, &dispatch.view, cancel)?;
-            }
-        }
+        requirements.evidence(root, &inputs.exports, cancel)?;
         for source in &inputs.sources.sources {
             // Ordinary provenance has no executable edges. Static expressions
             // preserve resolutions even when their instructions disappear.
@@ -164,14 +149,12 @@ impl Requirements {
         )
     }
 
-    pub fn attach(&mut self, module: &mut PlannedModule) {
+    pub fn attach(&mut self, module: &mut MirModule) {
         // Replace source visibility with supplementary executable edges.
         // Trait completion will also scan the frozen MIR and order this set.
-        module
-            .dependencies_mut()
-            .retain(|id| !self.platform.contains(id));
-        if let Some(additional) = self.edges.remove(&module.as_mir().identity) {
-            module.dependencies_mut().extend(additional);
+        module.dependencies.retain(|id| !self.platform.contains(id));
+        if let Some(additional) = self.edges.remove(&module.identity) {
+            module.dependencies.extend(additional);
         }
     }
 }

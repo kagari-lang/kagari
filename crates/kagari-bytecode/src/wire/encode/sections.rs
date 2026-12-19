@@ -2,7 +2,7 @@ use super::Writer;
 use crate::{
     program::{
         CompactFunction, CompactProgram, Origin,
-        sections::{Demand, Diagnostics, Item, Recipe, Reload, Subject},
+        sections::{Diagnostics, Item, Recipe, Reload, Subject},
     },
     wire::{Error, check_cancel, relocation::Relocation},
 };
@@ -182,32 +182,6 @@ impl Writer<'_, '_> {
 
     fn reload(&mut self, reload: &Reload) -> Result<(), Error> {
         self.recipes(&reload.recipes)?;
-        self.out.count(reload.demands.len())?;
-        for demand in &reload.demands {
-            check_cancel(self.out.cancel)?;
-            match demand {
-                Demand::Body(id) => {
-                    self.out.b(0)?;
-                    self.f(*id)?;
-                }
-                Demand::Layout(ty) => {
-                    self.out.b(1)?;
-                    self.ty(ty)?;
-                }
-                Demand::Dispatch(row) => {
-                    self.out.b(2)?;
-                    self.row(*row)?;
-                }
-                Demand::Import(row) => {
-                    self.out.b(3)?;
-                    self.row(*row)?;
-                }
-                Demand::Static(row) => {
-                    self.out.b(4)?;
-                    self.row(*row)?;
-                }
-            }
-        }
-        Ok(())
+        self.types(&reload.extra_layouts)
     }
 }

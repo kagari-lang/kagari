@@ -111,7 +111,7 @@ one publication slot, thread stack headroom and both bank ends. A
 shortfall selects the ordinary call at that site. Entry counters do
 not change that choice. Each invocation pins its exact code owner.
 AOT uses canonical calls. See [calls](runtime/calls.md#selection-and-frame-entry)
-and [adoption](../simplified-hot-reload-design.md#publication-and-adoption).
+and [adoption](runtime/reload.md#actor-entry-and-the-published-epoch).
 
 [Unique receiver origins](../../crates/kagari-bytecode/src/verify/receiver.rs)
 can bind an interface implementation in that same image. A closure
@@ -714,25 +714,24 @@ reentry/loan witnesses. Full feature, backend and platform matrices belong to CI
 
 The [tiered policy](../spec/jit.md#optional-background-compilation)
 shares one [worker](../../crates/kagari-runtime/src/compact/jit/tier.rs)
-across an engine's publications. The exact lease owns the projected
-bodies it has yet to compile, a one-byte sampling state per body and a
-[paged wire index](../../crates/kagari-runtime/src/compact/jit/tier/index.rs).
-Weak jobs cannot keep a destination alive. The sole worker consumes the
-selected projections, checks the compiler output and compacts each
-[JIT image](../../crates/kagari-exec/src/jit/image.rs) to occupied wire
-indices. Each installed index pins the immutable unit and its code owner.
-Retained specializations index only their private callers.
+across an engine's publications. The installation cursor orders worker
+results with patch commits. Jobs hold weak destinations and selections
+identify exact definitions. Compilation happens outside both the actor
+snapshot lock and the semantic publication lock. A late result can still
+merge if its selected definitions match. A conflicting change invalidates
+dependent entries through their final assumptions. Surviving eligible
+callers can sample again. Already admitted turns retain their selected
+view. Retained general entries keep their exact ABI and use ordinary
+slots for updated callees.
 
-Each slot is filled once, tagged with its first visible worker generation.
-The worker stages the group and its stack bounds, then commits the current
-[leaf directory](../../crates/kagari-runtime/src/compact/jit/bindings.rs)
-and generation under one short lock. It copies only changed leaf pages and
-the directory when needed. A missing binding takes the ordinary call.
-Synchronous calls, scoped Host calls and scheduled drives acquire the
-cutoff and directory together at ingress. Every admission and entry,
-including synchronous reentry, uses this snapshot. Older leases filter
-their own slots by the same cutoff. Old directories expire after their last
-reader. The defining lease still owns code and selects retained bodies.
+Each published snapshot carries the [entry index](../../crates/kagari-runtime/src/compact/jit/tier/index.rs),
+[leaf bindings](../../crates/kagari-runtime/src/compact/jit/bindings.rs)
+and worker generation together. Modified pages detach on write. A new
+semantic publication refreshes the actor's view. Otherwise an unchanged
+worker generation reuses the cached view without locking or cloning a
+directory. The same selection covers scoped Host calls, scheduled drives
+and synchronous reentry. Missing optional machine entries retain the VM
+route. See [native publication](runtime/reload.md#native-publication).
 
 The worker ranks already queued jobs by additional entry samples, keeping
 arrival order for ties. It drains this group before considering new jobs.

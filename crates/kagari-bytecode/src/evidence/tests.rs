@@ -357,8 +357,6 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
     assert_eq!(entry.entry_pc(), 1);
     assert!(verified.park_liveness(closure_id).unwrap().is_empty());
 
-    let children = code::lexical(&verified, vec![FunctionRef::new(0)], &cancel).unwrap();
-    assert_eq!(children.len(), 3);
     let mut anchored = program.clone();
     anchored.source_manifest = Some(Diagnostics {
         documents: vec![Document {

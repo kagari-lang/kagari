@@ -222,14 +222,14 @@ Partial reuse reports a built root. Only a complete verified hit is fresh.
 
 ## Native execution options
 
-With the CLI `jit` feature, `kg run --jit <FILE.kgr>` checks and prepares Compact
-code from source. For existing bytecode, `kg run --jit <ROOT.kbc>` with any
-required `--dep` files or `kg run --jit <APP.kapp>` verifies the complete graph.
-Both routes link through the SDK's Compact JIT and require the normal
-artifact entry to be JIT-compiled. An unsupported entry returns a preparation
-error before the script runs; other bodies may still be interpreted. Without the
-`jit` feature, `--jit` is a usage error. Use `kg run <FILE.kbc>` for ordinary
-artifact interpretation.
+Choose `kg run --jit=off|eager|tiered` for source, bytecode with its
+required `--dep` files, or a precompiled application. The default
+`off` uses the interpreter. The other two modes require the CLI `jit`
+feature. For example, `kg run --jit=eager main.kgr` requires a compiled
+entry before execution. Other bodies may still interpret. With
+`kg run --jit=tiered game.kapp` execution can begin before the worker
+compiles hot bodies. All modes verify the executable and check providers
+before execution. An explicit JIT option conflicts with `--aot`.
 
 On supported Windows hosts, `kg build --aot <FILE.kgr> -o <OUT_DIR>` builds a
 trusted native bundle from checked source. Use `kg run --aot <BUNDLE_DIR>` to

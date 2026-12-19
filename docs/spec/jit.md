@@ -12,8 +12,13 @@ Host fields, statics, and supported managed operations. Unsupported bodies,
 including those that suspend, stay in the interpreter. A native caller can
 enter an interpreted body, which can in turn call native code.
 `require_jit_entry` rejects a missing or unsupported normal artifact entry at
-link or update, not unrelated bodies. `kg run --jit` uses this engine
-configuration. [Windows AOT](aot.md) shares the same projection, lowering and
+link or replacement of that entry. `kg run --jit=eager` requires this entry.
+`--jit=off` (default) uses the interpreter and `--jit=tiered` starts in
+the interpreter without requiring an upfront native entry. Select one
+mode for a project, source, KBC or KAPP run. The two compiling modes
+require the `jit` feature. An explicit mode conflicts with `--aot`.
+The SDK builder exposes `with_jit()` and `with_tiered_jit()` and
+defaults to the interpreter. [Windows AOT](aot.md) shares the same projection, lowering and
 Runtime ingress; it supplies a precompiled image instead of compiling at link.
 See the [backend contract](codegen-backend.md).
 
@@ -74,7 +79,7 @@ Offline AOT loading never starts a JIT worker.
 
 ### Incremental adoption target
 
-**H3–H5 contract.** A fresh drive selects the actor's adopted root and
+A fresh drive selects the actor's adopted root and
 freezes one native view. Wait for neither compilation nor other actors.
 Keep that selection through synchronous reentry. Cache it across drives
 while the adopted revision and observed worker generation match. A
@@ -299,8 +304,10 @@ lease. Reuse requires retirement of that lease. Exhaustion keeps ordinary
 selection for every unassigned target, including in a partially assigned group.
 Read the live capture prefix before entering the selected body. A miss,
 including a retained closure or a missing compiled target, keeps ordinary
-selection. A child using literals must match the module that actually
-owns the invocation's table, even through a literal-free intermediate.
+selection. A child using literals must match the exact constant table
+of the outer invocation, even through a literal-free intermediate. A
+mounted image uses module ordinals within its own image. JIT uses the
+identity of the live table because different edits can reuse an ordinal.
 
 An incomplete group may use an indirect private entry, including when
 no arm fits. The active publication pins a separate directory indexed by
@@ -533,9 +540,9 @@ selection above are unchanged.
 ## Code lifetime and reload
 
 An admitted native computation retains its exact code lease. Linked actors can
-share the immutable image while owning their independent mutable state. Both
-update preparation APIs compile the exact candidate off the publication lock:
-compile failure or observed cancellation produces no update, and a stale update
+share the immutable image while owning their independent mutable state. Eager
+preparation compiles changed bodies off the publication lock. Compile
+failure or observed cancellation produces no update. A stale update
 cannot replace the active image. Ordinary typed handles and `CallDirect` select
 the actor's current adopted publication; `CallHelper` selects from the exact
 caller lease. Generated closures retain their creation lease and captures;

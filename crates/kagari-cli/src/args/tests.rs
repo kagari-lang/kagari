@@ -1,4 +1,6 @@
-use super::{Cli, Command, DisassemblyMode, FormatArgs, OutputOptions, ProjectAction, ProjectArgs};
+use super::{
+    Cli, Command, DisassemblyMode, FormatArgs, JitMode, OutputOptions, ProjectAction, ProjectArgs,
+};
 use crate::report::{Color, MessageFormat, terminal::Progress};
 use clap::{Error, error::ErrorKind};
 use kagari::engine::source::driver::Profile;
@@ -238,10 +240,21 @@ fn project_options_reject_invalid_combinations(#[case] args: &[&str]) {
 }
 
 #[test]
-fn jit_flags_use_the_last_setting() {
-    let run = |first, last| parse(&["run", "main.kgr", first, last]).unwrap().jit;
-    assert!(!run("--jit", "--no-jit"));
-    assert!(run("--no-jit", "--jit"));
+fn execution_mode_is_explicit_and_unique() {
+    assert_eq!(
+        parse(&["run", "--jit=tiered", "main.kapp"]).unwrap().jit,
+        JitMode::Tiered
+    );
+    assert_eq!(
+        parse(&["run", "--jit=unknown"]).unwrap_err().kind(),
+        ErrorKind::InvalidValue
+    );
+    assert_eq!(
+        parse(&["run", "--jit=eager", "--jit=off"])
+            .unwrap_err()
+            .kind(),
+        ErrorKind::ArgumentConflict
+    );
 }
 
 #[test]

@@ -9,7 +9,7 @@ use kagari_base::{
 use kagari_bytecode::{verify::VerifiedCompactProgram, wire, word::Opcode};
 use kagari_compiler::{
     bytecode::compact_emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::{
@@ -183,7 +183,7 @@ fn compile_with_host_provider(
         cancel,
     )
     .unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     let product = compact_emit::emit(&mir, cancel).unwrap();
     wire::encode(&product, cancel).unwrap()
 }

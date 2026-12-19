@@ -4,7 +4,10 @@
 use super::{CompactModule, CompactTarget, ModuleRef};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
-    declarations::reference::ReferenceAccess,
+    declarations::{
+        native::{NativeStorageLayout, is_buffer_declaration},
+        reference::ReferenceAccess,
+    },
     exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout},
@@ -146,6 +149,31 @@ pub fn nominal(declaration: &DefinitionId, arguments: &[Ty]) -> NominalTy {
 }
 
 impl Layout {
+    /// Match the exact service key and storage role. The installation
+    /// separately supplies and authorizes opaque storage.
+    pub fn native_storage(&self) -> Option<NativeStorageLayout> {
+        let Shape::Service { ty, binding, role } = &self.shape else {
+            return None;
+        };
+        let TyKind::NativeObject(item) = ty.kind() else {
+            return None;
+        };
+        let id = &item.declaration;
+        let storage = NativeStorageLayout::from_definition(id);
+        let expected = match storage {
+            NativeStorageLayout::Future => ServiceRole::Future,
+            NativeStorageLayout::Task => ServiceRole::Task,
+            NativeStorageLayout::Opaque if is_buffer_declaration(id) => ServiceRole::Storage,
+            NativeStorageLayout::TaskScope | NativeStorageLayout::Opaque => ServiceRole::Traced,
+        };
+        (storage.valid_for(id, item.arguments.len())
+            && binding.owner == *id.module()
+            && id.name() == Some(binding.symbol.as_str())
+            && binding.arguments == item.arguments
+            && *role == expected)
+            .then_some(storage)
+    }
+
     pub fn structure(&self) -> Option<&StructLayout> {
         match &self.shape {
             Shape::Structure(layout) => Some(layout),

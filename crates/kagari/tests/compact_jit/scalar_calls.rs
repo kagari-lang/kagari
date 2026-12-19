@@ -2,6 +2,7 @@ use super::{
     compile, counted_entries, function_ref, instructions, link_jit, opcode_pc, release_lowering,
     scratch_for,
 };
+use crate::{edit::editor, patch::replacement};
 use kagari::engine::{
     core_engine,
     source::{SourceSession, prepare},
@@ -231,19 +232,23 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     assert_eq!(reader.call_with_cancel(saved_loop, (), &cancel).unwrap(), 3);
     assert_eq!(reader.call_with_cancel(saved_loop, (), &cancel).unwrap(), 3);
 
-    let stale = program.prepare_update(draft, &cancel).unwrap();
-    let publish = |text| {
-        let replacement = session
-            .check_file_replacement(&checked, URI.into(), text, &cancel)
-            .unwrap();
-        let update = session
-            .prepare_update(&program, &replacement, &lowering)
-            .unwrap();
-        program.publish(update).unwrap();
-    };
+    let index = draft
+        .functions
+        .iter()
+        .position(|body| body.identity.declaration.name() == Some("combine"))
+        .unwrap();
+    let (patch, owners) = replacement(&draft, index, &cancel);
+    let bytes = patch
+        .encode(program.patch_predecessor().unwrap(), &cancel)
+        .unwrap();
+    let stale = program
+        .patch_base()
+        .prepare_bytes(&bytes, &owners, &cancel)
+        .unwrap();
+    let mut publish = editor(&checked, &lowering);
     // Only v2's entry calls through. Keep it queued across two more updates.
     let second = RELOAD_V2.replace("caller(7, 2)", "through(7, 2)");
-    publish(second.clone());
+    publish(&program, &second);
     let mut delayed = program.runtime(Default::default());
     let queued = delayed.start_entry(&cancel).unwrap();
     assert!(queued.outcome().is_none());
@@ -252,13 +257,15 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
         actor.call_with_cancel(caller, (7, 2), &cancel).unwrap(),
         7280
     );
-    assert_eq!(actor.jit_entries(), 5);
+    // The surviving callers bind each changed leaf through its slot
+    // instead of expanding a stale body.
+    assert_eq!(actor.jit_entries(), counted_entries(5, 6));
     // The same actor and wrapper must now subtract.
     assert_eq!(
         scalar.call_with_cancel(wrapper, (7, 2), &cancel).unwrap(),
         5
     );
-    assert_eq!(scalar.jit_entries(), 4);
+    assert_eq!(scalar.jit_entries(), counted_entries(4, 5));
 
     // Both closures call the active subtraction helper. Only the new
     // body reverses its operands. Retaining the old helper would give 9.
@@ -294,12 +301,13 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
         &second[span.start as usize..span.end as usize],
         "left - right"
     );
-    // The retained closure calls current through, which expands combine.
-    let entries = counted_entries(2, 3);
+    // through survives the edit, but its expansion of combine is invalid.
+    // It must select the new entry even without a replacement caller.
+    let entries = counted_entries(3, 4);
     assert_eq!(pinned.jit_entries() - before, entries);
     let before = pinned.jit_entries();
     assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 5);
-    assert_eq!(pinned.jit_entries() - before, counted_entries(2, 3));
+    assert_eq!(pinned.jit_entries() - before, entries);
 
     // The retained loop adds one billion then two billion. Replaying
     // the first increment would exit after one call. Reusing its argument
@@ -328,14 +336,17 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
         actor.call_with_cancel(caller, (7, 2), &cancel).unwrap(),
         7280
     );
-    assert_eq!(actor.jit_entries(), 6);
+    assert_eq!(actor.jit_entries(), counted_entries(6, 8));
 
     // Keep the same v1 closure. The next through must enter Runtime,
     // commit a static write once before trapping, and keep it on retry.
-    publish(RELOAD_V2.replace(
-        "combine(left, right)",
-        "CALLS += 1;\n    left - right + CALLS",
-    ));
+    publish(
+        &program,
+        &RELOAD_V2.replace(
+            "combine(left, right)",
+            "CALLS += 1;\n    left - right + CALLS",
+        ),
+    );
     let trap = pinned
         .call_with_cancel(saved, overflow, &cancel)
         .unwrap_err();
@@ -349,7 +360,7 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
 
     // The same site can select a new pure body again. A stale subtraction
     // gives 5 and a fresh closure would divide in the opposite order.
-    publish(RELOAD_V2.replace("left - right", "left / right"));
+    publish(&program, &RELOAD_V2.replace("left - right", "left / right"));
     let before = pinned.jit_entries();
     assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 3);
     assert_eq!(pinned.jit_entries() - before, counted_entries(2, 3));
@@ -360,7 +371,8 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     assert_eq!(delayed.drive_ready().unwrap(), DriveStatus::Idle);
     let outcome = queued.outcome().unwrap();
     assert_eq!(outcome.result().unwrap().scalar::<i32>(), Some(3));
-    assert_eq!(delayed.jit_entries(), counted_entries(1, 2));
+    // The queued entry uses its general call to the v4 expansion.
+    assert_eq!(delayed.jit_entries(), 2);
     assert_eq!(
         delayed.run_entry(&cancel).unwrap().scalar::<i32>(),
         Some(7280)

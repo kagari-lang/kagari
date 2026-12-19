@@ -4,7 +4,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_compiler::{
     bytecode::compact_emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 use kagari_core_source::include_foundation;
 use kagari_hir::imports::ModuleOrderError;
@@ -40,7 +40,7 @@ fn core_without_stdlib_executes_verified_and_source_free_kbc() {
         .check_program(root, &cancel)
         .unwrap();
     let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     let draft = compact_emit::emit(&mir, &cancel).unwrap();
     let code = VerifiedCompactProgram::new(draft, &cancel).unwrap();
     let artifact = CompactArtifact::from_verified(code, &cancel).unwrap();

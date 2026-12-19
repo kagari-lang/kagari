@@ -10,21 +10,11 @@ use crate::source::lower::{
     MirLoweringError, ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions,
     module_contract,
 };
-use kagari_base::identity::definition::DefinitionId;
-use kagari_exec::{
-    call_contracts::{
-        construction::{
-            ConstructionMethod,
-            evidence::{ConstructionRequirement, ConstructionSelection, ConstructionWitness},
-        },
-        interface::InterfaceCallContract,
-    },
-    exec_types::named::NamedContract,
-    updates::{
-        CallRequirement, UpdateEvidence,
-        demands::{Coverage, Publication, expand_requests},
-    },
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
 };
+use kagari_exec::exec_types::named::{NamedContract, NamedDeclaration};
 use kagari_sema::program::CheckedProgram;
 
 fn inventory(module: &CheckedProgram) -> Vec<NamedDeclaration> {
@@ -90,75 +80,28 @@ fn contract_batches_materialize_each_concrete_demand_product() {
         key: implementation.into(),
         arguments: vec![i32_ty.clone()],
     };
-    let evidence = UpdateEvidence {
-        reloadable: true,
-        source_manifest: None,
-        sources: vec![],
-        bodies: vec![],
-        initializers: vec![],
-        targets: vec![],
-        selections: vec![],
-    };
-    let method = ConstructionMethod {
-        interface: interface.clone(),
-        receiver: receiver.clone(),
-        slot: 0,
-        body: read.clone(),
-        parameters: vec![],
-        arguments: vec![],
-    };
-    let coverage = Coverage {
-        publication: Publication::verified(&evidence),
-        methods: slice::from_ref(&method),
-        constructions: &[],
-        layouts: &[],
-        natives: &[],
-    };
-    let envelope = DemandEnvelope {
-        requirements: vec![
-            CallRequirement::Direct(function.clone()),
-            CallRequirement::Interface(Box::new(InterfaceCallContract {
-                interface: interface.clone(),
-                method_slot: 0,
-            })),
-            CallRequirement::Construction(Box::new(ConstructionWitness {
-                requirement: ConstructionRequirement {
-                    receiver: receiver.clone(),
-                    interface,
-                },
-                selection: ConstructionSelection::Declared {
-                    implementation: construction.clone(),
-                    operations: vec![],
-                    constructions: vec![],
-                },
-            })),
-            CallRequirement::Layout(layout.clone()),
-        ],
-    };
     let cancel = CancellationToken::default();
     let input = compilation(&checked);
-    let batch = expand_requests(&envelope, &coverage, &cancel).unwrap();
-    assert_eq!(batch.functions, [function.clone(), read.clone()]);
-
-    assert_eq!(
-        batch.constructions.as_slice(),
-        slice::from_ref(&construction)
-    );
-    assert_eq!(batch.layouts.as_slice(), slice::from_ref(&layout));
     let module = input.module(input.root()).unwrap();
     let owner = input.root();
     let mut queue = RequestQueue::new(&input);
     let options = MirLoweringOptions::default();
     let inputs = ModuleLoweringInputs::new(&input, &cancel).unwrap();
-    assert!(queue.apply(batch, &cancel).unwrap());
+    assert!(queue.function(function.clone()).unwrap());
+    assert!(queue.function(read.clone()).unwrap());
+    assert!(queue.construction(construction.clone()).unwrap());
+    assert!(queue.layout(layout.clone()).unwrap());
     let mut state = ModuleLowering::initialize(module, &inputs, &options).unwrap();
     let delta = queue.take_pending(owner).unwrap();
+    assert_eq!(delta.functions, [function.clone(), read.clone()]);
+    assert_eq!(delta.constructions, slice::from_ref(&construction));
+    assert_eq!(delta.layouts, slice::from_ref(&layout));
+    assert!(!queue.has_pending());
     state.process(&delta, &inputs, &options).unwrap();
     let result = state.finish(&inputs, &options).unwrap();
     assert!(
         result
             .module
-            .as_mir()
             .functions
             .iter()
             .any(|body| body.instance == function)
@@ -166,7 +109,6 @@ fn contract_batches_materialize_each_concrete_demand_product() {
     assert_eq!(
         result
             .module
-            .as_mir()
             .interface_instances
             .iter()
             .filter(|instance| *instance == &construction)
@@ -176,7 +118,6 @@ fn contract_batches_materialize_each_concrete_demand_product() {
     );
     let read = result
         .module
-        .as_mir()
         .functions
         .iter()
         .find(|body| body.instance == read)
@@ -187,7 +128,7 @@ fn contract_batches_materialize_each_concrete_demand_product() {
         unreachable!()
     };
     assert!(
-        result.module.as_mir().structures.iter().any(
+        result.module.structures.iter().any(
             |item| item.declaration == layout.declaration && item.arguments == layout.arguments
         )
     );
@@ -226,7 +167,7 @@ fn requests_route_exact_names_only_to_admitted_modules() {
 }
 
 #[test]
-fn retained_methods_specialize_receiver_and_method_binders_independently() {
+fn requested_methods_specialize_receiver_and_method_binders_independently() {
     let checked = checked(include_str!(
         "../../../../tests/fixtures/updates/concrete-method-binders.kgr"
     ));
@@ -253,7 +194,7 @@ fn retained_methods_specialize_receiver_and_method_binders_independently() {
             declaration: method.clone(),
             arguments: vec![receiver_argument.clone(), argument.clone()],
         });
-    let requests = DemandRequests {
+    let delta = LoweringRequests {
         functions: identities.to_vec(),
         ..Default::default()
     };
@@ -262,15 +203,10 @@ fn retained_methods_specialize_receiver_and_method_binders_independently() {
     let options = MirLoweringOptions::default();
     let inputs = ModuleLoweringInputs::new(&input, &options.cancel).unwrap();
     let mut state = ModuleLowering::initialize(module, &inputs, &options).unwrap();
-    let delta = LoweringRequests {
-        products: requests,
-        ..Default::default()
-    };
     state.process(&delta, &inputs, &options).unwrap();
     let lowered = state.finish(&inputs, &options).unwrap();
     let methods = lowered
         .module
-        .as_mir()
         .functions
         .iter()
         .filter(|body| body.instance.declaration == method)
@@ -288,40 +224,4 @@ fn retained_methods_specialize_receiver_and_method_binders_independently() {
         assert_eq!(body.semantic.params[&1], argument);
         assert_eq!(body.semantic.result.as_ref(), Some(&argument));
     }
-}
-
-#[test]
-fn retained_impl_members_follow_semantic_headers_after_reordering() {
-    let before = checked(
-        "struct A {} struct B {} impl A { fn keep<T>(x: T) -> T { x } } impl B { fn other<T>(x: T) -> T { x } }",
-    );
-    let after = checked(
-        "struct A {} struct B {} impl B { fn other<T>(x: T) -> T { x } } impl A { fn keep<T>(x: T) -> T { x } }",
-    );
-    let old = named(&before, "keep");
-    let new = named(&after, "keep");
-    assert_ne!(old.clone(), new.clone());
-    let cancel = CancellationToken::default();
-    let symbols = Symbols::new(inventory(&before).iter(), &cancel).unwrap();
-    let history = Demands {
-        bodies: vec![ConcreteFunctionIdentity {
-            generated: None,
-            declaration: symbols.definition(&old).unwrap(),
-            arguments: vec![Ty::builtin(BuiltinType::I32)],
-        }],
-        ..Default::default()
-    };
-    let imported = import_retained(&history, &inventory(&after), &cancel).unwrap();
-    assert!(
-        matches!(&imported.requirements[0], CallRequirement::Direct(target) if target.declaration == new)
-    );
-    let changed = checked("struct A {} struct B {} impl B { fn keep<T>(x: T) -> T { x } }");
-    // A missing key cannot be rebound to an unrelated impl. The runtime
-    // reports any unsatisfied concrete demand at publication.
-    assert!(
-        import_retained(&history, &inventory(&changed), &cancel)
-            .unwrap()
-            .requirements
-            .is_empty()
-    );
 }

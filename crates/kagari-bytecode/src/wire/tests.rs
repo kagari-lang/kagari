@@ -12,8 +12,8 @@ use crate::{
     artifact::{CompactArtifact, CompactArtifactError},
     program::{
         ConstantOperand, TypedConstant,
-        contract::{BodyRole, Row, nominal},
-        sections::{Demand, Item, Reload, Subject},
+        contract::{BodyRole, nominal},
+        sections::{Item, Reload, Subject},
     },
     verify::{Record, Rule, Site, VerifiedCompactProgram, VerifyError},
     word::{Opcode, decode_at},
@@ -198,7 +198,7 @@ fn optional_records_cannot_change_execution_or_authenticate_each_other() {
     }]);
     program.reload = Some(Reload {
         recipes: vec![],
-        demands: vec![Demand::Body(id)],
+        extra_layouts: vec![Ty::array(Box::new(Ty::builtin(BuiltinType::I32)))],
     });
     let roundtrip = |program| {
         let encoded = encode(&program, &cancel).unwrap();
@@ -213,32 +213,6 @@ fn optional_records_cannot_change_execution_or_authenticate_each_other() {
     assert_eq!(result.reflection, program.reflection);
     assert_eq!(result.reload, program.reload);
     assert_eq!(result.functions[0].access, Visibility::Private);
-    program
-        .reload
-        .as_mut()
-        .unwrap()
-        .demands
-        .push(Demand::Body(id));
-    assert!(
-        roundtrip(program.clone())
-            .program()
-            .program()
-            .reload
-            .is_some()
-    );
-    program
-        .reload
-        .as_mut()
-        .unwrap()
-        .demands
-        .push(Demand::Import(Row::new(program.root, 0)));
-    let damaged = roundtrip(program.clone());
-    assert_eq!(
-        damaged.executable_fingerprint(),
-        original.executable_fingerprint()
-    );
-    assert!(damaged.program().program().reload.is_none());
-    assert_eq!(damaged.program().program().reflection, program.reflection);
     // The optional type is structurally closed but its element has no
     // definition. Both consumers must resolve that edge independently.
     let root = DefinitionId::root(program.modules[0].identity.clone()).unwrap();
@@ -246,8 +220,15 @@ fn optional_records_cannot_change_execution_or_authenticate_each_other() {
     let array = Ty::array(Box::new(Ty::structure(nominal(&phantom, &[]))));
     program.reload = Some(Reload {
         recipes: vec![],
-        demands: vec![Demand::Layout(array.clone())],
+        extra_layouts: vec![array.clone()],
     });
+    let damaged = roundtrip(program.clone());
+    assert_eq!(
+        damaged.executable_fingerprint(),
+        original.executable_fingerprint()
+    );
+    assert!(damaged.program().program().reload.is_none());
+    assert_eq!(damaged.program().program().reflection, program.reflection);
     program.reflection.as_mut().unwrap()[0].subject = Subject::Type(array);
     let missing = roundtrip(program.clone());
     assert_eq!(

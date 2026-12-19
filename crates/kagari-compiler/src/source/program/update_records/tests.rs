@@ -4,7 +4,7 @@ use crate::{
         lower::{
             ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions, optimize_module,
         },
-        program::lower_program_with_demands,
+        program::lower_program,
     },
     tests::{
         common::{compilation, program_ok, source_free_compact},
@@ -27,10 +27,8 @@ use kagari_mir::{
     },
     verify::verify_mir,
 };
-use kagari_runtime::compact::LinkError;
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_stdlib::portable;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -57,27 +55,18 @@ static val CALLBACK: fn() -> i32 = || helper();
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();
-    let inputs = collect(&compilation(&checked), &Default::default()).unwrap();
-    let published = crate::source::program::lower_program_with_demands(
-        &compilation(&checked),
-        &Default::default(),
-        None,
-    )
-    .unwrap();
-    assert_eq!(
-        published.update_evidence().sources.len(),
-        inputs.sources.len()
-    );
+    let published = lower_program(&compilation(&checked), &Default::default()).unwrap();
+    let published = published.update_evidence();
     let owner = checked.root().lowered.source.module_identity();
     let local = |id: &DefinitionId| id.module() == owner;
-    let initializers = inputs
+    let initializers = published
         .initializers
         .iter()
         .filter(|initializer| local(&initializer.declaration))
         .collect::<Vec<_>>();
     assert_eq!(initializers.len(), 2);
-    for source in &inputs.sources {
-        if !inputs
+    for source in &published.sources {
+        if !published
             .initializers
             .iter()
             .any(|initializer| initializer.declaration == source.declaration)
@@ -86,15 +75,14 @@ static val CALLBACK: fn() -> i32 = || helper();
             assert!(source.inputs.is_empty());
             assert!(source.calls.is_empty());
         }
-        assert!(source.bodies.is_empty());
     }
-    let unused = inputs
+    let unused = published
         .sources
         .iter()
         .find(|source| local(&source.declaration) && source.declaration.name().unwrap() == "unused")
         .unwrap();
     assert!(unused.inputs.is_empty());
-    let initializer = inputs
+    let initializer = published
         .sources
         .iter()
         .find(|source| local(&source.declaration) && source.declaration.name().unwrap() == "N")
@@ -109,7 +97,6 @@ static val CALLBACK: fn() -> i32 = || helper();
     assert!(initializer.inputs.iter().any(|input| matches!(input,
         CanonicalOperand::Declaration(id) if id.name().unwrap() == "helper"
     )));
-    let published = published.update_evidence();
     for body in &published.bodies {
         let owners = published
             .sources
@@ -212,12 +199,19 @@ fn lexical_program(text: &str) -> VerifiedMirProgram {
         .check_program(root, &Default::default())
         .unwrap();
 
-    lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap()
+    lower_program(&compilation(&checked), &Default::default()).unwrap()
 }
 
-fn initializer_program(text: &str) -> VerifiedCompactProgram {
+fn initializer_program(text: &str) -> (VerifiedCompactProgram, Vec<ConcreteFunctionIdentity>) {
     let mir = lexical_program(text);
-    source_free_compact(&mir, &Default::default())
+    let children = mir
+        .update_evidence()
+        .bodies
+        .iter()
+        .filter(|body| body.belongs_to_initializer() && body.requirement.origin.generated.is_some())
+        .map(|body| body.requirement.origin.clone())
+        .collect();
+    (source_free_compact(&mir, &Default::default()), children)
 }
 
 #[test]
@@ -233,13 +227,9 @@ static val SIBLINGS: fn() -> i32 = {
 };
 static val ASYNC: fn() -> Future<i32> = async || { (async { helper() }).await };
 "#;
-    let cancel = CancellationToken::default();
-    let previous = portable::installation(Default::default(), &cancel)
-        .unwrap()
-        .into_engine()
-        .link(initializer_program(source), &cancel)
-        .unwrap()
-        .into_shared();
+    let (previous, children) = initializer_program(source);
+    let recipes = &previous.program().reload.as_ref().unwrap().recipes;
+    assert!(!children.is_empty());
     for candidate in [
         source.replace("{ 1 }", "{ 1 + 1 }"),
         format!("\n/* preceding trivia */\n{source}"),
@@ -251,18 +241,15 @@ static val ASYNC: fn() -> Future<i32> = async || { (async { helper() }).await };
             "fn unrelated() -> i32 { val extra = 1 + 2; extra } fn helper()",
         ),
     ] {
-        let candidate = initializer_program(&candidate);
-        previous
-            .prepare_update_with::<LinkError>(&cancel, |_| Ok(candidate))
-            .unwrap();
+        let (candidate, generated) = initializer_program(&candidate);
+        assert_eq!(generated, children);
+        assert_eq!(
+            recipes,
+            &candidate.program().reload.as_ref().unwrap().recipes
+        );
     }
-    let changed = initializer_program(&source.replace("(|| helper())", "(|| helper() + 0)"));
-    assert!(matches!(
-        previous.prepare_update_with::<LinkError>(&cancel, |_| Ok(changed)),
-        Err(LinkError::InitializerEvidence(
-            UpdateError::InitializerChange { .. }
-        ))
-    ));
+    let (changed, _) = initializer_program(&source.replace("(|| helper())", "(|| helper() + 0)"));
+    assert_ne!(recipes, &changed.program().reload.as_ref().unwrap().recipes);
 }
 
 #[test]
@@ -281,13 +268,9 @@ static val SIBLINGS: fn(i32) -> i32 = {
     |value: i32| first(value) + second(value)
 };
 "#;
-    let cancel = CancellationToken::default();
-    let previous = portable::installation(Default::default(), &cancel)
-        .unwrap()
-        .into_engine()
-        .link(initializer_program(source), &cancel)
-        .unwrap()
-        .into_shared();
+    let (previous, children) = initializer_program(source);
+    let recipes = &previous.program().reload.as_ref().unwrap().recipes;
+    assert!(!children.is_empty());
     for candidate in [
         format!("/* preceding trivia */{source}"),
         source.replace("self.value + args[0]", "self.value + args[0] + 1"),
@@ -295,18 +278,15 @@ static val SIBLINGS: fn(i32) -> i32 = {
             .replace("(Number", "( /* π adapter trivia */ Number")
             .replace("value: 3", "value: /* local trivia */ 3"),
     ] {
-        let candidate = initializer_program(&candidate);
-        previous
-            .prepare_update_with::<LinkError>(&cancel, |_| Ok(candidate))
-            .unwrap();
+        let (candidate, generated) = initializer_program(&candidate);
+        assert_eq!(generated, children);
+        assert_eq!(
+            recipes,
+            &candidate.program().reload.as_ref().unwrap().recipes
+        );
     }
-    let changed = initializer_program(&source.replace("value: 3", "value: 4"));
-    assert!(matches!(
-        previous.prepare_update_with::<LinkError>(&cancel, |_| Ok(changed)),
-        Err(LinkError::InitializerEvidence(
-            UpdateError::InitializerChange { .. }
-        ))
-    ));
+    let (changed, _) = initializer_program(&source.replace("value: 3", "value: 4"));
+    assert_ne!(recipes, &changed.program().reload.as_ref().unwrap().recipes);
 }
 
 #[test]
@@ -568,7 +548,6 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
     let body_for = |id: &ConcreteFunctionIdentity| {
         lowered
             .module
-            .as_mir()
             .functions
             .iter()
             .find(|body| &body.instance == id)
@@ -623,7 +602,7 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
     }
 
     let cancel = &options.cancel;
-    let mir = lower_program_with_demands(&input, &options, None).unwrap();
+    let mir = lower_program(&input, &options).unwrap();
 
     let loaded = source_free_compact(&mir, cancel);
     let mut current = loaded
@@ -685,8 +664,8 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
                 )
             })
     };
-    assert!(has_unfolded_sum(lowered.module.as_mir()));
-    let verified = verify_mir(lowered.module.into_module(), &options.cancel).unwrap();
+    assert!(has_unfolded_sum(&lowered.module));
+    let verified = verify_mir(lowered.module, &options.cancel).unwrap();
     let optimized = optimize_module(verified, &options).unwrap();
     assert!(!has_unfolded_sum(&optimized));
 }

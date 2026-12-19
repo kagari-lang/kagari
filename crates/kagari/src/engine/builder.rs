@@ -15,6 +15,8 @@ use crate::{
     module::HostContract,
 };
 use kagari_base::cancellation::CancellationToken;
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use kagari_runtime::compact::LinkError;
 use kagari_runtime::{
     compact::{self, CompactProviders, ConversionLimits},
     native::provider::{AsyncSpawner, BoxFuture, ProviderIndex},
@@ -49,6 +51,15 @@ pub(crate) struct Installation {
     registered_modules: Option<HostContract>,
 }
 
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+#[derive(Default)]
+enum Execution {
+    #[default]
+    Interpreter,
+    Eager,
+    Tiered,
+}
+
 /// Configure one engine. Core and Alloc are always present.
 #[derive(Default)]
 #[must_use]
@@ -60,7 +71,8 @@ pub struct EngineBuilder {
     #[cfg(feature = "source")]
     overflow: OverflowPolicy,
     #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-    jit: bool,
+    execution: Execution,
+    require_patch_support: bool,
     #[cfg(feature = "std-modules")]
     selection: Selection,
     #[cfg(feature = "std-modules")]
@@ -181,10 +193,24 @@ impl EngineBuilder {
         self
     }
 
-    /// Enable native execution for eligible synchronous bodies.
+    /// Reject execution-only programs at installation time.
+    pub fn require_patch_support(mut self) -> Self {
+        self.require_patch_support = true;
+        self
+    }
+
+    /// Compile eligible synchronous bodies eagerly when linking programs.
     #[cfg(all(feature = "jit", not(target_family = "wasm")))]
     pub fn with_jit(mut self) -> Self {
-        self.jit = true;
+        self.execution = Execution::Eager;
+        self
+    }
+
+    /// Interpret cold calls and compile hot synchronous bodies in the background.
+    /// The last execution selection applies to both source and loaded artifacts.
+    #[cfg(all(feature = "jit", not(target_family = "wasm")))]
+    pub fn with_tiered_jit(mut self) -> Self {
+        self.execution = Execution::Tiered;
         self
     }
 
@@ -257,7 +283,11 @@ impl EngineBuilder {
             self.dtos,
             cancel,
         )?;
-        let engine = installed.engine;
+        let engine = if self.require_patch_support {
+            installed.engine.require_patch_support()
+        } else {
+            installed.engine
+        };
         #[cfg(feature = "source")]
         let providers = {
             #[cfg(feature = "std-modules")]
@@ -285,10 +315,10 @@ impl EngineBuilder {
             (providers, None)
         };
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-        let engine = if self.jit {
-            super::with_jit(engine)?
-        } else {
-            engine
+        let engine = match self.execution {
+            Execution::Interpreter => engine,
+            Execution::Eager => super::with_jit(engine)?,
+            Execution::Tiered => super::with_tiered_jit(engine).map_err(LinkError::Jit)?,
         };
         cancel.check()?;
         Ok(Engine(Arc::new(Installation {

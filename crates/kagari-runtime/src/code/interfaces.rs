@@ -187,7 +187,7 @@ impl StagedProgram {
         let TyKind::Trait(interface) = ty.kind() else {
             return false;
         };
-        self.reload.facts.public_view(interface).is_some()
+        self.reload.catalog.public_view(interface).is_some()
     }
 
     pub(crate) fn reflected_interface_method(
@@ -198,7 +198,7 @@ impl StagedProgram {
         let TyKind::Trait(interface) = receiver.kind() else {
             return None;
         };
-        self.reload.facts.public_view(interface)?;
+        self.reload.catalog.public_view(interface)?;
         let slots = &self.reload.interface_slots;
         let source = *slots.views.get(interface)?;
         let mut selected = None;
@@ -208,7 +208,7 @@ impl StagedProgram {
             if !seen.insert(target) {
                 continue;
             }
-            let view = self.reload.facts.view(target)?;
+            let view = self.reload.catalog.view(target)?;
             pending.extend(view.parents.iter().rev());
             if view.access != Visibility::Public {
                 continue;
@@ -245,7 +245,7 @@ impl StagedProgram {
 pub(super) struct InterfaceLink {
     slots: InterfaceSlots,
     prefix: VectorSync<Application>,
-    pending: Vec<Option<Application<PendingTarget>>>,
+    pending: Vec<Application<PendingTarget>>,
     vtables: Vec<Box<[u32]>>,
 }
 
@@ -253,39 +253,20 @@ impl InterfaceLink {
     pub(super) fn new(
         module_facts: &[CompactModule],
         vtable_abis: &[Vec<VerifiedVTableAbi>],
-        previous: Option<&StagedProgram>,
         functions: &WireSlots,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        let mut reservations = Reservations::default();
-        if let Some(base) = previous {
-            let inherited = &base.reload.interface_slots;
-            reservations.inherited = Some(inherited);
-            reservations.slots.views = inherited.views.clone();
-            let count = base.image.interfaces.applications.len();
-            reservations
-                .pending
-                .try_reserve_exact(count)
-                .map_err(|_| LinkError::Allocation("interface applications"))?;
-            reservations.pending.resize_with(count, || None);
-        }
-        let link = Self::prepare(module_facts, vtable_abis, functions, reservations, cancel)?;
-        // A complete successor must cover every inherited application
-        // before its Native adapters are admitted. New slots are dense.
-        if link.slots.applications.size() != link.pending.len() {
-            for (slot, pending) in link.pending.iter().enumerate() {
-                poll(cancel)?;
-                if pending.is_none() {
-                    return Err(LinkError::IncompatibleInterface { slot: slot as u32 });
-                }
-            }
-        }
-        Ok(link)
+        Self::prepare(
+            module_facts,
+            vtable_abis,
+            functions,
+            Reservations::default(),
+            cancel,
+        )
     }
 
     /// P3 cannot replace an installed application. Share both the executable
     /// prefix and its stable lookup keys through the immutable directory roots.
-    #[cfg(any(test, feature = "patch-tests"))]
     pub(super) fn patch(
         module_facts: &[CompactModule],
         vtable_abis: &[Vec<VerifiedVTableAbi>],
@@ -305,7 +286,7 @@ impl InterfaceLink {
         module_facts: &[CompactModule],
         vtable_abis: &[Vec<VerifiedVTableAbi>],
         functions: &WireSlots,
-        mut reservations: Reservations<'_>,
+        mut reservations: Reservations,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         poll(cancel)?;
@@ -364,7 +345,7 @@ impl InterfaceLink {
                 if abi.supplier.is_none()
                     && let Some(index) = (id as usize).checked_sub(prefix.len())
                 {
-                    let app = pending[index].as_mut().expect("reserved table");
+                    let app = &mut pending[index];
                     app.ancestors = map_rows(&abi.ancestors, cancel, |_, &(supplier, row)| {
                         Ok(physical[supplier.index()][row].expect("verified ancestor"))
                     })?;
@@ -426,19 +407,17 @@ impl InterfaceLink {
         &mut self,
         modules: &[CompactModule],
         admissions: &[Box<[NativeAdmission]>],
-        previous: Option<&StagedProgram>,
         cancel: &CancellationToken,
     ) -> Result<InterfaceTables, LinkError> {
         poll(cancel)?;
         let mut applications = mem::take(&mut self.prefix);
         for pending in mem::take(&mut self.pending) {
             poll(cancel)?;
-            let slot = applications.len();
             let Application {
                 view,
                 ancestors,
                 targets,
-            } = pending.expect("reserved interface application");
+            } = pending;
             let targets = map_rows(&targets, cancel, |_, target| match *target {
                 PendingTarget::Script(slot) => {
                     Ok(InterfaceTarget::Script(ClosureTarget::Named(slot)))
@@ -458,12 +437,6 @@ impl InterfaceLink {
                     }
                 }
             })?;
-            if let Some(old) =
-                previous.and_then(|base| base.image.interfaces.applications.get(slot))
-                && (old.view != view || old.ancestors != ancestors || old.targets != targets)
-            {
-                return Err(LinkError::IncompatibleInterface { slot: slot as u32 });
-            }
             applications.push_back_mut(Application {
                 view,
                 ancestors,
@@ -478,17 +451,15 @@ impl InterfaceLink {
     }
 }
 
-// The absolute slot of pending[i] is prefix.len() + i. Complete products start at
-// zero and must fill every inherited slot. A patch starts after the prefix.
+// The absolute slot of pending[i] is prefix.len() + i.
 #[derive(Default)]
-struct Reservations<'a> {
-    inherited: Option<&'a InterfaceSlots>,
+struct Reservations {
     prefix: VectorSync<Application>,
     slots: InterfaceSlots,
-    pending: Vec<Option<Application<PendingTarget>>>,
+    pending: Vec<Application<PendingTarget>>,
 }
 
-impl Reservations<'_> {
+impl Reservations {
     fn view(&mut self, view: &NominalTy) -> Result<(), LinkError> {
         if self.slots.views.contains_key(view) {
             return Ok(());
@@ -519,23 +490,10 @@ impl Reservations<'_> {
             }
             return Err(LinkError::IncompatibleInterface { slot });
         }
-        let slot = match self
-            .inherited
-            .and_then(|slots| slots.applications.get(&key))
-        {
-            Some(&id) => id,
-            None => {
-                let count = first
-                    .checked_add(self.pending.len())
-                    .ok_or(LinkError::InterfaceSlotLimit)?;
-                let id = next_id(count)?;
-                self.pending
-                    .try_reserve(1)
-                    .map_err(|_| LinkError::Allocation("interface applications"))?;
-                self.pending.push(None);
-                id
-            }
-        };
+        let slot = next_id(self.slots.applications.size())?;
+        self.pending
+            .try_reserve(1)
+            .map_err(|_| LinkError::Allocation("interface applications"))?;
         self.slots.applications.insert_mut(key, slot);
         let targets = map_rows(&table.targets, cancel, |_, target| {
             Ok(match *target {
@@ -547,7 +505,7 @@ impl Reservations<'_> {
                 CompactTarget::Native(row) => PendingTarget::Native(row),
             })
         })?;
-        self.pending[slot as usize - first] = Some(Application {
+        self.pending.push(Application {
             view: self.slots.views[&table.view],
             ancestors: Box::default(),
             targets,

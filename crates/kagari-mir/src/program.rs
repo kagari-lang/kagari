@@ -22,9 +22,7 @@ use crate::{
     },
     passes::{OptLevel, PassOptions, optimize},
     program::{
-        construction::UpdateCoverage,
         records::{InterfaceView, MirProgram},
-        updates::planning::PlannedModule,
         visibility::Visibility,
     },
     verify::{
@@ -53,10 +51,7 @@ use kagari_exec::{
     },
     host::external::bindings_match as external_bindings_match,
     layout::LayoutValidationError,
-    updates::{
-        CanonicalInstruction, UpdateError, UpdateEvidence,
-        demands::{Coverage, Publication},
-    },
+    updates::{CanonicalInstruction, UpdateError, UpdateEvidence},
 };
 use kagari_types::{
     arithmetic::OverflowPolicy,
@@ -96,7 +91,6 @@ pub struct ProgramError {
 #[derive(Debug, Clone)]
 pub struct VerifiedMirProgram {
     contents: MirChanges,
-    update_coverage: UpdateCoverage,
 }
 
 /// Locally verified bodies and their symbolic references. Only a linked
@@ -154,17 +148,6 @@ impl MirChanges {
 }
 
 impl VerifiedMirProgram {
-    /// Verified products for the final retained-coverage check.
-    pub fn update_coverage(&self) -> Coverage<'_> {
-        Coverage {
-            publication: Publication::verified(&self.update_evidence),
-            methods: &self.update_coverage.methods,
-            constructions: &self.update_coverage.constructions,
-            layouts: &self.update_coverage.layouts,
-            natives: &self.update_coverage.natives,
-        }
-    }
-
     /// Transfer editable records while discarding program and module verification seals.
     pub fn into_unverified(self, cancel: &CancellationToken) -> Result<MirProgram, UpdateError> {
         let modules = self
@@ -210,7 +193,7 @@ pub fn optimize_program(
 /// Compile source-owned MIR. Capture pre-optimization requirements from the
 /// same owned bodies that will be verified and optimized.
 pub fn compile_program(
-    input: MirProgram<updates::EvidenceInputs, PlannedModule>,
+    input: MirProgram<updates::EvidenceInputs>,
     options: &PassOptions,
     associations: &[(DefinitionId, ConcreteFunctionIdentity)],
     complete: impl FnOnce(&mut updates::Completion<'_>) -> Result<(), UpdateError>,
@@ -224,15 +207,12 @@ pub fn compile_program(
         exports,
         update_evidence,
     } = input;
-    let (modules, plans): (Vec<_>, Vec<_>) =
-        modules.into_iter().map(PlannedModule::into_parts).unzip();
     let evidence_error = |cause| ProgramError {
         module: Box::new(root.clone()),
         kind: update_error(cause),
     };
     let update_evidence = updates::capture_before_optimization(
         &modules,
-        plans,
         update_evidence,
         associations,
         options.level != OptLevel::None,
@@ -796,7 +776,7 @@ fn link_program(
     cancel
         .check()
         .map_err(|_| error(&root, ProgramErrorKind::Cancelled))?;
-    let update_coverage = construction::verify_closed_interfaces(
+    construction::verify_closed_interfaces(
         &modules.iter().map(|module| &**module).collect::<Vec<_>>(),
         cancel,
     )
@@ -938,7 +918,6 @@ fn link_program(
             exports,
             update_evidence,
         },
-        update_coverage,
     })
 }
 

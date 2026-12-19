@@ -10,12 +10,16 @@ use crate::{
     catalog::check,
     program::{
         CompactModule, ModuleRef,
-        contract::{Row, Shape, Static},
+        contract::{Layout, Row, ServiceRole, Shape, Static},
     },
     verify::{Rule, VerifyError},
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_types::ty::{Ty, TyKind};
+use kagari_exec::declarations::native::NativeStorageLayout;
+use kagari_types::{
+    ty::{Ty, TyKind},
+    visibility::Visibility,
+};
 use std::{
     collections::{HashMap, HashSet},
     mem,
@@ -265,8 +269,27 @@ pub(super) fn supplying<'a>(
     Ok(&mut patch.modules[owner.index()].module)
 }
 
+// P4 permits an application, never a registration. Future and Task have
+// intrinsic storage. Buffer needs the installed family and its live binding.
+fn permits_layout(old: &Records, layout: &Layout, has_buffer: bool) -> bool {
+    let Shape::Service { role, .. } = &layout.shape else {
+        return true;
+    };
+    if layout.access != Visibility::Public {
+        return false;
+    }
+    match layout.native_storage() {
+        Some(NativeStorageLayout::Future | NativeStorageLayout::Task) => true,
+        Some(NativeStorageLayout::Opaque) if *role == ServiceRole::Storage && has_buffer => layout
+            .declaration()
+            .is_some_and(|id| old.has_declaration(id)),
+        _ => false,
+    }
+}
+
 pub(super) fn types(
     base: &Directory,
+    has_buffer: bool,
     patch: &mut Patch,
     owners: &mut Owners,
     facts: &mut Operands,
@@ -279,15 +302,16 @@ pub(super) fn types(
         for layout in &part.module.layouts {
             check(cancel)?;
             Rule::Update.require(
-                old.layout(&layout.ty()).is_none()
-                    && !matches!(layout.shape, Shape::Service { .. }),
+                old.layout(&layout.ty()).is_none() && permits_layout(old, layout, has_buffer),
                 "installed layout or new service",
             )?;
         }
         for view in &part.module.interfaces {
             check(cancel)?;
             Rule::Update.require(
-                old.view(&view.interface).is_none() && old.has_trait(&view.interface.declaration),
+                old.view(&view.interface).is_none()
+                    && (old.has_trait(&view.interface.declaration)
+                        || facts.approved_views.contains(&view.interface)),
                 "installed view or new interface",
             )?;
         }

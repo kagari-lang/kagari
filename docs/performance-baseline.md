@@ -218,7 +218,7 @@ ms separately.
 | Host | 67.6 (65–85) → 75.1 (70.9–82.1) | 1.97 → 1.97 | 0.588 (0.528–0.615) → 0.71 (0.653–0.867) | 0.391 (0.335–0.46) → 0.541 (0.439–0.628) | 0.385 (0.372–0.404) → 0.509 (0.492–0.597) |
 
 Use `load_bytes` → `load` with explicit dependencies. After the call batch repeat construction, then load again on
-the original engine. Stage already-read bytes via `prepare_update`, publish and call the same handle and actor.
+the original engine. This historical control staged a full replacement and reused the same handle and actor. Live updates now use [patches](spec/bytecode/patches.md).
 Diamond returned 44 and the rest 43. Host failed to link without `bonus` and application packing rejected the custom
 service.
 
@@ -1368,9 +1368,9 @@ a separate bootstrap. Keep a lagging subscriber through publication
 and adoption. No contention benchmark, asynchronous compiler or cache.
 
 Time check_file_replacement, CheckedCompilation::from_program,
-lower_program_with_demands (including optimization and MIR verification),
-emit_with_level, VerifiedCompactProgram::new, then prepare_update_with
-remainder including snapshot capture. The caller drops MIR inside emit.
+historical full lowering (including optimization and MIR verification),
+emission, verification and the remaining whole-product staging time,
+including snapshot capture. The caller drops MIR inside emit.
 Link includes any JIT. Stage is the median of sums. Exclude initial
 binding, generating source, observer runs and checked snapshot destruction.
 Adopt is the first trivial call minus the median of 15 subsequent pings,

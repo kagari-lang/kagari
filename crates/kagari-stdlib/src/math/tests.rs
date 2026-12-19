@@ -5,7 +5,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_compiler::{
     bytecode::compact_emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 use kagari_runtime::{
     compact::{Program, Runtime},
@@ -44,7 +44,7 @@ fn numerical_program(cancel: &CancellationToken) -> Program {
     let input =
         CheckedCompilation::from_program_with_provider_evidence(&checked, &evidence, cancel)
             .unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     let program =
         VerifiedCompactProgram::new(compact_emit::emit(&mir, cancel).unwrap(), cancel).unwrap();
     portable::installation(Default::default(), cancel)

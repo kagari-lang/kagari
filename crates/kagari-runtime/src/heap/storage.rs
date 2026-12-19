@@ -611,12 +611,9 @@ impl GcPtr {
     // Keep the discovery check inside the edge walk.
     #[inline(always)]
     pub(super) unsafe fn mark(self, callables: &mut CallableTable) -> bool {
-        // SAFETY: the initialized header is live. Immortal strings may be
-        // shared by multiple heaps, so do not form an exclusive reference to one.
+        // SAFETY: the caller already handled shared immutable leaves.
         let header = unsafe { &*self.0.as_ptr() };
-        if header.gc_color & GC_IMMORTAL != 0 {
-            return false;
-        }
+        debug_assert_eq!(header.gc_color & GC_IMMORTAL, 0);
         if header.gc_color & GC_LARGE != 0 {
             // SAFETY: individually owned objects keep the mark in their header.
             let header = unsafe { &mut *self.0.as_ptr() };
@@ -896,7 +893,6 @@ impl GcPtr {
     }
 
     /// Requires a live initialized object at a safepoint.
-    #[cfg(feature = "gc-stress")]
     pub(super) unsafe fn is_immortal(self) -> bool {
         // SAFETY: the caller guarantees the header is readable until sweep.
         unsafe { (*self.0.as_ptr()).gc_color & GC_IMMORTAL != 0 }

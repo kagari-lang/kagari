@@ -1,15 +1,7 @@
 //! Persistent state, fixed recipes and current helper calls through the source embedding API.
-//! Run: cargo run -p kagari --example persistent_static --no-default-features --features stdlib
+//! Run: cargo run -p kagari --example persistent_static --no-default-features --features source
 
-use kagari::engine::{
-    core_engine,
-    source::{SourceSession, prepare},
-};
-use kagari_base::cancellation::CancellationToken;
-use kagari_runtime::compact::{Runtime, SharedProgram};
-use kagari_source::source::SourceFile;
-
-const URI: &str = "persistent-static.kgr";
+use kagari::{Engine, Executable, Runtime, SharedProgram, advanced::CancellationToken};
 
 const V1: &str = r#"
 struct Box { var value: i32 }
@@ -41,12 +33,9 @@ fn call(actor: &mut Runtime, program: &SharedProgram, entry: &str) -> i32 {
 
 fn main() {
     let cancel = CancellationToken::default();
-    let session = SourceSession::core(None, &cancel).unwrap();
-    let engine = core_engine(&cancel).unwrap();
-    let first = session.compile_source(SourceFile::new(URI, V1)).unwrap();
-    let verified = prepare(&first, &Default::default()).unwrap();
-    let program = engine.link(verified, &cancel).unwrap().into_shared();
-    let mut runtime = program.runtime(Default::default());
+    let engine = Engine::builder().require_patch_support().build().unwrap();
+    let program = engine.compile(V1).unwrap().into_shared();
+    let mut runtime = program.actor();
     let retained_current_code = program.bind::<(), i32>("current_code").unwrap();
 
     assert_eq!(call(&mut runtime, &program, "next"), 1);
@@ -65,13 +54,7 @@ fn main() {
     // Keep every static declaration and direct initializer expression unchanged.
     // Ordinary helper bodies may change, including helpers called by cold recipes.
     let v2 = V1.replace("fn version() -> i32 { 10 }", "fn version() -> i32 { 20 }");
-    let second = session
-        .check_file_replacement(&first, URI.into(), v2, &cancel)
-        .unwrap();
-    let update = session
-        .prepare_update(&program, &second, &Default::default())
-        .unwrap();
-    program.publish(update).unwrap();
+    program.reload_source_with_cancel(&v2, &cancel).unwrap();
 
     // Reload neither resets COUNT nor replaces BOX. A val binding still permits
     // mutation of the object's var field; old and new code share the same object.
@@ -106,9 +89,8 @@ fn main() {
     println!("First read of untouched LATE after reload: {late} (V1 recipe, V2 helper)");
 
     // A separate runtime installs new cells rather than reusing this installation.
-    let verified = prepare(&second, &Default::default()).unwrap();
-    let fresh = engine.link(verified, &cancel).unwrap().into_shared();
-    let mut fresh_runtime = fresh.runtime(Default::default());
+    let fresh = engine.compile(&v2).unwrap().into_shared();
+    let mut fresh_runtime = fresh.actor();
     let installed = (
         call(&mut fresh_runtime, &fresh, "next"),
         call(&mut fresh_runtime, &fresh, "object"),

@@ -1,3 +1,4 @@
+use crate::code::tests::patch;
 use crate::{compact::jit::BackendCounts, vm::FaultOrigin};
 use std::sync::Arc;
 
@@ -5,8 +6,7 @@ use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 
 use super::{
     Argument, CallFrame, CancellationToken, Execution, Fault, GcHeap, Opcode, RuntimeLimits,
-    Scratch, StagedProgram, Value, Vm, assert_idle, compile_as, compile_draft, entry_bytes,
-    function,
+    Scratch, StagedProgram, Value, Vm, assert_idle, compile_as, entry_bytes, function,
 };
 
 const SOURCE: &str = include_str!("../../../../kagari-compiler/tests/fixtures/compact-tail.kgr");
@@ -130,15 +130,13 @@ fn a_retained_body_calls_the_current_self_target_without_replacing_itself() {
     let product = compile_as(URI, SOURCE);
     let (_, rotate) = function(&product, "rotate");
     let old = StagedProgram::link(product, &cancel).unwrap();
-    let current = old
-        .prepare_successor(&cancel, |_| {
-            Ok(compile_draft(
-                URI,
-                &SOURCE.replace("left - right", "right - left"),
-                &cancel,
-            ))
-        })
-        .unwrap();
+    let current = patch::edit(
+        &old,
+        URI,
+        SOURCE,
+        &SOURCE.replace("left - right", "right - left"),
+        &cancel,
+    );
     let slot = old.function_ref(&rotate).unwrap();
     let mut vm = Vm::dedicated(current.image.clone(), RuntimeLimits::default());
     let args = [3, 30, 7].map(Argument::Scalar);

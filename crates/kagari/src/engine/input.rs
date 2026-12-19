@@ -13,7 +13,7 @@ use std::{
 };
 
 /// One borrowed root plus a complete, unordered set of dependency package bytes.
-/// Loading, staging and reloading borrow this selection only for that operation.
+/// The loader borrows this selection only for initial installation.
 /// An application must supply its own graph and rejects additional dependencies.
 ///
 /// ```no_run
@@ -81,12 +81,6 @@ impl<'a> ArtifactInput<'a> {
             }
         };
         Ok(verify_executable(&bytes, self.dependencies, cancel)?)
-    }
-}
-
-impl<'a, T: AsRef<[u8]> + ?Sized> From<&'a T> for ArtifactInput<'a> {
-    fn from(bytes: &'a T) -> Self {
-        Self::bytes(bytes.as_ref())
     }
 }
 

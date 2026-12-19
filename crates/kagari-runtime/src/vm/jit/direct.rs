@@ -239,7 +239,7 @@ mod tests {
     use super::{JitTrap, ScalarBank, ScalarWindow, finish, publish_scalars};
     use crate::{
         code::tests::{
-            calling_product, i32_constant, projection::link_projected, verify, wire_draft,
+            calling_product, i32_constant, patch, projection::link_projected, verify, wire_draft,
         },
         vm::{
             Fault, RuntimeLimits, Vm,
@@ -257,9 +257,8 @@ mod tests {
         let mut next = calling_product(i32_constant(1), true);
         let helper = next.functions[0].identity.clone();
         next.functions[0].words[4] = encode(Opcode::Trap, Operands::None).unwrap().as_words()[0];
-        let next = first
-            .prepare_successor(&cancel, |_| Ok(wire_draft(next)))
-            .unwrap();
+        let draft = patch::bodies(&first, wire_draft(next));
+        let next = patch::prepare(&first, &draft, &cancel).unwrap();
         assert_eq!(next.function_ref(&helper).unwrap().index(), 1);
         let entry = next.image.entry().unwrap();
         let mut vm = Vm::dedicated(next.image, RuntimeLimits::default());

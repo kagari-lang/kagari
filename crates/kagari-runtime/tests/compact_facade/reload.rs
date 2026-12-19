@@ -1,10 +1,67 @@
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_bytecode::{
+    patch::{Authority, Patch},
+    program::contract::Row,
+};
+use kagari_compiler::{
+    bytecode::compact_emit::emit_patch,
+    source::{admission::CheckedCompilation, program::lower_changes},
+};
+use kagari_exec::ids::FunctionRef;
 use kagari_runtime::compact::{
-    BindError, CompactProviders, DriveStatus, Program, Runtime, RuntimeLimits,
+    BindError, CompactProviders, DriveStatus, Program, Runtime, RuntimeLimits, SharedProgram,
+    Update,
 };
 use kagari_source::source::SourceFile;
 
-use crate::compact_fixture::{compile_fixture, stripped_product};
+use crate::compact_fixture::{compile_fixture, fixture_view, foundation, stripped_product};
+
+// The checked producer can specialize installed Buffer operations. It does
+// not authorize new tables or lexical access for these fixtures.
+struct Producer<'a>(&'a CheckedCompilation<'a>);
+
+impl Authority for Producer<'_> {
+    fn writable(&self, owner: &ModuleIdentity) -> bool {
+        self.0.module(owner).is_some()
+    }
+
+    fn relationship(&self, _: &Patch, _: Row) -> bool {
+        false
+    }
+
+    fn lexical(&self, _: &Patch, _: Row, _: &[FunctionRef]) -> bool {
+        false
+    }
+}
+
+pub(super) fn change(
+    program: &SharedProgram,
+    before: SourceFile,
+    after: SourceFile,
+    cancel: &CancellationToken,
+    inspect: impl FnOnce(&Patch),
+) -> Update {
+    let base = program.patch_base();
+    let directory = base.directory().unwrap();
+    let root = before.id();
+    let previous = fixture_view(before, |m| foundation(m, &[]), cancel)
+        .check_program(root, cancel)
+        .unwrap();
+    let baseline = CheckedCompilation::from_program(&previous, cancel)
+        .unwrap()
+        .baseline(cancel)
+        .unwrap();
+    let root = after.id();
+    let (checked, changes) = fixture_view(after, |m| foundation(m, &[]), cancel)
+        .check_update(root, &previous, cancel)
+        .unwrap();
+    let input = CheckedCompilation::for_changes(&checked, &baseline, &changes, cancel).unwrap();
+    let options = Default::default();
+    let mir = lower_changes(&input, &options, directory, &changes).unwrap();
+    let patch = emit_patch(&mir, directory, options.optimization.level, cancel).unwrap();
+    inspect(&patch);
+    base.prepare(patch, &Producer(&input), cancel).unwrap()
+}
 
 const URI: &str = "compact-kernel-async-control.kgr";
 const SOURCE: &str = include_str!("../fixtures/compact-kernel-async-control.kgr");
@@ -39,16 +96,6 @@ fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
         .unwrap();
     assert!(queued.outcome().is_none());
 
-    let different_lineage = link().into_shared();
-    let foreign = different_lineage
-        .prepare_update(draft.clone(), &cancel)
-        .unwrap();
-    assert_eq!(
-        shared.publish(foreign).unwrap_err().code(),
-        "KG_RUNTIME_STALE_HANDLE"
-    );
-    let stale = shared.prepare_update(draft, &cancel).unwrap();
-
     let next = SOURCE
         .replace("tail_add(3, subtotal) + 2", "tail_add(3, subtotal) + 20")
         .replace(
@@ -56,9 +103,24 @@ fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
             "subchain(start, limit) + 2000",
         )
         .replace("seed + 1", "seed + 10");
-    let next = compile_fixture(SourceFile::new(URI, next), None, &[], &cancel);
+    let prepare = |program: &SharedProgram| {
+        change(
+            program,
+            SourceFile::new(URI, SOURCE),
+            SourceFile::new(URI, &next),
+            &cancel,
+            |_| {},
+        )
+    };
+    let foreign = prepare(&link().into_shared());
+    assert_eq!(
+        shared.publish(foreign).unwrap_err().code(),
+        "KG_RUNTIME_STALE_HANDLE"
+    );
+    let stale = prepare(&shared);
+
     // One 24-byte Compact frame and this scalar-only caller's entire outgoing area.
-    let caller = next
+    let caller = draft
         .functions
         .iter()
         .find(|body| body.identity.declaration.name() == Some("wide_caller"))
@@ -73,7 +135,7 @@ fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
         small.root_string("limited", &cancel),
         Err(error) if error.code() == "KG_RUNTIME_RESOURCE_LIMIT_EXCEEDED"
     ));
-    let update = shared.prepare_update(next, &cancel).unwrap();
+    let update = prepare(&shared);
     shared.publish(update).unwrap();
     assert_eq!(
         shared.publish(stale).unwrap_err().code(),

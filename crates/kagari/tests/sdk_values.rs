@@ -8,6 +8,9 @@ mod automation;
 #[path = "sdk_values/game.rs"]
 mod game;
 #[cfg(feature = "derive")]
+#[path = "support/patch.rs"]
+mod patch;
+#[cfg(feature = "derive")]
 #[path = "sdk_values/purchase.rs"]
 mod purchase;
 #[cfg(all(feature = "derive", feature = "std-collections"))]

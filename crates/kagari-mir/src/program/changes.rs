@@ -5,7 +5,7 @@ use crate::{
     passes::{PassOptions, optimize_with},
     program::{
         MirChanges, ProgramError, ProgramErrorKind, ProgramFunctionRef, records::MirProgram,
-        updates::planning::PlannedModule,
+        updates::edges::patch_selections,
     },
     verify::verify_local,
 };
@@ -18,7 +18,7 @@ impl MirChanges {
     /// afterwards. Cells without supplied initializer code are imports, even
     /// when their declaring module is the one being patched.
     pub fn compile(
-        input: MirProgram<UpdateEvidence, PlannedModule>,
+        mut input: MirProgram<UpdateEvidence>,
         options: &PassOptions,
         cancel: &CancellationToken,
     ) -> Result<Self, ProgramError> {
@@ -30,8 +30,7 @@ impl MirChanges {
             .collect();
         let mut modules = Vec::new();
         let mut bindings = HashMap::new();
-        for (index, plan) in input.modules.into_iter().enumerate() {
-            let module = plan.into_module();
+        for (index, module) in input.modules.into_iter().enumerate() {
             let identity = module.identity.clone();
             let error = |kind| ProgramError {
                 module: Box::new(identity.clone()),
@@ -41,7 +40,10 @@ impl MirChanges {
                 verify_local(module, cancel, Some(&supplied)).map(|checked| checked.seal())
             };
             let module = verify(module, cancel)
-                .and_then(|module| optimize_with(module, input.overflow, options, cancel, verify))
+                .map_err(|cause| error(ProgramErrorKind::Verification(cause)))?;
+            patch_selections(&module, &mut input.update_evidence.selections, cancel)
+                .map_err(|cause| error(ProgramErrorKind::Updates(cause)))?;
+            let module = optimize_with(module, input.overflow, options, cancel, verify)
                 .map_err(|cause| error(ProgramErrorKind::Verification(cause)))?
                 .module;
             for body in &module.functions {

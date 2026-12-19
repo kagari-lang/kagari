@@ -3,7 +3,7 @@ use std::{collections::HashSet, ptr, sync::Arc};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::jit::project,
-    patch::{Directory, Function, Part, Patch},
+    patch::{Function, Part, Patch},
     program::contract::BodyRole,
     verify::VerifiedCompactProgram,
 };
@@ -17,7 +17,6 @@ use kagari_exec::{
     native_bundle::UpdateMode,
 };
 
-#[cfg(feature = "patch-tests")]
 use crate::compact::patch::Error;
 use crate::{
     code::{Bindings, LinkError, StagedProgram, aot::AotAdmissionError, patch::Binary},
@@ -196,17 +195,7 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
         "return must not poll cancellation"
     );
 
-    assert!(matches!(
-        program.prepare_update(compile_draft(URI, AFTER, &cancel), &cancel),
-        Err(LinkError::RequiredAotUpdate)
-    ));
-    assert!(matches!(
-        program.prepare_update_with::<LinkError>(&cancel, |_| panic!(
-            "required AOT cannot stage a raw successor"
-        )),
-        Err(LinkError::RequiredAotUpdate)
-    ));
-    #[cfg(feature = "patch-tests")]
+    assert!(program.patch_predecessor().is_none());
     assert!(matches!(
         program
             .patch_base()
@@ -241,16 +230,7 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
         unsafe { Engine::default().link_aot(verified, native, UpdateMode::Static, false, &cancel) }
             .unwrap()
             .into_shared();
-    assert!(matches!(
-        program
-            .prepare_update_with::<LinkError>(&cancel, |_| panic!("static update acquired input")),
-        Err(LinkError::StaticAotUpdate)
-    ));
-    assert!(matches!(
-        program.prepare_update(compile_draft(URI, AFTER, &cancel), &cancel),
-        Err(LinkError::StaticAotUpdate)
-    ));
-    #[cfg(feature = "patch-tests")]
+    assert!(program.patch_predecessor().is_none());
     assert!(matches!(
         program
             .patch_base()
@@ -296,7 +276,6 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
 fn aot_fallback_patch_keeps_the_retained_closure_calling_the_current_slot() {
     let cancel = CancellationToken::default();
     let product = product(&cancel);
-    let directory = Directory::new(&product, &cancel).unwrap().unwrap();
     let owner = Arc::new(StaticCode);
     let retired = Arc::downgrade(&owner);
     let native = image(&product, owner, false);
@@ -308,8 +287,7 @@ fn aot_fallback_patch_keeps_the_retained_closure_calling_the_current_slot() {
         Bindings::default(),
         &cancel,
     )
-    .unwrap()
-    .with_directory(directory);
+    .unwrap();
     let [make, invoke, other] =
         ["make", "invoke", "other"].map(|name| base.bind_export(name).unwrap());
     let publication = Arc::new(SharedProgram::new(base));

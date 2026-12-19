@@ -9,11 +9,10 @@ use std::{
 };
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::program::CompactProgram;
 #[cfg(test)]
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
-use crate::code::{LinkError, NamedEntry, ProgramImage, StagedProgram};
+use crate::code::{NamedEntry, ProgramImage, StagedProgram};
 
 use super::Fault;
 
@@ -61,15 +60,6 @@ impl SharedProgram {
     pub(crate) fn bind_export(&self, path: &str) -> Option<(NamedEntry, Arc<ProgramImage>)> {
         let current = self.lock();
         Some((current.bind_export(path)?, Arc::clone(&current.image)))
-    }
-
-    /// Take both halves of the exact base before calling out to the builder.
-    pub(crate) fn prepare(
-        &self,
-        cancel: &CancellationToken,
-        build: impl FnOnce(&ProgramImage) -> Result<CompactProgram, LinkError>,
-    ) -> Result<StagedProgram, LinkError> {
-        self.committed().prepare_successor(cancel, build)
     }
 
     #[cfg(test)]
@@ -134,6 +124,7 @@ mod tests {
     };
 
     use super::SharedProgram;
+    use crate::code::tests::patch;
 
     const SOURCE: &str = include_str!("../../tests/fixtures/compact-kernel-static-reload.kgr");
     const URI: &str = "compact-kernel-static-reload.kgr";
@@ -179,7 +170,7 @@ mod tests {
             .unwrap()
             .identity
             .clone();
-        let b = shared.prepare(&cancel, |_| Ok(draft)).unwrap();
+        let b = patch::edit(&shared.committed(), URI, initial, SOURCE, &cancel);
         let b = {
             let image = Arc::clone(&b.image);
             shared.publish(b).unwrap();
@@ -210,9 +201,7 @@ mod tests {
             "{}\nstatic val LATER: i32 = 7;\npub fn later() -> i32 {{ LATER }}\n",
             SOURCE.replace("    10", "    30")
         );
-        let c = shared
-            .prepare(&cancel, |_| Ok(authored(URI, &source, &cancel)))
-            .unwrap();
+        let c = patch::edit(&shared.committed(), URI, SOURCE, &source, &cancel);
         thread::scope(|scope| {
             scope.spawn(|| shared.publish(c)).join().unwrap().unwrap();
         });

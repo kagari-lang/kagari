@@ -502,8 +502,12 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
     );
     let verified = verify_program(program.clone(), &Default::default()).unwrap();
     assert_eq!(
-        verified.update_coverage().constructions,
-        &[table_application]
+        verified
+            .modules()
+            .iter()
+            .flat_map(|module| &module.interface_instances)
+            .collect::<Vec<_>>(),
+        &[&table_application]
     );
     let mut detached = program.clone();
     detached.update_evidence.publication.sources[0]

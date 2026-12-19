@@ -1,16 +1,12 @@
 //! Public names resolve to exact closed applications. Alias cycles consume one
-//! path segment per step. Publication compares pairs of namespaces only once.
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+//! path segment per step.
+use std::{collections::HashMap, sync::Arc};
 
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, PackageId},
-};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
-    evidence::{Cell, Import, Target, code::Comparison},
+    evidence::Target,
     program::{
-        CompactProgram, CompactTarget, TypedConstant,
+        CompactProgram, CompactTarget,
         contract::{BodyRole, ExportTarget},
         sections::Subject,
     },
@@ -23,11 +19,10 @@ use kagari_exec::{
 use kagari_types::{callable::Signature, ty::Ty, visibility::Visibility};
 use rpds::{HashTrieMapSync, RedBlackTreeMapSync};
 
-use crate::code::{LinkError, demand, poll, reflection::FunctionMetadata};
+use crate::code::{LinkError, poll, reflection::FunctionMetadata};
 
 #[derive(Debug, Clone, Default)]
 pub(in crate::code) struct Exports {
-    entry: Option<Arc<Function>>,
     names: HashTrieMapSync<ModuleIdentity, Namespace>,
     members: HashTrieMapSync<(Ty, String, Vec<Ty>), Member>,
     labels: HashTrieMapSync<ConcreteFunctionIdentity, Labels>,
@@ -47,7 +42,6 @@ struct Labels {
 
 #[derive(Debug, Clone, Default)]
 struct Namespace {
-    realization_of: Option<PackageId>,
     reachable: bool,
     modules: RedBlackTreeMapSync<String, ModuleIdentity>,
     types: HashTrieMapSync<String, RedBlackTreeMapSync<Vec<Ty>, Ty>>,
@@ -57,28 +51,7 @@ struct Namespace {
 #[derive(Debug)]
 enum Value {
     Function(Arc<Function>),
-    Native(Import),
-    Constant(Arc<TypedConstant>),
-    Static(Cell),
-}
-
-impl Value {
-    fn compatible<'a>(
-        &'a self,
-        candidate: &'a Value,
-        comparison: &mut Comparison<'a>,
-        cancel: &CancellationToken,
-    ) -> Result<bool, LinkError> {
-        Ok(match (self, candidate) {
-            (Self::Function(old), Self::Function(new)) => old.signature == new.signature,
-            (Self::Native(a), Self::Native(b)) => a == b,
-            (Self::Constant(a), Self::Constant(b)) => {
-                comparison.literal(a, b, cancel).map_err(demand::error)?
-            }
-            (Self::Static(a), Self::Static(b)) => a == b,
-            _ => false,
-        })
-    }
+    Other,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -88,21 +61,11 @@ pub(in crate::code) struct Member {
 }
 
 impl Exports {
-    pub(super) fn capture(
+    pub(in crate::code) fn capture(
         program: &CompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        let entry = program.entry.map(|id| {
-            let body = &program.functions[id.index()];
-            Arc::new(Function {
-                identity: body.identity.clone(),
-                signature: body.signature.clone(),
-            })
-        });
-        let mut result = Self {
-            entry,
-            ..Self::default()
-        };
+        let mut result = Self::default();
         result.extend(
             program,
             &program.modules[program.root.index()].identity,
@@ -131,7 +94,6 @@ impl Exports {
         };
         self.describe(program, cancel)?;
         let mut functions = HashMap::new();
-        let mut constants = HashMap::new();
         let mut pending = Vec::new();
         for module in &program.modules {
             poll(cancel)?;
@@ -142,10 +104,7 @@ impl Exports {
                 .names
                 .get(&module.identity)
                 .cloned()
-                .unwrap_or_else(|| Namespace {
-                    realization_of: module.realization_of.clone(),
-                    ..Namespace::default()
-                });
+                .unwrap_or_default();
             for export in &module.exports {
                 poll(cancel)?;
                 let name = &export.name;
@@ -177,20 +136,12 @@ impl Exports {
                     }
                     ExportTarget::Native(row) => {
                         let key = program.import(*row).ok_or(LinkError::IncompatibleExports)?;
-                        (key.instance.arguments.clone(), Value::Native(key))
+                        (key.instance.arguments.clone(), Value::Other)
                     }
-                    ExportTarget::Constant(row) => {
-                        let value = constants.entry(*row).or_insert_with(|| {
-                            Arc::new(
-                                program.modules[row.owner.index()].constants[row.index as usize]
-                                    .clone(),
-                            )
-                        });
-                        (vec![], Value::Constant(Arc::clone(value)))
-                    }
+                    ExportTarget::Constant(_) => (vec![], Value::Other),
                     ExportTarget::Static(row) => {
                         let item = &program.modules[row.owner.index()].statics[row.index as usize];
-                        (item.arguments.clone(), Value::Static(item.into()))
+                        (item.arguments.clone(), Value::Other)
                     }
                     ExportTarget::Member {
                         receiver,
@@ -288,20 +239,6 @@ impl Exports {
                 .insert_mut(program.functions[id.index()].identity.clone(), labels);
         }
         Ok(())
-    }
-
-    pub(in crate::code) fn bindings(&self) -> impl Iterator<Item = ConcreteFunctionIdentity> + '_ {
-        self.entry.iter().map(|item| item.identity.clone()).chain(
-            self.names
-                .values()
-                .flat_map(|ns| ns.values.values())
-                .filter_map(|values| {
-                    let Value::Function(function) = values.get(&[] as &[Ty])? else {
-                        return None;
-                    };
-                    Some(function.identity.clone())
-                }),
-        )
     }
 
     pub(in crate::code) fn member(
@@ -402,98 +339,6 @@ impl Exports {
                     .any(|items| items.values().any(|value| value == ty))
         })
     }
-
-    pub(super) fn check(&self, old: &Self, cancel: &CancellationToken) -> Result<(), LinkError> {
-        let error = || LinkError::IncompatibleExports;
-        if old.entry.is_some() && old.entry != self.entry {
-            return Err(error());
-        }
-        for (key, item) in &old.members {
-            poll(cancel)?;
-            let next = self.members.get(key).ok_or_else(error)?;
-            let equal = match (&item.target, &next.target) {
-                (Target::Native(a), Target::Native(b)) => a.instance == b.instance,
-                _ => item.target == next.target,
-            };
-            if !equal || item.has_receiver != next.has_receiver {
-                return Err(error());
-            }
-        }
-        let mut walk = Walk {
-            seen: HashSet::new(),
-            pending: Vec::new(),
-            cancel,
-        };
-        let mut expansion = None;
-        let mut comparison = Comparison::default();
-        for (id, namespace) in &old.names {
-            let Some(current) = self.names.get(id) else {
-                return Err(LinkError::MissingModule(id.clone()));
-            };
-            if namespace.realization_of != current.realization_of {
-                return Err(LinkError::MissingModule(id.clone()));
-            }
-            if namespace.reachable && !current.reachable {
-                return Err(error());
-            }
-            walk.enqueue(id, id)?;
-        }
-        while let Some((left, right)) = walk.pending.pop() {
-            let a = &old.names[left];
-            let b = self.names.get(right).ok_or_else(error)?;
-            if left != right {
-                let remaining = match expansion.as_mut() {
-                    Some(remaining) => remaining,
-                    None => expansion.insert(old.comparison_allowance(self, cancel)?),
-                };
-                *remaining = remaining
-                    .checked_sub(a.comparison_rows())
-                    .ok_or(LinkError::NamespaceComparisonExpansion)?;
-            }
-            for (name, items) in &a.values {
-                let candidates = b.values.get(name).ok_or_else(error)?;
-                for (args, old) in items {
-                    poll(cancel)?;
-                    if !old.compatible(
-                        candidates.get(args).ok_or_else(error)?,
-                        &mut comparison,
-                        cancel,
-                    )? {
-                        return Err(error());
-                    }
-                }
-            }
-            for (name, items) in &a.types {
-                let candidates = b.types.get(name).ok_or_else(error)?;
-                for (args, old) in items {
-                    poll(cancel)?;
-                    if candidates.get(args) != Some(old) {
-                        return Err(error());
-                    }
-                }
-            }
-            for (name, left) in &a.modules {
-                walk.enqueue(left, b.modules.get(name).ok_or_else(error)?)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn comparison_allowance(
-        &self,
-        candidate: &Self,
-        cancel: &CancellationToken,
-    ) -> Result<usize, LinkError> {
-        // Canonical pairs already take linear work. An unchanged-size graph can
-        // induce a Cartesian product after alias retargeting. Allow each stored
-        // row one additional comparison per supported public path component.
-        let mut rows = 0usize;
-        for namespace in self.names.values().chain(candidate.names.values()) {
-            poll(cancel)?;
-            rows = rows.saturating_add(namespace.comparison_rows());
-        }
-        Ok(rows.saturating_mul(MAX_IDENTITY_PATH_SEGMENTS))
-    }
 }
 
 fn enqueue(pending: &mut Vec<ModuleIdentity>, id: &ModuleIdentity) -> Result<(), LinkError> {
@@ -520,14 +365,6 @@ fn insert<T>(
 }
 
 impl Namespace {
-    fn comparison_rows(&self) -> usize {
-        self.values
-            .values()
-            .map(RedBlackTreeMapSync::size)
-            .chain(self.types.values().map(RedBlackTreeMapSync::size))
-            .fold(self.modules.size().saturating_add(1), usize::saturating_add)
-    }
-
     fn missing(&self, name: &str) -> PublicPathError {
         if self.modules.contains_key(name)
             || self.types.contains_key(name)
@@ -540,37 +377,11 @@ impl Namespace {
     }
 }
 
-struct Walk<'a> {
-    seen: HashSet<(&'a ModuleIdentity, &'a ModuleIdentity)>,
-    pending: Vec<(&'a ModuleIdentity, &'a ModuleIdentity)>,
-    cancel: &'a CancellationToken,
-}
-
-impl<'a> Walk<'a> {
-    fn enqueue(
-        &mut self,
-        left: &'a ModuleIdentity,
-        right: &'a ModuleIdentity,
-    ) -> Result<(), LinkError> {
-        poll(self.cancel)?;
-        self.seen
-            .try_reserve(1)
-            .map_err(|_| LinkError::Allocation("namespace pairs"))?;
-        if self.seen.insert((left, right)) {
-            self.pending
-                .try_reserve(1)
-                .map_err(|_| LinkError::Allocation("namespace worklist"))?;
-            self.pending.push((left, right));
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::code::{
-        SlotPlan, StagedProgram,
+        StagedProgram,
         tests::{add_body, emit, empty_product, verify},
     };
     use kagari_bytecode::{
@@ -637,12 +448,10 @@ mod tests {
             }])
         };
         program.reflection = labels("old");
-        let slots = SlotPlan::new(&program, None, &cancel)
-            .unwrap()
-            .wire_to_stable;
+        let slots = [Some(id)];
         let base = StagedProgram::link(verify(program.clone()), &cancel).unwrap();
-        let original = &base.reload.facts;
-        assert!(!original.exports.exposes(&ty));
+        let original = &base.reload.exports;
+        assert!(!original.exposes(&ty));
 
         // Local M0 stays hidden. The bridge's edge to the leaf and the body
         // of F0 are absent from this input and must resolve in the base.
@@ -654,59 +463,26 @@ mod tests {
         delta.modules[0].identity = root.child("hidden").unwrap();
         delta.modules.extend([owner, bridge]);
         let added = original.patch(&delta, &base, &slots, &cancel).unwrap();
-        assert!(added.exports.exposes(&ty));
-        assert!(!added.exports.exposes(&hidden_ty));
-        assert!(!original.exports.exposes(&ty));
+        assert!(added.exposes(&ty));
+        assert!(!added.exposes(&hidden_ty));
+        assert!(!original.exposes(&ty));
         assert_eq!(
-            original.exports.function(&root, "second", &[]),
+            original.function(&root, "second", &[]),
             Err(PublicPathError::NotFound)
         );
         let mut replacement = empty_product("patch-exports");
         replacement.functions = program.functions;
         replacement.reflection = labels("new");
         let changed = added.patch(&replacement, &base, &slots, &cancel).unwrap();
-        assert!(added.exports.names.ptr_eq(&changed.exports.names));
+        assert!(added.names.ptr_eq(&changed.names));
         replacement.reflection = None;
         let stripped = changed.patch(&replacement, &base, &slots, &cancel).unwrap();
         let label =
             |exports: &Exports, name: &str| exports.metadata(&root, name, &[]).unwrap().name;
         for name in ["first", "second"] {
-            assert_eq!(label(&added.exports, name).as_deref(), Some("old"));
-            assert_eq!(label(&changed.exports, name).as_deref(), Some("new"));
-            assert_eq!(label(&stripped.exports, name), None);
+            assert_eq!(label(&added, name).as_deref(), Some("old"));
+            assert_eq!(label(&changed, name).as_deref(), Some("new"));
+            assert_eq!(label(&stripped, name), None);
         }
-    }
-
-    #[test]
-    fn alias_retargeting_cannot_expand_a_small_cycle_into_a_pair_product() {
-        let count = 513;
-        let ids = (0..count)
-            .map(|i| ModuleIdentity::new("cycle", [format!("module{i}")]).unwrap())
-            .collect::<Vec<_>>();
-        let graph = |wrap: usize| Exports {
-            names: ids
-                .iter()
-                .enumerate()
-                .map(|(i, id)| {
-                    let next = if i + 1 == count { wrap } else { i + 1 };
-                    (
-                        id.clone(),
-                        Namespace {
-                            reachable: true,
-                            modules: [("next".into(), ids[next].clone())].into_iter().collect(),
-                            ..Namespace::default()
-                        },
-                    )
-                })
-                .collect(),
-            ..Exports::default()
-        };
-        let cancel = CancellationToken::default();
-        let old = graph(0);
-        old.check(&old, &cancel).unwrap();
-        assert_eq!(
-            graph(1).check(&old, &cancel),
-            Err(LinkError::NamespaceComparisonExpansion)
-        );
     }
 }

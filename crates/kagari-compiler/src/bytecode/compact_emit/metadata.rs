@@ -816,17 +816,23 @@ impl<'a> Origins<'a> {
             return Ok(FunctionOrigin::Synthetic);
         };
         let anchor = authored.and_then(|id| self.anchors.get(id));
+        let shared = matches!(
+            function.instance.generated.as_deref(),
+            Some(GeneratedEntry::ProtocolHelper(_) | GeneratedEntry::BridgeWrapper(_))
+        );
         let file = if let Some(source) = &function.debug.source {
             let owner = function
                 .debug
                 .source_module
                 .as_ref()
                 .unwrap_or_else(|| function.instance.declaration.module());
-            self.documents
-                .get(&(owner, source.uri.as_str()))
-                .filter(|(_, len)| *len as usize == source.byte_len)
-                .map(|(file, _)| *file)
-                .ok_or(FunctionError::SourceOrigin)?
+            match self.documents.get(&(owner, source.uri.as_str())) {
+                Some((file, len)) if *len as usize == source.byte_len => *file,
+                // A sparse manifest includes authored declarations. A shared
+                // helper can be the sole emitted code in its placement.
+                None if shared && authored.is_none() => return Ok(FunctionOrigin::Synthetic),
+                _ => return Err(FunctionError::SourceOrigin),
+            }
         } else if let Some(anchor) = anchor {
             return Ok(FunctionOrigin::Source {
                 file: anchor.document,
@@ -841,13 +847,11 @@ impl<'a> Origins<'a> {
         // Shared helpers have no authored body. Their first request can come
         // from a default method defined outside the helper's placement.
         let document = &manifest.documents[file as usize];
-        if matches!(
-            function.instance.generated.as_deref(),
-            Some(GeneratedEntry::ProtocolHelper(_) | GeneratedEntry::BridgeWrapper(_))
-        ) && self
-            .documents
-            .get(&(function.instance.module(), document.uri.as_str()))
-            .is_none_or(|(owner_file, _)| *owner_file != file)
+        if shared
+            && self
+                .documents
+                .get(&(function.instance.module(), document.uri.as_str()))
+                .is_none_or(|(owner_file, _)| *owner_file != file)
         {
             return Ok(FunctionOrigin::Synthetic);
         }

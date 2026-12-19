@@ -1,6 +1,6 @@
 //! Public-path evidence survives source-free KBC loading.
 
-use crate::source::program::lower_program_with_demands;
+use crate::source::program::lower_program;
 use crate::tests::{
     common::{compact_from_mir, compilation_with, source_free_compact},
     provider,
@@ -100,7 +100,7 @@ fn compiled() -> VerifiedMirProgram {
         .check_program(root, &cancel)
         .unwrap();
     let admitted = compilation_with(&checked, &evidence);
-    lower_program_with_demands(&admitted, &Default::default(), None).unwrap()
+    lower_program(&admitted, &Default::default()).unwrap()
 }
 
 fn function(program: &MirProgram, module: &[&str], name: &str) -> DefinitionId {

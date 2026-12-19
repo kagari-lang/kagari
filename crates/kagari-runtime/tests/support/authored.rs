@@ -6,7 +6,7 @@ use kagari_base::{
 use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_compiler::{
     bytecode::compact_emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::declarations::{
@@ -111,7 +111,7 @@ pub(crate) fn compile(
         cancel,
     )
     .unwrap();
-    let mir = lower_program_with_demands(&checked, &Default::default(), None).unwrap();
+    let mir = lower_program(&checked, &Default::default()).unwrap();
     let draft = compact_emit::emit(&mir, cancel).unwrap();
     stripped_product(draft, cancel)
 }

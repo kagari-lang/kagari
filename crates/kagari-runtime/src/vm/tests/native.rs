@@ -12,12 +12,19 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{
+    patch::Patch,
     program::{CompactProgram, contract::Native},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{Opcode, Operands, ResultSlot, encode},
 };
 
+use kagari_compiler::{
+    bytecode::compact_emit::emit_patch,
+    source::{
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_changes,
+    },
+};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     declarations::{
@@ -25,7 +32,6 @@ use kagari_exec::{
     },
     exec_types::ConcreteFunctionIdentity,
     native_import::binding_id,
-    updates::UpdateError,
 };
 use kagari_source::source::SourceFile;
 use kagari_types::{
@@ -37,8 +43,11 @@ use kagari_types::{
 };
 
 use crate::{
-    api::{compact_fixture::compile_fixture, engine::registration::HostPackage},
-    code::{Bindings, LinkError, StagedProgram},
+    api::{
+        compact_fixture::{compile_fixture, fixture_view, foundation},
+        engine::registration::HostPackage,
+    },
+    code::{Bindings, LinkError, StagedProgram, tests::patch},
     heap::GcHeap,
     native::{
         binding::{NativeFault, NativeFn, NativeLinkFault, NativeRef, Script, typed},
@@ -237,6 +246,41 @@ fn compile_file(
     let provider = provider(file.module_identity().clone());
     let draft = compile_fixture(file, Some(&provider), &[], cancel);
     wire::decode(&wire::encode(&draft, cancel).unwrap(), cancel).unwrap()
+}
+
+fn provider_edit(
+    base: &StagedProgram,
+    uri: &str,
+    source: &str,
+    changed: &str,
+    provider: impl FnOnce(ModuleIdentity) -> ExecutableModule,
+    cancel: &CancellationToken,
+) -> Patch {
+    let view = |text: &str| {
+        let file = SourceFile::new(uri, text);
+        (
+            file.id(),
+            fixture_view(file, |module| foundation(module, &[]), cancel),
+        )
+    };
+    let (root, old) = view(source);
+    let checked = old.check_program(root, cancel).unwrap();
+    let provider = provider(SourceFile::new(uri, source).module_identity().clone());
+    let baseline = CheckedCompilation::from_program_with_provider_evidence(
+        &checked,
+        &[(&provider.identity, &provider)],
+        cancel,
+    )
+    .unwrap()
+    .baseline(cancel)
+    .unwrap();
+    let (root, next) = view(changed);
+    let (updated, changes) = next.check_update(root, &checked, cancel).unwrap();
+    let input = CheckedCompilation::for_changes(&updated, &baseline, &changes, cancel).unwrap();
+    let options = MirLoweringOptions::default();
+    let directory = base.directory().unwrap();
+    let mir = lower_changes(&input, &options, directory, &changes).unwrap();
+    emit_patch(&mir, directory, options.optimization.level, cancel).unwrap()
 }
 
 fn verify(draft: &CompactProgram, cancel: &CancellationToken) -> VerifiedCompactProgram {
@@ -475,7 +519,7 @@ fn ordinary_native_words_require_exact_local_import_and_call_carriers() {
 }
 
 #[test]
-fn retained_native_site_requires_its_exact_import_in_current_admission() {
+fn retained_native_site_uses_its_exact_import_after_the_last_current_call_disappears() {
     let cancel = CancellationToken::default();
     let draft = compile(SOURCE, &cancel);
     let verified = verify(&draft, &cancel);
@@ -523,25 +567,26 @@ fn retained_native_site_requires_its_exact_import_in_current_admission() {
 
     let source = SOURCE
         .replace("mix(left, bias())", "left + bias()")
-        .replace("    4", "    7");
-    let mut next = compile(&source, &cancel);
+        .replace("    4", "    7")
+        // Replace the caller too so one trace spans two source versions.
+        .replace("f(left)", "f(left + 0)");
     let before = shared.snapshot();
-    assert_eq!(
-        shared.prepare(&cancel, |_| Ok(next.clone())).unwrap_err(),
-        LinkError::RetainedDemand(UpdateError::MissingNative(original_import.instance.clone())),
+    let base = shared.committed();
+    let patch = provider_edit(&base, URI, SOURCE, &source, provider, &cancel);
+    let part = patch
+        .modules
+        .iter()
+        .find(|part| &part.module.identity == owner)
+        .unwrap();
+    assert!(!part.import_refs.contains(&original_import.instance));
+    assert!(!part.module.native_imports.contains(&original_import));
+    let successor = patch::prepare(&base, &patch, &cancel).unwrap();
+    assert!(
+        successor
+            .directory()
+            .unwrap()
+            .has_import(owner, &original_import.instance)
     );
-    assert!(Arc::ptr_eq(&shared.snapshot(), &before));
-
-    // Keep only the provider import for the old closure, not its code or a
-    // current site. Its wire position differs from A's.
-    let imports = &mut next.modules[next.root.index()].native_imports;
-    assert_ne!(
-        draft.modules[draft.root.index()].native_imports[imports.len()],
-        original_import
-    );
-    imports.push(original_import);
-    let next = wire::decode(&wire::encode(&next, &cancel).unwrap(), &cancel).unwrap();
-    let successor = shared.prepare(&cancel, |_| Ok(next)).unwrap();
     shared.publish(successor).unwrap();
     let Value::Scalar(retained_result) = call(&mut vm).unwrap() else {
         panic!("expected the scalar from the retained closure");
@@ -728,11 +773,16 @@ fn native_reentry_selects_a_retained_closure_but_its_inner_call_uses_current_cod
     let next = REENTRY_SOURCE
         .replace("    0\n", "    3\n")
         .replace("step + offset + bias()", "step + offset + bias() + 100");
-    let successor = shared
-        .prepare(&cancel, |_| {
-            Ok(compile_with(REENTRY_URI, &next, reentry_provider, &cancel))
-        })
-        .unwrap();
+    let base = shared.committed();
+    let patch = provider_edit(
+        &base,
+        REENTRY_URI,
+        REENTRY_SOURCE,
+        &next,
+        reentry_provider,
+        &cancel,
+    );
+    let successor = patch::prepare(&base, &patch, &cancel).unwrap();
     shared.publish(successor).unwrap();
 
     let run = |vm: &mut Vm, prefix, callback| {

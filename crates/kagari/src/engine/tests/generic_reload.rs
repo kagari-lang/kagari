@@ -1,131 +1,135 @@
 #![cfg(feature = "source")]
 
+use super::stripped_change;
+use crate::{Engine, Error, Executable, SharedProgram, error::EmbeddingError};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
-use kagari_exec::updates::UpdateError;
-use kagari_runtime::compact::{LinkError, RuntimeLimits, SharedProgram, Update};
-use kagari_source::source::SourceFile;
-use rstest::rstest;
-
-use crate::engine::{
-    core_engine,
-    source::{ArtifactOptions, CheckedModule, SourceSession, SourceUpdateError, export, prepare},
+use kagari_bytecode::{
+    artifact::{CompactArtifact, CompactArtifactError},
+    patch::{Function, Part, Patch},
+    program::{ModuleRef, contract::Row},
+    verify::{Rule, VerifyError},
 };
+use kagari_exec::ids::FunctionRef;
+use kagari_runtime::compact::RuntimeLimits;
+use rstest::rstest;
+use std::collections::HashSet;
 
-const URI: &str = "memory:///generic-reload.kgr";
 const STATIC_CHAR: &str = include_str!("../../../tests/fixtures/embedding/reload/static-char.kgr");
 const STATIC_RETYPED: &str =
     include_str!("../../../tests/fixtures/embedding/reload/static-char-retyped.kgr");
 
-#[derive(Clone, Copy)]
-enum Preparation {
-    CapturedSource,
-    StrippedArtifact,
-}
-
-impl Preparation {
-    fn product(
-        self,
-        checked: &CheckedModule,
-        cancel: &CancellationToken,
-    ) -> VerifiedCompactProgram {
-        // Source and stripped replacements must agree on optimization. A
-        // different instruction stream for an installed Core body is immutable.
-        let options = ArtifactOptions::default();
-        match self {
-            Self::CapturedSource => prepare(checked, &options.lowering).unwrap(),
-            Self::StrippedArtifact => {
-                let bytes = export(checked, options).unwrap().to_bytes(cancel).unwrap();
-                let (product, source) = CompactArtifact::from_bytes(&bytes, cancel)
-                    .unwrap()
-                    .into_parts();
-                assert!(source.is_none());
-                product
-            }
-        }
-    }
-
-    fn stage(
-        self,
-        program: &SharedProgram,
-        session: &SourceSession,
-        base: &CheckedModule,
-        replacement: &str,
-        cancel: &CancellationToken,
-    ) -> Result<Update, SourceUpdateError> {
-        let candidate = session
-            .check_file_replacement(base, URI.into(), replacement.into(), cancel)
-            .unwrap();
-        match self {
-            Self::CapturedSource => {
-                session.prepare_update(program, &candidate, &ArtifactOptions::default().lowering)
-            }
-            Self::StrippedArtifact => {
-                program.prepare_update_with(cancel, |_| Ok(self.product(&candidate, cancel)))
-            }
-        }
-    }
-}
-
-fn setup(
-    source: &str,
-    preparation: Preparation,
-    cancel: &CancellationToken,
-) -> (SourceSession, CheckedModule, SharedProgram) {
-    let session = SourceSession::core(None, cancel).unwrap();
-    let checked = session
-        .compile_source(SourceFile::new(URI, source))
+// Installed cells have no replacement form. Even an authentic initializer
+// paired with a changed declaration cannot shadow an existing cell by addition.
+fn reject_cell_change(program: &SharedProgram, source: &str, cancel: &CancellationToken) {
+    let bytes = Engine::builder()
+        .build()
+        .unwrap()
+        .export_bytes(source)
         .unwrap();
-    let program = core_engine(cancel)
+    let (verified, _) = CompactArtifact::from_bytes(&bytes, cancel)
         .unwrap()
-        .link(preparation.product(&checked, cancel), cancel)
+        .into_parts();
+    let code = verified.program();
+    let owner = &code.modules[code.root.index()];
+    let mut part = Part::new(owner.identity.clone());
+    let mut cell = owner.statics[0].clone();
+    assert_eq!(cell.contract.name, "STATE");
+    let initializer = code.functions[cell.initializer.index()].clone();
+    cell.initializer = FunctionRef::new(0);
+    part.module.statics.push(cell);
+    let mut recipe = code
+        .reload
+        .as_ref()
         .unwrap()
-        .into_shared();
-    (session, checked, program)
+        .recipes
+        .iter()
+        .find(|r| r.cell == Row::new(code.root, 0))
+        .unwrap()
+        .clone();
+    recipe.cell = Row::new(ModuleRef::new(0), 0);
+    let patch = Patch {
+        modules: vec![part],
+        functions: vec![Function::Add(initializer)],
+        recipes: vec![recipe],
+        source_manifest: code.source_manifest.clone(),
+        ..Patch::default()
+    };
+    let bytes = patch
+        .encode(program.patch_predecessor().unwrap(), cancel)
+        .unwrap();
+    let owners = HashSet::from([owner.identity.clone()]);
+    let error = program
+        .prepare_patch(&bytes, &owners, cancel)
+        .err()
+        .expect("accepted duplicate STATE");
+    assert!(
+        matches!(&error, Error::Artifact(error) if matches!(**error,
+        CompactArtifactError::Verification(VerifyError::InvalidProduct {
+            rule: Rule::Update, reason: "new static collision or owner", ..
+        }))),
+        "{error:?}"
+    );
 }
 
 #[rstest]
-#[case::source(Preparation::CapturedSource)]
-#[case::decoded_artifact(Preparation::StrippedArtifact)]
-fn persistent_static_char_preserves_state_and_rejects_integer_retyping(
-    #[case] preparation: Preparation,
-) {
+#[case::source(false)]
+#[case::decoded_artifact(true)]
+fn persistent_static_char_preserves_state_and_rejects_integer_retyping(#[case] decoded: bool) {
     let cancel = CancellationToken::default();
-    let (session, checked, program) = setup(STATIC_CHAR, preparation, &cancel);
-    let mut actor = program.runtime(Default::default());
+    let new_body = STATIC_CHAR.replace("u32::from(STATE)", "u32::from(STATE) + 1u32");
+    let (program, update) = if decoded {
+        let (program, update) = stripped_change(STATIC_CHAR, &new_body, &cancel);
+        (program, Some(update))
+    } else {
+        (
+            Engine::builder()
+                .build()
+                .unwrap()
+                .compile(STATIC_CHAR)
+                .unwrap()
+                .into_shared(),
+            None,
+        )
+    };
+    let mut actor = program.actor();
     let read = program.bind::<(), u32>("read").unwrap();
     let write = program.bind::<(), ()>("write").unwrap();
     assert_eq!(actor.call_with_cancel(read, (), &cancel).unwrap(), 97);
     actor.call_with_cancel(write, (), &cancel).unwrap();
 
     let changed_recipe = STATIC_CHAR.replace("'a'", "'z'");
-    assert!(matches!(
-        preparation.stage(&program, &session, &checked, &changed_recipe, &cancel),
-        Err(SourceUpdateError::Link(LinkError::InitializerEvidence(
-            UpdateError::InitializerChange { declaration },
-        ))) if declaration.name() == Some("STATE")
-    ));
+    if decoded {
+        reject_cell_change(&program, &changed_recipe, &cancel);
+    } else {
+        let error = program.reload_source(&changed_recipe).unwrap_err();
+        assert!(
+            matches!(&error, Error::Preparation(error) if matches!(&**error, EmbeddingError::Compilation { message, .. }
+            if message.contains("installed static initializer changed"))),
+            "{error:?}"
+        );
+    }
     assert_eq!(actor.call_with_cancel(read, (), &cancel).unwrap(), 128578);
 
-    let new_body = STATIC_CHAR.replace("u32::from(STATE)", "u32::from(STATE) + 1u32");
-    let update = preparation
-        .stage(&program, &session, &checked, &new_body, &cancel)
-        .unwrap();
-    program.publish(update).unwrap();
+    if let Some(update) = update {
+        program.publish(update).unwrap();
+    } else {
+        program.reload_source(&new_body).unwrap();
+    }
     assert_eq!(actor.call_with_cancel(read, (), &cancel).unwrap(), 128579);
 
-    let Err(error) = preparation.stage(&program, &session, &checked, STATIC_RETYPED, &cancel)
-    else {
-        panic!("retyped static was accepted");
-    };
-    assert!(
-        matches!(&error, SourceUpdateError::Link(LinkError::IncompatibleStatic(declaration))
-            if declaration.name() == Some("STATE")),
-        "{error:?}"
-    );
-    assert!(error.diagnostics().is_none());
+    if decoded {
+        reject_cell_change(&program, STATIC_RETYPED, &cancel);
+    } else {
+        let error = program.reload_source(STATIC_RETYPED).unwrap_err();
+        assert!(
+            matches!(&error, Error::Preparation(error) if matches!(&**error,
+            EmbeddingError::Source { message } if message.contains("STATE"))),
+            "{error:?}"
+        );
+        assert!(error.diagnostics().is_none());
+    }
     assert_eq!(actor.call_with_cancel(read, (), &cancel).unwrap(), 128579);
-    let mut new_actor = program.runtime(Default::default());
+    let mut new_actor = program.actor();
     assert_eq!(new_actor.call_with_cancel(read, (), &cancel).unwrap(), 98);
 }
 
@@ -143,8 +147,8 @@ fn retained_generic_default_and_override_closures_use_current_operations_after_r
     #[case] replacement: &str,
 ) {
     let cancel = CancellationToken::default();
-    let (session, checked, program) = setup(source, Preparation::StrippedArtifact, &cancel);
-    let mut actor = program.runtime(Default::default());
+    let (program, update) = stripped_change(source, replacement, &cancel);
+    let mut actor = program.actor();
     let save = program.bind::<(), ()>("save").unwrap();
     let release = program.bind::<(), ()>("release").unwrap();
     let evaluate = program.bind::<(i32, bool), i32>("evaluate").unwrap();
@@ -158,9 +162,6 @@ fn retained_generic_default_and_override_closures_use_current_operations_after_r
         );
     }
 
-    let update = Preparation::CapturedSource
-        .stage(&program, &session, &checked, replacement, &cancel)
-        .unwrap();
     program.publish(update).unwrap();
     for fresh in [false, true] {
         // Compare a bound operation, a static default, and both early and
@@ -211,8 +212,8 @@ fn retained_callable_adapter_roots_the_receiver_and_calls_the_current_method() {
         after = after.replace(old, new);
     }
     let cancel = CancellationToken::default();
-    let (session, checked, program) = setup(BEFORE, Preparation::StrippedArtifact, &cancel);
-    let mut actor = program.runtime(RuntimeLimits {
+    let (program, update) = stripped_change(BEFORE, &after, &cancel);
+    let mut actor = program.actor_with_limits(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });
@@ -222,9 +223,6 @@ fn retained_callable_adapter_roots_the_receiver_and_calls_the_current_method() {
     let release = program.bind::<(), ()>("release").unwrap();
     actor.call_with_cancel(save, (), &cancel).unwrap();
     assert_eq!(actor.call_with_cancel(invoke, (2,), &cancel).unwrap(), 2);
-    let update = Preparation::CapturedSource
-        .stage(&program, &session, &checked, &after, &cancel)
-        .unwrap();
     program.publish(update).unwrap();
 
     // Multiple heaps' worth of transient objects. Only the saved adapter
@@ -244,8 +242,8 @@ fn retained_generic_try_calls_use_current_carrier_operations() {
         include_str!("../../../tests/fixtures/embedding/reload/try-carrier-v1.kgr");
     const AFTER: &str = include_str!("../../../tests/fixtures/embedding/reload/try-carrier-v2.kgr");
     let cancel = CancellationToken::default();
-    let (session, checked, program) = setup(BEFORE, Preparation::StrippedArtifact, &cancel);
-    let mut actor = program.runtime(Default::default());
+    let (program, update) = stripped_change(BEFORE, AFTER, &cancel);
+    let mut actor = program.actor();
     let save = program.bind::<(), ()>("save").unwrap();
     let release = program.bind::<(), ()>("release").unwrap();
     let evaluate = program.bind::<(bool, bool), i32>("evaluate").unwrap();
@@ -259,9 +257,6 @@ fn retained_generic_try_calls_use_current_carrier_operations() {
         );
     }
 
-    let update = Preparation::CapturedSource
-        .stage(&program, &session, &checked, AFTER, &cancel)
-        .unwrap();
     program.publish(update).unwrap();
     for fresh in [false, true] {
         for (stopped, result) in [(false, 43), (true, 0)] {
@@ -294,8 +289,8 @@ fn retained_factory_and_probe_select_current_operations() {
     );
 
     let cancel = CancellationToken::default();
-    let (session, checked, program) = setup(BEFORE, Preparation::StrippedArtifact, &cancel);
-    let mut actor = program.runtime(Default::default());
+    let (program, update) = stripped_change(BEFORE, AFTER, &cancel);
+    let mut actor = program.actor();
     let save = program.bind::<(), ()>("save").unwrap();
     let release = program.bind::<(), ()>("release").unwrap();
     let evaluate = program.bind::<(bool,), i32>("evaluate").unwrap();
@@ -305,9 +300,6 @@ fn retained_factory_and_probe_select_current_operations() {
         1
     );
 
-    let update = Preparation::StrippedArtifact
-        .stage(&program, &session, &checked, AFTER, &cancel)
-        .unwrap();
     program.publish(update).unwrap();
     for fresh in [false, true] {
         assert_eq!(
@@ -323,52 +315,40 @@ fn retained_factory_and_probe_select_current_operations() {
 }
 
 #[test]
-fn a_retained_application_must_satisfy_the_replacement_source() {
+fn removing_the_last_caller_does_not_unfreeze_generic_bounds() {
     const SOURCE: &str =
         include_str!("../../../tests/fixtures/embedding/reload/retained-bound.kgr");
-    let cancel = CancellationToken::default();
-    let prepare = Preparation::CapturedSource;
-    let (session, checked, program) = setup(SOURCE, prepare, &cancel);
+    // Install the implementation up front so it cannot mask a bound change.
+    let source = SOURCE.replace(
+        "trait Eligible {}",
+        "trait Eligible {} impl Eligible for i32 {}",
+    );
+    let program = Engine::builder()
+        .build()
+        .unwrap()
+        .compile(&source)
+        .unwrap()
+        .into_shared();
     let score = program.bind::<(), i32>("score").unwrap();
-    let mut actor = program.runtime(Default::default());
+    let mut actor = program.actor();
     assert_eq!(actor.call(score, ()).unwrap(), 42);
-    // None of the three applications occurs in the new caller. Only
-    // installation history requires checking their tightened bounds.
-    let without_caller = SOURCE
+    // Removing all three uses cannot change the installed source contract.
+    let without_caller = source
         .replace("    val unused = |x: View<i32>| x.get();\n", "")
         .replace("Wrap { value: process(1) }.value", "7");
-    let view = without_caller.replace("View<T>", "View<T: Eligible>");
-    assert!(matches!(
-        prepare.stage(&program, &session, &checked, &view, &cancel),
-        Err(SourceUpdateError::Source(_))
-    ));
-    let layout = without_caller.replace("Wrap<T>", "Wrap<T: Eligible>");
-    let rejection = prepare
-        .stage(&program, &session, &checked, &layout, &cancel)
-        .err();
-    assert!(
-        matches!(rejection, Some(SourceUpdateError::Source(_))),
-        "{rejection:?}"
-    );
-    let next = without_caller.replace("process<T>", "process<T: Eligible>");
-    assert!(matches!(
-        prepare.stage(&program, &session, &checked, &next, &cancel),
-        Err(SourceUpdateError::Source(_))
-    ));
-    assert_eq!(actor.call(score, ()).unwrap(), 42);
-    let valid = next
-        .replace("View<T>", "View<T: Eligible>")
-        .replace("Wrap<T>", "Wrap<T: Eligible>")
-        .replace(
-            "trait Eligible {}",
-            "trait Eligible {} impl Eligible for i32 {}",
+    program.reload_source(&without_caller).unwrap();
+    for (declaration, name) in [
+        ("View<T>", "View"),
+        ("Wrap<T>", "Wrap"),
+        ("process<T>", "process"),
+    ] {
+        let next = without_caller.replace(declaration, &format!("{name}<T: Eligible>"));
+        let error = program.reload_source(&next).unwrap_err();
+        assert!(
+            matches!(&error, Error::Preparation(error) if matches!(&**error,
+            EmbeddingError::Source { message } if message.contains(name))),
+            "{error:?}"
         );
-    program
-        .publish(
-            prepare
-                .stage(&program, &session, &checked, &valid, &cancel)
-                .unwrap(),
-        )
-        .unwrap();
+    }
     assert_eq!(actor.call(score, ()).unwrap(), 7);
 }

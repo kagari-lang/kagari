@@ -539,8 +539,11 @@ target/embedding-cancel
 
 [Embedding](examples/embedding_jit/main.rs) exports the same two package
 versions once for the plain and registered installations. A separate
-scoped package exercises real Host access. Keep the actor and handles
-across publication. `--reverse` swaps the first two installations.
+scoped package exercises real Host access. A detached producer selects the
+changed ordinary bodies and their exact children. Only patch bytes enter the
+live installation. Each `encode_patch` uses the current predecessor, and
+`prepare_patch` measures verification and linking of those bytes. Keep the
+actor and handles across publication. `--reverse` swaps the first two installations.
 `--check` explicitly selects the public entry for frame checks, then checks warm native calls. Ordinary backend observation preserves private calls and sampling.
 In timing mode stdout reports unobserved batch totals for ns, checksum
 and Runtime-to-JIT entries. Divide by batch. Stderr reports setup in ns. Each
@@ -884,12 +887,14 @@ and the application from 1,819 to 1,898 bytes. A separate
 Checking rejected the unchanged argument with E0204 in 297 ms with
 empty inputs and 285 ms with the old generation.
 
-For each compatible edit the example also prepares a candidate from
-the checked edit against the original live installation, including
-retained demands. On the body edit preparation took 18.68 [15.40–29.40]
-ms, publication 0.0022 [0.0020–0.0036] ms and the first live call
-0.0066 ms. The live call returned 43 and the frozen runtime returned
-42. No update was attempted for the changed public signature.
+For each compatible edit the `reload` lane uses its own source session
+primed with the original checked source. After analysis, `check_prepare`
+measures the incremental check, admission, sparse lowering, emission and
+Runtime preparation. Separate timers cover analysis, publication and the
+first live call.
+The body edit must return 43 on the live actor and 42 on the frozen one.
+The changed public signature is excluded from this lane. Earlier
+whole-program preparation timings do not describe this path.
 
 ### Interpretation and next targets
 
@@ -929,8 +934,10 @@ Other groups are standalone probes. Use `--` before probe arguments:
 - `initialization` measures session, artifact, linking and actor setup. Use `run`
   with `--compiled` for the calls workload, `--reverse` to swap actor routes.
 - `storage` defaults to `--reload`, which checks retained closures and current
-  helper selection across publication. `--sharing ACTORS FUNCTIONS shared|fresh
-  bytecode` compares attaching to one linked image with installing the same
+  helper selection across publication. Separate setup fields measure the
+  initial producer capture and the combined analysis, checking and
+  preparation of a change. `--sharing ACTORS FUNCTIONS shared|fresh bytecode`
+  compares attaching to one linked image with installing the same
   bytes independently. `--publication ACTORS WORKERS` separates publication
   time from the next synchronized wave of calls.
 - `lua_field_access` compares named fields, indexed fields and locals inside

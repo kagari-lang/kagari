@@ -167,9 +167,10 @@ keep their checks.
   packages. The runner supplies the required standard platform services.
 
 See [distributing bytecode](docs/spec/toolchain-tools.md#distributing-bytecode)
-for a multi-package example. With the `jit` feature, `kg run --jit` requests
-native compilation for source or verified bytecode. `--no-jit` forces the
-interpreter. Trusted native bundles have their own
+for a multi-package example. With the `jit` feature, `kg run --jit=eager` compiles
+source or verified bytecode before execution. `--jit=tiered` starts in the
+interpreter and compiles hot code in the background. The default is
+`--jit=off`. Trusted native bundles have their own
 [`kg build --aot` and `kg run --aot` commands](docs/spec/aot.md#cli-and-verification).
 
 Use `kg inspect` to inspect verified bytecode without source, live host callbacks

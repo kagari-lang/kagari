@@ -1,8 +1,11 @@
 //! Standalone consumer: a stripped Compact artifact is the only program input.
 use kagari::{Engine, Executable, Program, ValType, Value};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::artifact::CompactArtifact;
-use std::{env, fs};
+use kagari_bytecode::{
+    artifact::CompactArtifact,
+    patch::{Function, Part, Patch},
+};
+use std::{collections::HashSet, env, fs};
 
 fn load(artifact_env: &str) -> (Program, CompactArtifact) {
     let cancel = CancellationToken::default();
@@ -43,7 +46,30 @@ fn dynamic_and_typed_calls_use_the_same_stripped_public_entry() -> kagari::Resul
     let typed = program.bind::<(i32, i32), i32>("step")?;
     let cancel = CancellationToken::default();
     let application = package.to_application_bytes(&cancel)?;
-    program.reload_bytes(&application)?;
+    let deployed = Engine::builder().build()?.load_bytes(&application)?;
+    assert_eq!(
+        deployed.actor().run_entry(&cancel)?.scalar::<i32>(),
+        Some(42)
+    );
+    let mut step = package
+        .program()
+        .program()
+        .functions
+        .iter()
+        .find(|f| f.identity.declaration.name() == Some("step"))
+        .unwrap()
+        .clone();
+    step.debug = Default::default();
+    let owner = step.identity.module().clone();
+    let patch = Patch {
+        modules: vec![Part::new(owner.clone())],
+        functions: vec![Function::Replace(step)],
+        ..Default::default()
+    };
+    let bytes = patch
+        .encode(program.patch_predecessor().unwrap(), &cancel)
+        .unwrap();
+    program.publish(program.prepare_patch(&bytes, &HashSet::from([owner]), &cancel)?)?;
     assert_eq!(actor.call(typed, (39, 3))?, 42);
     assert_eq!(actor.run_entry(&cancel)?.scalar::<i32>(), Some(42));
     let mixed = program.function("other_scalars")?;

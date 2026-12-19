@@ -2,8 +2,7 @@
 
 use crate::source::{
     admission::CheckedCompilation,
-    lower::{MirLoweringError, module_contract},
-    program::update_source,
+    program::{scheduler::ScheduledModule, update_source},
     provenance::update::{FactKind, SourceBodyKind, SourceEvidence, SourceFact, TokenRange},
 };
 use kagari_base::{
@@ -20,32 +19,33 @@ use kagari_exec::{
     },
 };
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 pub(super) struct SourceInputs {
     pub sources: Vec<SourceRecord>,
     pub initializers: Vec<StaticInitializer>,
-    pub declarations: Vec<NamedDeclaration>,
 }
 
 pub(super) fn collect(
     program: &CheckedCompilation<'_>,
+    states: &[ScheduledModule<'_>],
     cancel: &CancellationToken,
-) -> Result<SourceInputs, MirLoweringError> {
+) -> Result<SourceInputs, DefinitionReferenceError> {
     let mut evidence = SourceEvidence::default();
-    let mut declarations = Vec::new();
-    for module in program.modules() {
+    for (module, state) in program.modules().iter().zip(states) {
         check_cancel(cancel)?;
-        let inventory = module_contract(module, cancel)?;
+        let inventory = state.state.products().abi;
         let collected = update_source::collect(module, &inventory.named_declarations, cancel)?;
         evidence.bodies.extend(collected.bodies.iter().cloned());
         evidence
             .initializers
             .extend(collected.initializers.iter().cloned());
-        declarations.extend(inventory.named_declarations);
     }
     evidence.canonical_order(cancel)?;
-    Ok(lower(evidence, declarations, cancel)?)
+    let declarations = states
+        .iter()
+        .flat_map(|state| &state.state.products().abi.named_declarations);
+    lower(evidence, declarations, cancel)
 }
 
 fn empty(declaration: DefinitionId) -> SourceRecord {
@@ -58,19 +58,16 @@ fn empty(declaration: DefinitionId) -> SourceRecord {
     }
 }
 
-pub(super) fn lower(
+pub(super) fn lower<'a>(
     evidence: SourceEvidence,
-    declarations: Vec<NamedDeclaration>,
+    declarations: impl IntoIterator<Item = &'a NamedDeclaration>,
     cancel: &CancellationToken,
 ) -> Result<SourceInputs, DefinitionReferenceError> {
     let mut sources = Vec::new();
-    let mut indices = HashMap::new();
+    let mut seen = HashSet::new();
     for body in evidence.bodies {
         check_cancel(cancel)?;
-        if indices
-            .insert(body.declaration.clone(), sources.len())
-            .is_some()
-        {
+        if !seen.insert(body.declaration.clone()) {
             return Err(DefinitionReferenceError::InvalidContract);
         }
         let mut record = empty(body.declaration);
@@ -98,12 +95,11 @@ pub(super) fn lower(
         sources.push(record);
     }
     // Inventory/provenance remains complete without retaining ordinary computations.
-    for declaration in &declarations {
+    for declaration in declarations {
         check_cancel(cancel)?;
         if !matches!(declaration.contract, NamedContract::Alias(_))
-            && !indices.contains_key(&declaration.declaration)
+            && seen.insert(declaration.declaration.clone())
         {
-            indices.insert(declaration.declaration.clone(), sources.len());
             sources.push(empty(declaration.declaration.clone()));
         }
     }
@@ -117,7 +113,6 @@ pub(super) fn lower(
     Ok(SourceInputs {
         sources,
         initializers,
-        declarations,
     })
 }
 

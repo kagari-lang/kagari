@@ -619,7 +619,7 @@ impl BodyLowering<'_> {
         // tables. Compare with the actual outer table even for local calls.
         if let Some(owner) = target.literals {
             let table = self.builder.ins().load(
-                types::I32,
+                types::I64,
                 flags,
                 self.vmctx,
                 offset_of!(JitVmCtx, constant_owner) as i32,
@@ -627,7 +627,7 @@ impl BodyLowering<'_> {
             let same = self
                 .builder
                 .ins()
-                .icmp_imm_u(IntCC::Equal, table, i64::from(owner));
+                .icmp_imm_u(IntCC::Equal, table, owner as i64);
             self.require(same, miss);
         }
         self.poll_call(key)?;

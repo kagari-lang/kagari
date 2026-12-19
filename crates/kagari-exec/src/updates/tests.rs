@@ -1,25 +1,8 @@
-use kagari_types::{
-    callable::Signature,
-    scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty},
-};
-mod native;
-mod repairs;
-
 use crate::{
-    call_contracts::{construction::ConstructionMethod, interface::InterfaceCallContract},
-    exec_types::{
-        ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, MAX_EXECUTABLE_NESTING,
-        named::correspondence::DeclarationCorrespondence,
-    },
+    exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, MAX_EXECUTABLE_NESTING},
     ids::FunctionRef,
-    native_import::NativeImport,
     updates::{
         admission::{Inventory, validate_inventory},
-        demands::{
-            Coverage, NativeClosure, Publication, check_coverage, expand_requests,
-            publication_demands,
-        },
         shape::LeafShape,
         *,
     },
@@ -27,6 +10,11 @@ use crate::{
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_types::{
+    callable::Signature,
+    scalar::BuiltinType,
+    ty::{GenericParam, Ty},
 };
 use std::sync::Arc;
 
@@ -107,18 +95,8 @@ impl Fixture {
     }
 }
 
-fn coverage(evidence: &UpdateEvidence) -> Coverage<'_> {
-    Coverage {
-        publication: Publication::verified(evidence),
-        methods: &[],
-        constructions: &[],
-        layouts: &[],
-        natives: &[],
-    }
-}
-
 #[test]
-fn retained_keys_are_bounded_before_application_and_coverage_hashes() {
+fn executable_keys_are_bounded_before_inventory_hashes() {
     let f = Fixture::new();
     let mut body = f.identity("base");
     let wrap = |owner, site| ConcreteFunctionIdentity {
@@ -155,27 +133,10 @@ fn retained_keys_are_bounded_before_application_and_coverage_hashes() {
     body = wrap(body, MAX_EXECUTABLE_NESTING as u32);
     assert_eq!(body.check_leaf(&f.cancel), Err(UpdateError::LimitExceeded));
 
-    let envelope = DemandEnvelope {
-        requirements: vec![CallRequirement::Direct(body.clone())],
-    };
-    let empty = UpdateEvidence {
-        reloadable: true,
-        source_manifest: None,
-        sources: vec![],
-        bodies: vec![],
-        initializers: vec![],
-        targets: vec![],
-        selections: vec![],
-    };
-    let coverage = coverage(&empty);
-    assert_eq!(
-        check_coverage(&envelope, &coverage, &f.cancel),
-        Err(UpdateError::LimitExceeded)
-    );
     let mut candidate = f.evidence();
     candidate.bodies[0].requirement.origin = body;
     assert_eq!(
-        publication_demands(&candidate, &f.cancel),
+        admission::validate_shape(&candidate, &f.cancel),
         Err(UpdateError::LimitExceeded)
     );
 }
@@ -207,193 +168,6 @@ fn missing_unused_body_is_not_an_empty_certificate() {
     assert_eq!(
         validate_inventory(&candidate, &inventory, &f.cancel),
         Err(UpdateError::MissingBody(missing))
-    );
-}
-
-#[test]
-fn discarded_closure_keeps_its_outgoing_obligations_without_its_body() {
-    let f = Fixture::new();
-    let mut old = f.evidence();
-    let parent = old.bodies[0].requirement.origin.clone();
-    let child = ConcreteFunctionIdentity {
-        declaration: f.root.clone(),
-        arguments: vec![],
-        generated: Some(Arc::new(GeneratedEntry::Closure {
-            owner: Arc::new(parent.clone()),
-            site: 0,
-            kind: ClosureKind::Sync,
-        })),
-    };
-    old.bodies[0].requirement.calls = vec![CallRequirement::RetainedBody(child.clone())];
-    assert_eq!(
-        publication_demands(&old, &f.cancel),
-        Err(UpdateError::MissingBody(child.clone()))
-    );
-
-    let layout = Ty::builtin(BuiltinType::I32);
-    let mut closure = f.body(
-        "generated",
-        vec![
-            CallRequirement::Layout(layout.clone()),
-            CallRequirement::Direct(f.identity("helper")),
-        ],
-    );
-    closure.classification = BodyClassification::Closure(parent);
-    closure.requirement.origin = child;
-    old.bodies.push(closure);
-    let history = publication_demands(&old, &f.cancel).unwrap();
-
-    // Reordering or repeating checks in the closure does not change the set.
-    let calls = &mut old.bodies.last_mut().unwrap().requirement.calls;
-    calls.reverse();
-    calls.push(CallRequirement::Layout(layout.clone()));
-    let layouts = [layout.clone()];
-    let mut reordered = coverage(&old);
-    reordered.layouts = &layouts;
-    assert_eq!(
-        check_coverage(&history, &reordered, &f.cancel).unwrap(),
-        history
-    );
-
-    // Neither the closure nor its layout is mentioned by the successor.
-    let mut candidate = f.evidence();
-    candidate.bodies[0].requirement.calls.clear();
-    candidate.bodies[2].requirement.calls.clear();
-    assert_eq!(
-        expand_requests(&history, &coverage(&candidate), &f.cancel)
-            .unwrap()
-            .layouts,
-        [layout]
-    );
-    assert_eq!(
-        check_coverage(&history, &coverage(&candidate), &f.cancel),
-        Err(UpdateError::MissingCoverage)
-    );
-    let mut available = coverage(&candidate);
-    available.layouts = &layouts;
-    let union = check_coverage(&history, &available, &f.cancel).unwrap();
-    assert_eq!(union, history);
-    let missing = candidate.targets.remove(1).application;
-    assert_eq!(
-        check_coverage(&union, &coverage(&candidate), &f.cancel),
-        Err(UpdateError::MissingTarget(missing))
-    );
-}
-
-#[test]
-fn dynamic_coverage_includes_each_candidate_receiver_and_never_uses_old_bodies() {
-    let f = Fixture::new();
-    let mut candidate = f.evidence();
-    let interface = NominalTy {
-        declaration: f.root.child(DefinitionKind::Trait, "Read", 0).unwrap(),
-        arguments: vec![],
-        associated_types: Default::default(),
-    };
-    let call = CallRequirement::Interface(Box::new(InterfaceCallContract {
-        interface: interface.clone(),
-        method_slot: 0,
-    }));
-    let methods = [
-        ConstructionMethod {
-            interface: interface.clone(),
-            receiver: Ty::builtin(BuiltinType::I32),
-            slot: 0,
-            body: candidate.bodies[1].requirement.origin.clone(),
-            parameters: vec![],
-            arguments: vec![],
-        },
-        ConstructionMethod {
-            interface,
-            receiver: Ty::builtin(BuiltinType::Bool),
-            slot: 0,
-            body: candidate.bodies[2].requirement.origin.clone(),
-            parameters: vec![],
-            arguments: vec![],
-        },
-    ];
-    let mut envelope = publication_demands(&candidate, &f.cancel).unwrap();
-    envelope.requirements.push(call);
-    let mut available = coverage(&candidate);
-    available.methods = &methods;
-    check_coverage(&envelope, &available, &f.cancel).unwrap();
-    let removed = candidate.bodies.pop().unwrap().requirement.origin;
-    candidate.targets.pop();
-    let mut available = coverage(&candidate);
-    available.methods = &methods;
-    assert_eq!(
-        check_coverage(&envelope, &available, &f.cancel),
-        Err(UpdateError::MissingTarget(removed))
-    );
-}
-
-#[test]
-fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
-    let f = Fixture::new();
-    let candidate = f.evidence();
-    let native = NativeImport {
-        receiver_access: None,
-        result_adapter: None,
-
-        instance: f.identity("native"),
-        binding: f.identity("binding").declaration,
-        signature: Signature {
-            params: vec![],
-            result: Ty::builtin(BuiltinType::I32),
-        },
-        requirements: vec![],
-        callables: vec![],
-    };
-    let mut envelope = publication_demands(&candidate, &f.cancel).unwrap();
-    envelope
-        .requirements
-        .push(CallRequirement::Native(Box::new(NativeWitness::new(
-            f.root.module(),
-            native.clone(),
-        ))));
-    let unproved = [NativeClosure::borrowed(f.root.module(), &native)];
-    let mut available = coverage(&candidate);
-    available.natives = &unproved;
-    check_coverage(&envelope, &available, &f.cancel).unwrap();
-
-    // Same import, no adapter to infer ownership from: the other module still
-    // cannot cover the exact witness of this importer.
-    let other = ModuleIdentity::single_file("other-importer.kgr");
-    let misplaced = [NativeClosure::borrowed(&other, &native)];
-    available.natives = &misplaced;
-    assert_eq!(
-        check_coverage(&envelope, &available, &f.cancel),
-        Err(UpdateError::InvalidEvidence)
-    );
-    assert_eq!(
-        expand_requests(&envelope, &available, &f.cancel).unwrap(),
-        DemandRequests {
-            native_witnesses: vec![NativeWitness::new(f.root.module(), native.clone())],
-            ..Default::default()
-        },
-    );
-
-    // Repeated exact requirements and provisional imports preserve the same coverage.
-    const SITES: usize = 1_500;
-    let repeated_imports = vec![unproved[0].clone(); SITES];
-    let mut repeated = envelope.clone();
-    repeated.requirements = vec![envelope.requirements.last().unwrap().clone(); SITES];
-    available.natives = &repeated_imports;
-    check_coverage(&repeated, &available, &f.cancel).unwrap();
-    let sealed = [NativeClosure {
-        callbacks: Some(&[]),
-        ..NativeClosure::borrowed(f.root.module(), &native)
-    }];
-    available.natives = &sealed;
-    check_coverage(&envelope, &available, &f.cancel).unwrap();
-    let callbacks = [CallRequirement::Direct(f.identity("absent_callback"))];
-    let trusted = [NativeClosure {
-        callbacks: Some(&callbacks),
-        ..NativeClosure::borrowed(f.root.module(), &native)
-    }];
-    available.natives = &trusted;
-    assert_eq!(
-        check_coverage(&envelope, &available, &f.cancel),
-        Err(UpdateError::MissingTarget(f.identity("absent_callback")))
     );
 }
 

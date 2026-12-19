@@ -1,5 +1,10 @@
 #![cfg(all(feature = "source", feature = "jit", not(target_family = "wasm")))]
 
+#[path = "support/edit.rs"]
+mod edit;
+#[path = "support/patch.rs"]
+mod patch;
+
 #[cfg(feature = "stdlib")]
 #[path = "compact_jit/effect_calls.rs"]
 mod effect_calls;
@@ -207,20 +212,26 @@ fn typed_jit_handle_selects_compiled_bodies_through_both_update_routes() {
     assert_eq!(native.function(), interpreted.function());
     assert_eq!(native.word_pc(), interpreted.word_pc());
 
-    let replacement = session
-        .check_file_replacement(&checked, URI.into(), AFTER.into(), &cancel)
-        .unwrap();
-    let update = session
-        .prepare_update(&program, &replacement, &lowering)
-        .unwrap();
-    program.publish(update).unwrap();
+    edit::editor(&checked, &lowering)(&program, AFTER);
     assert_eq!(
         actor.call_with_cancel(step, (-10, 3), &cancel).unwrap(),
         -13
     );
     assert_eq!(actor.jit_entries(), entries + 3);
 
-    let update = program.prepare_update(draft, &cancel).unwrap();
+    let index = draft
+        .functions
+        .iter()
+        .position(|body| body.identity.declaration.name() == Some("step"))
+        .unwrap();
+    let (patch, owners) = patch::replacement(&draft, index, &cancel);
+    let bytes = patch
+        .encode(program.patch_predecessor().unwrap(), &cancel)
+        .unwrap();
+    let update = program
+        .patch_base()
+        .prepare_bytes(&bytes, &owners, &cancel)
+        .unwrap();
     program.publish(update).unwrap();
     assert_eq!(actor.call_with_cancel(step, (-10, 3), &cancel).unwrap(), -7);
     assert_eq!(actor.jit_entries(), entries + 4);
@@ -255,7 +266,7 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
     let constructor = opcode_pc(&product, "fresh", Opcode::MakeStruct);
     let program = with_jit(core_engine(&cancel).unwrap())
         .unwrap()
-        .link_incremental(product, &cancel)
+        .link(product, &cancel)
         .unwrap()
         .into_shared();
     let check = program.bind::<(), i32>("check").unwrap();

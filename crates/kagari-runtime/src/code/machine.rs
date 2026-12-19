@@ -56,7 +56,6 @@ impl Addresses {
     }
 
     /// Count only routes from this root. An escaping value owns its unit directly.
-    #[cfg(any(test, feature = "patch-tests"))]
     pub(super) fn remove(
         &mut self,
         unit: &CodeLease,

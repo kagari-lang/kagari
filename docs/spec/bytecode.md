@@ -17,10 +17,8 @@ defines ownership. Rebuild earlier unpublished products with the current writer.
 | 13 | [File encoding and relocation](bytecode/encoding.md) |
 | 14 | [Independent construction, mutation and rejection vectors](bytecode/conformance.md) |
 
-The [incremental publication clauses](bytecode/patches.md) specify the
-agreed replacement for complete successor admission. They apply to a
-patch against a selected installation. The current file reader and
-publication route below still consume complete products during migration.
+[Incremental publication](bytecode/patches.md) verifies a patch against
+a selected installation. KPKG and KAPP remain initial-load products.
 
 ## Scope
 
@@ -242,21 +240,17 @@ for a fixed optimization. Visit pairs once to handle cycles. Refuse
 unauthorized platform bindings. If only an optimization lacks evidence,
 use normal checked execution. Pool identity never suffices for either.
 
-**B3.** Initial linking and successor publication are distinct. For
-[incremental publication](bytecode/patches.md#incremental-verification),
-verify the changes and affected facts against one pinned predecessor.
-The rules in this paragraph describe the complete successor route. Check a
-candidate as a fresh executable first. At publication compare the
-[concrete contracts](module-activation.md#compatible-declaration-changes),
-public namespace, static recipes and [retained demands](module-activation.md#retained-demand-coverage-and-bounds).
-Allow body changes and compatible additions. Preserve previously published
-named applications, including private ones. No source-only declaration
-history or heap liveness search participates in this comparison.
-Check the entire candidate before commit. A compatibility error must
-reject publication and leave the installation unchanged. Never defer a
-missing target to a trap when an old caller resumes.
-A fresh installation may run without a reload contract. It cannot promise
-reloadability in that case.
+**B3.** A fresh installation may run without a reload contract. Only a
+base with [eligible evidence](bytecode/patches.md#eligibility) can accept
+a patch. Verify supplied bodies, additions and affected dependencies
+against the exact pinned predecessor under [P2–P5](bytecode/patches.md#predecessor-identity).
+Preserve [installed contracts](module-activation.md#compatible-declaration-changes),
+including the public namespace, private named applications, importer
+bindings, static recipes and lexical grants. An omitted key retains its
+installed binding. No source-only declaration history or heap liveness
+search participates in binary admission. Check the entire change before
+commit. Failure leaves the installation unchanged. Never defer a missing
+target to a trap when an old caller resumes.
 
 ### References to an installed program
 
@@ -360,8 +354,8 @@ members. Metadata cannot add access, a call target or a runtime type.
 Check [reflection access](reflection.md#access-control) at the point of
 use. Missing required metadata prevents that operation or requested
 feature from being installed. The [reload section](bytecode/encoding.md#reload-contract)
-supplies per-static commitments and additional concrete demands. Derive
-the rest from executable records and the installation's history. Apply
+supplies per-static commitments and extra structural layouts. Derive
+other obligations from executable records and installed bindings. Apply
 B3 identically with or without source. Never evaluate source predicates.
 
 ### Disassembly output
@@ -387,7 +381,11 @@ into [editable records](../../crates/kagari-bytecode/src/program.rs).
 Admission checks the final graph and [instructions](../../crates/kagari-bytecode/src/word.rs).
 An independently authored [chapter 14 package](bytecode/conformance.md#a-complete-standalone-package)
 can run without source or reload data. Publication separately requires
-the [reload contract](bytecode/encoding.md#reload-contract) on both sides.
+a checked base [reload contract](bytecode/encoding.md#reload-contract).
+The [patch reader](../../crates/kagari-bytecode/src/wire/patch.rs)
+checks the predecessor and decodes the dedicated patch stream. The
+[installation directory](../../crates/kagari-bytecode/src/patch.rs)
+resolves both in-memory and binary changes for the same verifier.
 Optional diagnostics may describe only some executable starts. The
 [layout design](../value-layout-design.md) owns machine-dependent storage.
 

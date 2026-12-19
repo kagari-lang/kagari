@@ -1,7 +1,10 @@
 use std::{cell::Cell, sync::Arc};
 
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::verify::VerifiedCompactProgram;
+use kagari_bytecode::{
+    patch::{Function, Part, Patch},
+    verify::VerifiedCompactProgram,
+};
 use kagari_exec::{
     declarations::{
         FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
@@ -19,7 +22,10 @@ use kagari_types::{
 
 use crate::{
     api::compact_fixture::{compile_fixture, stripped_product},
-    code::{Bindings, StagedProgram, tests::verify},
+    code::{
+        Bindings, StagedProgram,
+        tests::{patch, verify},
+    },
     heap::{
         GcError,
         storage::native::{NativeEdge, NativeEdges, NativePayload},
@@ -229,6 +235,40 @@ fn link<T: StorageType>(
     .unwrap()
 }
 
+// Replace only the chosen leaf. Its native operands address the same
+// importer, and neither initializer is writable through this input.
+fn replace(
+    base: &StagedProgram,
+    product: &VerifiedCompactProgram,
+    name: &str,
+    cancel: &CancellationToken,
+) -> StagedProgram {
+    let program = product.program();
+    let module = &program.modules[program.root.index()];
+    let body = program
+        .functions
+        .iter()
+        .find(|body| {
+            body.identity.module() == &module.identity
+                && body.identity.declaration.name() == Some(name)
+        })
+        .unwrap();
+    let mut part = Part::new(module.identity.clone());
+    part.module.constants = module.constants.clone();
+    part.import_refs = module
+        .native_imports
+        .iter()
+        .map(|import| import.instance.clone())
+        .collect();
+    let change = Patch {
+        modules: vec![part],
+        functions: vec![Function::Replace(body.clone())],
+        source_manifest: program.source_manifest.clone(),
+        ..Patch::default()
+    };
+    patch::prepare(base, &change, cancel).unwrap()
+}
+
 #[test]
 fn traced_native_payload_preserves_array_and_callback_across_collection_and_publication() {
     DROPS.set(0);
@@ -267,9 +307,7 @@ fn traced_native_payload_preserves_array_and_callback_across_collection_and_publ
         Ok(Value::Scalar(13))
     ));
     let successor = compile(SOURCE.replace("    10\n", "    20\n"), &contract, &cancel);
-    let successor = shared
-        .prepare(&cancel, |_| Ok(successor.program().clone()))
-        .unwrap();
+    let successor = replace(&shared.committed(), &successor, "version", &cancel);
     shared.publish(successor).unwrap();
     assert!(matches!(
         actor.run_named(&update, &[], &cancel),
@@ -389,9 +427,7 @@ fn traced_child_type_stays_bound_to_its_registration() {
     // SAFETY: the idle actor has no frames. Only the retained owner
     // protects the array as its field type is carried across an update.
     unsafe { actor.heap.collect(&[]) }.unwrap();
-    let next = shared
-        .prepare(&cancel, |_| Ok(product.program().clone()))
-        .unwrap();
+    let next = replace(&shared.committed(), &product, "use_retained", &cancel);
     shared.publish(next).unwrap();
     assert!(matches!(
         actor.run_named(&load, &[Argument::Ref(&owner)], &cancel),

@@ -1,3 +1,4 @@
+use crate::code::tests::patch;
 use std::{cell::Cell, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
@@ -19,7 +20,7 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
     code::{
-        Bindings, BodyIndex, CodeLease, LinkError, StagedProgram,
+        Bindings, BodyIndex, CodeLease, StagedProgram,
         tests::{add_body, emit, empty_product, verify},
     },
     compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
@@ -31,7 +32,7 @@ use super::{SHIM_STACK_BYTES, StaticCode, assert_vm_idle, parameter};
 
 const CALLER: usize = 0;
 const EXACT_HELPER: usize = 1;
-const CURRENT_CALLER: usize = 1;
+const CURRENT_CALLER: usize = 2;
 const EXACT_PC: usize = 3;
 const BASE_RETURN_PC: usize = 6;
 const TAIL_PC: usize = 9;
@@ -233,13 +234,16 @@ fn fixture(retained: bool) -> CompactProgram {
     let int = Ty::builtin(BuiltinType::I32);
     let flag = Ty::builtin(BuiltinType::Bool);
     if !retained {
-        // Move the named body into the old helper's index, without changing its slot.
-        let decoy = add_body(&mut draft, "decoy", Ty::builtin(BuiltinType::Unit));
-        emit(
-            &mut draft.functions[decoy],
-            Opcode::ReturnUnit,
-            Operands::None,
-        );
+        // Consume both retired addresses. The slot stays fixed while
+        // select moves to a distinct native address and local ordinal.
+        for name in ["decoy", "other"] {
+            let decoy = add_body(&mut draft, name, Ty::builtin(BuiltinType::Unit));
+            emit(
+                &mut draft.functions[decoy],
+                Opcode::ReturnUnit,
+                Operands::None,
+            );
+        }
     }
     let caller = add_body(&mut draft, "select", flag.clone());
     parameter(&mut draft, caller, &int);
@@ -340,10 +344,11 @@ fn retained_vm_call_keeps_only_the_exact_helper_and_reselects_self() {
     let helper = Arc::downgrade(caller.select(BodyIndex::new(EXACT_HELPER as u32)));
     let root = Arc::downgrade(&staged.image.code);
     let shared = SharedProgram::new(staged);
-    let current = shared
-        .committed()
-        .prepare_verified_successor::<LinkError>(&cancel, |_| Ok(checked_fixture(false)))
-        .unwrap();
+    let current = {
+        let base = shared.committed();
+        let change = patch::bodies(&base, checked_fixture(false).program().clone());
+        patch::prepare(&base, &change, &cancel).unwrap()
+    };
     shared.publish(current).unwrap();
     assert!(root.upgrade().is_none());
     assert!(helper.upgrade().is_some());
@@ -425,10 +430,11 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         let retired = Arc::downgrade(&old_lease);
         let old_id = staged.image.image_id();
         let shared = SharedProgram::new(staged);
-        let current = shared
-            .committed()
-            .prepare_verified_successor::<LinkError>(&cancel, |_| Ok(replacement))
-            .unwrap();
+        let current = {
+            let base = shared.committed();
+            let change = patch::bodies(&base, replacement.program().clone());
+            patch::prepare(&base, &change, &cancel).unwrap()
+        };
         assert_eq!(current.function_ref(&identity), Some(slot));
         assert_ne!(current.image.body_index(slot).unwrap(), old_body);
         shared.publish(current).unwrap();

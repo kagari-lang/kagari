@@ -524,6 +524,11 @@ impl Vm {
     }
 
     fn adopt_captured(&mut self, next: Option<Arc<ProgramImage>>) -> Result<(), Fault> {
+        if next.is_some() && self.heap.literal_collection_due() {
+            // SAFETY: adoption precedes argument decoding or task dispatch.
+            // Parked state, static cells and external handles are registered.
+            unsafe { self.heap.collect(&[]) }?;
+        }
         // First entry needs the static prefix even when the epoch matches.
         let image = next.as_ref().unwrap_or(&self.active);
         self.statics.extend(&mut self.heap, image.static_count())?;

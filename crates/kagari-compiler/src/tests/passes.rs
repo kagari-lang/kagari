@@ -2,7 +2,7 @@ mod enums;
 
 use crate::{
     bytecode::compact_emit,
-    source::{lower::instances::MirLoweringOptions, program::lower_program_with_demands},
+    source::{lower::instances::MirLoweringOptions, program::lower_program},
     tests::{
         common::{self, lower_root},
         standard,
@@ -34,7 +34,7 @@ fn compile(input: &CheckedProgram, level: OptLevel) -> (VerifiedMirModule, Verif
     let cancel = CancellationToken::default();
     let mut options = MirLoweringOptions::default();
     options.optimization.level = level;
-    let mir = lower_program_with_demands(&common::compilation(input), &options, None).unwrap();
+    let mir = lower_program(&common::compilation(input), &options).unwrap();
     let root = mir
         .modules()
         .iter()
@@ -718,8 +718,7 @@ fn wrapping_folds_static_initializers_at_declared_width_and_keeps_the_recipe() {
         ),
     ] {
         let checked = common::program_ok(source);
-        let original =
-            lower_program_with_demands(&common::compilation(&checked), &options, None).unwrap();
+        let original = lower_program(&common::compilation(&checked), &options).unwrap();
         let recipe = original
             .update_evidence()
             .bodies

@@ -12,7 +12,7 @@ use crate::hir::{
         Item, Module,
         adt::Field,
         behavior::{AssociatedConst, AssociatedType, TraitBound, TraitRef},
-        function::FunctionImplementation,
+        function::{FunctionImplementation, FunctionKind},
         module::{Import, ImportLeaf},
         storage::ConstItem,
     },
@@ -62,6 +62,8 @@ impl Module {
     /// Fingerprints one declaration independently of module order. Type references
     /// are returned in structural order so a semantic consumer can compare the
     /// declarations chosen by identical written paths in two different scopes.
+    /// Positional parameter names of concrete free script functions are body
+    /// bindings. Compare them separately before reusing checked body facts.
     pub fn item_contract(&self, item: Item, refs: &mut Vec<TypeRefId>) -> [u8; 32] {
         refs.clear();
         let mut hash = Hasher::new();
@@ -307,8 +309,19 @@ impl HeaderEncoder<'_> {
             FunctionImplementation::Native => 2,
         });
         self.generics(&function.generic_params, &function.bounds);
+        // Only item_contract records references. Keep all names in module
+        // fingerprints and nested declarations embedded in a body hash.
+        let positional = self.type_refs.is_some()
+            && function.implementation == FunctionImplementation::Script
+            && function.generic_params.is_empty()
+            && matches!(
+                function.kind,
+                FunctionKind::User | FunctionKind::Local { .. }
+            );
         self.sequence(function.params.iter(), |e, parameter| {
-            e.text(&parameter.name);
+            if !positional {
+                e.text(&parameter.name);
+            }
             e.ty(parameter.ty);
         });
         self.optional(function.return_type, Self::ty);

@@ -1,9 +1,7 @@
 # Incremental Compact publication
 
-**Agreed target for B3, F6 and chapter 14.** This is a change to one
-selected installation. The [current reader](../bytecode.md#current-implementation)
-still uses complete successors during migration. No new delivery kind,
-Supply variant, optional section number, opcode or ABI version is assigned.
+A patch changes one selected installation under B3, F6 and chapter 14.
+It is a dedicated input with its own checked predecessor.
 An initial load still requires the complete graph.
 
 ## Eligibility
@@ -18,30 +16,11 @@ when there are no commitments, qualifies the base subject to B2 and the
 installation's execution mode. Missing evidence cannot be supplied by a
 later patch, source attachment, debug map or executable fingerprint.
 
-During migration apply the [complete-product grammar](encoding.md#reload-contract)
-to 03. At cutover its payload becomes the following, using the existing
-Recipe and T encodings. Replace readers and writers together. Rebuild
-affected unpublished products. No input probing or legacy decoder.
-
-```text
-03 Reload = recipes:[Recipe] extraLayouts:[T]
-```
-
-| Current input | Producer and checked consumer | Obligation at cutover |
-| --- | --- | --- |
-| Presence of 03 | The [emitter](../../../crates/kagari-compiler/src/bytecode/compact_emit/metadata/publication.rs) or independent producer opts in. [Section admission](../../../crates/kagari-bytecode/src/program/sections/admit.rs) gates publication. | Retain the explicit distinction between no evidence and checked empty evidence. |
-| Recipe | Producer records the defining cell, direct bytes and ordered bindings, including eliminated references. [Static admission](../../../crates/kagari-runtime/src/code/statics.rs) compares these and normalized initializer families today. | Keep one valid commitment per new defining cell, including cold and private cells. Keep direct source comparisons at the touched source owner. A patch cannot overwrite any installed commitment, initializer or child. |
-| Body | Selected ordinary calls can survive optimization only as directory entries. [Projection](../../../crates/kagari-bytecode/src/evidence.rs) already visits every ordinary function. | Keep each application in the installed directory, including private applications. Drop the second F. |
-| Dispatch | [Interface emission](../../../crates/kagari-compiler/src/bytecode/compact_emit/metadata/interfaces.rs) materializes even optimized-out selections. Projection uses table definitions. | Keep concrete rows, parents and targets. Drop the second Row. |
-| Import | Selected Native uses establish importer-specific entries. Projection and [coverage](../../../crates/kagari-runtime/src/code/demand.rs) use that importer and instance. | Keep the authorized binding even without any remaining call instruction. Drop the second index. |
-| Static | M4, grants, defining rows and Recipes cover each installed cell. | Retain those records. Drop the extra demand referring to the same row. |
-| Layout | Projection adds types absent from the layout and view directories. | Preserve structural requirements such as Array(I32) in extraLayouts. Resolve nested nominal leaves. A repeated type adds no obligation. |
-
-Until cutover, validate **all** old demands, including those never
-emitted by the current compiler. An out-of-range Body still disables
-that section. Removing the references leaves the actual directories,
-the producer's work to discover eliminated uses and the per-instruction
-checks intact.
+Use the [F6 reload contract](encoding.md#reload-contract) for 03.
+Keep all ordinary applications, relationships, imports and static
+definitions in their respective directories, including selections whose
+final instruction was eliminated. Installation retains those bindings
+by identity. Only new obligations need to be supplied with a patch.
 
 ## Predecessor identity
 
@@ -62,7 +41,9 @@ inputs. It confers no authority. Keep only the current digest for matching.
   module payloads, each function key followed by its body, the checked
   section, module names and package names, in that order. Intern equal
   text and types once, types in child-first order, with named outputs
-  in member order. Preserve the section's list order. Use the same
+  in member order. Encode the checked 03 as recipes followed by
+  extraLayouts in their supplied order. Each extra layout contributes
+  its T index directly, with no tag. Use the same
   logical encoding for in-memory records. Neither physical supplier
   order nor compression, file locations, origins or source text enter
   this input. There is no requirement to materialize a KAPP.
@@ -186,6 +167,15 @@ Check every such concrete addition, including its children, range
 operations and required transitive dependencies. An approval that
 justified one lowering supplies no authority for a different lowering.
 
+**Native layouts.** A fresh closed application of an existing service
+does not register storage. Permit the sealed unary Future and Task
+intrinsics and a new element type of Buffer only with its installed
+Buffer family and active storage binding. Each uses the exact public
+declaration, prescribed role and arity, and its own module, symbol and
+closed arguments as binding key. Keep the owner write check and B2
+authorization of each new import, including Buffer element safety.
+An installed layout cannot be redeclared. Reject other service layouts.
+
 **Relationships.** A new script struct or enum declaration can implement
 an existing interface. Check the defining owner, the entire receiver
 and view, associated outputs, parents, diamonds, target keys, access
@@ -207,6 +197,22 @@ binary receives no such permission from its bytes. Without an
 independent match, reject the row even when every slot type-checks.
 Using a row that is already installed requires only the ordinary
 binding and access checks.
+
+A declaration with no prior closed view is absent from the binary
+directory. Its first concrete view requires independent evidence of
+the existing declaration through an authorized relationship using
+that exact view, including its associated outputs. Apply the same
+rule independently to every new parent view. A fresh receiver on
+its own supplies no evidence of an existing trait. Reject an unused
+first view or a different application without that evidence.
+
+Check the closed arguments and associated outputs of an authorized
+row under its supplier's ordinary type dependencies. Reuse those exact
+types when checking that view's substituted signatures. For example,
+`Iterator<Item = (i32, Cell)>` need not grant the Iterator module a
+dependency on a script's Cell. All other types in the view, unrelated
+operands and bodies still need their ordinary dependencies. An installed
+view retains its checked application. This adds no module edge.
 
 **Local grants.** Preserve all installed ordinary grants. An existing
 grant follows its concrete application through body replacement.
@@ -323,6 +329,14 @@ all little-endian. The pool digest stays the same. Setting the last
 byte of the inserted sequence to 01 instead requests a missing
 layout and disables patching while preserving execution. Truncating
 the outer block is a file error.
+
+To exercise a nonempty 03, start again from the original package.
+At original offset 0x3a change the type count to 03. Insert `0f 00`
+before 0x3f for T2 = Array(I32). Replace the zero at 0x58 with
+`01 03 03 00 01 02`. Set the four sizes above to 157, 67, 53 and
+0x80000035 respectively. The result has the same executable fingerprint
+but a different P2 base identity. Changing the last T to 03 disables
+patching alone because the type index is out of bounds.
 
 For the valid empty section, the first two lines below are the P2
 base identity. The complete 96-byte input replaces only `p::main`.

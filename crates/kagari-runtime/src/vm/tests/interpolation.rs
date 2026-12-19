@@ -11,7 +11,7 @@ use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, CheckedCompilation, Execution, Fault,
     FunctionRef, GcError, GcHeap, GcSlot, MirLoweringOptions, Opcode, ProgramImage, RuntimeLimits,
     Scratch, SemanticDb, SourceFile, SourceSnapshot, Ty, TypedRoot, Value, VerifiedCompactProgram,
-    Vm, assert_idle, compact_emit, function, link_core_fixture, lower_program_with_demands, wire,
+    Vm, assert_idle, compact_emit, function, link_core_fixture, lower_program, wire,
 };
 
 const URI: &str = "compact-interpolation.kgr";
@@ -55,7 +55,7 @@ fn render(level: OptLevel) -> (Arc<ProgramImage>, FunctionRef) {
     let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
     let mut options = MirLoweringOptions::default();
     options.optimization.level = level;
-    let mir = lower_program_with_demands(&input, &options, None).unwrap();
+    let mir = lower_program(&input, &options).unwrap();
     let product = compact_emit::emit_with_level(&mir, level, &cancel).unwrap();
     let bytes = wire::encode(&product, &cancel).unwrap();
     let verified =

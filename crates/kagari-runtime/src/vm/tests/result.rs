@@ -1,3 +1,4 @@
+use crate::code::tests::patch;
 use std::{slice, sync::Arc};
 
 use kagari_core_source::include_foundation;
@@ -6,7 +7,7 @@ use super::{
     Argument, CallFrame, CancellationToken, CheckedCompilation, CompactProgram, Execution, Fault,
     GcError, GcHeap, MirLoweringOptions, Opcode, RuntimeLimits, Scratch, SemanticDb, SharedProgram,
     SourceFile, SourceSnapshot, StagedProgram, TypedRoot, Value, VerifiedCompactProgram, Vm,
-    assert_idle, compact_emit, function, lower_program_with_demands, wire,
+    assert_idle, compact_emit, function, lower_program, wire,
 };
 
 const RESULT: &str = include_str!("../../../../kagari-compiler/tests/fixtures/compact-result.kgr");
@@ -17,12 +18,11 @@ fn compile(source: &str, cancel: &CancellationToken) -> VerifiedCompactProgram {
     VerifiedCompactProgram::new(compile_draft(source, cancel), cancel).unwrap()
 }
 
-fn compile_draft(source: &str, cancel: &CancellationToken) -> CompactProgram {
-    let main = Arc::new(SourceFile::new("compact-result.kgr", source));
+fn sources(main: Arc<SourceFile>, cancel: &CancellationToken) -> SourceSnapshot {
     let root = main.id();
     let sources = include_foundation(SourceSnapshot::single_file(main), cancel).unwrap();
     // Match the compact compiler fixture's real foundation dependency closure.
-    let sources = sources
+    sources
         .project_modules(
             |file| {
                 let module = file.module_identity();
@@ -45,11 +45,17 @@ fn compile_draft(source: &str, cancel: &CancellationToken) -> CompactProgram {
             sources.packages().clone(),
             cancel,
         )
-        .unwrap();
+        .unwrap()
+}
+
+fn compile_draft(source: &str, cancel: &CancellationToken) -> CompactProgram {
+    let main = Arc::new(SourceFile::new("compact-result.kgr", source));
+    let root = main.id();
+    let sources = sources(main, cancel);
     let snapshot = SemanticDb::default().snapshot(sources, cancel).unwrap();
     let checked = snapshot.check_program(root, cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
-    let mir = lower_program_with_demands(&input, &MirLoweringOptions::default(), None).unwrap();
+    let mir = lower_program(&input, &MirLoweringOptions::default()).unwrap();
     let product = compact_emit::emit(&mir, cancel).unwrap();
     let bytes = wire::encode(&product, cancel).unwrap();
     wire::decode(&bytes, cancel).unwrap()
@@ -94,14 +100,14 @@ fn propagated_results_survive_reload_and_gc_without_retaining_retired_code() {
         assert_eq!(vm.heap.live_bytes(), 0);
     }
 
-    let next = shared
-        .prepare(&cancel, |_| {
-            Ok(compile_draft(
-                &RESULT.replace("Err(42)", "Err(77)"),
-                &cancel,
-            ))
-        })
-        .unwrap();
+    let next = patch::edit_with(
+        &shared.committed(),
+        "compact-result.kgr",
+        RESULT,
+        &RESULT.replace("Err(42)", "Err(77)"),
+        &cancel,
+        |file| sources(file, &cancel),
+    );
     shared.publish(next).unwrap();
     let [good, current] = [0, 1].map(|fail| {
         rooted(

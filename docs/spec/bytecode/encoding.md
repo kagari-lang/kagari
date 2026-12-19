@@ -188,7 +188,7 @@ the defined features checks its own copies against the expanded input.
 Preserve the independently valid offset map if only the text is unusable.
 
 Validate reload evidence independently and discard all partial evidence
-when it is invalid. Repeated valid demands resolve to the same application.
+when it is invalid.
 Cancellation still stops verification or staging.
 
 ```text
@@ -207,10 +207,8 @@ Subject       = 00 Type(T) | 01 Function(F) | 02 Field(T ordinal:u)
               | 07 Module(M)
 Attribute     = key:S value:text
 
-03 Reload     = recipes:[Recipe] demands:[Demand]
+03 Reload     = recipes:[Recipe] extraLayouts:[T]
 Recipe        = owner:M index:u direct:bytes bindings:[Key]
-Demand        = 00 Body(F) | 01 Layout(T) | 02 Dispatch(Row)
-              | 03 Import(M index:u) | 04 Static(M index:u)
 ```
 
 Debug maps are unique per function with strictly increasing PCs.
@@ -245,15 +243,11 @@ types and callable shapes come from executable records. The existing
 
 ### Reload contract
 
-The grammar and comparison below describe **complete products** through
-the migration. The [patch rules](patches.md#eligibility) specify which
-facts remain after cutover, what qualifies a base and how a patch adds
-cells without supplying previous recipes.
-
-Section 03 is required for a reloadable installation and each successor.
-Empty lists suffice when there are no statics or additional demands.
-Missing or invalid contents bar publication. A fresh ordinary load may
-omit the section. Neither its presence nor its claims authorize execution.
+Section 03 opts a checked base into [incremental publication](patches.md#eligibility).
+Empty lists suffice when there are no statics or additional layouts.
+A fresh load may omit the section. Missing or invalid contents bar
+publication. Neither presence nor contents authorize execution.
+Patches supply their own Recipe and extraLayouts lists in Core.
 
 Derive the [published contracts](../module-activation.md#compatible-declaration-changes)
 from the verified graph and installed bindings. Use package and module
@@ -261,49 +255,44 @@ identity, the resolved Key of each named function, nominal type and
 static, and the concrete receiver and view of a dispatch definition.
 Use the defining module's identity and stable member key for each
 dispatch slot. Preserve slot order, target identities and parent rows.
-Resolve aliases and compare imports in their importer's scope. Match public
+Resolve aliases and check imports in their importer's scope. Match public
 paths under the namespace rules. Never compare file ordinals or require a
 second table mapping executable identities to source declarations.
 There is no entry for a source-only declaration, bound or implementation
-header. Only static recipes need the additional commitments below.
+header. Keep even optimized-out named applications, dispatch definitions and
+importer-specific bindings in their executable directories. The same
+checks apply to them as to entries with remaining instructions.
 
 **Recipes.** Require exactly one Recipe per defining static, including
 private and function-local cells. The pair (owner, index) selects that
-module's defining Static row. Compare by its resolved key. The nonempty
+module's defining Static row. The nonempty
 direct field is a deterministic byte commitment to this cell's direct
 initializer, including a stable producer encoding identifier. For Kagari
 source include the nontrivia tokens. Other producers use a stable direct
-recipe encoding. Compare the bytes exactly. Reordering a graph dictionary cannot
+recipe encoding. Reordering a graph dictionary cannot
 change this value. The ordered bindings list
 uses owner-qualified keys of direct references, including eliminated
 uses. Include the declaration kind and containing scope in the local
-symbol where needed for uniqueness. Compare resolved keys per cell.
+symbol where needed for uniqueness.
 These commitments preserve information lost during lowering. They do
 not attest to unavailable source or grant a right to call a private body.
 
-Independently compare the defining initializer and its reachable lexical
-children. Follow local creation and helper edges to roles 1–3 recursively
-with a visited set. Check signatures, captures, local slots, operations,
-control targets, constants, layouts and bindings after resolving indices
-and normalizing word widths. Compare ordinary named calls, dynamic slots
-and Native bindings by stable target. Stop at those edges. An ordinary
-helper's body can change. A changed local child or direct binding fails
-even for a cold cell. A producer cannot mask such changes by copying the
-old commitment.
+Admit the initializer and its reachable children under the executable
+rules. Keep their exact code and bindings for the life of the installed
+cell, including a cold cell. An ordinary named helper still selects its
+current implementation. A patch can only add cells. It cannot edit a
+recipe by copying an old commitment. The source owner checks changes
+to direct tokens and resolved bindings against its retained baseline.
 
-**Demands.** The installation collects every published named application,
-concrete layout, dispatch relationship, static and required import, plus
-outgoing requirements of all bodies including local children. A Demand
-adds a concrete obligation that would otherwise disappear during lowering.
-Resolve each reference in this graph and deduplicate by stable identity.
-The compiler omits Dispatch entries already implied by table definitions.
-Readers still resolve and validate explicit Dispatch demands.
-Body demands name ordinary independently callable applications. Local
-generated bodies stay with their own image. Their outgoing calls still
-contribute to coverage. A later publication must cover the installation's
-[accumulated set](../module-activation.md#retained-demand-coverage-and-bounds)
-even if its own list is empty. Stage the union and commit it only with a
-successful publication. Reject missing coverage before execution.
+**Extra layouts.** List structural requirements without a layout or
+interface definition, such as Array(I32) after elimination of its last
+instruction. A nominal application instead requires its own definition
+or an installed one in a patch. Producers omit repeated requirements
+and those already covered by a definition. Readers resolve each T under
+T1–T3, including all nested nominal leaves, against the checked graph
+or patch union. A repeated valid reference adds no obligation. Preserve
+supplied list order for [P2](patches.md#predecessor-identity). Missing
+definitions disable base eligibility or fail required patch admission.
 
 ## Limits and invalidation
 
@@ -335,7 +324,7 @@ validated decoded input, including copies in optional sections. A layout
 operand identifies a single shared definition by its type and retains its
 module-local operand position. Check each definition and resolve each
 reference for the requesting module. A definition needed only by a type
-argument, signature, export or retained layout demand does not require an
+argument, signature, export or extra layout does not require an
 operand position. Source emission assigns struct and enum positions to
 the first instruction in the module that addresses each shape. For
 example, a function specialized on `Record` without a field or

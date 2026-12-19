@@ -10,7 +10,6 @@ use kagari_bytecode::{
     program::{
         CompactProgram, ModuleRef,
         contract::{BodyRole, Row},
-        sections::Demand,
     },
 };
 use kagari_exec::{
@@ -350,20 +349,12 @@ impl<'a> Links<'a> {
         let reload = program
             .reload
             .ok_or_else(|| invalid(cancel, "missing patch obligations"))?;
-        let extra_layouts = reload
-            .demands
-            .into_iter()
-            .filter_map(|d| match d {
-                Demand::Layout(ty) => Some(ty),
-                _ => None,
-            })
-            .collect();
         Ok(Patch {
             modules,
             functions,
             grants,
             recipes: reload.recipes,
-            extra_layouts,
+            extra_layouts: reload.extra_layouts,
             source_manifest: program.source_manifest,
             reflection: program.reflection,
             source_text: None,

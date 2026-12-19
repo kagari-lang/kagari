@@ -1,26 +1,25 @@
 use super::{checked, insert, stripped};
-use crate::source::{
-    lower::{MirLoweringError, instances::MirLoweringOptions},
-    program::{SourceProgramError, lower_program_with_demands},
-    work_metrics,
+use crate::{
+    bytecode::compact_emit::emit_patch,
+    source::{
+        admission::CheckedCompilation,
+        lower::instances::MirLoweringOptions,
+        program::{lower_changes, lower_program},
+        work_metrics,
+    },
+    tests::{
+        common::{bare_compilation, compilation},
+        standard,
+    },
 };
-use crate::tests::{common::compilation, standard};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{evidence::Demands, program::contract::BodyRole};
-use kagari_exec::updates::UpdateError;
-use kagari_mir::program::VerifiedMirProgram;
-use kagari_runtime::compact::LinkError;
+use kagari_bytecode::{patch::Function, program::contract::BodyRole};
+use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
 use kagari_source::source_database::SourceDatabase;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
-pub(super) fn history(program: &VerifiedMirProgram) -> Demands {
-    let cancel = CancellationToken::default();
-    let graph = stripped(program, &cancel);
-    Demands::capture(&graph, &cancel).unwrap().unwrap()
-}
-
 #[test]
-fn retained_cross_module_calls_compile_after_source_use_disappears() {
+fn removing_the_last_cross_module_call_keeps_the_installed_application_and_layout() {
     let mut sources = SourceDatabase::default();
     insert(
         &mut sources,
@@ -32,115 +31,96 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
         "root",
         "use pkg::provider; fn main() -> i32 { provider::kept(41) }",
     );
-    let original = lower_program_with_demands(
-        &compilation(&checked(&sources, root)),
-        &Default::default(),
-        None,
-    )
-    .unwrap();
-    let history = history(&original);
+    let options = MirLoweringOptions::default();
+    let cancel = &options.cancel;
+    let mut db = SemanticDb::default();
+    let old = db
+        .snapshot(sources.snapshot(), cancel)
+        .unwrap()
+        .check_program(root, cancel)
+        .unwrap();
+    let input = bare_compilation(&old);
+    let baseline = input.baseline(cancel).unwrap();
+    let original = lower_program(&input, &options).unwrap();
+    let provider = original
+        .modules()
+        .iter()
+        .find(|m| m.identity.path_eq(&["provider"]))
+        .unwrap();
+    let kept = &provider
+        .functions
+        .iter()
+        .find(|f| f.instance.declaration.name() == Some("kept"))
+        .unwrap()
+        .instance;
+    assert_eq!(kept.arguments, [Ty::builtin(BuiltinType::I32)]);
+    let slot = &provider
+        .structures
+        .iter()
+        .find(|s| s.declaration.name() == Some("Slot"))
+        .unwrap()
+        .declaration;
+    let installed = standard::engine(cancel)
+        .link(stripped(&original, cancel), cancel)
+        .unwrap()
+        .into_shared();
+    let mut actor = installed.runtime(Default::default());
+    assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(41));
+    let base = installed.patch_base();
+    let directory = base.directory().unwrap();
+    let layout = directory.types(slot).next().unwrap();
+    let signature = directory.signature(kept).unwrap().clone();
     insert(
         &mut sources,
         "root",
         "use pkg::provider; fn main() -> i32 { 2 }",
     );
-    let source = checked(&sources, root);
-    let options = MirLoweringOptions {
-        optimization: Default::default(),
-        ..Default::default()
-    };
-    let candidate =
-        lower_program_with_demands(&compilation(&source), &options, Some(&history)).unwrap();
-    let owner = candidate
-        .modules()
-        .iter()
-        .find(|module| module.identity.path_eq(&["provider"]))
-        .unwrap();
-    let kept = owner
-        .functions
-        .iter()
-        .find(|function| {
-            function
-                .instance
-                .declaration
-                .name()
-                .is_some_and(|name| name == "kept")
-        })
-        .unwrap();
-    assert_eq!(kept.instance.arguments, [Ty::builtin(BuiltinType::I32)]);
-    assert!(
-        candidate
-            .update_evidence()
-            .targets
-            .iter()
-            .any(|target| target.body == kept.instance)
-    );
-    let bytecode = stripped(&candidate, &Default::default());
-    assert!(
-        bytecode
-            .program()
-            .functions
-            .iter()
-            .any(|body| body.identity == kept.instance)
-    );
-    let next = Demands::capture(&bytecode, &options.cancel)
+    let (edited, changes) = db
+        .snapshot(sources.snapshot(), cancel)
         .unwrap()
+        .check_update(root, &old, cancel)
         .unwrap();
-    assert!(next.bodies.contains(&kept.instance));
-    // An absent body can have an opaque KBC symbol. The compiler must not
-    // guess its source. The installation checks the original target itself.
-    insert(
-        &mut sources,
-        "provider",
-        "struct Slot<T> { val value:T } pub fn other() -> i32 {0}",
-    );
-    let missing = lower_program_with_demands(
-        &compilation(&checked(&sources, root)),
-        &options,
-        Some(&history),
-    )
-    .unwrap();
-    let cancel = &options.cancel;
-    let engine = standard::engine(cancel);
-    let installed = engine
-        .link(stripped(&original, cancel), cancel)
-        .unwrap()
-        .into_shared();
-    let draft = stripped(&missing, cancel);
-    assert!(
-        matches!(installed.prepare_update(draft.program().clone(),cancel),
-            Err(LinkError::RetainedDemand(UpdateError::MissingTarget(id))) if id==kept.instance)
-    );
-    assert_eq!(
-        installed
-            .runtime(Default::default())
-            .run_entry(cancel)
-            .unwrap()
-            .scalar::<i32>(),
-        Some(41)
-    );
-
-    // The named application is available again, but v1's retained layout is not.
-    insert(
-        &mut sources,
-        "provider",
-        "pub fn kept<T>(value: T) -> T { value }",
-    );
+    let next = CheckedCompilation::for_changes(&edited, &baseline, &changes, cancel).unwrap();
     work_metrics::reset();
-    let error = lower_program_with_demands(
-        &compilation(&checked(&sources, root)),
-        &options,
-        Some(&history),
-    )
-    .unwrap_err();
+    let sparse = lower_changes(&next, &options, directory, &changes).unwrap();
+    assert_eq!(work_metrics::snapshot().bodies, 1);
+    let patch = emit_patch(&sparse, directory, options.optimization.level, cancel).unwrap();
     assert!(
-        matches!(&error, SourceProgramError::Lowering {
-        module,
-        error: MirLoweringError::MissingBinding("retained layout declaration"),
-    } if module.path_eq(&["provider"])),
-        "{error:?}"
+        matches!(patch.functions.as_slice(), [Function::Replace(body)] if body.identity.declaration.name() == Some("main"))
     );
-    assert_eq!(work_metrics::snapshot().candidates, 0);
+    assert!(
+        patch
+            .modules
+            .iter()
+            .all(|part| part.module.layouts.is_empty())
+    );
+    let bytes = patch.encode(directory.predecessor(), cancel).unwrap();
+    let update = base
+        .prepare_bytes(&bytes, &[input.root().clone()].into(), cancel)
+        .unwrap();
+    installed.publish(update).unwrap();
+    assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(2));
+    let base = installed.patch_base();
+    let directory = base.directory().unwrap();
+    assert!(directory.has_layout(&layout));
+    assert_eq!(directory.signature(kept), Some(&signature));
+    for (source, removed) in [
+        (
+            "struct Slot<T> { val value:T } pub fn other() -> i32 {0}",
+            "kept",
+        ),
+        ("pub fn kept<T>(value: T) -> T { value }", "Slot"),
+    ] {
+        insert(&mut sources, "provider", source);
+        let result = db
+            .snapshot(sources.snapshot(), cancel)
+            .unwrap()
+            .check_update(root, &edited, cancel);
+        assert!(
+            matches!(result,Err(ProgramCheckError::Update(message)) if message.contains("removed installed source declaration") && message.contains(removed))
+        );
+    }
+    assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(2));
 }
 
 #[test]
@@ -157,10 +137,9 @@ fn large_frames_keep_static_recipes_and_execute_after_stripped_roundtrip() {
     );
     let mut sources = SourceDatabase::default();
     let root = insert(&mut sources, "root", &source);
-    let program = lower_program_with_demands(
+    let program = lower_program(
         &compilation(&checked(&sources, root)),
         &MirLoweringOptions::default(),
-        None,
     )
     .unwrap();
     let cancel = CancellationToken::default();
@@ -181,13 +160,12 @@ fn publication_keeps_preoptimization_tokens_and_executable_recipe() {
         include_str!("../../../tests/fixtures/updates/publication.kgr"),
     );
     let source = checked(&sources, root);
-    let program = lower_program_with_demands(
+    let program = lower_program(
         &compilation(&source),
         &MirLoweringOptions {
             optimization: Default::default(),
             ..Default::default()
         },
-        None,
     )
     .unwrap();
     let body = program

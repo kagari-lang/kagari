@@ -34,7 +34,7 @@ use std::mem::offset_of;
 pub(super) struct Target {
     pub(super) id: FuncId,
     pub(super) handoff: Handoff,
-    pub(super) literals: Option<u32>,
+    pub(super) literals: Option<u64>,
 }
 
 impl Target {
@@ -144,7 +144,7 @@ pub(super) fn core_signature(
 pub(super) fn declare_core(
     module: &mut impl Module,
     child: &JitBody,
-    literals: Option<u32>,
+    literals: Option<u64>,
     handoff: Handoff,
     cancel: &CancellationToken,
 ) -> Result<Target, BackendCompileError> {

@@ -1,4 +1,4 @@
-use super::{linked_compact, verified_compact};
+use super::{edited_compact, linked_compact, verified_compact};
 use crate::{authored_standard, portable, tests::execution::common::compile_compact};
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
@@ -453,7 +453,15 @@ fn hash_nc03_reload_selects_current_callbacks_and_retains_the_old_literal_key() 
     const SOURCE: &str = include_str!("../../../../tests/fixtures/collections/hash-reload.kgr");
     const OLD_LITERAL: &str = "old image only: 魏";
     let cancel = CancellationToken::default();
-    let shared = linked_compact(NAME, SOURCE, &cancel).into_shared();
+    // Change the selected Hash/Eq bodies, not the key relation or a helper they call.
+    for old in ["HASH_EFFECT |= 1;", "EQ_EFFECT |= 1;", OLD_LITERAL] {
+        assert_eq!(SOURCE.matches(old).count(), 1, "{old}");
+    }
+    let replacement = SOURCE
+        .replace("HASH_EFFECT |= 1;", "HASH_EFFECT |= 2;")
+        .replace("EQ_EFFECT |= 1;", "EQ_EFFECT |= 2;")
+        .replace(OLD_LITERAL, "replacement literal");
+    let (shared, update) = edited_compact(NAME, SOURCE, &replacement, &cancel);
     let start = shared.bind::<(), ()>("start").unwrap();
     let lookup = shared.bind::<(), DtoRoot<Option<i32>>>("lookup").unwrap();
     let effects = shared.bind::<(), DtoRoot<(i32, i32)>>("effects").unwrap();
@@ -484,18 +492,6 @@ fn hash_nc03_reload_selects_current_callbacks_and_retains_the_old_literal_key() 
     assert_eq!(read_effects(&mut actor), (1, 1));
     actor.call_with_cancel(reset, (), &cancel).unwrap();
 
-    // Change the selected Hash/Eq bodies, not the key relation or a helper they call.
-    for old in ["HASH_EFFECT |= 1;", "EQ_EFFECT |= 1;", OLD_LITERAL] {
-        assert_eq!(SOURCE.matches(old).count(), 1, "{old}");
-    }
-    let replacement = SOURCE
-        .replace("HASH_EFFECT |= 1;", "HASH_EFFECT |= 2;")
-        .replace("EQ_EFFECT |= 1;", "EQ_EFFECT |= 2;")
-        .replace(OLD_LITERAL, "replacement literal");
-    let replacement = verified_compact(NAME, &replacement, &cancel);
-    let update = shared
-        .prepare_update(replacement.program().clone(), &cancel)
-        .unwrap();
     shared.publish(update).unwrap();
 
     // Adopt the new publication and allocate several times the heap budget

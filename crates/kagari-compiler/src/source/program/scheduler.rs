@@ -7,21 +7,18 @@ use crate::source::{
         instances::MirLoweringOptions,
     },
     program::{
-        SourceProgramError, demand_planning::DemandSummaries, discovery::Discovery,
-        executable::Requirements, exports, update_requests::RequestQueue,
+        SourceProgramError, candidate::CandidateInputs, discovery::Discovery,
+        executable::Requirements, exports, update_records, update_requests::RequestQueue,
     },
 };
-use kagari_base::cancellation::CancellationToken;
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
-use kagari_bytecode::{evidence::Demands, patch::Directory};
+use kagari_bytecode::patch::Directory;
 use kagari_exec::{
-    call_contracts::construction::ConstructionMethod,
-    exec_types::ConcreteFunctionIdentity,
-    exports::ProgramExports,
-    updates::{BodyClassification, DemandEnvelope, DemandRequests, UpdateError},
+    exec_types::ConcreteFunctionIdentity, exports::ProgramExports, updates::BodyClassification,
 };
-use kagari_mir::program::{
-    ProgramError, ProgramErrorKind, records::InterfaceView, updates::planning::PlannedModule,
+use kagari_mir::{
+    function::MirModule,
+    program::{ProgramError, ProgramErrorKind, records::InterfaceView},
 };
 use kagari_sema::program::update::SourceChanges;
 
@@ -38,7 +35,7 @@ pub(super) struct ScheduledModule<'a> {
 
 pub(super) struct FrozenProgram {
     pub interface_views: BTreeMap<NominalTy, InterfaceView>,
-    pub modules: Vec<PlannedModule>,
+    pub modules: Vec<MirModule>,
     pub boxing_proofs: Vec<BoxingProofs>,
     pub classifications: Vec<(ConcreteFunctionIdentity, BodyClassification)>,
     pub source_bodies: Vec<(DefinitionId, ConcreteFunctionIdentity)>,
@@ -94,6 +91,7 @@ impl<'a> Scheduler<'a> {
                 &self.options.cancel,
             )
             .map_err(|e| lowering_error(self.root, e))?;
+        self.initialize_modules()?;
         loop {
             self.close()?;
             let exports = exports::for_changes(
@@ -117,13 +115,24 @@ impl<'a> Scheduler<'a> {
         }
     }
 
-    /// Close both the current products and all historical requests before freezing.
-    pub fn close_demands(
+    pub fn close_program(
         &mut self,
-        published: Option<&Demands>,
-        retained: &DemandEnvelope,
-        cancel: &CancellationToken,
-    ) -> Result<(), SourceProgramError> {
+        exports: ProgramExports,
+    ) -> Result<CandidateInputs<'a>, SourceProgramError> {
+        self.initialize_modules()?;
+        let cancel = &self.options.cancel;
+        let sources = update_records::collect(self.compilation, &self.states, cancel)
+            .map_err(|e| lowering_error(self.root, e.into()))?;
+        let inputs = CandidateInputs {
+            root: self.root,
+            compilation: self.compilation,
+            options: self.options,
+            sources,
+            exports,
+        };
+        self.requirements =
+            Requirements::new(&inputs).map_err(|e| lowering_error(self.root, e.into()))?;
+
         self.discovery.views.exports(
             self.compilation
                 .exports()
@@ -131,27 +140,22 @@ impl<'a> Scheduler<'a> {
                 .values()
                 .map(AsRef::as_ref),
         );
-        if let Some(published) = published {
-            self.discovery.views.retained(published);
+        self.close()?;
+        Ok(inputs)
+    }
+
+    fn initialize_modules(&mut self) -> Result<(), SourceProgramError> {
+        for module in self.compilation.modules() {
+            let identity = module.source().module_identity();
+            let state = ModuleLowering::initialize(module, &self.inputs, self.options)
+                .map_err(|error| lowering_error(identity, error))?;
+            self.states.push(ScheduledModule { identity, state });
         }
-        let mut summaries = DemandSummaries::default();
-        loop {
-            let methods = self.close()?;
-            let batch = summaries.expand(&mut self.states, &methods, retained, cancel)?;
-            if batch.is_empty() {
-                return Ok(());
-            }
-            if !self.apply(batch)? {
-                return Err(SourceProgramError::Update {
-                    stage: "materialize retained requests",
-                    error: UpdateError::MissingCoverage,
-                });
-            }
-        }
+        Ok(())
     }
 
     /// Reach a local product fixed point without making candidates or rescanning old MIR.
-    fn close(&mut self) -> Result<Vec<ConstructionMethod>, SourceProgramError> {
+    fn close(&mut self) -> Result<(), SourceProgramError> {
         loop {
             #[cfg(test)]
             crate::source::work_metrics::round();
@@ -190,35 +194,29 @@ impl<'a> Scheduler<'a> {
                 }
                 continue;
             }
-            if let Some(methods) = self.discovery.close_constructions(
+            if self.discovery.close_constructions(
                 &self.states,
                 self.compilation.modules(),
                 &mut self.requests,
                 self.root,
                 self.options,
             )? {
-                return Ok(methods);
+                return Ok(());
             }
         }
     }
 
     fn process_pending(&mut self) -> Result<bool, SourceProgramError> {
         let mut processed = false;
-        for (index, module) in self.compilation.modules().iter().enumerate() {
-            let identity = module.source().module_identity();
+        for retained in &mut self.states {
+            let identity = retained.identity;
             let delta = self
                 .requests
                 .take_pending(identity)
                 .map_err(|error| lowering_error(identity, error))?;
-            if index == self.states.len() {
-                let state = ModuleLowering::initialize(module, &self.inputs, self.options)
-                    .map_err(|error| lowering_error(identity, error))?;
-                self.states.push(ScheduledModule { identity, state });
-            }
             if !delta.is_empty() {
                 self.requirements.activate(identity);
             }
-            let retained = &mut self.states[index];
             if self.requirements.dormant(identity) {
                 continue;
             }
@@ -231,12 +229,6 @@ impl<'a> Scheduler<'a> {
             }
         }
         Ok(processed)
-    }
-
-    fn apply(&mut self, batch: DemandRequests) -> Result<bool, SourceProgramError> {
-        self.requests
-            .apply(batch, &self.options.cancel)
-            .map_err(|error| lowering_error(self.root, error))
     }
 
     /// Consume discovery state and move closed products into one candidate.

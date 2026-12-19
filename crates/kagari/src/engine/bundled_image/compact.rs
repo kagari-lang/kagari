@@ -10,7 +10,7 @@ use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_compiler::{
     bytecode::compact_emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 use kagari_core_source::{
     ALLOC_PACKAGE_ID, CORE_PACKAGE_ID, LIBRARY as FOUNDATION, include_foundation, packaged_modules,
@@ -341,7 +341,7 @@ pub(super) fn compile(
     // give the same declarations incompatible words and module tables.
     let mut lowering = ArtifactOptions::default().lowering;
     lowering.cancel = cancel.clone();
-    let mir = lower_program_with_demands(&checked, &lowering, None).map_err(source_error)?;
+    let mir = lower_program(&checked, &lowering).map_err(source_error)?;
     let emitted = compact_emit::emit_with_level(&mir, lowering.optimization.level, cancel)
         .map_err(source_error)?;
     let verified = VerifiedCompactProgram::new(emitted, cancel).map_err(source_error)?;

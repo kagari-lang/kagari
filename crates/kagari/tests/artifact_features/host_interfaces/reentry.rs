@@ -1,4 +1,5 @@
 use super::compact::{self, Counter, READER};
+use crate::patch::replacement;
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
 use kagari::engine::with_jit;
 use kagari_base::cancellation::CancellationToken;
@@ -6,8 +7,8 @@ use kagari_bytecode::artifact::PackageBytes;
 use kagari_runtime::{
     compact::{
         CompactProviders, Engine, HostCtx, HostDeclaration, HostFn, HostPackage, HostRoot,
-        HostSchema, LinkError, NativeFault, NativeRef, Runtime, RuntimeLimits, SharedHost,
-        SharedProgram, TypedFunc, UniqueHost, Update,
+        HostSchema, NativeFault, NativeRef, Runtime, RuntimeLimits, SharedHost, SharedProgram,
+        TypedFunc, UniqueHost, Update,
     },
     error::RuntimeErrorKind,
 };
@@ -153,10 +154,20 @@ fn exercise(
         ..Default::default()
     });
     let retained = RetainedRoot::default();
+    let next = compact::decode(second, &cancel);
+    let index = next
+        .program()
+        .functions
+        .iter()
+        .position(|f| f.identity.declaration.name() == Some("answer"))
+        .unwrap();
+    let (patch, owners) = replacement(next.program(), index, &cancel);
+    let bytes = patch
+        .encode(program.patch_predecessor().unwrap(), &cancel)
+        .unwrap();
     let update = program
-        .prepare_update_with(&cancel, |_| {
-            Ok::<_, LinkError>(compact::decode(second, &cancel))
-        })
+        .patch_base()
+        .prepare_bytes(&bytes, &owners, &cancel)
         .unwrap();
     let registration = actor
         .register_host::<Counter, _>(

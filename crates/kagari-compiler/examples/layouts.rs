@@ -12,7 +12,7 @@ use kagari_bytecode::{
 };
 use kagari_compiler::{
     bytecode::compact_emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 use kagari_exec::{
     declarations::{
@@ -105,7 +105,7 @@ fn main() {
         &cancel,
     )
     .unwrap();
-    let mir_program = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir_program = lower_program(&input, &Default::default()).unwrap();
     let ir = mir_program
         .modules()
         .iter()

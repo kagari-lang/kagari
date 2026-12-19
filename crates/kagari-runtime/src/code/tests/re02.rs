@@ -15,8 +15,7 @@ use kagari_bytecode::{
 use kagari_compiler::{
     bytecode::compact_emit,
     source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_with_demands,
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_program,
     },
 };
 use kagari_core_source::include_foundation;
@@ -42,7 +41,7 @@ use crate::{
     host::{HostBindings, HostFault, HostFieldBinding, HostStore},
 };
 
-use super::{add_body, emit, empty_product, source_free_product, verify};
+use super::{add_body, emit, empty_product, patch, source_free_product, verify};
 
 const ASYNC: &str = include_str!("../../../../kagari-compiler/tests/fixtures/compact-async.kgr");
 
@@ -70,7 +69,7 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
         .check_program(root, &cancel)
         .unwrap();
     let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
-    let mir = lower_program_with_demands(&input, &MirLoweringOptions::default(), None).unwrap();
+    let mir = lower_program(&input, &MirLoweringOptions::default()).unwrap();
     let verified = verify(compact_emit::emit(&mir, &cancel).unwrap());
     let factory = verified
         .program()
@@ -91,11 +90,12 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
         .packed_instructions()
         .find(|instruction| instruction.opcode() == Opcode::MakeFuture)
         .unwrap();
-    let resume = staged
+    let target = BodyIndex::new(make.script_target());
+    let owner = staged
         .image
         .code
-        .body(BodyIndex::new(make.script_target()))
-        .unwrap();
+        .child(staged.image.body_index(slot).unwrap(), target);
+    let resume = owner.body(target).unwrap();
     assert!(resume.is_async);
     assert_ne!(*resume.symbols.version.function, factory);
     assert!(
@@ -225,9 +225,9 @@ fn host_fields_are_relocated_and_keep_one_installation_on_reload() {
             .unwrap();
     let mut store = HostStore::new(first.image.host_bindings().unwrap());
     let handle = store.insert_host(&installed, 7_i32).unwrap();
-    let successor = first
-        .prepare_successor(&cancel, |_| Ok(draft.clone()))
-        .unwrap();
+    let mut change = patch::bodies(&first, draft.clone());
+    change.modules[0].module.host_fields = draft.modules[0].host_fields.clone();
+    let successor = patch::prepare(&first, &change, &cancel).unwrap();
     let identity = &draft.functions[0].identity;
     let slot = first.function_ref(identity).unwrap();
     assert_eq!(successor.function_ref(identity), Some(slot));

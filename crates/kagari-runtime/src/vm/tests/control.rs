@@ -11,7 +11,7 @@ use super::{
     FunctionRef, GcHeap, MirLoweringOptions, Opcode, Operands, ProgramImage, ResultSlot,
     RuntimeLimits, Scratch, SemanticDb, SlotType, SourceFile, SourceSnapshot, StagedProgram,
     StaticCells, Ty, Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compact_emit, emit,
-    empty_product, function, i32_constant, lower_program_with_demands, parameter, verify, wire,
+    empty_product, function, i32_constant, lower_program, parameter, verify, wire,
 };
 
 // Use the compiler's existing authored witnesses; the oracle here executes
@@ -45,7 +45,7 @@ pub(super) fn compile(level: OptLevel) -> VerifiedCompactProgram {
     let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
     let mut options = MirLoweringOptions::default();
     options.optimization.level = level;
-    let mir = lower_program_with_demands(&input, &options, None).unwrap();
+    let mir = lower_program(&input, &options).unwrap();
     let product = compact_emit::emit_with_level(&mir, level, &cancel).unwrap();
     let bytes = wire::encode(&product, &cancel).unwrap();
     VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap()

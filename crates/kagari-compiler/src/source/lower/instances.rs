@@ -106,7 +106,7 @@ impl MirLoweringOptions {
         };
         if !catalog.closed_application_valid(parameters, bounds, arguments, limits, &self.cancel)? {
             return Err(MirLoweringError::MissingBinding(
-                "retained application no longer satisfies source bounds",
+                "requested application does not satisfy source bounds",
             ));
         }
         Ok(())
@@ -152,7 +152,7 @@ impl Default for MirLoweringOptions {
 pub(super) struct Instance {
     pub classification: InstanceClassification,
     pub callable: Option<CallableInstance>,
-    /// Authored body or call site. A retained protocol request has no source site.
+    /// Authored body or call site. A generated protocol request has no source site.
     pub origin: Option<ModuleIdentity>,
     pub id: InstanceId,
     pub body: InstanceBody,

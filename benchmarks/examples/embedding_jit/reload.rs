@@ -1,6 +1,6 @@
 //! Compare adoption with steady execution and ordinary calls from old code.
 
-use super::{Kernel, N, measure, setup};
+use super::{Change, Kernel, N, measure, setup};
 use kagari::{
     AsyncFunc, Completion, DriveStatus, Engine, Executable, Result, Runtime, SharedProgram, Task,
     TypedFunc,
@@ -118,11 +118,15 @@ fn transition(
     actor: &mut Runtime,
     current: Sum,
     label: &str,
-    replacement: &[u8],
+    replacement: &Change,
     expected: i32,
 ) -> Result<()> {
+    let cancel = CancellationToken::default();
+    let bytes = setup(label, "encode_patch", || {
+        replacement.encode(installation, &cancel)
+    });
     let start = Instant::now();
-    let update = installation.prepare_update(replacement)?;
+    let update = installation.prepare_patch(&bytes, &replacement.owners, &cancel)?;
     let prepare = start.elapsed().as_nanos();
     let start = Instant::now();
     installation.publish(update)?;
@@ -136,7 +140,7 @@ fn transition(
     let repeat = start.elapsed().as_nanos();
     assert_eq!((first, second), (expected, expected));
     assert!(actor.jit_entries() - entries >= 2);
-    eprintln!("{label},prepare_update,{prepare}");
+    eprintln!("{label},prepare_patch,{prepare}");
     eprintln!("{label},publish,{publish}");
     eprintln!("{label},first_call,{adopt}");
     eprintln!("{label},second_call,{repeat}");
@@ -184,6 +188,10 @@ pub(super) fn run(engine: &Engine, check: bool, reverse: bool) -> Result<()> {
     let unrelated = next.replace("helper(13) + 600", "helper(13) + 900");
     let v3 = setup("install", "export_v3", || engine.export_bytes(&unrelated))?;
     let program = setup("install", "load_jit", || engine.load_bytes(&v1))?;
+    let changed = ["helper", "work", "main"];
+    let v1 = Change::select(&v1, &changed)?;
+    let v2 = Change::select(&v2, &changed)?;
+    let v3 = Change::select(&v3, &["main"])?;
     assert!(program.overflow_checks());
     let current = program.bind::<(i32,), i32>("current")?;
     let retain = program.bind::<(), ()>("retain")?;
@@ -282,7 +290,8 @@ pub(super) fn run(engine: &Engine, check: bool, reverse: bool) -> Result<()> {
         live.call(retain, ())?;
         let tagged = SOURCE.replace("total + 10", "total + 20");
         let bytes = engine.export_bytes(&tagged)?;
-        transition(&shared, &mut live, current, "tagged", &bytes, 1)?;
+        let tagged = Change::select(&bytes, &["saved", "helper", "work", "main"])?;
+        transition(&shared, &mut live, current, "tagged", &tagged, 1)?;
         sums(&mut live, "selected", retained, 1, Some(10), true);
         live.call(release, ())?;
         live.call(retain, ())?;

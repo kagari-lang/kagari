@@ -5,81 +5,43 @@ mod patch;
 use super::SharedProgram;
 #[cfg(feature = "source")]
 use crate::engine::source::replay::{Edit, Replay};
-use crate::{ArtifactInput, Error, Result};
-use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::evidence::Demands;
-use kagari_bytecode::verify::VerifiedCompactProgram;
-
+use crate::{Error, Result, RuntimeErrorKind};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_runtime::compact::Update;
+use std::collections::HashSet;
+#[cfg(feature = "source")]
 use std::{
     mem,
     path::Path,
     sync::{Arc, MutexGuard},
 };
 
-#[derive(Default)]
-pub(super) struct Baseline {
-    #[cfg(feature = "source")]
-    pub(super) replay: Option<Replay>,
-}
-
-/// A fully linked successor tied to one installation and one committed revision.
+/// A linked change tied to one installation and one committed revision.
 #[must_use]
 pub struct PreparedUpdate {
-    base: Arc<Baseline>,
-    next: Arc<Baseline>,
     update: Update,
+    #[cfg(feature = "source")]
+    replay: Option<Arc<Replay>>,
 }
 
 impl SharedProgram {
-    fn current(&self) -> MutexGuard<'_, Arc<Baseline>> {
-        self.baseline
-            .lock()
-            .expect("publication coordinator poisoned")
-    }
-
-    fn stage(
+    /// Verify and link independent patch bytes against the current revision.
+    /// The host supplies the modules this producer may change. The draft
+    /// owns its inputs. Publishing it discards any source replay context.
+    pub fn prepare_patch(
         &self,
+        bytes: &[u8],
+        owners: &HashSet<ModuleIdentity>,
         cancel: &CancellationToken,
-        build: impl FnOnce(&Baseline, &Demands) -> Result<(VerifiedCompactProgram, Baseline)>,
     ) -> Result<PreparedUpdate> {
         cancel.check()?;
-        let base = self.current().clone();
-        let mut next = None;
-        let update = self.inner.prepare_update_with(cancel, |demands| {
-            // Runtime has now pinned its base. The SDK revision must still
-            // match before any candidate input is acquired.
-            if !Arc::ptr_eq(&base, &self.current()) {
-                return Err(Error::UpdateConflict);
-            }
-            let (program, baseline) = build(&base, demands)?;
-            next = Some(Arc::new(baseline));
-            Ok(program)
-        })?;
         Ok(PreparedUpdate {
-            base,
-            next: next.expect("successful preparation produced a candidate"),
-            update,
-        })
-    }
-
-    /// Stage a complete package graph or application. Accepts a byte slice
-    /// directly, or an explicit input with a root and its dependency bytes.
-    pub fn prepare_update<'a>(
-        &self,
-        input: impl Into<ArtifactInput<'a>>,
-    ) -> Result<PreparedUpdate> {
-        self.prepare_update_with_cancel(input, &CancellationToken::default())
-    }
-
-    /// Pin the base before reading files or verifying any candidate input.
-    pub fn prepare_update_with_cancel<'a>(
-        &self,
-        input: impl Into<ArtifactInput<'a>>,
-        cancel: &CancellationToken,
-    ) -> Result<PreparedUpdate> {
-        self.stage(cancel, |_, _| {
-            Ok((input.into().verify(cancel)?, Baseline::default()))
+            update: self
+                .inner
+                .patch_base()
+                .prepare_bytes(bytes, owners, cancel)?,
+            #[cfg(feature = "source")]
+            replay: None,
         })
     }
 
@@ -94,110 +56,60 @@ impl SharedProgram {
         draft: PreparedUpdate,
         cancel: &CancellationToken,
     ) -> Result<()> {
+        #[cfg(feature = "source")]
         let mut current = self.current();
-        if !Arc::ptr_eq(&current, &draft.base) {
-            return Err(Error::UpdateConflict);
+        // Runtime checks the exact installation and predecessor under its
+        // publication lock. A stale draft need not retain the old source.
+        self.inner
+            .publish_with_cancel(draft.update, cancel)
+            .map_err(|error| {
+                if error.kind() == RuntimeErrorKind::StaleHandle {
+                    Error::UpdateConflict
+                } else {
+                    error.into()
+                }
+            })?;
+        #[cfg(feature = "source")]
+        {
+            let retired = mem::replace(&mut *current, draft.replay);
+            drop(current);
+            drop(retired);
         }
-        cancel.check()?;
-        self.inner.publish_with_cancel(draft.update, cancel)?;
-        let retired = mem::replace(&mut *current, draft.next);
-        drop(current);
-        drop(retired);
         Ok(())
-    }
-
-    /// Publish a complete package graph or application. A successful binary
-    /// publication discards source replay, even when source text is attached.
-    pub fn reload(&self, input: ArtifactInput<'_>) -> Result<()> {
-        self.reload_with_cancel(input, &CancellationToken::default())
-    }
-
-    /// Check cancellation through acquisition, verification, linking and publication.
-    pub fn reload_with_cancel(
-        &self,
-        input: ArtifactInput<'_>,
-        cancel: &CancellationToken,
-    ) -> Result<()> {
-        self.publish_with_cancel(self.prepare_update_with_cancel(input, cancel)?, cancel)
-    }
-
-    /// Reload self-contained bytes, using the header to select the format.
-    pub fn reload_bytes(&self, bytes: &[u8]) -> Result<()> {
-        self.reload(ArtifactInput::bytes(bytes))
-    }
-
-    /// Reload bytes without acquiring additional dependency inputs.
-    pub fn reload_bytes_with_cancel(&self, bytes: &[u8], cancel: &CancellationToken) -> Result<()> {
-        self.reload_with_cancel(ArtifactInput::bytes(bytes), cancel)
-    }
-
-    /// Reload one file. Its extension must agree with the package or application header.
-    pub fn reload_file(&self, path: impl AsRef<Path>) -> Result<()> {
-        self.reload(ArtifactInput::file(&path))
-    }
-
-    /// Pin the base before opening the file, then verify and publish the replacement.
-    pub fn reload_file_with_cancel(
-        &self,
-        path: impl AsRef<Path>,
-        cancel: &CancellationToken,
-    ) -> Result<()> {
-        self.reload_with_cancel(ArtifactInput::file(&path), cancel)
     }
 }
 
 #[cfg(feature = "source")]
 impl SharedProgram {
+    fn current(&self) -> MutexGuard<'_, Option<Arc<Replay>>> {
+        self.replay
+            .lock()
+            .expect("publication coordinator poisoned")
+    }
+
     fn revise(
         &self,
         cancel: &CancellationToken,
         acquire: impl FnOnce(&Replay) -> Result<Edit>,
     ) -> Result<()> {
-        #[cfg(test)]
-        if self
-            .current()
-            .replay
-            .as_ref()
-            .is_none_or(Replay::incremental)
-        {
-            let draft = self.stage_patch(cancel, |base, runtime| {
-                let replay = base
-                    .replay
-                    .as_ref()
-                    .ok_or(Error::MissingCompilationContext)?;
-                let (update, replay) = replay.prepare_change(
-                    acquire(replay)?,
-                    runtime,
-                    self.inner.overflow_policy(),
-                    cancel,
-                )?;
-                Ok((
-                    update,
-                    Baseline {
-                        replay: Some(replay),
-                    },
-                ))
-            })?;
-            return self.publish_with_cancel(draft, cancel);
-        }
-        let draft = self.stage(cancel, |base, demands| {
-            let candidate = acquire(
-                base.replay
-                    .as_ref()
-                    .ok_or(Error::MissingCompilationContext)?,
-            )?;
-            let (program, replay) =
-                candidate
-                    .check(cancel)?
-                    .prepare(demands, self.inner.overflow_policy(), cancel)?;
-            Ok((
-                program,
-                Baseline {
-                    replay: Some(replay),
-                },
-            ))
-        })?;
-        self.publish_with_cancel(draft, cancel)
+        cancel.check()?;
+        // Take both facts under the coordinator, then release it before IO,
+        // callbacks or compilation. A competing publication makes this draft stale.
+        let (replay, base) = {
+            let current = self.current();
+            let replay = current.as_ref().ok_or(Error::MissingCompilationContext)?;
+            (Arc::clone(replay), self.inner.patch_base())
+        };
+        let edit = acquire(&replay)?;
+        let (update, next) =
+            replay.prepare_change(edit, base, self.inner.overflow_policy(), cancel)?;
+        self.publish_with_cancel(
+            PreparedUpdate {
+                update,
+                replay: Some(Arc::new(next)),
+            },
+            cancel,
+        )
     }
 
     /// Replace the sole loose source, preserving its document identity.

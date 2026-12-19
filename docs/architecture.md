@@ -70,9 +70,8 @@ operation. Performance targets guide measurement and never determine
 executable validity.
 
 The [implementation plan](native-execution-architecture-design.md#na05-resource-limits-and-large-programs)
-and [reload cutover](simplified-hot-reload-design.md#reuse-and-removal-decisions)
-own the migration. Current specifications and limits apply until their
-respective changes land.
+covers other resource owners. [Patch verification](spec/bytecode/patches.md#incremental-verification)
+uses the same operation-specific protections as initial admission.
 
 ## Large project scalability
 
@@ -283,9 +282,8 @@ Runtime independently checks the installed services and eligibility for
 [fixed execution](../crates/kagari-runtime/src/code/fixed.rs).
 
 The [linker](../crates/kagari-bytecode/src/wire/archive/link.rs) constructs
-a fresh Compact graph per candidate. No actor resolves package names on calls.
-Binary reload validates the complete successor against the retained demand
-set, including demands from older executions.
+a fresh Compact graph for initial installation. Later [patches](spec/bytecode/patches.md)
+resolve against the installed directory. No actor resolves package names on calls.
 
 ## Offline bytecode inspection
 
@@ -422,9 +420,9 @@ declaration or the root entry. [Actor entry](../crates/kagari-runtime/src/api/ru
 uses `run_entry` or `start_entry` for the separately verified `main`.
 
 Compatible publication checks existing public paths, their signatures and the
-separate entry contract. A function alias may retarget compatibly. New lookups
-follow the new alias; an existing typed handle keeps its declaration and selects
-its current body. See [publication](architecture/runtime/reload.md).
+separate entry contract. The existing path and typed handle preserve the
+same declaration and both select its current body. New aliases may be added.
+See [publication](architecture/runtime/reload.md).
 
 ## Workspace Shape
 
@@ -741,9 +739,9 @@ boundary without validating the binding it depends on.
 module owners, direct dependencies, concrete layouts and interface views
 for one verification. An indexed match still requires visibility and
 operand checks. The verifier derives instruction boundaries, flow and
-roots from the final words. [Installation history](../crates/kagari-runtime/src/code/demand.rs)
-preserves concrete coverage across publications. Source preparation asks
-Sema about obligations introduced by retained application requests.
+roots from the final words. The [installed directory](../crates/kagari-bytecode/src/patch/directory.rs)
+preserves concrete contracts. Source preparation requests affected
+applications even after the last source call disappears.
 The loader has no implementation search or source proof cache.
 
 Read-only type-limit checks use the codec's shared depth/node/arity rules without
@@ -786,11 +784,9 @@ recipes, optimizes candidate copies and obtains fresh verification seals.
 describe the entry and result, parameter bindings, local and temporary slots
 with ordered typed operands. Compiler-local comparisons can use the
 initializer's unoptimized listing. The Compact reader reconstructs actual
-instructions, roles and edges from the delivered program. Only static
-commitments and additional demands cross the optional reload boundary. Publication/retained-demand coverage
-may require another candidate; it resumes the same lowering state rather than
-regenerating bodies. Uncovered non-progressing demands fail. State is discarded
-on completion, cancellation or error, and incomplete candidates cannot publish.
+instructions, roles and edges from the delivered program. The optional [reload contract](spec/bytecode/encoding.md#reload-contract)
+preserves direct commitments and additional obligations absent from executable
+operands. Cancellation and errors discard private work.
 
 **Current compiler.** The scheduler deduplicates concrete requests in
 discovery order. Recursive descendants share a growth guard for the
@@ -799,12 +795,12 @@ modules consume no allowance from later modules. Closed generated
 bridge tables introduce no new module-local layout roots. Explicit
 layout demands still do.
 
-Compilation still builds a complete successor. Its
-[MIR evidence](spec/module-activation.md#retained-demand-coverage-and-bounds)
-has no aggregate update budget. Local operand bounds still apply during
-canonical extraction and admission. The
-[incremental cutover](#incremental-hot-reload-target) retires the
-remaining whole-successor machinery.
+During editing the [checked capture](../crates/kagari-sema/src/program/update.rs)
+identifies affected definitions. The compiler seeds changed applications
+from the installed index, stops discovery at unchanged installed targets
+and checks newly reached code. Only supplied bodies enter the patch.
+The [MIR evidence](spec/module-activation.md#retained-demand-coverage-and-bounds)
+has no aggregate update budget. Local operand bounds still apply.
 
 This follows the operation-owned root/use graph and visited-state principles of
 [Rust 1.90's mono collector](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_monomorphize/src/collector.rs),
@@ -1679,9 +1675,9 @@ are necessary for Kagari's shared-state/pinned-code boundary, not performance sh
 
 `Engine::link` creates a linked program with exact installed provider bindings.
 `Program::into_shared` enables compatible publication for its independent actors.
-`SharedProgram::prepare_update` stages and verifies the complete candidate against
-the expected base. Publication atomically changes the selected executable after
-checking retained demands and compatibility. The [implementation notes](native-execution-architecture-design.md#v2-through-v6-implementation) describe the remaining declaration data. Preparing and
+The [SDK](spec/embedding-api.md#hot-reload-api) stages an independent
+patch or lowers a source edit against the captured installation. Both
+routes use the same checked changes and atomic commit. Preparing and
 publishing run no script or Host callbacks. Existing actor-local statics retain
 their value and original lazy initializer contract. Module and function-local
 statics share the same storage model. See [shared program publication](architecture/runtime/reload.md)
@@ -1689,10 +1685,7 @@ and [module activation](spec/module-activation.md#live-installations-and-call-se
 
 ### Scope of compatible updates
 
-**Approved P2b-V target.** Optimize for reliable body fixes and compatible
-additions. Keep a restriction when it avoids migration or tracking who
-still uses an entity. Drop restrictions whose only consumer would be
-another inventory of source declarations. The installation preserves
+The installation preserves
 [every published concrete contract](spec/module-activation.md#compatible-declaration-changes)
 including private named applications, layouts, dispatch and service
 bindings, public paths and static recipes. Compare stable identities
@@ -1700,17 +1693,14 @@ and retain the cumulative requirements of old callers. No heap scan,
 signature adaptation or state migration. Reject an incompatible update
 before commit and leave the previous publication usable.
 
-Sema checks the new source, including unused declarations. A changed
-generic bound has no independent publication check. If an old Future
-can still call `process<Player>`, the successor must provide that exact
-application. Its absence fails preparation even when new code has no
-such call. The Runtime never specializes missing code.
+Sema checks edited declarations against installed headers, including
+generic bounds. If an old Future can still call `process<Player>`, a
+source edit to `process` must update that application even if new code
+has no such call. Runtime never specializes missing code.
 
-### Incremental hot reload target
+### Incremental hot reload
 
-**Active after P2b-S.** The [reload plan](simplified-hot-reload-design.md)
-replaces complete successor preparation with explicit changes to the same
-installation. Keep complete verification for initial loading. Publish an
+Keep complete verification for initial loading. Publish an
 immutable revision that shares unchanged code and directories. Replacing a
 body changes its stable slot's target. Append checked functions, types,
 relationships for new receivers, nonconflicting exports and lazy module or
@@ -1721,13 +1711,9 @@ The compiler selects affected source owners and concrete instances. Bytecode
 checks changed bodies and affected invariants against the resolved base plus
 additions. Runtime owns the exact base transaction, backend dependency
 invalidation and actor adoption. Selected computations retain their code
-units independently of unrelated implementations. See the
-[reuse and removal decisions](simplified-hot-reload-design.md#reuse-and-removal-decisions)
-before changing ownership or deleting current checks. The current activation
-rules above apply until the corresponding implementation and spec cutover.
+units independently of unrelated implementations. See the [ownership walkthrough](architecture/runtime/reload.md).
 
-Hot reload has no dedicated budget in the target. Apply ordinary
-[resource limits](simplified-hot-reload-design.md#resource-limits) to the
+Apply [ordinary bounds](spec/bytecode/patches.md#incremental-verification) to the
 input, work performed and resulting installed program. A replacement
 reuses its slot. Check any change in code size and all additions against
 the same capacities as a fresh installation. Retained computations keep

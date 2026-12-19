@@ -1,52 +1,81 @@
 # Shared program publication
 
-This walkthrough describes the implemented complete successor. The
-[incremental design](../../simplified-hot-reload-design.md#ownership-and-execution)
-keeps the actor protocol and changes how code and directories are owned.
+[`Engine::link`](../../../crates/kagari-runtime/src/api/engine.rs) binds a
+verified image to the selected sealed providers. A usable publication
+contract also produces a [directory](../../../crates/kagari-bytecode/src/patch/directory.rs)
+of immutable installation facts and stable slots. An execution-only
+installation can still run. Converting the program to a shared program
+leaves previously created actors on their original view.
 
-`Engine::link` validates a verified code image against the selected sealed providers.
-`Program::into_shared` exposes a shared installation for independent actors.
-`SharedProgram::prepare_update` stages a candidate against one base publication.
-The [source scheduler](../../../crates/kagari-compiler/src/source/program/scheduler.rs)
-uses the base's concrete requests when lowering a checked candidate. A stripped
-candidate supplies its own complete graph. Bytecode checks closed views,
-slots and targets. Neither path asks Runtime to repeat trait selection.
+## Preparing a change
 
-[Runtime](../../../crates/kagari-runtime/src/code.rs) checks published contracts,
-stable slots, cells, providers and [coverage](../../../crates/kagari-runtime/src/code/demand.rs).
-The installation keeps concrete keys including private applications that
-may have lost their last source caller. A successor covers its immediate
-base, which already covers earlier publications. The current `CodeLease`
-owns the image's body array and compiled code. A single old closure can
-therefore retain unrelated bodies. `publish` checks the exact base under
-the publication lock and commits the checked image and its requirements
-together.
+The [SDK](../../../crates/kagari/src/program/reload.rs) pins the committed
+Runtime base together with its source capture before acquiring edits.
+The compiler checks affected declarations and lowers their installed
+applications, including private specializations whose last source call
+disappeared. A stripped producer submits [patch bytes](../../spec/bytecode/patches.md)
+against the portable predecessor. The host supplies writable owners.
+Neither the patch nor attached diagnostic source can authorize a provider
+change or invent a relationship on an existing receiver.
+
+Both paths resolve local operands against that directory and the private
+additions. [Linking](../../../crates/kagari-runtime/src/code/patch.rs)
+consumes the verified bodies, maps ordinary references to stable slots
+and resolves lexical edges within each supplied family. It shares the
+unchanged pages of the previous publication. The installation keeps
+contracts and grants. It does not accumulate previous function bodies.
+
+[Publication](../../../crates/kagari-runtime/src/vm/publication.rs) checks
+the exact live base and cancellation before switching the root. The SDK
+serializes its replay action with that switch. A successful source edit
+advances replay. An independent patch clears it. A stale or failed draft
+leaves both usable. No script, initializer or host callback runs at commit.
 
 ## Actor entry and the published epoch
 
-Each actor owns an `Arc` to its adopted image. On outer entry it compares its
-adopted epoch with the installation's atomic publication epoch. A match reuses
-that image without taking the publication mutex or cloning the image reference.
-An actor with no installed static cells still prepares the initial recipes and
-roots from its selected image, even on a match.
+An actor owns its adopted root. Outer entry compares the adopted epoch
+with the installation's published epoch. On a mismatch it captures a
+committed root under the publication mutex, then releases the mutex.
+A first entry also checks the visible static prefix. Reserve the missing
+suffix of cells and roots before advancing either length or the view.
+A failed reserve leaves all three unchanged. A publication that overtakes
+the capture is visible at the next outer boundary. Synchronous reentry
+uses the existing activation throughout.
 
-Publication stores the new epoch after committing the image and introduction
-history under the publication mutex. An actor that observes a different epoch
-captures one committed image and its pending introduction batches under the
-mutex, reserves actor-local storage outside it, then updates its registration.
-A failed reserve leaves both the actor's image and its registration unchanged.
-If another publication overtakes the captured image during reserve, this entry
-adopts only the captured epoch and the next outer entry can catch up again.
+For example, if B adds a lazy cell and C changes its ordinary helper, an
+actor skipping B allocates one cell at C. First access enters B's recipe,
+which calls C's helper. Ready values, failures and roots survive adoption.
+The immutable prefix replaces delivery queues and actor registration.
 
 ## Exact old bodies, current ordinary calls
 
-A closure created before publication leases its selected body and its type and
-provider environment. If the next publication changes `helper`, an ordinary `helper()` from inside
-that closure selects the current function. A named function bound before publication likewise
-selects the current body of its already checked declaration when invoked. Moving
-an export alias affects future binding while existing typed handles keep their
-declaration. Actor-local statics survive compatible code updates. Parked tasks can
-resume on the old body, using the same actor-local state.
+A [code lease](../../../crates/kagari-runtime/src/code/lease.rs) selects
+a strongly connected unit of lexical bodies, its outgoing exact children
+and the descriptor view of execution. Closures, Futures and parked frames
+keep this selection. A resumed frame can still create a child using the
+old capture layout. Its ordinary `helper()` resolves through the adopted
+root even if the caller and helper were prepared together. Named handles
+and public aliases keep their original declaration. See [activation](../../spec/module-activation.md#live-installations-and-call-selection).
 
-See [live installations and call selection](../../spec/module-activation.md#live-installations-and-call-selection)
-and [retained demand coverage](../../spec/module-activation.md#retained-demand-coverage-and-bounds).
+An executing table leases its referenced string literals. Before exposing
+a raw leaf the actor [attaches the table](../../../crates/kagari-runtime/src/heap/strings.rs).
+Collection preserves externally reachable leaves independently of their
+retired code and protects tables that can still be read by native frames.
+Interning uses weak references. Live objects keep layout and diagnostic
+facts without holding unrelated executable units.
+
+## Native publication
+
+[Native addresses](../../../crates/kagari-runtime/src/code/machine.rs)
+belong to one root. A reused number cannot identify a definition outside
+that root. Each optimized entry records its final assumptions. Removing a
+target invalidates its consumers. An old general entry can still use
+ordinary selection. Installed machine code and code on the stack retain
+their allocation owners until their last use.
+
+The [worker](../../../crates/kagari-runtime/src/compact/jit/tier.rs)
+compiles outside the publication lock. Integration checks selected
+definitions against the current installation and merges valid entries.
+The actor caches its adopted machine view. A stable entry compares the
+worker generation and reuses that view. A semantic publication also
+refreshes it. Neither path changes an active turn. See [JIT](../../spec/jit.md#code-lifetime-and-reload).

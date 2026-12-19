@@ -8,10 +8,13 @@ pub mod api {
 
 pub mod players {
     use core::future::Future;
+
     pub struct Player {
-        pub var hp: i32
+        pub var hp: i32,
     }
+
     pub type Avatar = Player;
+
     impl Player {
         pub fn new() -> Player {
             Player { hp: 200 }
@@ -31,6 +34,7 @@ pub mod players {
             Player::new()
         }
     }
+
     pub trait Reader {
         type Item;
 
@@ -38,6 +42,7 @@ pub mod players {
 
         fn later(self) -> Future<Self::Item>;
     }
+
     impl Reader for Player {
         type Item = Player;
 
@@ -51,23 +56,30 @@ pub mod players {
             }
         }
     }
+
     pub fn score() -> i32 {
         Player::new().hp
     }
+
     pub fn alternate() -> i32 {
         Player::new().hp + 1
     }
-    pub use self::alternate as selected;
+
+    pub use self::score as selected;
+
     pub fn roundtrip(player: Player) -> Player {
         player
     }
+
     pub fn reader(player: Player) -> Reader<Item = Player> {
         player
     }
+
     pub async fn roundtrip_async(player: Player) -> Player {
         player.hp += 1;
         player
     }
+
     pub async fn make() -> Player {
         Player::new()
     }

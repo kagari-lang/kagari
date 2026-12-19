@@ -9,7 +9,7 @@ use crate::{
             MirLoweringError, ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions,
             optimize_module,
         },
-        program::{SourceProgramError, lower_program_with_demands},
+        program::{SourceProgramError, lower_program},
     },
     tests::{common, standard},
 };
@@ -48,7 +48,7 @@ fn lower_local_root(
     let mut state =
         ModuleLowering::initialize(input.module(input.root()).unwrap(), &inputs, options)?;
     state.process(&Default::default(), &inputs, options)?;
-    let module = state.finish(&inputs, options)?.module.into_module();
+    let module = state.finish(&inputs, options)?.module;
     optimize_module(verify_mir(module, &options.cancel)?, options)
 }
 
@@ -438,8 +438,7 @@ fn recursive_argument_rebinding_closes_existing_specializations() {
     let analyzed = common::bare_program(include_str!(
         "../../tests/fixtures/recursive-generic-rebinding.kgr"
     ));
-    let ir =
-        lower_program_with_demands(&compilation(&analyzed), &Default::default(), None).unwrap();
+    let ir = lower_program(&compilation(&analyzed), &Default::default()).unwrap();
     for (owner, function) in [("first", "swap"), ("second", "pass")] {
         let module = ir
             .modules()
@@ -488,7 +487,7 @@ fn recursive_permutations_are_bounded_even_with_shallow_types() {
 fn recursive_specialization_scope_follows_foreign_calls() {
     let source = include_str!("../../tests/fixtures/recursive-generic-cross-module.kgr");
     let analyzed = common::bare_program(source);
-    let result = lower_program_with_demands(&compilation(&analyzed), &Default::default(), None);
+    let result = lower_program(&compilation(&analyzed), &Default::default());
     let Err(SourceProgramError::Lowering {
         module,
         error: MirLoweringError::Diagnostic(diagnostic),
@@ -723,7 +722,7 @@ fn lowers_short_circuit_boolean_operators_into_branches(
     let analyzed = common::program_ok(source);
     let mut options = MirLoweringOptions::default();
     options.optimization.level = level;
-    let mir = lower_program_with_demands(&compilation(&analyzed), &options, None).unwrap();
+    let mir = lower_program(&compilation(&analyzed), &options).unwrap();
     let function = mir
         .modules()
         .iter()
@@ -960,8 +959,7 @@ fn main() -> () {
 }
 "#,
     );
-    let program =
-        lower_program_with_demands(&compilation(&analyzed), &Default::default(), None).unwrap();
+    let program = lower_program(&compilation(&analyzed), &Default::default()).unwrap();
     let ir = program
         .modules()
         .iter()

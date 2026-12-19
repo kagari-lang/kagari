@@ -7,7 +7,7 @@ mod tests;
 use self::store::{Published, Target};
 use crate::{
     CliError,
-    args::{OutputOptions, ProjectAction, ProjectArgs},
+    args::{JitMode, OutputOptions, ProjectAction, ProjectArgs},
     compact,
     delivery::Delivery,
     embedding_error,
@@ -50,7 +50,7 @@ pub(crate) fn clean(args: &ProjectArgs, release: bool, cwd: &Path) -> Result<(),
 pub(crate) fn run(
     action: ProjectAction,
     args: ProjectArgs,
-    jit: bool,
+    jit: JitMode,
     options: OutputOptions,
 ) -> Result<(), CliError> {
     let request = Request::new(
@@ -88,7 +88,7 @@ pub(crate) fn run(
 fn run_from(
     action: ProjectAction,
     args: ProjectArgs,
-    jit: bool,
+    jit: JitMode,
     cwd: &Path,
     request: &Request,
     report: &mut Report,

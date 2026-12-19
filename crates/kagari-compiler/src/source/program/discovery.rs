@@ -24,8 +24,8 @@ use kagari_base::{
 };
 use kagari_exec::{
     call_contracts::construction::{
-        ConstructionBody, ConstructionMethod, closed_constructions,
-        evidence::ConstructionSelection, native_construction,
+        ConstructionBody, closed_constructions, evidence::ConstructionSelection,
+        native_construction,
     },
     declarations::collection::CollectionDemand,
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
@@ -453,7 +453,7 @@ impl Discovery {
         requests: &mut RequestQueue,
         root: &ModuleIdentity,
         options: &MirLoweringOptions,
-    ) -> Result<Option<Vec<ConstructionMethod>>, SourceProgramError> {
+    ) -> Result<bool, SourceProgramError> {
         let views = states
             .iter()
             .zip(sources)
@@ -497,7 +497,7 @@ impl Discovery {
                     .map_err(|cause| lowering_error(root, cause))?;
             }
         }
-        Ok((!changed).then_some(methods))
+        Ok(!changed)
     }
 }
 

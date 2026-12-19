@@ -258,7 +258,7 @@ impl<'a> Layouts<'a> {
             (Opcode::LoadString | Opcode::LoadStringWide, Operands::Index { reg: dst, index }) => {
                 Some(JitInstruction::Literal {
                     pc,
-                    owner: self.owner,
+                    owner: u64::from(self.owner),
                     dst,
                     index,
                 })

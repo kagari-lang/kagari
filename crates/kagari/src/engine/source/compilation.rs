@@ -1,4 +1,4 @@
-//! Lower checked source with optional retained publication demands.
+//! Lower an initially checked program and report source diagnostics.
 use crate::{
     CompileResult,
     engine::source::{
@@ -7,7 +7,6 @@ use crate::{
     },
     error::{CompilationPhase, EmbeddingError},
 };
-use kagari_bytecode::evidence::Demands;
 use kagari_compiler::source::{
     admission::CheckedCompilation,
     lower::instances::MirLoweringOptions,
@@ -20,7 +19,6 @@ pub(super) fn lower_mir(
     checked: &CheckedModule,
     compilation: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
-    retained: Option<&Demands>,
     observer: Option<&dyn CompileObserver>,
 ) -> CompileResult<VerifiedMirProgram> {
     if let Some(libraries) = &checked.inputs().libraries {
@@ -28,7 +26,7 @@ pub(super) fn lower_mir(
     }
     let notify = observer.map(|sink| move || sink.observe(CompileStage::MirOptimization));
     let hook = notify.as_ref().map(|f| f as &dyn Fn());
-    lower_program_observed(compilation, options, retained, hook)
+    lower_program_observed(compilation, options, hook)
         .map_err(|error| lowering_error(checked, error))
 }
 

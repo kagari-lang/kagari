@@ -3,10 +3,7 @@
 use std::sync::Arc;
 
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_bytecode::program::{
-    CompactModule,
-    contract::{ServiceRole, Shape},
-};
+use kagari_bytecode::program::contract::{Layout, ServiceRole, Shape};
 use kagari_exec::declarations::NativeDeclaration;
 use kagari_types::{
     callable::Signature,
@@ -118,24 +115,20 @@ impl TaskOperation {
 
 /// Generic Task and Future applications are authorized per service row.
 /// Spawn writes the three empty error tags directly.
-pub(crate) fn valid_task_storage(module: &CompactModule) -> bool {
-    if module.identity != *TASK_MODULE {
-        return false;
-    }
+pub(crate) fn valid_task_storage(task_layouts: &[Layout]) -> bool {
     let scope = scope_type();
     let error = spawn_error_type();
     let mut found_scope = false;
     let mut found_error = false;
-    for item in &module.layouts {
+    for item in task_layouts {
         match &item.shape {
             Shape::Service {
                 ty,
                 role: ServiceRole::Traced,
-                binding,
+                ..
             } if ty == &scope => {
-                found_scope = binding.owner == module.identity
-                    && binding.symbol == "TaskScope"
-                    && binding.arguments.is_empty();
+                // Provider images can reach this check before Runtime linking.
+                found_scope = item.native_storage().is_some();
             }
             Shape::Enumeration { layout, units } if item.ty() == error => {
                 found_error = units.iter().all(|unit| *unit)

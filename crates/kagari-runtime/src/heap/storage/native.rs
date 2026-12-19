@@ -568,7 +568,7 @@ mod tests {
             .unwrap();
         let mut foreign = GcHeap::new();
         let their_slot = foreign.alloc_leaf(0, &[]).unwrap();
-        let mut literals = StringLiteralPool::default();
+        let literals = StringLiteralPool::default();
         let literal = literals.intern("leased").unwrap();
         // SAFETY: the owner and foreign slot are live in their respective
         // heaps, and the literal lease outlives its registered root.

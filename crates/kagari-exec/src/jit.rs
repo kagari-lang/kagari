@@ -371,10 +371,10 @@ pub enum JitInstruction {
         text: bool,
         invert: bool,
     },
-    /// Index in the executing lease's module-local constant table.
+    /// Index in the executing lease's linked constant table.
     Literal {
         pc: usize,
-        owner: u32,
+        owner: u64,
         dst: u32,
         index: u32,
     },
@@ -1535,9 +1535,9 @@ pub struct JitVmCtx {
     /// Allocation generation selected at entry, including for pending
     /// children. The maximum value requires Runtime's overflow table.
     pub struct_epoch: u16,
-    /// Wire module of the outer invocation's immutable constants.
+    /// Exact constant table identity. Mounted AOT uses its wire module.
     /// A direct child requiring literals must check this actual owner.
-    pub constant_owner: u32,
+    pub constant_owner: u64,
     /// Pass the exact reservation request without collection or reentry.
     /// A non-null result must be initialized immediately before publication.
     /// Enabling this also lends the linked bitmap slots in [JitBanks].
@@ -1609,7 +1609,7 @@ impl JitVmCtx {
             capacity: JitCapacity::INACTIVE,
             no_host_handles: 0,
             struct_epoch: u16::MAX,
-            constant_owner: u32::MAX,
+            constant_owner: u64::MAX,
             reserve: None,
             native_leaf: None,
             repeat_ref: None,

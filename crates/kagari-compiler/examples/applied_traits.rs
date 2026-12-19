@@ -5,7 +5,7 @@ use kagari_bytecode::{
 };
 use kagari_compiler::{
     bytecode::compact_emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -28,7 +28,7 @@ fn main() {
         .check_program(root, &cancel)
         .expect("checked applied trait implementation");
     let input = CheckedCompilation::from_program(&checked, &cancel).expect("checked compilation");
-    let ir = lower_program_with_demands(&input, &Default::default(), None).expect("verified IR");
+    let ir = lower_program(&input, &Default::default()).expect("verified IR");
     let emitted = compact_emit::emit(&ir, &cancel).expect("Compact code");
     let verified = VerifiedCompactProgram::new(emitted, &cancel).expect("verified bytecode");
     let artifact = CompactArtifact::from_verified(verified, &cancel).expect("artifact");

@@ -15,8 +15,7 @@ use kagari_bytecode::{
 use kagari_compiler::{
     bytecode::compact_emit::emit_with_level,
     source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_with_demands,
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_program,
     },
 };
 use kagari_exec::{
@@ -64,7 +63,7 @@ fn compile(cancel: &CancellationToken) -> CompactArtifact {
         .unwrap();
     let checked = snapshot.check_program(root, cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
-    let mir = lower_program_with_demands(&input, &MirLoweringOptions::default(), None).unwrap();
+    let mir = lower_program(&input, &MirLoweringOptions::default()).unwrap();
     let compact = emit_with_level(&mir, OptLevel::None, cancel).unwrap();
     let verified = VerifiedCompactProgram::new(compact, cancel).unwrap();
     CompactArtifact::from_verified(verified, cancel).unwrap()
@@ -418,7 +417,7 @@ fn run_package(
         .unwrap()
         .into_shared();
     assert!(matches!(
-        program.prepare_update_with::<LinkError>(cancel, |_| panic!("static successor")),
+        program.patch_base().directory(),
         Err(LinkError::StaticAotUpdate)
     ));
     let mut actor = program.runtime(Default::default());

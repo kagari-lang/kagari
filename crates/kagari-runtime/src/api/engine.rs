@@ -16,8 +16,6 @@ use crate::{
 };
 
 use super::program::Program;
-#[cfg(feature = "patch-tests")]
-use crate::compact::patch;
 
 /// One immutable provider installation and a pool of vacant pages, not an actor
 /// or a source compilation session. Linked programs may outlive the engine.
@@ -26,6 +24,7 @@ pub struct Engine {
     linker: ModuleLinker,
     pages: PagePool,
     jit: JitPreparationConfig,
+    require_patch: bool,
 }
 
 impl Engine {
@@ -34,6 +33,7 @@ impl Engine {
             linker: ModuleLinker { bindings },
             pages: PagePool::default(),
             jit: JitPreparationConfig::default(),
+            require_patch: false,
         }
     }
 
@@ -72,15 +72,10 @@ impl Engine {
         Ok(Program::new(linked, self.pages.clone()))
     }
 
-    #[cfg(feature = "patch-tests")]
-    pub fn link_incremental(
-        &self,
-        product: VerifiedCompactProgram,
-        cancel: &CancellationToken,
-    ) -> Result<Program, patch::Error> {
-        let linked =
-            StagedProgram::incremental(product, self.linker.installed(), &self.jit, cancel)?;
-        Ok(Program::new(linked, self.pages.clone()))
+    /// Reject installations that cannot accept independent patches.
+    pub fn require_patch_support(mut self) -> Self {
+        self.require_patch = true;
+        self
     }
 
     fn link_verified(
@@ -88,7 +83,12 @@ impl Engine {
         product: VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<StagedProgram, LinkError> {
-        StagedProgram::link_initial(product, self.linker.installed(), &self.jit, cancel)
+        let linked =
+            StagedProgram::link_initial(product, self.linker.installed(), &self.jit, cancel)?;
+        if self.require_patch {
+            linked.directory()?;
+        }
+        Ok(linked)
     }
 
     /// Link a verified product with its exact AOT image and installed providers.
@@ -120,6 +120,9 @@ impl Engine {
             self.linker.installed(),
             cancel,
         )?;
+        if self.require_patch {
+            linked.directory()?;
+        }
         Ok(Program::new(linked, self.pages.clone()))
     }
 }

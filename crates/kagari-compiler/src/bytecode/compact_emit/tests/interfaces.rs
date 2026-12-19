@@ -5,11 +5,10 @@ use super::source::{function_index, mir_with_level, replace};
 use crate::bytecode::compact_emit::{emit, emit_with_level};
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_bytecode::{
-    evidence::Demands,
+    patch::Directory,
     program::{
         CompactProgram, CompactTarget, CompactVTable,
         contract::{Row, Table},
-        sections::Demand,
     },
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
@@ -137,51 +136,27 @@ fn checked_struct_witness_and_dynamic_call_roundtrip() {
 }
 
 #[test]
-fn release_keeps_the_historical_construction_demand_without_a_construction_instruction() {
+fn release_installs_the_selected_table_after_eliminating_the_construction() {
     let cancel = CancellationToken::default();
     let mir = mir_with_level(DEAD_CONSTRUCTION, OptLevel::Release);
-    let mut product = emit_with_level(&mir, OptLevel::Release, &cancel).unwrap();
+    let product = emit_with_level(&mir, OptLevel::Release, &cancel).unwrap();
     let id = function_id(&product, "dead_construction");
-    let original = product.reload.as_ref().unwrap();
-    let mut retained = product.clone();
-    let row = Row::new(retained.root, 0);
-    let demand = Demand::Dispatch(row);
-    assert!(!retained.modules[retained.root.index()].vtables.is_empty());
-    assert!(
-        !original
-            .demands
-            .iter()
-            .any(|item| matches!(item, Demand::Dispatch(_)))
-    );
-    let implicit = VerifiedCompactProgram::new(product.clone(), &cancel).unwrap();
-    let history = Demands::capture(&implicit, &cancel).unwrap().unwrap();
-    let table = product.dispatch(row).unwrap();
-    assert!(history.dispatch.iter().any(|(owner, item)| owner == table.0
-        && item.receiver == table.1.receiver
-        && item.view == table.1.view));
-    retained
-        .reload
-        .as_mut()
-        .unwrap()
-        .demands
-        .push(demand.clone());
-    let bytes = wire::encode(&retained, &cancel).unwrap();
-    let loaded =
+    let bytes = wire::encode(&product, &cancel).unwrap();
+    let verified =
         VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap();
-    assert!(
-        loaded
-            .program()
-            .reload
-            .as_ref()
-            .unwrap()
-            .demands
-            .contains(&demand)
-    );
-    retained.modules[retained.root.index()].vtables.clear();
-    let standalone = VerifiedCompactProgram::new(retained, &cancel).unwrap();
-    assert!(standalone.program().reload.is_none());
-    product.modules[product.root.index()].vtables.clear();
-    let verified = VerifiedCompactProgram::new(product, &cancel).unwrap();
+    let program = verified.program();
+    let directory = Directory::new(&verified, &cancel).unwrap().unwrap();
+    let (_, table) = program.dispatch(Row::new(program.root, 0)).unwrap();
+    assert_eq!(table.view.declaration.name(), Some("Read"));
+    assert!(directory.has_layout(&table.receiver));
+    assert!(directory.has_table(&table.receiver, &Ty::interface(table.view.clone())));
+    let [CompactTarget::Function(read)] = table.targets.as_slice() else {
+        panic!("expected one selected method")
+    };
+    let target = &verified.function(*read).unwrap().identity;
+    assert_eq!(target.declaration.name(), Some("read"));
+    assert_eq!(directory.slot(target), Some(*read));
+    assert!(program.reload.as_ref().unwrap().extra_layouts.is_empty());
     assert!(
         !verified
             .instructions(id)

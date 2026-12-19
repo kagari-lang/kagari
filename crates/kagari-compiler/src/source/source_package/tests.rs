@@ -4,7 +4,7 @@ use crate::{
     bytecode::compact_emit::emit_patch,
     source::{
         lower::instances::MirLoweringOptions,
-        program::{lower_changes, lower_program_with_demands},
+        program::{lower_changes, lower_program},
     },
 };
 use kagari_bytecode::{
@@ -183,7 +183,7 @@ fn source_local_adapters_keep_authored_owner_and_cannot_claim_intrinsic_origin()
     ));
     let cancel = CancellationToken::default();
     let admitted = compilation(&checked);
-    let mir = lower_program_with_demands(&admitted, &Default::default(), None).unwrap();
+    let mir = lower_program(&admitted, &Default::default()).unwrap();
     let evidence = mir.update_evidence();
     let adapter = evidence
         .bodies
@@ -372,7 +372,7 @@ fn compile_admitted(
         cancel: cancel.clone(),
         ..Default::default()
     };
-    let mir = lower_program_with_demands(admitted, &options, None).unwrap();
+    let mir = lower_program(admitted, &options).unwrap();
     CompactArtifact::from_verified(source_free_compact(&mir, cancel), cancel).unwrap()
 }
 

@@ -83,7 +83,6 @@ impl InstancePlanner<'_> {
         }
         if !proofs.is_empty() {
             self.boxing_proofs.push(BoxingProofs {
-                retained: false,
                 application: application.clone(),
                 witnesses: proofs,
             });

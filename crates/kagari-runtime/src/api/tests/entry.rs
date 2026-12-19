@@ -13,7 +13,8 @@ use crate::{
             entry::{EntryOutcome, EntryTask},
         },
     },
-    code::tests::wire_draft,
+    code::tests::patch,
+    compact::Update,
     heap::GcError,
     native::bundled::CompactProviders,
     vm::{Fault, RuntimeLimits, driver::DriveStatus},
@@ -77,12 +78,21 @@ fn queued_entry_keeps_its_body_across_reload_and_reports_the_actual_failing_body
     let mut runtime = program.runtime(RuntimeLimits::default());
     let queued = runtime.start_entry(&cancel).unwrap();
     let changed = SCALAR
-        .replace("n + 3", "n + 2147483647")
+        .replace("n: i32", "amount: i32")
+        .replace("n + 3", "amount + 2147483647")
         .replace("add_three(9)", "4");
-    let update = program
-        .prepare_update(wire_draft(compile(SCALAR_URI, &changed, &cancel)), &cancel)
-        .unwrap();
+    let update = Update(patch::edit(
+        &program.patch_base().0,
+        SCALAR_URI,
+        SCALAR,
+        &changed,
+        &cancel,
+    ));
     program.publish(update).unwrap();
+    assert_eq!(
+        program.function_metadata("add_three").unwrap().parameters,
+        [Some("amount".into())]
+    );
     assert_eq!(runtime.run_entry(&cancel).unwrap().scalar::<i32>(), Some(4));
 
     // The old root still invokes add_three, but that call selects the current
@@ -100,7 +110,7 @@ fn queued_entry_keeps_its_body_across_reload_and_reports_the_actual_failing_body
     assert!(source.uri.ends_with(SCALAR_URI));
     assert_eq!(
         &changed[source.span.start as usize..source.span.end as usize],
-        "n + 2147483647"
+        "amount + 2147483647"
     );
     let add = program.bind::<(i32,), i32>("add_three").unwrap();
     let sync_error = runtime.call_with_cancel(add, (1,), &cancel).unwrap_err();

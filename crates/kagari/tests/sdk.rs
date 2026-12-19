@@ -1,10 +1,18 @@
 //! Cross-boundary checks for the supported embedding surface.
 #![cfg(feature = "source")]
 
+#[path = "support/patch.rs"]
+mod patch;
+
 use kagari::{
     ArtifactKind, Error, PackageBytes, RuntimeErrorKind,
-    advanced::{CancellationToken, LinkError},
+    advanced::{CancellationToken, LinkError, PreparedUpdate},
     prelude::*,
+};
+use kagari_bytecode::{
+    artifact::{CompactArtifact, CompactArtifactError},
+    patch::Patch,
+    wire::CompactCodecError,
 };
 use kagari_runtime::host::{HostField, HostType};
 #[cfg(feature = "stdlib")]
@@ -17,10 +25,35 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 const ADD: &str = include_str!("fixtures/sdk/add.kgr");
 const V1: &str = include_str!("fixtures/embedding/source-updates/direct-v1.kgr");
 const V2: &str = include_str!("fixtures/embedding/source-updates/direct-v2.kgr");
+
+fn stage(
+    program: &SharedProgram,
+    bytes: &[u8],
+    name: &str,
+    cancel: &CancellationToken,
+) -> kagari::Result<PreparedUpdate> {
+    let artifact = CompactArtifact::from_bytes(bytes, cancel)?;
+    let code = artifact.program().program();
+    let index = code
+        .functions
+        .iter()
+        .position(|body| body.identity.declaration.name() == Some(name))
+        .unwrap();
+    let (patch, owners) = patch::replacement(code, index, cancel);
+    let bytes = patch
+        .encode(program.patch_predecessor().unwrap(), cancel)
+        .unwrap();
+    program.prepare_patch(&bytes, &owners, cancel)
+}
 
 #[test]
 fn handles_are_reusable_within_one_installation() -> kagari::Result<()> {
@@ -87,6 +120,17 @@ fn sdk_jit_enters_native_code() -> kagari::Result<()> {
         3
     );
     assert!(actor.jit_entries() > 0);
+    let program = Engine::builder().with_tiered_jit().build()?.compile(ADD)?;
+    let mut actor = program.actor();
+    let add = program.bind::<(i32, i32), i32>("add")?;
+    assert_eq!(actor.call(add, (1, 2))?, 3);
+    assert_eq!(actor.jit_entries(), 0);
+    let start = Instant::now();
+    while actor.jit_entries() == 0 {
+        assert_eq!(actor.call(add, (2, 3))?, 5);
+        assert!(start.elapsed() < Duration::from_secs(20));
+        thread::yield_now();
+    }
     Ok(())
 }
 
@@ -200,8 +244,15 @@ fn script_overflow_is_fixed_by_the_producer_and_survives_replay() -> kagari::Res
     let shared = wrapping.compile(ADD)?.into_shared();
     let add = shared.bind::<(i32, i32), i32>("add")?;
     let mut actor = shared.actor();
-    assert!(matches!(shared.reload_bytes(&checked.export_bytes(ADD)?),
-        Err(Error::Link(error)) if matches!(*error, LinkError::IncompatibleOverflowPolicy { .. })
+    // Patches carry the exact predecessor and inherit its arithmetic policy.
+    let foreign = checked.compile(ADD)?;
+    let cancel = CancellationToken::default();
+    let bytes = Patch::default()
+        .encode(foreign.patch_predecessor().unwrap(), &cancel)
+        .unwrap();
+    assert!(matches!(
+        shared.prepare_patch(&bytes, &Default::default(), &cancel),
+        Err(Error::Artifact(error)) if matches!(*error,CompactArtifactError::Codec(CompactCodecError::Predecessor))
     ));
     assert!(!shared.overflow_checks());
     shared.reload_source(ADD)?;
@@ -220,11 +271,14 @@ fn only_successful_publication_replaces_the_replay_capture() -> kagari::Result<(
     let bump = shared.bind::<(), i32>("bump")?;
     assert_eq!(actor.call(bump, ())?, 1);
     let bytes = engine.export_bytes(V1)?;
-    let stale = shared.prepare_update(&bytes)?;
-    let foreign = engine
-        .load_bytes(&bytes)?
-        .into_shared()
-        .prepare_update(&bytes)?;
+    let cancel = CancellationToken::default();
+    let stale = stage(&shared, &bytes, "answer", &cancel)?;
+    let foreign = stage(
+        &engine.load_bytes(&bytes)?.into_shared(),
+        &bytes,
+        "answer",
+        &cancel,
+    )?;
     assert!(matches!(
         shared.publish(foreign),
         Err(Error::UpdateConflict)
@@ -233,7 +287,7 @@ fn only_successful_publication_replaces_the_replay_capture() -> kagari::Result<(
     cancelled.cancel();
     assert!(
         shared
-            .publish_with_cancel(shared.prepare_update(&bytes)?, &cancelled)
+            .publish_with_cancel(stage(&shared, &bytes, "answer", &cancel)?, &cancelled)
             .is_err_and(|e| e.is_cancelled() && e.diagnostics().is_none())
     );
     shared.clone().reload_source(V2)?;
@@ -245,7 +299,7 @@ fn only_successful_publication_replaces_the_replay_capture() -> kagari::Result<(
     assert!(matches!(actor.call_dynamic(&answer, &[])?, Value::I32(2)));
     assert_eq!(actor.call(bump, ())?, 2);
     assert_eq!(shared.actor().call(bump, ())?, 1);
-    shared.reload_bytes(&bytes)?;
+    shared.publish(stage(&shared, &bytes, "answer", &cancel)?)?;
     assert!(matches!(actor.call_dynamic(&answer, &[])?, Value::I32(1)));
     assert!(matches!(
         shared.reload_source(V2),
@@ -466,7 +520,10 @@ fn selection_controls_compilation_linking_and_replacement() -> kagari::Result<()
         let live = math.compile("pub fn run() {}")?.into_shared();
         let mut actor = live.actor();
         let run = live.bind::<(), ()>("run")?;
-        assert!(matches!(live.reload_bytes(&bytes), Err(Error::Link(_))));
+        assert!(matches!(
+            stage(&live, &bytes, "run", &CancellationToken::default()),
+            Err(Error::Artifact(_))
+        ));
         actor.call(run, ())?;
     }
     assert_eq!(*output.lock().unwrap(), "from sdk\nfrom sdk\n");
@@ -519,7 +576,8 @@ fn dependencies(packages: &[PackageBytes]) -> Vec<&[u8]> {
 }
 
 #[test]
-fn package_and_application_reload_use_request_local_dependencies() -> kagari::Result<()> {
+fn dependency_loading_is_request_local_and_patches_retain_the_installed_graph() -> kagari::Result<()>
+{
     let project = project_copy()?;
     let manifest = project.join("Kagari.toml");
     let engine = Engine::builder().build()?;
@@ -565,18 +623,18 @@ fn package_and_application_reload_use_request_local_dependencies() -> kagari::Re
     // must leave the source replay and any live actors on their existing base.
     fs::write(&app_file, package)?;
     assert!(
-        matches!(shared.reload_file(&app_file), Err(Error::Configuration(message)) if message.contains(".kbc"))
+        matches!(engine.load_file(&app_file), Err(Error::Configuration(message)) if message.contains(".kbc"))
     );
     fs::write(&app_file, &archive)?;
     assert!(matches!(
-        shared.reload(ArtifactInput::bytes(package).with_dependencies(&deps[1..])),
+        engine.load(ArtifactInput::bytes(package).with_dependencies(&deps[1..])),
         Err(Error::Artifact(_))
     ));
     let cancelled = CancellationToken::default();
     cancelled.cancel();
     assert!(
-        shared
-            .reload_file_with_cancel(project.join("absent.kbc"), &cancelled)
+        engine
+            .load_file_with_cancel(project.join("absent.kbc"), &cancelled)
             .is_err_and(|error| error.is_cancelled())
     );
     assert_eq!(actor.call(score, ())?, 42);
@@ -584,7 +642,7 @@ fn package_and_application_reload_use_request_local_dependencies() -> kagari::Re
 
     // Both clients call the same concrete generic from rules. Only the
     // dependency body changes while the root and its public handle stay put.
-    let stale = shared.prepare_update(selected)?;
+    let stale = stage(&shared, &archive, "base", &cancel)?;
     fs::write(
         project.join("rules/src/lib.kgr"),
         include_bytes!("fixtures/sdk/rules-v2.kgr"),
@@ -593,11 +651,18 @@ fn package_and_application_reload_use_request_local_dependencies() -> kagari::Re
     let next = dependencies(&replacement);
     // Matching package names alone cannot satisfy the new dependency facts.
     assert!(matches!(
-        shared.reload(ArtifactInput::bytes(&replacement[0].bytes).with_dependencies(&deps)),
+        engine.load(ArtifactInput::bytes(&replacement[0].bytes).with_dependencies(&deps)),
         Err(Error::Artifact(_))
     ));
     assert_eq!(actor.call(score, ())?, 42);
-    shared.reload(ArtifactInput::bytes(&replacement[0].bytes).with_dependencies(&next))?;
+    let deployment =
+        engine.load(ArtifactInput::bytes(&replacement[0].bytes).with_dependencies(&next))?;
+    assert_eq!(
+        deployment.actor().run_entry(&cancel)?.scalar::<i32>(),
+        Some(44)
+    );
+    let revised = engine.export_app(&manifest)?;
+    shared.publish(stage(&shared, &revised, "base", &cancel)?)?;
     assert_eq!(actor.call(score, ())?, 44);
     assert_eq!(frozen.call(score, ())?, 42);
     assert!(matches!(shared.publish(stale), Err(Error::UpdateConflict)));
@@ -606,13 +671,11 @@ fn package_and_application_reload_use_request_local_dependencies() -> kagari::Re
         Err(Error::MissingCompilationContext)
     ));
     assert!(matches!(
-        shared.reload_bytes(package),
+        engine.load_bytes(package),
         Err(Error::Artifact(_))
     ));
     assert_eq!(actor.call(score, ())?, 44);
-    // Dropping both calls removes the concrete bonus<i32> body. This archive
-    // is valid on a fresh installation but cannot replace a live publication
-    // which has already admitted that demand.
+    // A fresh deployment may omit bonus<i32>. This installation retains it.
     for client in ["combat", "loot"] {
         fs::write(
             project.join(client).join("src/lib.kgr"),
@@ -628,12 +691,8 @@ fn package_and_application_reload_use_request_local_dependencies() -> kagari::Re
             .scalar::<i32>(),
         Some(4)
     );
-    assert!(matches!(
-        shared.reload_bytes(&reduced),
-        Err(Error::Link(error)) if matches!(*error, LinkError::RetainedDemand(_))
-    ));
     assert_eq!(actor.call(score, ())?, 44);
-    shared.reload_file(&app_file)?;
+    shared.publish(stage(&shared, &archive, "base", &cancel)?)?;
     assert_eq!(actor.call(score, ())?, 42);
     Ok(())
 }

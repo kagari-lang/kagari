@@ -231,7 +231,6 @@ fn recursive_dto_rejects_back_edges_without_rejecting_shared_children() {
                             Some("option" | "default" | "ops" | "cmp" | "iter")
                         )
                 },
-                None,
                 &cancel,
             )
         },

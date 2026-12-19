@@ -1,22 +1,46 @@
 //! The stripped package supplies executable generic instances of installed libraries.
-use super::stripped::{build, change_instruction, engines, load, update};
-use kagari::engine::{core_engine, source::SourceSession};
+use super::stripped::{build, change_instruction, engines, load, standard_editor};
+use crate::{edit::editor, patch::replacement};
+use kagari::engine::{
+    core_engine,
+    source::{ArtifactOptions, SourceSession, export},
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    verify::VerifiedCompactProgram,
+    patch::Error as BytecodeError,
+    verify::{Rule, VerifiedCompactProgram, VerifyError},
     word::{AggregateMember, Opcode, Operands},
 };
 use kagari_exec::ids::FunctionRef;
 use kagari_runtime::{
-    compact::{LinkError, RuntimeLimits, SharedProgram},
+    compact::{RuntimeLimits, SharedProgram, patch::Error as PatchError},
     error::RuntimeErrorKind,
 };
+use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
 use kagari_types::{language::binding::bound_declaration, scalar::BuiltinType, ty::Ty};
 
-fn reject(program: &SharedProgram, bytes: &[u8], author: &str, cancel: &CancellationToken) {
+fn reject(program: &SharedProgram, (bytes, index): &(Vec<u8>, usize), cancel: &CancellationToken) {
+    let changed = load(bytes, cancel);
+    let (patch, owners) = replacement(changed.program(), *index, cancel);
+    let bytes = patch
+        .encode(program.patch_predecessor().unwrap(), cancel)
+        .unwrap();
+    let error = program
+        .patch_base()
+        .prepare_bytes(&bytes, &owners, cancel)
+        .err()
+        .expect("fixed library changed");
     assert!(
-        matches!(update(program, bytes, cancel), Err(LinkError::FixedImplementation(id)) if id.name() == Some(author))
+        matches!(
+            error,
+            PatchError::Patch(BytecodeError::Verify(VerifyError::InvalidProduct {
+                rule: Rule::Link,
+                reason: "unauthorized function owner",
+                ..
+            }))
+        ),
+        "{error:?}"
     );
 }
 
@@ -24,7 +48,7 @@ fn wrong_length(
     original: &VerifiedCompactProgram,
     element: BuiltinType,
     cancel: &CancellationToken,
-) -> Vec<u8> {
+) -> (Vec<u8>, usize) {
     let index = original
         .program()
         .functions
@@ -46,7 +70,10 @@ fn wrong_length(
     };
     assert_eq!(*member, AggregateMember::Field(1));
     *member = AggregateMember::Field(2);
-    change_instruction(original, index, get, operands, cancel)
+    (
+        change_instruction(original, index, get, operands, cancel),
+        index,
+    )
 }
 
 #[test]
@@ -55,20 +82,21 @@ fn fixed_library_instances_survive_stripped_replacement() {
     let cancel = CancellationToken::default();
     let session = SourceSession::standard(None, &cancel).unwrap();
     let compile = |source: &str| build(&session, "memory:///fixed-library.kgr", source);
-    let initial = compile(SOURCE);
+    let original = session
+        .compile_source(SourceFile::new("memory:///fixed-library.kgr", SOURCE))
+        .unwrap();
+    let initial = export(&original, Default::default()).unwrap();
     let changed = wrong_length(initial.program(), BuiltinType::I32, &cancel);
     let initial = initial.to_bytes(&cancel).unwrap();
-    let revised = compile(
-        &SOURCE
-            .replace("n + 10", "n + 20")
-            .replace("damage(n)", "damage(n + 100)")
-            .replace(
-                "SAVED() +",
-                "val more: Vec<bool> = Vec::from([true]); (more.len() as i32) + SAVED() +",
-            ),
-    );
+    let revision = SOURCE
+        .replace("n + 10", "n + 20")
+        .replace("damage(n)", "damage(n + 100)")
+        .replace(
+            "SAVED() +",
+            "val more: Vec<bool> = Vec::from([true]); (more.len() as i32) + SAVED() +",
+        );
+    let revised = compile(&revision);
     let next_change = wrong_length(revised.program(), BuiltinType::Bool, &cancel);
-    let revised = revised.to_bytes(&cancel).unwrap();
     let engine = || {
         portable::installation(Default::default(), &cancel)
             .unwrap()
@@ -82,13 +110,11 @@ fn fixed_library_instances_survive_stripped_replacement() {
         let score = program.bind::<(), i32>("score").unwrap();
         let mut actor = program.runtime(Default::default());
         assert_eq!(actor.call(score, ()).unwrap(), 18);
-        reject(&program, &changed, "size", &cancel);
+        reject(&program, &changed, &cancel);
         assert_eq!(actor.call(score, ()).unwrap(), 18);
-        program
-            .publish(update(&program, &revised, &cancel).unwrap())
-            .unwrap();
+        standard_editor(&original, &cancel)(&program, &revision);
         // The new Vec<bool> application is now part of the installed set.
-        reject(&program, &next_change, "size", &cancel);
+        reject(&program, &next_change, &cancel);
         let before = actor.jit_entries();
         assert_eq!(actor.call(score, ()).unwrap(), 29);
         assert_eq!(actor.jit_entries() > before, jit);
@@ -97,7 +123,7 @@ fn fixed_library_instances_survive_stripped_replacement() {
     }
 }
 
-fn double_step(original: &VerifiedCompactProgram, cancel: &CancellationToken) -> Vec<u8> {
+fn double_step(original: &VerifiedCompactProgram, cancel: &CancellationToken) -> (Vec<u8>, usize) {
     let bound = bound_declaration();
     let index = original
         .program()
@@ -118,16 +144,19 @@ fn double_step(original: &VerifiedCompactProgram, cancel: &CancellationToken) ->
     let Operands::AluImm { dst, lhs, imm: 1 } = add.operands else {
         panic!("expected a unit step")
     };
-    change_instruction(
-        original,
+    (
+        change_instruction(
+            original,
+            index,
+            add,
+            Operands::AluImm { dst, lhs, imm: 2 },
+            cancel,
+        ),
         index,
-        add,
-        Operands::AluImm { dst, lhs, imm: 2 },
-        cancel,
     )
 }
 
-fn change_pull(original: &VerifiedCompactProgram, cancel: &CancellationToken) -> Vec<u8> {
+fn change_pull(original: &VerifiedCompactProgram, cancel: &CancellationToken) -> (Vec<u8>, usize) {
     let bound = bound_declaration();
     let index = original
         .program()
@@ -156,17 +185,20 @@ fn change_pull(original: &VerifiedCompactProgram, cancel: &CancellationToken) ->
     };
     // Comparing end with itself bypasses the less arm. The first pull
     // of 1..5 now takes the excluded equal arm and returns None.
-    change_instruction(
-        original,
+    (
+        change_instruction(
+            original,
+            index,
+            comparison,
+            Operands::CompareBranch {
+                lhs: rhs,
+                rhs,
+                invert,
+                offset,
+            },
+            cancel,
+        ),
         index,
-        comparison,
-        Operands::CompareBranch {
-            lhs: rhs,
-            rhs,
-            invert,
-            offset,
-        },
-        cancel,
     )
 }
 
@@ -175,20 +207,19 @@ fn stripped_range_iteration_obeys_the_installed_step_and_current_user_calls() {
     const SOURCE: &str = include_str!("../fixtures/embedding/fixed-range.kgr");
     let cancel = CancellationToken::default();
     let session = SourceSession::core(None, &cancel).unwrap();
-    let compile = |source: &str| build(&session, "memory:///fixed-range.kgr", source);
-    let initial = compile(SOURCE);
+    let original = session
+        .compile_source(SourceFile::new("memory:///fixed-range.kgr", SOURCE))
+        .unwrap();
+    let options = ArtifactOptions::default();
+    let initial = export(&original, Default::default()).unwrap();
     let changed = double_step(initial.program(), &cancel);
     let stopped = change_pull(initial.program(), &cancel);
     let initial = initial.to_bytes(&cancel).unwrap();
-    let revised = compile(
-        &SOURCE
-            .replace("n + 10", "n + 20")
-            .replace("total = 0", "total = 100"),
-    )
-    .to_bytes(&cancel)
-    .unwrap();
+    let revised = SOURCE
+        .replace("n + 10", "n + 20")
+        .replace("total = 0", "total = 100");
     for (engine, jit) in engines(|| core_engine(&cancel).unwrap()) {
-        for (bytes, expected) in [(&changed, 11 + 13), (&stopped, 0)] {
+        for ((bytes, _), expected) in [(&changed, 11 + 13), (&stopped, 0)] {
             let other = engine.link(load(bytes, &cancel), &cancel).unwrap();
             let score = other.bind::<(), i32>("score").unwrap();
             let mut actor = other.runtime(Default::default());
@@ -233,12 +264,10 @@ fn stripped_range_iteration_obeys_the_installed_step_and_current_user_calls() {
         assert_eq!(faults.call(sweep, (-3,)).unwrap(), -3);
         let mut actor = program.runtime(Default::default());
         assert_eq!(actor.call(score, ()).unwrap(), 50);
-        reject(&program, &changed, "successor", &cancel);
-        reject(&program, &stopped, "next", &cancel);
+        reject(&program, &changed, &cancel);
+        reject(&program, &stopped, &cancel);
         assert_eq!(actor.call(score, ()).unwrap(), 50);
-        program
-            .publish(update(&program, &revised, &cancel).unwrap())
-            .unwrap();
+        editor(&original, &options.lowering)(&program, &revised);
         // The old closure retains the zero seed and calls the new damage.
         let before = actor.jit_entries();
         assert_eq!(actor.call(score, ()).unwrap(), 90);

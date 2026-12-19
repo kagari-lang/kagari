@@ -1,5 +1,5 @@
 use super::{checked, insert, stripped};
-use crate::source::{lower::module_contract, program::lower_program_with_demands};
+use crate::source::{lower::module_contract, program::lower_program};
 use crate::tests::common::compilation;
 use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::{
@@ -30,8 +30,7 @@ fn lower(files: &[(&str, &str)]) -> VerifiedMirProgram {
     let input = compilation(&program);
     let contract =
         module_contract(input.module(input.root()).unwrap(), &Default::default()).unwrap();
-    let mir =
-        lower_program_with_demands(&compilation(&program), &Default::default(), None).unwrap();
+    let mir = lower_program(&compilation(&program), &Default::default()).unwrap();
     let public_statics = |items: &[PublicItem]| {
         items
             .iter()

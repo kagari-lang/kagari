@@ -11,33 +11,12 @@ use kagari_exec::{
         native_construction,
     },
     exec_types::{InterfaceTable, InterfaceTableApplication, PublicItem},
-    updates::demands::NativeClosure,
 };
 use kagari_types::ty::{
-    NominalTy, Ty, matching::matches_except_projections, substitution::TypeTransformError,
+    Ty, matching::matches_except_projections, substitution::TypeTransformError,
 };
-use std::{fmt, sync::Arc};
 
 pub mod methods;
-
-#[derive(Clone)]
-pub(super) struct UpdateCoverage {
-    pub methods: Arc<Vec<ConstructionMethod>>,
-    pub constructions: Vec<InterfaceTableApplication>,
-    pub layouts: Vec<Ty>,
-    pub natives: Vec<NativeClosure<'static>>,
-}
-
-impl fmt::Debug for UpdateCoverage {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("UpdateCoverage")
-            .field("method_count", &self.methods.len())
-            .field("constructions", &self.constructions)
-            .field("layouts", &self.layouts)
-            .field("native_count", &self.natives.len())
-            .finish()
-    }
-}
 
 /// Match the actual receiver and destination of a declared boxing instruction.
 /// The caller has already resolved the table key within the module's dependencies.
@@ -121,7 +100,6 @@ pub fn function_construction(
 
 fn collect(
     modules: &[&MirModule],
-    natives: &[NativeClosure<'_>],
     cancel: &CancellationToken,
 ) -> Result<(Vec<ConstructionBody>, Vec<ConstructionMethod>), TypeTransformError> {
     let mut bodies = Vec::new();
@@ -131,10 +109,12 @@ fn collect(
             bodies.push(function_construction(function, &module.functions, cancel)?);
         }
     }
-    for native in natives {
-        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        if let Some(body) = native_construction(&native.import) {
-            bodies.push(body);
+    for module in modules {
+        for import in module.native_applications() {
+            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+            if let Some(body) = native_construction(import) {
+                bodies.push(body);
+            }
         }
     }
     let views = modules
@@ -147,19 +127,8 @@ fn collect(
 pub(super) fn verify_closed_interfaces(
     modules: &[&MirModule],
     cancel: &CancellationToken,
-) -> Result<UpdateCoverage, TypeTransformError> {
-    let mut natives = Vec::new();
-    for module in modules {
-        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        for import in module.native_applications() {
-            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-            natives.push(NativeClosure::owned(
-                module.identity.clone(),
-                import.clone(),
-            ));
-        }
-    }
-    let (bodies, methods) = collect(modules, &natives, cancel)?;
+) -> Result<(), TypeTransformError> {
+    let (bodies, methods) = collect(modules, cancel)?;
     for demand in closed_constructions(&bodies, &methods, cancel)? {
         let Some((owner, _)) = modules.iter().find_map(|module| {
             module.abi.public_items.iter().find_map(|item| match item {
@@ -175,42 +144,5 @@ pub(super) fn verify_closed_interfaces(
             return Err(TypeTransformError::InvalidContract);
         }
     }
-    let mut constructions = Vec::new();
-    let mut layouts = Vec::new();
-    for module in modules {
-        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        constructions.extend(
-            module
-                .interface_instances
-                .iter()
-                .filter(|instance| instance.arguments.iter().all(Ty::is_concrete))
-                .cloned(),
-        );
-        for layout in &module.structures {
-            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-            if layout.arguments.iter().all(Ty::is_concrete) {
-                layouts.push(Ty::structure(NominalTy {
-                    declaration: layout.declaration.clone(),
-                    arguments: layout.arguments.clone(),
-                    associated_types: Default::default(),
-                }));
-            }
-        }
-        for layout in &module.enumerations {
-            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-            if layout.arguments.iter().all(Ty::is_concrete) {
-                layouts.push(Ty::enumeration(NominalTy {
-                    declaration: layout.declaration.clone(),
-                    arguments: layout.arguments.clone(),
-                    associated_types: Default::default(),
-                }));
-            }
-        }
-    }
-    Ok(UpdateCoverage {
-        methods: Arc::new(methods),
-        constructions,
-        layouts,
-        natives,
-    })
+    Ok(())
 }

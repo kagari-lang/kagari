@@ -3,13 +3,16 @@
 //! session sees one prior check, never an earlier copy of the edited input.
 //! The query lane uses a fresh session and only the supplied generation.
 
+#[path = "../support/changes.rs"]
+mod changes;
 mod host;
 mod workload;
 
+use changes::Producer;
 use kagari::{
     CompileResult,
     engine::source::{
-        ArtifactOptions, CheckedModule, SourceSession,
+        ArtifactOptions, SourceSession,
         driver::{
             Driver,
             incremental::{PackageProduct, QueryInputs},
@@ -170,10 +173,10 @@ impl Benchmark {
                     bytes == expected,
                     "source session diverged from fresh build"
                 );
-                if edit != Edit::Signature {
-                    self.reload(&source, &checked, edit.score(), times);
-                }
             }
+        }
+        if edit != Edit::Signature {
+            self.reload(inputs, edit.score(), times);
         }
         for (lane, previous) in [("empty", &[][..]), ("replay", self.previous.as_slice())] {
             let source = self.source.new_session();
@@ -203,16 +206,18 @@ impl Benchmark {
         counts
     }
 
-    // This is an alternative consumer of the checked edit. Preparation
-    // lowers again with the running installation's retained demands.
-    fn reload(
-        &self,
-        source: &SourceSession,
-        candidate: &CheckedModule,
-        score: i32,
-        times: &mut Timings,
-    ) {
+    // Leave the edited snapshot cold until check_update. Both build controls
+    // have already checked the edit in independent sessions.
+    fn reload(&self, inputs: &ProgramInputs, score: i32, times: &mut Timings) {
         let cancel = &self.cancel;
+        let source = self.source.new_session();
+        let previous = source
+            .compile_package(input(&self.baseline), cancel)
+            .unwrap();
+        let producer = Producer::new(&previous, cancel);
+        let candidate = times.time("reload", "analyze", || {
+            source.analyze_package(inputs, cancel).unwrap()
+        });
         let original = CompactArtifact::from_bytes(&self.application, cancel).unwrap();
         let program = self.engine.link(original.into_parts().0, cancel).unwrap();
         let mut frozen = program.runtime(Default::default());
@@ -220,11 +225,8 @@ impl Benchmark {
         let shared = program.into_shared();
         let mut current = shared.runtime(Default::default());
         assert_eq!(current.call_with_cancel(entry, (), cancel).unwrap(), 42);
-        let options = ArtifactOptions::default();
-        let update = times.time("reload", "prepare", || {
-            source
-                .prepare_update(&shared, candidate, &options.lowering)
-                .unwrap()
+        let (update, _next) = times.time("reload", "check_prepare", || {
+            producer.prepare(&shared, &candidate, cancel)
         });
         times.time("reload", "publish", || shared.publish(update).unwrap());
         let updated = times.time("reload", "call", || {

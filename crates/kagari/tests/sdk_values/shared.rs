@@ -13,14 +13,12 @@ use kagari::{
     Error, RuntimeErrorKind,
     advanced::{
         ArtifactOptions, BindError, CancellationToken, ConversionLimits, ConversionStage,
-        FutureRoot, InstallError, LinkError, NativeRoot, PackageBuildSet, ProjectInputs,
-        SourceSession,
+        FutureRoot, InstallError, NativeRoot, PackageBuildSet, ProjectInputs, SourceSession,
     },
     engine::source::export,
     prelude::*,
 };
 use kagari_bytecode::artifact::CompactArtifact;
-use kagari_exec::updates::UpdateError;
 use kagari_package::filesystem::FilesystemSources;
 use kagari_runtime::compact::NativeLinkFault;
 
@@ -125,26 +123,30 @@ fn retained_skill_uses_new_code_but_keeps_its_original_table() -> kagari::Result
             ..Default::default()
         },
     )?;
-    let attached = artifact.to_bytes(&cancel)?;
+    let packages = artifact.to_packages(&cancel)?;
+    let attached = &packages[0].bytes;
+    let dependencies: Vec<_> = packages[1..]
+        .iter()
+        .map(|item| item.bytes.as_slice())
+        .collect();
     assert!(
-        CompactArtifact::from_bytes(&attached, &cancel)?
+        CompactArtifact::from_bytes_with_dependencies(attached, &dependencies, &cancel)?
             .source_package()
             .unwrap()
             .documents
             .iter()
             .any(|document| document.text == V2)
     );
-    // An independent V2 export lacks the V1 method still required here.
-    // Source reload lowers V2 against this installation's retained demands.
-    let Err(Error::Link(error)) = program.reload_bytes(&attached) else {
-        panic!("the fresh export cannot cover V1's native method");
-    };
+    // An independent V2 export omits damage_at. The live program keeps
+    // the original importer grant even after its last source call disappears.
     assert!(
-        matches!(&*error,
-            LinkError::RetainedDemand(UpdateError::MissingNative(method))
-            if method.declaration.name() == Some("damage_at")
-        ),
-        "{error:?}"
+        !artifact
+            .program()
+            .program()
+            .modules
+            .iter()
+            .flat_map(|m| &m.native_imports)
+            .any(|import| import.instance.declaration.name() == Some("damage_at"))
     );
     assert_eq!(actor.call(damage, (Skill { damage: 5 },))?, 22);
     program.reload_package()?;
@@ -168,13 +170,18 @@ fn retained_skill_uses_new_code_but_keeps_its_original_table() -> kagari::Result
     assert_eq!(actor.call(damage, (Skill { damage: 5 },))?, 33);
 
     // A different actor running stripped code looks up the replacement.
-    let bytes = artifact.without_source_package().to_bytes(&cancel)?;
+    let stripped = artifact.without_source_package().to_packages(&cancel)?;
+    let bytes = &stripped[0].bytes;
+    let deps: Vec<_> = stripped[1..]
+        .iter()
+        .map(|item| item.bytes.as_slice())
+        .collect();
     assert!(
-        CompactArtifact::from_bytes(&bytes, &cancel)?
+        CompactArtifact::from_bytes_with_dependencies(bytes, &deps, &cancel)?
             .source_package()
             .is_none()
     );
-    let stripped = engine.load_bytes(&bytes)?;
+    let stripped = engine.load(ArtifactInput::bytes(bytes).with_dependencies(&deps))?;
     let mut fresh = stripped.actor();
     fresh.call(stripped.bind::<(i32,), ()>("remember")?, (7,))?;
     assert_eq!(
@@ -190,10 +197,10 @@ fn retained_skill_uses_new_code_but_keeps_its_original_table() -> kagari::Result
     assert_eq!(previous.strong_count(), 0);
     assert_eq!(actor.call(damage, (Skill { damage: 5 },))?, 5);
 
-    // A fresh V2 installation accepts the same artifact. Attached source
-    // supports diagnostics but cannot preserve the package replay context.
-    let compatible = engine.compile_package(&manifest)?.into_shared();
-    compatible.reload_bytes(&attached)?;
+    // An attached deployment still has no checked package replay context.
+    let compatible = engine
+        .load(ArtifactInput::bytes(attached).with_dependencies(&dependencies))?
+        .into_shared();
     assert!(matches!(
         compatible.reload_package(),
         Err(Error::MissingCompilationContext)

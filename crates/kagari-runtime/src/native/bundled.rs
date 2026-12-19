@@ -29,7 +29,6 @@ use crate::{
             storage::NativeStorageFault, typed,
         },
         managed::NativeTarget,
-        task::valid_task_storage,
     },
     vm::{RuntimeLimits, driver::DriveStatus, native::NativeCtx},
 };
@@ -256,17 +255,6 @@ impl CompactProviders {
             RuntimeError::module_validation(format!("bundled Compact image: {error}"))
         })?;
         compact::install((image, CORE_PAIR.1), None, cancel)
-    }
-
-    pub(crate) fn validate_task_storage(
-        program: &VerifiedCompactProgram,
-    ) -> Result<(), RuntimeError> {
-        if !program.program().modules.iter().any(valid_task_storage) {
-            return Err(RuntimeError::metadata_conflict(
-                "bundled Compact Core has invalid Task storage or SpawnError",
-            ));
-        }
-        Ok(())
     }
 
     /// Install an exact task method or pair constructor from the trusted Compact Core provider

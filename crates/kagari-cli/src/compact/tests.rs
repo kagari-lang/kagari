@@ -1,3 +1,5 @@
+#[cfg(feature = "jit")]
+use super::{JitMode, link, runtime_engine};
 use crate::{Cli, CliError, args::DisassemblyMode, disassembly, run_cli};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
@@ -284,6 +286,24 @@ fn default_project_runs_without_export_and_build_publishes_compact() {
     assert!(fs::read(&artifact).unwrap().starts_with(b"KBCE"));
     fs::remove_dir_all(source.parent().unwrap()).unwrap();
     cli(&["run".as_ref(), artifact.as_os_str()]).unwrap();
+
+    // A correct printed result alone cannot detect a silently ignored mode.
+    #[cfg(feature = "jit")]
+    {
+        let cancel = CancellationToken::default();
+        let bytes = fs::read(artifact).unwrap();
+        for mode in [JitMode::Off, JitMode::Eager, JitMode::Tiered] {
+            let product = CompactArtifact::from_bytes(&bytes, &cancel)
+                .unwrap()
+                .into_parts()
+                .0;
+            let program = link(runtime_engine(&cancel).unwrap(), product, mode, &cancel).unwrap();
+            assert_eq!(program.tiered_stats().is_some(), mode == JitMode::Tiered);
+            let mut actor = program.runtime(Default::default());
+            assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+            assert_eq!(actor.jit_entries(), u64::from(mode == JitMode::Eager));
+        }
+    }
 }
 
 #[test]

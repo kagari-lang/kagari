@@ -7,8 +7,7 @@ use crate::{
         slots::{Edges, Slots},
     },
     source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_with_demands,
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_program,
     },
 };
 use kagari_base::cancellation::CancellationToken;
@@ -69,7 +68,7 @@ fn lower_branches(text: &str, level: OptLevel, cancel: &CancellationToken) -> Ve
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
     let mut options = MirLoweringOptions::default();
     options.optimization.level = level;
-    lower_program_with_demands(&input, &options, None).unwrap()
+    lower_program(&input, &options).unwrap()
 }
 
 #[test]

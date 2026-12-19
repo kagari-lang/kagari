@@ -9,7 +9,7 @@ use kagari_base::{
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_compiler::{
     bytecode::compact_emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::declarations::{
@@ -213,7 +213,7 @@ fn compile(
         .collect();
     foundation.push(evidence.clone());
     let input = CheckedCompilation::from_core_image_source(&checked, &foundation, cancel).unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     VerifiedCompactProgram::new(compact_emit::emit(&mir, cancel).unwrap(), cancel).unwrap()
 }
 

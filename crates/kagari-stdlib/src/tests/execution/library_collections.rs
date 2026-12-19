@@ -3,7 +3,15 @@ use crate::{authored_standard, portable};
 use kagari_analyzer::AnalyzerQueries;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::verify::VerifiedCompactProgram;
-use kagari_runtime::compact::{Program, RuntimeLimits, Scalar};
+use kagari_compiler::{
+    bytecode::compact_emit::{emit, emit_patch},
+    source::{
+        admission::CheckedCompilation,
+        lower::instances::MirLoweringOptions,
+        program::{lower_changes, lower_program},
+    },
+};
+use kagari_runtime::compact::{Program, RuntimeLimits, Scalar, SharedProgram, Update};
 use kagari_sema::db::SemanticDb;
 use std::fmt::Debug;
 
@@ -27,6 +35,52 @@ fn linked_compact(name: &str, text: &str, cancel: &CancellationToken) -> Program
         .unwrap()
         .into_engine();
     engine.link(verified, cancel).unwrap()
+}
+
+// Install a stripped artifact and pass only the edited application's
+// patch across the independent binary boundary. Both tests retain old
+// objects before publishing the draft.
+fn edited_compact(
+    name: &str,
+    before: &str,
+    after: &str,
+    cancel: &CancellationToken,
+) -> (SharedProgram, Update) {
+    let mut db = SemanticDb::default();
+    let (source, root) = authored_standard::capture(name, before, false);
+    let snapshot = db.snapshot(source, cancel).unwrap();
+    let checked = snapshot.check_program(root, cancel).unwrap();
+    let providers: Vec<_> = portable::evidence(cancel)
+        .unwrap()
+        .iter()
+        .filter(|record| checked.dependencies(&record.identity).is_some())
+        .map(|record| (&record.identity, record))
+        .collect();
+    let input =
+        CheckedCompilation::from_program_with_provider_evidence(&checked, &providers, cancel)
+            .unwrap();
+    let baseline = input.baseline(cancel).unwrap();
+    let owners = [input.root().clone()].into();
+    let options = MirLoweringOptions::default();
+    let mir = lower_program(&input, &options).unwrap();
+    let verified = VerifiedCompactProgram::new(emit(&mir, cancel).unwrap(), cancel).unwrap();
+    let shared = portable::installation(Default::default(), cancel)
+        .unwrap()
+        .into_engine()
+        .link(cold_compact_artifact(verified, cancel), cancel)
+        .unwrap()
+        .into_shared();
+    let (source, root) = authored_standard::capture(name, after, false);
+    let snapshot = db.snapshot(source, cancel).unwrap();
+    let (next, changes) = snapshot.check_update(root, &checked, cancel).unwrap();
+    let compilation = CheckedCompilation::for_changes(&next, &baseline, &changes, cancel).unwrap();
+    let base = shared.patch_base();
+    let directory = base.directory().unwrap();
+    let mir = lower_changes(&compilation, &options, directory, &changes).unwrap();
+    let patch = emit_patch(&mir, directory, options.optimization.level, cancel).unwrap();
+    let bytes = patch.encode(directory.predecessor(), cancel).unwrap();
+    let draft = base.prepare_bytes(&bytes, &owners, cancel).unwrap();
+    (shared, draft)
 }
 
 fn run_compact<T: Scalar + Copy + PartialEq + Debug>(name: &str, text: &str, expected: T) {

@@ -9,7 +9,7 @@ use kagari_compiler::{
     source::{
         admission::{AdmissionError, CheckedCompilation},
         lower::MirLoweringError,
-        program::{SourceProgramError, lower_program_with_demands},
+        program::{SourceProgramError, lower_program},
     },
 };
 use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
@@ -207,7 +207,7 @@ fn compile(text: &str, kind: Input, observe: &mut impl FnMut(Stage)) -> Outcome 
         Err(_) => return Outcome::AdmissionRejected,
     };
     observe(Stage::Mir);
-    let mir = match lower_program_with_demands(&input, &Default::default(), None) {
+    let mir = match lower_program(&input, &Default::default()) {
         Ok(mir) => mir,
         Err(SourceProgramError::Lowering {
             error: MirLoweringError::ImplementationSearchLimitExceeded,

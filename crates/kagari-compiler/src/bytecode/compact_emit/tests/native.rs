@@ -4,7 +4,7 @@ mod result_adapter;
 use super::source::function_index;
 use crate::{
     bytecode::compact_emit::emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -86,7 +86,7 @@ fn closed_native_callback_survives_compact_wire() {
     let input =
         CheckedCompilation::from_exact_provider_evidence(&checked, [(&owner, &provider)], &cancel)
             .unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     let draft = emit(&mir, &cancel).unwrap();
     let bytes = wire::encode(&draft, &cancel).unwrap();
     let verified =

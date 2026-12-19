@@ -7,21 +7,18 @@ use std::{
     sync::Arc,
 };
 
-use crate::compact::{jit::JitPreparationConfig, patch::Error};
+use crate::compact::patch::Error;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-#[cfg(feature = "patch-tests")]
-use kagari_bytecode::patch::Function;
 use kagari_bytecode::{
-    patch::{Authority, Directory, Patch, VerifiedPatch},
+    patch::{Authority, Directory, Function, Patch, VerifiedPatch},
     program::contract::Row,
-    verify::VerifiedCompactProgram,
 };
 use kagari_exec::ids::FunctionRef;
 
 use super::{
-    ActiveSlot, AdmittedNatives, Bindings, BodyIndex, ClosureTags, CodeLease, Descriptors,
-    Dispatch, History, InterfaceLink, LineageReloadState, LinkError, NativeTargets, ProgramImage,
-    StagedProgram, StaticSlots, Storage,
+    ActiveSlot, AdmittedNatives, BodyIndex, Catalog, ClosureTags, CodeLease, Descriptors, Dispatch,
+    InterfaceLink, LineageReloadState, LinkError, NativeTargets, ProgramImage, StagedProgram,
+    StaticSlots, Storage,
     compiled::{CodePreparation, NativeLink},
     control, link_modules, poll, preparation, statics, units,
 };
@@ -67,37 +64,18 @@ impl Binary<'_> {
 }
 
 impl StagedProgram {
-    pub(crate) fn incremental(
-        product: VerifiedCompactProgram,
-        bindings: Bindings,
-        jit: &JitPreparationConfig,
-        cancel: &CancellationToken,
-    ) -> Result<Self, Error> {
-        let directory =
-            Directory::new(&product, cancel)?.ok_or(LinkError::MissingReloadContract)?;
-        Ok(Self::link_initial(product, bindings, jit, cancel)?.with_directory(directory))
-    }
-
-    pub(crate) fn with_directory(mut self, directory: Directory) -> Self {
-        Arc::get_mut(&mut self.reload)
-            .expect("private cold state")
-            .history = History::Incremental(Box::new(directory));
-        self
-    }
-
     pub(crate) fn directory(&self) -> Result<&Directory, LinkError> {
         self.change_inputs().map(|(directory, _)| directory)
     }
 
     fn change_inputs(&self) -> Result<(&Directory, CodePreparation<'_>), LinkError> {
         let code = self.update_code()?;
-        match &self.reload.history {
-            History::Incremental(directory) => Ok((directory, code)),
-            History::Complete(_) => Err(LinkError::MissingReloadContract),
+        match &self.reload.catalog {
+            Catalog::Installed(directory) => Ok((directory, code)),
+            Catalog::Fixed { .. } => Err(LinkError::MissingReloadContract),
         }
     }
 
-    #[cfg(feature = "patch-tests")]
     pub(crate) fn prepare_change(
         &self,
         patch: Patch,
@@ -165,7 +143,7 @@ impl StagedProgram {
                     named.insert(wire);
                 }
                 if let Some(index) = &mut addresses {
-                    index.remove(old.unit.as_deref().unwrap(), &mut retired, cancel)?;
+                    index.remove(&old.unit, &mut retired, cancel)?;
                 }
             }
         }
@@ -192,13 +170,13 @@ impl StagedProgram {
         let (mut parts, projection) = bodies
             .prepare_for_link(&iterations, jit.enabled(), &named, cancel)
             .map_err(LinkError::from)?;
-        let facts = self
+        let exports = self
             .reload
-            .facts
+            .exports
             .patch(&parts.program, self, &slots, cancel)?;
         let mut directory = directory.clone();
         directory.commit(extension, cancel)?;
-        let (static_slots, additions) = StaticSlots::patch(&parts.program, self, cancel)?;
+        let (static_slots, additions) = StaticSlots::link(&parts.program, Some(self), cancel)?;
         let mut interfaces = InterfaceLink::patch(
             &parts.program.modules,
             &parts.vtable_abis,
@@ -213,11 +191,12 @@ impl StagedProgram {
             &parts.enum_storage,
             cancel,
         )?;
-        let mut literals = self.image.literals.clone();
+        let literals = self.image.literals.clone();
         let modules = link_modules(
             &parts.program,
             mem::take(&mut parts.layouts),
-            &mut literals,
+            &literals,
+            false,
             &self.image.host,
             cancel,
         )?;
@@ -235,7 +214,7 @@ impl StagedProgram {
             cancel,
         )?;
         natives.require_calls(&parts.program, &parts.owners, &parts.decoded, cancel)?;
-        let tables = interfaces.resolve(&parts.program.modules, &natives.imports, None, cancel)?;
+        let tables = interfaces.resolve(&parts.program.modules, &natives.imports, cancel)?;
 
         let mut prepared = preparation::Batch {
             slots: &slots,
@@ -329,7 +308,7 @@ impl StagedProgram {
             let active = active_funcs.get_mut(slot.index());
             let next = ActiveSlot {
                 body,
-                unit: Some(Arc::clone(unit)),
+                unit: Arc::clone(unit),
                 introduced_in: active
                     .as_ref()
                     .map_or(descriptors.image_id, |old| old.introduced_in),
@@ -393,8 +372,8 @@ impl StagedProgram {
             }),
             reload: Arc::new(LineageReloadState {
                 root: self.reload.root.clone(),
-                facts,
-                history: History::Incremental(Box::new(directory)),
+                exports,
+                catalog: Catalog::Installed(Box::new(directory)),
                 iterations: self.reload.iterations.clone(),
                 static_slots,
                 interface_slots: interfaces.finish(),

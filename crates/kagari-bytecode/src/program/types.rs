@@ -2,7 +2,7 @@
 
 use super::{
     CompactFunction, CompactModule, CompactVTable,
-    contract::{ExportTarget, Shape},
+    contract::{ExportTarget, Shape, View},
 };
 use kagari_types::{callable::Signature, ty::Ty};
 
@@ -23,6 +23,13 @@ impl CompactModule {
     /// Visit every direct type operand, including those in definitions that
     /// need no instruction in their defining module.
     pub fn visit_types(&self, visit: &mut impl FnMut(&Ty)) {
+        self.visit_non_view_types(visit);
+        for view in &self.interfaces {
+            view.visit_types(visit);
+        }
+    }
+
+    pub(crate) fn visit_non_view_types(&self, visit: &mut impl FnMut(&Ty)) {
         self.structures
             .iter()
             .chain(&self.enumerations)
@@ -78,14 +85,17 @@ impl CompactModule {
                 Shape::Service { binding, .. } => binding.arguments.iter().for_each(&mut *visit),
             }
         }
-        for view in &self.interfaces {
-            visit(&Ty::interface(view.interface.clone()));
-            for parent in &view.parents {
-                visit(&Ty::interface(parent.clone()));
-            }
-            for method in &view.methods {
-                signature(&method.signature, visit);
-            }
+    }
+}
+
+impl View {
+    pub(crate) fn visit_types(&self, visit: &mut impl FnMut(&Ty)) {
+        visit(&Ty::interface(self.interface.clone()));
+        for parent in &self.parents {
+            visit(&Ty::interface(parent.clone()));
+        }
+        for method in &self.methods {
+            signature(&method.signature, visit);
         }
     }
 }

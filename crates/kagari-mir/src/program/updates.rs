@@ -1,8 +1,7 @@
 //! Publication evidence is produced explicitly, then checked against immutable MIR.
 mod canonical;
 mod context;
-pub mod edges;
-pub mod planning;
+pub(super) mod edges;
 use crate::program::updates::{canonical::Rows, context::Context};
 #[cfg(test)]
 pub(crate) mod fixtures;
@@ -38,7 +37,6 @@ use kagari_exec::{
     updates::{
         BodyClassification, BodyRecord, CallRequirement, CanonicalInstruction, InitializerCode,
         SourceRecord, StaticInitializer, UpdateError, UpdateEvidence, admission,
-        demands::DemandBody,
     },
 };
 use std::{collections::HashMap, mem};
@@ -68,10 +66,6 @@ impl Completion<'_> {
         self.0.source_manifest = Some(manifest);
     }
 
-    pub fn select(&mut self, call: CallRequirement) {
-        self.0.selections.push(call);
-    }
-
     pub fn extend_calls(
         &mut self,
         mut extra: impl FnMut(&[CallRequirement]) -> Result<Vec<CallRequirement>, UpdateError>,
@@ -93,7 +87,7 @@ pub fn build(
     let modules = modules.iter().collect::<Vec<_>>();
     let context = Context::new(&modules, cancel)?;
     let mut listings = Vec::new();
-    let mut publication = capture(&context, inputs, &[], Vec::new(), Some(&mut listings))?;
+    let mut publication = capture(&context, inputs, &[], Some(&mut listings))?;
     admit_generated(&context, &mut publication)?;
     Ok(EditableEvidence {
         publication,
@@ -103,7 +97,6 @@ pub fn build(
 
 pub(super) fn capture_before_optimization(
     modules: &[MirModule],
-    plans: Vec<Vec<DemandBody>>,
     inputs: EvidenceInputs,
     owners: &[(DefinitionId, ConcreteFunctionIdentity)],
     optimize: bool,
@@ -112,7 +105,7 @@ pub(super) fn capture_before_optimization(
 ) -> Result<UpdateEvidence, UpdateError> {
     let modules = modules.iter().collect::<Vec<_>>();
     let context = Context::new(&modules, cancel)?;
-    let mut evidence = capture(&context, inputs, owners, plans, None)?;
+    let mut evidence = capture(&context, inputs, owners, None)?;
     complete(&mut Completion(&mut evidence))?;
     if !optimize {
         admit_generated(&context, &mut evidence)?;
@@ -124,7 +117,6 @@ fn capture(
     context: &Context<'_>,
     inputs: EvidenceInputs,
     associations: &[(DefinitionId, ConcreteFunctionIdentity)],
-    plans: Vec<Vec<DemandBody>>,
     mut editable: Option<&mut Vec<Vec<CanonicalInstruction>>>,
 ) -> Result<UpdateEvidence, UpdateError> {
     let cancel = context.cancel;
@@ -138,9 +130,7 @@ fn capture(
         selections: inputs.selections,
     };
     let mut classifications = inputs.classifications;
-    let mut plans = plans.into_iter();
     for module in context.modules {
-        let mut summaries = plans.next().unwrap_or_default().into_iter();
         for function in &module.functions {
             cancel.check()?;
             let classification = classifications
@@ -150,17 +140,6 @@ fn capture(
                 .instance
                 .enclosing_declaration()
                 .is_some_and(|id| id.kind() == Some(DefinitionKind::Static));
-            if let Some(summary) = summaries.next() {
-                if summary.classification != classification {
-                    return Err(UpdateError::InvalidEvidence);
-                }
-                if !recipe {
-                    let mut body = canonical::contract(context, module, function, classification)?;
-                    body.requirement = summary.requirement;
-                    evidence.bodies.push(body);
-                    continue;
-                }
-            }
             let mut rows = Vec::new();
             let output = (recipe || editable.is_some()).then_some(Rows::Capture(&mut rows));
             let mut body =

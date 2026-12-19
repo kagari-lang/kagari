@@ -165,16 +165,21 @@ impl Execution<'_> {
         self.check_cancel()?;
         let recipe = self.image.static_recipe(slot as usize);
         let body = recipe.lease.body(recipe.body).expect("linked initializer");
-        // Even a freshly introduced initializer uses its unit's local index.
-        // Only a recipe already owned by the active dispatch can borrow it.
-        let retained =
-            (!Arc::ptr_eq(&recipe.lease, &self.image.code)).then(|| Arc::clone(&recipe.lease));
+        // The active native directory includes every initializer. An earlier
+        // recipe still needs its own descriptor view for generated children.
+        let (index, retained) = if recipe.lease.image_id() == self.image.image_id()
+            && let Some(address) = body.native_index
+        {
+            (address, None)
+        } else {
+            (recipe.body, Some(Arc::clone(&recipe.lease)))
+        };
         // A static has no staged arguments; the handoff preserves all caller
         // locals, including an already evaluated StoreStatic value.
         let call = self.call_handoff(caller, [0, 0]).reserve(
             self.scratch,
             ScriptCall {
-                index: recipe.body,
+                index,
                 body,
                 retained,
                 prefix: CallPrefix::None,

@@ -64,24 +64,22 @@ Reuse unchanged code. Aim to make preparation, delivery and retirement costs
 follow actual changes and affected dependencies. The host owns deployment of
 structural changes and any application data migration.
 
-[Current publication](architecture/runtime/reload.md) still prepares whole
-successors and leases whole code images. The [incremental reload plan](simplified-hot-reload-design.md)
-separates installed facts, shared dispatch and the lifetime of selected code.
+[Incremental publication](architecture/runtime/reload.md) separates
+installed contracts, shared dispatch and the lifetime of selected code.
 The [roadmap](implementation-roadmap.md#runtime-execution-model-review) owns
 remaining slot, Native adapter and native expansion work.
 
-Compile and validate candidates before atomic publication at the host/Actor
-top-level scheduling boundary, with no active synchronous execution, callback or
-reentry scope; parked executions and suspended tasks may remain. Ordinary calls
-select the current implementation, including calls from old resumed bodies. Retain matching code and
-metadata for existing Future/closure/frame state, not an immutable old dependency
-selection for every subsequent call. Frozen contracts and checked installation/type
-identity remain mandatory; business-state coordination belongs to the host.
+Compile and validate changed code before atomic publication. A running
+actor finishes the selected turn, including synchronous reentry, and
+adopts at the next outer boundary. Parked executions and suspended tasks
+can remain. Ordinary calls from resumed bodies select the current
+implementation. Closures, Futures and admitted frames retain their
+selected unit, environment and execution generation. The host coordinates
+business state across actors.
 
-[Loading/activation](spec/module-activation.md) defines the implemented contract.
-Live `InstalledProgram`/`Module` handles identify an installation; exact `ExecutableModule`
-owners retain selected code. Named function values and typed `Function` bindings
-follow current implementations without retaining obsolete executable leases.
+[Loading and activation](spec/module-activation.md) defines the contract.
+Live program and module handles identify an installation. Named function
+values and typed bindings select current implementations.
 Persistent static states and original initializer recipes are preserved. Existing
 direct initializer expressions and checked bindings remain fixed, ignoring trivia;
 ordinary called helpers may change and select current implementations. Hash/Eq bodies

@@ -9,7 +9,7 @@ use kagari_base::{
 use kagari_bytecode::program::{
     CompactProgram, ModuleRef,
     contract::{BodyRole, Key, Row},
-    sections::{Demand, Recipe, Reload},
+    sections::{Recipe, Reload},
 };
 use kagari_exec::{
     call_contracts::construction::evidence::ConstructionSelection,
@@ -17,7 +17,7 @@ use kagari_exec::{
     updates::{CallRequirement, CanonicalOperand, SourceRecord},
 };
 use kagari_types::ty::Ty;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 impl Links<'_> {
     pub(super) fn publish(
@@ -30,17 +30,6 @@ impl Links<'_> {
             return Ok(());
         }
         let mut reload = Reload::default();
-        let mut seen = HashSet::new();
-        // Bodies, imports and dispatch obligations survive instruction
-        // elimination as definitions. Only a type can lose its final operand.
-        for call in evidence.preserved_calls() {
-            check_cancel(cancel)?;
-            if let CallRequirement::Layout(ty) = call
-                && seen.insert(ty)
-            {
-                reload.demands.push(Demand::Layout(ty.clone()));
-            }
-        }
         // Check selected rows even for optimized-out boxes. Physical table
         // projection uses the exact views from these construction witnesses.
         for call in &evidence.selections {

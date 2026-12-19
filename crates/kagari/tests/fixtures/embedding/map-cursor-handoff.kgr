@@ -26,7 +26,8 @@ static var READ: Option<fn() -> (i32, i32, i32, i32)> = None;
 
 fn pull<I: Iterator>(cursor: I) -> Option<I::Item> {
     TRACE += 1;
-    cursor.next()
+    val values = [cursor.next()];
+    values[0]
 }
 
 fn pressure() -> i32 {

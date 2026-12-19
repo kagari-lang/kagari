@@ -1,4 +1,4 @@
-//! Candidate-only metadata completion, optimization and independent proof coverage.
+//! Complete source metadata before optimizing and verifying a full program.
 
 use crate::source::{
     admission::CheckedCompilation,
@@ -9,28 +9,22 @@ use crate::source::{
     },
     source_package::build_source_manifest,
 };
-use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::evidence::Demands;
-use kagari_exec::{
-    exports::ProgramExports,
-    updates::{DemandEnvelope, demands::check_coverage},
-};
+use kagari_base::identity::ModuleIdentity;
+use kagari_exec::exports::ProgramExports;
 use kagari_mir::program::{VerifiedMirProgram, compile_program, records::MirProgram, updates};
 use std::collections::HashSet;
 
 pub(super) struct CandidateInputs<'a> {
     pub root: &'a ModuleIdentity,
     pub options: &'a MirLoweringOptions,
-    pub sources: &'a SourceInputs,
+    pub sources: SourceInputs,
     pub compilation: &'a CheckedCompilation<'a>,
-    pub published: Option<&'a Demands>,
-    pub retained: &'a DemandEnvelope,
-    pub exports: &'a ProgramExports,
+    pub exports: ProgramExports,
 }
 
 pub(super) fn build(
     mut frozen: FrozenProgram,
-    inputs: &CandidateInputs<'_>,
+    inputs: CandidateInputs<'_>,
     before_optimization: Option<&dyn Fn()>,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
     #[cfg(test)]
@@ -48,7 +42,7 @@ pub(super) fn build(
     let owners: HashSet<_> = frozen
         .modules
         .iter()
-        .map(|module| module.as_mir().identity.clone())
+        .map(|module| module.identity.clone())
         .collect();
     let manifest = build_source_manifest(inputs.compilation, |id| owners.contains(id), cancel)
         .map_err(lowering)?;
@@ -62,16 +56,14 @@ pub(super) fn build(
     let sources = inputs
         .sources
         .sources
-        .iter()
+        .into_iter()
         .filter(|record| owners.contains(record.declaration.module()))
-        .cloned()
         .collect();
     let initializers = inputs
         .sources
         .initializers
-        .iter()
+        .into_iter()
         .filter(|record| owners.contains(record.declaration.module()))
-        .cloned()
         .collect();
     compile_program(
         MirProgram {
@@ -79,7 +71,7 @@ pub(super) fn build(
             root: root.clone(),
             modules,
             interface_views,
-            exports: inputs.exports.clone(),
+            exports: inputs.exports,
             update_evidence: updates::EvidenceInputs {
                 sources,
                 initializers,
@@ -102,17 +94,4 @@ pub(super) fn build(
         cancel,
     )
     .map_err(SourceProgramError::Verification)
-}
-
-pub(super) fn check_retained(
-    candidate: &VerifiedMirProgram,
-    cancel: &CancellationToken,
-    inputs: &CandidateInputs<'_>,
-) -> Result<(), SourceProgramError> {
-    check_coverage(inputs.retained, &candidate.update_coverage(), cancel)
-        .map(|_| ())
-        .map_err(|error| SourceProgramError::Update {
-            stage: "validate final retained coverage",
-            error,
-        })
 }

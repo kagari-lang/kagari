@@ -10,16 +10,12 @@ use crate::source::{
         statics,
     },
 };
-use kagari_base::cancellation::CancellationToken;
 use kagari_base::identity::{
     ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError,
 };
-use kagari_exec::{
-    exec_types::named::FunctionOrigin,
-    updates::{BodyClassification, UpdateError},
-};
+use kagari_exec::{exec_types::named::FunctionOrigin, updates::BodyClassification};
 use kagari_hir::hir::item::{Item, function::FunctionKind};
-use kagari_mir::{function::MirFunction, program::updates::planning::PlannedFunctions};
+use kagari_mir::function::MirFunction;
 use kagari_sema::{resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation};
 use std::{
     collections::{HashMap, HashSet},
@@ -57,7 +53,7 @@ impl<'a> ModuleLowering<'a> {
         Ok(Self {
             owner: module,
             instances: Default::default(),
-            functions: PlannedFunctions::new(module.source().module_identity().clone()),
+            functions: Vec::new(),
             layouts: Default::default(),
             bridges: Default::default(),
             abi: if inputs.changes.is_some() {
@@ -153,7 +149,6 @@ impl<'a> ModuleLowering<'a> {
         }
         planner.span_origin = None;
         planner.request_products(requests)?;
-        planner.request_publication(requests)?;
         for request in &requests.boxes {
             planner.prepare_boxing_proofs(request)?;
         }
@@ -180,7 +175,7 @@ impl<'a> ModuleLowering<'a> {
     }
 
     fn drain_bodies(&mut self, planner: &mut InstancePlanner<'_>) -> Result<(), MirLoweringError> {
-        let start = self.functions.as_slice().len();
+        let start = self.functions.len();
         let end = planner.instances.len();
         if start == end {
             return Ok(());
@@ -216,9 +211,9 @@ impl<'a> ModuleLowering<'a> {
                 self.foreign_calls.insert(index, foreign_calls);
             }
 
-            if index == self.functions.as_slice().len() {
+            if index == self.functions.len() {
                 self.append_body(body);
-                while let Some(body) = completed.remove(&self.functions.as_slice().len()) {
+                while let Some(body) = completed.remove(&self.functions.len()) {
                     self.append_body(body);
                 }
             } else {
@@ -245,10 +240,10 @@ impl<'a> ModuleLowering<'a> {
             classification,
             source,
         } = body;
-        debug_assert_eq!(function.id.index(), self.functions.as_slice().len());
+        debug_assert_eq!(function.id.index(), self.functions.len());
         let identity = &function.instance;
         self.classifications
-            .push((identity.clone(), classification.clone()));
+            .push((identity.clone(), classification));
         if let Some(source) = source {
             if identity.relocated_local().is_some() {
                 self.abi.function_origins.push(FunctionOrigin {
@@ -258,21 +253,16 @@ impl<'a> ModuleLowering<'a> {
             }
             self.source_bodies.push((source, identity.clone()));
         }
-        self.functions.push(function, classification);
+        self.functions.push(function);
     }
 
     pub fn is_ready(&self) -> bool {
         self.ready
     }
 
-    pub fn summarize(&mut self, cancel: &CancellationToken) -> Result<(), UpdateError> {
-        self.functions.summarize(cancel)
-    }
-
     pub fn products(&self) -> ModuleLoweringProducts<'_> {
         ModuleLoweringProducts {
             functions: self.functions.as_slice(),
-            summaries: self.functions.summaries(),
             bridge_functions: &self.bridges.functions,
             native_targets: &self.instances.native_targets,
             interface_instances: &self.instances.interface_instances,

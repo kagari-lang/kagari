@@ -1,15 +1,10 @@
-//! Retained update products enter the same bounded queues as checked source calls.
+//! Route concrete requests into the owning module's checked instance queues.
 
-use crate::source::lower::{
-    BoxingProofs, LoweringRequests, MirLoweringError, instances::InstancePlanner,
-};
+use crate::source::lower::{LoweringRequests, MirLoweringError, instances::InstancePlanner};
 use kagari_base::{identity::references::DefinitionReferenceError, span::Span};
-use kagari_exec::{
-    call_contracts::construction::evidence::{ConstructionRequirement, ConstructionSelection},
-    exec_types::{
-        ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication,
-        bridges::{InterfaceTableKey, ProtocolHelper},
-    },
+use kagari_exec::exec_types::{
+    ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication,
+    bridges::{InterfaceTableKey, ProtocolHelper},
 };
 use kagari_sema::{
     resolver::resolved::ResolvedName, typeck::table::ResolvedInterfaceImplementation,
@@ -17,43 +12,11 @@ use kagari_sema::{
 use kagari_types::ty::TyKind;
 
 impl InstancePlanner<'_> {
-    pub(in crate::source::lower) fn request_publication(
-        &mut self,
-        requests: &LoweringRequests,
-    ) -> Result<(), MirLoweringError> {
-        let span = Span::default();
-        // Re-select with the candidate's type environment. A disappeared
-        // MakeInterface must not drop its row or resurrect the old selector.
-        let mut dispatches = Vec::with_capacity(requests.dispatch.len());
-        for dispatch in &requests.dispatch {
-            self.check()?;
-            dispatches.push(ConstructionRequirement {
-                receiver: dispatch.receiver.clone(),
-                interface: dispatch.view.clone(),
-            });
-        }
-        for witness in self.bind_constructions(dispatches, span)? {
-            let ConstructionSelection::Declared { implementation, .. } = &witness.selection else {
-                return Err(MirLoweringError::MissingBinding("published interface row"));
-            };
-            self.boxing_proofs.push(BoxingProofs {
-                retained: true,
-                application: implementation.clone(),
-                witnesses: vec![witness],
-            });
-        }
-        for key in &requests.imports {
-            self.check()?;
-            self.prepare_native_slot(&key.declaration, &key.arguments, span)?;
-        }
-        Ok(())
-    }
-
     pub(in crate::source::lower) fn request_products(
         &mut self,
         requests: &LoweringRequests,
     ) -> Result<(), MirLoweringError> {
-        for (index, request) in requests.products.functions.iter().enumerate() {
+        for (index, request) in requests.functions.iter().enumerate() {
             self.check()?;
             let Some(origin) = requests.function_origins.get(&index) else {
                 self.request_function(request, Span::default())?;
@@ -74,10 +37,9 @@ impl InstancePlanner<'_> {
             self.span_origin = None;
         }
         let span = Span::default();
-        for ty in &requests.products.layouts {
+        for ty in &requests.layouts {
             self.check()?;
-            // A published type can outlive its last constructor. There is
-            // no new caller whose type check would discharge these bounds.
+            // Exported types may have no constructor to discharge their bounds.
             let (parameters, bounds, arguments) = match ty.kind() {
                 TyKind::Struct(view) => self
                     .catalog
@@ -90,16 +52,13 @@ impl InstancePlanner<'_> {
                 _ => None,
             }
             .ok_or(MirLoweringError::MissingBinding(
-                "retained layout declaration",
+                "requested layout declaration",
             ))?;
             self.options
                 .check_application(self.catalog, parameters, bounds, arguments)?;
             self.layout_roots.push((ty.clone(), None));
         }
-        for witness in &requests.products.native_witnesses {
-            self.prepare_native_witness(witness, span)?;
-        }
-        for request in &requests.products.constructions {
+        for request in &requests.constructions {
             self.request_construction(request, span)?;
         }
 
@@ -152,7 +111,7 @@ impl InstancePlanner<'_> {
         let Some(GeneratedEntry::ProtocolHelper(helper)) = request.generated.as_deref() else {
             return Ok(false);
         };
-        let invalid = || MirLoweringError::MissingBinding("retained protocol helper placement");
+        let invalid = || MirLoweringError::MissingBinding("requested protocol helper placement");
         let module = self.owner_identity();
         if !request.valid_placement(module) {
             return Err(invalid());
@@ -183,7 +142,7 @@ impl InstancePlanner<'_> {
         if !request.valid_placement(self.owner_identity())
             || self.catalog.trait_method(&wrapper.member).is_none()
         {
-            return Err(MirLoweringError::MissingBinding("retained bridge wrapper"));
+            return Err(MirLoweringError::MissingBinding("requested bridge wrapper"));
         }
         self.request_construction(
             &InterfaceTableApplication {

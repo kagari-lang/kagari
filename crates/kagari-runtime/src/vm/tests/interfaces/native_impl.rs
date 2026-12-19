@@ -13,13 +13,10 @@ use kagari_bytecode::{
 };
 use kagari_compiler::{
     bytecode::compact_emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
-use kagari_exec::{
-    declarations::{
-        FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
-    },
-    updates::UpdateError,
+use kagari_exec::declarations::{
+    FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
 };
 use kagari_sema::{compile_input::native::checked_native_signature, db::SemanticDb};
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
@@ -29,7 +26,10 @@ use kagari_types::{
 };
 
 use crate::{
-    code::{Bindings, LinkError, StagedProgram},
+    code::{
+        Bindings, StagedProgram,
+        tests::{patch, with_operands},
+    },
     native::binding::{
         Managed, NativeBindings, NativeFault, NativeFn, NativeRef, ReferenceType, Script, typed,
     },
@@ -130,7 +130,7 @@ fn compile(source: &str, cancel: &CancellationToken) -> (CompactProgram, NativeD
         cancel,
     )
     .unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     let draft = compact_emit::emit(&mir, cancel).unwrap();
     let draft = wire::decode(&wire::encode(&draft, cancel).unwrap(), cancel).unwrap();
     (draft, authorized)
@@ -200,8 +200,8 @@ fn concrete_native_impl_uses_the_same_binding_for_foreign_direct_and_vtable_call
         Ok(Value::Scalar(24))
     ));
 
-    // A vtable admission in the impl owner cannot cover a historical direct
-    // call from a different importer, even though both imports target Read.
+    // Eliminating the direct site omits only that importer's operand.
+    // Its installed binding must still be available when the call returns.
     let (no_direct, _) = compile(
         &SOURCE.replace("Reading { seed: 0 }.read(value, |n: i32| tune(n))", "value"),
         &cancel,
@@ -217,19 +217,27 @@ fn concrete_native_impl_uses_the_same_binding_for_foreign_direct_and_vtable_call
             .iter()
             .any(|module| module.native_imports.contains(&import))
     );
-    assert_eq!(
-        shared.prepare(&cancel, |_| Ok(no_direct)).unwrap_err(),
-        LinkError::RetainedDemand(UpdateError::MissingNative(import.instance.clone())),
+    let importer = no_direct.modules[no_direct.root.index()].identity.clone();
+    let base = shared.committed();
+    let omitted = patch::prepare(&base, &with_operands(&base, no_direct), &cancel).unwrap();
+    assert!(
+        omitted
+            .directory()
+            .unwrap()
+            .has_import(&importer, &import.instance)
     );
-    assert_eq!(shared.snapshot().epoch(), 0);
-
-    let candidate = shared
-        .prepare(&cancel, |_| {
-            let (draft, _) = compile(&SOURCE.replace("value * 2", "value * 3"), &cancel);
-            Ok(draft)
-        })
-        .unwrap();
+    shared.publish(omitted.clone()).unwrap();
+    assert!(matches!(
+        vm.run_named(&direct, &[Argument::Scalar(7)], &cancel),
+        Ok(Value::Scalar(7))
+    ));
+    let (draft, _) = compile(&SOURCE.replace("value * 2", "value * 3"), &cancel);
+    let candidate = patch::prepare(&omitted, &with_operands(&omitted, draft), &cancel).unwrap();
     shared.publish(candidate).unwrap();
+    assert!(matches!(
+        vm.run_named(&direct, &[Argument::Scalar(7)], &cancel),
+        Ok(Value::Scalar(31))
+    ));
     assert!(matches!(
         vm.run_named(&invoke, &args, &cancel),
         Ok(Value::Scalar(31))

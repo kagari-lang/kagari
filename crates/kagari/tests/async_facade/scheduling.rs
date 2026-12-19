@@ -1,3 +1,4 @@
+use crate::edit::editor;
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
 use kagari::engine::with_jit;
 use kagari::engine::{
@@ -196,16 +197,7 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
         drop(first_actor.root_string(&garbage, &cancel).unwrap());
     }
 
-    let checked = session
-        .check_file_replacement(&first, DEBUG_URI.into(), V2.into(), &cancel)
-        .unwrap();
-    shared
-        .publish(
-            session
-                .prepare_update(&shared, &checked, &lowering)
-                .unwrap(),
-        )
-        .unwrap();
+    editor(&first, &lowering)(&shared, V2);
     let (input, fresh_done) = second_actor.pending::<i32>().unwrap();
     let before = second_actor.jit_entries();
     let fresh = second_actor
@@ -340,16 +332,7 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
         );
     }
 
-    let checked = session
-        .check_file_replacement(&first, DEBUG_URI.into(), V2.into(), &cancel)
-        .unwrap();
-    shared
-        .publish(
-            session
-                .prepare_update(&shared, &checked, &lowering)
-                .unwrap(),
-        )
-        .unwrap();
+    editor(&first, &lowering)(&shared, V2);
     let mut left_step = Step::new(left.debug_target(), StepMode::Over { frame_count: 1 });
     let mut right_step = Step::new(right.debug_target(), StepMode::Into);
     let mut steps = [None, None];
@@ -487,16 +470,7 @@ fn retained_reads_follow_the_selected_helper_after_a_collecting_update() {
         // Neither indirect nor relay changes. Only leaf invalidates
         // the transitive proof that ACTIVE.hp survives the call.
         .replace("x + 3", "player.hp = 19; x + 4");
-    let checked = session
-        .check_file_replacement(&first, URI.into(), successor, &cancel)
-        .unwrap();
-    shared
-        .publish(
-            session
-                .prepare_update(&shared, &checked, &lowering)
-                .unwrap(),
-        )
-        .unwrap();
+    editor(&first, &lowering)(&shared, &successor);
     assert!(done.complete(2).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(task.outcome().unwrap().result().unwrap(), 29 + 4 + 1);

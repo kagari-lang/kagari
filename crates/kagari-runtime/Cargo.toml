@@ -10,8 +10,6 @@ license.workspace = true
 default = []
 gc-stress = []
 jit-call-controls = []
-# Private SDK integration until backend cutover in H5/H6.
-patch-tests = []
 jit-dump = ["kagari-exec/jit-entry-counts"]
 cancellation = ["kagari-exec/cancellation"]
 serde = ["dep:serde"]

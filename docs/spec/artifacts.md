@@ -125,8 +125,8 @@ to relocate branches, switch tables, poll locations and watches.
 [Evidence verification](../../crates/kagari-bytecode/src/evidence.rs)
 reconstructs current targets, captures and instruction edges from the
 decoded graph. A rewrite can change those edges. Only additional demands
-and static commitments are carried as reload evidence. Compare actual
-initializer instructions when staging a successor. The resolved
+and static commitments are carried as reload evidence. Only a new cell
+can introduce initializer code. An installed recipe stays fixed. The resolved
 program in [canonical KBC2 order](../../crates/kagari-bytecode/src/wire.rs)
 determines the executable fingerprint, independent of delivery kind. Hash
 an empty section list for this identity.
@@ -149,7 +149,7 @@ ABI identifiers remain `kagari-runtime-abi-v139` and
 
 ## Patch predecessors
 
-**H0 target, before patch reader cutover.** An incremental input is
+An incremental input is
 interpreted only by explicit patch preparation for a chosen installation.
 It cannot start a program, substitute for a package or companion, or grant
 provider access. [Compact patch encoding](bytecode/patches.md#encoding)
@@ -179,14 +179,15 @@ Statics carry their declaration identity, type, visibility, mutability, supplier
 and hidden initializer entry. Verified initializer frames cannot be invoked as
 ordinary exports or method table entries. Actor-local cells are lazily initialized.
 The artifact does not capture ready values, failures or live heap state.
-A fresh load can omit the length-delimited reload section. Both images
-need it for publication, including the explicit empty case. [Section 03](bytecode/encoding.md#reload-contract) carries direct recipe
+A fresh load can omit the length-delimited reload section. A patchable
+installation needs it, including the explicit empty case. [Section 03](bytecode/encoding.md#reload-contract) carries direct recipe
 bytes, ordered binding keys and any additional concrete demands.
 Malformed contents disable publication. Invalid outer lengths, ordering
 or reserved tags reject the file. Publication requires a commitment per
-defining cell, including new cells. Compare direct bytes and resolved references
-with the base and reconstruct the instructions of the initializer and its
-lexical children from the delivered bodies. No MIR instruction copy is
+defining cell, including new cells. Check the direct bytes
+and resolved references on introduction. Resolve the initializer and its
+lexical children from the delivered bodies. Source edits preserve these
+commitments. An independent patch cannot reintroduce an existing cell. No MIR instruction copy is
 needed in the file. Ordinary named callees can change implementation. See [static activation](module-activation.md#lazy-static-activation).
 
 ## Public type exports

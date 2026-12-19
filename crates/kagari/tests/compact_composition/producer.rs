@@ -1,5 +1,6 @@
 //! Independent entry, instrumentation and relocation through both execution routes.
-use super::stripped::{build, engines, load, update};
+use super::stripped::{build, engines, load};
+use crate::patch::replacement;
 use kagari::engine::{core_engine, source::SourceSession};
 use kagari_base::{
     cancellation::CancellationToken,
@@ -8,18 +9,19 @@ use kagari_base::{
 use kagari_bytecode::{
     artifact::CompactArtifact,
     edit::rewrite,
+    patch::{Error as BytecodeError, Function, Part, Patch},
     program::{
         CompactFunction, CompactModule, CompactProgram, CompactTarget, CompactVTable, ModuleRef,
         contract::BodyRole,
     },
-    verify::VerifiedCompactProgram,
+    verify::{Rule, VerifiedCompactProgram, VerifyError},
     word::{Opcode, Operands, ResultSlot, encode},
 };
 use kagari_exec::{
     abi::representation::SlotType, exec_types::ConcreteFunctionIdentity, ids::FunctionRef,
 };
 use kagari_runtime::{
-    compact::{LinkError, RuntimeLimits},
+    compact::{LinkError, RuntimeLimits, patch::Error as PatchError},
     error::RuntimeErrorKind,
 };
 use kagari_stdlib::portable;
@@ -210,16 +212,23 @@ fn instrument_a_branch_and_allocating_call_without_source() {
             .unwrap()
             .into_shared();
         assert!(matches!(
-            update(&fresh, &bytes, &cancel),
+            fresh.patch_base().directory(),
             Err(LinkError::MissingReloadContract)
         ));
-        assert!(matches!(
-            update(&shared, &standalone, &cancel),
-            Err(LinkError::MissingReloadContract)
-        ));
-        shared
-            .publish(update(&shared, &bytes, &cancel).unwrap())
+        assert_eq!(fresh.patch_predecessor(), None);
+        let input = load(&changed, &cancel);
+        let (patch, owners) = replacement(input.program(), 0, &cancel);
+        let bytes = patch
+            .encode(shared.patch_predecessor().unwrap(), &cancel)
             .unwrap();
+        let update = shared
+            .patch_base()
+            .prepare_bytes(&bytes, &owners, &cancel)
+            .unwrap();
+        let mut actor = shared.runtime(Default::default());
+        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(20));
+        shared.publish(update).unwrap();
+        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
         for (input, expected) in [(&standalone, 20), (&changed, 42)] {
             let linked = engine.link(load(input, &cancel), &cancel).unwrap();
             let mut actor = linked.runtime(Default::default());
@@ -289,14 +298,49 @@ fn final_script_targets_control_direct_and_dynamic_calls() {
         let handle = program.bind::<(), i32>("score").unwrap();
         let mut actor = program.runtime(Default::default());
         assert_eq!(actor.call(handle, ()).unwrap(), 4041);
-        program
-            .publish(update(&program, &direct, &cancel).unwrap())
+        let input = load(&direct, &cancel);
+        let (patch, owners) = replacement(input.program(), score, &cancel);
+        let bytes = patch
+            .encode(program.patch_predecessor().unwrap(), &cancel)
             .unwrap();
+        let update = program
+            .patch_base()
+            .prepare_bytes(&bytes, &owners, &cancel)
+            .unwrap();
+        program.publish(update).unwrap();
         assert_eq!(actor.call(handle, ()).unwrap(), 4241);
-        assert!(matches!(
-            update(&program, &dynamic, &cancel),
-            Err(LinkError::IncompatibleInterface { .. })
-        ));
+        // The changed dispatch target is valid for a new installation only.
+        let input = load(&dynamic, &cancel);
+        let draft = input.program();
+        let module = &draft.modules[draft.root.index()];
+        let mut table = module.vtables[0].definition().unwrap().clone();
+        table.targets[0] = CompactTarget::Function(FunctionRef::new(0));
+        let mut part = Part::new(module.identity.clone());
+        part.module.vtables.push(CompactVTable::Definition(table));
+        let patch = Patch {
+            modules: vec![part],
+            functions: vec![Function::Reference(draft.functions[raw].identity.clone())],
+            ..Patch::default()
+        };
+        let bytes = patch
+            .encode(program.patch_predecessor().unwrap(), &cancel)
+            .unwrap();
+        let rejected = program
+            .patch_base()
+            .prepare_bytes(&bytes, &owners, &cancel)
+            .err()
+            .unwrap();
+        assert!(
+            matches!(
+                rejected,
+                PatchError::Patch(BytecodeError::Verify(VerifyError::InvalidProduct {
+                    rule: Rule::Update,
+                    reason: "installed or duplicate dispatch definition",
+                    ..
+                }))
+            ),
+            "{rejected:?}"
+        );
         assert_eq!(actor.call(handle, ()).unwrap(), 4241);
         let fresh = linked(&dynamic);
         let mut actor = fresh.runtime(Default::default());

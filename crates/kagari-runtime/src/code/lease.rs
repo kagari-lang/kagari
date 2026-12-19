@@ -77,7 +77,7 @@ impl CodeLease {
 
     pub(crate) fn direct_target(&self, slot: FunctionRef) -> Option<(BodyIndex, &PreparedFunc)> {
         let active = self.dispatch().active_funcs.get(slot.index())?;
-        let body = active.unit.as_ref()?.body(active.body)?;
+        let body = active.unit.body(active.body)?;
         Some((
             body.native_index
                 .unwrap_or_else(|| BodyIndex::from_wire(slot)),
@@ -167,6 +167,6 @@ impl Dispatch {
             return addresses.get(index);
         }
         let active = self.active_funcs.get(index.index() as usize)?;
-        Some((active.unit.as_ref()?, active.body))
+        Some((&active.unit, active.body))
     }
 }

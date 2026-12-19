@@ -13,8 +13,8 @@ use kagari_types::ty::{Ty, TyKind};
 use crate::vm::dto::schema::DtoSchemas;
 
 use super::{
-    ActiveSlot, FunctionSlots, History, LinkError, NamedEntry, PreparedFunc, ProgramImage,
-    StagedProgram, poll, reload::ReloadFacts,
+    ActiveSlot, LinkError, NamedEntry, PreparedFunc, ProgramImage, SlotPlan, StagedProgram, poll,
+    reload::exports::Exports,
 };
 
 impl NamedEntry {
@@ -39,11 +39,7 @@ impl ProgramImage {
 
 impl StagedProgram {
     pub(crate) fn function_ref(&self, identity: &ConcreteFunctionIdentity) -> Option<FunctionRef> {
-        match &self.reload.history {
-            History::Complete(state) => state.slots.get(identity).copied(),
-            #[cfg(any(test, feature = "patch-tests"))]
-            History::Incremental(directory) => directory.slot(identity),
-        }
+        self.reload.catalog.slot(identity)
     }
 
     pub(crate) fn bind_named(&self, identity: &ConcreteFunctionIdentity) -> Option<NamedEntry> {
@@ -59,7 +55,6 @@ impl StagedProgram {
     pub(crate) fn bind_export(&self, path: &str) -> Option<NamedEntry> {
         let declaration = self
             .reload
-            .facts
             .exports
             .function(&self.reload.root, path, &[])
             .ok()?
@@ -97,10 +92,9 @@ impl CollectionBindings {
 
 pub(super) struct EntryLink<'a> {
     pub(super) lineage_id: u64,
-    pub(super) active: &'a [ActiveSlot],
-    pub(super) slots: &'a FunctionSlots,
+    pub(super) slots: &'a SlotPlan,
     pub(super) bodies: &'a [PreparedFunc],
-    pub(super) facts: &'a ReloadFacts,
+    pub(super) exports: &'a Exports,
 }
 
 impl EntryLink<'_> {
@@ -137,7 +131,7 @@ impl EntryLink<'_> {
         cancel: &CancellationToken,
     ) -> Result<CollectionCodec, &'static str> {
         let target = |name, has_receiver| {
-            let export = self.facts.exports.member(&demand.collection, name, &[])?;
+            let export = self.exports.member(&demand.collection, name, &[])?;
             let Target::Script(key) = &export.target else {
                 return None;
             };
@@ -171,9 +165,10 @@ impl EntryLink<'_> {
         input: &Ty,
         output: &Ty,
     ) -> Option<NamedEntry> {
-        let slot = *self.slots.get(identity)?;
-        let active = self.active.get(slot.index())?;
-        let body = self.bodies.get(active.body.index() as usize)?;
+        let slot = self.slots.catalog.slot(identity)?;
+        let body = self
+            .bodies
+            .get(self.slots.stable_to_body[slot.index()].index() as usize)?;
         if body.is_async
             || body.closure_captures.is_some()
             || body.signature.params.as_slice() != slice::from_ref(input)
@@ -181,6 +176,10 @@ impl EntryLink<'_> {
         {
             return None;
         }
-        NamedEntry::bind(self.lineage_id, active, slot)
+        Some(NamedEntry {
+            lineage_id: self.lineage_id,
+            slot,
+            introduced_in: self.lineage_id,
+        })
     }
 }

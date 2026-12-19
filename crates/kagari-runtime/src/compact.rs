@@ -3,7 +3,6 @@
 #[cfg(feature = "gc-stress")]
 pub mod gc_stress;
 pub mod jit;
-#[cfg(any(test, feature = "patch-tests"))]
 pub mod patch;
 
 pub use crate::{

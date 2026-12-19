@@ -1,6 +1,6 @@
 //! Publish a successor while one actor retains the previous lambda.
 
-use super::{engine, sample};
+use super::{changes::Producer, engine, sample};
 use kagari::engine::source::{SourceSession, prepare};
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::compact::RuntimeLimits;
@@ -30,15 +30,19 @@ pub(super) fn run(check: bool) {
         .unwrap()
         .into_shared();
     let original_prepare_link_ns = start.elapsed().as_nanos();
+    let start = Instant::now();
+    let producer = Producer::new(&checked, &cancel);
+    let producer_capture_ns = start.elapsed().as_nanos();
 
     assert_eq!(SOURCE.matches("value + 1").count(), 1);
     assert_eq!(SOURCE.matches("total + 10").count(), 1);
-    let candidate = authored
+    let revised = authored
         .replace("value + 1", "value + 2")
         .replace("total + 10", "total + 100");
     let start = Instant::now();
     let candidate = source
-        .check_file_replacement(&checked, FILE.into(), candidate, &cancel)
+        .new_session()
+        .compile_source(SourceFile::new(FILE, &revised))
         .unwrap();
     let candidate_check_ns = start.elapsed().as_nanos();
     let start = Instant::now();
@@ -47,10 +51,11 @@ pub(super) fn run(check: bool) {
         .unwrap();
     let candidate_prepare_link_ns = start.elapsed().as_nanos();
     let start = Instant::now();
-    let update = source
-        .prepare_update(&original, &candidate, &lowering)
+    let edit = source
+        .analyze_source(SourceFile::new(FILE, revised), &cancel)
         .unwrap();
-    let update_prepare_ns = start.elapsed().as_nanos();
+    let (update, _next) = producer.prepare(&original, &edit, &cancel);
+    let update_analyze_check_prepare_ns = start.elapsed().as_nanos();
 
     let previous = count * (count + 1) / 2;
     let expected = count * (count + 3) / 2;
@@ -134,7 +139,7 @@ pub(super) fn run(check: bool) {
     });
     if !check {
         println!(
-            "reload_setup,original_check_ns={original_check_ns},original_prepare_link_ns={original_prepare_link_ns},candidate_check_ns={candidate_check_ns},candidate_prepare_link_ns={candidate_prepare_link_ns},update_prepare_ns={update_prepare_ns},publication_ns={publication_ns}"
+            "reload_setup,original_check_ns={original_check_ns},original_prepare_link_ns={original_prepare_link_ns},producer_capture_ns={producer_capture_ns},candidate_check_ns={candidate_check_ns},candidate_prepare_link_ns={candidate_prepare_link_ns},update_analyze_check_prepare_ns={update_analyze_check_prepare_ns},publication_ns={publication_ns}"
         );
     }
 }

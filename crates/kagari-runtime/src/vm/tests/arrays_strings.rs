@@ -1,3 +1,4 @@
+use crate::code::tests::patch;
 use std::sync::Arc;
 
 use kagari_bytecode::program::{ConstantOperand, TypedConstant};
@@ -139,9 +140,8 @@ fn escaped_literal_survives_publication_and_gc_without_retaining_its_image() {
     let shared = Arc::new(SharedProgram::new(first.clone()));
     let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
     let old_array = rooted(actor.run_named(&make, &[], &cancel).unwrap());
-    let next = shared
-        .prepare(&cancel, |_| Ok(wire_draft(literal_array("new κ"))))
-        .unwrap();
+    let draft = patch::bodies(&first, wire_draft(literal_array("new κ")));
+    let next = patch::prepare(&first, &draft, &cancel).unwrap();
     shared.publish(next).unwrap();
     drop(first);
     let array = rooted(actor.run_named(&make, &[], &cancel).unwrap());
@@ -186,11 +186,64 @@ fn escaped_literal_survives_publication_and_gc_without_retaining_its_image() {
     let stored = read_at(&mut actor, &array, 0);
     assert_eq!(text(&actor, &stored), "old 🦀");
 
+    assert!(actor.active.literals.contains("old 🦀"));
+    drop((stored, array));
+    // SAFETY: no active frames. Dropping the final object and handle
+    // removes the last edges to the retired literal on this sweep.
+    unsafe { actor.heap.collect(&[]) }.unwrap();
+    assert!(!actor.active.literals.contains("old 🦀"));
+    assert!(actor.active.literals.contains("new κ"));
+
     let independent = StagedProgram::link(verify(literal_array("new κ")), &cancel).unwrap();
     let mut foreign = Vm::dedicated(independent.image, RuntimeLimits::default());
     assert!(
         matches!(foreign.run_named(&make, &[], &cancel), Err(error) if matches!(error.fault, Fault::InvalidHandle))
     );
+}
+
+#[test]
+fn literal_only_edits_release_retired_backing_without_a_script_allocation() {
+    let cancel = CancellationToken::default();
+    let draft = |text: &str| {
+        let mut program = empty_product("literal-pressure");
+        let string = Ty::builtin(BuiltinType::String);
+        program.modules[0].constants.push(string_constant(text));
+        let id = add_body(&mut program, "read", string.clone());
+        let body = &mut program.functions[id];
+        body.refs.push(SlotType::Value(string));
+        emit(
+            body,
+            Opcode::LoadString,
+            Operands::Index { reg: 0, index: 0 },
+        );
+        emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
+        program
+    };
+    let product = verify(draft("held"));
+    let id = identity(&product, "read");
+    let first = StagedProgram::link(product, &cancel).unwrap();
+    let read = first.bind_named(&id).unwrap();
+    let shared = Arc::new(SharedProgram::new(first));
+    let mut actor = Vm::actor(
+        shared.clone(),
+        RuntimeLimits {
+            max_heap_bytes: 0,
+            ..Default::default()
+        },
+    );
+    actor.heap.set_min_gc_threshold(1);
+    let held = rooted(actor.run_named(&read, &[], &cancel).unwrap());
+    for value in ["unused", "next", "current"] {
+        let base = shared.committed();
+        let change = patch::bodies(&base, wire_draft(draft(value)));
+        shared
+            .publish(patch::prepare(&base, &change, &cancel).unwrap())
+            .unwrap();
+        let current = rooted(actor.run_named(&read, &[], &cancel).unwrap());
+        assert_eq!(text(&actor, &current), value);
+    }
+    assert_eq!(text(&actor, &held), "held");
+    assert!(!actor.active.literals.contains("unused"));
 }
 
 fn literal_array(other: &str) -> CompactProgram {

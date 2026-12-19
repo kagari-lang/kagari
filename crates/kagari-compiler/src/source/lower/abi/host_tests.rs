@@ -1,7 +1,7 @@
 use crate::source::{
     admission::{AdmissionError, CheckedCompilation},
     lower::{MirLoweringError, module_contract},
-    program::{SourceProgramError, lower_program_with_demands},
+    program::{SourceProgramError, lower_program},
 };
 use crate::tests::{common::source_free_compact, provider};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
@@ -218,7 +218,7 @@ fn host_field_lowering_preserves_current_location_and_external_schema() {
         );
     }
     verify::validate(&abi.public_items, &provider_owner, &cancel).unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     let caller = mir
         .modules()
         .iter()
@@ -343,7 +343,7 @@ fn host_field_lowering_preserves_current_location_and_external_schema() {
         ..evidence
     };
     assert!(matches!(
-        lower_program_with_demands(&admit(&incomplete), &Default::default(), None),
+        lower_program(&admit(&incomplete), &Default::default()),
         Err(SourceProgramError::Lowering {
             error: MirLoweringError::MissingBinding("no registered binding for checked Host field"),
             ..

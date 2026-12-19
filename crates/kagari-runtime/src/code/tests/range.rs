@@ -1,39 +1,44 @@
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{
-    program::{CompactProgram, contract::BodyRole},
-    verify::VerifiedCompactProgram,
-    wire,
-    word::Operands,
-};
+use kagari_bytecode::{program::contract::BodyRole, word::Operands};
 use kagari_compiler::{
     bytecode::compact_emit,
     source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_with_demands,
+        admission::CheckedCompilation,
+        lower::instances::MirLoweringOptions,
+        program::{lower_changes, lower_program},
     },
 };
 use kagari_core_source::include_foundation;
-use kagari_exec::{
-    ids::FunctionRef, native_import::foundation::FoundationNative, updates::UpdateError,
-};
+use kagari_exec::{ids::FunctionRef, native_import::foundation::FoundationNative};
 use kagari_sema::db::SemanticDb;
-use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
+use kagari_source::{identity::FileId, source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::range::RangeKind;
 
 use crate::{
-    code::{LinkError, StagedProgram},
+    code::{StagedProgram, patch::Binary, tests::verify},
     vm::{Argument, RuntimeLimits, Value, Vm, publication::SharedProgram},
 };
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-retained-range.kgr");
 
 #[test]
-fn successor_cannot_drop_a_foundation_application_reached_by_a_retained_closure() {
+fn retained_closure_keeps_range_bound_when_new_code_omits_the_import() {
     let cancel = CancellationToken::default();
-    let first = compile(SOURCE, &cancel);
-    let verified = verify(&first, &cancel);
+    let mut db = SemanticDb::default();
+    let options = MirLoweringOptions::default();
+    let (root, sources) = source_program(SOURCE, &cancel);
+    let before = db
+        .snapshot(sources, &cancel)
+        .unwrap()
+        .check_program(root, &cancel)
+        .unwrap();
+    let input = CheckedCompilation::from_program(&before, &cancel).unwrap();
+    let baseline = input.baseline(&cancel).unwrap();
+    let mir = lower_program(&input, &options).unwrap();
+    let verified = verify(compact_emit::emit(&mir, &cancel).unwrap());
+    let first = verified.program();
     let owner = &first.modules[first.root.index()];
     let required = first
         .functions
@@ -53,7 +58,8 @@ fn successor_cannot_drop_a_foundation_application_reached_by_a_retained_closure(
             .then_some(import)
         })
         .expect("closure calls range_bound");
-    let a = StagedProgram::link(verified, &cancel).unwrap();
+    let required = required.instance.clone();
+    let owner = owner.identity.clone();
     let [make, invoke] = ["make", "invoke"].map(|name| {
         let body = first
             .functions
@@ -62,8 +68,10 @@ fn successor_cannot_drop_a_foundation_application_reached_by_a_retained_closure(
                 body.role == BodyRole::Ordinary && body.identity.declaration.name() == Some(name)
             })
             .unwrap();
-        a.bind_named(&body.identity).unwrap()
+        body.identity.clone()
     });
+    let a = StagedProgram::link(verified, &cancel).unwrap();
+    let [make, invoke] = [make, invoke].map(|id| a.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(a));
     let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     let Value::Ref(closure) = vm.run_named(&make, &[], &cancel).unwrap() else {
@@ -82,18 +90,51 @@ fn successor_cannot_drop_a_foundation_application_reached_by_a_retained_closure(
         "range_bound(2..endpoint(), upper)",
         "Bound::Included(endpoint())",
     );
-    let mut next = compile(&source, &cancel);
-
-    // B still uses Bound<i32>, but needs A's import only for the retained closure.
-    let current = &mut next.modules[next.root.index()];
-    assert_eq!(current.identity, owner.identity);
-    assert!(!current.native_imports.contains(required));
-    current.native_imports.push(required.clone());
-    let b = shared
-        .prepare(&cancel, |_| Ok(roundtrip(&next, &cancel)))
+    let (root, sources) = source_program(&source, &cancel);
+    let (after, changes) = db
+        .snapshot(sources, &cancel)
+        .unwrap()
+        .check_update(root, &before, &cancel)
         .unwrap();
-    shared.publish(b).unwrap();
-    let published = shared.snapshot();
+    let input = CheckedCompilation::for_changes(&after, &baseline, &changes, &cancel).unwrap();
+    let base = shared.committed();
+    let directory = base.directory().unwrap();
+    let sparse = lower_changes(&input, &options, directory, &changes).unwrap();
+    let patch =
+        compact_emit::emit_patch(&sparse, directory, options.optimization.level, &cancel).unwrap();
+    let part = patch
+        .modules
+        .iter()
+        .find(|part| part.module.identity == owner)
+        .unwrap();
+    assert!(!part.import_refs.contains(&required));
+    assert!(
+        part.module
+            .native_imports
+            .iter()
+            .all(|item| item.instance != required)
+    );
+    let bytes = patch.encode(directory.predecessor(), &cancel).unwrap();
+    let b = Binary {
+        base: &base,
+        owners: &HashSet::from([owner.clone()]),
+    }
+    .prepare(&bytes, &cancel)
+    .unwrap();
+    assert!(b.directory().unwrap().has_import(&owner, &required));
+    shared.publish_checked(b, &cancel).unwrap();
+    drop(base);
+    let Value::Ref(current) = vm.run_named(&make, &[], &cancel).unwrap() else {
+        panic!("expected the replacement closure")
+    };
+    assert!(matches!(
+        vm.run_named(
+            &invoke,
+            &[Argument::Ref(&current), Argument::Scalar(0)],
+            &cancel
+        ),
+        Ok(Value::Scalar(50))
+    ));
 
     // A's exact closure still selects the lower or upper bound, but its
     // ordinary call to endpoint now supplies B's upper endpoint.
@@ -107,27 +148,9 @@ fn successor_cannot_drop_a_foundation_application_reached_by_a_retained_closure(
             Ok(Value::Scalar(value)) if value == expected
         ));
     }
-
-    // C's own code and evidence are valid. Only the cumulative A -> B history
-    // can reveal the missing import; B's current bodies do not require it.
-    assert_eq!(
-        next.modules[next.root.index()]
-            .native_imports
-            .pop()
-            .as_ref(),
-        Some(required)
-    );
-    StagedProgram::link(verify(&next, &cancel), &cancel).unwrap();
-    assert_eq!(
-        shared
-            .prepare(&cancel, |_| Ok(roundtrip(&next, &cancel)))
-            .unwrap_err(),
-        LinkError::RetainedDemand(UpdateError::MissingNative(required.instance.clone())),
-    );
-    assert!(Arc::ptr_eq(&shared.snapshot(), &published));
 }
 
-fn compile(source: &str, cancel: &CancellationToken) -> CompactProgram {
+fn source_program(source: &str, cancel: &CancellationToken) -> (FileId, SourceSnapshot) {
     let sources = include_foundation(SourceSnapshot::default(), cancel).unwrap();
     let original = sources
         .files()
@@ -162,17 +185,5 @@ fn compile(source: &str, cancel: &CancellationToken) -> CompactProgram {
         .unwrap()
         .include_files([main], cancel)
         .unwrap();
-    let snapshot = SemanticDb::default().snapshot(sources, cancel).unwrap();
-    let checked = snapshot.check_program(root, cancel).unwrap();
-    let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
-    let mir = lower_program_with_demands(&input, &MirLoweringOptions::default(), None).unwrap();
-    compact_emit::emit(&mir, cancel).unwrap()
-}
-
-fn roundtrip(program: &CompactProgram, cancel: &CancellationToken) -> CompactProgram {
-    wire::decode(&wire::encode(program, cancel).unwrap(), cancel).unwrap()
-}
-
-fn verify(program: &CompactProgram, cancel: &CancellationToken) -> VerifiedCompactProgram {
-    VerifiedCompactProgram::new(roundtrip(program, cancel), cancel).unwrap()
+    (root, sources)
 }

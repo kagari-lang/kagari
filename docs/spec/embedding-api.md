@@ -720,12 +720,15 @@ the executable image.
 
 ### Incremental update target
 
-**H0 contract, pending cutover.** The host selects one shared installation.
-Expose its patch eligibility and [portable predecessor](artifacts.md#patch-predecessors)
-for independent producers. If the host requires patch support, reject
-installation of an execution-only base before returning any live handle.
-Keep full artifacts for initial installation. At cutover the binary update
-input is a patch. There is no implicit comparison of two complete artifacts.
+`Program::patch_predecessor()` and `SharedProgram::patch_predecessor()`
+return the [portable predecessor](artifacts.md#patch-predecessors) of a
+patchable installation. `EngineBuilder::require_patch_support()` rejects
+an execution-only installation before returning a live handle.
+`SharedProgram::prepare_patch(bytes, owners, cancel)` takes an independent
+[patch](bytecode/patches.md) and a host-supplied set of writable script
+modules. This authority does not extend to fixed providers or authorize
+new relationships on installed types. A complete artifact is an initial
+load input.
 
 Capture the current revision before acquiring input. Resolve a patch
 against that revision and private additions. An omitted application
@@ -746,20 +749,10 @@ Make the final cancellation check under the publication lock.
 Cancellation after [commit](module-activation.md#selected-code-and-adoption)
 cannot roll back the change.
 
-### Complete successor API during migration
-
-`SharedProgram::prepare_update` accepts borrowed bytes or an `ArtifactInput`.
-It pins the current revision before file IO and validates the complete successor
-against that revision. Every binary update must supply all required dependency
-packages and retain the concrete generic bodies needed by earlier publications.
-Changing the script integer policy fails with `IncompatibleOverflowPolicy`.
-Source updates use the installed policy. A graph that works for a fresh
-installation can fail this check.
-
-`publish` rechecks the expected current base, then publishes atomically.
-Preserved statics and capabilities remain actor-local. An older
-execution or pending Future retains its body and environment, while ordinary
-inner calls select current implementations. See [module activation](module-activation.md).
+Use `publish` or `publish_with_cancel` to commit the prepared patch.
+The installation fixes its integer policy. Each actor keeps its own
+statics and capabilities. An older invocation or pending Future retains
+its body and environment. Ordinary inner calls use the adopted code.
 
 An engine fixes its Rust-provided types, fields, methods, payload layouts
 and access contracts at installation. A script update requiring a missing
@@ -774,9 +767,6 @@ migrates existing objects.
 
 ## Source updates
 
-The table describes the current SDK during migration. At cutover the
-[incremental input](#incremental-update-target) replaces the binary rows.
-
 `into_shared()` consumes the detached program. Previously created actors stay
 on the original image. Shared actors adopt committed code at the Runtime
 publication boundary. Clones coordinate through the same revision.
@@ -787,15 +777,12 @@ publication boundary. Clones coordinate through the same revision.
 | `reload_files(edits)` | Replace physical documents in the last committed capture. Package paths are relative to the active manifest directory. Unknown, ambiguous, duplicate and provider targets fail the batch. |
 | `reload_package()` | Reacquire the manifest and dependency closure from disk, replacing in-memory edits. |
 | `reload_package_from(path)` | Use a staged directory for the same logical manifest tree. Change the directory for subsequent reloads. |
-| `reload_bytes(bytes)`, `reload_file(path)` | Load one binary without external package inputs. |
-| `reload(input)` | Replace the complete graph using the [same inputs as initial loading](#artifact-api). |
 
-The replay context carries a bounded pool of detached semantic results.
-A source edit or package reacquisition binds eligible results to the new
-lowering and checks changed bodies against current declarations. Evicting
-a result cannot change an admitted call, the winning source baseline or a
-retained failure report. Candidates must still satisfy current retained
-demands, provider and reload checks.
+Each successful source publication advances the checked source capture
+and its concrete application index. Recheck touched declarations and
+affected uses. Preserve source contracts and [static initializer
+bindings](module-activation.md#local-initializer-comparison-and-body-provenance)
+even for references removed by optimization.
 
 An artifact-only installation has no replay state. Successful binary publication
 clears source replay even when source is attached. Subsequent source edits return
@@ -808,10 +795,8 @@ new A unless the first update failed. Reloading the whole package replaces
 both with disk contents.
 
 For lower-level source tooling, `SourceSession::check_file_replacement` rechecks a detached captured replacement
-without editing the session. `prepare_update` lowers the new checked capture against
-the shared program's retained demand envelope before Runtime stages it. A checked
-capture from another source profile cannot be substituted for the expected profile.
-This low-level route operates on Runtime installations. The SDK coordinator owns replay for SDK installations.
+without editing the session. SDK source publication owns its replay
+context and selects the installed compilation profile.
 
 ## Exact source inspection
 
@@ -849,7 +834,7 @@ package bytes as `&[&[u8]]` in any order, excluding the root. The loader
 borrows these inputs for this request only. It never searches adjacent files
 or reuses a previous selection. Applications reject external package inputs.
 
-These binary export, load and reload operations accept a final cancellation token
+These binary export and load operations accept a final cancellation token
 through their `_with_cancel` variants. For a file root this covers acquisition,
 verification and linking. A token observed after publication cannot undo it.
 
@@ -860,8 +845,11 @@ still checks the actual providers before handing the host a program.
 
 ## JIT control
 
-With the optional `jit` feature, use `engine::with_jit` before linking to enable
-[JIT preparation](jit.md). The same typed handles select current bodies after a
+With the optional `jit` feature select `Engine::builder().with_jit()`
+for eager compilation or `Engine::builder().with_tiered_jit()` for
+[background compilation](jit.md#optional-background-compilation).
+Runtime engine users can call `engine::with_jit` or
+`engine::with_tiered_jit` before linking. The same typed handles select current bodies after a
 successful update; unsupported bodies interpret unless the engine explicitly
 requires a JIT entry. In JIT-enabled installations, `drive_ready()` also allows
 eligible synchronous calls from interpreted async bodies to use JIT. A

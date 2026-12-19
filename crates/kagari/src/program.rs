@@ -1,6 +1,7 @@
 //! Executables and their actor-local execution policies.
 #[cfg(all(feature = "aot-build", not(target_family = "wasm")))]
 pub mod aot;
+pub(crate) mod reload;
 
 #[cfg(feature = "source")]
 use crate::engine::source::replay::Replay;
@@ -12,13 +13,9 @@ use kagari_runtime::compact::{
     TypedFunc, ValueType,
 };
 use kagari_types::ty::Ty;
-use std::{
-    any::Any,
-    result::Result as RustResult,
-    sync::{Arc, Mutex},
-};
-pub(crate) mod reload;
-use reload::Baseline;
+#[cfg(feature = "source")]
+use std::sync::{Arc, Mutex};
+use std::{any::Any, result::Result as RustResult};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Limits {
@@ -38,7 +35,8 @@ pub struct Program {
 #[derive(Clone)]
 pub struct SharedProgram {
     inner: compact::SharedProgram,
-    baseline: Arc<Mutex<Arc<Baseline>>>,
+    #[cfg(feature = "source")]
+    replay: Arc<Mutex<Option<Arc<Replay>>>>,
     limits: Limits,
 }
 
@@ -48,10 +46,8 @@ impl Program {
         SharedProgram {
             inner: self.inner.into_shared(),
             limits: self.limits,
-            baseline: Arc::new(Mutex::new(Arc::new(Baseline {
-                #[cfg(feature = "source")]
-                replay: self.replay,
-            }))),
+            #[cfg(feature = "source")]
+            replay: Arc::new(Mutex::new(self.replay.map(Arc::new))),
         }
     }
 }
@@ -140,6 +136,12 @@ pub trait Executable: sealed::Sealed {
 macro_rules! executable {
     ($ty:ty) => {
         impl $ty {
+            /// Exact predecessor for encoding an independent patch, or `None`
+            /// for an execution-only installation. It conveys no write authority.
+            pub fn patch_predecessor(&self) -> Option<[u8; 32]> {
+                self.inner.patch_predecessor()
+            }
+
             /// Whether ordinary integer arithmetic in this executable checks overflow.
             /// The setting is fixed across compatible updates.
             pub fn overflow_checks(&self) -> bool {

@@ -1,9 +1,9 @@
 //! One SDK and Runtime predecessor for either kind of input.
 
-use super::{Baseline, PreparedUpdate, SharedProgram};
+use super::SharedProgram;
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
 use crate::RuntimeLimits;
-use crate::{ArtifactInput, Engine, Error, Executable, Program, Result, Runtime};
+use crate::{ArtifactInput, Engine, Error, Executable, Result, Runtime};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     patch::{Function, Part, Patch},
@@ -13,47 +13,7 @@ use kagari_bytecode::{
     },
 };
 use kagari_exec::source::text_fingerprint;
-use kagari_runtime::compact::{Update, patch::PatchBase};
 use std::collections::HashSet;
-use std::sync::Arc;
-
-impl SharedProgram {
-    pub(super) fn stage_patch(
-        &self,
-        cancel: &CancellationToken,
-        build: impl FnOnce(&Baseline, PatchBase) -> Result<(Update, Baseline)>,
-    ) -> Result<PreparedUpdate> {
-        cancel.check()?;
-        let (base, runtime) = {
-            let current = self.current();
-            (Arc::clone(&current), self.inner.patch_base())
-        };
-        let (update, next) = build(&base, runtime)?;
-        Ok(PreparedUpdate {
-            base,
-            next: Arc::new(next),
-            update,
-        })
-    }
-}
-
-#[test]
-fn an_old_task_reaches_the_new_instance_after_its_last_caller_disappears() -> Result<()> {
-    let before = include_str!("../../../tests/fixtures/compact-source-reload-before.kgr");
-    let after = include_str!("../../../tests/fixtures/compact-source-reload-after.kgr");
-    let cancel = CancellationToken::default();
-    let engine = Engine::builder().build()?;
-    let program = engine.compile_incremental(before, &cancel)?.into_shared();
-    let work = program.bind_async::<(), i32>("work")?;
-    let mut actor = program.actor();
-    let old = actor.submit(work, ())?;
-    program.reload_source(after)?;
-    let current = actor.submit(work, ())?;
-    actor.drive_ready()?;
-    assert_eq!(old.outcome().unwrap().result().unwrap(), 42);
-    assert_eq!(current.outcome().unwrap().result().unwrap(), 100);
-    Ok(())
-}
 
 #[test]
 fn static_grants_follow_one_owner_and_cells_survive_rejection() -> Result<()> {
@@ -61,21 +21,22 @@ fn static_grants_follow_one_owner_and_cells_survive_rejection() -> Result<()> {
     let added = include_str!("../../../tests/fixtures/local-static-added.kgr");
     let updated = include_str!("../../../tests/fixtures/local-static-updated.kgr");
     let engine = Engine::builder().build()?;
-    let program = engine
-        .compile_incremental(before, &CancellationToken::default())?
-        .into_shared();
+    let program = engine.compile(before)?.into_shared();
     let run = program.bind::<(bool,), i32>("run")?;
     let mut actor = program.actor();
+    let mut idle = program.actor();
     assert_eq!(actor.call(run, (false,))?, 0);
     program.reload_source(added)?;
     assert_eq!(actor.call(run, (false,))?, 1);
     program.reload_source(updated)?;
     assert_eq!(actor.call(run, (true,))?, 3);
-    assert_eq!(program.actor().call(run, (true,))?, 2);
-    assert!(matches!(
-        program.reload_source(before),
-        Err(Error::Preparation(_))
-    ));
+    assert_eq!(idle.call(run, (true,))?, 2);
+    let error = program.reload_source(before).unwrap_err();
+    assert!(
+        matches!(&error, Error::Preparation(reason)
+        if reason.to_string().contains("count") && reason.to_string().contains("next")),
+        "{error:?}"
+    );
     assert_eq!(actor.call(run, (false,))?, 5);
     let nested = include_str!("../../../tests/fixtures/local-static-nested.kgr");
     program.reload_source(nested)?;
@@ -90,7 +51,7 @@ fn only_a_committed_binary_discards_replay_even_with_matching_source() -> Result
     let engine = Engine::builder().build()?;
     let initial = "pub fn value() -> i32 { 1 }";
     let text = "pub fn value() -> i32 { 42 }";
-    let program = engine.compile_incremental(initial, &cancel)?.into_shared();
+    let program = engine.compile_with_cancel(initial, &cancel)?.into_shared();
     let value = program.bind::<(), i32>("value")?;
     let mut actor = program.actor();
     // Take just the independent implementation. Supply a single diagnostic
@@ -125,30 +86,19 @@ fn only_a_committed_binary_discards_replay_even_with_matching_source() -> Result
         source_text: Some(vec![text.into()]),
         ..Patch::default()
     };
-    let stage = |target: &SharedProgram, bytes: &[u8]| {
-        target.stage_patch(&cancel, |_, runtime| {
-            Ok((
-                runtime.prepare_bytes(bytes, &owners, &cancel)?,
-                Baseline::default(),
-            ))
-        })
+    let stage =
+        |target: &SharedProgram, bytes: &[u8]| target.prepare_patch(bytes, &owners, &cancel);
+    let encode = || {
+        patch
+            .encode(program.patch_predecessor().unwrap(), &cancel)
+            .unwrap()
     };
-    let encode = || -> Result<Vec<u8>> {
-        let runtime = program.inner.patch_base();
-        Ok(patch
-            .encode(runtime.directory()?.predecessor(), &cancel)
-            .unwrap())
-    };
-    let bytes = encode()?;
+    let bytes = encode();
     let stale = stage(&program, &bytes)?;
     let stripped = engine.export_bytes(initial)?;
-    let base = ArtifactInput::bytes(&stripped).verify(&cancel)?;
-    let independent = Program {
-        inner: engine.0.engine.link_incremental(base, &cancel)?,
-        limits: engine.0.limits,
-        replay: None,
-    }
-    .into_shared();
+    let independent = engine.load_bytes(&stripped)?;
+    assert_eq!(independent.patch_predecessor(), program.patch_predecessor());
+    let independent = independent.into_shared();
     let other = independent.bind::<(), i32>("value")?;
     let mut second = independent.actor();
     assert_eq!(second.call(other, ())?, 1);
@@ -166,7 +116,7 @@ fn only_a_committed_binary_discards_replay_even_with_matching_source() -> Result
     program.reload_source("pub fn value() -> i32 { 2 }")?;
     assert!(matches!(program.publish(stale), Err(Error::UpdateConflict)));
     assert_eq!(actor.call(value, ())?, 2);
-    program.publish(stage(&program, &encode()?)?)?;
+    program.publish(stage(&program, &encode())?)?;
     assert_eq!(actor.call(value, ())?, 42);
     assert!(matches!(
         program.reload_source(initial),
@@ -184,9 +134,7 @@ fn a_new_receiver_and_the_retained_reader_share_their_generic_cell() -> Result<(
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
         (Engine::builder().with_jit().build()?, true),
     ] {
-        let program = engine
-            .compile_incremental(before, &CancellationToken::default())?
-            .into_shared();
+        let program = engine.compile(before)?.into_shared();
         let run = program.bind::<(bool,), i32>("run")?;
         let check = |actor: &mut Runtime, use_new, expected| -> Result<()> {
             actor.start_backend_observation();
@@ -223,9 +171,7 @@ fn unchanged_native_caller_roots_its_alias_when_a_leaf_starts_collecting() -> Re
             ..RuntimeLimits::default()
         })
         .build()?;
-    let program = engine
-        .compile_incremental(before, &CancellationToken::default())?
-        .into_shared();
+    let program = engine.compile(before)?.into_shared();
     let run = program.bind::<(i32,), i32>("run")?;
     let mut actor = program.actor();
     let mut check = |expected| -> Result<()> {

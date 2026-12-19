@@ -287,6 +287,7 @@ impl Execution<'_> {
                             .expect("verified scalar constant");
                     }
                     Word(Opcode::LoadString | Opcode::LoadStringWide) => {
+                        body.lease_literals(self.heap)?;
                         registers.refs[instruction.a() as usize] =
                             body.literal_slot(instruction.index());
                     }

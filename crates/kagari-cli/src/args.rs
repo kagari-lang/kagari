@@ -26,10 +26,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JitMode {
+    Off,
+    Eager,
+    Tiered,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Cli {
     pub command: Command,
-    pub jit: bool,
+    pub jit: JitMode,
     pub output: OutputOptions,
 }
 
@@ -381,16 +388,19 @@ struct RunArgs {
     dependencies: Vec<PathBuf>,
 
     /// Load and execute a trusted native bundle directory (Cargo feature: aot).
-    #[arg(long, requires = "target", conflicts_with_all = ["jit", "no_jit"])]
+    #[arg(long, requires = "target", conflicts_with = "jit")]
     aot: bool,
 
-    /// Request JIT execution (Cargo feature: jit).
-    #[arg(long, overrides_with = "no_jit")]
-    jit: bool,
-
-    /// Force interpreter execution.
-    #[arg(long, overrides_with = "jit")]
-    no_jit: bool,
+    /// Choose execution mode. Eager requires a native entry. Tiered starts
+    /// in the interpreter. Both compiling modes need the jit feature.
+    #[arg(
+        long,
+        value_enum,
+        require_equals = true,
+        default_value = "off",
+        value_name = "MODE"
+    )]
+    jit: JitMode,
 
     #[command(flatten)]
     script: ScriptBuild,
@@ -609,7 +619,7 @@ impl Cli {
         };
         Ok(Self {
             command,
-            jit: false,
+            jit: JitMode::Off,
             output: output.validate()?,
         })
     }
@@ -666,7 +676,7 @@ impl RunArgs {
         }
         Ok(Cli {
             command,
-            jit: self.jit && !self.no_jit,
+            jit: self.jit,
             output,
         })
     }

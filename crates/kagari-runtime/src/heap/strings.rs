@@ -1,9 +1,9 @@
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
 use std::{
-    borrow::Borrow,
-    hash::{Hash, Hasher},
-    sync::Arc,
+    collections::HashMap,
+    mem, ptr,
+    sync::{Arc, Mutex, Weak},
 };
 
 use super::{
@@ -11,7 +11,6 @@ use super::{
     page::{Classes, SLOT_SIZES},
     storage::{Block, GcPtr, StringBuilder, StringWriter},
 };
-use rpds::HashTrieSetSync;
 
 impl GcHeap {
     pub(crate) fn page_string_class(&self, len: u32) -> Option<PageStringClass> {
@@ -38,7 +37,7 @@ impl GcHeap {
         self.check_quarantine()?;
         assert!(self.reserved_string.is_none());
         #[cfg(test)]
-        if std::mem::take(&mut self.fail_object_allocation) {
+        if mem::take(&mut self.fail_object_allocation) {
             return Err(GcError::AllocationFailure.into());
         }
         let ptr = self.classes.allocate(class.index, self.pool.as_ref())?;
@@ -91,69 +90,153 @@ impl PageStringWriter {
     }
 }
 
+type Interned = Mutex<HashMap<Arc<str>, Weak<ImmutableString>>>;
+
 #[derive(Debug)]
 struct ImmutableString {
     block: Block,
+    pool: Weak<Interned>,
+    key: Arc<str>,
+}
+
+impl Drop for ImmutableString {
+    fn drop(&mut self) {
+        if let Some(pool) = self.pool.upgrade() {
+            let mut entries = pool.lock().unwrap_or_else(|error| error.into_inner());
+            // Another draft may already have replaced the expired weak entry.
+            if entries
+                .get(&self.key)
+                .is_some_and(|old| ptr::eq(old.as_ptr(), self))
+            {
+                entries.remove(&self.key);
+            }
+        }
+    }
 }
 
 // SAFETY: the builder completed the allocation before it was shared. No heap
-// owns this block or can sweep it, and marking never writes to immortal leaves.
+// owns this block or can sweep it, and marking never writes to shared leaves.
 unsafe impl Sync for ImmutableString {}
 
 #[derive(Debug, Clone)]
 pub(crate) struct Literal(Arc<ImmutableString>);
 
 impl Literal {
-    /// The slot is valid only while the allocation remains leased by an image
-    /// or its installation's literal pool. The slot itself is not an owner.
     pub(crate) fn slot(&self) -> GcSlot {
         GcSlot::from_ptr(self.0.block.object_ptr())
     }
-
-    fn text(&self) -> &str {
-        // SAFETY: the Arc owns the immutable, initialized block for this borrow.
-        unsafe { self.0.block.object_ptr().string() }.expect("literal string block")
-    }
 }
 
-impl Borrow<str> for Literal {
-    fn borrow(&self) -> &str {
-        self.text()
-    }
-}
-
-impl PartialEq for Literal {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.text() == other.text()
-    }
-}
-
-impl Eq for Literal {}
-
-impl Hash for Literal {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.text().hash(state);
-    }
-}
-
-/// Each successor inherits leases for every literal in its base, even when
-/// the successor code no longer mentions them. New literals copy one index path;
-/// staging cannot mutate the published pool or pin a retired code image.
+/// Drafts share canonical text identity, never a strong publication history.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct StringLiteralPool(HashTrieSetSync<Literal>);
+pub(crate) struct StringLiteralPool(Arc<Interned>);
 
 impl StringLiteralPool {
-    pub(crate) fn intern(&mut self, text: &str) -> Result<Literal, GcError> {
-        if let Some(value) = self.0.get(text) {
-            return Ok(value.clone());
+    #[cfg(test)]
+    pub(crate) fn intern(&self, text: &str) -> Result<Literal, GcError> {
+        self.link(&Arc::from(text))
+    }
+
+    pub(crate) fn link(&self, text: &Arc<str>) -> Result<Literal, GcError> {
+        let mut entries = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(value) = entries.get(text).and_then(Weak::upgrade) {
+            return Ok(Literal(value));
         }
         let len = u32::try_from(text.len()).map_err(|_| GcError::LayoutOverflow)?;
         let mut builder = StringBuilder::new(len)?;
         builder.push(text);
-        let literal = Literal(Arc::new(ImmutableString {
+        entries
+            .try_reserve(1)
+            .map_err(|_| GcError::AllocationFailure)?;
+        let literal = Arc::new(ImmutableString {
             block: builder.finish(true),
-        }));
-        self.0.insert_mut(literal.clone());
-        Ok(literal)
+            pool: Arc::downgrade(&self.0),
+            key: Arc::clone(text),
+        });
+        entries.insert(Arc::clone(text), Arc::downgrade(&literal));
+        Ok(Literal(literal))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains(&self, text: &str) -> bool {
+        self.0.lock().unwrap().contains_key(text)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct LoadedLiterals {
+    // Weak keys make attachment once-only for each executable table.
+    tables: HashMap<usize, Weak<[Literal]>>,
+    leaves: HashMap<GcPtr, (Literal, bool)>,
+    // Literal-only edits can grow actor backing without allocating script
+    // objects. Pace adoption with the existing threshold, outside heap quota.
+    growth: usize,
+}
+
+impl GcHeap {
+    pub(crate) fn literal_collection_due(&self) -> bool {
+        self.literals.growth >= self.next_threshold
+    }
+
+    pub(crate) fn lease_literals(&mut self, literals: &Arc<[Literal]>) -> Result<(), GcError> {
+        let LoadedLiterals {
+            tables,
+            leaves,
+            growth,
+        } = &mut self.literals;
+        let key = literals.as_ptr().addr();
+        if tables.contains_key(&key) {
+            return Ok(());
+        }
+        tables
+            .try_reserve(1)
+            .map_err(|_| GcError::AllocationFailure)?;
+        leaves
+            .try_reserve(literals.len())
+            .map_err(|_| GcError::AllocationFailure)?;
+        *growth = growth.saturating_add(size_of_val(&**literals));
+        for literal in literals.iter() {
+            leaves
+                .entry(literal.0.block.object_ptr())
+                .or_insert_with(|| {
+                    *growth = growth.saturating_add(literal.0.block.size());
+                    (literal.clone(), false)
+                });
+        }
+        tables.insert(key, Arc::downgrade(literals));
+        Ok(())
+    }
+}
+
+impl LoadedLiterals {
+    pub(super) fn clear_marks(&mut self) {
+        for (_, marked) in self.leaves.values_mut() {
+            *marked = false;
+        }
+    }
+
+    pub(super) fn mark(&mut self, ptr: GcPtr) {
+        if let Some((_, live)) = self.leaves.get_mut(&ptr) {
+            *live = true;
+        }
+    }
+
+    pub(super) fn sweep(&mut self) {
+        // A running native frame can load from its table again after GC.
+        // A retired table leaves only individually traced escaped strings.
+        self.tables.retain(|_, source| {
+            let Some(literals) = source.upgrade() else {
+                return false;
+            };
+            for literal in literals.iter() {
+                self.leaves
+                    .get_mut(&literal.0.block.object_ptr())
+                    .expect("attached literal")
+                    .1 = true;
+            }
+            true
+        });
+        self.leaves.retain(|_, (_, live)| mem::take(live));
+        self.growth = 0;
     }
 }

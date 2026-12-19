@@ -27,9 +27,7 @@ fn a_source_free_patch_links_only_the_supplied_caller_and_uses_the_installed_slo
     let callee = caller.identity.clone();
     let module = callee.module().clone();
     let helper = caller.clone();
-    let staged =
-        StagedProgram::incremental(input, Default::default(), &Default::default(), &cancel)
-            .unwrap();
+    let staged = StagedProgram::link(input, &cancel).unwrap();
     let shared = Arc::new(SharedProgram::new(staged.clone()));
     let mut early = Vm::actor(shared.clone(), RuntimeLimits::default());
     let mut late = Vm::actor(shared.clone(), RuntimeLimits::default());
@@ -145,9 +143,7 @@ fn name_layout_and_cold_recipe_become_visible_together() {
     let program = compile_as(uri, initial);
     let module = program.program().modules[0].identity.clone();
     let owners = HashSet::from([module.clone()]);
-    let staged =
-        StagedProgram::incremental(program, Default::default(), &Default::default(), &cancel)
-            .unwrap();
+    let staged = StagedProgram::link(program, &cancel).unwrap();
     let shared = Arc::new(SharedProgram::new(staged.clone()));
     let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
 
@@ -236,9 +232,7 @@ fn unchanged_factory_selects_the_adopted_epoch_and_keeps_local_children() {
     let initial = compile_as(uri, &source);
     let module = initial.program().modules[0].identity.clone();
     let owners = HashSet::from([module.clone()]);
-    let staged =
-        StagedProgram::incremental(initial, Default::default(), &Default::default(), &cancel)
-            .unwrap();
+    let staged = StagedProgram::link(initial, &cancel).unwrap();
     let make = staged.bind_export("make").unwrap();
     let invoke = staged.bind_export("invoke").unwrap();
     let shared = Arc::new(SharedProgram::new(staged));

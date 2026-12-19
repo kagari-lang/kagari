@@ -4,6 +4,7 @@ use crate::source::lower::{
     FinishedModule, MirLoweringError, ModuleLowering, ModuleLoweringInputs, host,
     instances::{MirLoweringOptions, limit_diagnostic},
 };
+use kagari_exec::updates::UpdateError;
 use kagari_mir::{function::MirModule, ids::InstanceId};
 
 impl ModuleLowering<'_> {
@@ -19,7 +20,7 @@ impl ModuleLowering<'_> {
             .map_err(|_| MirLoweringError::Cancelled)?;
         if self.failed_in.is_some()
             || !self.ready
-            || self.functions.as_slice().len() != self.instances.instances.len()
+            || self.functions.len() != self.instances.instances.len()
             || self.bridges.processed != self.instances.interface_bridges.len()
             || !self.instances.layout_roots.is_empty()
         {
@@ -32,7 +33,7 @@ impl ModuleLowering<'_> {
         if let Some(changes) = &inputs.changes {
             changes.complete_abi(&mut self, inputs, &options.cancel)?;
         }
-        let base = self.functions.as_slice().len();
+        let base = self.functions.len();
         let count = base.checked_add(self.bridges.functions.len());
         if count.is_none_or(|count| count > u32::MAX as usize) {
             return Err(MirLoweringError::diagnostic(limit_diagnostic(
@@ -50,7 +51,11 @@ impl ModuleLowering<'_> {
 
             bridge.id = InstanceId::new(base + offset);
         }
-        let mir = MirModule {
+        self.functions
+            .try_reserve(functions.len())
+            .map_err(|_| MirLoweringError::Update(UpdateError::LimitExceeded))?;
+        self.functions.append(&mut functions);
+        let mut mir = MirModule {
             native_targets: self.instances.native_targets,
             interface_instances: self.instances.interface_instances,
             external_types: Vec::new(),
@@ -65,18 +70,10 @@ impl ModuleLowering<'_> {
             source_name: module.source().name().to_owned(),
             module_slots: self.instances.static_slots,
             abi: self.abi,
-            functions,
+            functions: self.functions,
         };
-        let mut mir = self
-            .functions
-            .freeze(mir)
-            .map_err(MirLoweringError::Update)?;
-        mir.set_external_types(host::collect(
-            inputs,
-            &self.instances.host_types,
-            mir.as_mir(),
-            &options.cancel,
-        )?);
+        mir.external_types =
+            host::collect(inputs, &self.instances.host_types, &mir, &options.cancel)?;
         Ok(FinishedModule {
             module: mir,
             boxing_proofs: self.instances.boxing_proofs,

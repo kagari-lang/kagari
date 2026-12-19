@@ -6,8 +6,6 @@ use std::{
     sync::{Arc, OnceLock, atomic::AtomicU64},
 };
 
-#[cfg(any(test, feature = "patch-tests"))]
-use kagari_bytecode::patch::Directory;
 #[cfg(test)]
 use std::sync::Weak;
 
@@ -16,11 +14,10 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
 };
 use kagari_bytecode::{
-    evidence::Demands,
     program::{CompactFunction, CompactModule, CompactProgram, DebugLocal, contract::BodyRole},
     verify::{
-        ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactProgram, VerifyError,
-        frame::Frame, groups::Groups, iteration::Iteration, layout::ModuleLayout,
+        ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactProgram, frame::Frame,
+        groups::Groups, iteration::Iteration, layout::ModuleLayout,
     },
     word::{
         CompactOp, DecodedInstruction, Opcode, Operands,
@@ -32,13 +29,11 @@ use kagari_bytecode::{
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     declarations::collection::CollectionDemand,
-    exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
     layout::storage::PackedEnums,
     numeric_exec::payload::operation::ScalarOperation,
     roots::LocalRoots,
     statics::{StaticContract, StaticDescriptor},
-    updates::UpdateError,
 };
 use kagari_types::{arithmetic::OverflowPolicy, callable::Signature, ty::Ty};
 use rpds::VectorSync;
@@ -49,7 +44,7 @@ use self::{
     boundary::Boundary,
     closure_tags::{ClosureTags, Tag},
     compiled::{CodePreparation, CompiledCode, NativeLink},
-    constants::Constants,
+    constants::{Constants, ModuleConstants},
     control::{Projection, StorageSite, StorageSites},
     entry::{CollectionBindings, EntryLink},
     fixed::FixedSelection,
@@ -64,9 +59,9 @@ use self::{
         AdmittedNatives, NativeAdmission, NativeDispatch, NativeProviders, NativeSlots,
         NativeTargets,
     },
-    reload::ReloadFacts,
+    reload::{Catalog, exports::Exports},
     slots::BindingPages,
-    statics::{StaticReloadEvidence, StaticSlots},
+    statics::StaticSlots,
     symbols::{ImageSymbols, MethodSymbols, MethodVersion},
 };
 use super::{
@@ -84,7 +79,6 @@ mod closure_tags;
 pub(crate) mod compiled;
 mod constants;
 mod control;
-mod demand;
 pub(crate) mod entry;
 mod fixed;
 mod frame;
@@ -95,7 +89,6 @@ mod lease;
 mod machine;
 mod native;
 pub(super) mod numeric;
-#[cfg(any(test, feature = "patch-tests"))]
 pub(super) mod patch;
 mod preparation;
 pub(crate) mod reflection;
@@ -110,7 +103,6 @@ pub(super) mod tests;
 
 static NEXT_IMAGE_ID: AtomicU64 = AtomicU64::new(1);
 
-type FunctionSlots = HashMap<ConcreteFunctionIdentity, FunctionRef>;
 /// A verified product could not be linked to an execution image.
 #[derive(Debug, Error, PartialEq, Eq)]
 #[non_exhaustive]
@@ -118,8 +110,8 @@ pub enum LinkError {
     #[error("compact linking cancelled")]
     Cancelled,
 
-    #[error("compact candidate verification failed: {0}")]
-    CandidateVerification(VerifyError),
+    #[error("could not index the installed patch contracts: {0}")]
+    PatchDirectory(String),
 
     #[error(transparent)]
     Jit(JitPreparationError),
@@ -133,44 +125,14 @@ pub enum LinkError {
     #[error("cannot establish compact declaration correspondence: {0}")]
     ReloadIdentity(DefinitionReferenceError),
 
-    #[error("reload removed module {0}")]
-    MissingModule(ModuleIdentity),
-
-    #[error("reload removed or changed declaration {0:?}")]
-    IncompatibleDeclaration(DefinitionId),
-
     #[error("reload changed the installed library implementation of {0:?}")]
     FixedImplementation(DefinitionId),
 
     #[error("reload did not preserve a public namespace, path contract, or entry")]
     IncompatibleExports,
 
-    #[error("retargeted public namespaces exceed comparison expansion allowance")]
-    NamespaceComparisonExpansion,
-
     #[error("compact image identity or epoch space exhausted")]
     IdentityExhausted,
-
-    #[error("reload root module does not match the base image")]
-    DifferentRoot,
-
-    #[error("reload changes integer overflow policy from {installed:?} to {candidate:?}")]
-    IncompatibleOverflowPolicy {
-        installed: OverflowPolicy,
-        candidate: OverflowPolicy,
-    },
-
-    #[error("reload removed the implementation for stable function slot {slot:?}")]
-    MissingFunction { slot: FunctionRef },
-
-    #[error("reload changed the signature of stable function slot {slot:?}")]
-    IncompatibleSignature { slot: FunctionRef },
-
-    #[error("reload removed or changed aggregate layout for {0:?}")]
-    IncompatibleAggregateLayout(DefinitionId),
-
-    #[error("reload removed or changed static contract for {0:?}")]
-    IncompatibleStatic(DefinitionId),
 
     #[error("compact function address does not fit its target representation")]
     FunctionSlotLimit,
@@ -181,14 +143,8 @@ pub enum LinkError {
     #[error("compact static slot limit exceeded")]
     StaticSlotLimit,
 
-    #[error("both images must supply a valid reload contract")]
+    #[error("the installation lacks a usable patch contract")]
     MissingReloadContract,
-
-    #[error("cannot compare static initializer recipes: {0}")]
-    InitializerEvidence(UpdateError),
-
-    #[error("compact retained-demand coverage failed: {0}")]
-    RetainedDemand(UpdateError),
 
     #[error("unable to link UTF-8 literal: {0}")]
     Literal(#[from] GcError),
@@ -342,7 +298,7 @@ struct Dispatch {
 
 #[derive(Debug, Clone)]
 struct ActiveSlot {
-    unit: Option<Arc<CodeLease>>,
+    unit: Arc<CodeLease>,
     body: BodyIndex,
     // The native leaf directory carries only a slot. Every live caller
     // from this lineage must agree on its physical calling convention.
@@ -369,7 +325,7 @@ type StaticBinding = StaticDescriptor<BodyIndex>;
 pub(super) struct ProgramImage {
     pub(super) overflow: OverflowPolicy,
     pub(super) code: Arc<CodeLease>,
-    literals: StringLiteralPool,
+    pub(super) literals: StringLiteralPool,
     interfaces: InterfaceTables,
     statics: VectorSync<StaticDescriptor<Recipe>>,
     host: HostInstallation,
@@ -444,49 +400,18 @@ impl ProgramImage {
     }
 }
 
-/// Cold publication state. Neither actors nor exact code leases own it.
-///
-/// Retained demands describe checked routes in the supported Compact product,
-/// not code ownership or a closed Native/Host call graph.
+/// Immutable installation indexes. Actors keep only execution inputs.
 #[derive(Debug)]
 pub(super) struct LineageReloadState {
     root: ModuleIdentity,
-    facts: ReloadFacts,
-    history: History,
-    #[cfg(any(test, feature = "patch-tests"))]
+    exports: Exports,
+    catalog: Catalog,
     iterations: Arc<HashMap<FunctionRef, FunctionRef>>,
     static_slots: StaticSlots,
     interface_slots: InterfaceSlots,
     native_slots: NativeSlots,
     native_bindings: Option<Arc<NativeBindings>>,
     jit: JitPreparationConfig,
-}
-
-// The whole-product comparison oracle and the patch installation never
-// share a writable lineage. H6 removes the former with its last SDK caller.
-#[derive(Debug)]
-enum History {
-    Complete(Box<Complete>),
-    #[cfg(any(test, feature = "patch-tests"))]
-    Incremental(Box<Directory>),
-}
-
-#[derive(Debug)]
-struct Complete {
-    demands: Demands,
-    slots: FunctionSlots,
-    static_evidence: StaticReloadEvidence,
-    fixed_bodies: fixed::FixedBodies,
-}
-
-impl History {
-    fn complete(&self) -> &Complete {
-        match self {
-            Self::Complete(facts) => facts,
-            #[cfg(any(test, feature = "patch-tests"))]
-            Self::Incremental(_) => unreachable!("comparison only on complete lineages"),
-        }
-    }
 }
 
 /// An independently linked installation or a candidate against one exact base.
@@ -538,9 +463,8 @@ impl StagedProgram {
         jit: &JitPreparationConfig,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        Self::link_against(
+        Self::install(
             product,
-            None,
             HostInstallation::new(bindings.host),
             bindings.native,
             CodePreparation::Jit(jit),
@@ -548,48 +472,8 @@ impl StagedProgram {
         )
     }
 
-    pub(super) fn prepare_successor(
-        &self,
-        cancel: &CancellationToken,
-        prepare: impl FnOnce(&ProgramImage) -> Result<CompactProgram, LinkError>,
-    ) -> Result<Self, LinkError> {
-        self.prepare_verified_successor(cancel, |_| {
-            let draft = prepare(&self.image)?;
-            VerifiedCompactProgram::new(draft, cancel).map_err(|error| match error {
-                VerifyError::Cancelled => LinkError::Cancelled,
-                error => LinkError::CandidateVerification(error),
-            })
-        })
-    }
-
-    /// Admit the bytecode update against this exact snapshot before acquiring input.
-    pub(super) fn prepare_verified_successor<E: From<LinkError>>(
-        &self,
-        cancel: &CancellationToken,
-        build: impl FnOnce(&Demands) -> Result<VerifiedCompactProgram, E>,
-    ) -> Result<Self, E> {
-        poll(cancel)?;
-        let code = self.update_code()?;
-        let history = match &self.reload.history {
-            History::Complete(facts) => facts,
-            #[cfg(any(test, feature = "patch-tests"))]
-            History::Incremental(_) => return Err(LinkError::MissingReloadContract.into()),
-        };
-        let verified = build(&history.demands)?;
-        Self::link_against(
-            verified,
-            Some(self),
-            self.image.host.clone(),
-            self.reload.native_bindings.clone(),
-            code,
-            cancel,
-        )
-        .map_err(E::from)
-    }
-
-    fn link_against(
+    fn install(
         product: VerifiedCompactProgram,
-        previous: Option<&Self>,
         host: HostInstallation,
         native_bindings: Option<Arc<NativeBindings>>,
         code: CodePreparation<'_>,
@@ -598,68 +482,30 @@ impl StagedProgram {
         poll(cancel)?;
         let program = product.program();
         let overflow = program.overflow;
-        if let Some(base) = previous
-            && base.image.overflow != overflow
-        {
-            return Err(LinkError::IncompatibleOverflowPolicy {
-                installed: base.image.overflow,
-                candidate: overflow,
-            });
-        }
         let root = program.modules[program.root.index()].identity.clone();
         let dto_schemas = match &native_bindings {
             Some(bindings) => bindings.dtos.admit(&program.modules, cancel)?,
             None => DtoSchemas::default(),
         };
-        if previous.is_some_and(|base| base.reload.root != root) {
-            return Err(LinkError::DifferentRoot);
-        }
-        let epoch = match previous {
-            Some(base) => base
-                .image
-                .epoch()
-                .checked_add(1)
-                .ok_or(LinkError::IdentityExhausted)?,
-            None => 0,
-        };
-        // Check the cell schema before comparing its initializer. Retyping
-        // a cell can also change the recipe and its outgoing dependencies.
-        let (static_slots, statics) = StaticSlots::link(program, previous, cancel)?;
-        let facts = ReloadFacts::capture(program, cancel)?;
-        let (demands, static_evidence) = demand::capture(
-            &product,
-            previous.map(|base| &base.reload.history.complete().demands),
-            cancel,
-        )?;
-        if let Some(base) = previous {
-            static_evidence
-                .check_reload(&base.reload.history.complete().static_evidence, cancel)?;
-            facts.check(
-                &base.reload.facts,
-                &base.image.code.descriptors.aggregates,
-                &product,
-                cancel,
-            )?;
-        }
+        let slots = SlotPlan::new(&product, code.patchable(), cancel)?;
+        let (static_slots, statics) = StaticSlots::link(program, None, cancel)?;
+        let exports = Exports::capture(program, cancel)?;
         let fixed = FixedSelection::admit(
             native_bindings.as_deref(),
             &product,
             code.supports_iteration(),
-            previous.map(|base| &base.reload.history.complete().fixed_bodies),
             cancel,
         )?;
-        let slots = SlotPlan::new(program, previous, cancel)?;
         let wire_entry = program.entry;
         let entry =
             wire_entry.map(|id| slots.wire_to_stable[id.index()].expect("verified entry role"));
         let providers = NativeProviders::link(program, native_bindings.as_deref(), cancel)?;
-        let mut named = slots.inherited_named(previous, cancel)?;
+        let mut named = HashSet::new();
         let (mut parts, projection) = code.bind(product, &providers, &fixed, &named, cancel)?;
-        let fixed_bodies = fixed.finish();
+        let iterations = Arc::new(fixed.installed(&slots.wire_to_stable));
         let mut interface_link = InterfaceLink::new(
             &parts.program.modules,
             &parts.vtable_abis,
-            previous,
             &slots.wire_to_stable,
             cancel,
         )?;
@@ -669,23 +515,18 @@ impl StagedProgram {
             &parts.enum_storage,
             cancel,
         )?;
-        let mut literals = previous
-            .map(|base| base.image.literals.clone())
-            .unwrap_or_default();
+        let literals = StringLiteralPool::default();
         let modules = link_modules(
             &parts.program,
             mem::take(&mut parts.layouts),
-            &mut literals,
+            &literals,
+            matches!(code, CodePreparation::Aot(Some(_))),
             &host,
             cancel,
         )?;
-        if let Some(base) = previous {
-            aggregates.check_reload(&base.image.code.descriptors.aggregates, cancel)?;
-        }
         let mut natives = AdmittedNatives::link(
             &parts.program,
             providers,
-            previous.map(|base| &base.reload.native_slots),
             &NativeTargets::new(
                 &parts.program,
                 &slots.wire_to_stable,
@@ -698,7 +539,7 @@ impl StagedProgram {
         )?;
         natives.require_calls(&parts.program, &parts.owners, &parts.decoded, cancel)?;
         let interfaces =
-            interface_link.resolve(&parts.program.modules, &natives.imports, previous, cancel)?;
+            interface_link.resolve(&parts.program.modules, &natives.imports, cancel)?;
 
         let prepared = preparation::Batch {
             slots: &slots.wire_to_stable,
@@ -709,7 +550,7 @@ impl StagedProgram {
             natives: &natives,
             projection,
         }
-        .prepare(&mut parts, epoch, cancel)?;
+        .prepare(&mut parts, 0, cancel)?;
         let preparation::Prepared {
             image_id,
             mut bodies,
@@ -718,8 +559,7 @@ impl StagedProgram {
         } = prepared;
         let packed_enums = parts.packed_enums;
         let known_receivers = parts.known_receivers;
-        let closure_tags = ClosureTags::link(previous, &projected, &mut bodies, cancel)?;
-        let mut active_funcs = slots.active_slots(previous, image_id, &bodies, &named, cancel)?;
+        let closure_tags = ClosureTags::link(None, &projected, &mut bodies, cancel)?;
         let mut addresses = code.native().then(Addresses::default);
         if let Some(index) = &mut addresses {
             index.assign(&mut bodies, &mut projected, cancel)?;
@@ -728,27 +568,26 @@ impl StagedProgram {
             &mut projected,
             &bodies,
             &slots.wire_to_stable,
-            |slot| active_funcs[slot.index()].uniform_transport,
+            |_| true,
             &natives.dispatch,
             cancel,
         )?;
         let interface_slots = interface_link.finish();
 
         poll(cancel)?;
-        let lineage_id = previous.map_or(image_id, |base| base.image.code.lineage_id());
+        let lineage_id = image_id;
         let collections = EntryLink {
             lineage_id,
-            active: &active_funcs,
-            slots: &slots.by_identity,
+            slots: &slots,
             bodies: &bodies,
-            facts: &facts,
+            exports: &exports,
         }
         .collections(&dto_schemas, cancel)?;
         control::select_calls(&mut bodies, &known_receivers, &interfaces, cancel)?;
         let descriptors = Arc::new(Descriptors {
             image_id,
             lineage_id,
-            epoch,
+            epoch: 0,
             aggregates,
             packed_enums,
             dto_schemas: Arc::new(dto_schemas),
@@ -759,10 +598,7 @@ impl StagedProgram {
         natives
             .dispatch
             .bind_helpers(None, &owners, addresses.as_mut(), cancel)?;
-        for active in &mut active_funcs {
-            poll(cancel)?;
-            active.unit = Some(Arc::clone(&owners[active.body.index() as usize]));
-        }
+        let active_funcs = slots.bind(&owners, image_id, &named, cancel)?;
         if let Some(index) = &mut addresses {
             index.insert(
                 &owners,
@@ -789,19 +625,19 @@ impl StagedProgram {
             descriptors,
             storage: Storage::Root(Box::new(Dispatch {
                 addresses,
-                active_funcs: BindingPages::from_slots(active_funcs, cancel)?,
+                active_funcs,
                 compiled,
                 closure_tags,
             })),
         });
         let statics = statics::install(
-            previous,
+            None,
             statics,
             |index| &owners[index.index() as usize],
             cancel,
         )?;
         Ok(Self {
-            base_image_id: previous.map(|base| base.image.image_id()),
+            base_image_id: None,
             image: Arc::new(ProgramImage {
                 overflow,
                 code,
@@ -814,15 +650,9 @@ impl StagedProgram {
             }),
             reload: Arc::new(LineageReloadState {
                 root,
-                facts,
-                #[cfg(any(test, feature = "patch-tests"))]
-                iterations: Arc::new(fixed_bodies.installed(&slots.by_identity)),
-                history: History::Complete(Box::new(Complete {
-                    demands,
-                    slots: slots.by_identity,
-                    static_evidence,
-                    fixed_bodies,
-                })),
+                exports,
+                iterations,
+                catalog: slots.catalog,
                 static_slots,
                 interface_slots,
                 native_slots: natives.slots,
@@ -845,10 +675,9 @@ impl StagedProgram {
 type WireSlots = [Option<FunctionRef>];
 
 struct SlotPlan {
-    /// Stable prefix addressable by callers from prior images.
-    by_identity: FunctionSlots,
+    catalog: Catalog,
     wire_to_stable: Vec<Option<FunctionRef>>,
-    stable_to_body: Vec<Option<BodyIndex>>,
+    stable_to_body: Vec<BodyIndex>,
 }
 
 #[derive(Debug)]
@@ -1127,7 +956,7 @@ impl PreparedFunc {
         let native_roots = facts.native_roots.take();
         let frame = FrameLayout::new(&body, &facts);
         let storage_sites = storage.finish();
-        let (projection, numeric_sites) = Projection::link(
+        let (projection, numeric_sites, constants) = Projection::link(
             &body,
             facts,
             &frame,
@@ -1203,7 +1032,7 @@ impl PreparedFunc {
             closure_sites: closure_sites.into_boxed_slice(),
             interface_calls,
             interface_views: interface_views.into_boxed_slice(),
-            constants: link.linked.constants.clone(),
+            constants,
 
             debug_locals: body.debug.locals.into_boxed_slice(),
             debug_local_types: debug_local_types.into_boxed_slice(),
@@ -1258,7 +1087,7 @@ impl PreparedFunc {
 }
 
 struct LinkModule {
-    constants: Arc<Constants>,
+    constants: ModuleConstants,
     aggregates: ModuleAggregates,
     host: ModuleHostFields,
 }
@@ -1266,7 +1095,8 @@ struct LinkModule {
 fn link_modules(
     product: &CompactProgram,
     layouts: Vec<ModuleLayout>,
-    literals: &mut StringLiteralPool,
+    literals: &StringLiteralPool,
+    mounted: bool,
     host: &HostInstallation,
     cancel: &CancellationToken,
 ) -> Result<Vec<LinkModule>, LinkError> {
@@ -1277,8 +1107,8 @@ fn link_modules(
         poll(cancel)?;
 
         modules.push(LinkModule {
-            constants: Constants::link(
-                modules.len() as u32,
+            constants: ModuleConstants::link(
+                mounted.then_some(modules.len() as u32),
                 module,
                 literals,
                 &mut inputs,

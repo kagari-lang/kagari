@@ -4,7 +4,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram, word::Opcode};
 use kagari_compiler::{
     bytecode::compact_emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 use kagari_core_source::include_foundation;
 use kagari_runtime::compact::{CompactProviders, RuntimeLimits};
@@ -23,7 +23,7 @@ fn repeated_dispatch_cost(source: String, expected: i32) -> (usize, usize) {
     let snapshot = SemanticDb::default().snapshot(source, &cancel).unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     let code = compact_emit::emit(&mir, &cancel).unwrap();
     let verified = VerifiedCompactProgram::new(code, &cancel).unwrap();
     let bytes = CompactArtifact::from_verified(verified, &cancel)

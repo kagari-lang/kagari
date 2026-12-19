@@ -7,13 +7,13 @@ mod tests;
 use self::input::Artifacts;
 use crate::{
     CliError,
-    args::ScriptBuild,
+    args::{JitMode, ScriptBuild},
     embedding_error, output_bindings,
     progress::{Request, write_error},
     report::Report,
 };
 #[cfg(feature = "jit")]
-use kagari::engine::with_jit;
+use kagari::engine::{with_jit, with_tiered_jit};
 use kagari::{
     engine::source::{
         CheckedModule, SourceSession, driver::Driver, observer::CompileStage,
@@ -48,10 +48,9 @@ pub(crate) fn runtime_engine(cancel: &CancellationToken) -> Result<Engine, CliEr
 pub(crate) fn run_source(
     path: &Path,
     script: ScriptBuild,
-    jit: bool,
+    jit: JitMode,
     request: &Request,
 ) -> Result<(), CliError> {
-    require_jit_feature(jit)?;
     let cancel = &request.cancel;
     request.plan(1);
     let unit = request.unit(0, &path.display().to_string());
@@ -107,10 +106,9 @@ pub(crate) fn prepare_run(
     driver: Driver<'_>,
     checked: &CheckedModule,
     script: ScriptBuild,
-    jit: bool,
+    jit: JitMode,
     cancel: &CancellationToken,
 ) -> Result<Program, CliError> {
-    require_jit_feature(jit)?;
     let program = driver
         .prepare(checked, &script.options(cancel).lowering)
         .map_err(embedding_error)?;
@@ -124,9 +122,8 @@ pub(crate) fn prepare_run(
 pub(crate) fn run_artifact(
     path: &Path,
     dependencies: &[PathBuf],
-    jit: bool,
+    jit: JitMode,
 ) -> Result<(), CliError> {
-    require_jit_feature(jit)?;
     let cancel = CancellationToken::default();
     let input = Artifacts::read(path, dependencies)?;
     let (program, _) =
@@ -138,8 +135,8 @@ pub(crate) fn run_artifact(
     entry::run(&link(engine, program, jit, &cancel)?, false, &cancel)
 }
 
-pub(crate) fn require_jit_feature(jit: bool) -> Result<(), CliError> {
-    if jit && !cfg!(feature = "jit") {
+pub(crate) fn require_jit_feature(jit: JitMode) -> Result<(), CliError> {
+    if jit != JitMode::Off && !cfg!(feature = "jit") {
         return Err(CliError::message(
             2,
             "this kagari binary was built without the `jit` feature",
@@ -151,26 +148,27 @@ pub(crate) fn require_jit_feature(jit: bool) -> Result<(), CliError> {
 fn link(
     engine: Engine,
     program: VerifiedCompactProgram,
-    jit: bool,
+    jit: JitMode,
     cancel: &CancellationToken,
 ) -> Result<Program, CliError> {
-    if jit {
-        #[cfg(feature = "jit")]
-        {
-            let engine = with_jit(engine).map_err(|error| {
-                CliError::message(1, format!("failed to initialize JIT: {error}"))
-            })?;
-            return engine
-                .require_jit_entry()
-                .link(program, cancel)
-                .map_err(|error| link_error("native preparation failed", error));
-        }
-        #[cfg(not(feature = "jit"))]
-        require_jit_feature(jit)?;
-    }
+    #[cfg(feature = "jit")]
+    let engine = match jit {
+        JitMode::Off => engine,
+        JitMode::Eager => with_jit(engine)
+            .map_err(|error| CliError::message(1, format!("failed to initialize JIT: {error}")))?
+            .require_jit_entry(),
+        JitMode::Tiered => with_tiered_jit(engine).map_err(|error| {
+            CliError::message(1, format!("failed to initialize tiered JIT: {error}"))
+        })?,
+    };
+    let context = if jit == JitMode::Off {
+        "Compact link failed"
+    } else {
+        "native preparation failed"
+    };
     engine
         .link(program, cancel)
-        .map_err(|error| link_error("Compact link failed", error))
+        .map_err(|error| link_error(context, error))
 }
 
 fn link_error(context: &str, error: LinkError) -> CliError {

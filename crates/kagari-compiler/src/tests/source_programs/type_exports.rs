@@ -1,7 +1,7 @@
 //! Export-only layout roots use the same source ownership as body roots.
 
 use super::{checked, insert, stripped};
-use crate::source::program::lower_program_with_demands;
+use crate::source::program::lower_program;
 use crate::tests::common::compilation;
 use kagari_bytecode::program::contract::ExportTarget;
 use kagari_exec::{declarations::TypeDefKind, exports::TypeExport};
@@ -35,8 +35,7 @@ fn public_generic_layouts_keep_private_argument_contracts(
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();
-    let program =
-        lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
+    let program = lower_program(&compilation(&checked), &Default::default()).unwrap();
     let decoded = stripped(&program, &Default::default());
     let decoded = decoded.program();
     let owner = &decoded.modules[decoded.root.index()];
@@ -128,8 +127,7 @@ fn exported_enum_arguments_have_closed_layouts() {
         include_str!("../../../tests/fixtures/type_exports/enum-bound-alias.kgr"),
     );
     let checked = checked(&sources, root);
-    let program =
-        lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
+    let program = lower_program(&compilation(&checked), &Default::default()).unwrap();
     let decoded = stripped(&program, &Default::default());
     let decoded = decoded.program();
     let root = &decoded.modules[decoded.root.index()];
@@ -191,7 +189,7 @@ fn exported_view_resolves_parents_before_emission() {
         .cloned()
         .collect();
     let input = compilation(&checked).with_bundled_platform(&packages);
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     let stripped = stripped(&mir, &Default::default());
     let program = stripped.program();
     let root = &program.modules[program.root.index()];
@@ -259,8 +257,7 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
         .check_program(root, &Default::default())
         .unwrap();
     // The three closed Cell applications each require a matching Inner layout.
-    let program =
-        lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
+    let program = lower_program(&compilation(&checked), &Default::default()).unwrap();
     let owner = program
         .modules()
         .iter()

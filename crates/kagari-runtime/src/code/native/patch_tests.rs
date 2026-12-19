@@ -22,6 +22,7 @@ use kagari_types::{
     declaration::FnSignatureCore,
     language::operation::NativeCallableRequirement,
     ty::{NominalTy, Ty},
+    visibility::Visibility,
 };
 use std::ptr;
 
@@ -167,7 +168,6 @@ fn references_reuse_calls_and_new_callbacks_follow_remapped_script_slots() {
         linked.imports[0].as_ref(),
         [NativeAdmission::Ordinary(0), NativeAdmission::Ordinary(1)]
     ));
-    assert_eq!(linked.slots.len, 2);
     assert_eq!(linked.slots.by_import.size(), 2);
     assert_eq!(linked.dispatch.calls.len(), 2);
     assert_eq!(base.reload.native_slots.by_import.size(), 1);

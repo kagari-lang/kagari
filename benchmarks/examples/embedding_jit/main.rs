@@ -2,12 +2,18 @@
 //! Plain and registered load identical KBC. Scoped rows share a separate package.
 
 mod admission;
+// Share the independently authored relocation code exercised by the SDK's
+// stripped-bytecode tests. The benchmark chooses the changed roots explicitly.
+#[path = "../../../crates/kagari/tests/support/patch.rs"]
+mod patch;
 mod reload;
 
 use kagari::{Engine, Executable, Result, Runtime, SharedProgram};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_bytecode::{artifact::CompactArtifact, patch::Patch, program::contract::BodyRole};
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::host::{HostField, HostType};
-use std::{env, hint::black_box, time::Instant};
+use std::{collections::HashSet, env, hint::black_box, time::Instant};
 
 const N: i32 = 5_000;
 const SOURCE: &str = concat!(
@@ -15,6 +21,52 @@ const SOURCE: &str = concat!(
     "\n",
     include_str!("../runtime_storage/reload.kgr")
 );
+
+struct Change {
+    patch: Patch,
+    owners: HashSet<ModuleIdentity>,
+}
+
+impl Change {
+    // The fixtures contain exactly one closure and one async body where
+    // requested. Their ordinary callers are explicit publication roots.
+    fn select(bytes: &[u8], names: &[&str]) -> Result<Self> {
+        let cancel = CancellationToken::default();
+        let input = CompactArtifact::from_bytes(bytes, &cancel)?;
+        let product = input.program().program();
+        let mut roots: Vec<_> = names
+            .iter()
+            .map(|name| {
+                product
+                    .functions
+                    .iter()
+                    .position(|body| {
+                        body.role == BodyRole::Ordinary
+                            && body.identity.declaration.name() == Some(*name)
+                    })
+                    .unwrap()
+            })
+            .collect();
+        for (index, body) in product.functions.iter().enumerate() {
+            if (body.role == BodyRole::Captured && names.contains(&"saved"))
+                || (body.role == BodyRole::Resume && names.contains(&"work"))
+            {
+                roots.push(index);
+            }
+        }
+        let (patch, owners) = match roots.as_slice() {
+            [index] => patch::replacement(product, *index, &cancel),
+            _ => patch::bodies(product, &roots, &cancel),
+        };
+        Ok(Self { patch, owners })
+    }
+
+    fn encode(&self, program: &SharedProgram, cancel: &CancellationToken) -> Vec<u8> {
+        self.patch
+            .encode(program.patch_predecessor().unwrap(), cancel)
+            .unwrap()
+    }
+}
 
 struct Input {
     delta: i32,
@@ -110,12 +162,16 @@ fn measure(
 fn phases(
     program: &SharedProgram,
     name: &str,
-    replacement: &[u8],
+    replacement: &Change,
     mut run: impl FnMut(&str, i32) -> Result<()>,
 ) -> Result<()> {
     run("before", 0)?;
-    let draft = setup(name, "prepare_update", || {
-        program.prepare_update(replacement)
+    let cancel = CancellationToken::default();
+    let bytes = setup(name, "encode_patch", || {
+        replacement.encode(program, &cancel)
+    });
+    let draft = setup(name, "prepare_patch", || {
+        program.prepare_patch(&bytes, &replacement.owners, &cancel)
     })?;
     setup(name, "publish", || program.publish(draft))?;
     run("after", 1)
@@ -125,7 +181,7 @@ fn pair(
     engine: &Engine,
     name: &str,
     original: &[u8],
-    replacement: &[u8],
+    replacement: &Change,
     check: bool,
 ) -> Result<()> {
     let program = setup(name, "load_jit", || engine.load_bytes(original))?.into_shared();
@@ -159,6 +215,7 @@ fn scoped(engine: &Engine, check: bool) -> Result<()> {
     let next = source.replace("var total = 0", "var total = 1");
     let bytes = setup(name, "export_v1", || engine.export_bytes(source))?;
     let replacement = setup(name, "export_v2", || engine.export_bytes(&next))?;
+    let replacement = Change::select(&replacement, &["scoped", "read"])?;
     let program = setup(name, "load_jit", || engine.load_bytes(&bytes))?.into_shared();
     let mut actor = program.actor();
     let bind = |kernel| program.bind_scoped::<Input, (i32, i32), i32>(kernel);
@@ -228,6 +285,7 @@ fn main() -> Result<()> {
     let next = SOURCE.replace("value + 1", "value + 2");
     let original = setup("shared", "export_v1", || plain.export_bytes(SOURCE))?;
     let replacement = setup("shared", "export_v2", || plain.export_bytes(&next))?;
+    let replacement = Change::select(&replacement, &["direct", "helper"])?;
     let mut cases = [("plain", &plain), ("registered", &registered)];
     if reverse {
         cases.reverse();

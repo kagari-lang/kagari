@@ -1,6 +1,5 @@
 //! Short-lived checking sessions and immutable inputs for the next publication.
 mod package;
-#[cfg(test)]
 mod patch;
 use super::{
     ArtifactOptions, CheckedModule, SourceSession,
@@ -10,11 +9,9 @@ use super::{
 };
 use crate::{Engine, Error, Program, Result, engine::input::read_bounded, module};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::evidence::Demands;
-use kagari_bytecode::{
-    artifact::{CompactArtifact, PackageBytes},
-    verify::VerifiedCompactProgram,
-};
+use kagari_bytecode::artifact::{CompactArtifact, PackageBytes};
+use kagari_compiler::source::admission::Baseline;
+use kagari_sema::program::CheckedProgram;
 use kagari_source::source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile};
 use kagari_types::arithmetic::OverflowPolicy;
 use package::Location;
@@ -32,19 +29,19 @@ enum Origin {
 pub(crate) struct Replay {
     inputs: Arc<CheckedInputs>,
     origin: Origin,
-    #[cfg(test)]
-    installed: Option<patch::Installed>,
+    program: CheckedProgram,
+    admission: Baseline,
 }
 
 pub(crate) struct Edit(SourceAnalysis, Origin);
 
 impl Edit {
-    pub(crate) fn check(self, cancel: &CancellationToken) -> Result<Candidate> {
+    fn check(self, cancel: &CancellationToken) -> Result<Candidate> {
         Ok(Candidate(self.0.check(cancel)?, self.1))
     }
 }
 
-pub(crate) struct Candidate(CheckedModule, Origin);
+struct Candidate(CheckedModule, Origin);
 
 impl Engine {
     /// Open an independent analysis session with this engine's provider profile.
@@ -62,19 +59,6 @@ impl Engine {
         Ok(Candidate(checked, origin))
     }
 
-    fn link_source(&self, candidate: Candidate, cancel: &CancellationToken) -> Result<Program> {
-        let verified = exports::prepare(
-            &candidate.0,
-            &ArtifactOptions::with_policy(self.0.overflow, cancel).lowering,
-        )?;
-        let inner = self.0.engine.link(verified, cancel)?;
-        Ok(Program {
-            inner,
-            limits: self.0.limits,
-            replay: Some(candidate.capture()),
-        })
-    }
-
     /// Check and link a single in-memory document.
     pub fn compile(&self, text: &str) -> Result<Program> {
         self.compile_with_cancel(text, &CancellationToken::default())
@@ -82,7 +66,7 @@ impl Engine {
 
     /// Compile one document using the supplied cancellation token throughout.
     pub fn compile_with_cancel(&self, text: &str, cancel: &CancellationToken) -> Result<Program> {
-        self.link_source(self.document(text, cancel)?, cancel)
+        self.document(text, cancel)?.install(self, cancel)
     }
 
     fn document(&self, text: &str, cancel: &CancellationToken) -> Result<Candidate> {
@@ -118,7 +102,7 @@ impl Engine {
             )?
             .check(cancel)?;
         let origin = Origin::Loose(checked.source_name.clone());
-        self.link_source(Candidate(checked, origin), cancel)
+        Candidate(checked, origin).install(self, cancel)
     }
 
     /// Compile a loose file, preserving its absolute name across replacements.
@@ -136,7 +120,8 @@ impl Engine {
         let path = path::absolute(path)?;
         let text = String::from_utf8(read_bounded(&path, MAX_SOURCE_DOCUMENT_BYTES, cancel)?)
             .map_err(|e| Error::Configuration(e.to_string()))?;
-        self.link_source(self.loose(package::utf8(&path)?, text, cancel)?, cancel)
+        self.loose(package::utf8(&path)?, text, cancel)?
+            .install(self, cancel)
     }
 
     /// Compile the selected manifest and its dependency closure.
@@ -150,7 +135,8 @@ impl Engine {
         manifest: impl AsRef<Path>,
         cancel: &CancellationToken,
     ) -> Result<Program> {
-        self.link_source(self.project(manifest.as_ref(), cancel)?, cancel)
+        self.project(manifest.as_ref(), cancel)?
+            .install(self, cancel)
     }
 
     fn project(&self, manifest: &Path, cancel: &CancellationToken) -> Result<Candidate> {
@@ -242,29 +228,6 @@ impl Candidate {
             &self.0,
             ArtifactOptions::with_policy(overflow, cancel),
         )?)
-    }
-
-    fn capture(self) -> Replay {
-        Replay {
-            inputs: self.0.inputs().clone(),
-            origin: self.1,
-            #[cfg(test)]
-            installed: None,
-        }
-    }
-
-    pub(crate) fn prepare(
-        self,
-        demands: &Demands,
-        overflow: OverflowPolicy,
-        cancel: &CancellationToken,
-    ) -> Result<(VerifiedCompactProgram, Replay)> {
-        let product = exports::prepare_retained(
-            &self.0,
-            &ArtifactOptions::with_policy(overflow, cancel).lowering,
-            demands,
-        )?;
-        Ok((product, self.capture()))
     }
 }
 
@@ -369,9 +332,7 @@ mod tests {
         let manifest =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sdk/graph/Kagari.toml");
         let engine = Engine::builder().build()?;
-        let initial = engine
-            .project(&manifest, &cancel)?
-            .install(&engine, &cancel)?;
+        let initial = engine.compile_package_with_cancel(&manifest, &cancel)?;
         let score = initial.bind::<(), i32>("score")?;
         let runtime = initial.inner.into_shared();
         let mut actor = runtime.runtime(Default::default());
@@ -387,9 +348,9 @@ mod tests {
         let edit = second.package(None, &cancel)?;
         let (update, acquired) =
             second.prepare_change(edit, runtime.patch_base(), policy, &cancel)?;
-        let first = &first.installed.unwrap().program;
-        let second = &second.installed.unwrap().program;
-        let acquired = &acquired.installed.unwrap().program;
+        let first = &first.program;
+        let second = &second.program;
+        let acquired = &acquired.program;
         assert!(Arc::ptr_eq(&first.root().lowered, &second.root().lowered));
         let before = &second.root().lowered;
         let after = &acquired.root().lowered;

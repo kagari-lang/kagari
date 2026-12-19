@@ -1,3 +1,4 @@
+use crate::code::tests::patch;
 mod debug_shadowing;
 mod debugger;
 mod never;
@@ -21,8 +22,7 @@ use kagari_bytecode::{
 use kagari_compiler::{
     bytecode::compact_emit,
     source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_with_demands,
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_program,
     },
 };
 use kagari_core_source::include_foundation;
@@ -781,6 +781,7 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
     assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     assert!(parked_task.outcome().is_none());
 
+    let mut previous = RELOAD.to_owned();
     for (offset, (helper_delta, resume_delta)) in
         [(20, 200), (25, 250), (30, 300)].into_iter().enumerate()
     {
@@ -790,16 +791,15 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
                 "helper(value) + 100",
                 &format!("helper(value) + {resume_delta}"),
             );
-        let next = shared
-            .prepare(&cancel, |_| {
-                Ok(compile_draft(
-                    RELOAD_URI,
-                    &replacement,
-                    OptLevel::None,
-                    &cancel,
-                ))
-            })
-            .unwrap();
+        let next = patch::edit_with(
+            &shared.committed(),
+            RELOAD_URI,
+            &previous,
+            &replacement,
+            &cancel,
+            |file| sources(file, &cancel),
+        );
+        previous = replacement;
         shared.publish(next).unwrap();
         assert_eq!(shared.snapshot().epoch(), first_epoch + offset as u64 + 1);
     }
@@ -978,16 +978,10 @@ fn compile(
     VerifiedCompactProgram::new(compile_draft(uri, source, level, cancel), cancel).unwrap()
 }
 
-fn compile_draft(
-    uri: &str,
-    source: &str,
-    level: OptLevel,
-    cancel: &CancellationToken,
-) -> CompactProgram {
-    let file = Arc::new(SourceFile::new(uri, source));
+fn sources(file: Arc<SourceFile>, cancel: &CancellationToken) -> SourceSnapshot {
     let root = file.id();
     let sources = include_foundation(SourceSnapshot::single_file(file), cancel).unwrap();
-    let sources = sources
+    sources
         .project_modules(
             |file| {
                 let module = file.module_identity();
@@ -1015,7 +1009,18 @@ fn compile_draft(
             sources.packages().clone(),
             cancel,
         )
-        .unwrap();
+        .unwrap()
+}
+
+fn compile_draft(
+    uri: &str,
+    source: &str,
+    level: OptLevel,
+    cancel: &CancellationToken,
+) -> CompactProgram {
+    let file = Arc::new(SourceFile::new(uri, source));
+    let root = file.id();
+    let sources = sources(file, cancel);
     let checked = SemanticDb::default()
         .snapshot(sources, cancel)
         .unwrap()
@@ -1024,7 +1029,7 @@ fn compile_draft(
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
     let mut options = MirLoweringOptions::default();
     options.optimization.level = level;
-    let mir = lower_program_with_demands(&input, &options, None).unwrap();
+    let mir = lower_program(&input, &options).unwrap();
 
     let product = compact_emit::emit_with_level(&mir, level, cancel).unwrap();
     let bytes = wire::encode(&product, cancel).unwrap();

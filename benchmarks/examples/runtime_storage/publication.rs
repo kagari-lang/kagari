@@ -10,12 +10,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kagari::engine::source::{CheckedModule, SourceSession, prepare};
+use kagari::engine::source::{SourceSession, prepare};
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::compact::{SharedProgram, TypedFunc};
 use kagari_source::source::SourceFile;
 
-use super::engine;
+use super::{changes::Producer, engine};
 
 const FILE: &str = "publication.kgr";
 const SOURCE: &str = include_str!("publication.kgr");
@@ -165,6 +165,7 @@ fn measure(population: Population, check: bool) {
         .link(prepare(&checked, &lowering).unwrap(), &cancel)
         .unwrap()
         .into_shared();
+    let producer = Producer::new(&checked, &cancel);
     let tick = program.bind::<(), i32>("tick").unwrap();
     if !check {
         println!(
@@ -193,7 +194,7 @@ fn measure(population: Population, check: bool) {
             actors: population.actors,
         };
         measure_entry(&workers, check);
-        measure_reload(&workers, check, &program, &source, checked, &cancel);
+        measure_reload(&workers, check, &program, &source, producer, &cancel);
     });
 }
 
@@ -224,7 +225,7 @@ fn measure_reload(
     check: bool,
     program: &SharedProgram,
     source: &SourceSession,
-    mut checked: CheckedModule,
+    mut producer: Producer,
     cancel: &CancellationToken,
 ) {
     let (warmups, samples) = if check { (0, 1) } else { (WARMUPS, SAMPLES) };
@@ -242,15 +243,14 @@ fn measure_reload(
             };
             let mut authored = SOURCE.replace("    0\n", &format!("    {expression}\n"));
             authored.push_str(&added);
-            checked = source
-                .check_file_replacement(&checked, FILE.into(), authored, cancel)
+            let input = source
+                .analyze_source(SourceFile::new(FILE, authored), cancel)
                 .unwrap();
-            let candidate = source
-                .prepare_update(program, &checked, &Default::default())
-                .unwrap();
+            let (candidate, next) = producer.prepare(program, &input, cancel);
             let start = Instant::now();
             program.publish(candidate).unwrap();
             let publish_ns = start.elapsed().as_nanos();
+            producer = next;
             let timing = workers.drive(1, bonus, true);
             if round >= warmups {
                 assert_eq!(timing.calls_ns.len(), workers.actors);

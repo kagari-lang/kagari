@@ -1,3 +1,7 @@
+use crate::{
+    code::{patch::Binary, tests::patch},
+    compact::patch::Error,
+};
 mod aot;
 mod calls;
 mod groups;
@@ -19,8 +23,7 @@ use kagari_bytecode::{
 use kagari_compiler::{
     bytecode::compact_emit,
     source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_with_demands,
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_program,
     },
 };
 use kagari_core_source::include_foundation;
@@ -140,9 +143,9 @@ unsafe impl JitPreparation for ScalarShim {
             group_result: None,
             export_leaf: body.and_then(|b| b.export_leaf),
             ssa: NativeSsa {
-                origin: body
-                    .and_then(|b| b.ssa.origin)
-                    .map(|_| self.target.index() as u32),
+                // The shim uses no native fault address. A patch can
+                // move it without changing the local identity projection.
+                origin: body.and_then(|b| b.ssa.origin),
                 homes: Box::new([Scalar(0)]),
                 ..NativeSsa::default()
             },
@@ -246,7 +249,7 @@ fn update_fixture(value: i32) -> (CompactProgram, FunctionRef) {
 #[test]
 fn jit_update_preparation_and_publication_discard_failed_candidates() {
     let cancel = CancellationToken::default();
-    for (verified_builder, route) in [(false, "prepare_update"), (true, "prepare_update_with")] {
+    for (memory, route) in [(false, "binary"), (true, "in memory")] {
         let (base, target) = update_fixture(10);
         let backend = Arc::new(ScalarShim::new(target, SHIM_STACK_BYTES));
         let program = Engine::default()
@@ -264,13 +267,28 @@ fn jit_update_preparation_and_publication_discard_failed_candidates() {
         };
         let prepare = |value, cancel: &CancellationToken| {
             let (draft, _) = update_fixture(value);
-            if verified_builder {
-                program.prepare_update_with(cancel, |_| {
-                    VerifiedCompactProgram::new(draft, cancel)
-                        .map_err(LinkError::CandidateVerification)
-                })
+            let base = program.patch_base();
+            let change = patch::bodies(&base.0, draft);
+            let owners = change
+                .modules
+                .iter()
+                .map(|part| part.module.identity.clone())
+                .collect();
+            if memory {
+                let snapshot = base.0.clone();
+                base.prepare(
+                    change,
+                    &Binary {
+                        base: &snapshot,
+                        owners: &owners,
+                    },
+                    cancel,
+                )
             } else {
-                program.prepare_update(draft, cancel)
+                let bytes = change
+                    .encode(base.directory().unwrap().predecessor(), cancel)
+                    .unwrap();
+                base.prepare_bytes(&bytes, &owners, cancel)
             }
         };
         let base_owner = backend.last_owner();
@@ -281,7 +299,7 @@ fn jit_update_preparation_and_publication_discard_failed_candidates() {
         assert!(
             matches!(
                 prepare(20, &cancel),
-                Err(LinkError::Jit(JitPreparationError::Compile(message))) if message == INJECTED_COMPILE_ERROR
+                Err(Error::Link(LinkError::Jit(JitPreparationError::Compile(message)))) if message == INJECTED_COMPILE_ERROR
             ),
             "{route}: propagate the backend compile error"
         );
@@ -298,7 +316,10 @@ fn jit_update_preparation_and_publication_discard_failed_candidates() {
         let cancelled = CancellationToken::default();
         backend.inject(PrepareInjection::CancelAfterImage);
         assert!(
-            matches!(prepare(30, &cancelled), Err(LinkError::Cancelled)),
+            matches!(
+                prepare(30, &cancelled),
+                Err(Error::Link(LinkError::Cancelled))
+            ),
             "{route}: reject the cancelled image"
         );
         assert!(
@@ -479,7 +500,17 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
     actor_a.set_jit_exclusions(&[old]).unwrap();
 
     let (replacement, _) = jit_exclusion_fixture(73);
-    let update = program.prepare_update(replacement, &cancel).unwrap();
+    let base = program.patch_base();
+    let change = patch::bodies(&base.0, replacement);
+    let owners = change
+        .modules
+        .iter()
+        .map(|part| part.module.identity.clone())
+        .collect();
+    let bytes = change
+        .encode(base.directory().unwrap().predecessor(), &cancel)
+        .unwrap();
+    let update = base.prepare_bytes(&bytes, &owners, &cancel).unwrap();
     program.publish(update).unwrap();
     assert_eq!(
         actor_a.run_entry(&cancel).unwrap().scalar::<i32>(),
@@ -1054,7 +1085,7 @@ fn observed_branches_interpret_and_resumed_branches_enter_only_new_sync_frames()
         .check_program(root, &cancel)
         .unwrap();
     let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
-    let mir = lower_program_with_demands(&input, &MirLoweringOptions::default(), None).unwrap();
+    let mir = lower_program(&input, &MirLoweringOptions::default()).unwrap();
     let verified = VerifiedCompactProgram::new(
         compact_emit::emit_with_level(&mir, OptLevel::None, &cancel).unwrap(),
         &cancel,

@@ -1,6 +1,8 @@
 //! Compact image sharing and retained-body probes.
 //! The diagnostic build counts allocation requests instead of timing sharing.
 
+#[path = "../support/changes.rs"]
+mod changes;
 mod publication;
 mod reload;
 mod sharing;

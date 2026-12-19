@@ -17,7 +17,7 @@ use kagari_types::ty::{NominalTy, Ty};
 
 use crate::{
     bytecode::compact_emit::emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 
 #[test]
@@ -66,7 +66,7 @@ fn foreign_native_result_request_materializes_once_in_the_authored_owner() {
     let input =
         CheckedCompilation::from_exact_provider_evidence(&checked, [(&owner, &provider)], &cancel)
             .unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     let importer = mir
         .modules()
         .iter()

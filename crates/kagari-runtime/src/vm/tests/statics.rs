@@ -1,9 +1,11 @@
+use crate::{code::tests::patch, compact::patch::Error};
+use kagari_bytecode::{
+    patch::Error as PatchError,
+    verify::{Rule, VerifyError},
+};
 use std::sync::Arc;
 
-use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity,
-    ids::FunctionRef, updates::UpdateError,
-};
+use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity};
 
 use crate::{
     code::{LinkError, NamedEntry},
@@ -72,26 +74,20 @@ fn observed(
 fn skipped_initializer_keeps_its_recipe_and_uses_current_calls_until_ready_or_failed() {
     let cancel = CancellationToken::default();
     let (initial, _) = RELOAD.split_once("// Introduced in B.").unwrap();
-    let a = StagedProgram::link(compile_as(RELOAD_URI, initial), &cancel).unwrap();
     let mut uncommitted = compile_draft(RELOAD_URI, RELOAD, &cancel);
     uncommitted.reload = None;
     let fresh = VerifiedCompactProgram::new(uncommitted.clone(), &cancel).unwrap();
-    StagedProgram::link(fresh, &cancel).unwrap();
+    let fixed = StagedProgram::link(fresh, &cancel).unwrap();
     assert!(matches!(
-        a.prepare_successor(&cancel, |_| Ok(uncommitted)),
+        fixed.directory(),
         Err(LinkError::MissingReloadContract)
     ));
+    let read_identity = identity(&uncommitted, "read_count");
+    let seed_identity = identity(&uncommitted, "seed");
     for (replacement, succeeds) in [("30", true), ("2147483647", false)] {
-        let shared = Arc::new(SharedProgram::new(a.clone()));
-        let mut identities = None;
-        let b = shared
-            .prepare(&cancel, |_| {
-                let draft = compile_draft(RELOAD_URI, RELOAD, &cancel);
-                identities = Some([identity(&draft, "read_count"), identity(&draft, "seed")]);
-                Ok(draft)
-            })
-            .unwrap();
-        let [read_identity, seed_identity] = identities.unwrap();
+        let a = StagedProgram::link(compile_as(RELOAD_URI, initial), &cancel).unwrap();
+        let shared = Arc::new(SharedProgram::new(a));
+        let b = patch::edit(&shared.committed(), RELOAD_URI, initial, RELOAD, &cancel);
         let read = b.bind_named(&read_identity).unwrap();
         let b_id = b.image.image_id();
         let (recipe, initializer) = b.image.static_recipe(0).target();
@@ -104,11 +100,11 @@ fn skipped_initializer_keeps_its_recipe_and_uses_current_calls_until_ready_or_fa
         let old_reload = b.reload_watch();
         let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
         shared.publish(b).unwrap();
+        let mut previous = RELOAD.to_owned();
         for value in ["15", "20", replacement] {
             let source = RELOAD.replacen("    10", &format!("    {value}"), 1);
-            let next = shared
-                .prepare(&cancel, |_| Ok(compile_draft(RELOAD_URI, &source, &cancel)))
-                .unwrap();
+            let next = patch::edit(&shared.committed(), RELOAD_URI, &previous, &source, &cancel);
+            previous = source;
             shared.publish(next).unwrap();
         }
         let current = shared.snapshot();
@@ -119,7 +115,10 @@ fn skipped_initializer_keeps_its_recipe_and_uses_current_calls_until_ready_or_fa
         assert!(old.ptr_eq(&Arc::downgrade(current.static_recipe(0).target().0)));
         assert!(old_view.upgrade().is_none());
         assert!(dispatch.upgrade().is_none());
-        assert!(old_seed.upgrade().is_none());
+        assert!(
+            old_seed.upgrade().is_some(),
+            "the dormant actor still owns A"
+        );
         assert!(old_reload.upgrade().is_none());
         let owners = old.strong_count();
         let mut late = Vm::actor(shared.clone(), RuntimeLimits::default());
@@ -171,15 +170,18 @@ fn skipped_initializer_keeps_its_recipe_and_uses_current_calls_until_ready_or_fa
             assert_eq!(old.strong_count(), owners);
         }
 
+        assert!(
+            old_seed.upgrade().is_none(),
+            "both actors adopted the replacement"
+        );
+
         // Another append must preserve the settled state and its root. A
         // second evaluation would now return 51 for both cases.
         let next = format!(
             "{}\nstatic val EXTRA: i32 = 7;\npub fn extra() -> i32 {{ EXTRA }}\n",
             RELOAD.replace("    10", "    50")
         );
-        let next = shared
-            .prepare(&cancel, |_| Ok(compile_draft(RELOAD_URI, &next, &cancel)))
-            .unwrap();
+        let next = patch::edit(&shared.committed(), RELOAD_URI, &previous, &next, &cancel);
         shared.publish(next).unwrap();
         for actor in [&mut vm, &mut late] {
             actor.adopt().unwrap();
@@ -211,57 +213,30 @@ fn skipped_initializer_keeps_its_recipe_and_uses_current_calls_until_ready_or_fa
 }
 
 #[test]
-fn reload_rejects_direct_initializer_or_storage_contract_changes() {
+fn independent_patch_cannot_replace_a_recipe_or_storage_contract() {
     let cancel = CancellationToken::default();
-    let b = StagedProgram::link(compile_as(RELOAD_URI, RELOAD), &cancel).unwrap();
-    let changed_recipe = RELOAD.replace("seed() + 1", "seed() + 2");
-    assert!(
-        matches!(b.prepare_successor(&cancel, |_| Ok(compile_draft(RELOAD_URI, &changed_recipe, &cancel))),
-        Err(LinkError::InitializerEvidence(UpdateError::InitializerChange { declaration }))
-        if declaration.name() == Some("COUNT"))
-    );
-    let mut scoped = compile_draft(RELOAD_URI, RELOAD, &cancel);
-    let cell = &mut scoped.modules[scoped.root.index()].statics[0];
-    let reader = scoped
-        .functions
-        .iter()
-        .position(|body| body.identity.declaration.name() == Some("read_count"))
-        .unwrap();
-    cell.permitted = Some(vec![cell.initializer, FunctionRef::new(reader)]);
-    let local = StagedProgram::link(
-        VerifiedCompactProgram::new(scoped.clone(), &cancel).unwrap(),
-        &cancel,
-    )
-    .unwrap();
-    assert!(
-        matches!(b.prepare_successor(&cancel, |_| Ok(scoped.clone())),
-        Err(LinkError::IncompatibleStatic(declaration)) if declaration.name() == Some("COUNT"))
-    );
-    let allowed = scoped.modules[scoped.root.index()].statics[0]
-        .permitted
-        .as_mut()
-        .unwrap();
-    allowed.reverse();
-    local
-        .prepare_successor(&cancel, |_| Ok(scoped.clone()))
-        .unwrap();
-    let other = scoped
-        .functions
-        .iter()
-        .position(|body| body.identity.declaration.name() == Some("seed"))
-        .unwrap();
-    scoped.modules[scoped.root.index()].statics[0]
-        .permitted
-        .as_mut()
-        .unwrap()
-        .push(FunctionRef::new(other));
-    assert!(matches!(local.prepare_successor(&cancel, |_| Ok(scoped)),
-        Err(LinkError::IncompatibleStatic(declaration)) if declaration.name() == Some("COUNT")));
-    let changed_contract = RELOAD.replace("static val COUNT", "static var COUNT");
-    assert!(
-        matches!(b.prepare_successor(&cancel, |_| Ok(compile_draft(RELOAD_URI, &changed_contract, &cancel))),
-        Err(LinkError::IncompatibleStatic(declaration)) if declaration.name() == Some("COUNT"))
-    );
+    let base = StagedProgram::link(compile_as(RELOAD_URI, RELOAD), &cancel).unwrap();
+    for source in [
+        RELOAD.replace("seed() + 1", "seed() + 2"),
+        RELOAD.replace("static val COUNT", "static var COUNT"),
+    ] {
+        let mut draft = compile_draft(RELOAD_URI, &source, &cancel);
+        let mut change = patch::bodies(&base, draft.clone());
+        change.modules[0].module.statics = std::mem::take(&mut draft.modules[0].statics);
+        change.recipes = draft.reload.unwrap().recipes;
+        let error = patch::prepare(&base, &change, &cancel).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::Patch(PatchError::Verify(VerifyError::InvalidProduct {
+                    rule: Rule::Update,
+                    reason: "new static collision or owner",
+                    ..
+                }))
+            ),
+            "{error:?}"
+        );
+    }
 }
 
 #[test]

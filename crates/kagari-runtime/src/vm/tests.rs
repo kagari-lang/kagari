@@ -1,4 +1,5 @@
 use crate::code::StagedProgram;
+use crate::code::tests::patch as changes;
 #[cfg(feature = "gc-stress")]
 use crate::compact::gc_stress::{Schedule, Stress};
 #[cfg(feature = "gc-stress")]
@@ -47,8 +48,7 @@ use kagari_bytecode::{
 use kagari_compiler::{
     bytecode::compact_emit,
     source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_with_demands,
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_program,
     },
 };
 
@@ -125,7 +125,7 @@ fn compile_draft_with_level(
         .unwrap();
     let checked = snapshot.check_program(root, cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
-    let mir = lower_program_with_demands(&input, &MirLoweringOptions::default(), None).unwrap();
+    let mir = lower_program(&input, &MirLoweringOptions::default()).unwrap();
     let product = compact_emit::emit_with_level(&mir, level, cancel).unwrap();
     let bytes = wire::encode(&product, cancel).unwrap();
     wire::decode(&bytes, cancel).unwrap()
@@ -360,11 +360,8 @@ fn idle_publication_and_nested_actor_scratch_do_not_change_old_code() {
     let shared = Arc::new(SharedProgram::new(first.clone()));
     let mut old = Vm::dedicated(first.image.clone(), RuntimeLimits::default());
     let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
-    let candidate = shared
-        .prepare(&cancel, |_| {
-            Ok(wire_draft(calling_product(i32_constant(19), true)))
-        })
-        .unwrap();
+    let draft = changes::bodies(&first, wire_draft(calling_product(i32_constant(19), true)));
+    let candidate = changes::prepare(&first, &draft, &cancel).unwrap();
     shared.publish(candidate.clone()).unwrap();
     assert!(matches!(shared.publish(candidate), Err(Fault::StaleImage)));
     drop(first);

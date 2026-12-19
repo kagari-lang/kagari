@@ -212,3 +212,30 @@ fn freeze_binders_and_old_outer_types_but_admit_new_receivers() {
     );
     assert!(!changes.changed.iter().any(|id| id.name() == Some("unused")));
 }
+
+#[test]
+fn positional_renames_recheck_unchanged_function_text() {
+    let cancel = CancellationToken::default();
+    let mut db = SemanticDb::default();
+    let mut sources = SourceDatabase::default();
+    let source = "pub fn choose(first:i32, last:i32) -> i32 { first }";
+    let root = insert_import_test_source(&mut sources, "owner", source);
+    let view = db.snapshot(sources.snapshot(), &cancel).unwrap();
+    let baseline = view.check_program(root, &cancel).unwrap();
+    let mut update = |parameters: &str| {
+        let text = source.replace("first:i32, last:i32", parameters);
+        sources
+            .set("mem://owner", text, SourceLayer::Overlay)
+            .unwrap();
+        db.snapshot(sources.snapshot(), &cancel)
+            .unwrap()
+            .check_update(root, &baseline, &cancel)
+    };
+    let (_, changes) = update("last:i32, first:i32").unwrap();
+    assert_eq!(changes.changed.len(), 1);
+    assert!(changes.changed.iter().any(|id| id.name() == Some("choose")));
+    let Err(ProgramCheckError::Diagnostics(errors)) = update("other:i32, last:i32") else {
+        panic!("the old parameter binding must be gone");
+    };
+    assert!(errors.iter().any(|e| e.file == root && matches!(&e.diagnostic.kind, DiagnosticKind::UnknownName { name } if name == "first")), "{errors:?}");
+}

@@ -1,10 +1,9 @@
-//! MIR-only capture and planning for current and retained applications.
+//! MIR-only capture of authored bodies and their preoptimization selections.
 //! Executable publication uses the closed Compact graph, never this inventory.
 
 use crate::native_import::callables::NativeCallableApplication;
 
 pub mod admission;
-pub mod demands;
 mod references;
 mod shape;
 
@@ -41,14 +40,6 @@ pub enum UpdateError {
     InvalidEvidence,
     Identity(DefinitionReferenceError),
     MissingBody(ConcreteFunctionIdentity),
-    MissingTarget(ConcreteFunctionIdentity),
-    /// No exact registered/verified native application was supplied by the caller.
-    MissingNative(ConcreteFunctionIdentity),
-
-    MissingCoverage,
-    InitializerChange {
-        declaration: DefinitionId,
-    },
 }
 
 impl fmt::Display for UpdateError {
@@ -104,8 +95,7 @@ pub struct UpdateEvidence {
 }
 
 impl UpdateEvidence {
-    /// Enumerate the complete preoptimization inventory, including selections
-    /// retained after the last body that needed them has disappeared.
+    /// Enumerate preoptimization uses, including selections that survive only as metadata.
     pub fn preserved_calls(&self) -> impl Iterator<Item = &CallRequirement> {
         self.bodies
             .iter()
@@ -319,45 +309,6 @@ pub struct CurrentTarget {
     pub body: ConcreteFunctionIdentity,
     pub module: u32,
     pub function: FunctionRef,
-}
-
-/// Monotonic union owned by the installation, never a candidate-supplied baseline.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct DemandEnvelope {
-    /// Concrete obligations in first-publication order. Exact lexical edges
-    /// are checked locally and never pin a historical body graph.
-    pub requirements: Vec<CallRequirement>,
-}
-
-impl DemandEnvelope {
-    pub fn is_empty(&self) -> bool {
-        self.requirements.is_empty()
-    }
-}
-
-/// Missing candidate products found by the same walker used for admission. These
-/// are requests, never proof or permission to execute. The compiler applies a batch
-/// using its existing planner, then checks the resulting products again.
-/// Import the envelope/candidate into one correspondence scope before expansion;
-/// these records support the existing importer for the return trip to compiler IDs.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct DemandRequests {
-    /// Script targets or application-only native dependencies.
-    pub functions: Vec<ConcreteFunctionIdentity>,
-    /// Exact native witnesses to reproduce under their recorded importer.
-    pub native_witnesses: Vec<NativeWitness>,
-
-    pub constructions: Vec<InterfaceTableApplication>,
-    pub layouts: Vec<Ty>,
-}
-
-impl DemandRequests {
-    pub fn is_empty(&self) -> bool {
-        self.functions.is_empty()
-            && self.native_witnesses.is_empty()
-            && self.constructions.is_empty()
-            && self.layouts.is_empty()
-    }
 }
 
 #[cfg(test)]

@@ -2,8 +2,7 @@ use super::source::function_index;
 use crate::{
     bytecode::compact_emit::emit_with_level,
     source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_with_demands,
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_program,
     },
     tests::{common::source_free_product, provider},
 };
@@ -99,7 +98,7 @@ fn compile_host(
             .unwrap();
     let mut options = MirLoweringOptions::default();
     options.optimization.level = level;
-    let mir = lower_program_with_demands(&input, &options, None).unwrap();
+    let mir = lower_program(&input, &options).unwrap();
     let compact = emit_with_level(&mir, level, cancel).unwrap();
     (source_free_product(compact, cancel), schema)
 }

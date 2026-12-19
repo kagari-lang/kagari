@@ -4,7 +4,8 @@ use kagari::{
     advanced::{AotBundle, AotPolicy, BackendCounts, CancellationToken, HostError, LinkError},
 };
 use std::{
-    env, fs,
+    collections::HashSet,
+    env,
     io::{self, Write},
     path::PathBuf,
 };
@@ -44,11 +45,10 @@ fn main() {
         .expect("link native entry")
         .into_shared();
     if static_image {
-        // A well-formed candidate must fail for the installation's update
-        // mode, independently of the required normal entry.
-        let bytes = fs::read(path.join("program.kbc")).expect("deployed bytecode");
+        // Static policy takes precedence even before reading the patch.
+        assert_eq!(program.patch_predecessor(), None);
         assert!(matches!(
-            program.prepare_update(&bytes),
+            program.prepare_patch(&[], &HashSet::new(), &cancel),
             Err(Error::Link(error)) if *error == LinkError::StaticAotUpdate
         ));
     }

@@ -3,7 +3,8 @@ use std::slice;
 mod indexed;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_source::source::SourceFile;
+use kagari_core_source::include_foundation;
+use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
@@ -15,7 +16,8 @@ use crate::{
         tests::stripped,
         value::StringRoot,
     },
-    compact::{ValType, Value},
+    code::tests::patch,
+    compact::{Update, ValType, Value},
     heap::GcError,
     native::bundled::CompactProviders,
     vm::{ExecutionError, Fault, RuntimeLimits, aggregate::ReflectionAccessError},
@@ -215,8 +217,14 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
         "SAVED.count + SAVED.secret_number",
         "SAVED.count + SAVED.secret_number + 1",
     );
-    let draft = compile_fixture(SourceFile::new(URI, &replacement), None, &[], &cancel);
-    let update = shared.prepare_update(draft, &cancel).unwrap();
+    let update = Update(patch::edit_with(
+        &shared.patch_base().0,
+        URI,
+        SOURCE,
+        &replacement,
+        &cancel,
+        |file| include_foundation(SourceSnapshot::single_file(file), &cancel).unwrap(),
+    ));
     shared.publish(update).unwrap();
     assert_eq!(runtime.call_with_cancel(check, (), &cancel).unwrap(), 105);
     let current_saved = shared

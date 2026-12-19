@@ -1,9 +1,18 @@
 //! A small state model for current calls and retained bodies across publication.
 use super::{CancellationToken, Rng, Scenario, load, package, save};
-use crate::stripped::{build, engines, update};
+use crate::{
+    patch::bodies,
+    stripped::{build, engines},
+};
 use kagari::engine::{core_engine, source::SourceSession};
-use kagari_bytecode::{edit::rewrite, word::Operands};
-use kagari_runtime::compact::{DriveStatus, LinkError};
+use kagari_bytecode::{
+    edit::rewrite,
+    patch::Error as BytecodeError,
+    program::contract::BodyRole,
+    verify::{Rule, VerifyError},
+    word::Operands,
+};
+use kagari_runtime::compact::{DriveStatus, patch::Error as PatchError};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
@@ -41,7 +50,7 @@ pub(super) fn generate(rng: &mut Rng) -> Scenario {
 
 pub(super) struct Versions {
     compatible: [Vec<u8>; 3],
-    standalone: Vec<u8>,
+    selected: Vec<usize>,
 }
 
 pub(super) fn versions(cancel: &CancellationToken) -> Versions {
@@ -51,7 +60,7 @@ pub(super) fn versions(cancel: &CancellationToken) -> Versions {
         "memory:///history.kgr",
         include_str!("../../fixtures/embedding/reload/generated-history.kgr"),
     );
-    let mut input = artifact.program().program().clone();
+    let input = artifact.program().program();
     let compatible = [1, 2, 3].map(|version| {
         let mut draft = input.clone();
         let mut markers = [0, 0];
@@ -77,10 +86,21 @@ pub(super) fn versions(cancel: &CancellationToken) -> Versions {
         assert_eq!(markers, [2, 1]);
         package(draft, false, cancel)
     });
-    input.reload = None;
+    let selected = input
+        .functions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            let changed = matches!(
+                f.identity.declaration.name(),
+                Some("current" | "work" | "save")
+            ) || matches!(f.role, BodyRole::Captured | BodyRole::Resume);
+            changed.then_some(i)
+        })
+        .collect();
     Versions {
         compatible,
-        standalone: package(input, false, cancel),
+        selected,
     }
 }
 
@@ -89,7 +109,6 @@ pub(super) fn check(images: &Versions, steps: &[Action], cancel: &CancellationTo
     for (i, image) in images.compatible.iter().enumerate() {
         save(&format!("version-{}.kbc", i + 1), image);
     }
-    save("standalone.kbc", &images.standalone);
     for (engine, jit) in engines(|| core_engine(cancel).unwrap()) {
         let shared = engine
             .link(load(&images.compatible[0], cancel), cancel)
@@ -138,20 +157,36 @@ pub(super) fn check(images: &Versions, steps: &[Action], cancel: &CancellationTo
                     assert_eq!(result, base + 11 * version);
                     scope.close(&mut actor).unwrap();
                 }
-                Action::Publish => {
-                    version = version % 3 + 1;
-                    let next = &images.compatible[version as usize - 1];
-                    shared
-                        .publish(update(&shared, next, cancel).unwrap())
+                Action::Publish | Action::Reject => {
+                    let next = version % 3 + 1;
+                    let product = load(&images.compatible[next as usize - 1], cancel);
+                    let (patch, mut owners) = bodies(product.program(), &images.selected, cancel);
+                    let bytes = patch
+                        .encode(shared.patch_predecessor().unwrap(), cancel)
                         .unwrap();
-                }
-                Action::Reject => {
-                    let rejected = update(&shared, &images.standalone, cancel);
-                    assert!(
-                        matches!(rejected, Err(LinkError::MissingReloadContract)),
-                        "{:?}",
-                        rejected.err()
-                    );
+                    if matches!(action, Action::Reject) {
+                        owners.clear();
+                    }
+                    let change = shared.patch_base().prepare_bytes(&bytes, &owners, cancel);
+                    if matches!(action, Action::Reject) {
+                        let err = change.err().unwrap();
+                        assert!(
+                            matches!(
+                                err,
+                                PatchError::Patch(BytecodeError::Verify(
+                                    VerifyError::InvalidProduct {
+                                        rule: Rule::Link,
+                                        reason: "unauthorized function owner",
+                                        ..
+                                    }
+                                ))
+                            ),
+                            "{err:?}"
+                        );
+                    } else {
+                        shared.publish(change.unwrap()).unwrap();
+                        version = next;
+                    }
                 }
             }
             let before = actor.jit_entries();

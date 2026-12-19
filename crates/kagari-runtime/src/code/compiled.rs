@@ -19,6 +19,7 @@ use kagari_exec::{
         Intrinsic, JitBody, JitInstruction, JitSlot, LeafExport, ScalarTerminator,
     },
     layout::transport::ScalarGroup,
+    native_bundle::UpdateMode,
 };
 
 use crate::{
@@ -182,6 +183,10 @@ impl CodePreparation<'_> {
         )
     }
 
+    pub(super) fn patchable(&self) -> bool {
+        !matches!(self, Self::Aot(Some(code)) if code.require_entry || code.updates == UpdateMode::Static)
+    }
+
     pub(super) fn native(&self) -> bool {
         matches!(self,Self::Jit(config) if config.enabled()) || matches!(self, Self::Aot(Some(_)))
     }
@@ -234,7 +239,7 @@ impl CodePreparation<'_> {
         }
         let queue = if config.tiered() {
             Some(config.worker()?)
-        } else if link.base.is_some() || link.units.first().is_some_and(|unit| unit.epoch() != 0) {
+        } else if link.base.is_some() {
             // Background rebinding is optional even for required eager entry.
             config.worker().ok()
         } else {
@@ -317,6 +322,15 @@ impl CodePreparation<'_> {
                 for (offset, op) in block.instructions.iter_mut().rev().enumerate() {
                     poll(cancel)?;
                     match *op {
+                        JitInstruction::Literal {
+                            pc,
+                            ref mut owner,
+                            ref mut index,
+                            ..
+                        } => {
+                            *owner = prepared.constant_owner();
+                            *index = prepared.instruction(pc).index();
+                        }
                         JitInstruction::StaticRoot {
                             pc, ref mut slot, ..
                         } => {

@@ -2,6 +2,8 @@ use super::{
     compile, counted_entries, function_ref, instructions, link_jit, opcode_pc, scratch_for,
     warm_inline_call,
 };
+use crate::{edit::editor, release_lowering};
+use kagari::engine::source::SourceSession;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::jit,
@@ -20,6 +22,7 @@ use kagari_runtime::{
     compact::{ExecutionError, Program, Runtime, RuntimeLimits},
     error::RuntimeErrorKind,
 };
+use kagari_source::source::SourceFile;
 
 const SOURCE: &str = include_str!("../fixtures/embedding/jit/managed-inline.kgr");
 
@@ -90,11 +93,11 @@ fn check_retained_parent(program: Program, cancel: &CancellationToken) {
     let revised = SOURCE
         .replace("view.bias()", "view.step(5)")
         .replace("        19\n", "        self + 100\n");
-    let product = compile("memory:///managed-inline.kgr", &revised, cancel);
-    let update = program
-        .prepare_update(product.program().clone(), cancel)
+    let session = SourceSession::core(None, cancel).unwrap();
+    let first = session
+        .compile_source(SourceFile::new("memory:///managed-inline.kgr", SOURCE))
         .unwrap();
-    program.publish(update).unwrap();
+    editor(&first, &release_lowering(cancel))(&program, &revised);
     let mut fresh = program.runtime(Default::default());
     assert_eq!(fresh.call(saved, ()).unwrap(), 32);
     warm_inline_call(&mut retained, saved, cancel, "saved_step", 137, 3);

@@ -11,6 +11,7 @@ use std::{
     },
 };
 
+use crate::patch;
 use kagari::{
     Error, RuntimeErrorKind,
     advanced::{CancellationToken, HostError, LinkError, SourceSession},
@@ -355,15 +356,23 @@ fn changing_a_host_parameter_requires_a_new_caller_and_installation() -> kagari:
         ),
         "{error:?}"
     );
-    let Err(Error::Link(error)) = live.reload_bytes(&bytes) else {
-        panic!("the active installation cannot change the method signature");
-    };
-    assert!(
-        matches!(&*error,
-            LinkError::IncompatibleDeclaration(id) if id.name() == Some("add_gold")
-        ),
-        "{error:?}"
-    );
+    // A script can name the installed import but cannot change its signature.
+    let artifact = CompactArtifact::from_bytes(&bytes, &cancel)?;
+    let code = artifact.program().program();
+    let index = code
+        .functions
+        .iter()
+        .position(|f| f.identity.declaration.name() == Some("award"))
+        .unwrap();
+    let (patch, owners) = patch::replacement(code, index, &cancel);
+    let bytes = patch
+        .encode(live.patch_predecessor().unwrap(), &cancel)
+        .unwrap();
+    let error = live
+        .prepare_patch(&bytes, &owners, &cancel)
+        .err()
+        .expect("accepted a widened Host import");
+    assert!(matches!(&error, Error::Artifact(_)), "{error:?}");
     assert_eq!(actor.scope_host(&award, &mut player, (7,))?, 112);
     Ok(())
 }

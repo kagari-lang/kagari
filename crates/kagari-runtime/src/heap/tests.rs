@@ -1,3 +1,4 @@
+use crate::code::tests::patch;
 use std::{
     collections::HashMap,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -479,9 +480,8 @@ fn reused_closure_tag_does_not_merge_live_selections() {
     let cancel = CancellationToken::default();
     let base =
         StagedProgram::link(verify(calling_product(i32_constant(9), false)), &cancel).unwrap();
-    let next = base
-        .prepare_successor(&cancel, |_| Ok(calling_product(i32_constant(10), false)))
-        .unwrap();
+    let change = patch::bodies(&base, calling_product(i32_constant(10), false));
+    let next = patch::prepare(&base, &change, &cancel).unwrap();
     let entry = base.image.body_index(base.image.entry().unwrap()).unwrap();
     let mut root = base.image.code.clone();
     drop(base);
@@ -912,7 +912,7 @@ fn host_proxy_preserves_the_exact_capability_as_a_traced_leaf() {
 
 #[test]
 fn leased_literals_are_marked_without_joining_the_heap() {
-    let mut literals = StringLiteralPool::default();
+    let literals = StringLiteralPool::default();
     let literal = literals.intern("κ").unwrap();
     let mut heap = GcHeap::new();
     assert!(ShortLiteral::lookup("κ").is_none());

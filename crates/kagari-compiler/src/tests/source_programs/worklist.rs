@@ -2,18 +2,18 @@
 //!
 //! Run measurements with `--ignored --nocapture --test-threads=1`. Each sample
 //! builds fresh deterministic sources and checked inputs; no compiler-output cache
-//! is reused. Source checking and lowering have separate clocks. History creation,
-//! bytecode emission, KBC export, and Rust build time are excluded from the MIR
+//! is reused. Source checking and lowering have separate clocks.
+//! Bytecode emission, KBC export, and Rust build time are excluded from the MIR
 //! lowering clock. Counts include test-only hook overhead, not speed gates.
 //! Encoded KBC bytes measure output size, not peak memory. Process peak RSS from
-//! an external runner also includes checking, history, encoding and allocator
+//! an external runner also includes checking, encoding and allocator
 //! retention; it cannot be attributed to lowering or an individual sample here.
 
-use super::{checked, compact, insert, stripped, update_demands::history};
+use super::{checked, compact, insert, stripped};
 use crate::source::{
     admission::CheckedCompilation,
     lower::instances::MirLoweringOptions,
-    program::lower_program_with_demands,
+    program::lower_program,
     work_metrics::{self, Snapshot},
 };
 use crate::tests::common::{bare_compilation, compilation};
@@ -48,7 +48,6 @@ enum Shape {
 struct Fixture {
     sources: SourceDatabase,
     root: FileId,
-    replacement: String,
     expected_bodies: usize,
 }
 
@@ -102,8 +101,6 @@ fn fixture(shape: Shape) -> Fixture {
     Fixture {
         sources,
         root,
-        // Imports preserve the checked dependency closure; only demands disappear.
-        replacement: format!("{imports}fn main() -> i32 {{ 0 }}"),
         expected_bodies,
     }
 }
@@ -115,7 +112,7 @@ struct Measurement {
     lowering: Duration,
 }
 
-fn measure(mut fixture: Fixture, retained: bool, options: MirLoweringOptions) -> Measurement {
+fn measure(fixture: Fixture, options: MirLoweringOptions) -> Measurement {
     // The synthetic scalar fixtures have no foundation or native dependencies.
     let check = |sources: &SourceDatabase| {
         SemanticDb::default()
@@ -124,26 +121,12 @@ fn measure(mut fixture: Fixture, retained: bool, options: MirLoweringOptions) ->
             .check_program(fixture.root, &options.cancel)
             .unwrap()
     };
-    let prior = retained.then(|| {
-        let original =
-            lower_program_with_demands(&bare_compilation(&check(&fixture.sources)), &options, None)
-                .unwrap();
-        let prior = history(&original);
-        insert(&mut fixture.sources, "root", &fixture.replacement);
-        prior
-    });
     let start = Instant::now();
     let source = check(&fixture.sources);
     let checking = start.elapsed();
     work_metrics::reset();
     let start = Instant::now();
-    let program = match prior {
-        Some(demands) => {
-            lower_program_with_demands(&bare_compilation(&source), &options, Some(&demands))
-        }
-        None => lower_program_with_demands(&bare_compilation(&source), &options, None),
-    }
-    .unwrap();
+    let program = lower_program(&bare_compilation(&source), &options).unwrap();
     let lowering = start.elapsed();
     let counts = work_metrics::snapshot();
     assert_eq!(body_count(&program), fixture.expected_bodies);
@@ -251,54 +234,38 @@ fn has_late_body(program: &VerifiedMirProgram) -> bool {
 fn late_bridge_candidate() -> (VerifiedMirProgram, Snapshot) {
     let mut sources = SourceDatabase::default();
     let provider = "pub fn late<T>(value: T) -> T { value }";
-    insert(&mut sources, "provider", provider);
-    let root = insert(
-        &mut sources,
-        "root",
-        "use pkg::provider; fn main() -> i32 { provider::late(7) }",
-    );
-    let original = lower_program_with_demands(
-        &compilation(&checked(&sources, root)),
-        &Default::default(),
-        None,
-    )
-    .unwrap();
-    assert!(has_late_body(&original));
-    let demands = history(&original);
-
-    // Introduce the tuple bridge only in the candidate. Historical tuple bridge
-    // correspondence is a separate update defect, not this scheduling contract.
     insert(
         &mut sources,
         "provider",
         &format!("use std::hash::Hash; {provider} pub fn early() -> Hash {{ (7, true) }}"),
     );
-    insert(
+    let root = insert(
         &mut sources,
         "root",
         "use pkg::provider; fn main() -> i32 { 0 }",
     );
     let source = checked(&sources, root);
-    let without_history =
-        lower_program_with_demands(&compilation(&source), &Default::default(), None).unwrap();
-    let wrappers = wrapper_count(&without_history, "provider");
+    let early = lower_program(&compilation(&source), &Default::default()).unwrap();
+    let wrappers = wrapper_count(&early, "provider");
     assert!(
         wrappers > 0,
         "ordinary roots must emit an interface wrapper"
     );
-    assert!(!has_late_body(&without_history));
+    assert!(!has_late_body(&early));
 
-    // The ordinary root emits its wrapper before retained coverage requests the
-    // missing generic body in that same output module. The resumed planner must
-    // neither regenerate the wrapper nor confuse its output slot with a body.
+    // The foreign call reaches the provider after its ordinary root emits a wrapper.
+    insert(
+        &mut sources,
+        "root",
+        "use pkg::provider; fn main() -> i32 { provider::late(7) }",
+    );
+    let source = checked(&sources, root);
     work_metrics::reset();
-    let candidate =
-        lower_program_with_demands(&compilation(&source), &Default::default(), Some(&demands))
-            .unwrap();
+    let candidate = lower_program(&compilation(&source), &Default::default()).unwrap();
     let counts = work_metrics::snapshot();
     assert!(has_late_body(&candidate));
     assert_eq!(wrapper_count(&candidate, "provider"), wrappers);
-    assert_eq!(body_count(&candidate), body_count(&without_history) + 1);
+    assert_eq!(body_count(&candidate), body_count(&early) + 1);
     (candidate, counts)
 }
 
@@ -350,7 +317,7 @@ fn late_layout_candidate() -> (VerifiedMirProgram, Snapshot) {
     let root = insert(
         &mut sources,
         "root",
-        include_str!("../../../tests/fixtures/updates/fixed-slot-layout-live.kgr"),
+        include_str!("../../../tests/fixtures/updates/fixed-slot-layout-candidate.kgr"),
     );
     let cancel = Default::default();
     let check = |sources: &SourceDatabase| {
@@ -362,23 +329,19 @@ fn late_layout_candidate() -> (VerifiedMirProgram, Snapshot) {
     };
     let source = check(&sources);
     let input = CheckedCompilation::from_core_image_source(&source, &[], &cancel).unwrap();
-    let original = lower_program_with_demands(&input, &Default::default(), None).unwrap();
-    assert!(has_late_body(&original));
-    let demands = history(&original);
+    let early = lower_program(&input, &Default::default()).unwrap();
+    assert_fixed_slot_box_layout(&early);
+    assert!(!has_late_body(&early));
+    stripped(&early, &Default::default());
     insert(
         &mut sources,
         "root",
-        include_str!("../../../tests/fixtures/updates/fixed-slot-layout-candidate.kgr"),
+        include_str!("../../../tests/fixtures/updates/fixed-slot-layout-live.kgr"),
     );
     let source = check(&sources);
     let input = CheckedCompilation::from_core_image_source(&source, &[], &cancel).unwrap();
-    let without_history = lower_program_with_demands(&input, &Default::default(), None).unwrap();
-    assert_fixed_slot_box_layout(&without_history);
-    assert!(!has_late_body(&without_history));
-    stripped(&without_history, &Default::default());
     work_metrics::reset();
-    let candidate =
-        lower_program_with_demands(&input, &Default::default(), Some(&demands)).unwrap();
+    let candidate = lower_program(&input, &Default::default()).unwrap();
     let counts = work_metrics::snapshot();
     assert_fixed_slot_box_layout(&candidate);
     assert!(has_late_body(&candidate));
@@ -389,19 +352,19 @@ fn late_layout_candidate() -> (VerifiedMirProgram, Snapshot) {
                     && layout.fields[0].ty == Ty::builtin(BuiltinType::I32)
             })
     }));
-    assert_eq!(body_count(&candidate), body_count(&without_history) + 1);
+    assert_eq!(body_count(&candidate), body_count(&early) + 1);
     stripped(&candidate, &Default::default());
     (candidate, counts)
 }
 
 #[test]
-fn worklist_interface_wrapper_survives_late_retained_body_without_regeneration() {
+fn worklist_interface_wrapper_survives_late_foreign_body_without_regeneration() {
     let (candidate, counts) = late_bridge_candidate();
     assert_no_regeneration(&candidate, counts);
 }
 
 #[test]
-fn worklist_fixed_slot_layout_survives_late_retained_body_without_regeneration() {
+fn worklist_fixed_slot_layout_survives_late_foreign_body_without_regeneration() {
     let (candidate, counts) = late_layout_candidate();
     assert_no_regeneration(&candidate, counts);
 }
@@ -410,64 +373,56 @@ fn worklist_fixed_slot_layout_survives_late_retained_body_without_regeneration()
 #[ignore = "bounded measurement; run explicitly with --ignored --nocapture --test-threads=1"]
 fn bounded_worklist_measurements() {
     println!(
-        "shape,retained,repetition,check_us,lower_us,bytecode_us,kbc_export_us,initializations,body_generations,candidate_builds,scheduling_passes,modules,unique_bodies,mir_instructions,kbc_bytes,scanned_bodies,collection_us,candidate_us"
+        "shape,repetition,check_us,lower_us,bytecode_us,kbc_export_us,initializations,body_generations,candidate_builds,scheduling_passes,modules,unique_bodies,mir_instructions,kbc_bytes,scanned_bodies,collection_us,candidate_us"
     );
     for shape in [Shape::Tiny]
         .into_iter()
         .chain(SIZES.map(Shape::Chain))
         .chain(SIZES.map(Shape::Fanout))
     {
-        for retained in [false, true] {
-            if retained && matches!(shape, Shape::Tiny) {
-                continue;
+        let mut first_bytes = None;
+        for repetition in 0..REPETITIONS {
+            let measurement = measure(fixture(shape), Default::default());
+            assert_no_regeneration(&measurement.program, measurement.counts);
+            let program = &measurement.program;
+            let instructions: usize = program
+                .modules()
+                .iter()
+                .flat_map(|module| &module.functions)
+                .flat_map(|function| &function.blocks)
+                .map(|block| block.instructions.len() + usize::from(block.terminator.is_some()))
+                .sum();
+            let cancel = Default::default();
+            let start = Instant::now();
+            let code = VerifiedCompactProgram::new(compact(program, &cancel), &cancel).unwrap();
+            let bytecode_time = start.elapsed();
+            let start = Instant::now();
+            let bytes = CompactArtifact::from_verified(code, &cancel)
+                .unwrap()
+                .to_bytes(&cancel)
+                .unwrap();
+            let export_time = start.elapsed();
+            if let Some(first) = &first_bytes {
+                assert_eq!(&bytes, first, "non-deterministic KBC for {shape:?}");
             }
-            let mut first_bytes = None;
-            for repetition in 0..REPETITIONS {
-                let measurement = measure(fixture(shape), retained, Default::default());
-                assert_no_regeneration(&measurement.program, measurement.counts);
-                let program = &measurement.program;
-                let instructions: usize = program
-                    .modules()
-                    .iter()
-                    .flat_map(|module| &module.functions)
-                    .flat_map(|function| &function.blocks)
-                    .map(|block| block.instructions.len() + usize::from(block.terminator.is_some()))
-                    .sum();
-                let cancel = Default::default();
-                let start = Instant::now();
-                let code = VerifiedCompactProgram::new(compact(program, &cancel), &cancel).unwrap();
-                let bytecode_time = start.elapsed();
-                let start = Instant::now();
-                let bytes = CompactArtifact::from_verified(code, &cancel)
-                    .unwrap()
-                    .to_bytes(&cancel)
-                    .unwrap();
-                let export_time = start.elapsed();
-                if let Some(first) = &first_bytes {
-                    assert_eq!(
-                        &bytes, first,
-                        "non-deterministic KBC for {shape:?}, retained={retained}"
-                    );
-                }
-                println!(
-                    "{shape:?},{retained},{repetition},{},{},{},{},{},{},{},{},{},{},{instructions},{},{},{},{}",
-                    measurement.checking.as_micros(),
-                    measurement.lowering.as_micros(),
-                    bytecode_time.as_micros(),
-                    export_time.as_micros(),
-                    measurement.counts.initializations,
-                    measurement.counts.bodies,
-                    measurement.counts.candidates,
-                    measurement.counts.rounds,
-                    program.modules().len(),
-                    unique_bodies(program),
-                    bytes.len(),
-                    measurement.counts.scanned_bodies,
-                    measurement.counts.collection_work.as_micros(),
-                    measurement.counts.candidate_work.as_micros(),
-                );
-                first_bytes.get_or_insert(bytes);
-            }
+            println!(
+                "{shape:?},{repetition},{},{},{},{},{},{},{},{},{},{},{instructions},{},{},{},{}",
+                measurement.checking.as_micros(),
+                measurement.lowering.as_micros(),
+                bytecode_time.as_micros(),
+                export_time.as_micros(),
+                measurement.counts.initializations,
+                measurement.counts.bodies,
+                measurement.counts.candidates,
+                measurement.counts.rounds,
+                program.modules().len(),
+                unique_bodies(program),
+                bytes.len(),
+                measurement.counts.scanned_bodies,
+                measurement.counts.collection_work.as_micros(),
+                measurement.counts.candidate_work.as_micros(),
+            );
+            first_bytes.get_or_insert(bytes);
         }
     }
 }
@@ -475,24 +430,7 @@ fn bounded_worklist_measurements() {
 #[test]
 fn worklist_chain_and_converging_demands_do_not_regenerate_bodies() {
     for shape in [Shape::Tiny, Shape::Chain(4), Shape::Fanout(4)] {
-        let measurement = measure(fixture(shape), false, Default::default());
-        assert_no_regeneration(&measurement.program, measurement.counts);
-    }
-}
-
-#[test]
-fn worklist_retained_demands_do_not_regenerate_bodies() {
-    for (shape, options) in [
-        (Shape::Chain(4), MirLoweringOptions::default()),
-        (
-            Shape::Fanout(4),
-            MirLoweringOptions {
-                optimization: Default::default(),
-                ..Default::default()
-            },
-        ),
-    ] {
-        let measurement = measure(fixture(shape), true, options);
+        let measurement = measure(fixture(shape), Default::default());
         assert_no_regeneration(&measurement.program, measurement.counts);
     }
 }
@@ -514,10 +452,8 @@ fn worklist_recursive_dependency_reuses_the_admitted_body() {
         Fixture {
             sources,
             root,
-            replacement: String::new(),
             expected_bodies: 2,
         },
-        false,
         Default::default(),
     );
     assert_no_regeneration(&measurement.program, measurement.counts);

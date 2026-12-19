@@ -4,20 +4,27 @@
 //! Run with `cargo run -p kagari --example host_objects --features stdlib`.
 use kagari::engine::{
     core_engine,
-    source::{SourceSession, export},
+    source::{ArtifactOptions, SourceSession},
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_compiler::{
+    bytecode::compact_emit::{emit_patch, emit_with_level},
+    source::{
+        admission::CheckedCompilation,
+        program::{lower_changes, lower_program},
+    },
+};
 use kagari_derive::KagariValue;
 use kagari_runtime::compact::{
-    DriveStatus, DtoRoot, DtoSchema, LinkError, NamedDto, Parameter, ReflectionAccessError,
-    Runtime, RuntimeLimits, StructField, Task,
+    DriveStatus, DtoRoot, DtoSchema, NamedDto, Parameter, ReflectionAccessError, Runtime,
+    RuntimeLimits, StructField, Task,
 };
-use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
-use std::sync::Arc;
+use kagari_source::source::SourceFile;
+use std::collections::HashSet;
 
 const PACKAGE: &str = "host-objects";
 const SOURCE: &str = include_str!("host_objects/player.kgr");
@@ -42,23 +49,6 @@ impl DtoSchema for PlayerSchema {
 
 type Player = DtoRoot<NamedDto<PlayerSchema, PlayerFields>>;
 
-fn artifact(source: &str, cancel: &CancellationToken) -> Vec<u8> {
-    let session = SourceSession::core(None, cancel).unwrap();
-    let file = SourceFile::new_in_module(
-        "memory://host-objects/player.kgr",
-        source,
-        ModuleIdentity::root(PACKAGE),
-    )
-    .unwrap();
-    let entry = file.id();
-    let sources = SourceSnapshot::single_file(Arc::new(file));
-    let checked = session.compile_snapshot(sources, entry, cancel).unwrap();
-    export(&checked, Default::default())
-        .unwrap()
-        .to_bytes(cancel)
-        .unwrap()
-}
-
 fn decode(bytes: &[u8], cancel: &CancellationToken) -> VerifiedCompactProgram {
     let artifact = CompactArtifact::from_bytes(bytes, cancel).unwrap();
     assert!(artifact.source_package().is_none());
@@ -74,8 +64,26 @@ fn finish(actor: &mut Runtime, task: Task<Player>) -> Player {
 
 fn main() {
     let cancel = CancellationToken::default();
-    let first = artifact(SOURCE, &cancel);
-    let replacement = artifact(RELOADED, &cancel);
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let uri = "memory://host-objects/player.kgr";
+    session
+        .bind_module(uri, ModuleIdentity::root(PACKAGE))
+        .unwrap();
+    let original = session
+        .compile_source(SourceFile::new(uri, SOURCE))
+        .unwrap();
+    // Keep the checked predecessor at the producer. The installation gets
+    // only the initial binary and later a separately encoded patch.
+    let options = ArtifactOptions::default().lowering;
+    let input = CheckedCompilation::from_program(original.program(), &cancel).unwrap();
+    let baseline = input.baseline(&cancel).unwrap();
+    let mir = lower_program(&input, &options).unwrap();
+    let draft = emit_with_level(&mir, options.optimization.level, &cancel).unwrap();
+    let product = VerifiedCompactProgram::new(draft, &cancel).unwrap();
+    let first = CompactArtifact::from_verified(product, &cancel)
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
     let program = core_engine(&cancel)
         .unwrap()
         .link(decode(&first, &cancel), &cancel)
@@ -195,21 +203,30 @@ fn main() {
         drop(actor.root_string(&scratch, &cancel).unwrap());
     }
 
-    let update = program
-        .prepare_update_with(&cancel, |_| {
-            Ok::<_, LinkError>(decode(&replacement, &cancel))
-        })
+    // The offline producer owns the checked source. The host admits
+    // independent bytes for the players module against this exact revision.
+    let base = program.patch_base();
+    let directory = base.directory().unwrap();
+    let input = session
+        .analyze_source(SourceFile::new(uri, RELOADED), &cancel)
         .unwrap();
+    let (checked, changes) = input
+        .snapshot()
+        .check_update(input.root(), original.program(), &cancel)
+        .unwrap();
+    let compilation =
+        CheckedCompilation::for_changes(&checked, &baseline, &changes, &cancel).unwrap();
+    let mir = lower_changes(&compilation, &options, directory, &changes).unwrap();
+    let patch = emit_patch(&mir, directory, options.optimization.level, &cancel).unwrap();
+    let bytes = patch.encode(directory.predecessor(), &cancel).unwrap();
+    let owners = HashSet::from([ModuleIdentity::new(PACKAGE, ["players"]).unwrap()]);
+    let update = base.prepare_bytes(&bytes, &owners, &cancel).unwrap();
     program.publish(update).unwrap();
-    // The retained alias follows the current body of its original declaration.
-    // A new lookup follows the newly published alias target.
+    // Both existing handles and new lookups keep their original target.
     assert_eq!(actor.call_with_cancel(score, (), &cancel).unwrap(), 200);
     assert_eq!(actor.call_with_cancel(selected, (), &cancel).unwrap(), 200);
-    let retargeted = program.bind::<(), i32>(&path("selected")).unwrap();
-    assert_eq!(
-        actor.call_with_cancel(retargeted, (), &cancel).unwrap(),
-        201
-    );
+    let rebound = program.bind::<(), i32>(&path("selected")).unwrap();
+    assert_eq!(actor.call_with_cancel(rebound, (), &cancel).unwrap(), 200);
 
     assert_eq!(
         actor

@@ -4,15 +4,18 @@ use crate::declaration_export::DeclarationExportError;
 use crate::error::EmbeddingError;
 use kagari_base::{cancellation::Cancelled, identity::references::DefinitionReferenceError};
 use kagari_bytecode::{
-    artifact::CompactArtifactError, source_package::SourcePackageError, verify::VerifyError,
-    wire::CompactCodecError,
+    artifact::CompactArtifactError, patch::Error as BytecodePatchError,
+    source_package::SourcePackageError, verify::VerifyError, wire::CompactCodecError,
 };
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
 use kagari_codegen_cranelift::CraneliftBackendError;
 #[cfg(all(feature = "aot-load", not(target_family = "wasm")))]
 use kagari_runtime::compact::AotAdmissionError;
 use kagari_runtime::{
-    compact::{BindError, ExecutionError, InherentBindError, InstallError, LinkError},
+    compact::{
+        BindError, ExecutionError, InherentBindError, InstallError, LinkError,
+        patch::Error as PatchError,
+    },
     error::RuntimeErrorKind,
 };
 #[cfg(feature = "source")]
@@ -79,6 +82,20 @@ boxed!(LinkError, Link);
 boxed!(AotAdmissionError, Aot);
 boxed!(EmbeddingError, Preparation);
 boxed!(InstallError, Installation);
+
+impl From<PatchError> for Error {
+    fn from(value: PatchError) -> Self {
+        match value {
+            PatchError::Link(error) => error.into(),
+            PatchError::Patch(BytecodePatchError::Codec(error)) => {
+                CompactArtifactError::Codec(error).into()
+            }
+            PatchError::Patch(BytecodePatchError::Verify(error)) => {
+                CompactArtifactError::Verification(error).into()
+            }
+        }
+    }
+}
 
 impl From<Cancelled> for Error {
     fn from(_: Cancelled) -> Self {

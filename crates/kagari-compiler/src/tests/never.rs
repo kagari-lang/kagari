@@ -1,4 +1,4 @@
-use crate::source::{lower::instances::MirLoweringOptions, program::lower_program_with_demands};
+use crate::source::{lower::instances::MirLoweringOptions, program::lower_program};
 use crate::tests::common::{self, lower_root};
 use kagari_exec::{
     abi::representation::ValueType, contracts::ContractError, exec_types::GeneratedEntry,
@@ -61,8 +61,7 @@ fn specialized_never_operand_does_not_admit_later_calls_or_layouts() {
         // Only `collect<!>` fits; its callback's result is symbolic before specialization.
         ..Default::default()
     };
-    let program =
-        lower_program_with_demands(&common::bare_compilation(&source), &options, None).unwrap();
+    let program = lower_program(&common::bare_compilation(&source), &options).unwrap();
     let module = program
         .modules()
         .iter()

@@ -1,11 +1,16 @@
 //! H0/H7 replay and publication measurements. Drive from scripts/hot_reload.py.
 use kagari::{
     DriveStatus, Engine, Error, Executable, Result, Runtime, SharedProgram, TypedFunc,
-    engine::{core_engine, with_tiered_jit},
+    engine::{core_engine, with_jit, with_tiered_jit},
+    error::EmbeddingError,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
-use kagari_runtime::compact::{FutureRoot, LinkError};
+use kagari_bytecode::{
+    artifact::CompactArtifact,
+    patch::{Function, Part, Patch},
+    verify::VerifiedCompactProgram,
+};
+use kagari_runtime::compact::FutureRoot;
 use std::{
     env, fs,
     path::Path,
@@ -17,6 +22,7 @@ fn engine(mode: &str) -> Result<Engine> {
     match mode {
         "vm" => Engine::builder().build(),
         "eager" => Engine::builder().with_jit().build(),
+        "tiered" => Engine::builder().with_tiered_jit().build(),
         _ => panic!("unknown source mode {mode}"),
     }
 }
@@ -58,11 +64,53 @@ fn source(case: &str, rounds: usize) -> Result<()> {
     Ok(())
 }
 
+// Build stripped independent patch templates outside the measured process.
+// Only the final flat leaf or the concrete apply<T> instances change.
 fn strip() -> Result<()> {
     let compiler = engine("vm")?;
+    let cancel = CancellationToken::default();
     for name in ["before", "after"] {
         let text = fs::read_to_string(format!("{name}.kgr"))?;
-        fs::write(format!("{name}.kbc"), compiler.export_bytes(&text)?)?;
+        let bytes = compiler.export_bytes(&text)?;
+        if name == "before" {
+            fs::write("before.kbc", &bytes)?;
+        }
+        let verified = decode(&bytes, &cancel)?;
+        let product = verified.program();
+        let owner = &product.modules[product.root.index()];
+        let local = product
+            .functions
+            .iter()
+            .filter(|body| body.identity.module() == &owner.identity);
+        let generic = text.starts_with("fn apply<");
+        let target = if generic {
+            "apply"
+        } else {
+            local
+                .clone()
+                .filter_map(|body| body.identity.declaration.name())
+                .filter(|name| name.len() == 7 && name.starts_with('f'))
+                .max()
+                .unwrap()
+        };
+        let mut part = Part::new(owner.identity.clone());
+        let functions: Vec<_> = local
+            .filter(|body| body.identity.declaration.name() == Some(target))
+            .map(|body| {
+                let mut body = body.clone();
+                body.debug = Default::default();
+                Function::Replace(body)
+            })
+            .collect();
+        assert_eq!(functions.len(), if generic { 100 } else { 1 });
+        part.module.constants = owner.constants.clone();
+        let patch = Patch {
+            modules: vec![part],
+            functions,
+            ..Default::default()
+        };
+        let template = patch.encode([0; 32], &cancel).unwrap();
+        fs::write(format!("{name}.patch"), template)?;
     }
     Ok(())
 }
@@ -93,12 +141,14 @@ fn binary(mode: &str, retain: &str, rounds: usize) -> Result<()> {
     let engine = match mode {
         "vm" => base,
         "tiered" => with_tiered_jit(base).unwrap(),
+        "eager" => with_jit(base)?,
         _ => panic!("unknown binary mode {mode}"),
     };
-    let inputs = [fs::read("before.kbc")?, fs::read("after.kbc")?];
-    let program = engine
-        .link(decode(&inputs[0], &cancel)?, &cancel)?
-        .into_shared();
+    let mut inputs = [fs::read("before.patch")?, fs::read("after.patch")?];
+    let initial = decode(&fs::read("before.kbc")?, &cancel)?;
+    let graph = initial.program();
+    let owners = [graph.modules[graph.root.index()].identity.clone()].into();
+    let program = engine.link(initial, &cancel)?.into_shared();
     let high = program.bind::<(), i32>("high")?;
     let mut actor = program.runtime(Default::default());
     assert_eq!(actor.call(high, ())?, 22);
@@ -128,21 +178,13 @@ fn binary(mode: &str, retain: &str, rounds: usize) -> Result<()> {
     let mut expected = 22;
     for round in 1..=rounds {
         expected = if round % 2 == 1 { 23 } else { 22 };
+        let input = &mut inputs[round % 2];
+        // P3 places the pinned predecessor immediately before the core.
+        let base = program.patch_base();
+        input[..32].copy_from_slice(&base.directory()?.predecessor());
+        let bytes = input.len();
         let start = Instant::now();
-        let verified = decode(&inputs[round % 2], &cancel)?;
-        let verify_ns = start.elapsed().as_nanos();
-        let bodies = verified.program().functions.len();
-        if retain == "generic" {
-            let instances = verified
-                .program()
-                .functions
-                .iter()
-                .filter(|body| body.identity.declaration.name() == Some("apply"))
-                .count();
-            assert_eq!(instances, 100);
-        }
-        let start = Instant::now();
-        let draft = program.prepare_update_with::<Error>(&cancel, |_| Ok(verified))?;
+        let draft = base.prepare_bytes(input, &owners, &cancel)?;
         let stage_ns = start.elapsed().as_nanos();
         let start = Instant::now();
         program.publish(draft)?;
@@ -158,7 +200,7 @@ fn binary(mode: &str, retain: &str, rounds: usize) -> Result<()> {
             assert_eq!(actor.call(saved, ())?, 22 + expected);
         }
         println!(
-            "round={round} bodies={bodies} verify_ns={verify_ns} stage_ns={stage_ns} publish_ns={publish_ns} first_ns={first_ns}"
+            "round={round} patch_bytes={bytes} verify_link_ns={stage_ns} publish_ns={publish_ns} first_ns={first_ns}"
         );
     }
     warm(&mut actor, high, expected, mode)?;
@@ -213,7 +255,7 @@ impl Game {
         if reject {
             let error = result.unwrap_err();
             assert!(
-                matches!(&error, Error::Link(e) if matches!(**e, LinkError::IncompatibleExports)),
+                matches!(&error, Error::Preparation(e) if matches!(&**e, EmbeddingError::Source{message} if message.starts_with("changed installed source declaration") && message.contains("score"))),
                 "{error:?}"
             );
         } else {

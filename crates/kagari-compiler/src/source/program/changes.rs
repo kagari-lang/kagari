@@ -16,7 +16,7 @@ use crate::source::{
 };
 use kagari_bytecode::patch::Directory;
 use kagari_exec::updates::{CallRequirement, UpdateEvidence};
-use kagari_mir::program::{MirChanges, records::MirProgram, updates::edges::summarize_demands};
+use kagari_mir::program::{MirChanges, records::MirProgram};
 use kagari_sema::program::{exports::TypeExport, update::SourceChanges};
 
 pub(super) fn lower(
@@ -55,8 +55,7 @@ pub(super) fn lower(
             .initializers
             .extend(provenance.initializers.iter().cloned());
     }
-    let sources =
-        update_records::lower(sources, Vec::new(), cancel).map_err(|e| error(e.into()))?;
+    let sources = update_records::lower(sources, [], cancel).map_err(|e| error(e.into()))?;
     for record in &sources.sources {
         requirements
             .observe(record, cancel)
@@ -88,27 +87,6 @@ pub(super) fn lower(
     .map_err(|e| error(e.into()))?;
     let source_manifest = manifest(&anchors, cancel).map_err(|e| error(e.into()))?;
     let mut selections = Vec::new();
-    for plan in &frozen.modules {
-        let module = plan.as_mir();
-        for function in &module.functions {
-            let summary = summarize_demands(
-                &module.identity,
-                function,
-                &module.functions,
-                |i| module.functions[i].instance.named_declaration().is_some(),
-                cancel,
-            )
-            .map_err(|e| error(MirLoweringError::Update(e)))?;
-            selections.extend(summary.calls.into_iter().filter(|call| {
-                matches!(
-                    call,
-                    CallRequirement::Layout(_)
-                        | CallRequirement::Native(_)
-                        | CallRequirement::Construction(_)
-                )
-            }));
-        }
-    }
     for proof in frozen.boxing_proofs {
         cancel
             .check()
@@ -148,7 +126,7 @@ mod tests {
     use crate::{
         source::{
             admission::CheckedCompilation,
-            program::{lower_changes, lower_program_with_demands},
+            program::{lower_changes, lower_program},
             work_metrics,
         },
         tests::common::{bare_compilation, source_free_compact},
@@ -182,7 +160,7 @@ mod tests {
             .unwrap();
         let input = bare_compilation(&old);
         let baseline = input.baseline(&cancel).unwrap();
-        let full = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+        let full = lower_program(&input, &Default::default()).unwrap();
         let stripped = source_free_compact(&full, &cancel);
         let base = Directory::new(&stripped, &cancel).unwrap().unwrap();
 

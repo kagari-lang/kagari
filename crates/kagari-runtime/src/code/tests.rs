@@ -1,7 +1,10 @@
+pub(crate) mod patch;
 pub(crate) mod projection;
+mod range;
 mod re02;
 
-use super::{BodyIndex, ClosureTarget, LinkError, StagedProgram};
+use super::{BodyIndex, ClosureTarget, StagedProgram};
+use crate::compact::patch::Error as PreparationError;
 use crate::vm::{Argument, Fault, RuntimeLimits, Value, Vm, publication::SharedProgram};
 use kagari_base::{
     cancellation::CancellationToken,
@@ -9,12 +12,13 @@ use kagari_base::{
 };
 use kagari_bytecode::{
     artifact::CompactArtifact,
+    patch::{Error as PatchError, Function, Part, Patch},
     program::{
         CompactFunction, CompactModule, CompactProgram, CompactTarget, ConstantOperand, ModuleRef,
         Origin, PcOrigin, TypedConstant,
-        contract::{BodyRole, Export, ExportTarget},
+        contract::{BodyRole, Export, ExportTarget, Row},
     },
-    verify::VerifiedCompactProgram,
+    verify::{Rule, VerifiedCompactProgram, VerifyError},
     wire,
     word::{
         Opcode, Operands, ResultSlot, decode_at, encode,
@@ -24,13 +28,11 @@ use kagari_bytecode::{
 use kagari_compiler::{
     bytecode::compact_emit,
     source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_with_demands,
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_program,
     },
 };
 use kagari_exec::{
     abi::representation::SlotType, exec_types::ConcreteFunctionIdentity, ids::FunctionRef,
-    updates::UpdateError,
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
@@ -118,9 +120,7 @@ pub(crate) fn describe_closure(
         panic!("expected dispatch root");
     };
     let active = root.active_funcs.get_mut(body.index() as usize).unwrap();
-    let super::Storage::Unit(unit) =
-        &mut Arc::get_mut(active.unit.as_mut().unwrap()).unwrap().storage
-    else {
+    let super::Storage::Unit(unit) = &mut Arc::get_mut(&mut active.unit).unwrap().storage else {
         panic!("expected VM unit");
     };
     let target = unit.body_mut(active.body).unwrap();
@@ -218,9 +218,7 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
     let first = StagedProgram::link(verify(initial), &cancel).unwrap();
     let next = calling_product(i32_constant(-19), true);
     let extra = next.functions[1].identity.clone();
-    let second = first
-        .prepare_successor(&cancel, |_| Ok(wire_draft(next)))
-        .unwrap();
+    let second = patch::prepare(&first, &patch::bodies(&first, next), &cancel).unwrap();
 
     let entry = first.image.entry().unwrap();
     assert_eq!(second.image.entry(), Some(entry));
@@ -275,55 +273,80 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
     );
 }
 
+/// For independently edited instruction streams that keep installed operand
+/// identities but reorder their local tables. Supply no defining rows.
+pub(crate) fn with_operands(base: &StagedProgram, draft: CompactProgram) -> Patch {
+    let mut parts = Vec::new();
+    for (owner, module) in draft.modules.iter().enumerate() {
+        assert!(module.statics.is_empty());
+        let mut part = Part::new(module.identity.clone());
+        part.module.structures = module.structures.clone();
+        part.module.enumerations = module.enumerations.clone();
+        part.module.host_fields = module.host_fields.clone();
+        part.import_refs = module
+            .native_imports
+            .iter()
+            .map(|import| import.instance.clone())
+            .collect();
+        part.row_refs = (0..module.vtables.len())
+            .map(|index| {
+                let (_, table) = draft
+                    .dispatch(Row::new(ModuleRef::new(owner), index))
+                    .unwrap();
+                (table.receiver.clone(), Ty::interface(table.view.clone()))
+            })
+            .collect();
+        parts.push(part);
+    }
+    let mut patch = patch::bodies(base, draft);
+    for (part, original) in parts.iter_mut().zip(patch.modules) {
+        part.module.constants = original.module.constants;
+    }
+    patch.modules = parts;
+    patch
+}
+
+pub(crate) fn rejected(base: &StagedProgram, patch: &Patch, rule: Rule, reason: &str) {
+    let error = patch::prepare(base, patch, &CancellationToken::default()).unwrap_err();
+    let PreparationError::Patch(PatchError::Verify(VerifyError::InvalidProduct {
+        rule: actual,
+        reason: message,
+        ..
+    })) = error
+    else {
+        panic!("unexpected failure: {error}")
+    };
+    assert_eq!((actual, message), (rule, reason));
+}
+
 #[test]
-fn staging_requires_a_matching_root_and_exact_base_for_publication() {
+fn staging_requires_the_exact_base_for_publication() {
     let cancel = CancellationToken::default();
     let first = StagedProgram::link(verify(empty_product("first")), &cancel).unwrap();
     let shared = SharedProgram::new(first.clone());
-    let mut winner = None;
-    let stale = shared
-        .prepare(&cancel, |selected| {
-            assert_eq!(selected.image_id(), first.image.image_id());
-            let next = shared
-                .prepare(&cancel, |_| Ok(wire_draft(empty_product("first"))))
-                .unwrap();
-            shared.publish(next.clone()).unwrap();
-            winner = Some(next);
-            // The draft completes after publication changes, but it was built
-            // against `selected`, not its replacement.
-            Ok(wire_draft(empty_product("first")))
-        })
-        .unwrap();
-    let winner = winner.unwrap();
+    let update = Patch::default();
+    let winner = patch::prepare(&first, &update, &cancel).unwrap();
+    shared.publish(winner.clone()).unwrap();
+    // Preparation can finish after the selected publication was superseded.
+    let stale = patch::prepare(&first, &update, &cancel).unwrap();
     assert_eq!(stale.image.epoch(), winner.image.epoch());
     assert_eq!(stale.base_image_id(), Some(first.image.image_id()));
     assert!(matches!(shared.publish(stale), Err(Fault::StaleImage)));
     let separate = StagedProgram::link(verify(empty_product("first")), &cancel).unwrap();
     assert!(matches!(shared.publish(separate), Err(Fault::StaleImage)));
-    assert_eq!(
-        shared
-            .prepare(&cancel, |_| Ok(empty_product("other")))
-            .unwrap_err(),
-        LinkError::DifferentRoot
-    );
-    assert!(matches!(
-        shared.prepare(&cancel, |_| {
-            let mut draft = empty_product("first");
-            draft.modules.clear();
-            Ok(draft)
-        }),
-        Err(LinkError::CandidateVerification(_))
-    ));
+    let foreign = Patch {
+        modules: vec![Part::new(ModuleIdentity::single_file("other"))],
+        ..Patch::default()
+    };
+    rejected(&winner, &foreign, Rule::Link, "unknown patch owner");
     assert!(Arc::ptr_eq(&shared.snapshot(), &winner.image));
-    let third = shared
-        .prepare(&cancel, |_| Ok(wire_draft(empty_product("first"))))
-        .unwrap();
+    let third = patch::prepare(&shared.committed(), &update, &cancel).unwrap();
     assert_eq!(third.base_image_id(), Some(winner.image.image_id()));
     shared.publish(third).unwrap();
 }
 
 #[test]
-fn reload_preserves_slot_shape_and_reports_the_missing_application() {
+fn replacement_preserves_slot_shape_and_omission_retains_the_exact_body() {
     let cancel = CancellationToken::default();
     let initial = calling_product(i32_constant(-7), false);
     let helper = initial.functions[1].identity.clone();
@@ -336,11 +359,11 @@ fn reload_preserves_slot_shape_and_reports_the_missing_application() {
         },
         true,
     );
-    assert_eq!(
-        first
-            .prepare_successor(&cancel, |_| Ok(wire_draft(changed)))
-            .unwrap_err(),
-        LinkError::IncompatibleSignature { slot },
+    rejected(
+        &first,
+        &patch::bodies(&first, changed),
+        Rule::Update,
+        "replacement contract",
     );
     let mut missing = initial;
     missing.functions.pop();
@@ -348,12 +371,12 @@ fn reload_preserves_slot_shape_and_reports_the_missing_application() {
     caller.words.clear();
     caller.debug = Default::default();
     emit(caller, Opcode::ReturnUnit, Operands::None);
-    assert_eq!(
-        first
-            .prepare_successor(&cancel, |_| Ok(wire_draft(missing)))
-            .unwrap_err(),
-        LinkError::RetainedDemand(UpdateError::MissingTarget(helper))
-    );
+    let next = patch::prepare(&first, &patch::bodies(&first, missing), &cancel).unwrap();
+    assert_eq!(next.function_ref(&helper), Some(slot));
+    assert!(ptr::eq(
+        first.image.function(slot).unwrap(),
+        next.image.function(slot).unwrap()
+    ));
 }
 
 const INTERFACES: &str = include_str!("../../tests/fixtures/compact-kernel-interfaces.kgr");
@@ -366,7 +389,7 @@ pub(crate) fn authored(uri: &str, source: &str, cancel: &CancellationToken) -> C
         .unwrap();
     let checked = snapshot.check_program(root, cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
-    let mir = lower_program_with_demands(&input, &MirLoweringOptions::default(), None).unwrap();
+    let mir = lower_program(&input, &MirLoweringOptions::default()).unwrap();
     wire_draft(compact_emit::emit(&mir, cancel).unwrap())
 }
 
@@ -374,8 +397,8 @@ pub(crate) fn authored(uri: &str, source: &str, cancel: &CancellationToken) -> C
 fn named_value_keeps_boxed_arguments_and_results_after_its_constructor_disappears() {
     const SOURCE: &str = include_str!("../../tests/fixtures/compact-named-pairs.kgr");
     let cancel = CancellationToken::default();
-    let compile = |source: &str| authored("compact-named-pairs.kgr", source, &cancel);
-    let program = compile(SOURCE);
+    let uri = "compact-named-pairs.kgr";
+    let program = authored(uri, SOURCE, &cancel);
     let shift = program
         .functions
         .iter()
@@ -407,11 +430,12 @@ fn named_value_keeps_boxed_arguments_and_results_after_its_constructor_disappear
     );
     // Skip one publication. Both successors can see the direct call to
     // shift, but neither takes its address. The old value still can call it.
+    let mut prior = SOURCE.to_owned();
     for delta in [2, 3] {
-        let program = compile(&redirected.replace("n + 1", &format!("n + {delta}")));
+        let changed = redirected.replace("n + 1", &format!("n + {delta}"));
         if delta == 3 {
             let fresh = projection::link_projected(
-                VerifiedCompactProgram::new(program.clone(), &cancel).unwrap(),
+                VerifiedCompactProgram::new(authored(uri, &changed, &cancel), &cancel).unwrap(),
                 &cancel,
             )
             .unwrap();
@@ -422,7 +446,8 @@ fn named_value_keeps_boxed_arguments_and_results_after_its_constructor_disappear
             assert_eq!(body.transport().0.len(), 1);
             assert_eq!(body.native_result(), Some(body.transport().0[0]));
         }
-        let next = shared.prepare(&cancel, |_| Ok(program)).unwrap();
+        let next = patch::edit(&shared.committed(), uri, &prior, &changed, &cancel);
+        prior = changed;
         assert_eq!(next.function_ref(&shift), Some(slot));
         let body = next.image.function(slot).unwrap();
         assert!(body.transport().0.is_empty());
@@ -502,15 +527,11 @@ fn semantic_impl_reordering_does_not_retarget_existing_named_bindings_or_boxes()
         "{prefix}impl Other for Counter{second}impl Read for Counter{}pub fn counter{suffix}",
         first.replace("* 10", "* 100").replace("* 2", "* 3")
     );
-    let candidate = shared
-        .prepare(&cancel, |_| {
-            let next = authored(uri, &reordered, &cancel);
-            // Keys are stable even when lowering visits the impls in reverse order.
-            assert_eq!(method(&next, "Read"), read);
-            assert_eq!(method(&next, "Other"), other);
-            Ok(next)
-        })
-        .unwrap();
+    // Check the independent full producer and the sparse source edit.
+    let next = authored(uri, &reordered, &cancel);
+    assert_eq!(method(&next, "Read"), read);
+    assert_eq!(method(&next, "Other"), other);
+    let candidate = patch::edit(&initial, uri, &source, &reordered, &cancel);
     assert_eq!(
         candidate.image.resolve_named(&bound_read),
         initial.image.resolve_named(&bound_read)
@@ -557,23 +578,52 @@ fn public_methods_preserve_the_receiver_protocol_across_coalesced_impls() {
         .unwrap()
         .identity
         .clone();
+    let mut owner = Part::new(old.modules[0].identity.clone());
+    let mut member = old.modules[0]
+        .exports
+        .iter()
+        .find(|item| item.name == "first")
+        .unwrap()
+        .clone();
+    let ExportTarget::Member {
+        receiver,
+        has_receiver,
+        target,
+        ..
+    } = &mut member.target
+    else {
+        panic!("expected a method")
+    };
+    assert!(*has_receiver);
+    *has_receiver = false;
+    let CompactTarget::Function(id) = target else {
+        panic!("expected a script method")
+    };
+    let first = old.functions[id.index()].identity.clone();
+    *id = FunctionRef::new(0);
+    let receiver = receiver.clone();
+    owner.module.exports.push(member);
     let initial = StagedProgram::link(verify(old), &cancel).unwrap();
-    let associated = source.replace(
-        "first(self) -> i32 { self.value }",
-        "first(c: Counter) -> i32 { c.value }",
+    let change = Patch {
+        modules: vec![owner],
+        functions: vec![Function::Reference(first)],
+        ..Patch::default()
+    };
+    rejected(
+        &initial,
+        &change,
+        Rule::Update,
+        "installed export collision",
+    );
+    let next = patch::prepare(&initial, &Patch::default(), &cancel).unwrap();
+    assert!(
+        next.directory()
+            .unwrap()
+            .exports_member(&receiver, "second", &[])
     );
     assert_eq!(
-        initial
-            .prepare_successor(&cancel, |_| Ok(authored(uri, &associated, &cancel)))
-            .unwrap_err(),
-        LinkError::IncompatibleExports
-    );
-    let changed = format!("{INTERFACES}\n{FIRST}");
-    assert_eq!(
-        initial
-            .prepare_successor(&cancel, |_| Ok(authored(uri, &changed, &cancel)))
-            .unwrap_err(),
-        LinkError::RetainedDemand(UpdateError::MissingTarget(second))
+        next.function_ref(&second).unwrap(),
+        initial.function_ref(&second).unwrap()
     );
 }
 
@@ -583,21 +633,16 @@ fn a_binding_from_a_losing_candidate_cannot_enter_the_winners_new_slot() {
     let initial = StagedProgram::link(verify(empty_product("sibling-bindings")), &cancel).unwrap();
     let shared = Arc::new(SharedProgram::new(initial));
     let prepare = |name| {
-        let mut identity = None;
-        let candidate = shared
-            .prepare(&cancel, |_| {
-                let mut program = empty_product("sibling-bindings");
-                let slot = add_body(&mut program, name, Ty::builtin(BuiltinType::Unit));
-                emit(
-                    &mut program.functions[slot],
-                    Opcode::ReturnUnit,
-                    Operands::None,
-                );
-                identity = Some(program.functions[slot].identity.clone());
-                Ok(wire_draft(program))
-            })
-            .unwrap();
-        let identity = identity.unwrap();
+        let mut program = empty_product("sibling-bindings");
+        let slot = add_body(&mut program, name, Ty::builtin(BuiltinType::Unit));
+        emit(
+            &mut program.functions[slot],
+            Opcode::ReturnUnit,
+            Operands::None,
+        );
+        let identity = program.functions[slot].identity.clone();
+        let base = shared.committed();
+        let candidate = patch::prepare(&base, &patch::bodies(&base, program), &cancel).unwrap();
         let slot = candidate.function_ref(&identity).unwrap();
         let binding = candidate.bind_named(&identity).unwrap();
         (candidate, slot, binding)
@@ -622,7 +667,7 @@ fn a_binding_from_a_losing_candidate_cannot_enter_the_winners_new_slot() {
 }
 
 #[test]
-fn reload_allows_changing_uninstantiated_private_declarations() {
+fn binary_replacement_has_no_obligation_for_uninstantiated_private_declarations() {
     let cancel = CancellationToken::default();
     let uri = "compact-unused-contract.kgr";
     let baseline = format!(
@@ -644,13 +689,15 @@ fn reload_allows_changing_uninstantiated_private_declarations() {
         .replace("struct Dormant<T> { val value: T }", "")
         .replace("value: T", "value: i32")
         .replace("-> T { value }", "-> i32 { value }");
-    initial
-        .prepare_successor(&cancel, |_| Ok(authored(uri, &changed, &cancel)))
-        .unwrap();
+    // Independent input has no source baseline. Only concrete applications
+    // can participate in the installed contract.
+    let update = with_operands(&initial, authored(uri, &changed, &cancel));
+    let next = patch::prepare(&initial, &update, &cancel).unwrap();
+    assert_eq!(next.image.epoch(), initial.image.epoch() + 1);
 }
 
 #[test]
-fn a_compatible_alias_does_not_excuse_losing_a_canonical_namespace() {
+fn cyclic_module_aliases_can_be_added_without_redirecting_a_published_path() {
     let cancel = CancellationToken::default();
     let mut old = empty_product("compact-public-paths");
     old.modules.extend(empty_product("old-namespace").modules);
@@ -674,36 +721,41 @@ fn a_compatible_alias_does_not_excuse_losing_a_canonical_namespace() {
         target: ExportTarget::Module(ModuleRef::new(1)),
     });
     let initial = StagedProgram::link(verify(old.clone()), &cancel).unwrap();
-    // Both cycles expose exactly api::inner::... from the root. Keeping the
-    // old module only as a dependency loses a public query start.
-    old.modules[0].exports[0].target = ExportTarget::Module(ModuleRef::new(2));
-    let mut candidate = wire_draft(old);
-    StagedProgram::link(verify(candidate.clone()), &cancel).unwrap();
-    assert_eq!(
-        initial
-            .prepare_successor(&cancel, |_| Ok(candidate.clone()))
-            .unwrap_err(),
-        LinkError::IncompatibleExports
-    );
-    candidate.modules[0].exports.push(Export {
-        name: "retained".into(),
+    // Both cycles expose inner repeatedly. An existing module path still
+    // identifies one exact namespace.
+    let mut patch = Patch {
+        modules: old
+            .modules
+            .iter()
+            .map(|m| Part::new(m.identity.clone()))
+            .collect(),
+        ..Patch::default()
+    };
+    patch.modules[0].module.exports.push(Export {
+        name: "api".into(),
+        target: ExportTarget::Module(ModuleRef::new(2)),
+    });
+    rejected(&initial, &patch, Rule::Update, "installed export collision");
+    patch.modules[0].module.exports[0].name = "alternate".into();
+    let added = patch::prepare(&initial, &patch, &cancel).unwrap();
+    let directory = added.directory().unwrap();
+    assert!(directory.exports_module(&root, "api"));
+    assert!(directory.exports_module(&root, "alternate"));
+    for module in &old.modules[1..] {
+        assert!(directory.exposed(&module.identity));
+        assert!(directory.exports_module(&module.identity, "inner"));
+    }
+    patch.modules[0].module.exports.clear();
+    patch.modules[2].module.exports.push(Export {
+        name: "inner".into(),
         target: ExportTarget::Module(ModuleRef::new(1)),
     });
-    initial
-        .prepare_successor(&cancel, |_| Ok(wire_draft(candidate.clone())))
-        .unwrap();
-    // Keeping both namespaces does not excuse breaking the original path.
-    candidate.modules[2].exports[0].name = "sibling".into();
-    assert_eq!(
-        initial
-            .prepare_successor(&cancel, |_| Ok(wire_draft(candidate)))
-            .unwrap_err(),
-        LinkError::IncompatibleExports
-    );
+    // A module can expose its own namespace but cannot borrow root's imports.
+    rejected(&added, &patch, Rule::Link, "unavailable or private export");
 }
 
 #[test]
-fn same_contract_export_retarget_preserves_existing_named_binding() {
+fn same_signature_cannot_redirect_an_alias_but_a_new_path_can_use_the_other_body() {
     let cancel = CancellationToken::default();
     let mut draft = empty_product("compact-public-function-alias");
     let i32_ty = Ty::builtin(BuiltinType::I32);
@@ -722,15 +774,27 @@ fn same_contract_export_retarget_preserves_existing_named_binding() {
     });
     let initial = StagedProgram::link(verify(draft.clone()), &cancel).unwrap();
     let retained = initial.bind_named(&old).unwrap();
+    let mut owner = Part::new(draft.modules[0].identity.clone());
+    owner
+        .module
+        .exports
+        .push(draft.modules[0].exports[0].clone());
+    let mut patch = Patch {
+        modules: vec![owner],
+        functions: vec![Function::Reference(new)],
+        ..Patch::default()
+    };
+    rejected(&initial, &patch, Rule::Update, "installed export collision");
+    patch.modules[0].module.exports[0].name = "added".into();
+    let next = patch::prepare(&initial, &patch, &cancel).unwrap();
+    let fresh = next.bind_export("added").unwrap();
+    let alias = next.bind_export("alias").unwrap();
+    assert_eq!(
+        next.image.resolve_named(&alias),
+        next.image.resolve_named(&retained)
+    );
     let shared = Arc::new(SharedProgram::new(initial));
     let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
-    let next = shared
-        .prepare(&cancel, |_| {
-            draft.modules[0].exports[0].target = ExportTarget::Function(FunctionRef::new(1));
-            Ok(wire_draft(draft))
-        })
-        .unwrap();
-    let fresh = next.bind_named(&new).unwrap();
     shared.publish(next).unwrap();
     assert!(matches!(
         actor.run_named(&retained, &[], &cancel).unwrap(),
@@ -743,37 +807,19 @@ fn same_contract_export_retarget_preserves_existing_named_binding() {
 }
 
 #[test]
-fn module_loss_fails_but_unused_sibling_locals_do_not_freeze_reload() {
+fn unused_sibling_locals_can_become_active_then_change_independently() {
     let cancel = CancellationToken::default();
-    let mut graph = empty_product("compact-reload-graph");
-    graph
-        .modules
-        .extend(empty_product("compact-reload-dependency").modules);
-    graph.modules[0].dependencies.push(ModuleRef::new(1));
-    graph.modules[1].identity = graph.modules[0].identity.child("dep").unwrap();
-    let lost = graph.modules[1].identity.clone();
-    let linked = StagedProgram::link(verify(graph), &cancel).unwrap();
-    assert_eq!(
-        linked
-            .prepare_successor(&cancel, |_| Ok(empty_product("compact-reload-graph")))
-            .unwrap_err(),
-        LinkError::MissingModule(lost)
-    );
-
     let uri = "compact-kernel-ambiguous-reload.kgr";
     let source = include_str!("../../tests/fixtures/compact-kernel-ambiguous-reload.kgr");
     let draft = authored(uri, source, &cancel);
     let linked = StagedProgram::link(verify(draft), &cancel).unwrap();
     let used = source.replace("10", "local()").replace("20", "local()");
-    let active = linked
-        .prepare_successor(&cancel, |_| Ok(authored(uri, &used, &cancel)))
-        .unwrap();
+    let active = patch::edit(&linked, uri, source, &used, &cancel);
     let replacement = used
         .replace("flag", "enabled")
         .replace("            2", "            3");
-    let changed_body = active
-        .prepare_successor(&cancel, |_| Ok(authored(uri, &replacement, &cancel)))
-        .unwrap();
+    let update = patch::bodies(&active, authored(uri, &replacement, &cancel));
+    let changed_body = patch::prepare(&active, &update, &cancel).unwrap();
     let choose = linked.bind_export("choose").unwrap();
     for (stage, yes, no) in [(&linked, 10, 20), (&active, 1, 2), (&changed_body, 1, 3)] {
         let mut vm = Vm::dedicated(stage.image.clone(), RuntimeLimits::default());
@@ -786,9 +832,12 @@ fn module_loss_fails_but_unused_sibling_locals_do_not_freeze_reload() {
     let changed = source
         .replace("flag", "enabled")
         .replace("local()", "nested()");
-    linked
-        .prepare_successor(&cancel, |_| Ok(authored(uri, &changed, &cancel)))
-        .unwrap();
+    let update = patch::bodies(&linked, authored(uri, &changed, &cancel));
+    let renamed = patch::prepare(&linked, &update, &cancel).unwrap();
+    assert_eq!(
+        renamed.image.resolve_named(&choose),
+        linked.image.resolve_named(&choose)
+    );
 }
 
 #[test]
@@ -805,13 +854,17 @@ fn reassigning_a_modules_realization_package_fails_publication() {
     old.modules[0].dependencies.push(ModuleRef::new(1));
     old.modules.push(bound);
     let initial = StagedProgram::link(verify(old.clone()), &cancel).unwrap();
-    let mut moved = old.clone();
-    moved.modules[1].realization_of = Some(PackageId::new("moved"));
-    assert_eq!(
-        initial
-            .prepare_successor(&cancel, |_| Ok(moved))
-            .unwrap_err(),
-        LinkError::MissingModule(old.modules[1].identity.clone())
+    let mut moved = Part::new(old.modules[1].identity.clone());
+    moved.module.realization_of = Some(PackageId::new("moved"));
+    let patch = Patch {
+        modules: vec![moved],
+        ..Patch::default()
+    };
+    rejected(
+        &initial,
+        &patch,
+        Rule::Link,
+        "patch owner or dependency change",
     );
 }
 
@@ -837,8 +890,29 @@ fn a_published_view_preserves_slot_keys_before_its_first_table() {
     let changed = source.replace("snapshot", "different");
     let candidate = compile(&changed);
     StagedProgram::link(verify(candidate.clone()), &cancel).unwrap();
+    let owner = &candidate.modules[candidate.root.index()];
+    let mut part = Part::new(owner.identity.clone());
+    let changed = owner
+        .interfaces
+        .iter()
+        .find(|view| view.interface.declaration.name() == Some("Read"))
+        .unwrap();
     assert!(
-        matches!(linked.prepare_successor(&cancel, |_| Ok(candidate)), Err(LinkError::IncompatibleDeclaration(id)) if id.name() == Some("Read"))
+        changed
+            .methods
+            .iter()
+            .any(|method| method.symbol == "different")
+    );
+    part.module.interfaces.push(changed.clone());
+    let patch = Patch {
+        modules: vec![part],
+        ..Patch::default()
+    };
+    rejected(
+        &linked,
+        &patch,
+        Rule::Update,
+        "installed view or new interface",
     );
 }
 

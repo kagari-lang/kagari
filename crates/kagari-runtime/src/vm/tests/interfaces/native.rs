@@ -12,7 +12,7 @@ use kagari_bytecode::{
 };
 use kagari_compiler::{
     bytecode::compact_emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
@@ -32,7 +32,10 @@ use kagari_types::{
 };
 
 use crate::{
-    code::{Bindings, LinkError, StagedProgram, tests::projection::ProjectionOnly},
+    code::{
+        Bindings, LinkError, StagedProgram,
+        tests::{patch, projection::ProjectionOnly, with_operands},
+    },
     compact::jit::JitPreparationConfig,
     heap::{
         GcHeap,
@@ -50,7 +53,7 @@ use crate::{
         interfaces::{InterfaceDispatch, InterfaceMode},
         native::NativeCtx,
         roots::RootSite,
-        tests::{assert_idle, function, wire_draft},
+        tests::{assert_idle, function},
     },
 };
 
@@ -316,7 +319,7 @@ fn compile(source: &str, cancel: &CancellationToken) -> CompactProgram {
         cancel,
     )
     .unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     let draft = compact_emit::emit(&mir, cancel).unwrap();
     wire::decode(&wire::encode(&draft, cancel).unwrap(), cancel).unwrap()
 }
@@ -621,31 +624,18 @@ fn native_vtable_keeps_dual_bank_arguments_live_through_reentry_gc_and_reload() 
     assert!(collected);
     assert_idle(&scratch);
 
-    let candidate = shared
-        .prepare(&cancel, |_| {
-            let mut draft = compile(&SOURCE.replace("value * 2", "value * 5"), &cancel);
-            let module = &mut draft.modules[draft.root.index()];
-            assert_eq!(import_index(module, "score"), score);
-            let alternate = import_index(module, "alternate");
-            // Both imports are vtable-only; move them without changing any call operands.
-            module
-                .native_imports
-                .swap(usize::from(score), usize::from(alternate));
-            let CompactVTable::Definition(table) = &mut module.vtables[0] else {
-                unreachable!()
-            };
-            for target in &mut table.targets {
-                if let CompactTarget::Native(row) = target {
-                    if row.index == u32::from(score) {
-                        row.index = alternate.into();
-                    } else if row.index == u32::from(alternate) {
-                        row.index = score.into();
-                    }
-                }
-            }
-            Ok(wire_draft(draft))
-        })
-        .unwrap();
+    let draft = compile(&SOURCE.replace("value * 2", "value * 5"), &cancel);
+    let module = &draft.modules[draft.root.index()];
+    assert_eq!(import_index(module, "score"), score);
+    let alternate = import_index(module, "alternate");
+    // Both are vtable-only. The patch refers to the installed dispatch
+    // row, whose exact selection is independent of local import order.
+    let root = draft.root.index();
+    let mut patch = with_operands(&staged, draft);
+    patch.modules[root]
+        .import_refs
+        .swap(usize::from(score), usize::from(alternate));
+    let candidate = patch::prepare(&staged, &patch, &cancel).unwrap();
     shared.publish(candidate).unwrap();
     assert!(matches!(
         vm.run_named(&invoke, &args(2), &cancel).unwrap(),

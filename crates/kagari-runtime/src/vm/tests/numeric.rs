@@ -2,7 +2,7 @@ use super::{
     Argument, CallFrame, CancellationToken, CheckedCompilation, Execution, Fault, GcHeap,
     MirLoweringOptions, Opcode, Origin, RuntimeLimits, Scratch, SemanticDb, SourceFile,
     SourceSnapshot, StagedProgram, StaticCells, Value, VerifiedCompactProgram, Vm, assert_idle,
-    compact_emit, function, lower_program_with_demands, wire,
+    compact_emit, function, lower_program, wire,
 };
 use kagari_core_source::include_foundation;
 use kagari_mir::passes::OptLevel;
@@ -36,7 +36,7 @@ fn compile(level: OptLevel, cancel: &CancellationToken) -> VerifiedCompactProgra
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
     let mut options = MirLoweringOptions::default();
     options.optimization.level = level;
-    let mir = lower_program_with_demands(&input, &options, None).unwrap();
+    let mir = lower_program(&input, &options).unwrap();
     let product = compact_emit::emit_with_level(&mir, level, cancel).unwrap();
     let bytes = wire::encode(&product, cancel).unwrap();
     VerifiedCompactProgram::new(wire::decode(&bytes, cancel).unwrap(), cancel).unwrap()

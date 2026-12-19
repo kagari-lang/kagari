@@ -105,10 +105,17 @@ pub(super) fn resolve(
                 }
                 _ => false,
             };
-            Rule::Link.require(
-                new || authority.relationship(patch, row),
-                "unauthorized receiver relationship",
-            )?;
+            // P4: only an independently approved relationship establishes
+            // an existing trait absent from the closed directory. Each
+            // parent has its own defining row under L1–L4.
+            if !new || base.installed.view(&def.view).is_none() {
+                let approved = authority.relationship(patch, row);
+                Rule::Link.require(new || approved, "unauthorized receiver relationship")?;
+                if approved {
+                    facts.approved_views.try_reserve(1).map_err(|_| CAPACITY)?;
+                    facts.approved_views.insert(def.view.clone());
+                }
+            }
         }
         for import in &module.native_imports {
             if let Some(row) = import.result_adapter {

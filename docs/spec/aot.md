@@ -85,9 +85,9 @@ an entry requirement.
   scheduler entry and bytecode-only successor preparation are rejected.
   Internal callees may still interpret.
 - `AotPolicy::AllowFallback` accepts named exports without `main`. A Reloadable
-  installation then permits a compatible bytecode-only successor.
-  Current calls then select the successor,
-  not code from the old DLL. Already admitted frames and retained closures
+  installation then permits a compatible bytecode patch.
+  Replaced bodies use the new implementation. Unchanged bodies retain
+  the mounted execution route. Already admitted frames and retained closures
   keep their exact leases. Their ordinary inner calls still select the current
   implementation under the [reload contract](module-activation.md#live-installations-and-call-selection).
 
@@ -184,7 +184,8 @@ inspects its normal/build graph and removes the original scripts after
 publication. With build tools removed from its environment, the host checks
 two actual Cranelift frames for the wide call and one LLVM frame for the
 Static entry. Both return 42 with zero interpreter or JIT frames. The Static
-installation must reject an update using the original bytecode. The script
+installation must report no patch predecessor and reject an update
+before reading its input. The script
 also compares overflow diagnostics from both producers with the interpreter.
 
 The [loader tests](../../crates/kagari/src/aot/compact/tests.rs) check

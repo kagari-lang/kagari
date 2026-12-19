@@ -1,5 +1,5 @@
 use super::{checked, compilation, insert, stripped};
-use crate::source::program::lower_program_with_demands;
+use crate::source::program::lower_program;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{CompactTarget, CompactVTable, contract::BodyRole},
@@ -28,7 +28,7 @@ fn concrete_composed_tuple_hash_executes_through_verified_boxes() {
         ),
     );
     let source = checked(&db, root);
-    let mir = lower_program_with_demands(&compilation(&source), &Default::default(), None).unwrap();
+    let mir = lower_program(&compilation(&source), &Default::default()).unwrap();
     let verified = stripped(&mir, &cancel);
     let program = verified.program();
     let has_opcode = |opcode| {
@@ -112,7 +112,7 @@ fn boxed_tuple_hash_uses_the_selected_core_enum_variant() {
         include_str!("../../../tests/fixtures/language_foundation/tuple-core-enum-hash.kgr"),
     );
     let source = checked(&db, root);
-    let mir = lower_program_with_demands(&compilation(&source), &Default::default(), None).unwrap();
+    let mir = lower_program(&compilation(&source), &Default::default()).unwrap();
     let result = portable::installation(Default::default(), &cancel)
         .unwrap()
         .into_engine()

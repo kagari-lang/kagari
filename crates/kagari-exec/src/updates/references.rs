@@ -5,8 +5,8 @@ use crate::exec_types::named::correspondence::normalization::{
 use crate::native_import::callables::NativeCallableApplication;
 use crate::updates::{
     BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
-    CanonicalOperand, CurrentTarget, DemandEnvelope, DemandRequests, InitializerCode,
-    NativeWitness, SourceRecord, StaticInitializer, UpdateEvidence,
+    CanonicalOperand, CurrentTarget, InitializerCode, NativeWitness, SourceRecord,
+    StaticInitializer, UpdateEvidence,
 };
 use crate::{
     call_contracts::{
@@ -54,7 +54,6 @@ macro_rules! delegate {
 
 delegate!(
     SourceManifest,
-    DemandRequests,
     Ty,
     Signature,
     ConcreteFunctionIdentity,
@@ -72,7 +71,6 @@ delegate!(
     CanonicalInstruction,
     StaticInitializer,
     CurrentTarget,
-    DemandEnvelope,
     BodyClassification,
     CanonicalOperand,
     CallRequirement
@@ -220,8 +218,6 @@ record!(BodyRequirement { origin, calls; });
 record!(CanonicalInstruction { operands; opcode, payload });
 record!(StaticInitializer { declaration; });
 record!(CurrentTarget { application, body; module, function });
-record!(DemandEnvelope { requirements; });
-record!(DemandRequests { functions, native_witnesses, constructions, layouts; });
 
 impl DefinitionReferences for NativeWitness {
     fn visit_definition_ids(

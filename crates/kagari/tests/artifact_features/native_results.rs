@@ -2,6 +2,7 @@
 
 #[path = "native_results/members.rs"]
 mod members;
+use crate::patch::replacement;
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
 use kagari::engine::with_jit;
 use kagari::{
@@ -523,7 +524,13 @@ fn concrete_native_results_construct_declared_interfaces(
     let cancel = CancellationToken::default();
     let provider = evidence();
     let product = product(source, &provider, &cancel);
-    let successor = product.program().clone();
+    let index = product
+        .program()
+        .functions
+        .iter()
+        .position(|body| body.identity.declaration.name() == Some("run"))
+        .unwrap();
+    let (patch, owners) = replacement(product.program(), index, &cancel);
     for &(callable, storage) in adapters {
         assert_result_adapter(&product, &provider, callable, storage);
     }
@@ -539,7 +546,13 @@ fn concrete_native_results_construct_declared_interfaces(
     }
     let mut other = program.runtime(Default::default());
     assert_eq!(other.call_with_cancel(run, (), &cancel).unwrap(), 42);
-    let update = program.prepare_update(successor, &cancel).unwrap();
+    let bytes = patch
+        .encode(program.patch_predecessor().unwrap(), &cancel)
+        .unwrap();
+    let update = program
+        .patch_base()
+        .prepare_bytes(&bytes, &owners, &cancel)
+        .unwrap();
     program.publish(update).unwrap();
     assert_eq!(actor.call_with_cancel(run, (), &cancel).unwrap(), 42);
     assert_eq!(other.call_with_cancel(run, (), &cancel).unwrap(), 42);

@@ -3,7 +3,9 @@ use crate::{
     artifact::CompactArtifact,
     program::{
         CompactVTable, DebugLocal, FuncDebugInfo, Origin, PcOrigin,
-        contract::{BodyRole, Export, ExportTarget, Native, Static, Table, View, nominal},
+        contract::{
+            BodyRole, Export, ExportTarget, Layout, Native, Shape, Static, Table, View, nominal,
+        },
         sections::{Document, Reload},
     },
     verify::{Record, Site},
@@ -14,11 +16,12 @@ use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     jit::{CallSite, CallTarget, ConstructorKind, JitInstruction},
+    layout::StructLayout,
     roots::Point,
     statics::StaticContract,
 };
 use kagari_types::{scalar::BuiltinType, ty::TyKind};
-use std::assert_matches;
+use std::{assert_matches, slice};
 
 struct Script(bool);
 
@@ -56,6 +59,59 @@ fn change(body: CompactFunction) -> Patch {
         functions: vec![Function::Replace(body)],
         ..Patch::default()
     }
+}
+
+#[test]
+fn structural_layout_vector_changes_eligibility_and_publication_identity_only() {
+    let cancel = CancellationToken::default();
+    let (empty, body) = installation(&cancel);
+    let mut file = standalone();
+    file.splice(0x58..=0x58, [1, 3, 3, 0, 1, 2]);
+    file.splice(0x3f..0x3f, [0x0f, 0]);
+    file[0x3a] = 3;
+    for (offset, value) in [(4, 157u32), (0x19, 67), (0x23, 53), (0x27, 0x8000_0035)] {
+        file[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let artifact = CompactArtifact::from_bytes(&file, &cancel).unwrap();
+    let base = Directory::new(artifact.program(), &cancel)
+        .unwrap()
+        .unwrap();
+    let array = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
+    let reload = artifact.program().program().reload.as_ref().unwrap();
+    assert_eq!(reload.extra_layouts, slice::from_ref(&array));
+    assert_ne!(base.predecessor(), empty.predecessor());
+    // This raw vector already uses P2 order. Hash the prefix, expanded
+    // manifest and expanded pool directly, independent of the writer.
+    let canonical = [&file[0x1d..0x23], &file[0x2b..0x60], &file[0x88..]].concat();
+    assert_eq!(
+        base.predecessor(),
+        blake3::derive_key("kagari compact publication base", &canonical)
+    );
+
+    file[0x5f] = 3;
+    let bad = CompactArtifact::from_bytes(&file, &cancel).unwrap();
+    assert_eq!(
+        artifact.executable_fingerprint(),
+        bad.executable_fingerprint()
+    );
+    assert!(Directory::new(bad.program(), &cancel).unwrap().is_none());
+
+    let mut patch = change(body);
+    patch.extra_layouts.push(array);
+    let bytes = patch.encode(base.predecessor(), &cancel).unwrap();
+    base.verify_bytes(&bytes, &Script(true), false, &cancel)
+        .unwrap();
+    let owner = DefinitionId::root(patch.modules[0].module.identity.clone()).unwrap();
+    let missing = owner.child(DefinitionKind::Struct, "Absent", 0).unwrap();
+    patch.extra_layouts[0] = Ty::array(Box::new(Ty::structure(nominal(&missing, &[]))));
+    let bytes = patch.encode(base.predecessor(), &cancel).unwrap();
+    assert_matches!(
+        base.verify_bytes(&bytes, &Script(true), false, &cancel),
+        Err(Error::Verify(VerifyError::InvalidProduct {
+            rule: Rule::Type,
+            ..
+        }))
+    );
 }
 
 #[test]
@@ -166,6 +222,140 @@ fn noncallable_keys_cannot_encode_as_an_ordinary_function_with_a_literal_name() 
             reason: "duplicate or invalid concrete body key",
             ..
         })
+    );
+}
+
+struct Selected(Table);
+
+impl Authority for Selected {
+    fn writable(&self, _: &ModuleIdentity) -> bool {
+        true
+    }
+
+    fn relationship(&self, patch: &Patch, row: Row) -> bool {
+        row == Row::new(ModuleRef::new(0), 0)
+            && patch.modules[0].module.vtables[0].definition() == Some(&self.0)
+    }
+
+    fn lexical(&self, _: &Patch, _: Row, _: &[FunctionRef]) -> bool {
+        false
+    }
+}
+
+#[test]
+fn approved_first_view_checks_its_substitution_without_granting_a_module_edge() {
+    let cancel = CancellationToken::default();
+    let mut program = wire::decode(&standalone(), &cancel).unwrap();
+    program.reload = Some(Reload::default());
+    let mut api = Part::new(ModuleIdentity::single_file("api"));
+    let mut script = Part::new(program.modules[0].identity.clone());
+    program.modules[0].dependencies.push(ModuleRef::new(1));
+    program.modules.push(api.module.clone());
+    let initial = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    let directory = Directory::new(&initial, &cancel).unwrap().unwrap();
+
+    let cell = Layout {
+        access: Visibility::Public,
+        shape: Shape::Structure(StructLayout {
+            declaration: DefinitionId::root(script.module.identity.clone())
+                .unwrap()
+                .child(DefinitionKind::Struct, "Cell", 0)
+                .unwrap(),
+            arguments: vec![],
+            fields: vec![],
+        }),
+    };
+    let read = DefinitionId::root(api.module.identity.clone())
+        .unwrap()
+        .child(DefinitionKind::Trait, "Read", 0)
+        .unwrap();
+    let view = View {
+        interface: nominal(&read, &[cell.ty()]),
+        access: Visibility::Public,
+        parents: vec![],
+        methods: vec![],
+    };
+    let table = Table {
+        view: view.interface.clone(),
+        access: Visibility::Public,
+        receiver: cell.ty(),
+        targets: vec![],
+        parents: vec![],
+    };
+    script
+        .module
+        .vtables
+        .push(CompactVTable::Definition(table.clone()));
+    script.module.layouts.push(cell.clone());
+    api.module.interfaces.push(view.clone());
+    let mut patch = Patch {
+        modules: vec![script, api],
+        ..Patch::default()
+    };
+    let bytes = patch.encode(directory.predecessor(), &cancel).unwrap();
+    assert_matches!(
+        directory.verify_bytes(&bytes, &Script(true), false, &cancel),
+        Err(Error::Verify(VerifyError::InvalidProduct {
+            rule: Rule::Update,
+            reason: "installed view or new interface",
+            ..
+        }))
+    );
+    let approved = Selected(table);
+    let linked = directory
+        .verify(patch.clone(), &approved, false, &cancel)
+        .unwrap();
+    assert_eq!(
+        linked.bodies.program().modules[1].interfaces,
+        slice::from_ref(&view)
+    );
+
+    let mut other = view;
+    other.interface.arguments[0] = Ty::builtin(BuiltinType::I32);
+    patch.modules[1].module.interfaces.push(other);
+    assert_matches!(
+        directory.verify(patch.clone(), &approved, false, &cancel),
+        Err(Error::Verify(VerifyError::InvalidProduct {
+            rule: Rule::Update,
+            reason: "installed view or new interface",
+            ..
+        }))
+    );
+    patch.modules[1].module.interfaces.pop();
+    // Neither an ordinary type operand nor a new Native import can use
+    // the substitution as authorization for an otherwise absent edge.
+    let body = &initial.program().functions[0];
+    let mut instance = body.identity.clone();
+    instance.declaration = DefinitionId::root(instance.module().clone())
+        .unwrap()
+        .child(DefinitionKind::Function, "external", 0)
+        .unwrap();
+    patch.modules[1].module.native_imports.push(Native {
+        instance,
+        access: Visibility::Public,
+        signature: body.signature.clone(),
+        receiver_access: None,
+        callbacks: vec![],
+        result_adapter: None,
+    });
+    let bytes = patch.encode(directory.predecessor(), &cancel).unwrap();
+    assert_matches!(
+        directory.verify_bytes(&bytes, &approved, false, &cancel),
+        Err(Error::Verify(VerifyError::InvalidProduct {
+            rule: Rule::Link,
+            reason: "Native binding owner or access",
+            ..
+        }))
+    );
+    patch.modules[1].module.native_imports.clear();
+    patch.modules[1].module.structures.push(cell.ty());
+    assert_matches!(
+        directory.verify(patch, &approved, false, &cancel),
+        Err(Error::Verify(VerifyError::InvalidProduct {
+            rule: Rule::Type,
+            reason: "undeclared type dependency",
+            ..
+        }))
     );
 }
 
@@ -321,7 +511,7 @@ fn extending_a_local_grant_preserves_the_owner_and_isolates_other_branches() {
             direct: vec![42],
             bindings: vec![],
         }],
-        demands: vec![],
+        extra_layouts: vec![],
     });
     let module = &mut program.modules[0];
     let root = DefinitionId::root(module.identity.clone()).unwrap();

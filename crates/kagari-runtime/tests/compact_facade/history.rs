@@ -7,11 +7,11 @@ use kagari_bytecode::{
     program::{CompactProgram, ConstantOperand},
     verify::VerifiedCompactProgram,
 };
-use kagari_exec::{declarations::native::BufferMethod, updates::UpdateError};
+use kagari_exec::declarations::native::BufferMethod;
 use kagari_runtime::{
     compact::{
-        ArrayRoot, BindError, CompactProviders, ConversionLimits, DtoRoot, IndexedRoot, LinkError,
-        Program, ReflectionAccessError, Runtime, RuntimeLimits, StringRoot, StructBindError,
+        ArrayRoot, BindError, CompactProviders, ConversionLimits, DtoRoot, IndexedRoot, Program,
+        ReflectionAccessError, Runtime, RuntimeLimits, StringRoot, StructBindError,
         StructFieldBindError,
     },
     error::RuntimeErrorKind,
@@ -19,7 +19,8 @@ use kagari_runtime::{
 use kagari_source::source::SourceFile;
 use kagari_types::{language::binding::option, scalar::BuiltinType, ty::Ty};
 
-use crate::compact_fixture::{compile_fixture, compile_fixture_with_demands, stripped_product};
+use super::reload::change;
+use crate::compact_fixture::{compile_fixture, stripped_product};
 
 const HISTORY: &str = include_str!("../fixtures/providers/history.kgr");
 const SAVE: &str = include_str!("../fixtures/providers/buffer-save.kgr");
@@ -61,7 +62,13 @@ fn script_history_runs_from_source_and_standalone_bytecode() {
     let next = HISTORY
         .replace("value * 2", "value * 3")
         .replace("adjust(value + offset) + 1", "adjust(value + offset) + 10");
-    let update = shared.prepare_update(compile(&next), &cancel).unwrap();
+    let update = change(
+        &shared,
+        SourceFile::new("history.kgr", HISTORY),
+        SourceFile::new("history.kgr", next),
+        &cancel,
+        |_| {},
+    );
     shared.publish(update).unwrap();
     actor.call_with_cancel(capture, (5,), &cancel).unwrap();
     collect_under_quota(&mut actor, &cancel);
@@ -173,33 +180,36 @@ fn buffer_edges_survive_a_publication_without_current_string_operations() {
     let interim = compile_fixture(file(INTERIM), None, &[], &cancel);
     assert!(buffer_methods(&interim, &string).next().is_none());
     assert!(buffer_methods(&interim, &flag).next().is_none());
-    let Err(error) = shared.prepare_update(interim, &cancel) else {
-        panic!("the static type alone cannot satisfy a retained Buffer<String> call");
-    };
-    assert!(
-        matches!(&error, LinkError::RetainedDemand(UpdateError::MissingNative(instance))
-        if instance.declaration.module().path_eq(&["buffer"])
-            && instance.arguments == slice::from_ref(&string)),
-        "{error:?}"
-    );
-
-    let prepare = |text| {
-        shared.prepare_update_with::<LinkError>(&cancel, |demands| {
-            let draft = compile_fixture_with_demands(file(text), None, &[], Some(demands), &cancel);
-            assert!(!contains_old_literal(&draft));
-            // The old provider witnesses remain installed even in B.
-            // C introduces the first reader for the flags saved in A.
-            assert!(buffer_methods(&draft, &string).any(|op| op == BufferMethod::Read));
-            assert!(buffer_methods(&draft, &flag).any(|op| op == BufferMethod::Write));
-            assert_eq!(
-                buffer_methods(&draft, &flag).any(|op| op == BufferMethod::Read),
-                text == RESTORE
-            );
-            Ok(stripped_product(draft, &cancel))
+    let prepare = |before, text| {
+        change(&shared, file(before), file(text), &cancel, |patch| {
+            let mut saw_read = false;
+            let mut saw_release = false;
+            for part in &patch.modules {
+                assert!(!part.module.constants.iter().any(|constant| {
+                    matches!(&constant.value, ConstantOperand::Str(text) if text.as_ref() == OLD_LITERAL)
+                }));
+                // A already installed the String reader and both writers.
+                // C adds release for Strings and the reader for saved flags.
+                for import in &part.module.native_imports {
+                    let instance = &import.instance;
+                    if let Some(method) = BufferMethod::for_id(&instance.declaration) {
+                        if instance.arguments == slice::from_ref(&string) {
+                            assert_eq!(method, BufferMethod::Release);
+                            saw_release = true;
+                        }
+                        if instance.arguments == slice::from_ref(&flag) {
+                            assert_eq!(method, BufferMethod::Read);
+                            saw_read = true;
+                        }
+                    }
+                }
+            }
+            assert_eq!(saw_read, text == RESTORE);
+            assert_eq!(saw_release, text == RESTORE);
         })
     };
-    let next = prepare(INTERIM).unwrap();
-    let stale = prepare(RESTORE).unwrap();
+    let next = prepare(SAVE, INTERIM);
+    let stale = prepare(SAVE, RESTORE);
     shared.publish(next).unwrap();
     assert_eq!(
         shared.publish(stale).unwrap_err().kind(),
@@ -207,7 +217,7 @@ fn buffer_edges_survive_a_publication_without_current_string_operations() {
     );
     assert_step(&mut actor, "B: 90");
     collect_under_quota(&mut actor, &cancel);
-    shared.publish(prepare(RESTORE).unwrap()).unwrap();
+    shared.publish(prepare(INTERIM, RESTORE)).unwrap();
     assert_step(
         &mut actor,
         "C: highest|replacement|Alice from A 🦀|old=replacement|flags=true",

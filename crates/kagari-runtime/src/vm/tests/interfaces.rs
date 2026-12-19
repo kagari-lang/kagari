@@ -1,4 +1,4 @@
-use crate::code::tests::projection::link_projected;
+use crate::code::tests::{patch, projection::link_projected, rejected, with_operands};
 use std::assert_matches;
 mod native;
 mod native_impl;
@@ -7,15 +7,15 @@ use std::sync::Arc;
 
 use crate::heap::InterfaceReceiver;
 use kagari_bytecode::{
+    patch::{Part, Patch},
     program::{CompactTarget, CompactVTable, Origin},
-    verify::{VerifiedCompactProgram, VerifyError},
+    verify::{Rule, VerifiedCompactProgram, VerifyError},
     word::{decode_at, encode},
 };
-use kagari_exec::updates::UpdateError;
 use kagari_types::{scalar::BuiltinType, ty::TyKind, visibility::Visibility};
 
 use super::{
-    Argument, CancellationToken, CompactProgram, Fault, LinkError, Opcode, Operands, RuntimeLimits,
+    Argument, CancellationToken, CompactProgram, Fault, Opcode, Operands, RuntimeLimits,
     SharedProgram, StagedProgram, TypedRoot, Value, Vm, compile_as, compile_draft, function,
     wire_draft,
 };
@@ -115,28 +115,30 @@ fn inherited_defaults_keep_current_impl_selection_and_the_authored_source() {
         Value::Scalar(40)
     ));
 
-    let override_default = shared.prepare(&cancel, |_| {
-        Ok(compile_draft(
-            DEFAULTS_URI,
-            &DEFAULTS.replace(
-                "impl Child for Counter {}",
-                "impl Child for Counter { fn total(self, amount: i32) -> i32 { amount } }",
-            ),
-            &cancel,
-        ))
-    });
     // Replacing an inherited body at the same placement preserves the slot.
-    override_default.unwrap();
+    let base = shared.committed();
+    let draft = compile_draft(
+        DEFAULTS_URI,
+        &DEFAULTS.replace(
+            "impl Child for Counter {}",
+            "impl Child for Counter { fn total(self, amount: i32) -> i32 { amount } }",
+        ),
+        &cancel,
+    );
+    let overridden = patch::prepare(&base, &with_operands(&base, draft), &cancel).unwrap();
+    let mut sibling = Vm::dedicated(overridden.image.clone(), RuntimeLimits::default());
+    assert!(matches!(
+        sibling.run_named(&direct, &direct_args, &cancel),
+        Ok(Value::Scalar(5))
+    ));
 
-    let current = shared
-        .prepare(&cancel, |_| {
-            Ok(compile_draft(
-                DEFAULTS_URI,
-                &DEFAULTS.replace("self.read() * 10", "self.read() * 100"),
-                &cancel,
-            ))
-        })
-        .unwrap();
+    let current = patch::edit(
+        &shared.committed(),
+        DEFAULTS_URI,
+        DEFAULTS,
+        &DEFAULTS.replace("self.read() * 10", "self.read() * 100"),
+        &cancel,
+    );
     shared.publish(current).unwrap();
     assert!(matches!(
         vm.run_named(&direct, &direct_args, &cancel).unwrap(),
@@ -297,15 +299,13 @@ fn bounded_generic_boxes_require_the_exact_specialization() {
             .unwrap(),
         Value::Scalar(15)
     ));
-    let current = shared
-        .prepare(&cancel, |_| {
-            Ok(compile_draft(
-                GENERIC_URI,
-                &GENERIC.replace("self.payload * 2", "self.payload * 3"),
-                &cancel,
-            ))
-        })
-        .unwrap();
+    let current = patch::edit(
+        &shared.committed(),
+        GENERIC_URI,
+        GENERIC,
+        &GENERIC.replace("self.payload * 2", "self.payload * 3"),
+        &cancel,
+    );
     shared.publish(current).unwrap();
     assert!(matches!(
         vm.run_named(&route, &[Argument::Scalar(1)], &cancel)
@@ -411,32 +411,37 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
         Value::Scalar(52)
     ));
 
-    let incompatible = shared.prepare(&cancel, |_| {
-        let source = SOURCE.replace("snapshot", "inspect");
-        Ok(compile_draft(URI, &source, &cancel))
-    });
-    let Err(error) = incompatible else {
-        panic!("replaced second method was accepted");
+    let candidate = compile_draft(URI, &SOURCE.replace("snapshot", "inspect"), &cancel);
+    let owner = &candidate.modules[candidate.root.index()];
+    let mut part = Part::new(owner.identity.clone());
+    let view = owner
+        .interfaces
+        .iter()
+        .find(|view| view.interface.declaration.name() == Some("Read"))
+        .unwrap();
+    assert!(view.methods.iter().any(|method| method.symbol == "inspect"));
+    part.module.interfaces.push(view.clone());
+    let incompatible = Patch {
+        modules: vec![part],
+        ..Patch::default()
     };
-    assert!(
-        matches!(&error, LinkError::RetainedDemand(UpdateError::MissingTarget(id)) if id.declaration.name() == Some("snapshot")),
-        "{error:?}"
+    rejected(
+        &before,
+        &incompatible,
+        Rule::Update,
+        "installed view or new interface",
     );
 
-    let current = shared
-        .prepare(&cancel, |_| {
-            let draft = compile_draft(
-                URI,
-                &SOURCE
-                    .replace("self.value * 10", "self.value * 100")
-                    .replace("self.value * 2", "self.value * 3"),
-                &cancel,
-            );
-            let draft = reverse_wire_tables(draft);
-            assert_ne!(draft.modules[0].vtables[0], original_wire_zero);
-            Ok(draft)
-        })
-        .unwrap();
+    let draft = compile_draft(
+        URI,
+        &SOURCE
+            .replace("self.value * 10", "self.value * 100")
+            .replace("self.value * 2", "self.value * 3"),
+        &cancel,
+    );
+    let draft = reverse_wire_tables(draft);
+    assert_ne!(draft.modules[0].vtables[0], original_wire_zero);
+    let current = patch::prepare(&before, &with_operands(&before, draft), &cancel).unwrap();
     shared.publish(current).unwrap();
     let dispatch = Arc::downgrade(&before.image.code);
     let method = before.function_ref(&snapshot).unwrap();
@@ -594,15 +599,13 @@ fn exact_transitive_views_dispatch_after_gc_and_reload() {
         Value::Scalar(35)
     ));
 
-    let current = shared
-        .prepare(&cancel, |_| {
-            Ok(compile_draft(
-                ANCESTRY_URI,
-                &ANCESTRY.replace("self.value * 10", "self.value * 100"),
-                &cancel,
-            ))
-        })
-        .unwrap();
+    let current = patch::edit(
+        &shared.committed(),
+        ANCESTRY_URI,
+        ANCESTRY,
+        &ANCESTRY.replace("self.value * 10", "self.value * 100"),
+        &cancel,
+    );
     check_views(&current);
     shared.publish(current).unwrap();
     // SAFETY: the VM is idle and the arguments and retained closure remain rooted.

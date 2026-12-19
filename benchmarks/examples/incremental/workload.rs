@@ -39,9 +39,9 @@ impl Edit {
                         (Self::Signature, "src/lib.kgr") => {
                             text.replace("combat::points()", "combat::points(18)")
                         }
-                        (Self::Specialization, "combat/src/lib.kgr") => {
-                            text.replace("bonus(1)", "bonus(1.0)")
-                        }
+                        (Self::Specialization, "combat/src/lib.kgr") => text
+                            .replace("bonus::<i32>", "bonus::<f64>")
+                            .replace("bonus(1)", "bonus(1.0)"),
                         (Self::Shift, "rules/src/lib.kgr") => format!("// Shared rules\n{text}"),
                         _ => return (path, text.into()),
                     };

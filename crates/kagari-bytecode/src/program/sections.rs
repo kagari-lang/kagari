@@ -28,7 +28,7 @@ pub struct Document {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reload {
     pub recipes: Vec<Recipe>,
-    pub demands: Vec<Demand>,
+    pub extra_layouts: Vec<Ty>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,15 +36,6 @@ pub struct Recipe {
     pub cell: Row,
     pub direct: Vec<u8>,
     pub bindings: Vec<Key>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Demand {
-    Body(FunctionRef),
-    Layout(Ty),
-    Dispatch(Row),
-    Import(Row),
-    Static(Row),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

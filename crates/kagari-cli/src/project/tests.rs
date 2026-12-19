@@ -1,6 +1,6 @@
 use crate::{
     CliError,
-    args::{ProjectAction, ProjectArgs},
+    args::{JitMode, ProjectAction, ProjectArgs},
     checking,
     compact::runtime_engine,
     progress::Request,
@@ -21,7 +21,7 @@ use std::{
 fn run_from(
     action: ProjectAction,
     args: ProjectArgs,
-    jit: bool,
+    jit: JitMode,
     cwd: &Path,
 ) -> Result<Vec<Product>, CliError> {
     let mut report = Report::new("build");
@@ -131,18 +131,24 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
         1
     );
     let lock = fs::read(directory.join("Kagari.lock")).unwrap();
-    run_from(ProjectAction::Run, Default::default(), false, &directory).unwrap();
+    run_from(
+        ProjectAction::Run,
+        Default::default(),
+        JitMode::Off,
+        &directory,
+    )
+    .unwrap();
     assert_eq!(fs::read(directory.join("Kagari.lock")).unwrap(), lock);
     assert!(!directory.join("target/kagari/dev/deps").exists());
     let all = ProjectArgs {
         workspace: true,
         ..Default::default()
     };
-    let error = run_from(ProjectAction::Run, all.clone(), false, &directory).unwrap_err();
+    let error = run_from(ProjectAction::Run, all.clone(), JitMode::Off, &directory).unwrap_err();
     assert_eq!(error.exit_code(), 2);
     assert!(error.to_string().contains("exactly one"));
     let app = ProjectAction::Build(ArtifactKind::Application);
-    let error = run_from(app, all.clone(), false, &directory).unwrap_err();
+    let error = run_from(app, all.clone(), JitMode::Off, &directory).unwrap_err();
     assert_eq!(error.exit_code(), 2);
     assert!(error.to_string().contains("exactly one"));
     assert_eq!(fs::read(directory.join("Kagari.lock")).unwrap(), lock);
@@ -162,7 +168,7 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
     super::run_from(
         app,
         tool,
-        false,
+        JitMode::Off,
         &directory,
         &Request::new("Building", Default::default()),
         &mut report,
@@ -172,7 +178,7 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
     assert!(report.has_diagnostic("KG_BUILD", "entry"));
     assert!(!directory.join("target/kagari/dev/deps").exists());
     let build = ProjectAction::Build(ArtifactKind::Package);
-    let products = run_from(build, all, false, &directory).unwrap();
+    let products = run_from(build, all, JitMode::Off, &directory).unwrap();
     assert!(!directory.join("target/kagari/declarations").exists());
     let previous = artifacts(&directory);
     assert_eq!(
@@ -212,7 +218,7 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
     run_from(
         ProjectAction::Run,
         Default::default(),
-        false,
+        JitMode::Off,
         &directory.join("app/src"),
     )
     .unwrap();
@@ -235,7 +241,7 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
             offline: true,
             ..Default::default()
         },
-        false,
+        JitMode::Off,
         &directory.join("app/src"),
     )
     .unwrap();
@@ -254,7 +260,7 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
             offline: true,
             ..Default::default()
         },
-        false,
+        JitMode::Off,
         &directory.join("app/src"),
     )
     .unwrap();
@@ -323,7 +329,7 @@ fn project_discovery_bounds_and_locked_failures_precede_compilation() {
         run_from(
             ProjectAction::Build(ArtifactKind::Package),
             unknown,
-            false,
+            JitMode::Off,
             &directory
         )
         .unwrap_err()

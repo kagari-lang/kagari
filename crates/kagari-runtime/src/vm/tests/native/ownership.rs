@@ -4,7 +4,7 @@ use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{program::CompactProgram, verify::VerifiedCompactProgram, wire};
 use kagari_compiler::{
     bytecode::compact_emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 use kagari_exec::{
     declarations::{
@@ -83,7 +83,7 @@ fn compile(
     let input =
         CheckedCompilation::from_program_with_provider_evidence(&checked, &evidence, cancel)
             .unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     compact_emit::emit(&mir, cancel).unwrap()
 }
 

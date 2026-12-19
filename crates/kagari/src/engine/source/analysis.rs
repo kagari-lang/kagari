@@ -72,7 +72,6 @@ impl SourceAnalysis {
             .map(|(checked, _)| checked)
     }
 
-    #[cfg(test)]
     pub(super) fn check_update(
         &self,
         baseline: &CheckedProgram,

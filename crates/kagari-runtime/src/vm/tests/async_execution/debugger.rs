@@ -12,7 +12,7 @@ use crate::vm::{
     publication::SharedProgram,
 };
 
-use super::{assert_scalar_outcome, compile, compile_draft, link, run_root};
+use super::{assert_scalar_outcome, compile, link, patch, run_root, sources};
 
 const URI: &str = "compact-kernel-async-debugger.kgr";
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-async-debugger.kgr");
@@ -85,11 +85,14 @@ fn compact_debugger_steps_across_roots_and_observes_an_old_await_after_reload() 
     let replacement = SOURCE
         .replace("value + 10", "value + 2000")
         .replace("helper(value) + 100", "helper(value) + 500");
-    let next = shared
-        .prepare(&cancel, |_| {
-            Ok(compile_draft(URI, &replacement, OptLevel::None, &cancel))
-        })
-        .unwrap();
+    let next = patch::edit_with(
+        &shared.committed(),
+        URI,
+        SOURCE,
+        &replacement,
+        &cancel,
+        |file| sources(file, &cancel),
+    );
     shared.publish(next).unwrap();
     let new_epoch = shared.snapshot().epoch();
     let new_image = shared.snapshot().image_id();

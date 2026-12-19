@@ -3,7 +3,7 @@ use crate::{
     patch::{Function, Patch},
     program::{
         CompactProgram, DebugLocal, FuncDebugInfo, Origin, PcOrigin,
-        sections::{Demand, Diagnostics, Document, Item, Recipe, Reload, Subject},
+        sections::{Diagnostics, Document, Item, Recipe, Reload, Subject},
     },
     wire::{COUNT, Error, check_cancel, io::Input, relocation::Relocation, require},
 };
@@ -160,18 +160,12 @@ impl Reader<'_, '_, '_> {
 
     fn reload(mut self, program: &mut CompactProgram) -> Result<(), Error> {
         let recipes = self.recipes()?;
-        let demands = self.list(COUNT, |r| {
-            Ok(match r.input.b()? {
-                0 => Demand::Body(r.f()?),
-                1 => Demand::Layout(r.ty()?),
-                2 => Demand::Dispatch(r.row()?),
-                3 => Demand::Import(r.row()?),
-                4 => Demand::Static(r.row()?),
-                _ => return Err(Error::Invalid("reload demand")),
-            })
-        })?;
+        let extra_layouts = self.list(COUNT, Self::ty)?;
         self.finish()?;
-        program.reload = Some(Reload { recipes, demands });
+        program.reload = Some(Reload {
+            recipes,
+            extra_layouts,
+        });
         Ok(())
     }
 }

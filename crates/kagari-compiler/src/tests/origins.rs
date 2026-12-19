@@ -1,5 +1,5 @@
 use crate::{
-    source::program::lower_program_with_demands,
+    source::program::lower_program,
     tests::common::{self, lower_root},
 };
 use kagari_base::span::Span;
@@ -19,12 +19,8 @@ fn kbc_origins_preserve_utf8_positions_after_dropping_source() {
         let weak_source = Arc::downgrade(&checked.root().lowered.source);
         let expected_uri = checked.root().lowered.source.name().to_owned();
         let cancel = Default::default();
-        let verified = lower_program_with_demands(
-            &common::bare_compilation(&checked),
-            &Default::default(),
-            None,
-        )
-        .unwrap();
+        let verified =
+            lower_program(&common::bare_compilation(&checked), &Default::default()).unwrap();
         let source_span = text.find('7').unwrap() as u32;
         drop(checked);
         assert!(

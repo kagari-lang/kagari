@@ -1,6 +1,13 @@
 #![cfg(feature = "source")]
 
 #[cfg(feature = "stdlib")]
+#[path = "support/edit.rs"]
+mod edit;
+#[cfg(feature = "stdlib")]
+#[path = "support/patch.rs"]
+mod patch;
+
+#[cfg(feature = "stdlib")]
 #[path = "compact_composition/stripped.rs"]
 mod stripped;
 
@@ -27,10 +34,10 @@ mod enum_storage;
 #[cfg(feature = "stdlib")]
 use kagari::engine::source::standard;
 use kagari::{
-    Runtime,
+    Engine as SdkEngine, Error, Executable, Runtime,
     engine::{
         core_engine,
-        source::{ArtifactOptions, SourceSession, SourceUpdateError, export, prepare},
+        source::{ArtifactOptions, SourceSession, export, prepare},
     },
 };
 use kagari_base::{
@@ -45,7 +52,6 @@ use kagari_exec::{
         FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
     },
     native_import::binding_id,
-    updates::UpdateError,
 };
 #[cfg(feature = "stdlib")]
 use kagari_package::{modules::VirtualSources, project::ProjectInputs};
@@ -257,71 +263,18 @@ fn bundled_core_compiles_for_independent_source_free_engine() {
 }
 
 #[test]
-fn source_reload_adds_one_local_static_across_generic_instances_and_preserves_it_per_actor() {
-    let cancel = CancellationToken::default();
-    let source = SourceSession::core(None, &cancel).unwrap();
-    let engine = core_engine(&cancel).unwrap();
-    let uri = "memory://local-static.kgr";
-    let first = source
-        .compile_source(SourceFile::new(
-            uri,
-            include_str!("fixtures/local-static-before.kgr"),
-        ))
-        .unwrap();
-    let lowering = ArtifactOptions::default().lowering;
-    let shared = engine
-        .link(prepare(&first, &lowering).unwrap(), &cancel)
-        .unwrap()
-        .into_shared();
-    let run = shared.bind::<(bool,), i32>("run").unwrap();
-    let mut active = shared.runtime(Default::default());
-    let mut idle = shared.runtime(Default::default());
-    assert_eq!(active.call_with_cancel(run, (false,), &cancel).unwrap(), 0);
-
-    let replace = |text: &str| {
-        let candidate = source
-            .check_file_replacement(&first, uri.into(), text.into(), &cancel)
-            .unwrap();
-        source.prepare_update(&shared, &candidate, &lowering)
-    };
-    let added = replace(include_str!("fixtures/local-static-added.kgr")).unwrap();
-    shared.publish(added).unwrap();
-    assert_eq!(active.call_with_cancel(run, (false,), &cancel).unwrap(), 1);
-
-    // Reorder declarations, read through a closure and change the step.
-    // The other specialization should see the same cell on the active actor.
-    let changed = replace(include_str!("fixtures/local-static-updated.kgr")).unwrap();
-    shared.publish(changed).unwrap();
-    assert_eq!(active.call_with_cancel(run, (true,), &cancel).unwrap(), 3);
-    assert_eq!(idle.call_with_cancel(run, (true,), &cancel).unwrap(), 2);
-
-    let removal = source.prepare_update(&shared, &first, &lowering);
-    assert!(matches!(
-        removal,
-        Err(SourceUpdateError::Link(LinkError::IncompatibleStatic(ref id)))
-            if id.name() == Some("count") && id.parent().and_then(|owner| owner.name()) == Some("next")
-    ));
-    assert_eq!(active.call_with_cancel(run, (false,), &cancel).unwrap(), 5);
-}
-
-#[test]
 fn compact_source_reload_preserves_old_async_body_and_relowers_its_current_target() {
     let cancel = CancellationToken::default();
     let session = SourceSession::core(None, &cancel).unwrap();
-    let engine = core_engine(&cancel).unwrap();
+    let engine = SdkEngine::builder().build().unwrap();
     let uri = "memory://compact-source-reload.kgr";
     let before = include_str!("fixtures/compact-source-reload-before.kgr");
     let after = include_str!("fixtures/compact-source-reload-after.kgr");
     let checked = session
         .compile_source(SourceFile::new(uri, before))
         .unwrap();
-    let mut lowering = ArtifactOptions::default().lowering;
-    lowering.cancel = cancel.clone();
-    let shared = engine
-        .link(prepare(&checked, &lowering).unwrap(), &cancel)
-        .unwrap()
-        .into_shared();
-    let mut actor = shared.runtime(Default::default());
+    let shared = engine.compile(before).unwrap().into_shared();
+    let mut actor = shared.actor();
     let factory = shared.bind_async::<(), i32>("work").unwrap();
     let old = actor.submit_with_cancel(factory, (), &cancel).unwrap();
     assert!(old.outcome().is_none());
@@ -337,39 +290,24 @@ fn compact_source_reload_preserves_old_async_body_and_relowers_its_current_targe
             .text(),
         before
     );
-    let ordinary = prepare(&candidate, &lowering).unwrap();
-    let rejected = shared.prepare_update_with::<LinkError>(&cancel, |_| Ok(ordinary));
+    let ordinary = prepare(&candidate, &Default::default()).unwrap();
     assert!(
-        matches!(rejected, Err(LinkError::RetainedDemand(UpdateError::MissingTarget(ref id)))
-        if id.declaration.name() == Some("retained")),
-        "an ordinary build must omit the old application, got {:?}",
-        rejected.as_ref().err()
+        !ordinary
+            .program()
+            .functions
+            .iter()
+            .any(|f| f.identity.declaration.name() == Some("retained"))
     );
-
-    let mut cancelled = lowering.clone();
-    cancelled.cancel = CancellationToken::default();
-    cancelled.cancel.cancel();
-    assert!(matches!(
-        session.prepare_update(&shared, &candidate, &cancelled),
-        Err(SourceUpdateError::Link(LinkError::Cancelled))
-    ));
-    let update = session
-        .prepare_update(&shared, &candidate, &lowering)
-        .unwrap();
+    let cancelled = CancellationToken::default();
+    cancelled.cancel();
+    assert!(
+        shared
+            .reload_source_with_cancel(after, &cancelled)
+            .unwrap_err()
+            .is_cancelled()
+    );
+    shared.reload_source_with_cancel(after, &cancel).unwrap();
     assert!(old.outcome().is_none());
-
-    // The outer preparation must keep the exact base it had before this publication.
-    let original = prepare(&checked, &lowering).unwrap();
-    let stale = shared
-        .prepare_update_with::<LinkError>(&cancel, |_| {
-            shared.publish(update).unwrap();
-            Ok(original)
-        })
-        .unwrap();
-    assert_eq!(
-        shared.publish(stale).unwrap_err().kind(),
-        RuntimeErrorKind::StaleHandle
-    );
 
     let fresh = actor.submit_with_cancel(factory, (), &cancel).unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
@@ -694,7 +632,7 @@ fn analysis_failures_return_structured_diagnostics() {
         ))
         .expect_err("analysis failure should be structured");
 
-    let update = SourceUpdateError::from(error);
+    let update = Error::from(error);
     let diagnostics = update.diagnostics().expect("type diagnostics").records();
     assert!(
         diagnostics
@@ -706,26 +644,17 @@ fn analysis_failures_return_structured_diagnostics() {
 #[test]
 fn synchronous_entry_reload_preserves_dedicated_installations_and_call_cancellation() {
     let cancel = CancellationToken::default();
-    let source = SourceSession::core(None, &cancel).unwrap();
-    let engine = core_engine(&cancel).unwrap();
-    let uri = "memory://game/main.kgr";
-    let first = source
-        .compile_source(SourceFile::new(uri, "fn main() -> i32 { 1 }"))
+    let program = SdkEngine::builder()
+        .build()
+        .unwrap()
+        .compile("fn main() -> i32 { 1 }")
         .unwrap();
-    let lowering = ArtifactOptions::default().lowering;
-    let program = engine
-        .link(prepare(&first, &lowering).unwrap(), &cancel)
-        .unwrap();
-    let mut dedicated = program.runtime(Default::default());
+    let mut dedicated = program.actor();
     let shared = program.into_shared();
-    let mut actor = shared.runtime(Default::default());
+    let mut actor = shared.actor();
     let value = |actor: &mut Runtime| actor.run_entry(&cancel).unwrap().scalar::<i32>();
     assert_eq!(value(&mut actor), Some(1));
-    let next = source
-        .check_file_replacement(&first, uri.into(), "fn main() -> i32 { 2 }".into(), &cancel)
-        .unwrap();
-    let update = source.prepare_update(&shared, &next, &lowering).unwrap();
-    shared.publish(update).unwrap();
+    shared.reload_source("fn main() -> i32 { 2 }").unwrap();
 
     let cancelled = CancellationToken::default();
     cancelled.cancel();

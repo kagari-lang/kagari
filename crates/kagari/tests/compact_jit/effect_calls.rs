@@ -2,6 +2,7 @@ use super::{
     compile, counted_entries, function_ref, instructions, link_jit, opcode_pc, release_lowering,
     scratch_for, warm_inline_call,
 };
+use crate::edit::editor;
 use kagari::engine::{
     core_engine,
     source::{SourceSession, prepare},
@@ -646,10 +647,7 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     );
     let current_pc = opcode_pc(&successor, "current", Opcode::NumericBinary);
     opcode_pc(&successor, "invoke", Opcode::CallClosure);
-    let update = session
-        .prepare_update(&program, &replacement, &lowering)
-        .unwrap();
-    program.publish(update).unwrap();
+    editor(&checked, &lowering)(&program, CLOSURE_V2);
 
     let before = actor.jit_entries();
     // A stale getter adds 17. A stale choose followed by the new
@@ -836,7 +834,7 @@ fn check_mixed_receivers(
             entries(retained, true, -0.75),
             entries(fresh, true, 999.25),
         ],
-        [2, 2, 1].map(|public| counted_entries(public, 3))
+        [counted_entries(2, 3); 3]
     );
 }
 
@@ -909,15 +907,7 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
     assert_eq!(shallow.call(selected, (false,)).unwrap(), 19);
     assert_eq!(shallow.jit_entries(), counted_entries(2, 3));
 
-    let publish = |text: &str| {
-        let replacement = session
-            .check_file_replacement(&checked, URI.into(), text.into(), &cancel)
-            .unwrap();
-        let update = session
-            .prepare_update(&program, &replacement, &lowering)
-            .unwrap();
-        program.publish(update).unwrap();
-    };
+    let mut publish = editor(&checked, &lowering);
     // Change the field ordinal and the closure body independently.
     // Only closures created after publication add the new offset.
     let changed = SOURCE
@@ -928,7 +918,7 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
             "receiver.mix(input, scale)",
             "receiver.mix(input, scale) + 1000.0f64",
         );
-    publish(&changed);
+    publish(&program, &changed);
     for (first, expected) in [(false, 19), (true, 73)] {
         let before = actor.jit_entries();
         assert_eq!(
@@ -941,17 +931,18 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
         actor.call_with_cancel(reread, (false,), &cancel).unwrap(),
         0
     );
-    // Only the retained closure still needs its own Runtime entry.
+    // The installed wrapper cannot use its old guard for a new
+    // closure. Both callables dispatch to the adopted method.
     let mut fresh = program.runtime(Default::default());
     assert_eq!(fresh.call_with_cancel(saved, (), &cancel).unwrap(), 1073);
-    for (runtime, expected, public) in [(&mut actor, 73, 2), (&mut fresh, 1073, 1)] {
+    for (runtime, expected) in [(&mut actor, 73), (&mut fresh, 1073)] {
         warm_inline_call(runtime, saved, &cancel, "saved", expected, 3);
         let before = runtime.jit_entries();
         assert_eq!(
             runtime.call_with_cancel(saved, (), &cancel).unwrap(),
             expected
         );
-        assert_eq!(runtime.jit_entries() - before, counted_entries(public, 3));
+        assert_eq!(runtime.jit_entries() - before, counted_entries(2, 3));
     }
 
     check_mixed_receivers(&mut actor, &mut fresh, mixed, &cancel);
@@ -963,7 +954,7 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
     // distinguishes a lost write or replay from exactly one commit.
     let division = "self.right / (self.left - 42)";
     let failing = changed.replace("self.right", &format!("self.left += 1; {division}"));
-    publish(&failing);
+    publish(&program, &failing);
     fresh.set_public_jit_entries(true);
     fresh.start_backend_observation();
     let observed = fresh.call_with_cancel(saved, (), &cancel).unwrap_err();

@@ -35,11 +35,11 @@ impl InterfaceView {
 
 /// Whole-program MIR facts without verification evidence.
 #[derive(Debug, Clone)]
-pub struct MirProgram<E = EditableEvidence, M = MirModule> {
+pub struct MirProgram<E = EditableEvidence> {
     /// Shared by all executable bodies, including static initializers and helpers.
     pub overflow: OverflowPolicy,
     pub root: ModuleIdentity,
-    pub modules: Vec<M>,
+    pub modules: Vec<MirModule>,
     pub exports: ProgramExports,
     /// Sema's closed choices for dynamic values, keyed by the whole application.
     pub interface_views: BTreeMap<NominalTy, InterfaceView>,

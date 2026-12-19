@@ -1,5 +1,6 @@
 //! Prepared opaque Native members reuse exact rooted CallNative witnesses.
 
+use crate::patch::replacement;
 use std::slice;
 
 use kagari::engine::source::export;
@@ -8,17 +9,9 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{
-    artifact::CompactArtifact,
-    program::{
-        CompactTarget,
-        contract::{ExportTarget, Row},
-    },
-    verify::VerifiedCompactProgram,
+    artifact::CompactArtifact, program::contract::ExportTarget, verify::VerifiedCompactProgram,
 };
-use kagari_exec::{
-    declarations::{executable::ExecutableModule, reference::ReferenceAccess},
-    updates::UpdateError,
-};
+use kagari_exec::declarations::{executable::ExecutableModule, reference::ReferenceAccess};
 use kagari_runtime::{
     compact::{
         CompactProviders, Engine, HostPackage, LinkError, Managed, ManagedOutput, ManagedType,
@@ -245,7 +238,7 @@ fn closed_native_members_retain_prepared_calls_across_publication() {
         .find(|import| import.instance.declaration.name() == Some("echo"))
         .unwrap()
         .clone();
-    let mut member = original
+    let member = original
         .program()
         .modules
         .iter()
@@ -375,53 +368,47 @@ fn closed_native_members_retain_prepared_calls_across_publication() {
     );
 
     // Import coverage and public member lookup are separate requirements.
-    let replacement = SOURCE.replace("player.echo(7)", "7");
-    assert_ne!(replacement, SOURCE);
-    let candidate = artifact(&replacement, &evidence, &cancel);
-    assert!(matches!(
-        program.prepare_update(candidate.program().clone(), &cancel),
-        Err(LinkError::RetainedDemand(UpdateError::MissingNative(instance)))
-            if instance == echo_import.instance
-    ));
-    let mut candidate = candidate.program().clone();
-    let candidate_root = candidate.root.index();
-    let target_row = Row::new(
-        candidate.root,
-        candidate.modules[candidate_root].native_imports.len(),
+    let source = SOURCE.replace("player.echo(7)", "7");
+    let candidate = artifact(&source, &evidence, &cancel);
+    let code = candidate.program();
+    let index = code
+        .functions
+        .iter()
+        .position(|f| {
+            f.identity.module() == &client && f.identity.declaration.name() == Some("echo")
+        })
+        .unwrap();
+    let (patch, owners) = replacement(code, index, &cancel);
+    let mut candidate = code.clone();
+    let imports = &mut candidate.modules[code.root.index()].native_imports;
+    assert!(
+        imports
+            .iter()
+            .all(|import| import.instance != echo_import.instance)
     );
-    candidate.modules[candidate_root]
-        .native_imports
-        .push(echo_import);
+    imports.push(echo_import);
     let verified = VerifiedCompactProgram::new(candidate, &cancel).unwrap();
     let bytes = CompactArtifact::from_verified(verified, &cancel)
         .unwrap()
         .to_bytes(&cancel)
         .unwrap();
-    let successor = decode(&bytes, &cancel);
-    let mut candidate = successor.program().clone();
-    let new_lineage = engine.link(successor, &cancel).unwrap();
+    let new_lineage = engine.link(decode(&bytes, &cancel), &cancel).unwrap();
     assert!(matches!(
         new_lineage.bind_native_method::<Player, (i32,), i32>(&client, Name("echo"), &[]),
         Err(NativeMemberBindError::Missing)
     ));
-
-    assert!(matches!(
-        program.prepare_update(candidate.clone(), &cancel),
-        Err(LinkError::IncompatibleExports)
-    ));
-    let ExportTarget::Member { target, .. } = &mut member.target else {
-        unreachable!()
-    };
-    *target = CompactTarget::Native(target_row);
-    candidate
-        .modules
-        .iter_mut()
-        .find(|m| m.identity == evidence.identity)
-        .unwrap()
-        .exports
-        .push(member);
-    let update = program.prepare_update(candidate, &cancel).unwrap();
+    // The patch omits both records. The original import and public lookup survive.
+    let bytes = patch
+        .encode(program.patch_predecessor().unwrap(), &cancel)
+        .unwrap();
+    let update = program
+        .patch_base()
+        .prepare_bytes(&bytes, &owners, &cancel)
+        .unwrap();
     program.publish(update).unwrap();
+    program
+        .bind_native_method::<Player, (i32,), i32>(&client, Name("echo"), &[])
+        .unwrap();
     let current = program
         .bind_native_method::<Player, (i32,), i32>(&client, Name("damage"), &[])
         .unwrap();

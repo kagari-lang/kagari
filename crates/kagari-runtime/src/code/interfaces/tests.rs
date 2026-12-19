@@ -1,5 +1,5 @@
 use super::{InterfaceLink, StagedProgram};
-use crate::code::{SlotPlan, tests::empty_product};
+use crate::code::tests::empty_product;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
@@ -64,15 +64,11 @@ fn patch_alias_and_new_child_reuse_the_installed_parent_without_copying_other_ro
     let parts = VerifiedCompactProgram::new(program, &cancel)
         .unwrap()
         .into_parts();
-    let functions = SlotPlan::new(&parts.program, None, &cancel)
-        .unwrap()
-        .wire_to_stable;
     let modules = &parts.program.modules;
-    let mut link =
-        InterfaceLink::patch(modules, &parts.vtable_abis, &base, &functions, &cancel).unwrap();
+    let mut link = InterfaceLink::patch(modules, &parts.vtable_abis, &base, &[], &cancel).unwrap();
     let ids = [0, 1, 2].map(|row| link.table(0, row));
     assert_eq!(ids, [1, 2, 1]);
-    let resolved = link.resolve(modules, &[], None, &cancel).unwrap();
+    let resolved = link.resolve(modules, &[], &cancel).unwrap();
     assert_eq!(resolved.applications.len(), 3);
     assert_eq!(base.image.interfaces.applications.len(), 2);
     for index in 0..2 {

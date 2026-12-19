@@ -1,5 +1,6 @@
 //! Run the historical enum workload on Compact with an integrated heap quota.
-use super::stripped::{build, change_instruction, engines, load, update};
+use super::stripped::{build, change_instruction, engines, load, standard_editor};
+use crate::edit::editor;
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
 use kagari::engine::with_jit;
 use kagari::engine::{
@@ -198,13 +199,16 @@ fn retained_map_cursors_cross_current_direct_and_erased_pulls_with_live_pairs() 
         .unwrap()
         .to_bytes(&cancel)
         .unwrap();
+    // Both versions index the generic result so the array provider
+    // dependency is present before the first patch.
     let changed = SOURCE
         .replace("val origin = 1;", "val origin = 2;")
         .replace(
-            "TRACE += 1;\n    cursor.next()",
-            "TRACE += 10; val view: Iterator<Item = I::Item> = cursor; val values = [view.next()]; values[0]",
-        );
-    let erased = build(&session, uri, &changed).to_bytes(&cancel).unwrap();
+            "TRACE += 1;",
+            "TRACE += 10; val view: Iterator<Item = I::Item> = cursor;",
+        )
+        .replace("[cursor.next()]", "[view.next()]");
+
     for (engine, jit) in engines(|| {
         portable::installation(Default::default(), &cancel)
             .unwrap()
@@ -223,18 +227,10 @@ fn retained_map_cursors_cross_current_direct_and_erased_pulls_with_live_pairs() 
         // The closure owns both cursors. Each current pull returns Some and then
         // None. After clear, only the saved pair holds its key and value across
         // scratch allocations that exceed the heap several times over.
+        let mut publish = standard_editor(&original, &cancel);
         for (erasing, expected) in [(true, (1, 37, 57, 40)), (false, (2, 37, 57, 4))] {
             actor.call(start, ()).unwrap();
-            let staged = if erasing {
-                update(&program, &erased, &cancel).unwrap()
-            } else {
-                // The erased version added construction demands. Relower the
-                // direct body against those retained requirements.
-                session
-                    .prepare_update(&program, &original, &ArtifactOptions::default().lowering)
-                    .unwrap()
-            };
-            program.publish(staged).unwrap();
+            publish(&program, if erasing { &changed } else { SOURCE });
             let before = actor.jit_entries();
             let result = actor.call(finish, ()).unwrap();
             assert_eq!(actor.jit_entries() > before, jit);
@@ -253,14 +249,20 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
     const SOURCE: &str = include_str!("../fixtures/embedding/wide-transport.kgr");
     let cancel = CancellationToken::default();
     let session = SourceSession::core(None, &cancel).unwrap();
-    let compile = |source: &str| {
-        build(&session, "memory:///wide-transport.kgr", source)
-            .to_bytes(&cancel)
-            .unwrap()
-    };
     // An old closure can resume in a current body that calls a new slot
     // with a managed argument. No such slot exists on the original lease.
-    let split = compile(SOURCE.split_once("\nfn index(").unwrap().0);
+    let split_source = SOURCE.split_once("\nfn index(").unwrap().0;
+    let original = session
+        .compile_source(SourceFile::new(
+            "memory:///wide-transport.kgr",
+            split_source,
+        ))
+        .unwrap();
+    let options = ArtifactOptions::default();
+    let split = export(&original, Default::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
     let product = load(&split, &cancel);
     let (invalid, pc) = mismatch(&product, "direct", Opcode::GetEnumPayloadScalar, 0, &cancel);
     let (vacant, vacant_pc) = mismatch(
@@ -272,15 +274,14 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
     );
     // The last generation drops the managed-to-managed caller of select.
     // Older closures still name the same slot with a managed window.
-    let single = compile(&SOURCE.replace(
+    let single = SOURCE.replace(
         "select(saved[0u64], first, saved[1u64])",
         "if first { saved[1u64] } else { saved[0u64] }",
-    ));
+    );
     // The exported hold takes and returns managed values even when arrays
     // and Tracker store both words directly. Force both select ports and
     // the method input through it. Reverse the choice to observe publication.
-    let boxed = compile(
-        &SOURCE
+    let boxed = SOURCE
             .replace("val entry = pair;", "val data = [pair]; val entry = data[0];")
             .replace("    answer\n", "    val results = [answer]; results[0]\n")
             .replace("Ok(entry[0])", "Ok(entry[0] + 5i64)")
@@ -299,8 +300,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
             .replace(
                 "val original = Some(n);",
                 "val original = Some(n - 9223372036854775770i64);",
-            ),
-    );
+            );
     for (engine, jit) in [
         (core_engine(&cancel).unwrap(), false),
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
@@ -456,7 +456,8 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
             max_heap_bytes: 4096,
             ..Default::default()
         });
-        let mut publish = |bytes: &[u8], expected: i64| {
+        let mut edit = editor(&original, &options.lowering);
+        let mut publish = |text: &str, expected: i64| {
             let (gate, done) = paused.pending::<i64>().unwrap();
             let task = paused.submit(waiting, (&gate, 17)).unwrap();
             assert_eq!(paused.drive_ready().unwrap(), DriveStatus::Waiting);
@@ -465,8 +466,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
             for _ in 0..24 {
                 drop(paused.root_string(&garbage, &cancel).unwrap());
             }
-            let update = update(&program, bytes, &cancel).unwrap();
-            program.publish(update).unwrap();
+            edit(&program, text);
             assert!(done.complete(7).unwrap());
             assert!(task.outcome().is_none());
             let before = paused.jit_entries();
@@ -676,25 +676,26 @@ fn retained_tuple_moves_after_a_newly_visible_enum_argument() {
     const SOURCE: &str = include_str!("../fixtures/embedding/growing-suffix.kgr");
     let cancel = CancellationToken::default();
     let session = SourceSession::core(None, &cancel).unwrap();
-    let compile = |source: &str| {
-        build(&session, "memory:///weight.kgr", source)
-            .to_bytes(&cancel)
-            .unwrap()
-    };
     // The old image just forwards Reading. External KBC may omit the
     // unused operand even when the source producer includes it.
-    let old = compile(
-        &SOURCE
-            .replace(
-                "match input {\n        Reading::Value(value) => value,\n    }",
-                "0i64",
-            )
-            .replace("f(Reading::Value(n), n)", "-2i64")
-            .replace(
-                "weight(input, (n, 3i64, 4i64))",
-                "weight(input, (n, 5i64, 4i64))",
-            ),
-    );
+    let before = SOURCE
+        .replace(
+            "match input {\n        Reading::Value(value) => value,\n    }",
+            "0i64",
+        )
+        .replace("f(Reading::Value(n), n)", "-2i64")
+        .replace(
+            "weight(input, (n, 3i64, 4i64))",
+            "weight(input, (n, 5i64, 4i64))",
+        );
+    let original = session
+        .compile_source(SourceFile::new("memory:///weight.kgr", &before))
+        .unwrap();
+    let options = ArtifactOptions::default();
+    let old = export(&original, Default::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
     let mut draft = load(&old, &cancel).program().clone();
     for module in &mut draft.modules {
         module
@@ -708,7 +709,6 @@ fn retained_tuple_moves_after_a_newly_visible_enum_argument() {
     .unwrap()
     .to_bytes(&cancel)
     .unwrap();
-    let next = compile(SOURCE);
     for (engine, jit) in engines(|| core_engine(&cancel).unwrap()) {
         let program = engine
             .link(load(&old, &cancel), &cancel)
@@ -717,9 +717,7 @@ fn retained_tuple_moves_after_a_newly_visible_enum_argument() {
         let weight = program.bind::<(i64,), i64>("retained_weight").unwrap();
         let mut actor = program.runtime(Default::default());
         assert_eq!(actor.call(weight, (7,)).unwrap(), -2);
-        program
-            .publish(update(&program, &next, &cancel).unwrap())
-            .unwrap();
+        editor(&original, &options.lowering)(&program, SOURCE);
         let before = actor.jit_entries();
         assert_eq!(actor.call(weight, (7,)).unwrap(), 46);
         assert_eq!(actor.jit_entries() > before, jit);

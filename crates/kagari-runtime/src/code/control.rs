@@ -13,11 +13,12 @@ use kagari_exec::{
     heap::ArrayKind, ids::FunctionRef, layout::storage::ArrayStorage,
     numeric_exec::payload::operation::ScalarOperation,
 };
-use std::{collections::BTreeMap, mem::offset_of};
+use std::{collections::BTreeMap, mem::offset_of, sync::Arc};
 
 use super::{
     BodyFacts, BodyIndex, BodyLink, ClosureTarget, ExecPc, LinkError, PreparedFunc,
     aggregate::{AggregateSite, NESTED_PAYLOAD},
+    constants::{Constants, Selection},
     frame::FrameLayout,
     interfaces::InterfaceTables,
     numeric, poll,
@@ -335,6 +336,8 @@ impl BodyLink<'_> {
     }
 }
 
+type LinkedProjection = (Projection, Box<[ScalarOperation]>, Arc<Constants>);
+
 impl Projection {
     pub(super) fn record(&self, pc: ExecPc) -> PreparedInstruction {
         self.records[pc.0 as usize]
@@ -348,11 +351,12 @@ impl Projection {
         storage_sites: &[StorageSite],
         link: &mut BodyLink<'_>,
         cancel: &CancellationToken,
-    ) -> Result<(Self, Box<[ScalarOperation]>), LinkError> {
+    ) -> Result<LinkedProjection, LinkError> {
         let starts = Starts::link(facts.decoded, body.words.len(), cancel)?;
         let mut records = Vec::with_capacity(facts.decoded.len());
         let mut switches = Vec::new();
         let mut numeric_sites = Vec::new();
+        let mut constants = Selection::default();
         for (ordinal, op) in facts.decoded.iter().enumerate() {
             poll(cancel)?;
             let view = InstructionWords::at(&body.words, op.start_pc)
@@ -396,6 +400,14 @@ impl Projection {
                     }
                     _ => {}
                 }
+            } else if matches!(
+                op.opcode,
+                Opcode::LoadString
+                    | Opcode::LoadStringWide
+                    | Opcode::LoadConst
+                    | Opcode::LoadConstWide
+            ) {
+                link.linked.constants.select(&mut constants, &mut record)?;
             } else if op.opcode == Opcode::Switch {
                 let table = &body.switches[view.index() as usize];
                 record.relocate_switch(switches.len() as u32);
@@ -425,6 +437,7 @@ impl Projection {
                 parks: facts.parks,
             },
             numeric_sites.into_boxed_slice(),
+            link.linked.constants.finish(constants),
         ))
     }
 

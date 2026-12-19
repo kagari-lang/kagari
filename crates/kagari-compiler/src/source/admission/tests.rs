@@ -1,7 +1,7 @@
 use super::{AdmissionError, CheckedCompilation};
 use crate::{
     source::{
-        program::lower_program_with_demands,
+        program::lower_program,
         provenance::update::{FactKind, SourceBodyKind, TokenRange},
     },
     tests::{
@@ -377,7 +377,7 @@ fn foreign_native_slots_keep_closed_applied_receivers_and_trait_arguments() {
                 .is_none()
         );
     }
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     let modules = mir
         .modules()
         .iter()
@@ -477,7 +477,7 @@ fn buffer_contract_survives_source_admission_and_portable_verification() {
     let snapshot = SemanticDb::default().snapshot(source, &cancel).unwrap();
     let checked = snapshot.check_program(file, &cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     let abi = &mir
         .modules()
         .iter()

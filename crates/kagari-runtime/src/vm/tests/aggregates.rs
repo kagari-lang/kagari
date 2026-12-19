@@ -1,13 +1,17 @@
 use kagari_bytecode::{
+    patch::{Part, Patch},
     program::{CompactFunction, Origin, contract::Shape},
-    verify::VerifyError,
+    verify::{Rule, VerifyError},
     word::{AggregateMember, DecodedInstruction, ResultSlot, decode_at, encode},
 };
-use kagari_exec::{abi::representation::SlotType, updates::UpdateError};
+use kagari_exec::abi::representation::SlotType;
 use std::assert_matches;
 
 use crate::{
-    code::{LinkError, aggregate::AggregateSite},
+    code::{
+        aggregate::AggregateSite,
+        tests::{patch, rejected, with_operands},
+    },
     vm::{Returned, scratch::Registers},
 };
 
@@ -15,7 +19,7 @@ use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, Execution, Fault, FaultOrigin,
     FunctionRef, GcError, GcHeap, GcSlot, Opcode, Operands, RuntimeLimits, Scratch, SharedProgram,
     StagedProgram, Ty, TypedRoot, Value, VerifiedCompactProgram, Vm, add_body, assert_idle,
-    compile, compile_as, compile_draft, compile_with_level, emit, parameter, verify, wire_draft,
+    compile, compile_as, compile_draft, compile_with_level, emit, parameter, verify,
 };
 use kagari_mir::passes::OptLevel;
 use kagari_types::{ty::TyKind, visibility::Visibility};
@@ -867,37 +871,34 @@ fn reload_accepts_layout_renumbering_but_rejects_same_size_member_reordering() {
     else {
         panic!("expected pre-reload packet");
     };
-    let next = shared
-        .prepare(&cancel, |_| {
-            let mut draft = compile_draft(URI, AGGREGATES, &cancel);
-            let layouts = &mut draft.modules[draft.root.index()].structures;
-            assert_eq!(layouts.len(), 2);
-            layouts.swap(0, 1);
-            for body in &mut draft.functions {
-                let mut pc = 0;
-                while pc < body.words.len() {
-                    let site = decode_at(&body.words, pc).unwrap();
-                    pc = site.next_pc;
-                    let mut operands = site.operands;
-                    match &mut operands {
-                        Operands::Construct {
-                            layout,
-                            variant: None,
-                            ..
-                        }
-                        | Operands::AggregateRead {
-                            layout,
-                            member: AggregateMember::Field(_),
-                            ..
-                        } => *layout = 1 - *layout,
-                        _ => continue,
-                    }
-                    rewrite(body, site, operands);
+    let mut draft = compile_draft(URI, AGGREGATES, &cancel);
+    let owner = draft.modules[draft.root.index()].identity.clone();
+    let layouts = &mut draft.modules[draft.root.index()].structures;
+    assert_eq!(layouts.len(), 2);
+    layouts.swap(0, 1);
+    for body in &mut draft.functions {
+        let mut pc = 0;
+        while pc < body.words.len() {
+            let site = decode_at(&body.words, pc).unwrap();
+            pc = site.next_pc;
+            let mut operands = site.operands;
+            match &mut operands {
+                Operands::Construct {
+                    layout,
+                    variant: None,
+                    ..
                 }
+                | Operands::AggregateRead {
+                    layout,
+                    member: AggregateMember::Field(_),
+                    ..
+                } => *layout = 1 - *layout,
+                _ => continue,
             }
-            Ok(wire_draft(draft))
-        })
-        .unwrap();
+            rewrite(body, site, operands);
+        }
+    }
+    let next = patch::prepare(&before, &with_operands(&before, draft), &cancel).unwrap();
     shared.publish(next.clone()).unwrap();
     assert!(matches!(
         actor
@@ -906,7 +907,24 @@ fn reload_accepts_layout_renumbering_but_rejects_same_size_member_reordering() {
         Value::Scalar(14_325)
     ));
 
-    // These edits preserve physical storage and all member types.
+    // A patch cannot count a second definition as a reference even when
+    // the same field types would give the replacement identical storage.
+    let reject = |layout| {
+        let mut part = Part::new(owner.clone());
+        part.module.layouts.push(layout);
+        let patch = Patch {
+            modules: vec![part],
+            ..Patch::default()
+        };
+        rejected(
+            &next,
+            &patch,
+            Rule::Update,
+            "installed layout or new service",
+        );
+        assert_eq!(shared.snapshot().image_id(), next.image.image_id());
+    };
+
     for access in [false, true] {
         let mut draft = compile_draft(URI, AGGREGATES, &cancel);
         let packet = draft.modules[draft.root.index()].layouts.iter_mut()
@@ -919,12 +937,7 @@ fn reload_accepts_layout_renumbering_but_rejects_same_size_member_reordering() {
             assert!(units[2]);
             units[2] = false;
         }
-        let error = shared.prepare(&cancel, |_| Ok(draft)).unwrap_err();
-        assert!(
-            matches!(&error, LinkError::IncompatibleAggregateLayout(id) if id.name() == Some("Packet")),
-            "{error:?}"
-        );
-        assert_eq!(shared.snapshot().image_id(), next.image.image_id());
+        reject(packet.clone());
     }
     let source = AGGREGATES.replace("\r\n", "\n");
     let changed = source.replace(
@@ -933,35 +946,28 @@ fn reload_accepts_layout_renumbering_but_rejects_same_size_member_reordering() {
     );
     assert_ne!(changed, source);
     // Same-size member reordering changes the published layout itself.
-    let error = shared
-        .prepare(&cancel, |_| Ok(compile_draft(URI, &changed, &cancel)))
-        .unwrap_err();
-    assert!(
-        matches!(&error, LinkError::IncompatibleAggregateLayout(declaration) if declaration.name() == Some("Pair")),
-        "{error:?}"
-    );
-    assert_eq!(shared.snapshot().image_id(), next.image.image_id());
+    let changed = compile_draft(URI, &changed, &cancel);
+    let pair = changed.modules[changed.root.index()]
+        .layouts
+        .iter()
+        .find(|layout| layout.declaration().unwrap().name() == Some("Pair"))
+        .unwrap();
+    reject(pair.clone());
 }
 
 #[test]
-fn keeping_a_generic_declaration_does_not_replace_its_lost_closed_layout() {
+fn removing_the_last_construction_keeps_the_closed_layout_installed() {
     let cancel = CancellationToken::default();
     const URI: &str = "compact-kernel-aggregates.kgr";
     let source = AGGREGATES.replace(
         "read(make(0))",
         "val extra: Leaf<u64> = Leaf { value: 9 };\n    val copy = extra.value;\n    read(make(0))",
     );
-    let before = StagedProgram::link(compile_as(URI, &source), &cancel).unwrap();
-    let error = before
-        .prepare_successor(&cancel, |_| Ok(compile_draft(URI, AGGREGATES, &cancel)))
-        .unwrap_err();
-    // The successor drops the closed Leaf<u64> application, so the
-    // installation's accumulated layout demand loses coverage.
-    assert!(
-        matches!(
-            &error,
-            LinkError::RetainedDemand(UpdateError::MissingCoverage)
-        ),
-        "{error:?}"
-    );
+    let program = compile_as(URI, &source);
+    let leaf = program.program().modules[program.program().root.index()].layouts.iter()
+        .map(|layout| layout.ty())
+        .find(|ty| matches!(ty.kind(), TyKind::Struct(item) if item.declaration.name() == Some("Leaf") && item.arguments == [Ty::builtin(BuiltinType::U64)])).unwrap();
+    let before = StagedProgram::link(program, &cancel).unwrap();
+    let after = patch::edit(&before, URI, &source, AGGREGATES, &cancel);
+    assert!(after.directory().unwrap().has_layout(&leaf));
 }

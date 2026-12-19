@@ -1,10 +1,11 @@
-//! Tuple bridges and retained products are materialized in their exact supplying module.
+//! Tuple bridges and concrete products are materialized in their exact supplying module.
 
+use crate::bytecode::compact_emit::emit_patch;
 use crate::source::{
     admission::CheckedCompilation,
     lower::{MirLoweringError, instances::MirLoweringOptions},
     program::{
-        SourceProgramError, lower_program_with_demands, scheduler::Scheduler,
+        SourceProgramError, lower_changes, lower_program, scheduler::Scheduler,
         update_requests::RequestQueue,
     },
 };
@@ -19,7 +20,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
 };
-use kagari_bytecode::evidence::Demands;
+use kagari_bytecode::patch::{Directory, Function};
 use kagari_core_image as core_image;
 use kagari_core_source::{CORE_PACKAGE_ID, packaged_modules};
 use kagari_exec::{
@@ -30,7 +31,7 @@ use kagari_exec::{
         ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication, PublicItem,
         bridges::{InterfaceTableKey, ProtocolHelper},
     },
-    updates::{CallRequirement, DemandRequests, demands::publication_demands},
+    updates::CallRequirement,
 };
 use kagari_mir::instruction::{CallTarget, Instruction};
 use kagari_sema::{
@@ -113,50 +114,45 @@ fn comparison_provider(file: ModuleView<'_>, cancel: &CancellationToken) -> Exec
 }
 
 #[test]
-fn removed_closed_calls_retain_native_witnesses_in_the_original_importer() {
+fn closed_calls_keep_each_importers_own_native_witnesses() {
     const ACTIVE: &str = "use pkg::provider; pub fn value(x: i32) -> bool {
         provider::same(x, 0) && provider::same_wide(x as u64, 0u64)
     }";
-    const IDLE: &str = "use pkg::provider; pub fn value(x: i32) -> bool { true }";
     let options = MirLoweringOptions::default();
     let cancel = &options.cancel;
-    let lower = |first, second, retained| {
-        let mut sources = SourceDatabase::default();
-        insert(&mut sources, "first", first);
-        insert(&mut sources, "second", second);
-        let provider = insert(
-            &mut sources,
-            "provider",
-            "use core::cmp::PartialEq;
+    let mut db = SemanticDb::default();
+    let mut sources = SourceDatabase::default();
+    insert(&mut sources, "first", ACTIVE);
+    insert(&mut sources, "second", ACTIVE);
+    let provider = insert(
+        &mut sources,
+        "provider",
+        "use core::cmp::PartialEq;
              pub native fn same(left: i32, right: i32) -> bool;
              pub native fn same_wide(left: u64, right: u64) -> bool;",
-        );
-        let root = insert(
-            &mut sources,
-            "root",
-            include_str!("../../../../tests/fixtures/updates/retained-native-root.kgr"),
-        );
-        let snapshot = SemanticDb::default()
-            .snapshot(protocol_sources(&sources), cancel)
-            .unwrap();
-        let file = snapshot.module(provider).unwrap();
-        let provider = comparison_provider(file, cancel);
-        let checked = snapshot.check_program(root, cancel).unwrap();
-        let input = CheckedCompilation::from_program_with_provider_evidence(
-            &checked,
-            &[(&provider.identity, &provider)],
-            cancel,
-        )
-        .unwrap();
-        lower_program_with_demands(&input, &options, retained).unwrap()
-    };
-    let live = lower(ACTIVE, IDLE, None);
-    let proof = publication_demands(live.update_evidence(), cancel).unwrap();
+    );
+    let root = insert(
+        &mut sources,
+        "root",
+        include_str!("../../../../tests/fixtures/updates/retained-native-root.kgr"),
+    );
+    let snapshot = db.snapshot(protocol_sources(&sources), cancel).unwrap();
+    let file = snapshot.module(provider).unwrap();
+    let provider = comparison_provider(file, cancel);
+    let checked = snapshot.check_program(root, cancel).unwrap();
+    let input = CheckedCompilation::from_program_with_provider_evidence(
+        &checked,
+        &[(&provider.identity, &provider)],
+        cancel,
+    )
+    .unwrap();
+    let baseline = input.baseline(cancel).unwrap();
+    let live = lower_program(&input, &options).unwrap();
     let loaded = source_free_compact(&live, cancel);
-    let retained = Demands::capture(&loaded, cancel).unwrap().unwrap();
-    let required = proof
-        .requirements
-        .iter()
+    let directory = Directory::new(&loaded, cancel).unwrap().unwrap();
+    let required = live
+        .update_evidence()
+        .preserved_calls()
         .filter_map(|edge| match edge {
             CallRequirement::Native(witness) if witness.importer.path_eq(&["first"]) => {
                 Some(witness.as_ref())
@@ -180,53 +176,50 @@ fn removed_closed_calls_retain_native_witnesses_in_the_original_importer() {
         );
     }
 
-    for peer_calls in [false, true] {
-        let candidate = lower(
-            IDLE,
-            if peer_calls { ACTIVE } else { IDLE },
-            Some(&retained),
-        );
-        let importer = candidate
-            .modules()
+    // Removing one caller cannot replace its peer's witnesses or cause a replay
+    // of the installed imports and generated helpers.
+    insert(
+        &mut sources,
+        "first",
+        "use pkg::provider; pub fn value(x: i32) -> bool { true }",
+    );
+    let (edited, changes) = db
+        .snapshot(protocol_sources(&sources), cancel)
+        .unwrap()
+        .check_update(root, &checked, cancel)
+        .unwrap();
+    let next = CheckedCompilation::for_changes(&edited, &baseline, &changes, cancel).unwrap();
+    let sparse = lower_changes(&next, &options, &directory, &changes).unwrap();
+    let patch = emit_patch(&sparse, &directory, options.optimization.level, cancel).unwrap();
+    assert!(
+        matches!(patch.functions.as_slice(), [Function::Replace(body)]
+            if body.identity.module().path_eq(&["first"]) && body.identity.declaration.name() == Some("value"))
+    );
+    assert!(
+        patch
+            .modules
             .iter()
-            .find(|module| module.identity.path_eq(&["first"]))
+            .all(|part| part.module.native_imports.is_empty())
+    );
+    let second = live
+        .modules()
+        .iter()
+        .find(|m| m.identity.path_eq(&["second"]))
+        .unwrap();
+    for witness in &required {
+        let target = &witness.import.instance;
+        assert!(directory.has_import(&witness.importer, target));
+        assert!(directory.has_import(&second.identity, target));
+        let peer = second
+            .native_applications()
+            .find(|import| &import.instance == target)
             .unwrap();
+        assert_ne!(&witness.import, peer);
         assert!(
-            candidate
-                .update_evidence()
-                .bodies
+            peer.callables
                 .iter()
-                .filter(|body| body.requirement.origin.module() == &importer.identity)
-                .all(|body| !body
-                    .requirement
-                    .calls
-                    .iter()
-                    .any(|edge| matches!(edge, CallRequirement::Native(_))))
+                .any(|call| call.instance.module() == &second.identity)
         );
-        for witness in &required {
-            assert!(importer.native_targets.contains(&witness.import));
-            let coverage = candidate.update_coverage();
-            let matching = coverage
-                .natives
-                .iter()
-                .filter(|native| native.import.instance == witness.import.instance)
-                .collect::<Vec<_>>();
-            assert_eq!(matching.len(), 1 + usize::from(peer_calls));
-            assert!(
-                matching
-                    .iter()
-                    .any(|native| native.importer.as_ref() == &witness.importer
-                        && native.import.as_ref() == &witness.import)
-            );
-            if peer_calls {
-                assert!(
-                    matching
-                        .iter()
-                        .any(|native| native.importer.path_eq(&["second"])
-                            && native.import.as_ref() != &witness.import)
-                );
-            }
-        }
     }
 }
 
@@ -269,7 +262,7 @@ fn concrete_tuple_bridges_deduplicate_by_receiver_and_keep_the_provider() {
     let checked = concrete_tuple_bridge();
     let input = bridge_image(&checked);
     let cancel = &Default::default();
-    let program = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let program = lower_program(&input, &Default::default()).unwrap();
     source_free_compact(&program, cancel);
 
     let root = program
@@ -364,7 +357,7 @@ fn concrete_tuple_bridges_deduplicate_by_receiver_and_keep_the_provider() {
 }
 
 #[test]
-fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
+fn requested_bridge_products_materialize_in_the_exact_supplying_module() {
     let checked = concrete_tuple_bridge();
     let input = bridge_image(&checked);
     let provider = input
@@ -394,11 +387,8 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
         Default::default(),
     )
     .unwrap();
+    scheduler.initialize_modules().unwrap();
     scheduler.close().unwrap();
-    let requests = DemandRequests {
-        functions: vec![closed.clone()],
-        ..Default::default()
-    };
     assert!(
         scheduler.states[provider]
             .state
@@ -407,7 +397,7 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
             .iter()
             .all(|function| function.instance != closed)
     );
-    assert!(scheduler.apply(requests).unwrap());
+    assert!(scheduler.requests.function(closed.clone()).unwrap());
     scheduler.close().unwrap();
     let products = scheduler.states[provider].state.products();
     let closed = products
@@ -417,8 +407,7 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
         .find(|function| function.instance == closed)
         .unwrap();
     assert_eq!(closed.semantic.params[&0], tuple);
-    // Replay a closed wrapper independently of the table, as a retained call
-    // can outlive the body that originally boxed its receiver.
+    // Route a closed wrapper independently of the table.
     let declaration = Protocol::Hash.definition();
     let member = declaration
         .child(DefinitionKind::Method, "hash", 0)
@@ -448,11 +437,14 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
     );
     assert!(
         scheduler
-            .apply(DemandRequests {
-                functions: vec![applications[0].key.wrapper(&member).unwrap()],
-                constructions: vec![applications[1].clone()],
-                ..Default::default()
-            })
+            .requests
+            .function(applications[0].key.wrapper(&member).unwrap())
+            .unwrap()
+    );
+    assert!(
+        scheduler
+            .requests
+            .construction(applications[1].clone())
             .unwrap()
     );
     scheduler.close().unwrap();
@@ -479,14 +471,7 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
         ),
         arguments: vec![],
     };
-    assert!(
-        scheduler
-            .apply(DemandRequests {
-                constructions: vec![unhashable],
-                ..Default::default()
-            })
-            .unwrap()
-    );
+    assert!(scheduler.requests.construction(unhashable).unwrap());
     assert!(matches!(
         scheduler.close(),
         Err(SourceProgramError::Lowering {

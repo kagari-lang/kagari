@@ -1,6 +1,11 @@
 //! The same portable artifact is consumed with source, native, or neither feature.
 
+#[cfg(feature = "source")]
+#[path = "support/patch.rs"]
+mod patch;
+
 use crate::try_carrier::Method;
+use kagari::{Engine as SdkEngine, Error, engine::core_engine};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::CompactArtifact,
@@ -70,13 +75,14 @@ fn execute_chapter_14(engine: &Engine, cancel: &CancellationToken) {
                 .0
         };
         let shared = engine.link(read(), cancel).unwrap().into_shared();
+        assert_eq!(shared.patch_predecessor(), None);
         let mut actor = shared.runtime(RuntimeLimits::default());
         assert_eq!(
             actor.run_entry(cancel).unwrap().scalar::<i32>(),
             Some(expected)
         );
         assert!(matches!(
-            shared.prepare_update_with(cancel, |_| Ok::<_, LinkError>(read())),
+            shared.patch_base().directory(),
             Err(LinkError::MissingReloadContract)
         ));
         assert_eq!(
@@ -89,8 +95,15 @@ fn execute_chapter_14(engine: &Engine, cancel: &CancellationToken) {
 #[test]
 fn chapter_14_bytes_execute_without_a_reload_contract() {
     let cancel = CancellationToken::default();
-    let engine = kagari::engine::core_engine(&cancel).unwrap();
+    let engine = core_engine(&cancel).unwrap();
     execute_chapter_14(&engine, &cancel);
+    let engine = SdkEngine::builder()
+        .require_patch_support()
+        .build()
+        .unwrap();
+    assert!(
+        matches!(engine.load_bytes(&chapter_14::standalone()), Err(Error::Link(e)) if matches!(*e, LinkError::MissingReloadContract))
+    );
 }
 
 #[test]

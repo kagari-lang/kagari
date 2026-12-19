@@ -125,6 +125,7 @@ pub(crate) struct Operands {
     pub(crate) imports_by_owner: Vec<Arc<HashSet<ModuleIdentity>>>,
     pub(crate) layouts: HashSet<Ty>,
     pub(crate) views: HashSet<NominalTy>,
+    pub(crate) approved_views: HashSet<NominalTy>,
     pub(crate) cells: HashSet<Row>,
     pub(crate) imports: HashSet<Row>,
     pub(crate) tables: HashSet<Row>,
@@ -164,7 +165,8 @@ pub trait Authority {
     fn writable(&self, owner: &ModuleIdentity) -> bool;
 
     /// Independent evidence for an existing relationship, including exact
-    /// providers, parents and concrete target selections.
+    /// trait declaration, closed view, providers, parents and targets.
+    /// A fresh receiver also needs this evidence for a first view.
     fn relationship(&self, patch: &Patch, definition: Row) -> bool;
 
     /// Evidence for local applications without a unique stripped witness.

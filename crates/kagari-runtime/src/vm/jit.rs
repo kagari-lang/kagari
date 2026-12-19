@@ -308,6 +308,7 @@ impl Execution<'_> {
             .unwrap_or_default()
             .saturating_sub(native.stack_bytes())
             .saturating_sub(2 * POLL_STACK_MARGIN);
+        body.lease_literals(self.heap)?;
         self.enter_native_window(frame, body)?;
         let ref_out = frame.ref_base as usize + body.local_refs;
         let outgoing_base = frame.scalar_base as usize + body.native_locals();

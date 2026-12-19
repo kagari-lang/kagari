@@ -68,6 +68,7 @@ fn finish(result: Result<(), CliError>, output: OutputOptions) -> ExitCode {
 }
 
 fn run_cli(cli: Cli) -> Result<(), CliError> {
+    compact::require_jit_feature(cli.jit)?;
     match cli.command {
         Command::FormatProject { project, options } => format_project::run(&project, &options),
         Command::Format { source, options } => formatting::run(&source, &options),
@@ -215,7 +216,7 @@ impl CliError {
 #[cfg(test)]
 mod tests {
     use super::{Cli, Command};
-    use crate::args::AotProducer;
+    use crate::args::{AotProducer, JitMode};
     use clap::error::ErrorKind;
     use kagari_bytecode::artifact::ArtifactKind;
     use rstest::rstest;
@@ -236,7 +237,7 @@ mod tests {
             parse(args),
             Cli {
                 command,
-                jit: false,
+                jit: JitMode::Off,
                 output: Default::default(),
             }
         );
@@ -244,19 +245,19 @@ mod tests {
 
     #[test]
     fn rejects_jit_for_aot_bundle() {
-        let error = Cli::parse(["kg", "run", "--aot", "release.aot", "--jit"]).unwrap_err();
+        let error = Cli::parse(["kg", "run", "--aot", "release.aot", "--jit=tiered"]).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
         assert!(error.to_string().contains("--aot"));
         assert!(error.to_string().contains("--jit"));
     }
 
     #[rstest]
-    #[case::source_with_jit(&["run", "--jit", "main.kgr"], Command::RunSource {script: Default::default(), source: "main.kgr".into()}, true)]
-    #[case::artifact(&["run", "main.kbc", "--dep", "a.kbc", "--dep", "b.kbc"], Command::RunArtifact {artifact: "main.kbc".into(), dependencies: vec!["a.kbc".into(),"b.kbc".into()]}, false)]
+    #[case::source_with_jit(&["run", "--jit=eager", "main.kgr"], Command::RunSource {script: Default::default(), source: "main.kgr".into()}, JitMode::Eager)]
+    #[case::artifact(&["run", "main.kbc", "--dep", "a.kbc", "--dep", "b.kbc"], Command::RunArtifact {artifact: "main.kbc".into(), dependencies: vec!["a.kbc".into(),"b.kbc".into()]}, JitMode::Off)]
     fn parses_source_artifact_and_jit_run_modes(
         #[case] args: &[&str],
         #[case] command: Command,
-        #[case] jit: bool,
+        #[case] jit: JitMode,
     ) {
         assert_eq!(
             parse(args),

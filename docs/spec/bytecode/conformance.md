@@ -108,8 +108,7 @@ by the mnemonic, initialized inputs, adequate windows and a legal return.
 
 ## Relocation and publication controls
 
-These comparisons exercise complete successors. For a patch, omission
-preserves the old binding. Use the [independent patch vectors](patches.md#independent-vectors)
+Use the [independent patch vectors](patches.md#independent-vectors)
 for predecessor, eligibility, access and omission checks.
 
 - Switch instructions at PCs 0 and 2 share a default displacement +4.
@@ -123,10 +122,9 @@ for predecessor, eligibility, access and omission checks.
   may coexist with the old rows. Redirecting an existing slot to another
   same-signature declaration fails publication even if legal on fresh load.
 - Remove the last new-source call to a previously published private
-  `process<Player>`. With the application still supplied, a retained
-  Future calls the updated body. Omit the application and preparation
-  fails even with an empty demand list. The old Future, handles, static
-  state and committed history remain usable. Check this before execution.
+  `process<Player>`. A retained Future calls its new body if supplied
+  and the installed body if the patch omits the application. Existing
+  handles and static state remain usable.
 - Change an exported constant, a private published signature or an
   existing layout. Reject publication even with no live instances. Allow
   changes to a generated closure's capture layout in new code while a
@@ -150,8 +148,9 @@ for predecessor, eligibility, access and omission checks.
    Separately rewrite a concrete interface implementation consistently.
    Observe the new behavior. A dangling slot, invalid receiver or forged
    privilege must fail. Matching widths cannot confer a binding.
-3. Use identical well-formed candidate bytes as a fresh installation and
-   as an update with a missing retained target. Only the latter fails.
+3. Submit a well-formed replacement referencing an unknown target.
+   Reject the patch before publication, even if the body would be valid
+   in a fresh graph containing that target.
    Confirm the old handle and state survive failure. Then publish a
    compatible update. A retained closure and Future finish their original
    bodies and ordinary inner calls see the new targets.

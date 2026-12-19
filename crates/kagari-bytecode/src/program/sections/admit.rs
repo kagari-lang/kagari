@@ -1,11 +1,11 @@
 //! Reject a bad optional feature locally. These checks cannot admit an instruction.
 
-use super::{CheckedSections, Demand, Item, Reload, Subject};
+use super::{CheckedSections, Item, Reload, Subject};
 use crate::{
     catalog::{check, graph::Graph},
     program::{
         CompactProgram, ModuleRef,
-        contract::{BodyRole, Row, Shape},
+        contract::{Row, Shape},
     },
     verify::VerifyError,
 };
@@ -122,28 +122,9 @@ impl CompactProgram {
                 }
             }
         }
-        for demand in &reload.demands {
+        for ty in &reload.extra_layouts {
             check(cancel)?;
-            let valid = match demand {
-                Demand::Body(id) => self
-                    .functions
-                    .get(id.index())
-                    .is_some_and(|b| b.role == BodyRole::Ordinary),
-                Demand::Layout(ty) => valid_type(ty, graph, &mut seen_types, cancel)?,
-                Demand::Dispatch(row) => self
-                    .modules
-                    .get(row.owner.index())
-                    .is_some_and(|module| (row.index as usize) < module.vtables.len()),
-                Demand::Import(row) => self
-                    .modules
-                    .get(row.owner.index())
-                    .is_some_and(|module| (row.index as usize) < module.native_imports.len()),
-                Demand::Static(row) => self
-                    .modules
-                    .get(row.owner.index())
-                    .is_some_and(|module| (row.index as usize) < module.statics.len()),
-            };
-            if !valid {
+            if !valid_type(ty, graph, &mut seen_types, cancel)? {
                 return Ok(false);
             }
         }

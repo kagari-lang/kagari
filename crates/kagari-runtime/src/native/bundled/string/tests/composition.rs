@@ -4,6 +4,13 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_compiler::{
+    bytecode::compact_emit,
+    source::{
+        admission::CheckedCompilation,
+        program::{lower_changes, lower_program},
+    },
+};
 use kagari_derive::{HostType, KagariType, NativeData};
 use kagari_exec::declarations::{
     FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
@@ -18,7 +25,7 @@ use kagari_exec::declarations::{
 use kagari_runtime::compact::{
     CompactProviders, HostPackage, InstallError, LinkError, ManagedOutput, MutableReceiver,
     NativeCtx, NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeTarget, RuntimeLimits,
-    StringRoot, typed,
+    StringRoot, Update, typed,
 };
 use kagari_source::source::SourceFile;
 use kagari_types::{
@@ -28,7 +35,10 @@ use kagari_types::{
     visibility::Visibility,
 };
 
-use crate::api::compact_fixture::{compile_fixture, stripped_product};
+use crate::{
+    api::compact_fixture::{fixture_view, foundation, stripped_product},
+    code::tests::patch,
+};
 
 const PACKAGE: &str = "compact-composed-test";
 const SCORE: NativeTarget = NativeTarget::new(PACKAGE, &[], "Score");
@@ -93,11 +103,26 @@ fn bundled_native_and_custom_host_share_one_installation_across_publication() {
     let (engine, host) =
         HostPackage::install_with_providers(bundled, slice::from_ref(&package), &cancel, configure)
             .unwrap();
-    let prepare = |source: &str| {
-        let file = SourceFile::new_in_module(URI, source, package.identity.clone()).unwrap();
-        compile_fixture(file, Some(&package), &[], &cancel)
+    let file =
+        |source: &str| SourceFile::new_in_module(URI, source, package.identity.clone()).unwrap();
+    let view = |source| fixture_view(source, |m| foundation(m, &[]), &cancel);
+    let original = file(SOURCE);
+    let root = original.id();
+    let previous = view(original).check_program(root, &cancel).unwrap();
+    let options = Default::default();
+    let (draft, baseline) = {
+        let input = CheckedCompilation::from_program_with_provider_evidence(
+            &previous,
+            &[(&package.identity, &package)],
+            &cancel,
+        )
+        .unwrap();
+        let mir = lower_program(&input, &options).unwrap();
+        (
+            compact_emit::emit(&mir, &cancel).unwrap(),
+            input.baseline(&cancel).unwrap(),
+        )
     };
-    let draft = prepare(SOURCE);
     let product = || stripped_product(draft.clone(), &cancel);
     let (only_custom, _) =
         HostPackage::install(slice::from_ref(&package), &cancel, configure).unwrap();
@@ -136,10 +161,20 @@ fn bundled_native_and_custom_host_share_one_installation_across_publication() {
     assert_eq!(actor.string(&text).unwrap(), "é🙂");
     assert_eq!(player.hp, 17);
 
-    let successor = SOURCE.replace("state.add(delta)", "state.add(delta + 100)");
-    shared
-        .publish(shared.prepare_update(prepare(&successor), &cancel).unwrap())
+    let base = shared.patch_base().0;
+    let directory = base.directory().unwrap();
+    let replacement = SOURCE.replace("state.add(delta)", "state.add(delta + 100)");
+    let changed = file(&replacement);
+    let root = changed.id();
+    let (checked, changes) = view(changed)
+        .check_update(root, &previous, &cancel)
         .unwrap();
+    let input = CheckedCompilation::for_changes(&checked, &baseline, &changes, &cancel).unwrap();
+    let mir = lower_changes(&input, &options, directory, &changes).unwrap();
+    let patch =
+        compact_emit::emit_patch(&mir, directory, options.optimization.level, &cancel).unwrap();
+    let next = patch::prepare(&base, &patch, &cancel).unwrap();
+    shared.publish(Update(next)).unwrap();
     let text = actor
         .scope_host_with_cancel(&update, &mut player, (2,), &cancel)
         .unwrap();

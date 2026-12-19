@@ -9,7 +9,7 @@ use kagari::engine::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
-use kagari_compiler::source::{admission::CheckedCompilation, program::lower_program_with_demands};
+use kagari_compiler::source::{admission::CheckedCompilation, program::lower_program};
 use kagari_mir::verify::verify_mir;
 use kagari_runtime::compact::Engine;
 use kagari_sema::db::SemanticDb;
@@ -99,7 +99,7 @@ fn main() {
         .check_program(root, &cancel)
         .unwrap();
     let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
-    let mir_program = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir_program = lower_program(&input, &Default::default()).unwrap();
     let mir = mir_program
         .modules()
         .iter()

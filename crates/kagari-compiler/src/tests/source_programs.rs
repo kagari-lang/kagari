@@ -12,7 +12,7 @@ mod update_demands;
 mod worklist;
 
 use crate::tests::standard::{self, capture};
-use crate::{bytecode::compact_emit, source::program::lower_program_with_demands, tests::common};
+use crate::{bytecode::compact_emit, source::program::lower_program, tests::common};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     artifact::CompactArtifact,
@@ -100,9 +100,7 @@ fn source_products_ignore_prior_declaration_query_order() {
             &ModuleIdentity::new("pkg", ["facade"]).unwrap()
         );
         assert_eq!(checked.function_definition(exported).unwrap().name, "value");
-        let mir =
-            lower_program_with_demands(&bare_compilation(&checked), &Default::default(), None)
-                .unwrap();
+        let mir = lower_program(&bare_compilation(&checked), &Default::default()).unwrap();
         artifact_bytes(&mir, &Default::default())
     });
     assert_eq!(products[0], products[1]);
@@ -166,8 +164,7 @@ fn public_generic_dependency_functions_specialize_through_source_aliases() {
         "#,
     );
     let checked = checked(&db, root);
-    let mir =
-        lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
+    let mir = lower_program(&compilation(&checked), &Default::default()).unwrap();
     let generic = mir
         .modules()
         .iter()
@@ -266,7 +263,7 @@ fn imported_generic_methods_have_distinct_program_instances_and_share_the_limit(
         include_str!("../../../../examples/imported-traits/generic-consumer.kgr"),
     );
     let checked = checked(&db, root);
-    let ir = lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
+    let ir = lower_program(&compilation(&checked), &Default::default()).unwrap();
     let model = ir
         .modules()
         .iter()
@@ -328,12 +325,7 @@ fn public_abi_distinguishes_same_named_imported_types_and_constraints() {
             "use pkg::left::Item as Left; use pkg::right::Item as Right; trait LeftMarker {{}} trait RightMarker {{}} pub struct Wrap {{ val value: {side} }} pub fn expose(value: {side}) -> {side} {{ value }} pub trait Api {{ fn accept<T: {side}Marker>(self, value: T) -> T; }}"
         );
         let root = insert(&mut db, "root", &source);
-        let ir = lower_program_with_demands(
-            &compilation(&checked(&db, root)),
-            &Default::default(),
-            None,
-        )
-        .unwrap();
+        let ir = lower_program(&compilation(&checked(&db, root)), &Default::default()).unwrap();
         artifacts.push(ir);
     }
     let roots = artifacts
@@ -386,12 +378,7 @@ fn public_generic_abi_ignores_binder_spelling_and_constraint_source_order() {
         "use std::hash::Hash; pub struct Box<U> { val value: U } pub trait Factory { fn id<U>(self, value: U) -> U where U: PartialEq + Eq + Hash; }",
     ] {
         let root = insert(&mut db, "generic", source);
-        let ir = lower_program_with_demands(
-            &compilation(&checked(&db, root)),
-            &Default::default(),
-            None,
-        )
-        .unwrap();
+        let ir = lower_program(&compilation(&checked(&db, root)), &Default::default()).unwrap();
         items.push(
             ir.modules()
                 .iter()
@@ -459,7 +446,7 @@ fn generic_layouts_keep_arguments_across_facades_and_share_program_limits() {
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();
-    let ir = lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
+    let ir = lower_program(&compilation(&checked), &Default::default()).unwrap();
     let layouts = &ir
         .modules()
         .iter()
@@ -519,8 +506,7 @@ fn source_program_keeps_module_identity_and_resolves_transitive_call_contracts()
             .collect::<Vec<_>>(),
         ["left", "right", "root", "shared"]
     );
-    let program =
-        lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
+    let program = lower_program(&compilation(&checked), &Default::default()).unwrap();
     let root = program
         .modules()
         .iter()
@@ -580,8 +566,7 @@ fn source_program_keeps_module_identity_and_resolves_transitive_call_contracts()
 
 #[test]
 fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
-    let program =
-        lower_program_with_demands(&compilation(&fixture()), &Default::default(), None).unwrap();
+    let program = lower_program(&compilation(&fixture()), &Default::default()).unwrap();
     let root = program.root().clone();
     let raw = program.into_unverified(&Default::default()).unwrap();
     let mut schema = raw.clone();
@@ -775,7 +760,7 @@ fn dependency_diagnostics_and_function_targets_belong_to_the_checked_snapshot() 
     assert!(newer_input.module(identity).is_some());
     assert!(newer_input.source_module(target.unit).is_none());
     assert!(newer_input.source_module(new_target.unit).is_some());
-    lower_program_with_demands(&newer_input, &Default::default(), None).unwrap();
+    lower_program(&newer_input, &Default::default()).unwrap();
     db.set(
         "mem://dependency",
         "pub fn value() -> i32 { 2 } fn broken() -> i32 { false }".into(),
@@ -822,7 +807,7 @@ fn portable_default_method_origins_remain_with_the_definition_module() {
     );
     let checked = checked(&db, root);
 
-    let ir = lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
+    let ir = lower_program(&compilation(&checked), &Default::default()).unwrap();
     let root_module = ir
         .modules()
         .iter()
@@ -907,7 +892,7 @@ fn portable_inline_module_origins_keep_physical_offsets() {
     let mut db = SourceDatabase::default();
     let root = insert(&mut db, "root", text);
     let checked = checked(&db, root);
-    let ir = lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
+    let ir = lower_program(&compilation(&checked), &Default::default()).unwrap();
     let child = ir
         .modules()
         .iter()
@@ -1014,7 +999,7 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
     );
     let checked = checked(&db, root);
 
-    let ir = lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
+    let ir = lower_program(&compilation(&checked), &Default::default()).unwrap();
     let code =
         VerifiedCompactProgram::new(compact_emit::emit(&ir, &cancel).unwrap(), &cancel).unwrap();
     let bytes = CompactArtifact::from_verified(code, &cancel)

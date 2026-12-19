@@ -1,20 +1,18 @@
+use crate::code::tests::patch;
 #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
 mod ownership;
 
 use crate::vm::FaultOrigin;
 use std::sync::Arc;
 
-use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity,
-    updates::UpdateError,
-};
+use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity};
 
-use crate::code::{BodyIndex, LinkError, NamedEntry};
+use crate::code::{BodyIndex, NamedEntry};
 
 use super::{
     Argument, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcHeap, Opcode,
     Operands, RuntimeLimits, Scratch, SharedProgram, StagedProgram, TypedRoot, Value,
-    VerifiedCompactProgram, Vm, assert_idle, compile_as, compile_draft, function,
+    VerifiedCompactProgram, Vm, assert_idle, compile_as, function,
 };
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-closures.kgr");
@@ -106,14 +104,8 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
     let without_helper = format!(
         "pub fn make(initial: i32, bias: i32) -> fn(i32) -> i32 {{ make_named() }}\n\npub fn make_named{rest}"
     );
-    assert!(
-        matches!(shared.prepare(&cancel, |_| Ok(compile_draft(URI, &without_helper, &cancel))),
-        Err(LinkError::RetainedDemand(UpdateError::MissingTarget(id))) if id.declaration == helper.declaration)
-    );
     let replacement = prefix + &without_helper;
-    let current = shared
-        .prepare(&cancel, |_| Ok(compile_draft(URI, &replacement, &cancel)))
-        .unwrap();
+    let current = patch::edit(&before, URI, SOURCE, &replacement, &cancel);
     assert_eq!(current.function_ref(&retained), None);
     assert_eq!(current.image.named_slot_count(), named_slots);
     let dispatch = Arc::downgrade(&before.image.code);
@@ -137,11 +129,11 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
     // holes or consume additional lineage dispatch indices.
     let final_source = replacement.replacen("value + 20", "value + 30", 1);
     let mut retired = Vec::new();
+    let mut previous = replacement.as_str();
     for source in [SOURCE, &replacement, SOURCE, &final_source] {
         retired.push(Arc::downgrade(&shared.snapshot().code));
-        let next = shared
-            .prepare(&cancel, |_| Ok(compile_draft(URI, source, &cancel)))
-            .unwrap();
+        let next = patch::edit(&shared.committed(), URI, previous, source, &cancel);
+        previous = source;
         assert_eq!(next.image.named_slot_count(), named_slots);
         shared.publish(next).unwrap();
     }

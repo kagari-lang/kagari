@@ -8,7 +8,6 @@ mod reflection_tests;
 use std::{any::Any, marker::PhantomData, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{evidence::Demands, program::CompactProgram, verify::VerifiedCompactProgram};
 use kagari_exec::exports::path::PublicPathError;
 use kagari_types::{
     arithmetic::OverflowPolicy,
@@ -19,7 +18,7 @@ use thiserror::Error;
 
 use crate::{
     code::{
-        LinkError, NamedEntry, ProgramImage, StagedProgram,
+        NamedEntry, ProgramImage, StagedProgram,
         reflection::{FunctionMetadata, ReflectedStruct, TypeMetadata, TypeMetadataError},
     },
     compact::jit::TieredStats,
@@ -28,7 +27,6 @@ use crate::{
     vm::{ExecutionError, RuntimeLimits, publication::SharedProgram as Publication},
 };
 
-#[cfg(feature = "patch-tests")]
 use crate::compact::patch::PatchBase;
 
 use super::{
@@ -133,6 +131,11 @@ impl Clone for NamedEntry {
 impl Copy for NamedEntry {}
 
 impl Program {
+    /// Digest for independent patch encoding, absent on fixed installations.
+    pub fn patch_predecessor(&self) -> Option<[u8; 32]> {
+        Some(self.linked.directory().ok()?.predecessor())
+    }
+
     pub(super) fn new(linked: StagedProgram, pages: PagePool) -> Self {
         Self { linked, pages }
     }
@@ -369,28 +372,9 @@ impl SharedProgram {
         Ok(ExportBinding { entry, image })
     }
 
-    /// Verify and link a detached draft against a single committed snapshot.
-    /// Failure leaves the current publication untouched.
-    pub fn prepare_update(
-        &self,
-        draft: CompactProgram,
-        cancel: &CancellationToken,
-    ) -> Result<Update, LinkError> {
-        self.publication.prepare(cancel, |_| Ok(draft)).map(Update)
-    }
-
-    /// Build verified code using the concrete demands of one committed base.
-    /// Linking uses that same base, even if a different
-    /// publication commits during `build`. No publication lock is held during the callback.
-    /// Errors from the builder are returned unchanged; cancellation and link errors
-    /// are converted into `E`. A successful preparation does not publish the update.
-    pub fn prepare_update_with<E: From<LinkError>>(
-        &self,
-        cancel: &CancellationToken,
-        build: impl FnOnce(&Demands) -> Result<VerifiedCompactProgram, E>,
-    ) -> Result<Update, E> {
-        let base = self.publication.committed();
-        base.prepare_verified_successor(cancel, build).map(Update)
+    /// Digest for independent patch encoding against the current publication.
+    pub fn patch_predecessor(&self) -> Option<[u8; 32]> {
+        Some(self.publication.committed().directory().ok()?.predecessor())
     }
 
     /// Publish only against the exact base used to prepare the update. A stale
@@ -411,7 +395,7 @@ impl SharedProgram {
             .map_err(Into::into)
     }
 
-    #[cfg(feature = "patch-tests")]
+    /// Capture an exact base before verifying a change outside the publication lock.
     pub fn patch_base(&self) -> PatchBase {
         PatchBase(self.publication.committed())
     }

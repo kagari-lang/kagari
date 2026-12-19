@@ -3,7 +3,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_compiler::{
     bytecode::compact_emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+    source::{admission::CheckedCompilation, program::lower_program},
 };
 use kagari_exec::declarations::executable::ExecutableModule;
 use kagari_sema::db::SemanticDb;
@@ -38,7 +38,7 @@ pub(super) fn compile_compact_with_providers<'a>(
     let input =
         CheckedCompilation::from_program_with_provider_evidence(&checked, &selected, cancel)
             .unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program(&input, &Default::default()).unwrap();
     let program = compact_emit::emit(&mir, cancel).unwrap();
     VerifiedCompactProgram::new(program, cancel).unwrap()
 }

@@ -20,8 +20,8 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/engine/source.rs"
 rule = "reexport-whitelist"
-declaration = "pub use exports::{ArtifactOptions, SourceUpdateError, export, prepare};"
-reason = "The SDK source facade exposes one preparation, artifact export and reload path for the independently owned Runtime objects."
+declaration = "pub use exports::{ArtifactOptions, export, prepare};"
+reason = "CLI and SDK consumers use the source facade to prepare verified initial programs and export portable artifacts."
 evidence = "docs/spec/embedding-api.md"
 
 [[exceptions]]

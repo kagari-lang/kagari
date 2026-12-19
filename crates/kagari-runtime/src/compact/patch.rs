@@ -1,17 +1,11 @@
 //! Pin executable bindings and the compiler's borrowed contract directory
-//! together. This integration is restricted to the private VM pilot through H5.
-use kagari_bytecode::patch;
+//! together until the draft has been prepared.
+use super::{LinkError, Update};
+use crate::code::{StagedProgram, patch::Binary};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_bytecode::patch::{self, Authority, Directory, Patch};
+use std::collections::HashSet;
 use thiserror::Error;
-
-use super::LinkError;
-#[cfg(feature = "patch-tests")]
-use {
-    super::Update,
-    crate::code::{StagedProgram, patch::Binary},
-    kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity},
-    kagari_bytecode::patch::{Authority, Directory, Patch},
-    std::collections::HashSet,
-};
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -22,15 +16,15 @@ pub enum Error {
 }
 
 /// The draft can outlive the SDK lock. Commit checks this exact predecessor.
-#[cfg(feature = "patch-tests")]
 pub struct PatchBase(pub(crate) StagedProgram);
 
-#[cfg(feature = "patch-tests")]
 impl PatchBase {
     pub fn directory(&self) -> Result<&Directory, LinkError> {
         self.0.directory()
     }
 
+    /// Admit a compiler-authored change. The Host provides independent
+    /// writable-module, relationship and lexical grant evidence.
     pub fn prepare(
         self,
         patch: Patch,
@@ -40,6 +34,8 @@ impl PatchBase {
         self.0.prepare_change(patch, approval, cancel).map(Update)
     }
 
+    /// Verify an independent byte stream. Only the listed modules may
+    /// change and the input cannot authorize new lexical access.
     pub fn prepare_bytes(
         self,
         bytes: &[u8],
