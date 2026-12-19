@@ -269,6 +269,11 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   live `SharedProgram` installations via one unified Compact v2 Overlay KBC
   (`KPAT`), opt-in `bypass_visibility`, zero global epoch bump or JIT
   pollution, and deferred `.kmeta` compiler input (`TS05`); not implemented.
+- [Continuous verification and automated testing](continuous-verification-design.md)
+  covers `CV01`–`CV06`. [Acceptance remains open](continuous-verification-design.md#6-phase-acceptance)
+  after local, Linux Docker and local Gitea checks. See
+  [fuzz/README.md](../fuzz/README.md) for replay, Miri, Docker soak
+  and opt-in reporting commands.
 - [Host integration follow-ups](implementation-roadmap.md#host-integration-follow-ups)
   cover actor data, callback lifetimes and owned resources. See the
   [embedding API](spec/embedding-api.md) for current behavior and

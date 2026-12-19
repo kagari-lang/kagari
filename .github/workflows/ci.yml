@@ -10,14 +10,16 @@ permissions:
 jobs:
   syntax-fuzz:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Install nightly Rust
-        uses: dtolnay/rust-toolchain@nightly
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-10-22
 
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@v2
@@ -28,14 +30,23 @@ jobs:
       - name: Fuzz syntax contracts
         run: |
           mkdir -p target/fuzz-corpus/syntax
-          cargo +nightly fuzz run syntax --features fuzzing target/fuzz-corpus/syntax fuzz/seeds/syntax -- -max_total_time=60 -max_len=131072 -timeout=10 -rss_limit_mb=2048
+          cargo +nightly-2026-10-22 fuzz run --dev syntax --features fuzzing target/fuzz-corpus/syntax fuzz/seeds/syntax -- -max_total_time=60 -max_len=131072 -timeout=10 -rss_limit_mb=2048
 
-      - name: Upload failing syntax inputs
+      - name: Fuzz compact wire and sandboxed execution
+        run: |
+          mkdir -p target/fuzz-corpus/compact target/fuzz-seeds/compact
+          cargo +stable run --locked -p kagari-syntax-fuzz --no-default-features --features exec --example compact_exec -- --controls target/fuzz-seeds/compact
+          export KAGARI_FUZZ_MARKER="$PWD/target/compact-coverage"
+          : > "$KAGARI_FUZZ_MARKER"
+          cargo +nightly-2026-10-22 fuzz run --dev compact --no-default-features --features fuzzing,exec target/fuzz-corpus/compact target/fuzz-seeds/compact -- -seed=1 -max_total_time=60 -max_len=65536 -timeout=10 -rss_limit_mb=2048
+          test "$(cat "$KAGARI_FUZZ_MARKER")" = compact
+
+      - name: Upload failing fuzz inputs
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: syntax-fuzz-failures
-          path: fuzz/artifacts/syntax/
+          name: fuzz-failures
+          path: fuzz/artifacts/
           if-no-files-found: ignore
 
   structure:
@@ -111,7 +122,12 @@ jobs:
       - name: Emit SDK mixed-provider artifact
         run: uv run python scripts/check_features.py --emit-mixed
 
+      - name: Test verification contracts
+        run: cargo test --locked -p kagari-syntax-fuzz --lib --features verification
+
       - name: Run tests
+        env:
+          PROPTEST_CASES: "256"
         run: cargo test --workspace --no-fail-fast
 
       - name: Upload failing GC operation traces
@@ -144,20 +160,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.12.9"
+          python-version: "3.12"
+
       - name: Install pinned Miri toolchain
         run: rustup toolchain install nightly-2026-10-22 --profile minimal --component miri --component rust-src
 
       - name: Prepare Miri sysroot
         run: cargo +nightly-2026-10-22 miri setup --target x86_64-unknown-linux-gnu
 
-      - name: Check paged heap roots, layouts, and finalization
-        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- heap::tests
-
-      - name: Check Native projections, traced mutation and synchronous reentry
-        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- native::shared::tests traced_native_edit_roots native_reentry_rebases
-
-      - name: Check Host scopes, parked execution and JIT root handoff
-        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- host::tests vm::scratch task::tests vm::tests::jit_roots
+      - name: Check heap, Native, Host, parked execution and JIT root handoff
+        run: uv run --locked python scripts/check_miri.py
 
   editor-tooling:
     runs-on: ubuntu-latest

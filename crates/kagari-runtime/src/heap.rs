@@ -5,9 +5,13 @@
 //! scopes/roots may supply slots at safepoints. Inactive scratch entries and
 //! other copies may become stale; an address does not prove liveness or ownership.
 
+#[cfg(feature = "gc-stress")]
+use crate::compact::gc_stress::Stress;
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
 use core::{error::Error, fmt};
+#[cfg(feature = "gc-stress")]
+use std::collections::HashSet;
 #[cfg(feature = "jit-dump")]
 use std::time::Instant;
 use std::{alloc::Layout, slice, sync::Arc};
@@ -116,6 +120,8 @@ pub(super) struct GcHeap {
     max_live_bytes: usize,
     min_threshold: usize,
     next_threshold: usize,
+    #[cfg(feature = "gc-stress")]
+    pub(super) stress: Option<Stress>,
     #[cfg(test)]
     pub(super) fail_mark_growth: bool,
     #[cfg(test)]
@@ -147,6 +153,8 @@ impl GcHeap {
             max_live_bytes,
             min_threshold: MIN_THRESHOLD,
             next_threshold: MIN_THRESHOLD,
+            #[cfg(feature = "gc-stress")]
+            stress: None,
             #[cfg(test)]
             fail_mark_growth: false,
             #[cfg(test)]
@@ -758,6 +766,14 @@ impl GcHeap {
             || upcoming_bytes > self.max_live_bytes - self.live_bytes
     }
 
+    #[cfg(feature = "gc-stress")]
+    pub(super) fn stress_collection_due(&mut self, upcoming_bytes: usize) -> bool {
+        let admissible = !self.quarantined && upcoming_bytes <= self.max_live_bytes;
+        self.stress
+            .as_mut()
+            .is_some_and(|stress| stress.poll(admissible))
+    }
+
     /// # Safety
     /// Each VM object root must point to its original live object in this heap
     /// or a leased immutable literal. The slice must cover all VM refs needed after
@@ -788,6 +804,22 @@ impl GcHeap {
         let start = Instant::now();
         self.roots.drain_releases();
         self.classes.commit_allocations();
+        #[cfg(feature = "gc-stress")]
+        let published = self.stress.as_ref().map(|_| {
+            let roots: Vec<_> = vm_roots
+                .iter()
+                .chain(&self.scoped)
+                .chain(&self.static_roots)
+                .copied()
+                .chain(self.roots.slots())
+                .filter_map(GcSlot::ptr)
+                // SAFETY: all published headers are readable before marking.
+                .filter(|ptr| !unsafe { ptr.is_immortal() })
+                .map(GcPtr::addr)
+                .collect();
+            self.check_occupancy(&roots);
+            (roots, self.roots.live_handles().collect::<Vec<_>>())
+        });
         let mut cycle = MarkCycle {
             heap: self,
             finished: false,
@@ -810,9 +842,37 @@ impl GcHeap {
         let sweep = Instant::now();
         cycle.heap.sweep();
         cycle.finished = true;
+        #[cfg(feature = "gc-stress")]
+        if let Some((roots, handles)) = published {
+            cycle.heap.check_occupancy(&roots);
+            assert!(
+                cycle.heap.roots.live_handles().eq(handles),
+                "GC stress: changed root handle"
+            );
+        }
         #[cfg(feature = "jit-dump")]
         jit_metrics::collected(start, end_mark, sweep, vm_roots.len());
         cycle.heap.check_quarantine()
+    }
+
+    /// Compare addresses only. Lost roots must never be dereferenced after sweep.
+    #[cfg(feature = "gc-stress")]
+    fn check_occupancy(&self, published: &[usize]) {
+        self.roots.check_handles();
+        let mut occupied = HashSet::new();
+        let mut bytes = self.classes.check_occupancy(&mut occupied);
+        if let Some((ptr, class)) = self.reserved_string {
+            assert!(occupied.remove(&ptr.addr()));
+            bytes -= SLOT_SIZES[class];
+        }
+        for block in &self.individual {
+            assert!(occupied.insert(block.object_ptr().addr()));
+            bytes += block.size();
+        }
+        assert_eq!(bytes, self.live_bytes, "GC stress: occupied bytes");
+        for addr in published {
+            assert!(occupied.contains(addr), "GC stress: missing published root");
+        }
     }
 
     fn sweep(&mut self) {

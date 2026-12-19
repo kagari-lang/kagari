@@ -8,7 +8,7 @@ use kagari_syntax::{
 
 use crate::traversal;
 
-pub(crate) fn check(text: &str) {
+pub(crate) fn check(text: &str) -> bool {
     // Keep the entire input as source. Small budgets vary with the input without
     // reserving a binary header that would make source fixtures unreplayable.
     let small = ParseLimits {
@@ -17,8 +17,8 @@ pub(crate) fn check(text: &str) {
         max_tree_depth: usize::from(text.as_bytes().last().copied().unwrap_or(0)) % 17,
     };
     let source = SourceFile::new("fuzz.kgr", text);
+    let valid = check_parse(&source, ParseOptions::default());
     for limits in [
-        ParseLimits::default(),
         ParseLimits {
             max_diagnostics: small.max_diagnostics,
             ..ParseLimits::default()
@@ -35,9 +35,10 @@ pub(crate) fn check(text: &str) {
     ] {
         check_parse(&source, ParseOptions { limits });
     }
+    valid && !text.trim().is_empty()
 }
 
-fn check_parse(source: &SourceFile, options: ParseOptions) {
+fn check_parse(source: &SourceFile, options: ParseOptions) -> bool {
     let text = source.text();
     let parsed = parse(source, options, &Default::default())
         .expect("an uncancelled parse returns a recoverable snapshot");
@@ -104,6 +105,7 @@ fn check_parse(source: &SourceFile, options: ParseOptions) {
         traversal::check_owned(&module);
     }
     // Scope exit also exercises recursive destruction of recovered AST nodes.
+    ordinary == 0 && exhausted == 0
 }
 
 /// Compare real lexical identities, including trivia and EOF. Equal spellings

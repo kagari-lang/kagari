@@ -22,6 +22,7 @@ pub(super) struct Call(pub(super) Target, pub(super) Admission);
 #[derive(Default)]
 pub(super) struct Plan {
     pub(super) polls: Polls,
+    pub(super) skip_egraph: bool,
     pub(super) direct_heap: bool,
     /// Only a linked current entry can receive a reservation callback.
     pub(super) may_reserve: bool,

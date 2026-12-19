@@ -123,7 +123,7 @@ impl AotBuild {
         let draft = program.program();
         let mut exports = Vec::new();
         let mut has_normal_entry = false;
-        for (index, body) in draft.functions.iter().enumerate() {
+        for index in 0..draft.functions.len() {
             check_cancel(cancel)?;
             let selected = match &product {
                 Product::Cranelift(object) => object.bodies[index].is_some(),
@@ -134,10 +134,7 @@ impl AotBuild {
             }
             let function = FunctionRef::new(index);
             let module = program.owner_module(function).expect("verified body owner");
-            let identity = &body.identity;
-            has_normal_entry |= draft.exports.entry.as_ref().is_some_and(|entry| {
-                identity.arguments.is_empty() && identity.named_declaration() == Some(entry)
-            });
+            has_normal_entry |= draft.entry == Some(function);
             exports.push(Export {
                 function: index as u32,
                 module: module.index() as u32,

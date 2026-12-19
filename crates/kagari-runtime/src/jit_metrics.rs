@@ -1,6 +1,7 @@
 //! Diagnostic counts for one synchronous native or interpreted invocation.
 //! Nested calls, reentry and collections on its thread share the scope.
 //! Use a separate ordinary build to measure steady execution.
+use crate::compact::jit::{InvocationEntry, InvocationWork};
 use kagari_bytecode::word::Opcode;
 use std::{
     cell::RefCell,
@@ -16,6 +17,7 @@ thread_local! {
 
 #[derive(Default)]
 pub(crate) struct Counters {
+    first_entry: Option<InvocationEntry>,
     pub(crate) entered: u64,
     pub(crate) direct: u64,
     pub(crate) published: usize,
@@ -46,16 +48,19 @@ pub(crate) struct Counters {
     peak_slack: usize,
 }
 
-pub(crate) struct Scope;
+pub(crate) struct Scope {
+    log: bool,
+}
 
 pub(crate) fn enabled() -> bool {
     env::var_os("KAGARI_JIT_METRICS").is_some()
 }
 
 pub(crate) fn begin() -> Option<Scope> {
-    if !enabled() {
-        return None;
-    }
+    enabled().then(|| start(true)).flatten()
+}
+
+fn start(log: bool) -> Option<Scope> {
     ACTIVE
         .try_with(|state| {
             let mut current = state.try_borrow_mut().ok()?;
@@ -63,9 +68,32 @@ pub(crate) fn begin() -> Option<Scope> {
                 return None;
             }
             *current = Some(Counters::default());
-            Some(Scope)
+            Some(Scope { log })
         })
         .ok()?
+}
+
+pub(crate) fn measure<T>(run: impl FnOnce() -> T) -> (T, Option<InvocationWork>) {
+    let scope = start(false);
+    let result = run();
+    let work = scope.as_ref().and_then(|_| {
+        ACTIVE.with(RefCell::take).map(|c| InvocationWork {
+            first_entry: c.first_entry,
+            runtime_entries: c.entered,
+            private_entries: c.direct,
+            helpers: c.sites.values().map(|(_, n)| n).sum(),
+            allocations: c.objects,
+            allocated_bytes: c.bytes,
+            collections: c.collections,
+        })
+    });
+    (result, work)
+}
+
+pub(crate) fn entered(entry: InvocationEntry) {
+    record(|c| {
+        c.first_entry.get_or_insert(entry);
+    });
 }
 
 pub(crate) fn record(f: impl FnOnce(&mut Counters)) {
@@ -140,6 +168,9 @@ impl Drop for Scope {
         let Ok(Some(c)) = ACTIVE.try_with(RefCell::take) else {
             return;
         };
+        if !self.log {
+            return;
+        }
         let mut out = io::stderr().lock();
         let _ = writeln!(out, "JIT_INLINE,{:?}", c.hits);
         let _ = writeln!(

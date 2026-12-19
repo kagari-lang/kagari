@@ -13,6 +13,15 @@ without changing semantic or harness ownership. It is recorded, not implemented.
 That follow-up and the independent remaining performance measurement work belong
 to the existing [preparation plan](test-preparation-plan.md), not parallel queues.
 
+[Fuzz targets, stable replay commands and Docker soak operations](../fuzz/README.md)
+cover deterministic VM/JIT/GC-stress controls, source-free stripped
+artifact checks, owner property suites (`kagari-types`, `kagari-source`,
+`kagari-format`, `kagari-bytecode`), portable Runtime Miri checks
+(`scripts/check_miri.py`), finding reduction/replay and opt-in Gitea reporting.
+The [CV01–CV06 plan](continuous-verification-design.md#6-phase-acceptance)
+records outstanding checks. Local checkpoint rules and CI-only workspace
+scope remain unchanged.
+
 ## Match the test to its semantic owner
 
 Parser tests should not construct an SDK engine. Typing tests should use HIR;

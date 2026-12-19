@@ -10,15 +10,47 @@ pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 /// also try an eight-byte word mutation recipe followed by a compact file.
 /// Decode and admission errors are expected; panics are not caught.
 pub fn check_input(data: &[u8]) {
-    if data.len() > MAX_INPUT_BYTES {
-        return;
-    }
     let cancel = CancellationToken::default();
-    let program = wire::decode(data, &cancel)
-        .ok()
-        .or_else(|| corrupt_one_word(data, &cancel));
-    if let Some(program) = program {
-        let _ = VerifiedCompactProgram::new(program, &cancel);
+    let _ = admit(data, &cancel, |_, _, _| {}, |_| {});
+}
+
+/// Decode and verify independently of any executable installation.
+pub fn admit(
+    data: &[u8],
+    cancel: &CancellationToken,
+    mut observe: impl FnMut(&str, &str, Option<&str>),
+    capture: impl FnOnce(&CompactProgram),
+) -> Option<VerifiedCompactProgram> {
+    if data.len() > MAX_INPUT_BYTES {
+        observe("decode", "oversized", None);
+        return None;
+    }
+    let program = match wire::decode(data, cancel) {
+        Ok(program) => {
+            observe("decode", "raw", None);
+            program
+        }
+        Err(error) => match corrupt_one_word(data, cancel) {
+            Some(program) => {
+                observe("decode", "word-edit", None);
+                program
+            }
+            None => {
+                observe("decode", "rejected", Some(&error.to_string()));
+                return None;
+            }
+        },
+    };
+    capture(&program);
+    match VerifiedCompactProgram::new(program, cancel) {
+        Ok(product) => {
+            observe("verify", "admitted", None);
+            Some(product)
+        }
+        Err(error) => {
+            observe("verify", "rejected", Some(&error.to_string()));
+            None
+        }
     }
 }
 

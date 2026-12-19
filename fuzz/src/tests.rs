@@ -2,22 +2,31 @@ use std::{fs, path::Path};
 
 use crate::check_input;
 
-#[test]
-fn replay_syntax_seeds() {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("seeds/syntax");
+pub(super) fn seed_inputs(target: &str) -> impl Iterator<Item = (String, Vec<u8>)> {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("seeds")
+        .join(target);
     let mut paths = fs::read_dir(directory)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect::<Vec<_>>();
     paths.sort();
-    assert!(!paths.is_empty());
+    assert!(!paths.is_empty(), "empty {target} seed inventory");
+    paths.into_iter().map(|path| {
+        eprintln!("replaying {}", path.display());
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        let bytes = fs::read(&path).unwrap();
+        (name, bytes)
+    })
+}
+
+#[test]
+fn replay_syntax_seeds() {
     check_input(b"");
     check_input(include_bytes!(
         "../../crates/kagari-syntax/tests/fixtures/declarations/mixed.kgr"
     ));
-    for path in paths {
-        let bytes = fs::read(&path).unwrap();
-        eprintln!("replaying {}", path.display());
+    for (_, bytes) in seed_inputs("syntax") {
         check_input(&bytes);
     }
 }

@@ -1,3 +1,5 @@
+#[cfg(feature = "gc-stress")]
+use std::num::NonZeroU64;
 use std::{cell::Cell, slice, sync::Arc};
 
 use kagari_base::{
@@ -16,6 +18,8 @@ use kagari_types::{
     ty::{NominalTy, Ty, TyKind},
 };
 
+#[cfg(feature = "gc-stress")]
+use crate::compact::gc_stress::{Schedule, Stress};
 use crate::{
     api::engine::{
         Engine,
@@ -30,7 +34,7 @@ use crate::{
         typed,
     },
     native::managed::{ManagedType, NativeTarget},
-    vm::{Argument, RuntimeLimits, TypedRoot, Value, Vm, native::NativeCtx},
+    vm::{Argument, RuntimeLimits, TypedRoot, Value, Vm, native::NativeCtx, tests::miri_fixture},
 };
 
 use super::{compile_file, declaration, function, native_import, param, verify};
@@ -75,6 +79,7 @@ thread_local! {
 
 impl Drop for Child {
     fn drop(&mut self) {
+        assert_eq!(DROPPED.get() & self.0, 0, "child finalized twice");
         DROPPED.set(DROPPED.get() | self.0);
     }
 }
@@ -438,7 +443,12 @@ fn receiver_policy_is_linked_to_the_typed_adapter_and_mutation_survives_the_loan
 fn traced_native_edit_roots_the_displaced_sole_edge_across_collection() {
     DROPPED.set(0);
     let cancel = CancellationToken::default();
-    let program = compile_file(source(), provider, &cancel);
+    let program = miri_fixture(
+        "native-policy.kbc",
+        option_env!("KAGARI_MIRI_NATIVE_POLICY"),
+        || compile_file(source(), provider, &cancel),
+        &cancel,
+    );
     let verified = verify(&program, &cancel);
     let [install, replace] =
         ["install_child", "replace_child"].map(|name| function(&verified, name).1);
@@ -458,7 +468,13 @@ fn traced_native_edit_roots_the_displaced_sole_edge_across_collection() {
     drop(old);
     let next = payload(&mut vm, Child(0b010));
     drop(payload(&mut vm, Child(0b100)));
+    #[cfg(not(feature = "gc-stress"))]
     vm.heap.collect_after_next_allocation();
+    #[cfg(feature = "gc-stress")]
+    {
+        assert!(!vm.heap.collection_due());
+        vm.heap.stress = Some(Stress::new(Schedule::Every(NonZeroU64::MIN)));
+    }
     assert!(matches!(
         vm.run_named(
             &replace,
@@ -467,6 +483,11 @@ fn traced_native_edit_roots_the_displaced_sole_edge_across_collection() {
         ),
         Ok(Value::Unit)
     ));
+    #[cfg(feature = "gc-stress")]
+    assert!(
+        vm.heap.stress.as_ref().unwrap().statistics().completed > 0,
+        "traced replacement must reach a collecting stress safepoint"
+    );
     drop(next);
     // SAFETY: entry has finished and external root leases cover all live values.
     unsafe { vm.heap.collect(&[]) }.unwrap();

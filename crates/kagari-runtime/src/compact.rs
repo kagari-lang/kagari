@@ -1,5 +1,7 @@
 //! Source-free embedding and execution for verified Compact products.
 
+#[cfg(feature = "gc-stress")]
+pub mod gc_stress;
 pub mod jit;
 
 pub use crate::{

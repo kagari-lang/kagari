@@ -22,6 +22,7 @@ use std::{fmt, sync::Arc};
 pub struct CraneliftBackend {
     isa: Arc<dyn TargetIsa>,
     configuration: BackendConfiguration,
+    optimize_jit: bool,
 }
 
 impl fmt::Debug for CraneliftBackend {
@@ -40,6 +41,18 @@ impl CraneliftBackend {
 
     pub fn for_host() -> Result<Self, CraneliftBackendError> {
         Self::from_isa(host_isa(true)?)
+    }
+
+    /// Skip optional Kagari SSA rewrites and the Compact Cranelift e-graph.
+    #[cfg(feature = "jit-unoptimized")]
+    pub fn for_host_unoptimized() -> Result<Self, CraneliftBackendError> {
+        let mut backend = Self::for_host()?;
+        backend.optimize_jit = false;
+        backend
+            .configuration
+            .options
+            .push(("compact-optimize".into(), "false".into()));
+        Ok(backend)
     }
 
     /// Baseline x86_64 Windows MSVC code, independent of build-host CPU extensions.
@@ -94,7 +107,11 @@ impl CraneliftBackend {
                 ("settings".into(), isa.flags().to_string()),
             ],
         };
-        Ok(Self { isa, configuration })
+        Ok(Self {
+            isa,
+            configuration,
+            optimize_jit: true,
+        })
     }
 }
 

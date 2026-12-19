@@ -990,9 +990,17 @@ unsafe fn poll_with<'a>(
     upcoming_bytes: usize,
     roots: impl FnOnce() -> &'a [GcSlot],
 ) -> Result<(), Fault> {
-    if heap.collection_due_for(upcoming_bytes) {
+    #[cfg(feature = "gc-stress")]
+    let stress = heap.stress_collection_due(upcoming_bytes);
+    #[cfg(not(feature = "gc-stress"))]
+    let stress = false;
+    if stress || heap.collection_due_for(upcoming_bytes) {
         // SAFETY: the caller established that this is a valid safepoint.
         unsafe { heap.collect(roots()) }?;
+        #[cfg(feature = "gc-stress")]
+        if stress && let Some(stress) = &mut heap.stress {
+            stress.completed();
+        }
     }
     if upcoming_bytes != 0 {
         heap.check_allocation(upcoming_bytes)?;

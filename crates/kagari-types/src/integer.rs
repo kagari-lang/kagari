@@ -204,6 +204,9 @@ pub fn arithmetic_method(
 }
 
 #[cfg(test)]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

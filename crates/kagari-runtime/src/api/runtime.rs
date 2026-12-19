@@ -11,6 +11,8 @@ pub(crate) mod reflection;
 
 use std::{any::Any, marker::PhantomData, sync::Arc, task::Waker};
 
+#[cfg(feature = "gc-stress")]
+use crate::compact::gc_stress::{Schedule, Statistics, Stress};
 use kagari_base::cancellation::CancellationToken;
 
 use crate::{
@@ -70,6 +72,18 @@ impl Runtime {
     pub fn with_conversion_limits(mut self, limits: ConversionLimits) -> Self {
         self.vm.conversion_limits = limits;
         self
+    }
+
+    /// Start an actor-local schedule at the normal collection safepoints.
+    #[cfg(feature = "gc-stress")]
+    pub fn set_gc_stress(&mut self, schedule: Schedule) {
+        self.vm.heap.stress = Some(Stress::new(schedule));
+    }
+
+    /// Snapshot the actor's active stress schedule.
+    #[cfg(feature = "gc-stress")]
+    pub fn gc_stress_statistics(&self) -> Option<Statistics> {
+        self.vm.heap.stress.as_ref().map(Stress::statistics)
     }
 
     /// Number of Runtime transfers into JIT code, including faulted entries.

@@ -30,6 +30,34 @@ members = [
     "crates/kagari-syntax",
     "crates/kagari-web",
 ]
+default-members = [
+    "library/core",
+    "library/std",
+    "crates/kagari-codegen",
+    "crates/kagari-exec",
+    "crates/kagari-types",
+    "crates/kagari-stdlib",
+    "crates/kagari-cli",
+    "crates/kagari-analyzer",
+    "crates/kagari-format",
+    "crates/kagari-lint",
+    "crates/kagari-base",
+    "crates/kagari-source",
+    "crates/kagari-package",
+    "crates/kagari",
+    "crates/kagari-hir",
+    "crates/kagari-sema",
+    "crates/kagari-mir",
+    "crates/kagari-bytecode",
+    "crates/kagari-core-image",
+    "crates/kagari-image-data",
+    "crates/kagari-compiler",
+    "crates/kagari-codegen-cranelift",
+    "crates/kagari-codegen-llvm",
+    "crates/kagari-runtime",
+    "crates/kagari-derive",
+    "crates/kagari-syntax",
+]
 resolver = "3"
 
 [workspace.package]
@@ -75,6 +103,7 @@ stacker = "0.1.25"
 serde = { version = "1.0", features = ["derive"] }
 bincode = "1.3"
 thiserror = "2"
+proptest = { version = "1", default-features = false, features = ["std"] }
 rstest = { version = "0.28.0", default-features = false }
 
 [profile.dev]

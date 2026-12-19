@@ -8,6 +8,7 @@ use super::{
 use crate::{
     artifact::{CompactArtifact, CompactArtifactError},
     program::{
+        ConstantOperand, TypedConstant,
         contract::{BodyRole, Row, nominal},
         sections::{Demand, Item, Reload, Subject},
     },
@@ -24,6 +25,38 @@ use kagari_types::{
     ty::{Ty, TyKind},
     visibility::Visibility,
 };
+use proptest::{
+    collection::vec,
+    prelude::{ProptestConfig, any},
+    prop_assert_eq, proptest,
+};
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    #[test]
+    fn property_wire_constants_preserve_payloads_and_canonical_bytes(
+        values in vec((any::<u64>(), any::<char>()), 1..12),
+    ) {
+        let cancel = CancellationToken::default();
+        let mut program = decode(&standalone(), &cancel).unwrap();
+        let root = program.root.index();
+        let constants = &mut program.modules[root].constants;
+        for (bits, codepoint) in values {
+            constants.extend([
+                TypedConstant { ty: BuiltinType::U64, value: ConstantOperand::U64(bits) },
+                TypedConstant { ty: BuiltinType::F64, value: ConstantOperand::F64(f64::from_bits(bits)) },
+                TypedConstant { ty: BuiltinType::Char, value: ConstantOperand::Char(codepoint) },
+                TypedConstant { ty: BuiltinType::String, value: ConstantOperand::Str(codepoint.to_string()) },
+            ]);
+        }
+        let image = encode(&program, &cancel).unwrap();
+        let readback = decode(&image, &cancel).unwrap();
+        let actual = &readback.modules[readback.root.index()].constants;
+        prop_assert_eq!(actual, &program.modules[root].constants);
+        prop_assert_eq!(encode(&readback, &cancel).unwrap(), image);
+    }
+}
 
 fn repair_digest(bytes: &mut [u8]) {
     let hash = blake3::derive_key("kagari compact local record", &bytes[0x81..]);

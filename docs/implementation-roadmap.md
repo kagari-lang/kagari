@@ -3563,6 +3563,18 @@ adds a `.kmeta` compiler symbol source once incremental build / `kgc` metadata
 lands, leaving the runtime overlay contract unchanged. No implementation phase
 is activated by this record.
 
+## Continuous verification and automated testing
+
+The verification harness is in place. [CV01–CV06 acceptance](continuous-verification-design.md#6-phase-acceptance)
+remains open after local, Linux Docker and local Gitea checks. The plan owns
+the evidence and outstanding work on build measurements, backend coverage,
+loop cancellation, reduced performance and frontend witnesses, delayed issue
+reporting and Linux CI regression coverage.
+
+Full workspace and platform runs remain CI-only. Phase B generation is
+deferred. See [fuzz/README.md](../fuzz/README.md) for stable replay, Miri,
+nightly verification and the opt-in Docker service and Gitea reporter.
+
 ## GC library redesign
 
 The [actor heap](spec/runtime.md#gc-heap) and

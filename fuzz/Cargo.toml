@@ -9,19 +9,37 @@ publish = false
 cargo-fuzz = true
 
 [features]
+default = ["syntax"]
+syntax = ["dep:kagari-source", "dep:kagari-syntax"]
 fuzzing = ["dep:libfuzzer-sys"]
 compact = ["dep:kagari-bytecode"]
+formatter = ["syntax", "dep:kagari-format"]
+frontend = ["syntax", "compact", "dep:kagari-compiler", "dep:kagari-sema"]
+exec = [
+    "compact", "dep:kagari", "kagari/jit-unoptimized", "kagari/cancellation",
+    "dep:kagari-runtime", "kagari-runtime/gc-stress", "kagari-runtime/jit-dump",
+    "dep:kagari-exec", "dep:kagari-types", "dep:serde_json",
+]
+smith = ["dep:arbitrary"]
+differential = ["exec", "smith", "kagari/source", "dep:kagari-source", "dep:kagari-compiler"]
+metamorphic_jit = ["differential"]
+verification = ["syntax", "formatter", "frontend", "differential", "metamorphic_jit"]
 
 [dependencies]
 kagari-base.workspace = true
 kagari-bytecode = { workspace = true, optional = true }
-kagari-source.workspace = true
-kagari-syntax.workspace = true
+kagari-compiler = { workspace = true, features = ["source"], optional = true }
+kagari-format = { workspace = true, optional = true }
+kagari-sema = { workspace = true, optional = true }
+kagari-source = { workspace = true, optional = true }
+kagari-syntax = { workspace = true, optional = true }
+kagari = { workspace = true, optional = true }
+kagari-exec = { workspace = true, optional = true }
+kagari-types = { workspace = true, optional = true }
+kagari-runtime = { workspace = true, optional = true }
+arbitrary = { version = "1", optional = true }
+serde_json = { version = "1", optional = true }
 libfuzzer-sys = { version = "0.4", optional = true }
-
-[dev-dependencies]
-kagari-compiler = { workspace = true, features = ["source"] }
-kagari-sema.workspace = true
 
 [[bin]]
 name = "syntax"
@@ -29,7 +47,7 @@ path = "fuzz_targets/syntax.rs"
 test = false
 doc = false
 bench = false
-required-features = ["fuzzing"]
+required-features = ["fuzzing", "syntax"]
 
 [[bin]]
 name = "compact"
@@ -41,4 +59,44 @@ required-features = ["fuzzing", "compact"]
 
 [[example]]
 name = "compact_seed"
-required-features = ["compact"]
+required-features = ["frontend"]
+
+[[example]]
+name = "compact_exec"
+required-features = ["exec"]
+
+[[example]]
+name = "verify"
+required-features = ["verification"]
+
+[[bin]]
+name = "formatter"
+path = "fuzz_targets/formatter.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing", "formatter"]
+
+[[bin]]
+name = "frontend"
+path = "fuzz_targets/frontend.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing", "frontend"]
+
+[[bin]]
+name = "differential"
+path = "fuzz_targets/differential.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing", "differential"]
+
+[[bin]]
+name = "metamorphic_jit"
+path = "fuzz_targets/metamorphic_jit.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing", "metamorphic_jit"]

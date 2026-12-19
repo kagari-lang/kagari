@@ -24,6 +24,7 @@ stdlib = ["kagari-stdlib/full", "std-collections", "std-math", "std-json", "std-
 native = ["dep:kagari-codegen", "dep:kagari-compiler", "dep:kagari-mir"]
 jit = ["dep:kagari-codegen", "dep:kagari-codegen-cranelift"]
 jit-entry-counts = ["jit", "kagari-exec/jit-entry-counts"]
+jit-unoptimized = ["jit", "kagari-codegen-cranelift/jit-unoptimized"]
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 kagari-codegen-cranelift = { workspace = true, optional = true }

@@ -8,6 +8,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[cfg(feature = "jit-dump")]
+use crate::jit_metrics;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     ids::FunctionRef,
@@ -23,6 +25,35 @@ pub struct BackendCounts {
     pub interpreted: u64,
     pub jit: u64,
     pub aot: u64,
+}
+
+/// Deterministic invocation work reported by the diagnostic JIT instrumentation.
+#[cfg(feature = "jit-dump")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct InvocationWork {
+    pub first_entry: Option<InvocationEntry>,
+    pub runtime_entries: u64,
+    pub private_entries: u64,
+    pub helpers: usize,
+    pub allocations: usize,
+    pub allocated_bytes: usize,
+    pub collections: usize,
+}
+
+/// First observed Runtime transfer during a measured synchronous invocation.
+#[cfg(feature = "jit-dump")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvocationEntry {
+    Interpreted,
+    Jit,
+    Aot,
+}
+
+/// Observe the work performed by one synchronous invocation on this thread.
+/// Returns no observation if a diagnostic scope already owns the thread.
+#[cfg(feature = "jit-dump")]
+pub fn measure_invocation<T>(run: impl FnOnce() -> T) -> (T, Option<InvocationWork>) {
+    jit_metrics::measure(run)
 }
 
 /// Compile one immutable projection independently of actors and publication locks.

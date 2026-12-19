@@ -210,7 +210,8 @@ pub(super) fn define_linked(
     lower.emit_body(body, ingress, cancel)?;
     lower.builder.finalize(target);
     check_cancel(cancel)?;
-    if symbol.is_none()
+    if !plan.skip_egraph
+        && symbol.is_none()
         && module.isa().flags().opt_level() == OptLevel::None
         && (plan.installed || body.has_loop() || !body.ssa.working.scopes.is_empty())
     {

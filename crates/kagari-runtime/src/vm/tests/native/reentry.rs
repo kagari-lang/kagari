@@ -31,6 +31,11 @@ use crate::{
 };
 
 use super::{Drive, drive_import, reentry_provider};
+#[cfg(feature = "gc-stress")]
+use crate::vm::{
+    poll_with,
+    tests::{stress_collections, stress_every_poll},
+};
 
 const ARRAYS: &str = include_str!("../../../../tests/fixtures/compact-kernel-arrays.kgr");
 const PREFIX: &str = "outer";
@@ -255,6 +260,8 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
     .unwrap();
     let mut vm = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
     vm.adopt().unwrap();
+    #[cfg(feature = "gc-stress")]
+    stress_every_poll(&mut vm.heap);
 
     let mut outer = None;
     let mut collected = false;
@@ -267,6 +274,8 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
         ];
         match (scratch.reentry_depth, op) {
             (1, Opcode::CallNative) => {
+                #[cfg(feature = "gc-stress")]
+                assert!(stress_collections(heap) > 0);
                 let index = (frame.ref_base + OUT_REF) as usize;
                 let prefix = scratch.refs[index];
                 assert_eq!(
@@ -296,7 +305,15 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
                 assert_eq!(scratch.refs[index], prefix);
                 // SAFETY: the active bank contains both the suspended Native's
                 // sole prefix root and the nested frames' live roots.
+                #[cfg(not(feature = "gc-stress"))]
                 unsafe { heap.collect(&scratch.refs) }.unwrap();
+                #[cfg(feature = "gc-stress")]
+                {
+                    let before = stress_collections(heap);
+                    // SAFETY: same published bank as the direct collection above.
+                    unsafe { poll_with(heap, 0, || &scratch.refs) }.unwrap();
+                    assert_eq!(stress_collections(heap), before + 1);
+                }
                 collected = true;
             }
             (1, Opcode::ReturnRef) if outer.is_some_and(|(body, ..)| body == frame.body) => {

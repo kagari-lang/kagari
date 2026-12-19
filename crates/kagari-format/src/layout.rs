@@ -178,6 +178,42 @@ fn flat_width(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::{bool::ANY, prelude::ProptestConfig, prop_assert_eq, proptest};
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        #[test]
+        fn property_layout_exact_fit_preserves_opaque_comment_text(
+            count in 1..32usize,
+            indent_width in 1..17usize,
+            crlf in ANY,
+        ) {
+            let newline = if crlf { "\r\n" } else { "\n" };
+            let comment = format!("/*{} */", "🙂 ".repeat(count));
+            let doc = Doc::Concat(vec![
+                Doc::text("call("),
+                Doc::Concat(vec![Doc::soft(""), Doc::text(&comment), Doc::soft(" "), Doc::text("value")]).indent(),
+                Doc::soft(""),
+                Doc::text(")"),
+            ]).group();
+            let flat = format!("call({comment} value)");
+            let fit = flat.chars().count();
+            let render = |max_width| print(
+                &doc,
+                Options { indent_width, max_width, ..Default::default() },
+                newline,
+                None,
+                &CancellationToken::default(),
+            ).unwrap();
+            let padding = " ".repeat(indent_width);
+            prop_assert_eq!(render(fit), format!("{flat}{newline}"));
+            prop_assert_eq!(
+                render(fit - 1),
+                format!("call({newline}{padding}{comment}{newline}{padding}value{newline}){newline}")
+            );
+        }
+    }
 
     #[test]
     fn groups_choose_width_and_nested_indentation_without_syntax() {

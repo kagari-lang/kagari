@@ -5,6 +5,8 @@ use crate::jit_metrics;
 use kagari_exec::jit::BitmapSlot;
 #[cfg(feature = "jit-dump")]
 use kagari_exec::jit::JitBanks;
+#[cfg(feature = "gc-stress")]
+use std::collections::HashSet;
 use std::{
     alloc::Layout,
     mem::offset_of,
@@ -387,6 +389,37 @@ impl GcHeap {
 }
 
 impl Classes {
+    /// Visit only committed occupancy, before marking or after sweep.
+    #[cfg(feature = "gc-stress")]
+    pub(super) fn check_occupancy(&self, occupied: &mut HashSet<usize>) -> usize {
+        let mut bytes = 0;
+        for (class, stride) in self.0.iter().zip(SLOT_SIZES) {
+            assert!(class.available <= class.pages.len());
+            for (index, page) in class.pages.iter().enumerate() {
+                let header = page.header();
+                assert_eq!(usize::from(header.slot_size), stride);
+                assert_eq!(
+                    usize::from(header.slot_count),
+                    (PAGE_BYTES - DATA_OFFSET) / stride
+                );
+                assert_eq!(header.marked, [0; WORDS]);
+                assert_eq!(page.is_full(), index >= class.available);
+                for (word, mut bits) in header.occupied.into_iter().enumerate() {
+                    assert_eq!(bits & !header.valid_bits(word), 0);
+                    while bits != 0 {
+                        let slot = word * MASK_BITS + bits.trailing_zeros() as usize;
+                        assert!(
+                            occupied.insert(page.block.base().addr() + DATA_OFFSET + slot * stride)
+                        );
+                        bytes += stride;
+                        bits &= bits - 1;
+                    }
+                }
+            }
+        }
+        bytes
+    }
+
     #[cfg(feature = "jit-dump")]
     pub(super) fn attached_bytes(&self) -> usize {
         self.0.iter().map(|class| class.pages.len()).sum::<usize>() * PAGE_BYTES

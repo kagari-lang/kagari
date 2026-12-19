@@ -6,7 +6,7 @@ mod direct;
 mod effect;
 
 #[cfg(feature = "jit-dump")]
-use crate::{heap::GcHeap, jit_metrics};
+use crate::{compact::jit::InvocationEntry, heap::GcHeap, jit_metrics};
 use std::{
     any::Any,
     ffi::c_void,
@@ -201,6 +201,8 @@ impl Execution<'_> {
 
     #[inline]
     pub(super) fn observe_interpreted(&mut self) {
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::entered(InvocationEntry::Interpreted);
         if let Some(counts) = self.observation.as_deref_mut() {
             counts.interpreted = counts.interpreted.saturating_add(1);
         }
@@ -402,6 +404,11 @@ impl Execution<'_> {
         // The argument pointer is consumed before the first helper.
         // The disjoint answer holds up to three words plus a group marker.
         // The entry never retains pointers or unwinds through the ABI.
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::entered(match tier {
+            NativeTier::Jit => InvocationEntry::Jit,
+            NativeTier::Aot => InvocationEntry::Aot,
+        });
         let status = unsafe { native.invoke(&mut context, args, result.as_mut_ptr()) };
         #[cfg(feature = "jit-dump")]
         GcHeap::record_inline(state.banks.inline_hits);

@@ -1,0 +1,35 @@
+name: Nightly Verification
+
+on:
+  schedule:
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per fuzz target
+        type: string
+        required: false
+        default: "300"
+
+permissions:
+  contents: read
+
+jobs:
+  nightly-rotation:
+    runs-on: kagari-verify
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Run bounded verification rotation and high-count properties
+        env:
+          SLICE_SECONDS: ${{ inputs.seconds || '300' }}
+          CARGO_TARGET_DIR: /verification/target
+        run: |
+          python3 scripts/soak.py rotation \
+            --data /verification/results \
+            --image kagari-verify:2026-10-22 \
+            --seconds "$SLICE_SECONDS" \
+            --property-cases 2000

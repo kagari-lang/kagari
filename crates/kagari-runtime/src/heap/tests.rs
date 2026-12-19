@@ -35,6 +35,18 @@ use super::{
     strings::StringLiteralPool,
 };
 
+#[cfg(feature = "gc-stress")]
+#[test]
+#[should_panic(expected = "GC stress: missing published root")]
+fn stress_detects_missing_root_occupancy() {
+    let mut heap = GcHeap::new();
+    let slot = heap.alloc_leaf(0, &[1]).unwrap();
+    let published = [slot.ptr().unwrap().addr()];
+    // SAFETY: simulate a missing root using only its numeric address after sweep.
+    unsafe { heap.collect(&[]) }.unwrap();
+    heap.check_occupancy(&published);
+}
+
 #[cfg(not(debug_assertions))]
 #[test]
 #[ignore = "private release-only compact heap stress timing probe"]

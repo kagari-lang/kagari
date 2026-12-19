@@ -427,11 +427,15 @@ fn is_string(ty: &Ty) -> bool {
     matches!(ty.kind(), TyKind::Builtin(BuiltinType::String))
 }
 
-/// The panic payload may itself have a panicking destructor. Contain that
-/// second unwind without running a third arbitrary destructor.
+/// Contain unwinds from payload destructors and reclaim secondary string panics.
 pub(crate) fn discard_panic(payload: Box<dyn Any + Send>) {
     if let Err(nested) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
-        mem::forget(nested);
+        if nested.is::<&'static str>() || nested.is::<String>() {
+            drop(nested);
+        } else {
+            // An arbitrary secondary payload could also unwind on drop.
+            mem::forget(nested);
+        }
     }
 }
 

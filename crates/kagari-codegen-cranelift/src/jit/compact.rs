@@ -48,7 +48,12 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         check_cancel(cancel)?;
         #[cfg(feature = "jit-call-controls")]
         let started = env::var_os("KAGARI_JIT_PLAN_TIMES").map(|_| Instant::now());
-        let graph = Graph::optimized(bodies, OptConfig::default(), Binding::Current, cancel)?;
+        let config = OptConfig::default();
+        let graph = if self.optimize_jit {
+            Graph::optimized(bodies, config, Binding::Current, cancel)?
+        } else {
+            Graph::new(bodies, config, cancel)?
+        };
         let bodies = graph.bodies();
         let isa = compact_isa(&self.isa)?;
         let jit = JITBuilder::with_isa(isa, default_libcall_names());
@@ -66,7 +71,10 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let mut entries = vec![None; bodies.len()];
         #[cfg(feature = "jit-call-controls")]
         let planning = started.map(|_| Instant::now());
-        let compilation = plan::prepare(module, &graph, cancel)?;
+        let mut compilation = plan::prepare(module, &graph, cancel)?;
+        for plan in &mut compilation.plans {
+            plan.skip_egraph = !self.optimize_jit;
+        }
         #[cfg(feature = "jit-call-controls")]
         let planned = planning.map(|clock| clock.elapsed());
         let mut maps = Maps::default();
@@ -108,7 +116,13 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                             Output::Image(&mut maps),
                             fallback.unwrap_or(body),
                             cancel,
-                            &Plan::new(plan.direct_heap, Polls::collect(fallback.unwrap_or(body))),
+                            &Plan {
+                                skip_egraph: plan.skip_egraph,
+                                ..Plan::new(
+                                    plan.direct_heap,
+                                    Polls::collect(fallback.unwrap_or(body)),
+                                )
+                            },
                             bodies,
                             &compilation,
                         )

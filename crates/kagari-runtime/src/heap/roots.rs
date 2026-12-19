@@ -61,6 +61,46 @@ pub(super) struct RootSlab {
 }
 
 impl RootSlab {
+    #[cfg(feature = "gc-stress")]
+    pub(super) fn live_handles(&self) -> impl Iterator<Item = (usize, usize, GcSlot)> + '_ {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| match entry.state {
+                State::Live(slot) => Some((index, entry.generation, slot)),
+                State::Free(_) | State::Retired => None,
+            })
+    }
+
+    #[cfg(feature = "gc-stress")]
+    pub(super) fn check_handles(&self) {
+        assert_eq!(self.leases, self.slots().count());
+        if let Some(release) = &self.release {
+            for id in release.lock().iter() {
+                let entry = &self.entries[id.index];
+                assert_eq!(entry.generation, id.generation);
+                assert!(matches!(entry.state, State::Live(_)));
+            }
+        }
+        let mut free = self.free;
+        let mut remaining = self.entries.len() - self.leases;
+        while let Some(index) = free {
+            let State::Free(next) = self.entries[index].state else {
+                panic!("GC stress: invalid free root entry");
+            };
+            assert!(remaining > 0, "GC stress: cyclic free root list");
+            remaining -= 1;
+            free = next;
+        }
+        assert_eq!(
+            remaining,
+            self.entries
+                .iter()
+                .filter(|entry| matches!(entry.state, State::Retired))
+                .count()
+        );
+    }
+
     pub(super) fn insert(&mut self, slot: GcSlot) -> Result<Root, GcError> {
         self.drain_releases();
         let leases = self

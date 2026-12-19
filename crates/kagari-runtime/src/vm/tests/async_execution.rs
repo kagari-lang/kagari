@@ -11,6 +11,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "gc-stress")]
+use super::{stress_collections, stress_every_poll};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::CompactArtifact, program::CompactProgram, verify::VerifiedCompactProgram, wire,
@@ -260,6 +262,8 @@ fn async_resume_keeps_script_refs_across_await_and_partial_mutation() {
 
         let (image, [assemble]) = link(product, ["assemble"], &cancel);
         let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+        #[cfg(feature = "gc-stress")]
+        stress_every_poll(&mut vm.heap);
         let (pending, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
         let (after_swap, finish_swap) = vm.pending_future(Ty::builtin(BuiltinType::Unit)).unwrap();
         let future = run_root(
@@ -276,6 +280,10 @@ fn async_resume_keeps_script_refs_across_await_and_partial_mutation() {
         drop((pending, after_swap, future));
         assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
         assert!(task.outcome().is_none());
+        #[cfg(feature = "gc-stress")]
+        let before_resume = stress_collections(&vm.heap);
+        #[cfg(feature = "gc-stress")]
+        assert!(before_resume > 0);
         // SAFETY: the parked task registers its live roots; Scratch is idle.
         unsafe { vm.heap.collect(&[]) }.unwrap();
 
@@ -290,6 +298,8 @@ fn async_resume_keeps_script_refs_across_await_and_partial_mutation() {
         unsafe { vm.heap.collect(&[]) }.unwrap();
         assert!(finish_swap.complete(Value::Unit).unwrap());
         assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
+        #[cfg(feature = "gc-stress")]
+        assert!(stress_collections(&vm.heap) > before_resume);
 
         let outcome = task.outcome().unwrap();
         let Value::Ref(result) = outcome.as_ref().as_ref().unwrap() else {

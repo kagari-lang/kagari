@@ -886,7 +886,14 @@ impl GcPtr {
         self.0.as_ptr().wrapping_byte_add(offset).cast()
     }
 
-    #[cfg(test)]
+    /// Requires a live initialized object at a safepoint.
+    #[cfg(feature = "gc-stress")]
+    pub(super) unsafe fn is_immortal(self) -> bool {
+        // SAFETY: the caller guarantees the header is readable until sweep.
+        unsafe { (*self.0.as_ptr()).gc_color & GC_IMMORTAL != 0 }
+    }
+
+    #[cfg(any(test, feature = "gc-stress"))]
     pub(super) fn addr(self) -> usize {
         self.0.as_ptr().addr()
     }

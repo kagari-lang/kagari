@@ -1,0 +1,38 @@
+services:
+  kagari-soak:
+    image: kagari-verify:2026-10-22
+    build:
+      context: .
+      dockerfile: Dockerfile.verify
+    restart: unless-stopped
+    cpus: 4.0
+    mem_limit: 12g
+    init: true
+    volumes:
+      - ${SOAK_SOURCE:-..}:/workspace:ro
+      - data:/soak-data
+      - work:/soak-work
+      - cargo:/usr/local/cargo/registry
+    command:
+      - python3
+      - /workspace/scripts/soak.py
+      - ${SOAK_MODE:-soak}
+      - --repository
+      - file:///workspace/.git
+      - --ref
+      - ${SOAK_REF:-refs/heads/main}
+      - --workspace
+      - /soak-work
+      - --data
+      - /soak-data
+      - --seconds
+      - "${SOAK_SECONDS:-600}"
+      - --property-cases
+      - "${SOAK_PROPERTY_CASES:-2000}"
+      - --image
+      - kagari-verify:2026-10-22
+
+volumes:
+  data:
+  work:
+  cargo:

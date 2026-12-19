@@ -1,0 +1,4 @@
+// 明
+fn f(){val x='🙂'; // local
+    consume(x);
+}
