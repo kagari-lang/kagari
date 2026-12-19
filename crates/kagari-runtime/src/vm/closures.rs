@@ -114,13 +114,6 @@ impl Execution<'_> {
             source: instruction.a(),
         };
         let exact = caller_body.closure_site(site.source).exact;
-        // A native root has one address space. A VM closure carries its
-        // own definition, even when selected in this very activation.
-        if let Some(index) = exact
-            && image.code.native_root()
-        {
-            return Some((index, None));
-        }
         // SAFETY: this verified caller roots the receiver through handoff.
         // Its unique constructor already establishes the signature.
         let (index, owner) = unsafe {
@@ -134,8 +127,14 @@ impl Execution<'_> {
                 })
             })
         }?;
-        let retained = owner.filter(|lease| !Arc::ptr_eq(lease, &image.code));
-        Some((index, retained))
+        // An exact local index can only be translated by the selected
+        // unit. The heap checked the selection against this activation.
+        if let Some(owner) = owner
+            && let Some(native) = owner.body(index)?.native_index
+        {
+            return Some((native, None));
+        }
+        Some((index, owner))
     }
 
     /// Stay in the interpreter only when the exact active target has no native entry.
@@ -158,13 +157,11 @@ impl Execution<'_> {
         ) else {
             return false;
         };
-        if native_enabled && self.select_native_entry(&self.image.code, index).is_some() {
+        let lease = retained.unwrap_or(&self.image.code);
+        if native_enabled && self.select_native_entry(lease, index).is_some() {
             return false;
         }
-        let body = retained
-            .unwrap_or(&self.image.code)
-            .body(index)
-            .expect("resolved active callable");
+        let body = lease.body(index).expect("resolved active callable");
         if body.stored_captures().is_some() || caller_body.needs_transfer(body) {
             return false;
         }
@@ -494,10 +491,19 @@ fn check_callable<'a>(
     {
         return Err(Fault::InvalidCallable);
     }
+    let (index, retained) = if !generated {
+        (index, None)
+    } else if owner.image_id() == image.image_id()
+        && let Some(native) = body.native_index
+    {
+        (native, None)
+    } else {
+        (index, Some(owner))
+    };
     Ok(ResolvedClosure {
         index,
         body,
-        retained: (!Arc::ptr_eq(owner, &image.code)).then_some(owner),
+        retained,
     })
 }
 

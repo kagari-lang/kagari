@@ -436,7 +436,9 @@ fn native_closure_reservation_requires_space_for_both_owners() {
         // SAFETY: emulate the generated zero-capture constructor. No
         // effect can intervene before initialization. Discard the result.
         unsafe {
-            let ptr = heap.reserve_native(layout.request as usize, &lease)?;
+            let ptr = heap.reserve_native(layout.request as usize, lease.image_id(), |target| {
+                Some((lease.clone(), target))
+            })?;
             ptr.cast::<u64>().write(layout.header);
         }
         Some(())
@@ -473,6 +475,55 @@ fn native_closure_reservation_requires_space_for_both_owners() {
 
 #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
 #[test]
+fn reused_closure_tag_does_not_merge_live_selections() {
+    let cancel = CancellationToken::default();
+    let base =
+        StagedProgram::link(verify(calling_product(i32_constant(9), false)), &cancel).unwrap();
+    let next = base
+        .prepare_successor(&cancel, |_| Ok(calling_product(i32_constant(10), false)))
+        .unwrap();
+    let entry = base.image.body_index(base.image.entry().unwrap()).unwrap();
+    let mut root = base.image.code.clone();
+    drop(base);
+    describe_closure(&mut root, entry, 1, [0, 0]);
+    let (unit, body) = root.capture(entry);
+    let selected = next.image.code.with_selection(&unit);
+    let mut heap = GcHeap::new();
+    let allocate = |heap: &mut GcHeap, lease: &Arc<CodeLease>| {
+        // SAFETY: both selections share the same mock empty capture layout.
+        unsafe { heap.alloc_callable(Callable::Generated { lease, body }, &[], &[]) }.unwrap()
+    };
+    let old = allocate(&mut heap, &unit);
+    let layout = GcHeap::native_layout(NativeTail::Closure(body, 1), [0, 0]).unwrap();
+    let before = heap.live_bytes();
+    // SAFETY: the same defining unit supplies this request. A conflict
+    // must leave the page and the old callable binding untouched.
+    unsafe {
+        assert!(
+            heap.reserve_native(layout.request as usize, selected.image_id(), |_| Some((
+                unit.clone(),
+                body
+            )))
+            .is_none()
+        );
+        assert_eq!(heap.live_bytes(), before);
+        let new = allocate(&mut heap, &selected);
+        assert_eq!(heap.layout_tag(old), Ok(1));
+        assert_eq!(heap.layout_tag(new), Ok(0));
+        assert!(heap.generated_target(old, selected.image_id()).is_none());
+        assert!(heap.generated_target(new, unit.image_id()).is_none());
+        heap.collect(&[new]).unwrap();
+        let again = allocate(&mut heap, &selected);
+        assert_eq!(heap.layout_tag(again), Ok(1));
+        for slot in [new, again] {
+            let (_, owner) = heap.generated_target(slot, selected.image_id()).unwrap();
+            assert!(Arc::ptr_eq(owner, &selected));
+        }
+    }
+}
+
+#[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+#[test]
 fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
     const HIGH: u16 = u16::MAX - 1;
     let (mut lease, first) = leased_body();
@@ -495,13 +546,18 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
             )
         }
     };
-    let layout = GcHeap::native_layout(NativeTail::Closure(first, 1), [0, 0]).unwrap();
+    // The adopted address is distinct from the target's local ordinal.
+    let address = BodyIndex::new(17);
+    let layout = GcHeap::native_layout(NativeTail::Closure(address, 1), [0, 0]).unwrap();
     assert!(layout.bitmap.is_none());
     let reserve = |heap: &mut GcHeap| {
         // SAFETY: emulate the native zero-capture constructor and its
         // pointer-sized root store. Nothing can collect before publication.
         unsafe {
-            let raw = heap.reserve_native(layout.request as usize, &lease)?;
+            let raw = heap.reserve_native(layout.request as usize, lease.image_id(), |target| {
+                assert_eq!(target, address);
+                Some((lease.clone(), first))
+            })?;
             raw.cast::<u64>().write(layout.header);
             let mut root = [GcSlot::NULL];
             root.as_mut_ptr().cast::<*mut u8>().write(raw);
@@ -518,6 +574,13 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
     assert_eq!(heap.live_bytes(), bytes);
     assert_eq!(code.strong_count(), 1);
     let small = reserve(&mut heap).unwrap();
+    // SAFETY: the constructor initialized this live zero-capture closure.
+    assert_eq!(
+        unsafe { heap.generated_target(small, lease.image_id()) }
+            .unwrap()
+            .0,
+        first
+    );
     allocate(&mut heap, first, &[]).unwrap();
     let large = allocate(&mut heap, second, &[42; 64]).unwrap();
     // SAFETY: this ordinary wrapper owns the only live edge to the large closure.
@@ -547,7 +610,9 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
     unsafe {
         heap.collect(&[wrapper, collider]).unwrap();
         assert_eq!(code.strong_count(), 2);
-        assert_eq!(heap.generated_target(large, lease.image_id()), Some(second));
+        let (body, owner) = heap.generated_target(large, lease.image_id()).unwrap();
+        assert_eq!(body, second);
+        assert!(Arc::ptr_eq(owner, &lease));
         assert_eq!(heap.scalars(large).unwrap(), &[42; 64]);
         heap.collect(&[collider]).unwrap();
     }

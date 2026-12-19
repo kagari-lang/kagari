@@ -54,6 +54,10 @@ pub fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendCompileErro
 /// the pending chain or retain a pointer to either bank.
 /// A linked callee using literals must match the invocation's actual
 /// constant table owner before entry. All such indices are image-local.
+/// The general entry must support rebinding. For current entries and
+/// private exports report every absorbed implementation, effect proof
+/// and private call through [kagari_exec::jit::JitEntry::assumptions].
+/// A private edge can rely on its target's own evidence in the same image.
 /// Compilation must not execute script code.
 pub unsafe trait CompactJitCompiler {
     /// Preserve body indices and interpreter-only (`None`) entries. A compilation

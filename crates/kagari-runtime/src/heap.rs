@@ -312,9 +312,13 @@ impl GcHeap {
                 self.alloc_leaf(NAMED_CALLABLE_TAG, &[function.index() as u64])
             }
             Callable::Generated { lease, body } => {
-                let tag = lease.body(body).ok_or(GcError::InvalidSlot)?.closure_tag;
+                let tag = lease.body(body).ok_or(GcError::InvalidSlot)?.closure_tag();
+                let (tag, bind) = match self.callables.selection(tag) {
+                    Some(image) if image == lease.image_id() => (tag, false),
+                    Some(_) => (0, true),
+                    None => (tag, true),
+                };
                 let layout = ObjectLayout::closure(tag, refs.len(), scalars.len())?;
-                let bind = !self.callables.bound(tag);
                 if bind {
                     self.callables.reserve(tag)?;
                 }

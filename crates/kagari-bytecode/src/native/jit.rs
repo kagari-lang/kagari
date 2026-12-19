@@ -15,9 +15,8 @@ use super::{
     scalar::{ProjectionError, constant},
     ssa::definitions::Definitions,
 };
-use crate::program::contract::BodyRole;
 use crate::{
-    program::{CompactFunction, SwitchTable, TypedConstant},
+    program::{CompactFunction, SwitchTable, TypedConstant, contract::BodyRole},
     verify::{
         SelfTailCall, VerifiedCompactProgram,
         flow::VerifiedFlow,
@@ -41,17 +40,79 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         BodyLayouts, CallArgs, CallSite, CallTarget, Constructor, ConstructorKind, EnumOp,
-        GroupResult, JitBlock, JitBody, JitInstruction, JitSlot, JitTrap, JumpKind, NativeSsa,
-        PollSite, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
+        GroupResult, JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitTrap,
+        JumpKind, NativeSsa, PollSite, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
     },
     layout::transport::ScalarGroup,
     protocol_exec::hashing::ScalarHash,
+    roots::LocalRoots,
 };
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
+
+/// Execution inputs indexed by supplied body, excluding installed references.
+/// The VM always traces the original local bank, including for bodies whose
+/// private native placement retires some reference lanes.
+pub struct ProjectionFacts {
+    pub projected: Vec<Option<JitBody>>,
+    pub local_roots: Vec<Option<Arc<LocalRoots>>>,
+}
+
+impl ProjectionFacts {
+    /// Extract roots before releasing verified flow. When placement agrees,
+    /// reuse a projected or mounted map from this same checked product.
+    pub fn prepare(
+        product: &VerifiedCompactProgram,
+        jit: bool,
+        aot: Option<&JitImage>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, ProjectionError> {
+        cancel.check()?;
+        let projected = if jit {
+            project_image(product, cancel)?
+        } else {
+            Vec::new()
+        };
+        let mut local_roots = Vec::new();
+        local_roots
+            .try_reserve_exact(product.body_count())
+            .map_err(|_| ProjectionError::Allocation("local root maps"))?;
+        for (index, body) in product.program().functions.iter().enumerate() {
+            cancel.check()?;
+            if body.refs.is_empty() || body.role == BodyRole::Resume {
+                local_roots.push(None);
+                continue;
+            }
+            let wire = FunctionRef::new(index);
+            let prepared = if product.groups(wire).is_some() {
+                None
+            } else if let Some(image) = aot {
+                image.entry(index).and_then(JitEntry::local_roots)
+            } else {
+                projected
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .and_then(|body| body.ssa.local_roots.as_ref())
+                    .map(|facts| &facts.map)
+            };
+            local_roots.push(match prepared {
+                Some(map) => Some(Arc::clone(map)),
+                None => product.local_roots(wire, cancel)?,
+            });
+        }
+        Ok(Self {
+            projected,
+            local_roots,
+        })
+    }
+}
+
 #[derive(Default)]
 struct Targets<'a> {
     closures: HashMap<(&'a [Ty], &'a Ty), Vec<u32>>,
@@ -78,9 +139,13 @@ pub fn project_image(
             }
         }
     }
-    let mut image = (0..program.body_count())
-        .map(|index| project(program, FunctionRef::new(index), cancel))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut image = Vec::new();
+    image
+        .try_reserve_exact(program.body_count())
+        .map_err(|_| ProjectionError::Allocation("JIT bodies"))?;
+    for index in 0..program.body_count() {
+        image.push(project(program, FunctionRef::new(index), cancel)?);
+    }
     if !targets.closures.is_empty() {
         dispatch::specialize(program, &mut image, &targets, cancel)?;
     }

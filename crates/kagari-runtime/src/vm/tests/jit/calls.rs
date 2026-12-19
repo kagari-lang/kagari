@@ -387,12 +387,17 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         let old = checked_fixture(true);
         let replacement = checked_fixture(false);
         let expected = |product: &VerifiedCompactProgram, index| {
-            project(product, FunctionRef::new(index), &cancel)
+            let mut body = project(product, FunctionRef::new(index), &cancel)
                 .unwrap()
-                .unwrap()
+                .unwrap();
+            body.ssa.origin = Some(index as u32);
+            body
         };
         let backend = RetainedCallShim {
-            old: expected(&old, CALLER),
+            old: JitBody {
+                export_leaf: Some(LeafExport::Slot(0)),
+                ..expected(&old, CALLER)
+            },
             current: JitBody {
                 group_result: None,
                 export_leaf: Some(LeafExport::Slot(0)),
@@ -416,7 +421,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         .unwrap();
         let slot = staged.function_ref(&identity).unwrap();
         let old_body = staged.image.body_index(slot).unwrap();
-        let old_lease = Arc::clone(&staged.image.code);
+        let (old_lease, old_body) = staged.image.code.capture(old_body);
         let retired = Arc::downgrade(&old_lease);
         let old_id = staged.image.image_id();
         let shared = SharedProgram::new(staged);
@@ -434,6 +439,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
                 ..RuntimeLimits::default()
             },
         );
+        vm.adopt().unwrap();
         let scoped_base = vm.heap.scoped_base();
         vm.with_execution([0, 5], &cancel, |execution| {
             // Named synchronous bodies cannot park. Use real exact admission to

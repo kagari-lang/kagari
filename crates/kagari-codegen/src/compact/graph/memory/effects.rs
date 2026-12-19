@@ -6,6 +6,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{
     CallTarget, FieldLayout, InstalledOp, JitBody, JitInstruction as Op, Transfer,
 };
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub(super) struct Words(u64);
@@ -145,15 +146,64 @@ impl Effects {
     }
 
     /// A negative answer can depend on the selected implementation.
-    pub(super) fn clobbers(&self, op: &Op, field: Words, bound: &mut bool) -> bool {
-        match classify(op) {
+    pub(super) fn clobbers(
+        &self,
+        op: &Op,
+        field: Words,
+        bound: &mut Vec<usize>,
+        budget: &mut Budget,
+    ) -> Result<bool, Error> {
+        Ok(match classify(op) {
             Effect::Local(writes) => field.overlaps(writes),
             Effect::Current(id) => {
-                *bound = true;
-                field.overlaps(self.0.get(id).copied().unwrap_or(Words::ANY))
+                if field.overlaps(self.0.get(id).copied().unwrap_or(Words::ANY)) {
+                    return Ok(true);
+                }
+                budget.spend(1, 32)?;
+                bound.push(id);
+                false
+            }
+        })
+    }
+}
+
+/// A successful read proof can cross an ordinary Runtime call with no
+/// machine edge. Follow only those proofs, including recursive groups and
+/// expanded bodies, under the shared summary budget. Earlier read edits
+/// cannot change the writes, scopes or calls used by the summary.
+pub(super) fn sources(
+    bodies: &[Option<JitBody>],
+    mut pending: Vec<usize>,
+    budget: &mut Budget,
+    cancel: &CancellationToken,
+) -> Result<Box<[usize]>, Error> {
+    let mut visited = BTreeSet::new();
+    let mut sources = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        check_cancel(cancel)?;
+        budget.spend(1, 96)?;
+        if !visited.insert(id) {
+            continue;
+        }
+        let body = bodies[id]
+            .as_ref()
+            .expect("missing bodies clobber every field");
+        sources.insert(id);
+        for scope in &body.ssa.working.scopes {
+            check_cancel(cancel)?;
+            budget.spend(1, 48)?;
+            sources.insert(scope.target);
+        }
+        for op in body.blocks.iter().flat_map(|block| &block.instructions) {
+            check_cancel(cancel)?;
+            budget.spend(1, 0)?;
+            if let Effect::Current(target) = classify(op) {
+                budget.spend(1, 16)?;
+                pending.push(target);
             }
         }
     }
+    Ok(sources.into_iter().collect())
 }
 
 #[cfg(test)]
@@ -213,7 +263,12 @@ mod tests {
                 &CancellationToken::default(),
             )
             .unwrap();
-            [0, 1, 2, 3].map(|i| effects.clobbers(&call(i), Words(1), &mut false))
+            let mut budget = Budget::new(OptConfig::default());
+            [0, 1, 2, 3].map(|i| {
+                effects
+                    .clobbers(&call(i), Words(1), &mut vec![], &mut budget)
+                    .unwrap()
+            })
         };
         assert_eq!(writes(&image), [false; 4]);
         image[2].as_mut().unwrap().blocks[0]

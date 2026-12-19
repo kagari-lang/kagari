@@ -177,7 +177,7 @@ impl VerifiedCompactProgram {
     /// Liveness in the original local bank, independent of SSA construction.
     /// The image linker can reuse a map from native preparation for this
     /// same product. Returns None for an unknown body or an empty bank.
-    pub fn local_roots(
+    pub(crate) fn local_roots(
         &self,
         id: FunctionRef,
         cancel: &CancellationToken,

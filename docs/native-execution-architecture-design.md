@@ -10401,7 +10401,7 @@ costs and unresolved cases under the owning step before closing E.
 
 **Incremental publication and bounded scheduling implemented, 2026-12-16.**
 [Optional background compilation](spec/jit.md#optional-background-compilation)
-and the [retained specialization](../crates/kagari-runtime/src/code/retained.rs)
+and the [retained specialization](../crates/kagari-runtime/src/compact/jit/tier/retained.rs)
 use the same worker machinery. Eager preparation, including required
 entry, must still complete without waiting on the background queue.
 Interpreter-only and offline AOT configurations start no JIT worker.

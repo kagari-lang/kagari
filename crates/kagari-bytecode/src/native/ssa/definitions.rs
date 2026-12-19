@@ -232,6 +232,7 @@ impl Definitions {
             joins.pool.into_boxed_slice()
         };
         Ok(NativeSsa {
+            origin: None,
             working: Default::default(),
             applications: Default::default(),
             local_roots: None,

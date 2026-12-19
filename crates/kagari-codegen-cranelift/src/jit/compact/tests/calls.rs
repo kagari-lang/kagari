@@ -9,9 +9,9 @@ use kagari_exec::{
     abi::representation::ValueType::Unit,
     ids::FunctionRef,
     jit::{
-        CallSite, Constructor, ConstructorKind, DirectCall, JIT_LEAF_PAGE_SIZE,
+        CallSite, Constructor, ConstructorKind, DirectCall,
         JitInstruction::{Call, Construct, Direct, Equal},
-        JitLeafBinding, LeafExport,
+        LeafExport,
         ScalarTerminator::Select,
         ScalarWindow, Selection,
         origins::{Part, Transition},
@@ -77,8 +77,8 @@ fn terminal_calls_share_the_largest_private_stack_reservation() {
 
 #[test]
 fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_staging() {
-    // Both the page and the in-page displacement must be nonzero.
-    const SLOT: usize = JIT_LEAF_PAGE_SIZE + 1;
+    // Exercise every nonzero radix displacement and an in-page offset.
+    const SLOT: usize = (31 << 27) | (13 << 20) | (7 << 13) | (22 << 6) | 1;
     // More than 4 KiB on the stack even with eight integer argument registers.
     // The final float follows sub-word arguments and exceeds the FP registers.
     const FIRST_FLOAT: usize = 528;
@@ -263,17 +263,15 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
         // the same mixed register and stack boundary through a stable slot.
         if index == 1 {
             let (function, _) = image.entry(0).unwrap().leaf().unwrap();
-            let empty = [JitLeafBinding::default(); JIT_LEAF_PAGE_SIZE];
-            let mut bindings = empty;
+            let mut bindings = [JitLeafBinding::default(); 64];
             bindings[1] = JitLeafBinding {
                 signature: 0,
                 function: Some(function),
                 body: 0,
             };
-            let mut pages = [empty.as_ptr(), bindings.as_ptr()];
+            let directory = sparse_directory(&bindings, [127, 13, 7, 22]);
             ctx.capacity = JitCapacity::RETAINED;
-            ctx.bindings = pages.as_ptr();
-            ctx.method_rows = [].as_ptr();
+            ctx.bindings = directory[0].as_ptr();
             ctx.direct_entries = 0;
             ctx.return_pc = 0;
             out = UNWRITTEN;
@@ -298,9 +296,9 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
                 (JitCapacity::RETAINED, JitLeafBinding::default()),
             ] {
                 bindings[1] = binding;
-                pages[1] = bindings.as_ptr();
+                let directory = sparse_directory(&bindings, [127, 13, 7, 22]);
                 ctx.capacity = capacity;
-                ctx.bindings = pages.as_ptr();
+                ctx.bindings = directory[0].as_ptr();
                 ctx.direct_entries = 0;
                 roots[0] = first;
                 roots[2..].fill(ptr::null_mut());
@@ -441,6 +439,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
+                origin: None,
                 working: Default::default(),
                 applications: Default::default(),
                 local_roots: None,
@@ -838,6 +837,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
+                origin: None,
                 working: Default::default(),
                 applications: Default::default(),
                 local_roots: None,
@@ -1144,6 +1144,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
+                origin: None,
                 working: Default::default(),
                 applications: Default::default(),
                 local_roots: None,

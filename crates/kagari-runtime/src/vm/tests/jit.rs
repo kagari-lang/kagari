@@ -36,7 +36,7 @@ use kagari_exec::{
     jit::{
         Home::Scalar,
         JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitTrap, JitTrapOrigin,
-        JitVmCtx, NativeSsa, PollSite, ScalarTerminator,
+        JitVmCtx, LeafExport, NativeSsa, PollSite, ScalarTerminator,
         working::{InlineScope, WorkingSet},
     },
     native_import::binding_id,
@@ -140,6 +140,9 @@ unsafe impl JitPreparation for ScalarShim {
             group_result: None,
             export_leaf: body.and_then(|b| b.export_leaf),
             ssa: NativeSsa {
+                origin: body
+                    .and_then(|b| b.ssa.origin)
+                    .map(|_| self.target.index() as u32),
                 homes: Box::new([Scalar(0)]),
                 ..NativeSsa::default()
             },
@@ -517,7 +520,18 @@ fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
     );
     let entry = staged.function_ref(&identity).unwrap();
     let body = staged.image.body_index(entry).unwrap();
-    assert!(staged.image.code.compiled().entry(body, u64::MAX).is_some());
+    assert!(
+        staged
+            .image
+            .code
+            .body(body)
+            .unwrap()
+            .machine
+            .get()
+            .unwrap()
+            .general(u64::MAX)
+            .is_some()
+    );
     let abi_before = ABI_CALLS.with(Cell::get);
     let mut no_frames = Vm::dedicated(
         staged.image.clone(),
@@ -815,7 +829,7 @@ fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
         ..Default::default()
     };
     let (_, nested) = PollSite::ForLoopBackEdge(WorkingSet::base(1).unwrap() + pc)
-        .in_frame(&working)
+        .in_frame(&working, &[])
         .unwrap();
     for (entry, args, site, expected_span) in [
         (entry, [1, 30], Some(edge), edge_span.clone()),
@@ -978,8 +992,9 @@ unsafe impl JitPreparation for BranchIdentityShim {
             Some(&JitBody {
                 scalar_receiver: true,
                 group_result: None,
-                export_leaf: None,
+                export_leaf: Some(LeafExport::Slot(self.0.index() as u32)),
                 ssa: NativeSsa {
+                    origin: Some(self.0.index() as u32),
                     homes: Box::new([Scalar(0), Scalar(1)]),
                     ..NativeSsa::default()
                 },

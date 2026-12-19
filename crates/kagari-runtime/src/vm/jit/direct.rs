@@ -85,7 +85,8 @@ pub(super) unsafe fn publish(
                 let slot = unsafe { scratch.refs.as_ptr().add(index).read() };
                 (
                     // SAFETY: the parked caller still roots its live receiver.
-                    unsafe { e.heap.generated_target(slot, e.image.image_id()) },
+                    unsafe { e.heap.generated_target(slot, e.image.image_id()) }
+                        .and_then(|(local, unit)| unit.body(local)?.native_index),
                     [op.b(), op.c()],
                     op.extension().closure_result(),
                 )
@@ -237,9 +238,8 @@ mod tests {
 
     use super::{JitTrap, ScalarBank, ScalarWindow, finish, publish_scalars};
     use crate::{
-        code::{
-            StagedProgram,
-            tests::{calling_product, i32_constant, verify, wire_draft},
+        code::tests::{
+            calling_product, i32_constant, projection::link_projected, verify, wire_draft,
         },
         vm::{
             Fault, RuntimeLimits, Vm,
@@ -251,7 +251,7 @@ mod tests {
     fn private_trap_uses_the_renumbered_body_and_keeps_the_caller_live() {
         let cancel = CancellationToken::default();
         let first = calling_product(i32_constant(0), false);
-        let first = StagedProgram::link(verify(first), &cancel).unwrap();
+        let first = link_projected(verify(first), &cancel).unwrap();
         // The helper moves from body 1 to 0, retaining slot 1. Its trap
         // follows two wide instructions and is beyond the caller's end.
         let mut next = calling_product(i32_constant(1), true);

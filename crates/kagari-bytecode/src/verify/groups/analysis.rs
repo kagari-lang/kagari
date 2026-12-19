@@ -204,6 +204,9 @@ fn discover(
     let code = &program.decoded[id.index()];
     let body = &program.program.functions[id.index()];
     let module = program.layout(program.owners[id.index()]);
+    // P3 references follow the supplied bodies. Their verified call windows
+    // use the declared ABI, with no private placement in this binding pass.
+    let signature = |target: u32| signatures.get(target as usize).copied().unwrap_or_default();
     let mut managed_return = false;
     let array = |receiver: u32| {
         let ty = body.refs[receiver as usize]
@@ -384,10 +387,8 @@ fn discover(
                         _ => {}
                     }
                 }
-                Operands::MakeClosure { target, .. }
-                    if signatures[target as usize].capture_at.is_some() =>
-                {
-                    let sig = signatures[target as usize];
+                Operands::MakeClosure { target, .. } if signature(target).capture_at.is_some() => {
+                    let sig = signature(target);
                     // All creators must supply the same physical prefix.
                     // The generated body cannot select a different view
                     // when the closure is invoked later.
@@ -408,7 +409,7 @@ fn discover(
                     }
                 }
                 Operands::MakeClosure { target, .. } | Operands::MakeFuture { target, .. } => {
-                    let sig = signatures[target as usize];
+                    let sig = signature(target);
                     graph.join(sig.params, EXTERNAL);
                     graph.join(sig.result, EXTERNAL);
                 }
@@ -424,7 +425,7 @@ fn discover(
                 Operands::CallDirect { target, result, .. }
                     if matches!(op.outgoing, Outgoing::Consume { .. }) =>
                 {
-                    let sig = signatures[target as usize];
+                    let sig = signature(target);
                     if sig.params != EXTERNAL {
                         let params = graph.node();
                         frame.stage(

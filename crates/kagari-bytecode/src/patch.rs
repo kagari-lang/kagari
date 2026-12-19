@@ -13,8 +13,9 @@ mod tests;
 use self::directory::{Owner, Records};
 use crate::{
     catalog::check,
+    native::{jit::ProjectionFacts, scalar::ProjectionError},
     program::{
-        CompactFunction, CompactModule, ModuleRef,
+        CompactFunction, CompactModule, CompactProgram, ModuleRef,
         contract::{Key, Row},
         sections::{Diagnostics, Item, Recipe},
     },
@@ -22,7 +23,7 @@ use crate::{
     wire::{CompactCodecError, patch as codec},
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_exec::{exec_types::ConcreteFunctionIdentity, ids::FunctionRef, roots::LocalRoots};
+use kagari_exec::{exec_types::ConcreteFunctionIdentity, ids::FunctionRef};
 use kagari_types::{
     arithmetic::OverflowPolicy,
     callable::Signature,
@@ -174,11 +175,45 @@ pub trait Authority {
 /// References follow the bodies in the slot map and never acquire body rows.
 #[derive(Debug)]
 pub struct VerifiedPatch {
-    pub parts: VerifiedCompactParts,
-    pub local_roots: Vec<Option<Arc<LocalRoots>>>,
+    pub bodies: VerifiedPatchBodies,
     pub slots: Vec<Option<FunctionRef>>,
     pub extension: Extension,
     pub source_text: Option<Vec<String>>,
+}
+
+/// Resolved bodies with their checked control flow and the selected Buffer provider.
+/// Only linker parts may escape. The operand directory includes installed
+/// references and cannot be used to admit a standalone artifact.
+#[derive(Debug)]
+pub struct VerifiedPatchBodies {
+    verified: VerifiedCompactProgram,
+    has_buffer: bool,
+}
+
+impl VerifiedPatchBodies {
+    /// Read the supplied bodies and resolved descriptors before binding.
+    /// Original words retain patch-local operands. Use the decoded instructions
+    /// from the linker parts for resolved function indices.
+    pub fn program(&self) -> &CompactProgram {
+        self.verified.program()
+    }
+
+    /// Bind once using patch-local function indices, including installed
+    /// references. The installer supplies only proved fixed iterator pairs
+    /// and marks inherited callable entries that need the declared ABI.
+    /// Always derive VM roots, projecting native bodies only for JIT execution.
+    pub fn prepare_for_link(
+        self,
+        iterators: &HashMap<FunctionRef, FunctionRef>,
+        jit: bool,
+        named: &HashSet<FunctionRef>,
+        cancel: &CancellationToken,
+    ) -> Result<(VerifiedCompactParts, ProjectionFacts), ProjectionError> {
+        self.verified
+            .prepare_for_link(self.has_buffer, iterators, jit, named, cancel, |product| {
+                ProjectionFacts::prepare(product, jit, None, cancel)
+            })
+    }
 }
 
 /// Private successor roots sharing unchanged contracts with the pinned base.

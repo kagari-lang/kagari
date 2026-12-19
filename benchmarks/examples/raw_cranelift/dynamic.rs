@@ -16,7 +16,7 @@ use cranelift_module::{FuncId, Module};
 use kagari_exec::{
     abi::native_call::JIT_STATUS_INVALID_RUNTIME,
     heap,
-    jit::{JIT_LEAF_PAGE_SIZE, JitCapacity, JitLeafBinding, JitLeafFn, JitVmCtx},
+    jit::{JitCapacity, JitLeafBinding, JitLeafFn, JitVmCtx, directory::PAGE_SIZE},
 };
 use std::{
     collections::HashMap,
@@ -61,11 +61,11 @@ fn dispatch(
     require(b, valid);
     let index = b
         .ins()
-        .ushr_imm_u(tag, i64::from(JIT_LEAF_PAGE_SIZE.trailing_zeros()));
+        .ushr_imm_u(tag, i64::from(PAGE_SIZE.trailing_zeros()));
     let displacement = b.ins().imul_imm_u(index, size_of::<usize>() as i64);
     let address = b.ins().iadd(directory, displacement);
     let page = b.ins().load(I64, pinned, address, 0);
-    let within = b.ins().band_imm_u(tag, (JIT_LEAF_PAGE_SIZE - 1) as i64);
+    let within = b.ins().band_imm_u(tag, (PAGE_SIZE - 1) as i64);
     let offset = b
         .ins()
         .imul_imm_u(within, size_of::<JitLeafBinding>() as i64);
@@ -177,7 +177,7 @@ pub(super) fn run(module: &JITModule, ids: &HashMap<&'static str, FuncId>, check
     let entry: unsafe extern "C" fn(i32, i32, *const *mut Cell, *const JitVmCtx) -> i32 =
         unsafe { mem::transmute(module.get_finalized_function(ids[CASE.0])) };
     let add: JitLeafFn = unsafe { mem::transmute(module.get_finalized_function(ids[CAPTURED])) };
-    let mut slots = [JitLeafBinding::default(); 2 * JIT_LEAF_PAGE_SIZE];
+    let mut slots = [JitLeafBinding::default(); 2 * PAGE_SIZE];
     for tag in [9, 90] {
         slots[tag] = JitLeafBinding {
             function: Some(add),
@@ -190,7 +190,8 @@ pub(super) fn run(module: &JITModule, ids: &HashMap<&'static str, FuncId>, check
         ..slots[9]
     };
     slots[11].signature = SIGNATURE;
-    let pages = [slots.as_ptr(), slots[JIT_LEAF_PAGE_SIZE..].as_ptr()];
+    // The admitted tag range fits entirely in the root's direct prefix.
+    let pages = [slots.as_ptr().cast(), slots[PAGE_SIZE..].as_ptr().cast()];
     let mut ctx = JitVmCtx::new(ptr::null_mut(), unused_effect, unused_call, unused_effect);
     ctx.closures = pages.as_ptr();
     ctx.capacity = JitCapacity::available(0, 1, [0, 0]);

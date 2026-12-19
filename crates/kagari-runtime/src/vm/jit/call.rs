@@ -3,8 +3,10 @@
 use crate::jit_metrics;
 use std::{slice, sync::Arc};
 
-use kagari_bytecode::verify::groups::Action;
-use kagari_bytecode::word::{Opcode, ResultSlot, read::PreparedInstruction};
+use kagari_bytecode::{
+    verify::groups::Action,
+    word::{Opcode, ResultSlot, read::PreparedInstruction},
+};
 use kagari_exec::ids::FunctionRef;
 
 use crate::{
@@ -120,26 +122,23 @@ impl Execution<'_> {
         if let Some(Action::Call { base, result }) = site {
             if let Some(base) = base {
                 bases[1] = u32::from(base);
-                let original = caller_lease
-                    .function(FunctionRef::new(target as usize))
+                inputs = caller_body
+                    .native_inputs(caller.pc)
                     .ok_or(Fault::InvalidEntry)?;
-                inputs = original
-                    .boundary
-                    .as_ref()
-                    .ok_or(Fault::InvalidEntry)?
-                    .parameters();
             }
             grouped_result = result.is_some();
         }
+        let helper;
         let target = if instruction.opcode() == Opcode::CallDirect {
             ScriptCall::direct(self.image, FunctionRef::new(target as usize))
                 .ok_or(Fault::InvalidEntry)?
         } else {
             let index = BodyIndex::new(target);
+            helper = caller_lease.child(caller.body, index);
             ScriptCall {
                 index,
-                body: caller_lease.body(index).ok_or(Fault::InvalidEntry)?,
-                retained: (caller.image != 0).then(|| Arc::clone(caller_lease)),
+                body: helper.body(index).ok_or(Fault::InvalidEntry)?,
+                retained: Some(Arc::clone(&helper)),
                 prefix: CallPrefix::None,
             }
         };

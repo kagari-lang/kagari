@@ -1,5 +1,5 @@
 //! Per-compilation origin tree and cancellation-site coordinates.
-use super::{JitTrap, JitTrapOrigin, PollSite, ScalarSnapshot};
+use super::{JitBody, JitTrap, JitTrapOrigin, PollSite, ScalarSnapshot};
 use crate::abi::representation::SlotType;
 
 /// An inlined instruction key is a scope number and a verified word.
@@ -114,7 +114,11 @@ impl PollSite {
 
     /// Publish the innermost poll and the nearest real caller together.
     /// The high bit continues to distinguish a taken ForLoop edge.
-    pub fn in_frame(self, working: &WorkingSet) -> Option<(Self, usize)> {
+    pub fn in_frame(
+        self,
+        working: &WorkingSet,
+        input: &[Option<JitBody>],
+    ) -> Option<(Self, usize)> {
         let (Self::Instruction(key) | Self::ForLoopBackEdge(key)) = self;
         let Some(scope) = working.scope(key) else {
             return Some((self, self.encode()?));
@@ -125,7 +129,7 @@ impl PollSite {
             Self::ForLoopBackEdge(_) => Self::ForLoopBackEdge(word),
         };
         let caller = working.physical(key).checked_add(1)?;
-        let target = u64::try_from(scope.target).ok()?;
+        let target = u64::try_from(JitBody::runtime_origin(input, scope.target)).ok()?;
         if usize::BITS < 64 || caller >= Self::PC_LIMIT || target >= Self::BODY_LIMIT {
             return None;
         }
@@ -203,7 +207,7 @@ mod tests {
         };
         let word = (1 << 20) - 1;
         let site = PollSite::ForLoopBackEdge(WorkingSet::base(1).unwrap() + word);
-        let (site_in_scope, encoded) = site.in_frame(&work).unwrap();
+        let (site_in_scope, encoded) = site.in_frame(&work, &[]).unwrap();
         assert_eq!(site_in_scope, PollSite::ForLoopBackEdge(word));
         assert_eq!(
             PollSite::inlined(encoded | PollSite::UNFRAMED),
@@ -217,11 +221,11 @@ mod tests {
         );
         assert_eq!(PollSite::inlined(1 << 40), None);
         work.scopes[0].target += 1;
-        assert_eq!(site.in_frame(&work), None);
+        assert_eq!(site.in_frame(&work, &[]), None);
         work.scopes[0].target = 100_000;
-        assert!(site.in_frame(&work).is_some());
+        assert!(site.in_frame(&work, &[]).is_some());
         work.scopes[0].call += 1;
-        assert_eq!(site.in_frame(&work), None);
+        assert_eq!(site.in_frame(&work, &[]), None);
         assert_eq!(PollSite::Instruction(word + 1).encode(), None);
     }
 }

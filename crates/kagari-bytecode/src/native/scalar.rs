@@ -2,6 +2,7 @@ use crate::{
     program::TypedConstant,
     word::{DecodedInstruction, Opcode, Operands},
 };
+use kagari_base::cancellation::Cancelled;
 use kagari_exec::ids::FunctionRef;
 use thiserror::Error;
 
@@ -10,8 +11,16 @@ use thiserror::Error;
 pub enum ProjectionError {
     #[error("invalid Compact function reference or projection coordinates for {0:?}")]
     Function(FunctionRef),
+    #[error("cannot allocate {0} for Compact projection")]
+    Allocation(&'static str),
     #[error("Compact native projection cancelled")]
     Cancelled,
+}
+
+impl From<Cancelled> for ProjectionError {
+    fn from(_: Cancelled) -> Self {
+        Self::Cancelled
+    }
 }
 
 pub(super) fn constant(constants: &[TypedConstant], op: DecodedInstruction) -> Option<(u32, u64)> {

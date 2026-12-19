@@ -1,5 +1,5 @@
 use super::{
-    ActiveSlot, ClosureTarget, ExecPc, LinkError, PreparedFunc, StagedProgram, WireSlots,
+    ClosureTarget, ExecPc, LinkError, PreparedFunc, ProgramImage, StagedProgram, WireSlots,
     native::NativeAdmission, poll,
 };
 use crate::native::binding::NativeLinkFault;
@@ -12,18 +12,14 @@ use kagari_bytecode::{
     },
     verify::VerifiedVTableAbi,
 };
-use kagari_exec::{
-    abi::representation::SlotType,
-    ids::FunctionRef,
-    jit::{JitBody, LeafExport},
-};
+use kagari_exec::{abi::representation::SlotType, ids::FunctionRef, jit::JitVmCtx};
 use kagari_types::{
     callable::Signature,
     ty::{NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
 use rpds::{HashTrieMapSync, VectorSync};
-use std::{collections::HashSet, mem};
+use std::{collections::HashSet, ffi::c_void, mem, ptr};
 
 #[cfg(test)]
 mod tests;
@@ -88,55 +84,37 @@ enum PendingTarget {
 #[derive(Debug, Default)]
 pub(crate) struct InterfaceTables {
     applications: VectorSync<Application>,
-    // The direct machine projection of those same resolved applications.
-    pub(super) rows: Box<[usize]>,
+}
+
+impl ProgramImage {
+    /// Lend the adopted application's immutable rows through native return.
+    pub(crate) fn bind_method_rows(&self, context: &mut JitVmCtx) {
+        context.method_rows = ptr::from_ref(&self.interfaces).cast();
+        context.method_slot = Some(method_slot);
+    }
+}
+
+/// Leaf lookup uses the same persistent rows as the VM. No actor state,
+/// allocation or collection. The verified ancestry position is one-based.
+unsafe extern "C" fn method_slot(
+    rows: *const c_void,
+    application: u32,
+    ancestor: u32,
+    ordinal: u32,
+) -> usize {
+    // SAFETY: bind_method_rows lends the adopted image's tables for this invocation.
+    let tables = unsafe { &*rows.cast::<InterfaceTables>() };
+    let mut app = &tables.applications[application as usize];
+    if ancestor != 0 {
+        app = &tables.applications[app.ancestors[ancestor as usize - 1] as usize];
+    }
+    match app.targets[ordinal as usize] {
+        InterfaceTarget::Script(ClosureTarget::Named(slot)) => slot.index(),
+        InterfaceTarget::Script(ClosureTarget::Exact(_)) | InterfaceTarget::Native(_) => usize::MAX,
+    }
 }
 
 impl InterfaceTables {
-    /// Flatten the resolved VM applications for native calls. Bases
-    /// before a method row address the same ancestors in reverse order.
-    /// Reserve one final null binding for unresolved and Native targets.
-    pub(super) fn bind_native(
-        &mut self,
-        active: &[ActiveSlot],
-        projected: &mut [Option<JitBody>],
-        cancel: &CancellationToken,
-    ) -> Result<(), LinkError> {
-        if projected.is_empty() {
-            return Ok(());
-        }
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(self.applications.len())
-            .map_err(|_| LinkError::Allocation("native dispatch rows"))?;
-        let mut offset = self.applications.len();
-        for app in &self.applications {
-            poll(cancel)?;
-            let base = offset
-                .checked_add(app.ancestors.len())
-                .ok_or(LinkError::InterfaceSlotLimit)?;
-            rows.push(base);
-            offset = base
-                .checked_add(app.targets.len())
-                .ok_or(LinkError::InterfaceSlotLimit)?;
-        }
-        rows.try_reserve_exact(offset - rows.len())
-            .map_err(|_| LinkError::Allocation("native dispatch rows"))?;
-        let mut next = active.len();
-        for app in &self.applications {
-            poll(cancel)?;
-            for &ancestor in app.ancestors.iter().rev() {
-                poll(cancel)?;
-                rows.push(rows[ancestor as usize]);
-            }
-            for &target in &app.targets {
-                poll(cancel)?;
-                rows.push(binding(target, active, projected, &mut next));
-            }
-        }
-        self.rows = rows.into_boxed_slice();
-        Ok(())
-    }
-
     /// Resolve through the same box view and witness as ordinary selection.
     /// Native providers always use the general path.
     pub(super) fn bind_script(&self, caller: &mut PreparedFunc, pc: ExecPc, application: u32) {
@@ -492,10 +470,7 @@ impl InterfaceLink {
                 targets,
             });
         }
-        Ok(InterfaceTables {
-            applications,
-            rows: Box::default(),
-        })
+        Ok(InterfaceTables { applications })
     }
 
     pub(super) fn finish(self) -> InterfaceSlots {
@@ -600,48 +575,4 @@ fn map_rows<T, U>(
         result.push(resolve(index, row)?);
     }
     Ok(result.into_boxed_slice())
-}
-
-fn binding(
-    target: InterfaceTarget,
-    active: &[ActiveSlot],
-    projected: &mut [Option<JitBody>],
-    next: &mut usize,
-) -> usize {
-    let missing = projected.len();
-    let (wire, slot) = match target {
-        InterfaceTarget::Script(ClosureTarget::Named(slot)) => {
-            let binding = &active[slot.index()];
-            if !binding.uniform_transport {
-                return missing;
-            }
-            (binding.body, Some(slot.index() as u32))
-        }
-        InterfaceTarget::Script(ClosureTarget::Exact(body)) => (body, None),
-        InterfaceTarget::Native(_) => return missing,
-    };
-    let Some(body) = &mut projected[wire.index() as usize] else {
-        return missing;
-    };
-    match body.export_leaf {
-        Some(LeafExport::Slot(index)) => index as usize,
-        Some(LeafExport::Closure { .. }) => missing,
-        None => {
-            let slot = match slot {
-                Some(slot) => slot,
-                None => {
-                    let Ok(index) = u32::try_from(*next) else {
-                        return missing;
-                    };
-                    let Some(after) = next.checked_add(1) else {
-                        return missing;
-                    };
-                    *next = after;
-                    index
-                }
-            };
-            body.export_leaf = Some(LeafExport::Slot(slot));
-            slot as usize
-        }
-    }
 }

@@ -3,10 +3,10 @@
 //! nor a compiling job keeps its publication alive.
 use std::{
     cmp::Reverse,
-    fmt, mem,
+    fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex, OnceLock, Weak,
+        Arc, Mutex, MutexGuard, OnceLock, Weak,
         atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
@@ -14,12 +14,19 @@ use std::{
 };
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{JitBody, JitImage, JitInstruction, ScalarTerminator};
+use kagari_exec::jit::{JitBody, JitEntry, JitImage, JitInstruction, LeafExport, ScalarTerminator};
+use rpds::VectorSync;
 
-use self::index::Entries;
-use super::{Exports, JitPreparation, JitPreparationError, PublishedJit, TieredStats};
+use self::{
+    index::Entries,
+    retained::{Hot, Retained},
+    selection::Selection,
+};
+use super::{Exports, JitPreparation, JitPreparationError, TieredStats, validate};
 
 mod index;
+mod retained;
+mod selection;
 
 #[cfg(test)]
 mod tests;
@@ -47,8 +54,10 @@ pub(crate) struct Queue {
 
 struct Job {
     waiting: Arc<AtomicUsize>,
-    target: Weak<State>,
-    root: usize,
+    target: Weak<Cursor>,
+    root: Weak<Body>,
+    exact: bool,
+    retained: bool,
 }
 
 impl Queue {
@@ -90,373 +99,14 @@ fn rank_ready(first: Job, receiver: &Receiver<Job>, ready: &mut Vec<(u8, Job)>) 
     ready.extend(receiver.try_iter().map(|job| (0, job)));
     if ready.len() > 1 {
         for (score, job) in &mut *ready {
-            if let Some(state) = job.target.upgrade() {
-                *score = state.slots[job.root]
+            if let Some(body) = job.root.upgrade() {
+                *score = job
+                    .counter(&body)
                     .load(Ordering::Relaxed)
                     .saturating_sub(QUEUED);
             }
         }
         ready.sort_by_key(|(score, _)| Reverse(*score));
-    }
-}
-
-pub(crate) struct Tiered {
-    queue: Queue,
-    state: Arc<State>,
-}
-
-/// Native visibility for one adopted image. A different destination can
-/// advance the worker while this image still has no eligible entry.
-pub(crate) struct View {
-    observed: u64,
-    pub(crate) cutoff: u64,
-    pub(crate) exports: Option<Arc<Exports>>,
-}
-
-struct State {
-    // An adopted leaf may be expanded in more than one retained root.
-    shared: usize,
-    inputs: Mutex<Inputs>,
-    slots: Box<[AtomicU8]>,
-    index: Entries,
-    latest: Mutex<Snapshot>,
-    #[cfg(test)]
-    captures: AtomicUsize,
-    text_limit: usize,
-    table_limit: usize,
-    error: OnceLock<String>,
-}
-
-/// Ordinary edges in instruction order. The worker copies a loop only
-/// on demand, and only while the defining code is still live.
-#[derive(Debug)]
-pub(crate) struct Rebinding {
-    source: Weak<JitBody>,
-    targets: Vec<usize>,
-}
-
-impl Rebinding {
-    pub(crate) fn new(source: &Arc<JitBody>, targets: Vec<usize>) -> Self {
-        Self {
-            source: Arc::downgrade(source),
-            targets,
-        }
-    }
-
-    fn materialize(&self, index: usize, work: &mut usize) -> Option<JitBody> {
-        let source = self.source.upgrade()?;
-        *work = charge(&source, *work)?;
-        let mut body = (*source).clone();
-        let mut targets = self.targets.iter().copied();
-        for block in &mut body.blocks {
-            if let ScalarTerminator::Select(table) = &mut block.terminator {
-                table.site.0 = index;
-            }
-            for op in &mut block.instructions {
-                if let JitInstruction::Direct(site) = op {
-                    site.target = targets.next().expect("linked ordinary edge");
-                }
-            }
-        }
-        Some(body)
-    }
-}
-
-struct Inputs {
-    retained: Vec<Option<Rebinding>>,
-    remaining: Vec<Option<JitBody>>,
-    active: Option<CancellationToken>,
-}
-
-#[derive(Clone, Default)]
-struct Snapshot {
-    exports: Option<Arc<Exports>>,
-    batches: usize,
-    entries: usize,
-    text: usize,
-    indexed_bytes: usize,
-}
-
-impl Snapshot {
-    fn table_bytes(&self) -> usize {
-        self.indexed_bytes
-            .saturating_add(self.exports.as_deref().map_or(0, Exports::table_bytes))
-    }
-}
-
-impl fmt::Debug for Tiered {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.stats().fmt(f)
-    }
-}
-
-impl Drop for State {
-    fn drop(&mut self) {
-        if let Some(token) = self
-            .inputs
-            .get_mut()
-            .unwrap_or_else(|e| e.into_inner())
-            .active
-            .take()
-        {
-            token.cancel();
-        }
-    }
-}
-
-impl Tiered {
-    #[cfg(test)]
-    pub(crate) fn capture_count(&self) -> usize {
-        self.state.captures.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn new(queue: Queue, bodies: Vec<Option<JitBody>>) -> Self {
-        Self::with_retained(queue, bodies, Vec::new())
-    }
-
-    pub(crate) fn with_retained(
-        queue: Queue,
-        bodies: Vec<Option<JitBody>>,
-        roots: Vec<Rebinding>,
-    ) -> Self {
-        let shared = if roots.is_empty() { 0 } else { bodies.len() };
-        let slots = bodies
-            .iter()
-            .map(|body| {
-                let count = match body {
-                    None => SKIP,
-                    Some(body) if body.has_loop() => LOOP,
-                    Some(_) => COLD,
-                };
-                AtomicU8::new(count)
-            })
-            .chain(roots.iter().map(|_| AtomicU8::new(LOOP)))
-            .collect();
-        Self {
-            queue,
-            state: Arc::new(State {
-                shared,
-                slots,
-                index: Entries::new(bodies.len() + roots.len()),
-                inputs: Mutex::new(Inputs {
-                    remaining: bodies,
-                    retained: roots.into_iter().map(Some).collect(),
-                    active: None,
-                }),
-                latest: Mutex::default(),
-                #[cfg(test)]
-                captures: AtomicUsize::default(),
-                text_limit: TEXT_LIMIT,
-                table_limit: TABLE_LIMIT,
-                error: OnceLock::new(),
-            }),
-        }
-    }
-
-    /// Sample fresh drives and retained entries. Lost samples under contention are
-    /// harmless. Exactly one successful decrement to zero enqueues a root.
-    pub(crate) fn sample(&self, root: usize) {
-        let slot = &self.state.slots[root];
-        let n = slot.load(Ordering::Relaxed);
-        if (QUEUED..u8::MAX).contains(&n) {
-            let _ = slot.compare_exchange(n, n + 1, Ordering::Relaxed, Ordering::Relaxed);
-            return;
-        }
-        if !(1..=COLD).contains(&n)
-            || slot
-                .compare_exchange(n, n - 1, Ordering::Relaxed, Ordering::Relaxed)
-                .is_err()
-            || n != 1
-        {
-            return;
-        }
-        // Count drained but unstarted jobs against the same queue budget.
-        // A failed reservation retries after another short sample window.
-        let next = if self.queue.waiting.fetch_add(1, Ordering::Relaxed) >= QUEUE {
-            LOOP
-        } else {
-            let job = Job {
-                root,
-                target: Arc::downgrade(&self.state),
-                waiting: self.queue.waiting.clone(),
-            };
-            match self.queue.sender.try_send(job) {
-                Ok(()) => QUEUED,
-                Err(TrySendError::Full(_)) => LOOP,
-                Err(TrySendError::Disconnected(_)) => {
-                    self.state.fail("compiler disconnected");
-                    SKIP
-                }
-            }
-        };
-        if next != QUEUED {
-            self.queue.waiting.fetch_sub(1, Ordering::Relaxed);
-        }
-        // A worker may already have selected this body as a dependency.
-        let _ = slot.compare_exchange(REQUESTED, next, Ordering::Relaxed, Ordering::Relaxed);
-    }
-
-    pub(crate) fn shared(&self) -> usize {
-        self.state.shared
-    }
-
-    pub(crate) fn epoch(&self) -> u64 {
-        self.queue.published.load(Ordering::Acquire)
-    }
-
-    /// The actor clears the cached view when adopting a different root.
-    /// Only the sample before capture can authorize reuse. A publication
-    /// racing with capture will therefore be noticed at the next boundary.
-    pub(crate) fn refresh(&self, cached: &mut Option<View>) {
-        let observed = self.epoch();
-        if cached.as_ref().is_none_or(|view| view.observed != observed) {
-            *cached = Some(self.capture(observed));
-        }
-    }
-
-    fn capture(&self, observed: u64) -> View {
-        let latest = self.state.latest.lock().expect("tiered publication");
-        #[cfg(test)]
-        self.state.captures.fetch_add(1, Ordering::Relaxed);
-        // A nonempty directory and the visibility of its entries must
-        // refer to the same publication, even if the worker won the lock.
-        View {
-            observed,
-            cutoff: if latest.exports.is_some() {
-                self.epoch()
-            } else {
-                0
-            },
-            exports: latest.exports.clone(),
-        }
-    }
-
-    pub(crate) fn image(&self, index: usize, epoch: u64) -> Option<&JitImage> {
-        self.state.index.get(index, epoch)
-    }
-
-    pub(crate) fn code_bytes(&self) -> usize {
-        self.state.latest.lock().expect("tiered publication").text
-    }
-
-    pub(crate) fn stats(&self) -> TieredStats {
-        let latest = self.state.latest.lock().expect("tiered publication");
-        TieredStats {
-            first_error: self.state.error.get().cloned(),
-            batches: latest.batches,
-            entries: latest.entries,
-            code_bytes: latest.text,
-            table_bytes: latest.table_bytes(),
-        }
-    }
-}
-
-impl State {
-    fn fail(&self, message: &str) {
-        self.error
-            .get_or_init(|| message.chars().take(256).collect());
-    }
-
-    // Only the worker retires inputs. Requests already in flight will
-    // find no projection. Published slots have already left this vector.
-    fn retire(&self, inputs: &mut Inputs) {
-        let mut skipped = false;
-        for (slot, root) in self.slots[self.shared..]
-            .iter()
-            .zip(mem::take(&mut inputs.retained))
-        {
-            if root.is_some() {
-                slot.store(SKIP, Ordering::Relaxed);
-                skipped = true;
-            }
-        }
-        for (slot, body) in self
-            .slots
-            .iter()
-            .zip(mem::take(&mut inputs.remaining))
-            .skip(self.shared)
-        {
-            if body.is_some() {
-                slot.store(SKIP, Ordering::Relaxed);
-                skipped = true;
-            }
-        }
-        if skipped {
-            self.fail("tiered image budget reached");
-        }
-    }
-
-    fn select(&self, root: usize) -> Option<Batch> {
-        let mut inputs = self.inputs.lock().expect("private compilation inputs");
-        // Preserve the wire indices used by direct imports. Missing edges
-        // already have a complete, verified Runtime fallback.
-        let mut bodies: Vec<_> = (0..self.slots.len()).map(|_| None).collect();
-        let mut work = WORK_LIMIT;
-        let mut selected = Vec::new();
-        let mut pending = if self.shared == 0 {
-            inputs.remaining.get(root)?.as_ref()?;
-            vec![root]
-        } else {
-            let request = inputs.retained.get_mut(root - self.shared)?.take()?;
-            let Some(caller) = request.materialize(root, &mut work) else {
-                self.slots[root].store(SKIP, Ordering::Relaxed);
-                return None;
-            };
-            self.slots[root].store(SKIP, Ordering::Relaxed);
-            bodies[root] = Some(caller);
-            selected.push(root);
-            request.targets
-        };
-        let input = &mut inputs.remaining;
-        let mut count = selected.len();
-        while let Some(i) = pending.pop() {
-            if count == BODY_LIMIT {
-                break;
-            }
-            if bodies[i].is_some() {
-                continue;
-            }
-            let Some(body) = input[i].as_ref() else {
-                continue;
-            };
-            let Some(left) = charge(body, work) else {
-                if i == root {
-                    self.slots[i].store(SKIP, Ordering::Relaxed);
-                    input[i].take();
-                    self.fail("tiered root exceeds the work budget");
-                }
-                continue;
-            };
-            work = left;
-            count += 1;
-            if i < self.shared {
-                bodies[i] = input[i].clone();
-                continue;
-            }
-            // A matching signature alone is not a hotness signal. A
-            // dynamic site does not request its possible targets.
-            for op in body.blocks.iter().flat_map(|b| &b.instructions) {
-                if let JitInstruction::Direct(site) = op {
-                    pending.push(site.target);
-                }
-            }
-            selected.push(i);
-            bodies[i] = input[i].take();
-            self.slots[i].store(SKIP, Ordering::Relaxed);
-        }
-        if self.shared != 0 && inputs.retained.iter().all(Option::is_none) {
-            inputs.remaining.clear();
-        }
-        if selected.is_empty() {
-            return None;
-        }
-        let cancel = CancellationToken::default();
-        inputs.active = Some(cancel.clone());
-        Some(Batch {
-            bodies,
-            selected,
-            cancel,
-        })
     }
 }
 
@@ -488,113 +138,733 @@ fn charge(body: &JitBody, budget: usize) -> Option<usize> {
     })
 }
 
-struct Batch {
-    bodies: Vec<Option<JitBody>>,
-    selected: Vec<usize>,
-    cancel: CancellationToken,
+/// A queued request holds neither a definition nor a publication. The
+/// cursor follows only the committed successor, never a chain of drafts.
+#[derive(Default)]
+struct Cursor {
+    live: Arc<Live>,
+    current: Mutex<Weak<State>>,
+    active: Mutex<Option<CancellationToken>>,
 }
 
-impl Job {
-    fn run(self, backend: &dyn JitPreparation, clock: &AtomicU64) {
-        self.waiting.fetch_sub(1, Ordering::Relaxed);
-        let Some(batch) = self
-            .target
-            .upgrade()
-            .and_then(|state| state.select(self.root))
-        else {
-            return;
-        };
-        // No strong reference to State spans the compile. Job input contains
-        // only owned projection facts, never installed addresses or an actor.
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            backend.prepare(&batch.bodies, &batch.cancel)
-        }));
-        let Some(state) = self.target.upgrade() else {
-            return;
-        };
-        state
-            .inputs
-            .lock()
-            .expect("private compilation inputs")
+impl Drop for Cursor {
+    fn drop(&mut self) {
+        if let Some(cancel) = self
             .active
-            .take();
-        let previous = state.latest.lock().expect("tiered publication").clone();
-        let result = result.map(|outcome| {
-            outcome.and_then(|image| {
-                PublishedJit::link(
-                    image,
-                    &batch.bodies,
-                    previous.exports.as_deref(),
-                    &batch.cancel,
-                )
-            })
-        });
-        let failure = match result {
-            _ if batch.cancel.check().is_err() => "tiered compilation cancelled".to_owned(),
-            Ok(Ok(code)) if code.image.entry(self.root).is_none() => {
-                "no native entry for selected body".to_owned()
-            }
-            Ok(Ok(code)) => match state.publish(previous, code, &batch.selected, clock) {
-                Ok(()) => return,
-                Err(reason) => reason.to_owned(),
-            },
-            Ok(Err(error)) => error.to_string(),
-            Err(_) => "tiered compiler panicked".to_owned(),
-        };
-        state.fail(&failure);
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            cancel.cancel();
+        }
+    }
+}
+
+pub(crate) struct Tiered {
+    queue: Option<Queue>,
+    cursor: Arc<Cursor>,
+    state: Arc<State>,
+    pending: Mutex<Option<Changes>>,
+}
+
+struct State {
+    eager: bool,
+    latest: Mutex<Arc<Snapshot>>,
+    #[cfg(test)]
+    captures: AtomicUsize,
+    text_limit: usize,
+    table_limit: usize,
+    error: OnceLock<String>,
+}
+
+#[derive(Clone, Default)]
+struct Snapshot {
+    slots: usize,
+    inputs: VectorSync<Option<Arc<Body>>>,
+    index: Entries,
+    retained: Retained,
+    exports: Option<Arc<Exports>>,
+    cutoff: u64,
+}
+
+impl Snapshot {
+    fn body(&self, address: u32) -> Option<&Arc<Body>> {
+        self.inputs.get(address as usize)?.as_ref()
+    }
+
+    fn matches(&self, body: &Arc<Body>) -> bool {
+        self.body(body.address)
+            .is_some_and(|active| Arc::ptr_eq(active, body))
+    }
+
+    fn directory_bytes(&self, state: &State) -> usize {
+        if state.eager {
+            0
+        } else {
+            self.index
+                .directory_bytes()
+                .saturating_add(self.exports.as_deref().map_or(0, Exports::table_bytes))
+        }
+    }
+
+    fn table_bytes(&self) -> usize {
+        self.index
+            .table_bytes()
+            .saturating_add(self.exports.as_deref().map_or(0, Exports::table_bytes))
     }
 }
 
 impl State {
-    // This worker is the only writer to the clock and to each destination.
-    // Stage all fallible work before filling any single-assignment slot.
-    fn publish(
-        &self,
-        previous: Snapshot,
-        code: PublishedJit,
-        selected: &[usize],
-        clock: &AtomicU64,
-    ) -> Result<(), &'static str> {
-        let generation = clock
-            .load(Ordering::Relaxed)
-            .checked_add(1)
-            .ok_or("tiered publication counter exhausted")?;
-        let image = code.image.into_sparse();
-        let text = previous.text.saturating_add(image.code_bytes());
-        if text > self.text_limit {
+    fn new(snapshot: Snapshot, eager: bool) -> Arc<Self> {
+        Arc::new(Self {
+            eager,
+            latest: Mutex::new(Arc::new(snapshot)),
+            #[cfg(test)]
+            captures: AtomicUsize::default(),
+            text_limit: TEXT_LIMIT,
+            table_limit: TABLE_LIMIT,
+            error: OnceLock::new(),
+        })
+    }
+
+    fn read(&self) -> Arc<Snapshot> {
+        self.latest.lock().expect("tiered publication").clone()
+    }
+
+    /// The caller holds the installation writer lock. Keep weak-row
+    /// cleanup outside the actor's snapshot lock even when a draft fails.
+    fn for_write(&self) -> Arc<Snapshot> {
+        let prior = self.read();
+        let mut next = prior.clone();
+        Retained::prune(&mut next);
+        if !Arc::ptr_eq(&prior, &next) {
+            *self.latest.lock().expect("retained reclamation") = next.clone();
+        }
+        next
+    }
+
+    fn fail(&self, message: &str) {
+        self.error
+            .get_or_init(|| message.chars().take(256).collect());
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Body {
+    address: u32,
+    pub(crate) group: u64,
+    export: Option<LeafExport>,
+    sample: AtomicU8,
+    hot: OnceLock<Box<Hot>>,
+    input: Mutex<Option<Box<JitBody>>>,
+    // The exact definition can outlive every root containing it. Only
+    // its general implementation can cross an arbitrary replacement.
+    pub(crate) initial: OnceLock<Installed>,
+}
+
+impl Body {
+    fn new(address: u32, group: u64, input: Option<JitBody>, sample: u8) -> Arc<Self> {
+        Arc::new(Self {
+            address,
+            group,
+            export: input.as_ref().and_then(|b| b.export_leaf),
+            sample: AtomicU8::new(sample),
+            hot: OnceLock::new(),
+            input: Mutex::new(input.map(Box::new)),
+            initial: OnceLock::new(),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Batch {
+    pub(crate) image: JitImage,
+    live: Option<Arc<Live>>,
+    origins: Box<[u32]>,
+    generation: u64,
+    text: usize,
+    tables: usize,
+}
+
+/// The single worker is the only producer. Any reader, including an
+/// actor retaining an older view or an escaped definition, can release
+/// the last allocation. Charge shared native storage once until then.
+#[derive(Debug, Default)]
+struct Live {
+    text: AtomicUsize,
+    tables: AtomicUsize,
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        if let Some(live) = &self.live {
+            live.text.fetch_sub(self.text, Ordering::Relaxed);
+            live.tables.fetch_sub(self.table_bytes(), Ordering::Relaxed);
+        }
+    }
+}
+
+impl Batch {
+    fn new(image: JitImage, origins: Box<[u32]>, generation: u64) -> Self {
+        Self {
+            text: image.code_bytes(),
+            tables: image.table_bytes(),
+            image,
+            live: None,
+            origins,
+            generation,
+        }
+    }
+
+    fn charge(mut self, live: &Arc<Live>, state: &State) -> Result<Arc<Self>, &'static str> {
+        if self.text
+            > state
+                .text_limit
+                .saturating_sub(live.text.load(Ordering::Relaxed))
+        {
             return Err("tiered text budget reached");
         }
-        let mut wires: Vec<_> = selected
-            .iter()
-            .copied()
-            .filter(|&wire| image.entry(wire).is_some())
-            .collect();
-        wires.sort_unstable();
-        let next = Snapshot {
-            batches: previous.batches + 1,
-            entries: previous.entries + wires.len(),
-            text,
-            indexed_bytes: previous
-                .indexed_bytes
-                .saturating_add(
-                    self.index
-                        .additional_bytes(&wires, &image, previous.batches == 0),
-                ),
-            exports: Some(Arc::new(code.exports)),
-        };
-        let tables = next.table_bytes();
-        if tables > self.table_limit {
+        if self.table_bytes()
+            > state
+                .table_limit
+                .saturating_sub(live.tables.load(Ordering::Relaxed))
+        {
             return Err("tiered table budget reached");
         }
-        self.index.install(&wires, generation, image);
+        live.text.fetch_add(self.text, Ordering::Relaxed);
+        live.tables.fetch_add(self.table_bytes(), Ordering::Relaxed);
+        self.live = Some(live.clone());
+        Ok(Arc::new(self))
+    }
+
+    fn table_bytes(&self) -> usize {
+        self.tables + size_of::<Self>() + size_of_val(&*self.origins)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Installed {
+    pub(crate) batch: Arc<Batch>,
+    local: usize,
+}
+
+impl Installed {
+    pub(crate) fn entry(&self) -> &JitEntry {
+        self.batch.image.entry(self.local).expect("published entry")
+    }
+
+    fn dependencies(&self) -> impl Iterator<Item = u32> + '_ {
+        self.entry()
+            .assumptions()
+            .iter()
+            .map(|&index| self.batch.origins[index as usize])
+    }
+}
+
+pub(crate) struct View {
+    observed: u64,
+    pub(crate) cutoff: u64,
+    snapshot: Arc<Snapshot>,
+}
+
+impl View {
+    pub(crate) fn exports(&self) -> Option<&Exports> {
+        self.snapshot.exports.as_deref()
+    }
+
+    pub(crate) fn entry(&self, body: &Arc<Body>) -> Option<&Installed> {
+        self.snapshot
+            .matches(body)
+            .then(|| self.snapshot.index.get(body.address))
+            .flatten()
+    }
+}
+
+impl fmt::Debug for Tiered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.stats().fmt(f)
+    }
+}
+
+/// New definitions and native allocation for this one edit. Drafts
+/// never mutate an installed cell, including a cell shared by siblings.
+pub(crate) struct Changes {
+    slots: usize,
+    retired: Vec<u32>,
+    added: Vec<Arc<Body>>,
+    compiled: Option<Arc<Batch>>,
+}
+
+impl Changes {
+    pub(crate) fn prepare(
+        slots: usize,
+        retired: Vec<u32>,
+        mut bodies: Vec<Option<JitBody>>,
+        group: u64,
+        image: Option<JitImage>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, JitPreparationError> {
+        if let Some(image) = &image {
+            validate(image, &bodies, slots, cancel)?;
+        }
+        let origins: Box<[_]> = bodies
+            .iter()
+            .enumerate()
+            // Only populated inputs may use their wire as a default origin.
+            // A hole's wire can be another definition's recycled address.
+            .map(|(i, b)| {
+                b.as_ref()
+                    .map_or(u32::MAX, |b| b.ssa.origin.unwrap_or(i as u32))
+            })
+            .collect();
+        let mut added = Vec::new();
+        for (i, body) in bodies.iter_mut().enumerate() {
+            cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
+            let Some(input) = body else { continue };
+            let sample = match &image {
+                Some(_) => SKIP,
+                None if input.has_loop() => LOOP,
+                None => COLD,
+            };
+            selection::relocate(input, i, |target| origins.get(target).copied());
+            added.push(Body::new(origins[i], group, body.take(), sample));
+        }
+        let compiled = image.map(|image| Arc::new(Batch::new(image, origins, 0)));
+        Ok(Self {
+            slots,
+            retired,
+            added,
+            compiled,
+        })
+    }
+
+    pub(crate) fn definitions(&self) -> impl Iterator<Item = (u32, &Arc<Body>)> {
+        self.added.iter().map(|body| (body.address, body))
+    }
+
+    fn apply(
+        &self,
+        mut next: Snapshot,
+        cancel: &CancellationToken,
+    ) -> Result<(Snapshot, Reset), &'static str> {
+        let reset = next.invalidate(&self.retired, cancel)?;
+        next.slots = self.slots;
+        if let Some(exports) = &mut next.exports {
+            Arc::make_mut(exports).leaves.extend(self.slots + 1);
+        }
+        for body in &self.added {
+            cancel.check().map_err(|_| "cancelled")?;
+            let index = body.address as usize;
+            while index >= next.inputs.len() {
+                next.inputs.push_back_mut(None)
+            }
+            next.retained.register(body);
+            next.inputs.set_mut(index, Some(body.clone()));
+        }
+        if let Some(batch) = &self.compiled {
+            next.install(batch, cancel)?;
+            for body in &self.added {
+                cancel.check().map_err(|_| "cancelled")?;
+                body.finish(next.index.get(body.address), &next.retained);
+            }
+        }
+        Ok((next, reset))
+    }
+}
+
+impl Body {
+    fn finish(&self, entry: Option<&Installed>, retained: &Retained) {
+        let mut input = self.input.lock().expect("projection");
+        if let Some(entry) = entry {
+            let _ = self.initial.set(entry.clone());
+            if !entry.entry().assumptions().is_empty()
+                || self.hot.get().is_some()
+                || (entry.entry().leaf().is_some() && retained.needs(self.export))
+            {
+                return;
+            }
+        }
+        input.take();
+    }
+}
+
+impl Tiered {
+    pub(crate) fn build(
+        queue: Option<Queue>,
+        base: Option<&Self>,
+        changes: Changes,
+        cancel: &CancellationToken,
+    ) -> Result<Self, JitPreparationError> {
+        let (state, cursor, pending) = if let Some(base) = base {
+            // A linked edit owns only its new definitions and machine code.
+            // Apply it once against the latest directory at publication.
+            (
+                State::new(Snapshot::default(), base.state.eager),
+                base.cursor.clone(),
+                Some(changes),
+            )
+        } else {
+            let (snapshot, _) = changes
+                .apply(Snapshot::default(), cancel)
+                .map_err(|_| JitPreparationError::Cancelled)?;
+            let state = State::new(snapshot, changes.compiled.is_some());
+            let cursor = Arc::new(Cursor {
+                current: Mutex::new(Arc::downgrade(&state)),
+                active: Mutex::default(),
+                live: Arc::default(),
+            });
+            (state, cursor, None)
+        };
+        Ok(Self {
+            queue,
+            cursor,
+            state,
+            pending: Mutex::new(pending),
+        })
+    }
+
+    pub(crate) fn epoch(&self) -> u64 {
+        self.queue
+            .as_ref()
+            .map_or(0, |queue| queue.published.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn refresh(&self, cached: &mut Option<View>) {
+        let observed = self.epoch();
+        if cached.as_ref().is_none_or(|view| view.observed != observed) {
+            *cached = Some(self.capture(observed));
+        }
+    }
+
+    fn capture(&self, observed: u64) -> View {
+        let snapshot = self.state.read();
+        #[cfg(test)]
+        self.state.captures.fetch_add(1, Ordering::Relaxed);
+        View {
+            observed,
+            cutoff: snapshot.cutoff,
+            snapshot,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capture_count(&self) -> usize {
+        self.state.captures.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn code_bytes(&self) -> usize {
+        self.state.read().index.text
+    }
+
+    pub(crate) fn stats(&self) -> TieredStats {
+        let snapshot = self.state.read();
+        TieredStats {
+            first_error: self.state.error.get().cloned(),
+            batches: snapshot.index.batches() + snapshot.retained.len(),
+            entries: snapshot.index.count + snapshot.retained.len(),
+            code_bytes: snapshot.index.text.saturating_add(snapshot.retained.text),
+            table_bytes: snapshot
+                .table_bytes()
+                .saturating_add(snapshot.retained.tables),
+        }
+    }
+
+    pub(crate) fn sample_body(&self, body: &Arc<Body>, exact: bool) {
+        let Some(queue) = &self.queue else { return };
+        let retained = exact && body.initial.get().is_some();
+        let slot = if retained {
+            let Some(hot) = body.hot.get() else { return };
+            &hot.sample
+        } else {
+            &body.sample
+        };
+        let n = slot.load(Ordering::Relaxed);
+        if (QUEUED..u8::MAX).contains(&n) {
+            let _ = slot.compare_exchange(n, n + 1, Ordering::Relaxed, Ordering::Relaxed);
+            return;
+        }
+        if !(1..=COLD).contains(&n)
+            || slot
+                .compare_exchange(n, n - 1, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+            || n != 1
         {
-            let mut latest = self.latest.lock().expect("tiered publication");
-            *latest = next;
-            clock.store(generation, Ordering::Release);
+            return;
         }
-        if text == self.text_limit || tables == self.table_limit {
-            self.retire(&mut self.inputs.lock().expect("private compilation inputs"));
+        let next = if queue.waiting.fetch_add(1, Ordering::Relaxed) >= QUEUE {
+            LOOP
+        } else {
+            let job = Job {
+                root: Arc::downgrade(body),
+                exact,
+                retained,
+                target: Arc::downgrade(&self.cursor),
+                waiting: queue.waiting.clone(),
+            };
+            match queue.sender.try_send(job) {
+                Ok(()) => QUEUED,
+                Err(TrySendError::Full(_)) => LOOP,
+                Err(TrySendError::Disconnected(_)) => {
+                    self.state.fail("compiler disconnected");
+                    SKIP
+                }
+            }
+        };
+        if next != QUEUED {
+            queue.waiting.fetch_sub(1, Ordering::Relaxed);
         }
-        Ok(())
+        let _ = slot.compare_exchange(REQUESTED, next, Ordering::Relaxed, Ordering::Relaxed);
+    }
+
+    /// Serialize final directory edits with worker installation. Actors
+    /// never take this writer lock. The semantic publication lock stays
+    /// free until all affected pages have been prepared.
+    pub(crate) fn stage<'a>(
+        &'a self,
+        previous: &Self,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Commit<'a>>, JitPreparationError> {
+        let current = self.cursor.current.lock().expect("JIT publication");
+        if !current.ptr_eq(&Arc::downgrade(&previous.state)) {
+            // The semantic predecessor check rejects a concurrent patch.
+            return Ok(None);
+        }
+        let pending = self.pending.lock().expect("private JIT draft");
+        let Some(changes) = pending.as_ref() else {
+            return Ok(None);
+        };
+        let (next, reset) = changes
+            .apply((*previous.state.for_write()).clone(), cancel)
+            .map_err(|_| JitPreparationError::Cancelled)?;
+        *self.state.latest.lock().expect("draft") = Arc::new(next);
+        Ok(Some(Commit {
+            current,
+            pending,
+            state: &self.state,
+            reset,
+        }))
+    }
+}
+
+pub(crate) struct Commit<'a> {
+    current: MutexGuard<'a, Weak<State>>,
+    pending: MutexGuard<'a, Option<Changes>>,
+    state: &'a Arc<State>,
+    reset: Reset,
+}
+
+impl Commit<'_> {
+    pub(crate) fn switch(&mut self) {
+        *self.current = Arc::downgrade(self.state);
+    }
+
+    pub(crate) fn finish(mut self) {
+        drop(self.current);
+        for body in self.reset.retained.iter().filter_map(Weak::upgrade) {
+            body.hot
+                .get()
+                .unwrap()
+                .sample
+                .store(LOOP, Ordering::Relaxed);
+        }
+        for body in self.reset.active {
+            body.sample.store(LOOP, Ordering::Relaxed);
+        }
+        self.pending.take();
+    }
+}
+
+#[derive(Default)]
+struct Reset {
+    active: Vec<Arc<Body>>,
+    retained: Vec<Weak<Body>>,
+}
+
+impl Job {
+    fn counter<'a>(&self, root: &'a Body) -> &'a AtomicU8 {
+        if self.retained {
+            &root.hot.get().unwrap().sample
+        } else {
+            &root.sample
+        }
+    }
+
+    fn run(self, backend: &dyn JitPreparation, clock: &AtomicU64) {
+        self.waiting.fetch_sub(1, Ordering::Relaxed);
+        let cancel = CancellationToken::default();
+        let selection = {
+            let (Some(cursor), Some(root)) = (self.target.upgrade(), self.root.upgrade()) else {
+                return;
+            };
+            let Some(state) = cursor.current.lock().expect("destination").upgrade() else {
+                return;
+            };
+            let snapshot = state.read();
+            if cursor.live.text.load(Ordering::Relaxed) >= state.text_limit
+                || cursor
+                    .live
+                    .tables
+                    .load(Ordering::Relaxed)
+                    .saturating_add(snapshot.directory_bytes(&state))
+                    >= state.table_limit
+            {
+                self.counter(&root).store(LOOP, Ordering::Relaxed);
+                return state.fail("tiered image budget reached");
+            }
+            let selected = if self.retained {
+                Ok(Selection::retained(&snapshot, &root))
+            } else if snapshot.matches(&root) {
+                Selection::new(&snapshot, &root)
+            } else if self.exact && root.initial.get().is_none() {
+                Ok(Selection::detached(&snapshot, &root))
+            } else {
+                // A request queued before retirement has no live ordinary
+                // destination. An escaping computation can request it again.
+                root.sample.store(LOOP, Ordering::Relaxed);
+                return;
+            };
+            let selection = match selected {
+                Ok(Some(selection)) => selection,
+                Ok(None) => return,
+                Err(error) => return state.fail(error),
+            };
+            *cursor.active.lock().expect("worker cancellation") = Some(cancel.clone());
+            selection
+        };
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            backend.prepare(&selection.bodies, &cancel)
+        }));
+        let Some(cursor) = self.target.upgrade() else {
+            return;
+        };
+        cursor.active.lock().expect("worker cancellation").take();
+        let result = match result {
+            _ if cancel.check().is_err() => Err("tiered compilation cancelled".to_owned()),
+            Err(_) => Err("tiered compiler panicked".to_owned()),
+            Ok(Err(error)) => Err(error.to_string()),
+            Ok(Ok(image)) => validate(&image, &selection.bodies, selection.slots, &cancel)
+                .map_err(|error| error.to_string())
+                .and_then(|()| {
+                    if image.entry(0).is_some() {
+                        Ok(image)
+                    } else {
+                        Err("no native entry for selected body".to_owned())
+                    }
+                }),
+        };
+        let current = cursor.current.lock().expect("publication");
+        let Some(state) = current.upgrade() else {
+            return;
+        };
+        let previous = state.for_write();
+        if selection.stale(&previous) {
+            selection.retry();
+            return;
+        }
+        let fail = |reason: &str| {
+            if !self.retained {
+                for body in selection.selected.iter().filter_map(Weak::upgrade) {
+                    body.input.lock().expect("failed projection").take();
+                }
+            }
+            state.fail(reason);
+        };
+        let image = match result {
+            Ok(image) => image,
+            Err(reason) => return fail(&reason),
+        };
+        let Some(generation) = clock.load(Ordering::Relaxed).checked_add(1) else {
+            return fail("tiered publication counter exhausted");
+        };
+        let batch = Batch::new(image, selection.origins.clone(), generation);
+        let batch = match batch.charge(&cursor.live, &state) {
+            Ok(batch) => batch,
+            Err(reason) => return fail(reason),
+        };
+        let mut next = (*previous).clone();
+        let exact = if selection.retained {
+            let Some(root) = self.root.upgrade() else {
+                return;
+            };
+            next.retained.install(&root, &batch, self.retained);
+            Some(root)
+        } else {
+            if let Err(reason) = next.install(&batch, &cancel) {
+                return fail(reason);
+            }
+            None
+        };
+        if cursor
+            .live
+            .tables
+            .load(Ordering::Relaxed)
+            .saturating_add(next.directory_bytes(&state))
+            > state.table_limit
+        {
+            return fail("tiered table budget reached");
+        }
+        next.cutoff = generation;
+        if let Some(body) = exact {
+            if !self.retained {
+                body.hot
+                    .get()
+                    .unwrap()
+                    .sample
+                    .store(SKIP, Ordering::Relaxed);
+                body.initial.set(Installed { batch, local: 0 }).unwrap();
+                body.input.lock().expect("detached projection").take();
+            }
+        } else {
+            for body in selection.selected.iter().filter_map(Weak::upgrade) {
+                body.finish(next.index.get(body.address), &next.retained);
+            }
+        }
+        *state.latest.lock().expect("worker publication") = Arc::new(next);
+        clock.store(generation, Ordering::Release);
+        drop(current);
+    }
+}
+
+impl Batch {
+    pub(crate) fn mounted(image: JitImage) -> Arc<Self> {
+        Arc::new(Self::new(image, Box::default(), 0))
+    }
+}
+
+impl Body {
+    pub(crate) fn mounted(batch: &Arc<Batch>, local: usize) -> Arc<Self> {
+        let body = Self::new(local as u32, 0, None, SKIP);
+        body.initial
+            .set(Installed {
+                batch: batch.clone(),
+                local,
+            })
+            .unwrap();
+        body
+    }
+
+    pub(crate) fn general(&self, cutoff: u64) -> Option<&Installed> {
+        self.initial
+            .get()
+            .filter(|code| code.batch.generation <= cutoff)
+    }
+}
+
+#[cfg(test)]
+impl Tiered {
+    fn new(queue: Queue, bodies: Vec<Option<JitBody>>) -> Self {
+        let cancel = CancellationToken::default();
+        let changes = Changes::prepare(bodies.len(), vec![], bodies, 0, None, &cancel).unwrap();
+        Self::build(Some(queue), None, changes, &cancel).unwrap()
+    }
+
+    fn sample(&self, i: usize) {
+        self.sample_body(self.state.read().body(i as u32).unwrap(), false);
+    }
+
+    fn image(&self, index: usize, cutoff: u64) -> Option<Arc<Batch>> {
+        let snapshot = self.state.read();
+        let selected = snapshot.index.get(index as u32)?;
+        (selected.batch.generation <= cutoff).then(|| selected.batch.clone())
     }
 }

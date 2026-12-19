@@ -238,7 +238,7 @@ impl Analysis {
         {
             check::verify(body, input, index, &dominance, &values, budget, cancel)?;
         }
-        polls.validate(&body.ssa.working, cancel)?;
+        polls.validate(&body.ssa.working, input, cancel)?;
         let mut facts = Self {
             dominance,
             polls,

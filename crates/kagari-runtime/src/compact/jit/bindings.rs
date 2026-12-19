@@ -1,91 +1,183 @@
-//! Immutable leaf pages for the adopted image. The publication separately
-//! retains executable owners for every nonempty slot.
+//! A snapshot pins the root and every reachable node. Only the path of
+//! an edited binding is copied. Code owners live in the publication.
 
-use kagari_exec::jit::{JIT_LEAF_PAGE_SIZE, JitLeafBinding};
-use std::{ptr, sync::Arc};
+use kagari_exec::jit::{
+    JitLeafBinding,
+    directory::{self, DIRECT_PAGES, PAGE_SIZE, RADIX_BITS, TOP_SHIFT, WIDTH},
+};
+use std::{ffi::c_void, ptr, sync::Arc};
 
-type Page = [JitLeafBinding; JIT_LEAF_PAGE_SIZE];
+type Page = [JitLeafBinding; PAGE_SIZE];
 
 static EMPTY: Page = [JitLeafBinding {
     function: None,
     body: 0,
     signature: 0,
-}; JIT_LEAF_PAGE_SIZE];
+}; PAGE_SIZE];
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Bindings(Option<Arc<Directory>>);
-
-#[derive(Clone, Debug)]
-struct Directory {
+pub(crate) struct Bindings {
+    root: Option<Arc<Node>>,
     count: usize,
-    pages: Vec<Option<Arc<Page>>>,
-    pointers: Vec<*const JitLeafBinding>,
-    populated: usize,
+    bytes: usize,
 }
 
-// SAFETY: every pointer names EMPTY or the allocation owned by the matching
-// Arc. Neither target moves when the directory is moved or cloned.
-unsafe impl Send for Directory {}
+#[derive(Clone, Debug)]
+enum Child {
+    Branch(Arc<Node>),
+    Page(Arc<Page>),
+}
 
-// SAFETY: a published directory and its pages are immutable. set obtains
-// exclusive ownership at both levels and refreshes the affected pointer.
-unsafe impl Sync for Directory {}
+#[derive(Clone, Debug)]
+struct Node {
+    pointers: [*const c_void; WIDTH],
+    children: [Option<Child>; WIDTH],
+}
+
+// SAFETY: each pointer is null, addresses EMPTY, or borrows a child
+// stored by the matching Arc. Moving the node cannot relocate a child.
+unsafe impl Send for Node {}
+
+// SAFETY: a published node is immutable. Updating the private path
+// refreshes borrowed addresses from the changed child up to the root.
+unsafe impl Sync for Node {}
+
+impl Node {
+    fn new(root: bool) -> Self {
+        let mut pointers = [ptr::null(); WIDTH];
+        if root {
+            pointers[..DIRECT_PAGES].fill(EMPTY.as_ptr().cast());
+        }
+        Self {
+            pointers,
+            children: [const { None }; WIDTH],
+        }
+    }
+
+    // Only the root places low pages directly before its branch pointers.
+    // The remaining levels consume one digit per step, high to low.
+    fn edit(&mut self, slot: usize, shift: u32, value: Option<JitLeafBinding>, bytes: &mut usize) {
+        let page = slot / PAGE_SIZE;
+        let direct = shift == TOP_SHIFT && page < DIRECT_PAGES;
+        let index = if direct {
+            page
+        } else {
+            directory::branch(page, shift)
+        };
+        let child = &mut self.children[index];
+        let pointer = &mut self.pointers[index];
+        if direct || shift == 0 {
+            let Child::Page(owner) = child.get_or_insert_with(|| {
+                *bytes += size_of::<Page>();
+                Child::Page(Arc::new(EMPTY))
+            }) else {
+                unreachable!("binding page expected")
+            };
+            let page = Arc::make_mut(owner);
+            let cell = &mut page[slot % PAGE_SIZE];
+            if value.is_none() {
+                assert!(cell.function.is_some(), "clearing an unpublished leaf");
+            }
+            *cell = value.unwrap_or_default();
+            if value.is_none() && page.iter().all(|cell| cell.function.is_none()) {
+                *child = None;
+                *bytes -= size_of::<Page>();
+                *pointer = if direct {
+                    EMPTY.as_ptr().cast()
+                } else {
+                    ptr::null()
+                };
+            } else {
+                *pointer = page.as_ptr().cast();
+            }
+        } else {
+            let Child::Branch(owner) = child.get_or_insert_with(|| {
+                *bytes += size_of::<Node>();
+                Child::Branch(Arc::new(Node::new(false)))
+            }) else {
+                unreachable!("binding branch expected")
+            };
+            let node = Arc::make_mut(owner);
+            node.edit(slot, shift - RADIX_BITS, value, bytes);
+            if value.is_none() && node.children.iter().all(Option::is_none) {
+                *child = None;
+                *bytes -= size_of::<Node>();
+                *pointer = ptr::null();
+            } else {
+                *pointer = node.pointers.as_ptr().cast();
+            }
+        }
+    }
+}
 
 impl Bindings {
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_none()
+        self.root.is_none()
     }
 
-    /// Includes the last, always empty slot. A live closure from another
-    /// generation can have a tag beyond this publication's entire directory.
+    /// Includes the caller's last empty slot. Closure tags outside
+    /// this publication must miss even on a populated page.
     pub(crate) fn count(&self) -> usize {
-        self.0.as_ref().map_or(0, |d| d.count)
+        self.count
     }
 
-    /// Borrow the page directory for the lifetime of this publication.
-    pub(crate) fn as_ptr(&self) -> *const *const JitLeafBinding {
-        self.0.as_ref().map_or(ptr::null(), |d| d.pointers.as_ptr())
+    pub(crate) fn as_ptr(&self) -> *const *const c_void {
+        self.root
+            .as_ref()
+            .map_or(ptr::null(), |root| root.pointers.as_ptr())
     }
 
-    /// Count the current directory and materialized page payloads once.
+    /// Count the reachable nodes and pages once per snapshot.
     pub(crate) fn table_bytes(&self) -> usize {
-        self.0.as_ref().map_or(0, |d| {
-            size_of::<Directory>()
-                + d.pages.capacity() * size_of::<Option<Arc<Page>>>()
-                + d.pointers.capacity() * size_of::<*const JitLeafBinding>()
-                + d.populated * size_of::<Page>()
-        })
+        self.bytes
     }
 
-    /// Ordinary slots have a fixed bound including the missing-method
-    /// sentinel. Closure tags extend the private draft only as high as
-    /// the largest published tag plus its sentinel, in any batch order.
-    pub(crate) fn set(&mut self, slot: usize, count: usize, value: JitLeafBinding) {
-        assert!(slot < count.saturating_sub(1));
-        let directory = self.0.get_or_insert_with(|| {
-            let len = count.div_ceil(JIT_LEAF_PAGE_SIZE);
-            Arc::new(Directory {
-                count,
-                pages: vec![None; len],
-                pointers: vec![EMPTY.as_ptr(); len],
-                populated: 0,
-            })
-        });
-        let directory = Arc::make_mut(directory);
-        if count > directory.count {
-            let len = count.div_ceil(JIT_LEAF_PAGE_SIZE);
-            directory.pages.resize(len, None);
-            directory.pointers.resize(len, EMPTY.as_ptr());
-            directory.count = count;
+    pub(crate) fn extend(&mut self, count: usize) {
+        if self.root.is_some() {
+            self.count = self.count.max(count);
         }
-        let index = slot / JIT_LEAF_PAGE_SIZE;
-        let page = directory.pages[index].get_or_insert_with(|| {
-            directory.populated += 1;
-            Arc::new(EMPTY)
+    }
+
+    pub(super) fn body(&self, slot: usize) -> Option<u32> {
+        let mut node = self.root.as_deref()?;
+        let page = slot / PAGE_SIZE;
+        let mut shift = TOP_SHIFT;
+        loop {
+            let index = if shift == TOP_SHIFT && page < DIRECT_PAGES {
+                page
+            } else {
+                directory::branch(page, shift)
+            };
+            match node.children[index].as_ref()? {
+                Child::Branch(child) => {
+                    node = child;
+                    shift -= RADIX_BITS;
+                }
+                Child::Page(values) => {
+                    let value = values[slot % PAGE_SIZE];
+                    return value.function.map(|_| value.body);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn clear(&mut self, slot: usize) {
+        let root = Arc::make_mut(self.root.as_mut().expect("installed directory"));
+        root.edit(slot, TOP_SHIFT, None, &mut self.bytes);
+        if root.children.iter().all(Option::is_none) {
+            *self = Self::default();
+        }
+    }
+
+    pub(crate) fn set(&mut self, slot: usize, count: usize, value: JitLeafBinding) {
+        assert!(slot < count.saturating_sub(1) && u32::try_from(slot).is_ok());
+        assert!(value.function.is_some());
+        let root = self.root.get_or_insert_with(|| {
+            self.bytes = size_of::<Node>();
+            Arc::new(Node::new(true))
         });
-        let page = Arc::make_mut(page);
-        page[slot % JIT_LEAF_PAGE_SIZE] = value;
-        directory.pointers[index] = page.as_ptr();
+        self.count = self.count.max(count);
+        Arc::make_mut(root).edit(slot, TOP_SHIFT, Some(value), &mut self.bytes);
     }
 }
 
@@ -95,9 +187,32 @@ mod tests {
 
     unsafe extern "C" fn leaf() {}
 
+    fn entry(table: &Bindings, slot: usize) -> JitLeafBinding {
+        assert!(slot < table.count());
+        // SAFETY: this snapshot pins every pointer along the native path.
+        unsafe {
+            let mut node = table.as_ptr();
+            let page = if slot < 96 * 64 {
+                *node.add(slot / 64)
+            } else {
+                for index in [96 + (slot >> 27), (slot >> 20) & 127, (slot >> 13) & 127] {
+                    node = (*node.add(index)).cast();
+                    if node.is_null() {
+                        return JitLeafBinding::default();
+                    }
+                }
+                *node.add((slot >> 6) & 127)
+            };
+            if page.is_null() {
+                return JitLeafBinding::default();
+            }
+            *page.cast::<JitLeafBinding>().add(slot % 64)
+        }
+    }
+
     #[test]
     fn publication_shares_untouched_pages_and_keeps_missing_slots_readable() {
-        let width = JIT_LEAF_PAGE_SIZE;
+        let width = PAGE_SIZE;
         let count = 2 * width + 1;
         let mut first = Bindings::default();
         assert!(first.is_empty() && first.as_ptr().is_null());
@@ -117,19 +232,18 @@ mod tests {
         next.set(width + 1, count, export(9));
         assert_eq!(next.table_bytes(), first.table_bytes());
 
-        // SAFETY: both snapshots are live. The public ABI must span all
-        // slots including the sentinel on a wholly unpopulated page.
+        // SAFETY: both snapshots pin the two direct page pointers.
         unsafe {
             let old = first.as_ptr();
             let new = next.as_ptr();
             assert_eq!(*old, *new);
             assert_ne!(*old.add(1), *new.add(1));
-            assert_eq!((*(*new).add(width - 1)).body, 4);
-            assert_eq!((**new.add(1)).body, 7);
-            assert!((*(*old.add(1)).add(1)).function.is_none());
-            assert_eq!((*(*new.add(1)).add(1)).body, 9);
-            assert!((**new.add(2)).function.is_none());
         }
+        assert_eq!(entry(&next, width - 1).body, 4);
+        assert_eq!(entry(&next, width).body, 7);
+        assert!(entry(&first, width + 1).function.is_none());
+        assert_eq!(entry(&next, width + 1).body, 9);
+        assert!(entry(&next, 2 * width).function.is_none());
     }
 
     #[test]
@@ -140,7 +254,7 @@ mod tests {
             body: 5,
             signature,
         };
-        let low = JIT_LEAF_PAGE_SIZE - 2;
+        let low = PAGE_SIZE - 2;
         first.set(low, low + 2, export(3));
         let mut next = first.clone();
         let high = usize::from(u16::MAX) - 1;
@@ -149,20 +263,53 @@ mod tests {
         assert_eq!(first.count(), low + 2);
         assert_eq!(next.count(), high + 2);
         assert!(next.table_bytes() > first.table_bytes() + size_of::<Page>());
-        let entry = |table: &Bindings, tag: usize| {
-            assert!(tag < table.count());
-            // SAFETY: this snapshot pins every page through its sentinel.
-            unsafe {
-                let page = *table.as_ptr().add(tag / JIT_LEAF_PAGE_SIZE);
-                let binding = *page.add(tag % JIT_LEAF_PAGE_SIZE);
-                (binding.function.is_some(), binding.signature)
-            }
+        assert!(entry(&first, low + 1).function.is_none());
+        assert!(entry(&next, 0).function.is_none());
+        assert_eq!(entry(&next, low).signature, 3);
+        assert_eq!(entry(&next, low + 1).signature, 9);
+        assert_eq!(entry(&next, high).signature, 7);
+        assert!(entry(&next, high + 1).function.is_none());
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn sparse_last_slot_retires_its_branch_after_the_last_snapshot() {
+        let low = 96 * 64 - 1;
+        let high = u32::MAX as usize;
+        let export = |body| JitLeafBinding {
+            function: Some(leaf),
+            body,
+            signature: 0,
         };
-        assert_eq!(entry(&first, low + 1), (false, 0));
-        assert_eq!(entry(&next, 0), (false, 0));
-        assert_eq!(entry(&next, low), (true, 3));
-        assert_eq!(entry(&next, low + 1), (true, 9));
-        assert_eq!(entry(&next, high), (true, 7));
-        assert_eq!(entry(&next, high + 1), (false, 0));
+        let mut table = Bindings::default();
+        table.set(low, low + 2, export(1));
+        let small = table.clone();
+        table.extend(high + 2);
+        assert_eq!(table.as_ptr(), small.as_ptr());
+        assert_eq!(table.table_bytes(), small.table_bytes());
+        assert!(entry(&table, low + 1).function.is_none());
+        assert!(entry(&table, high).function.is_none());
+        table.set(high, high + 2, export(2));
+        let full = table.clone();
+        assert_eq!(
+            full.table_bytes() - small.table_bytes(),
+            3 * size_of::<Node>() + size_of::<Page>()
+        );
+        let Some(Child::Branch(last)) = &full.root.as_ref().unwrap().children[127] else {
+            panic!("last branch missing")
+        };
+        let retired = Arc::downgrade(last);
+        table.clear(high);
+        assert_eq!(table.table_bytes(), small.table_bytes());
+        assert!(entry(&table, high).function.is_none());
+        assert_eq!(entry(&table, low).body, 1);
+        assert_eq!(entry(&full, high).body, 2);
+        assert!(retired.upgrade().is_some());
+        drop(full);
+        assert!(retired.upgrade().is_none());
+        table.clear(low);
+        assert!(table.is_empty() && table.as_ptr().is_null());
+        assert_eq!((table.table_bytes(), table.count()), (0, 0));
+        assert_eq!(entry(&small, low).body, 1);
     }
 }

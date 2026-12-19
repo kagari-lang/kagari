@@ -132,6 +132,7 @@ impl Polls {
     fn validate(
         &self,
         working: &WorkingSet,
+        input: &[Option<JitBody>],
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         if EXECUTION_CANCELLATION {
@@ -142,7 +143,7 @@ impl Polls {
                 .filter_map(|poll| poll.enabled())
             {
                 check_cancel(cancel)?;
-                if site.in_frame(working).is_none() {
+                if site.in_frame(working, input).is_none() {
                     return Err(BackendCompileError::unsupported(
                         "native poll origin is out of range",
                     ));
@@ -292,7 +293,7 @@ pub struct Graph<'a> {
     input: &'a [Option<JitBody>],
     bodies: Vec<Option<JitBody>>,
     facts: Vec<Option<Analysis>>,
-    requires_current: Vec<bool>,
+    memory_assumptions: BTreeMap<usize, Box<[usize]>>,
     budgets: Vec<Budget>,
     config: OptConfig,
 }
@@ -307,7 +308,7 @@ impl<'a> Graph<'a> {
             input,
             bodies: Vec::with_capacity(input.len()),
             facts: Vec::with_capacity(input.len()),
-            requires_current: vec![false; input.len()],
+            memory_assumptions: BTreeMap::new(),
             budgets: Vec::with_capacity(input.len()),
             config,
         };
@@ -362,8 +363,26 @@ impl<'a> Graph<'a> {
         Ok(graph)
     }
 
+    /// Compiler input indices absorbed into this body, independent of
+    /// surviving machine calls. The scope tree includes nested expansions.
+    pub fn assumptions(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
+        self.bodies[index]
+            .iter()
+            .flat_map(|body| &body.ssa.working.scopes)
+            .map(|scope| scope.target)
+            .chain(
+                self.memory_assumptions
+                    .get(&index)
+                    .into_iter()
+                    .flatten()
+                    .copied(),
+            )
+    }
+
     pub fn fallback(&self, index: usize) -> Option<&'a JitBody> {
-        self.requires_current[index].then(|| self.input[index].as_ref().expect("bound body"))
+        self.assumptions(index)
+            .next()
+            .and_then(|_| self.input[index].as_ref())
     }
 
     /// Required offline images must reject a declined candidate before

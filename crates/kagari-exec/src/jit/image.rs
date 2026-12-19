@@ -86,8 +86,21 @@ impl JitImage {
     /// maps, executable memory and backend bookkeeping.
     pub fn table_bytes(&self) -> usize {
         let entries = match &self.entries {
-            Entries::Dense(entries) => size_of_val(entries.as_ref()),
-            Entries::Sparse { by_body, .. } => size_of_val(by_body.as_ref()),
+            Entries::Dense(entries) => {
+                size_of_val(entries.as_ref())
+                    + entries
+                        .iter()
+                        .flatten()
+                        .map(|entry| size_of_val(entry.assumptions()))
+                        .sum::<usize>()
+            }
+            Entries::Sparse { by_body, .. } => {
+                size_of_val(by_body.as_ref())
+                    + by_body
+                        .iter()
+                        .map(|(_, entry)| size_of_val(entry.assumptions()))
+                        .sum::<usize>()
+            }
         };
         let mut bytes = entries + size_of_val(self.functions());
         for function in self.functions() {

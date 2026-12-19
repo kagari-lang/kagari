@@ -1,6 +1,6 @@
 # Incremental hot reload for a live installation
 
-**Active after P2b-S. H0–H4 complete locally, H5 next.** No patch reader,
+**Active after P2b-S. H0–H5 complete locally, H6 next.** No patch reader,
 public API or wire change has shipped under this plan. The
 [activation contract](spec/module-activation.md) and
 [Runtime walkthrough](architecture/runtime/reload.md) describe today's
@@ -146,7 +146,7 @@ Selected computation -> exact unit + local body + generation + environment
 | [Heap callables](../crates/kagari-runtime/src/heap/callables.rs), [Futures](../crates/kagari-runtime/src/heap/futures.rs), [queued work](../crates/kagari-runtime/src/vm/driver.rs) and [parking](../crates/kagari-runtime/src/vm/parking.rs) | A named value stores its slot. Generated closures (even without captures), cold Futures, admitted work and parked frames keep the exact unit, local body, type and provider environments. Acquire ownership before escape, suspension or a safepoint that could remove the last owner. |
 | Aggregates, packed enums, DTO schemas, collection bindings and literals | Keep immutable descriptors and backing storage reachable by their actual users, including [DTO conversions](../crates/kagari-runtime/src/vm/dto/types.rs) and old objects. Preserve originating layout and generation checks. A descriptor or escaped literal alone cannot retain executable code. |
 | [Static slots](#static-cell-adoption) | Each immutable slot owns the original initializer family and its provenance. An actor owns cell state and GC roots. A cold cell needs only its position. |
-| Compiled code and [retained templates](../crates/kagari-runtime/src/code/retained.rs) | Keep rebind inputs with their defining unit. The selected backend view pins its [native allocations](../crates/kagari-exec/src/jit/image.rs), referenced leaf code and metadata through the last reader. A multi-entry allocation retires as a group. Dependency indexes and queued jobs must not pin obsolete units. |
+| Compiled code and [retained templates](../crates/kagari-runtime/src/compact/jit/tier/retained.rs) | Keep rebind inputs with their defining unit. The selected backend view pins its [native allocations](../crates/kagari-exec/src/jit/image.rs), referenced leaf code and metadata through the last reader. A multi-entry allocation retires as a group. Dependency indexes and queued jobs must not pin obsolete units. |
 
 Keep exact children local to their family. A shared child needs an explicit
 shared owner. A resumed frame creates children from its original family.
@@ -302,7 +302,7 @@ registration with actors or per-actor mailbox is needed.
 - **Outer entry.** Check the revision for reloadable actors. Check the
   worker whenever the selected root supports current or retained background
   publication, even if the queue now appears empty.
-  [Eager JIT can compile retained loops](../crates/kagari-runtime/src/code/retained.rs)
+  [Eager JIT can compile retained loops](../crates/kagari-runtime/src/compact/jit/tier/retained.rs)
   even without a tiered current image. A fixed tiered program checks only
   the worker. With neither source of change, skip both checks.
 - **Reuse.** After initial adoption, matching observations let the activation
@@ -460,7 +460,7 @@ keep a general call or forgo that optimization.
 
 If `damage` gains a collecting Host call, a caller that omitted roots
 based on its old effects must lose eligibility before adoption. Keep the
-old entry valid for an actor finishing the old turn. Rebind a [retained caller](../crates/kagari-runtime/src/code/retained.rs)
+old entry valid for an actor finishing the old turn. Rebind a [retained caller](../crates/kagari-runtime/src/compact/jit/tier/retained.rs)
 from its exact body and the adopted ordinary targets. Recheck transport,
 stack and GC assumptions before native admission. Reservation and [actual
 entry](../crates/kagari-runtime/src/vm/jit.rs) must use the same selection.
@@ -1229,6 +1229,113 @@ after path and formatting repairs. One independent reviewer returned
 specific invalidation and scan findings before its session stopped. The
 repairs above cover those findings. Full workspace tests and the feature
 and platform matrices remain CI work.
+
+### H5 native binding and publication
+
+A change containing only `damage` has a local body zero even if its
+ordinary slot is 83. A caller in another projection can still be executing
+its own body zero. Use the same exact units as the VM for all backends.
+[Native addresses](../crates/kagari-runtime/src/code/machine.rs) translate
+the u32 fault lane and pending private frames in one adopted root. Only
+that directory counts live paths to lexical SCCs. Old computations own
+their definitions independently. The graph producer records private
+calls, absorbed scopes and the effect assumptions of successful memory
+edits. The [entry index](../crates/kagari-runtime/src/compact/jit/tier/index.rs)
+follows reverse edges from changed addresses, including cycles. A
+detached entry keeps its general implementation. Access to an interface
+row borrows the adopted VM application via a noncollecting helper.
+Closure signatures remain local to the defining projection. The live
+tag check also distinguishes execution generations.
+
+This uses the OpenJDK 25 dependency and installation mechanisms cited
+below with immutable Kagari views in place of stack deoptimization.
+A worker takes bounded dense inputs from one projection, compiles
+without the destination lock and installs only against a matching
+selection. A worker clock is shared by a compiler and controls
+visibility. The installation cursor orders semantic and machine commits.
+A signature, address, page or worker generation alone provides no
+destination identity. Slot pages now share radix branches. The
+[retained loop worker](../crates/kagari-runtime/src/compact/jit/tier/retained.rs)
+uses a live exact caller and the adopted unframed leaves on demand.
+Remove the old scan of weak historical roots and spare wire-sized
+worker vectors. Keep dynamic stack, generation, capture, GC and
+component-transport checks.
+
+The controlled Cranelift race in `compact_jit::tiered` passed both
+orders. The independent binary replacement changes 11 to 42, keeps
+the already compiled neighboring 17 and restores native entry after
+a stale job or invalidated shortcut.
+
+**Publication and review.** Link the verified changes once and defer
+editing native pages to the final writer. Serialize this edit with
+completed worker installs at the existing installation cursor. A worker
+compiles without the cursor. The semantic publication lock stays free
+during the affected traversal, which polls cancellation including inside
+consumer fanout. Actors read only their published snapshot and never
+wait for a compiler. This removes speculative invalidation and retry.
+An unrelated completed batch is already present at the start of the
+single edit. A large edit can delay a finished worker's installation.
+Measure that writer contention at H7.
+
+Independent graph and ownership reviews identified address collisions
+between holes and recycled body indices, missing closure-constructor
+relocation, retained work that could stay skipped after a missed leaf,
+stale weak rows and stack bounds, and early budget refunds. Dense
+selection now leaves absent callees unresolved and relocates both
+constructor forms independently of the opaque reservation request.
+A native constructor looks up a live unit and its local body through
+the adopted directory. Remove the second constructor directory and
+batch-wide tag ownership. A private guard depends on its exact target.
+The live unit owns the short tag, including while an old actor or
+callable can still select it. Reuse after retirement cannot validate
+a late job against a different unit.
+
+The first request from a cold escaped definition can compile its
+general entry independently of a reused address. A loop retains its
+rebind input and signals demand for the ordinary leaf slots it can
+expand. Failed terminal inputs and independent unused projections
+are released. The last exact caller or last selecting view releases a
+retained expansion. The next writer removes only expired weak rows.
+Live worker allocations count once against the existing text and table
+budgets through their last reader. Current tiered directory pages and
+reverse edges are included. Superseded directory pages pinned by
+actors, mandatory eager installation, allocator overhead and mapped
+executable pages remain separate from these logical worker charges.
+A full budget stops new compilation without a whole-input sweep.
+The budget test keeps the old view and then just one escaped body
+across replacement, and permits new work only after both release.
+The actor's sparse tag rows now include the selection identity
+(16 bytes per encountered position on this target). Measure the
+startup and retention costs at H7.
+
+**Local evidence.** The Runtime selection, closure, AOT, reflection,
+prefix, JIT and worker sample passed 48 cases with patch tests enabled.
+The SDK source-patch sample passed five cases. A newly allocating leaf
+creates 4096 arrays with an 8192-byte heap. Its unchanged native caller
+still reads its alias and changes from 12 to 4107. An added receiver
+returns 12 where the existing reader returns 3 after the two prior
+increments. Both routes observe actual backend entries. The AOT test
+uses an ABI-checked Rust entry. It rejects static and required changes
+before decoding, calls the new 9 through the old closure, observes 12
+on the new closure and releases the old allocation after collection.
+
+The real Cranelift sample covers both writer orders, restored sampling,
+retained transport, reentry, required entry failure and the reused
+constructor under field generation checks. The initial migration exposed
+test shims assuming wire offsets, an obsolete root lifetime assertion
+and a harness missing first adoption. The retained loop first timed
+out without a worker. After switching to a helper-only patch the test
+also needed to let the independent caller job finish. Physical entries
+fall from six to two, faults refer to the adopted helper and another
+edit restores its write. A field-test patch needed the structure operand
+table while leaving installed layout definitions untouched. A concurrent
+Windows relink briefly blocked one test executable. The affected cases
+passed on rerun. Focused bytecode, optimizer, Cranelift cancellation,
+binding and constructor controls also passed. The full workspace test
+suite, DLL deployment and exhaustive feature and target runs stay in CI.
+Structure, formatting, workspace Clippy with warnings denied and
+diff checks passed. H6 removes the complete comparison oracle, the
+private patch feature and its temporary directory swap.
 
 ### Migration boundaries
 

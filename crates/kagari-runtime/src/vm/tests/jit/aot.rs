@@ -1,26 +1,34 @@
-use std::sync::Arc;
+use std::{collections::HashSet, ptr, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    native::jit::project, program::contract::BodyRole, verify::VerifiedCompactProgram,
+    native::jit::project,
+    patch::{Directory, Function, Part, Patch},
+    program::contract::BodyRole,
+    verify::VerifiedCompactProgram,
 };
 use kagari_exec::{
     abi::{native_call::JIT_STATUS_OK, representation::ValueType},
     ids::FunctionRef,
     jit::{
-        Home::Scalar, JitBlock, JitEntry, JitEntryFn, JitImage, JitInstruction, JitSlot, JitVmCtx,
-        NativeSsa, ScalarTerminator,
+        CallArgs, DirectCall, Home::Scalar, JitBlock, JitEntry, JitEntryFn, JitImage,
+        JitInstruction, JitSlot, JitVmCtx, NativeSsa, ScalarSnapshot, ScalarTerminator,
     },
     native_bundle::UpdateMode,
 };
 
+#[cfg(feature = "patch-tests")]
+use crate::compact::patch::Error;
 use crate::{
-    code::{Bindings, LinkError, StagedProgram, aot::AotAdmissionError},
+    code::{Bindings, LinkError, StagedProgram, aot::AotAdmissionError, patch::Binary},
     compact::{
         DriveStatus, Engine,
         jit::{BackendCounts, JitPreparation},
     },
-    vm::{Argument, Fault, RuntimeLimits, SharedProgram, Value, Vm, tests::compile_draft},
+    vm::{
+        Argument, Fault, RuntimeLimits, SharedProgram, Value, Vm,
+        tests::{compile_draft, function},
+    },
 };
 
 use super::{CANCEL_AT_RETURN, SHIM_STACK_BYTES, ScalarShim, StaticCode, jit_exclusion_fixture};
@@ -30,6 +38,23 @@ const BEFORE: &str = include_str!("../../../../tests/fixtures/compact-kernel-aot
 const AFTER: &str = include_str!("../../../../tests/fixtures/compact-kernel-aot-v2.kgr");
 
 const RETURN_PC: usize = 1;
+const CALL_RETURN_PC: usize = 2;
+
+fn product(cancel: &CancellationToken) -> VerifiedCompactProgram {
+    let source = BEFORE.replace("|| 11", "|| other()");
+    VerifiedCompactProgram::new(compile_draft(URI, &source, cancel), cancel).unwrap()
+}
+
+unsafe extern "C" fn call_other(ctx: *mut JitVmCtx, _: *const u64, out: *mut u64) -> i32 {
+    // SAFETY: the projected closure calls other() at PC zero. No arguments
+    // need staging, and the scalar result goes straight to its return slot.
+    let ctx = unsafe { &mut *ctx };
+    let status = unsafe { (ctx.call)(ctx.runtime, 0, ptr::null(), out) };
+    if status == JIT_STATUS_OK {
+        ctx.return_pc = CALL_RETURN_PC;
+    }
+    status
+}
 
 unsafe extern "C" fn constant<const BITS: u64>(
     ctx: *mut JitVmCtx,
@@ -58,9 +83,9 @@ fn image(
         .collect();
     for (index, body) in product.program().functions.iter().enumerate() {
         let (bits, entry): (_, JitEntryFn) = match (body.identity.declaration.name(), body.role) {
-            (Some("main"), BodyRole::Ordinary) if include_entry => (42, constant::<42>),
-            (Some("other"), BodyRole::Ordinary) => (7, constant::<7>),
-            (_, BodyRole::Captured) => (11, constant::<11>),
+            (Some("main"), BodyRole::Ordinary) if include_entry => (Some(42), constant::<42>),
+            (Some("other"), BodyRole::Ordinary) => (Some(7), constant::<7>),
+            (_, BodyRole::Captured) => (None, call_other),
             _ => continue,
         };
         let projected = project(product, FunctionRef::new(index), &cancel)
@@ -77,14 +102,36 @@ fn image(
                 ..NativeSsa::default()
             }
         );
+        let (instruction, pc) = if let Some(bits) = bits {
+            (JitInstruction::Constant { dst: 0, bits }, RETURN_PC)
+        } else {
+            (
+                JitInstruction::Direct(Box::new(DirectCall {
+                    pc: 0,
+                    target: function(product, "other").0.index(),
+                    result: JitSlot::Scalar(0),
+                    slot: None,
+                    scalar_receiver: false,
+                    captures: None,
+                    args: CallArgs {
+                        scalars: ScalarSnapshot {
+                            base: 1,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                })),
+                CALL_RETURN_PC,
+            )
+        };
         assert_eq!(
             projected.blocks,
             [JitBlock {
                 parameters: Default::default(),
                 staged_entry: 0,
-                instructions: vec![JitInstruction::Constant { dst: 0, bits }],
+                instructions: vec![instruction],
                 terminator: ScalarTerminator::Return {
-                    pc: RETURN_PC,
+                    pc,
                     value: JitSlot::Scalar(0)
                 },
             }]
@@ -103,9 +150,7 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
     let engine = Engine::default()
         .with_jit(unrelated_jit)
         .require_jit_entry();
-    let product =
-        || VerifiedCompactProgram::new(compile_draft(URI, BEFORE, &cancel), &cancel).unwrap();
-    let verified = product();
+    let verified = product(&cancel);
     let expected = verified.program().functions.len();
     // SAFETY: this image contains no machine code; Runtime must reject its table.
     let wrong_size = unsafe { JitImage::new(Vec::new(), Arc::new(StaticCode)) };
@@ -114,7 +159,7 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
         Err(AotAdmissionError::BodyTableSize { expected: count, actual: 0 }) if count == expected)
     );
 
-    let verified = product();
+    let verified = product(&cancel);
     let owner = Arc::new(StaticCode);
     let rejected = Arc::downgrade(&owner);
     let no_main = image(&verified, owner, false);
@@ -125,7 +170,7 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
     ));
     assert!(rejected.upgrade().is_none());
 
-    let verified = product();
+    let verified = product(&cancel);
     let native = image(&verified, Arc::new(StaticCode), true);
     // SAFETY: `image` checks the populated entries against this exact seal.
     let program =
@@ -160,6 +205,13 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
             "required AOT cannot stage a raw successor"
         )),
         Err(LinkError::RequiredAotUpdate)
+    ));
+    #[cfg(feature = "patch-tests")]
+    assert!(matches!(
+        program
+            .patch_base()
+            .prepare_bytes(&[], &HashSet::new(), &cancel),
+        Err(Error::Link(LinkError::RequiredAotUpdate))
     ));
     assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
     assert_eq!((actor.jit_entries(), actor.aot_entries()), (0, 3));
@@ -198,6 +250,13 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
         program.prepare_update(compile_draft(URI, AFTER, &cancel), &cancel),
         Err(LinkError::StaticAotUpdate)
     ));
+    #[cfg(feature = "patch-tests")]
+    assert!(matches!(
+        program
+            .patch_base()
+            .prepare_bytes(&[], &HashSet::new(), &cancel),
+        Err(Error::Link(LinkError::StaticAotUpdate))
+    ));
     let mut actor = program.runtime(RuntimeLimits::default());
     actor.start_backend_observation();
     assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(37));
@@ -234,10 +293,10 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
 }
 
 #[test]
-fn aot_fallback_successor_uses_old_code_only_for_a_real_retained_closure() {
+fn aot_fallback_patch_keeps_the_retained_closure_calling_the_current_slot() {
     let cancel = CancellationToken::default();
-    let product =
-        VerifiedCompactProgram::new(compile_draft(URI, BEFORE, &cancel), &cancel).unwrap();
+    let product = product(&cancel);
+    let directory = Directory::new(&product, &cancel).unwrap().unwrap();
     let owner = Arc::new(StaticCode);
     let retired = Arc::downgrade(&owner);
     let native = image(&product, owner, false);
@@ -249,7 +308,8 @@ fn aot_fallback_successor_uses_old_code_only_for_a_real_retained_closure() {
         Bindings::default(),
         &cancel,
     )
-    .unwrap();
+    .unwrap()
+    .with_directory(directory);
     let [make, invoke, other] =
         ["make", "invoke", "other"].map(|name| base.bind_export(name).unwrap());
     let publication = Arc::new(SharedProgram::new(base));
@@ -257,9 +317,36 @@ fn aot_fallback_successor_uses_old_code_only_for_a_real_retained_closure() {
     let Value::Ref(old_closure) = vm.run_named(&make, &[], &cancel).unwrap() else {
         panic!("expected a closure root")
     };
-    let successor = publication
-        .prepare(&cancel, |_| Ok(compile_draft(URI, AFTER, &cancel)))
-        .unwrap();
+    let mut draft = compile_draft(URI, AFTER, &cancel);
+    let module = draft.modules.remove(0);
+    let mut part = Part::new(module.identity.clone());
+    part.module.constants = module.constants;
+    let patch = Patch {
+        modules: vec![part],
+        functions: draft
+            .functions
+            .into_iter()
+            .map(|body| match (body.identity.declaration.name(), body.role) {
+                (_, BodyRole::Captured) => Function::Add(body),
+                (Some("make" | "other"), _) => Function::Replace(body),
+                _ => Function::Reference(body.identity),
+            })
+            .collect(),
+        source_manifest: draft.source_manifest,
+        ..Patch::default()
+    };
+    let successor = {
+        let base = publication.committed();
+        let bytes = patch
+            .encode(base.directory().unwrap().predecessor(), &cancel)
+            .unwrap();
+        Binary {
+            base: &base,
+            owners: &HashSet::from([module.identity]),
+        }
+        .prepare(&bytes, &cancel)
+        .unwrap()
+    };
     publication.publish(successor).unwrap();
 
     vm.start_backend_observation();
@@ -274,12 +361,12 @@ fn aot_fallback_successor_uses_old_code_only_for_a_real_retained_closure() {
     assert!(matches!(
         vm.run_named(&invoke, &[Argument::Ref(&old_closure)], &cancel)
             .unwrap(),
-        Value::Scalar(11)
+        Value::Scalar(9)
     ));
     assert_eq!(
         vm.take_backend_observation(),
         Some(BackendCounts {
-            interpreted: 2,
+            interpreted: 3,
             jit: 0,
             aot: 1
         })

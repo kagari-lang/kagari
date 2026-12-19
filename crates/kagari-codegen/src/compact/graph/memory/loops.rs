@@ -111,20 +111,20 @@ impl Search<'_> {
             {
                 continue;
             }
-            let mut bound = false;
+            let mut bound = Vec::new();
             if !field.layout.shape.stable() {
                 for &id in members {
                     for other in &self.body.blocks[id].instructions {
                         check_cancel(self.cancel)?;
                         self.budget.spend(1, 0)?;
-                        if self.kills(other, field, &mut bound) {
+                        if self.kills(other, field, &mut bound)? {
                             continue 'loads;
                         }
                     }
                 }
             }
             self.budget.spend(1, 128)?;
-            edits.bound |= bound;
+            edits.bound.append(&mut bound);
             defs.insert(field.values.as_slice()[0]);
         }
         if !defs.is_empty() {

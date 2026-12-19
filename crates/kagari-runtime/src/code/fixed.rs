@@ -19,6 +19,19 @@ pub(super) struct FixedBodies {
     iterations: HashMap<ConcreteFunctionIdentity, ConcreteFunctionIdentity>,
 }
 
+#[cfg(any(test, feature = "patch-tests"))]
+impl FixedBodies {
+    pub(super) fn installed(
+        &self,
+        slots: &HashMap<ConcreteFunctionIdentity, FunctionRef>,
+    ) -> HashMap<FunctionRef, FunctionRef> {
+        self.iterations
+            .iter()
+            .map(|(open, pull)| (slots[open], slots[pull]))
+            .collect()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct FixedSelection {
     records: FixedBodies,

@@ -30,6 +30,7 @@ use kagari::engine::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
+    patch::{Directory, Function, Part, Patch},
     verify::VerifiedCompactProgram,
     word::{DecodedInstruction, Opcode},
 };
@@ -44,6 +45,7 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
+use std::collections::HashSet;
 
 const MIXED_URI: &str = "memory:///reference-mixed.kgr";
 const MIXED: &str = include_str!("fixtures/embedding/jit/reference-mixed.kgr");
@@ -251,12 +253,12 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///jit-struct.kgr", SOURCE, &cancel);
     let constructor = opcode_pc(&product, "fresh", Opcode::MakeStruct);
-    let draft = product.program().clone();
     let program = with_jit(core_engine(&cancel).unwrap())
         .unwrap()
-        .link(product, &cancel)
+        .link_incremental(product, &cancel)
         .unwrap()
         .into_shared();
+    let check = program.bind::<(), i32>("check").unwrap();
     let ty = "PublicCounter";
     let saved = program.bind_struct::<()>("saved", ty, &[]).unwrap();
     let fresh = program.bind_struct::<()>("fresh", ty, &[]).unwrap();
@@ -267,9 +269,40 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
     });
     let field0 = count();
 
-    // Republish identical code. Only the allocation generation changes.
-    let publish = |actor: &mut Runtime| {
-        let next = program.prepare_update(draft.clone(), &cancel).unwrap();
+    // Only check changes. Both fresh calls use the original constructor.
+    let publish = |actor: &mut Runtime, extra| {
+        let source = SOURCE.replace(
+            "SAVED.count + SAVED.secret_number",
+            &format!("SAVED.count + SAVED.secret_number + {extra}"),
+        );
+        let updated = compile("memory:///jit-struct.kgr", &source, &cancel);
+        let mut body = updated
+            .function(function_ref(&updated, "check"))
+            .unwrap()
+            .clone();
+        body.debug = Default::default();
+        let owner = body.identity.module().clone();
+        let mut part = Part::new(owner.clone());
+        let module = &updated.program().modules[updated.program().root.index()];
+        part.module.constants = module.constants.clone();
+        part.module.structures = module.structures.clone();
+        part.cell_refs = module
+            .statics
+            .iter()
+            .map(|cell| Directory::cell_key(&cell.contract.declaration, &cell.arguments).unwrap())
+            .collect();
+        let patch = Patch {
+            modules: vec![part],
+            functions: vec![Function::Replace(body)],
+            ..Default::default()
+        };
+        let base = program.patch_base();
+        let bytes = patch
+            .encode(base.directory().unwrap().predecessor(), &cancel)
+            .unwrap();
+        let next = base
+            .prepare_bytes(&bytes, &HashSet::from([owner]), &cancel)
+            .unwrap();
         program.publish(next).unwrap();
         // Warm the page before the unobserved constructor can reserve a slot.
         drop(actor.call_struct(&fresh, (), &cancel).unwrap());
@@ -278,13 +311,15 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
         assert_eq!(actor.jit_entries() - before, 1);
         (object, count())
     };
-    let (first, field1) = publish(&mut actor);
+    let (first, field1) = publish(&mut actor, 1);
     // The cold static still runs its initial recipe under a retained lease.
     let original = actor.call_struct(&saved, (), &cancel).unwrap();
     actor
         .set_struct_field(&first, &field1, 41, &cancel)
         .unwrap();
-    let (second, field2) = publish(&mut actor);
+    assert_eq!(actor.call(check, ()).unwrap(), 105);
+    let (second, field2) = publish(&mut actor, 2);
+    assert_eq!(actor.call(check, ()).unwrap(), 106);
 
     // The second string can only fit after sweeping the first.
     let pressure = "x".repeat(3072);

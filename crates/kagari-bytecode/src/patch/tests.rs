@@ -13,9 +13,11 @@ use crate::{
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
+    jit::{CallSite, CallTarget, ConstructorKind, JitInstruction},
+    roots::Point,
     statics::StaticContract,
 };
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{scalar::BuiltinType, ty::TyKind};
 use std::assert_matches;
 
 struct Script(bool);
@@ -108,7 +110,7 @@ fn installed_imports_must_be_unique_and_cannot_extend_the_input_module_indices()
         .verify(patch.clone(), &Script(true), false, &cancel)
         .unwrap();
     assert_eq!(
-        linked.parts.program.modules[1].identity,
+        linked.bodies.program().modules[1].identity,
         supplier.module.identity
     );
     patch.modules[0].module.exports.push(export);
@@ -121,7 +123,7 @@ fn installed_imports_must_be_unique_and_cannot_extend_the_input_module_indices()
     let linked = directory
         .verify_bytes(&bytes, &Script(true), false, &cancel)
         .unwrap();
-    assert_eq!(linked.parts.program.modules[0].exports.len(), 1);
+    assert_eq!(linked.bodies.program().modules[0].exports.len(), 1);
     patch.modules[0].import_refs[0] = import.instance;
     let bytes = patch.encode(directory.predecessor(), &cancel).unwrap();
     assert_matches!(
@@ -148,7 +150,7 @@ fn noncallable_keys_cannot_encode_as_an_ordinary_function_with_a_literal_name() 
     let linked = directory
         .verify_bytes(&bytes, &Script(true), false, &cancel)
         .unwrap();
-    assert_eq!(linked.parts.program.functions[0].identity, main.identity);
+    assert_eq!(linked.bodies.program().functions[0].identity, main.identity);
     main.identity.declaration = owner.child(DefinitionKind::Struct, "bad", 0).unwrap();
     patch.functions = vec![Function::Add(main.clone())];
     assert_matches!(
@@ -235,7 +237,7 @@ fn installed_ancestor_rows_are_not_make_interface_operands() {
         }))
     );
     let linked = build(0).unwrap();
-    assert_eq!(linked.parts.program.modules[0].vtables.len(), 2);
+    assert_eq!(linked.bodies.program().modules[0].vtables.len(), 2);
 }
 
 #[test]
@@ -284,8 +286,13 @@ fn only_admitted_evidence_enables_changes_and_competing_drafts_cannot_both_commi
     let right = directory
         .verify_bytes(&right, &Script(true), false, &cancel)
         .unwrap();
-    assert_eq!(left.parts.decoded.len(), 1);
-    assert_eq!(left.parts.program.functions[0].access, body.access);
+    let (parts, vm) = left
+        .bodies
+        .prepare_for_link(&HashMap::new(), false, &HashSet::new(), &cancel)
+        .unwrap();
+    assert!(vm.projected.is_empty());
+    assert_eq!(parts.decoded.len(), 1);
+    assert_eq!(parts.program.functions[0].access, body.access);
     assert_eq!(left.slots, [Some(FunctionRef::new(0))]);
     directory.commit(left.extension, &cancel).unwrap();
     assert_matches!(
@@ -440,16 +447,40 @@ fn references_resolve_without_body_rows_and_errors_use_input_ordinals() {
         }))
     );
     main.words.clear();
+    main.refs.push(SlotType::Value(Ty::new(TyKind::Function {
+        params: leaf.signature.params.clone(),
+        result: Box::new(leaf.signature.result.clone()),
+    })));
     let mut emit = |op, fields| {
         main.words
             .extend_from_slice(encode(op, fields).unwrap().as_words())
     };
+    // The named value is live across the direct call to the same installed
+    // reference. Neither operation can use a patch-local callee placement.
+    emit(
+        Opcode::MakeClosure,
+        Fields::MakeClosure {
+            ref_base: 0,
+            scalar_base: 0,
+            dst: 0,
+            target: 0,
+        },
+    );
     emit(
         Opcode::CallDirect,
         Fields::CallDirect {
             ref_base: 0,
             scalar_base: 0,
             target: 0,
+            result: ResultSlot::Scalar(0),
+        },
+    );
+    emit(
+        Opcode::CallClosure,
+        Fields::CallClosure {
+            receiver: 0,
+            ref_base: 0,
+            scalar_base: 0,
             result: ResultSlot::Scalar(0),
         },
     );
@@ -468,7 +499,7 @@ fn references_resolve_without_body_rows_and_errors_use_input_ordinals() {
         name: "result".into(),
         bank: SlotBank::Scalar,
         slot: 0,
-        pcs: 0..3,
+        pcs: 0..7,
     });
     let mut patch = change(main);
     patch.source_manifest = Some(Diagnostics {
@@ -486,8 +517,12 @@ fn references_resolve_without_body_rows_and_errors_use_input_ordinals() {
         .verify_bytes(&bytes, &Script(true), false, &cancel)
         .unwrap();
     assert_eq!(linked.slots, [Some(FunctionRef::new(0)), Some(leaf_slot)]);
-    assert_eq!(linked.parts.program.functions.len(), 1);
-    let debug = &linked.parts.program.functions[0].debug;
+    let (parts, jit) = linked
+        .bodies
+        .prepare_for_link(&HashMap::new(), true, &HashSet::new(), &cancel)
+        .unwrap();
+    assert_eq!(parts.program.functions.len(), 1);
+    let debug = &parts.program.functions[0].debug;
     assert!(debug.locals.is_empty());
     assert_eq!(
         debug.origins,
@@ -500,13 +535,35 @@ fn references_resolve_without_body_rows_and_errors_use_input_ordinals() {
         }]
     );
     assert_matches!(
-        linked.parts.decoded[0][0].operands,
+        parts.decoded[0][1].operands,
         Fields::CallDirect { target: 1, .. }
     );
+    let [Some(body)] = jit.projected.as_slice() else {
+        panic!("expected only the projected caller");
+    };
+    let ops = &body.blocks[0].instructions;
+    assert_matches!(&ops[0], JitInstruction::Construct(site) if matches!(site.kind, ConstructorKind::Named));
+    assert_matches!(
+        ops[1],
+        JitInstruction::Call(CallSite {
+            target: CallTarget::Current(1),
+            ..
+        })
+    );
+    assert_matches!(
+        ops[2],
+        JitInstruction::Call(CallSite {
+            target: CallTarget::Closure(_),
+            ..
+        })
+    );
+    let roots = jit.local_roots[0].as_ref().unwrap();
+    assert!(roots.masks(Point::suspended(2)).eq([1]));
+    assert!(roots.masks(Point::after(4)).eq([0]));
     let Function::Replace(caller) = &mut patch.functions[1] else {
         unreachable!()
     };
-    caller.words[2] = encode(Opcode::ReturnScalar, Fields::A { a: 1 })
+    caller.words[6] = encode(Opcode::ReturnScalar, Fields::A { a: 1 })
         .unwrap()
         .as_words()[0];
     assert_matches!(
@@ -515,7 +572,7 @@ fn references_resolve_without_body_rows_and_errors_use_input_ordinals() {
             rule: Rule::Word,
             site: Site {
                 record: Record::Function(1),
-                pc: Some(2)
+                pc: Some(6)
             },
             ..
         }))

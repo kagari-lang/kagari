@@ -1,14 +1,13 @@
 mod extents;
 
-use std::{collections::HashSet, mem, sync::Arc};
+use std::{collections::HashSet, sync::Arc};
 
 #[cfg(feature = "jit-call-controls")]
 use std::env;
 
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{
-    native::jit::project_image,
-    program::contract::BodyRole,
+    native::{jit::ProjectionFacts, scalar::ProjectionError},
     verify::{VerifiedCompactParts, VerifiedCompactProgram},
 };
 use kagari_exec::{
@@ -17,16 +16,15 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         Allocation, CallArgs, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp,
-        Intrinsic, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, LeafExport,
-        ScalarTerminator,
+        Intrinsic, JitBody, JitInstruction, JitSlot, LeafExport, ScalarTerminator,
     },
     layout::transport::ScalarGroup,
-    roots::LocalRoots,
 };
 
 use crate::{
     compact::jit::{
-        JitPreparationConfig, JitPreparationError, PublishedJit, TieredStats, tier::Tiered,
+        JitPreparationConfig, JitPreparationError, TieredStats,
+        tier::{Body, Changes, Installed, Tiered},
     },
     heap::{GcHeap, storage::NativeTail},
     native::{
@@ -41,9 +39,10 @@ use crate::{
 
 use self::extents::Extents;
 use super::{
-    ActiveSlot, BodyIndex, LinkError, PreparedFunc, SlotPlan,
+    BodyIndex, CodeLease, LinkError, PreparedFunc, WireSlots,
     aot::AotMount,
     fixed::FixedSelection,
+    machine::Addresses,
     native::{NativeDispatch, NativeProviders},
     poll,
 };
@@ -55,16 +54,16 @@ pub(crate) enum NativeTier {
 }
 
 /// A single publication lookup pins the metadata and code to the same batch.
-pub(crate) struct NativeEntry<'a> {
+pub(crate) struct NativeEntry {
     pub tier: NativeTier,
-    pub image: &'a JitImage,
-    pub entry: &'a JitEntry,
+    pub code: Installed,
+    pub current: bool,
 }
 
 #[derive(Debug)]
 pub(crate) enum CompiledCode {
     Bytecode,
-    Jit(PublishedJit),
+    Jit(Tiered),
     Tiered(Tiered),
     // A raw successor has no native code of its own, but exact leases in its
     // lineage can still enter old AOT bodies.
@@ -84,25 +83,18 @@ impl CompiledCode {
         matches!(self, Self::Aot(Some(mount)) if mount.require_entry)
     }
 
-    pub(crate) fn entry(&self, index: BodyIndex, epoch: u64) -> Option<NativeEntry<'_>> {
-        let tier = match self {
-            Self::Bytecode => return None,
-            Self::Jit(_) | Self::Tiered(_) => NativeTier::Jit,
-            Self::Aot(_) => NativeTier::Aot,
-        };
-        let image = self.image(index, epoch)?;
-        Some(NativeEntry {
-            tier,
-            image,
-            entry: image.entry(index.index() as usize)?,
-        })
+    pub(crate) fn backend(&self) -> Option<&Tiered> {
+        match self {
+            Self::Jit(tier) | Self::Tiered(tier) => Some(tier),
+            _ => None,
+        }
     }
 
     pub(crate) fn code_bytes(&self) -> usize {
         match self {
             Self::Tiered(tiered) => tiered.code_bytes(),
-            Self::Jit(code) => code.image.code_bytes(),
-            Self::Aot(Some(mount)) => mount.image.code_bytes(),
+            Self::Jit(code) => code.code_bytes(),
+            Self::Aot(Some(mount)) => mount.batch.image.code_bytes(),
             Self::Bytecode | Self::Aot(None) => 0,
         }
     }
@@ -113,13 +105,23 @@ impl CompiledCode {
             _ => None,
         }
     }
+}
 
-    fn image(&self, index: BodyIndex, epoch: u64) -> Option<&JitImage> {
-        match self {
-            Self::Bytecode => None,
-            Self::Tiered(tiered) => tiered.image(index.index() as usize, epoch),
-            Self::Jit(code) => Some(&code.image),
-            Self::Aot(mount) => Some(&mount.as_ref()?.image),
+pub(super) struct NativeLink<'a> {
+    pub(super) id: u64,
+    pub(super) units: &'a [Arc<CodeLease>],
+    pub(super) addresses: Option<&'a Addresses>,
+    pub(super) entry: Option<FunctionRef>,
+    pub(super) slots: usize,
+    pub(super) retired: Vec<u32>,
+    pub(super) base: Option<&'a Tiered>,
+}
+
+impl From<JitPreparationError> for LinkError {
+    fn from(error: JitPreparationError) -> Self {
+        match error {
+            JitPreparationError::Cancelled => Self::Cancelled,
+            error => Self::Jit(error),
         }
     }
 }
@@ -135,9 +137,16 @@ impl From<Cancelled> for LinkError {
     }
 }
 
-pub(super) struct ProjectionFacts {
-    pub(super) projected: Vec<Option<JitBody>>,
-    pub(super) local_roots: Vec<Option<Arc<LocalRoots>>>,
+impl From<ProjectionError> for LinkError {
+    fn from(error: ProjectionError) -> Self {
+        match error {
+            ProjectionError::Cancelled => Self::Cancelled,
+            ProjectionError::Allocation(what) => Self::Allocation(what),
+            ProjectionError::Function(_) => {
+                Self::Jit(JitPreparationError::Compile(error.to_string()))
+            }
+        }
+    }
 }
 
 impl CodePreparation<'_> {
@@ -158,103 +167,86 @@ impl CodePreparation<'_> {
         named: &HashSet<FunctionRef>,
         cancel: &CancellationToken,
     ) -> Result<(VerifiedCompactParts, ProjectionFacts), LinkError> {
+        let enabled = matches!(self,Self::Jit(config) if config.enabled());
+        let aot = match self {
+            Self::Aot(Some(mount)) => Some(&mount.batch.image),
+            _ => None,
+        };
         product.prepare_for_link(
             providers.has_buffer(),
             &fixed.iterations,
-            matches!(self, Self::Jit(config) if config.enabled()),
+            enabled,
             named,
             cancel,
-            |product| {
-                let projected = self.native_bodies(product, cancel)?;
-                let local_roots = self.local_roots(product, &projected, cancel)?;
-                Ok(ProjectionFacts {
-                    projected,
-                    local_roots,
-                })
-            },
+            |product| Ok(ProjectionFacts::prepare(product, enabled, aot, cancel)?),
         )
     }
 
-    /// Project only when native preparation was requested. The seal can
-    /// then move into the linker without retaining a second copy of KBC.
-    fn native_bodies(
-        &self,
-        product: &VerifiedCompactProgram,
-        cancel: &CancellationToken,
-    ) -> Result<Vec<Option<JitBody>>, LinkError> {
-        if !matches!(self, Self::Jit(config) if config.enabled()) {
-            return Ok(Vec::new());
-        }
-        let bodies = project_image(product, cancel);
-        cancel.check().map_err(|_| LinkError::Cancelled)?;
-        bodies.map_err(|error| LinkError::Jit(JitPreparationError::Compile(error.to_string())))
-    }
-
-    /// Reuse the projected or mounted map when placement is canonical.
-    /// Otherwise a VM frame traces the original slots, even for a body
-    /// that also has a native entry with inactive reference lanes.
-    fn local_roots(
-        &self,
-        product: &VerifiedCompactProgram,
-        projected: &[Option<JitBody>],
-        cancel: &CancellationToken,
-    ) -> Result<Vec<Option<Arc<LocalRoots>>>, LinkError> {
-        let mut maps = Vec::with_capacity(product.body_count());
-        for i in 0..product.body_count() {
-            poll(cancel)?;
-            let wire = FunctionRef::new(i);
-            let body = product.function(wire).expect("prepared declaration");
-            if body.refs.is_empty() || body.role == BodyRole::Resume {
-                maps.push(None);
-                continue;
-            }
-            let prepared = match self {
-                _ if product.has_native_placement(wire) => None,
-                Self::Aot(Some(mount)) => mount.image.entry(i).and_then(JitEntry::local_roots),
-                _ => projected
-                    .get(i)
-                    .and_then(Option::as_ref)
-                    .and_then(|body| body.ssa.local_roots.as_ref())
-                    .map(|facts| &facts.map),
-            };
-            maps.push(if let Some(map) = prepared {
-                Some(Arc::clone(map))
-            } else {
-                product
-                    .local_roots(wire, cancel)
-                    .map_err(|_| LinkError::Cancelled)?
-            });
-        }
-        Ok(maps)
+    pub(super) fn native(&self) -> bool {
+        matches!(self,Self::Jit(config) if config.enabled()) || matches!(self, Self::Aot(Some(_)))
     }
 
     pub(super) fn prepare(
         self,
-        bodies: &mut Vec<Option<JitBody>>,
-        entry: Option<FunctionRef>,
+        bodies: Vec<Option<JitBody>>,
+        link: NativeLink<'_>,
         cancel: &CancellationToken,
     ) -> Result<(CompiledCode, JitPreparationConfig), LinkError> {
-        match self {
-            Self::Aot(mount) => Ok((CompiledCode::Aot(mount), JitPreparationConfig::default())),
-            Self::Jit(config) => {
-                if config.tiered() {
-                    return Ok((
-                        CompiledCode::Tiered(Tiered::new(config.worker()?, mem::take(bodies))),
-                        config.clone(),
-                    ));
+        let config = match self {
+            Self::Aot(mount) => {
+                if let Some(code) = &mount {
+                    for (i, unit) in link.units.iter().enumerate() {
+                        poll(cancel)?;
+                        if code.batch.image.entry(i).is_some() {
+                            let body = unit.body(BodyIndex::new(i as u32)).expect("mounted body");
+                            body.machine.set(Body::mounted(&code.batch, i)).unwrap();
+                        }
+                    }
                 }
-                let image = config
-                    .prepare(bodies, entry, cancel)
-                    .map_err(|error| match error {
-                        JitPreparationError::Cancelled => LinkError::Cancelled,
-                        error => LinkError::Jit(error),
-                    })?;
-                Ok((
-                    image.map_or(CompiledCode::Bytecode, CompiledCode::Jit),
-                    config.clone(),
-                ))
+                return Ok((CompiledCode::Aot(mount), JitPreparationConfig::default()));
             }
+            Self::Jit(config) if !config.enabled() => {
+                return Ok((CompiledCode::Bytecode, config.clone()));
+            }
+            Self::Jit(config) => config,
+        };
+        if config.require_entry && link.entry.is_none() && link.base.is_none() {
+            return Err(JitPreparationError::UnsupportedEntry.into());
         }
+        let image = if config.tiered() {
+            None
+        } else {
+            Some(config.prepare(&bodies, link.entry, cancel)?)
+        };
+        let changes = Changes::prepare(link.slots, link.retired, bodies, link.id, image, cancel)?;
+        let addresses = link.addresses.expect("native address space");
+        for (address, machine) in changes.definitions() {
+            poll(cancel)?;
+            let (owner, local) = addresses
+                .get(BodyIndex::new(address))
+                .expect("new projection");
+            owner
+                .body(local)
+                .unwrap()
+                .machine
+                .set(machine.clone())
+                .unwrap();
+        }
+        let queue = if config.tiered() {
+            Some(config.worker()?)
+        } else if link.base.is_some() || link.units.first().is_some_and(|unit| unit.epoch() != 0) {
+            // Background rebinding is optional even for required eager entry.
+            config.worker().ok()
+        } else {
+            None
+        };
+        let tier = Tiered::build(queue, link.base, changes, cancel)?;
+        let backend = if config.tiered() {
+            CompiledCode::Tiered(tier)
+        } else {
+            CompiledCode::Jit(tier)
+        };
+        Ok((backend, config.clone()))
     }
 
     /// Only linked sites identify the installed primitive and the exact
@@ -264,17 +256,14 @@ impl CodePreparation<'_> {
         &self,
         projected: &mut [Option<JitBody>],
         bodies: &[PreparedFunc],
-        slots: &SlotPlan,
-        active: &[ActiveSlot],
+        slots: &WireSlots,
+        uniform: impl Fn(FunctionRef) -> bool,
         natives: &NativeDispatch,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
         if !cfg!(all(target_pointer_width = "64", target_endian = "little")) {
             return Ok(());
         }
-        // Eager callers already know same-batch targets. Tiered
-        // callers may encounter any named slot in another batch.
-        let tiered = matches!(self, Self::Jit(config) if config.tiered());
         for (wire, (body, prepared)) in projected.iter_mut().zip(bodies).enumerate() {
             let Some(body) = body else { continue };
             if let Some(LeafExport::Closure {
@@ -287,20 +276,16 @@ impl CodePreparation<'_> {
                     prepared.closure_captures,
                     Some([usize::from(*refs), usize::from(*scalars)])
                 );
-                *tag = prepared.closure_tag;
+                *tag = prepared.closure_tag();
                 if *tag == 0 {
                     body.export_leaf = None;
                 }
             } else {
                 body.export_leaf = slots
-                    .wire_to_stable
                     .get(wire)
                     .copied()
                     .flatten()
-                    .filter(|slot| {
-                        active[slot.index()].uniform_transport
-                            && (tiered || slot.index() < slots.inherited)
-                    })
+                    .filter(|slot| uniform(*slot))
                     .map(|slot| LeafExport::Slot(slot.index() as u32));
             }
             let mut lengths = Extents::new(&body.ssa, body.ref_count);
@@ -346,12 +331,12 @@ impl CodePreparation<'_> {
                         // Only ordinary direct calls select the adopted slot.
                         // Even a zero-capture closure has a defining image.
                         JitInstruction::Direct(ref mut site) if site.captures.is_none() => {
-                            site.slot = slots.wire_to_stable.get(site.target).copied().flatten();
+                            site.slot = slots.get(site.target).copied().flatten();
                         }
                         JitInstruction::Dispatch(ref mut group) => {
                             for site in &mut group.arms {
                                 if let Some(inputs) = &mut site.captures {
-                                    inputs.dispatch_tag = bodies[site.target].closure_tag;
+                                    inputs.dispatch_tag = bodies[site.target].closure_tag();
                                 }
                             }
                         }
@@ -525,7 +510,7 @@ fn allocation(
     // Its capacity also bounds unrolled stores on this primary path.
     // The region planner separately charges duplicated input words.
     let tail = match site.kind {
-        ConstructorKind::Struct => NativeTail::Struct(body.epoch()),
+        ConstructorKind::Struct => NativeTail::Struct,
         ConstructorKind::Variant(tag) => NativeTail::Variant(tag),
         ConstructorKind::WideArray => {
             let inst = body.instruction(site.pc as usize);
@@ -548,13 +533,13 @@ fn allocation(
         }
         // The verifier distinguished generated entries from named values.
         // Only a generated entry has a capture layout (even when empty)
-        // and can pin the wire body. Named values need ordinary selection.
+        // and an exact address. Named values need ordinary selection.
         // The allocation guard retains any required Host walk.
         ConstructorKind::Closure(wire) => {
             let target = bodies.get(wire.index())?;
             let captures = target.closure_captures?;
             debug_assert_eq!(captures, [roots, scalars]);
-            NativeTail::Closure(BodyIndex::from_wire(wire), target.closure_tag)
+            NativeTail::Closure(target.native_index?, target.closure_tag())
         }
         ConstructorKind::MappedStruct
         | ConstructorKind::Named

@@ -3,8 +3,8 @@ use crate::diagnostic::BackendDiagnosticKind;
 use kagari_exec::{
     abi::representation::{SlotType, ValueType},
     jit::{
-        BlockParams, CallArgs, Constructor, ConstructorKind, DirectCall, FieldLayout, FieldShape,
-        Home, JitSlot, NativeSsa, ScalarCondition, Transfer,
+        BlockParams, CallArgs, CallSite, CallTarget, Constructor, ConstructorKind, DirectCall,
+        FieldLayout, FieldShape, Home, JitSlot, NativeSsa, ScalarCondition, Transfer,
     },
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -217,7 +217,7 @@ fn edit_preserves_poll_coverage_and_the_callee_even_in_sparse_images() {
         None,
     ];
     let mut graph = Graph::new(&source, OptConfig::default(), &cancel).unwrap();
-    for change in 0..5 {
+    for change in 0..6 {
         let error = graph
             .edit(0, EditCost::default(), &cancel, |body, _| {
                 match change {
@@ -239,6 +239,7 @@ fn edit_preserves_poll_coverage_and_the_callee_even_in_sparse_images() {
                             call.target = usize::MAX;
                         }
                     }
+                    4 => body.ssa.origin = Some(1),
                     _ => {
                         // The original poll still exists, but one new cycle bypasses it.
                         body.blocks[0].terminator = ScalarTerminator::Branch {
@@ -453,6 +454,52 @@ fn motion_uses_the_entered_edge_preserves_join_rows_and_rejects_alias_writes() {
         graph.analysis(0).unwrap().polls.edge(2),
         Poll::Jump(6).enabled()
     );
+    // The loop crosses an ordinary Runtime call. Its read proof needs
+    // the entire recursive component, but no preheader implementation.
+    let call = |pc, target| {
+        JitInstruction::Call(CallSite {
+            pc,
+            target: CallTarget::Current(target),
+            self_tail: false,
+            args: Default::default(),
+            result: JitSlot::Empty,
+        })
+    };
+    let helper = |instructions| {
+        Some(JitBody {
+            blocks: vec![block(
+                instructions,
+                ScalarTerminator::Return {
+                    pc: 2,
+                    value: JitSlot::Empty,
+                },
+            )],
+            ssa: NativeSsa::default(),
+            slots: vec![],
+            refs: Box::default(),
+            param_count: 0,
+            ref_count: 0,
+            ..body.clone()
+        })
+    };
+    let mut source = [
+        Some(body.clone()),
+        helper(vec![call(1, 2)]),
+        helper(vec![call(1, 1)]),
+        helper(vec![]),
+    ];
+    let caller = source[0].as_mut().unwrap();
+    caller.blocks[0].instructions.push(call(0, 3));
+    caller.blocks[2].instructions.push(call(4, 1));
+    let graph = Graph::optimized(&source, OptConfig::default(), Binding::Current, &cancel).unwrap();
+    assert!(
+        graph.bodies()[0].as_ref().unwrap().blocks[1]
+            .instructions
+            .is_empty()
+    );
+    assert_eq!(graph.assumptions(0).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(graph.fallback(0), source[0].as_ref());
+    assert!(graph.fallback(1).is_none());
     // A distinct parameter can alias the input. A store on the latch
     // must prevent reusing the entry value in subsequent iterations.
     body.blocks[2]

@@ -21,8 +21,11 @@ use kagari_exec::{
     heap,
     jit::{
         COUNT_PRIVATE_ENTRIES, CallArgs, CallSite, CallTarget, ClosureDispatch, DirectCall,
-        JIT_LEAF_PAGE_SIZE, JitBanks, JitCapacity, JitLeafBinding, JitSlot, JitTrapOrigin,
-        JitVmCtx, origins::Transition, working::WorkingSet,
+        JitBanks, JitBody, JitCapacity, JitClosureRow, JitLeafBinding, JitSlot, JitTrapOrigin,
+        JitVmCtx,
+        directory::{self, DIRECT_PAGES, PAGE_SIZE, RADIX_BITS, TOP_SHIFT, WIDTH},
+        origins::Transition,
+        working::WorkingSet,
     },
 };
 use std::{collections::BTreeMap, mem::offset_of};
@@ -69,6 +72,11 @@ enum LeafPrefix {
     Closure(ir::Value),
 }
 
+enum PageIndex {
+    Fixed(usize),
+    Dynamic(ir::Value),
+}
+
 impl BodyLowering<'_> {
     fn fallback_call(
         &mut self,
@@ -85,10 +93,15 @@ impl BodyLowering<'_> {
         let miss = self.miss_block();
         let table = self.binding_table(offset_of!(JitVmCtx, bindings), miss)?;
         // Fold both offsets here, including when CLIF optimization is off.
-        let page_offset = (slot.index() / JIT_LEAF_PAGE_SIZE) * size_of::<usize>();
-        let address = self.builder.ins().iadd_imm_u(table, page_offset as i64);
-        let page = self.binding_page(address);
-        let offset = (slot.index() % JIT_LEAF_PAGE_SIZE) * size_of::<JitLeafBinding>();
+        let index = slot.index() / PAGE_SIZE;
+        let page = if index < DIRECT_PAGES {
+            let offset = index * size_of::<usize>();
+            let address = self.builder.ins().iadd_imm_u(table, offset as i64);
+            self.binding_page(address)
+        } else {
+            self.high_page(table, PageIndex::Fixed(index), miss)
+        };
+        let offset = (slot.index() % PAGE_SIZE) * size_of::<JitLeafBinding>();
         let binding = self.builder.ins().iadd_imm_u(page, offset as i64);
         let mut args = site.args;
         let receiver = if site.scalar_receiver {
@@ -177,8 +190,8 @@ impl BodyLowering<'_> {
         Ok(table)
     }
 
-    // The pinned directory maps even a completely missing page to
-    // initialized slots. bound_leaf checks the selected function.
+    // A high page can have an absent path at any level. The low pages
+    // always have initialized slots, including on an empty page.
     fn binding_page(&mut self, address: ir::Value) -> ir::Value {
         self.builder.ins().load(
             self.pointer,
@@ -198,33 +211,50 @@ impl BodyLowering<'_> {
         miss: ir::Block,
     ) -> Result<ir::Value, BackendCompileError> {
         let table = self.binding_table(offset_of!(JitVmCtx, bindings), miss)?;
-        let flags = MemFlagsData::trusted().with_readonly();
-        let rows = self.builder.ins().load(
-            self.pointer,
-            flags,
-            self.vmctx,
-            offset_of!(JitVmCtx, method_rows) as i32,
-        );
+        let lookup = self.header_word(self.vmctx, offset_of!(JitVmCtx, method_slot));
+        self.require(lookup, miss);
+        let rows = self.header_word(self.vmctx, offset_of!(JitVmCtx, method_rows));
         let application =
             self.builder
                 .ins()
                 .load(types::I32, MemFlagsData::trusted(), boxed, heap::AUX as i32);
-        let application = self.builder.ins().uextend(self.pointer, application);
-        let mut word = |index, displacement: i64| {
-            let index = self.builder.ins().iadd_imm_u(index, displacement);
-            let offset = self
-                .builder
-                .ins()
-                .imul_imm_u(index, size_of::<usize>() as i64);
-            let address = self.builder.ins().iadd(rows, offset);
-            self.builder.ins().load(self.pointer, flags, address, 0)
-        };
-        let mut base = word(application, 0);
-        if ancestor != 0 {
-            base = word(base, -i64::from(ancestor));
-        }
-        let slot = word(base, i64::from(ordinal));
-        Ok(self.indexed_binding(table, slot))
+        let ancestor = self.builder.ins().iconst(types::I32, i64::from(ancestor));
+        let ordinal = self.builder.ins().iconst(types::I32, i64::from(ordinal));
+        let signature = abi::import_callback(
+            self.module,
+            &mut self.builder,
+            [self.pointer, types::I32, types::I32, types::I32],
+            self.pointer,
+        );
+        let slot = self.invoke(signature, lookup, &[rows, application, ancestor, ordinal]);
+        // No binding address is formed for a Native row, even after the
+        // adopted slot directory grows beyond the old installation.
+        let named = self.builder.ins().icmp_imm_s(IntCC::NotEqual, slot, -1);
+        self.require(named, miss);
+        Ok(self.indexed_binding(table, slot, miss))
+    }
+
+    // A reused unit keeps its guard tag across adoptions. Only the actor
+    // knows which selection its live tagged instances actually retained.
+    fn require_current_closure(&mut self, tag: ir::Value, miss: ir::Block) {
+        let slot = self.builder.ins().uextend(self.pointer, tag);
+        let count = self.header_word(self.runtime, offset_of!(JitBanks, closure_row_count));
+        let valid = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, slot, count);
+        self.require(valid, miss);
+        let rows = self.header_word(self.runtime, offset_of!(JitBanks, closure_rows));
+        let offset = self
+            .builder
+            .ins()
+            .imul_imm_u(slot, size_of::<JitClosureRow>() as i64);
+        let row = self.builder.ins().iadd(rows, offset);
+        let actual = self.header_word(row, offset_of!(JitClosureRow, image));
+        self.require(actual, miss);
+        let image = self.header_word(self.vmctx, offset_of!(JitVmCtx, closure_image));
+        let current = self.builder.ins().icmp(IntCC::Equal, actual, image);
+        self.require(current, miss);
     }
 
     fn closure_binding(
@@ -244,7 +274,7 @@ impl BodyLowering<'_> {
             .ins()
             .icmp(IntCC::UnsignedLessThan, slot, count);
         self.require(valid, miss);
-        let binding = self.indexed_binding(table, slot);
+        let binding = self.indexed_binding(table, slot, miss);
         let actual = self.builder.ins().load(
             types::I32,
             MemFlagsData::trusted().with_readonly(),
@@ -259,21 +289,61 @@ impl BodyLowering<'_> {
         Ok(binding)
     }
 
-    fn indexed_binding(&mut self, table: ir::Value, slot: ir::Value) -> ir::Value {
+    fn high_page(&mut self, mut table: ir::Value, page: PageIndex, miss: ir::Block) -> ir::Value {
+        for shift in (0..=TOP_SHIFT).rev().step_by(RADIX_BITS as usize) {
+            let address = match page {
+                PageIndex::Fixed(index) => {
+                    let offset = directory::branch(index, shift) * size_of::<usize>();
+                    self.builder.ins().iadd_imm_u(table, offset as i64)
+                }
+                PageIndex::Dynamic(index) => {
+                    let digit = self.builder.ins().ushr_imm_u(index, i64::from(shift));
+                    let index = if shift == TOP_SHIFT {
+                        self.builder.ins().iadd_imm_u(digit, DIRECT_PAGES as i64)
+                    } else {
+                        self.builder.ins().band_imm_u(digit, (WIDTH - 1) as i64)
+                    };
+                    let offset = self
+                        .builder
+                        .ins()
+                        .imul_imm_u(index, size_of::<usize>() as i64);
+                    self.builder.ins().iadd(table, offset)
+                }
+            };
+            table = self.binding_page(address);
+            self.require(table, miss);
+        }
+        table
+    }
+
+    fn indexed_binding(&mut self, table: ir::Value, slot: ir::Value, miss: ir::Block) -> ir::Value {
         let index = self
             .builder
             .ins()
-            .ushr_imm_u(slot, i64::from(JIT_LEAF_PAGE_SIZE.trailing_zeros()));
+            .ushr_imm_u(slot, i64::from(PAGE_SIZE.trailing_zeros()));
+        let low = self.builder.create_block();
+        let high = self.builder.create_block();
+        let join = self.builder.create_block();
+        self.builder.append_block_param(join, self.pointer);
+        let direct =
+            self.builder
+                .ins()
+                .icmp_imm_u(IntCC::UnsignedLessThan, index, DIRECT_PAGES as i64);
+        self.builder.ins().brif(direct, low, &[], high, &[]);
+        self.builder.switch_to_block(high);
+        let page = self.high_page(table, PageIndex::Dynamic(index), miss);
+        self.builder.ins().jump(join, &[page.into()]);
+        self.builder.switch_to_block(low);
         let page_offset = self
             .builder
             .ins()
             .imul_imm_u(index, size_of::<usize>() as i64);
         let address = self.builder.ins().iadd(table, page_offset);
         let page = self.binding_page(address);
-        let within = self
-            .builder
-            .ins()
-            .band_imm_u(slot, (JIT_LEAF_PAGE_SIZE - 1) as i64);
+        self.builder.ins().jump(join, &[page.into()]);
+        self.builder.switch_to_block(join);
+        let page = self.builder.block_params(join)[0];
+        let within = self.builder.ins().band_imm_u(slot, (PAGE_SIZE - 1) as i64);
         let offset = self
             .builder
             .ins()
@@ -413,6 +483,7 @@ impl BodyLowering<'_> {
             receiver,
             heap::TAG as i32,
         );
+        self.require_current_closure(actual, miss);
         let mut returned = None;
         for site in &group.arms {
             let Some(route) = self.plan.route(site) else {
@@ -602,7 +673,7 @@ impl BodyLowering<'_> {
         self.builder.switch_to_block(fault);
         let origin = JitTrapOrigin::encode(
             match target {
-                LeafTarget::Local(index) => index,
+                LeafTarget::Local(index) => JitBody::runtime_origin(self.bodies, index),
                 LeafTarget::Bound(_) => 0,
             },
             pc,

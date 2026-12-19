@@ -1,11 +1,13 @@
 use super::*;
 use kagari_codegen::compact::graph::OptConfig;
 use kagari_exec::{
+    heap,
     ids::FunctionRef,
     jit::{
-        CallSite, ClosureDispatch, DirectCall, GroupResult, JIT_LEAF_PAGE_SIZE,
-        JitInstruction::{Direct, Dispatch, Equal},
-        JitLeafBinding, JitTrapOrigin, LeafExport,
+        Allocation, AllocationLayout, CallSite, ClosureDispatch, Constructor, ConstructorKind,
+        DirectCall, GroupResult, JitClosureRow,
+        JitInstruction::{Allocate, Call, Direct, Dispatch, Equal},
+        JitTrapOrigin, LeafExport,
         origins::Part,
     },
     layout::transport::ScalarGroup,
@@ -55,6 +57,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
+                origin: None,
                 working: Default::default(),
                 applications: Default::default(),
                 local_roots: None,
@@ -186,23 +189,33 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         Some(body)
     };
     let parent = caller(3, 7);
+    let mut bodies = [
+        caller(3, 1),
+        middle,
+        leaf,
+        inner,
+        caller(25, 5),
+        caller(27, 6),
+        deepest,
+        framed,
+        parent,
+    ];
+    // A patch can compile a subset in a new order. Runtime sees the relocated
+    // addresses while assumptions and machine debug paths keep local indices.
+    let poll_body = (1 << 22) - 1;
+    for (index, origin) in [(2, 102), (3, 103), (5, poll_body), (6, u32::MAX)] {
+        bodies[index].as_mut().unwrap().ssa.origin = Some(origin);
+    }
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(
-            &[
-                caller(3, 1),
-                middle,
-                leaf,
-                inner,
-                caller(25, 5),
-                caller(27, 6),
-                deepest,
-                framed,
-                parent,
-            ],
-            &CancellationToken::default(),
-        )
+        .compile_jit(&bodies, &CancellationToken::default())
         .unwrap();
+    // The exported middle core calls a real machine child. Body 2
+    // absorbed all four descendants, including both intervening callers.
+    assert_eq!(image.entry(1).unwrap().assumptions(), &[2]);
+    assert_eq!(image.entry(2).unwrap().assumptions(), &[3, 4, 5, 6]);
+    assert_eq!(image.entry(8).unwrap().assumptions(), &[7]);
+    assert!(image.entry(6).unwrap().assumptions().is_empty());
     {
         let owner = image
             .functions()
@@ -255,7 +268,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         assert_eq!(
             JitTrapOrigin::decode(ctx.trap_origin),
             Some(JitTrapOrigin {
-                body: 3,
+                body: 103,
                 caller_pc: 14
             })
         );
@@ -289,7 +302,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             route,
             Route::Cancel | Route::Current | Route::Adapter | Route::Pending
         );
-        let mut page = [JitLeafBinding::default(); JIT_LEAF_PAGE_SIZE];
+        let mut page = [JitLeafBinding::default(); 64];
         let directory;
         ctx.capacity = if matches!(route, Route::Pending) {
             JitCapacity::available(1, 1 + u32::from(admitted), [0, 2])
@@ -304,9 +317,8 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
                 function: Some(function),
                 body: 1,
             };
-            directory = [page.as_ptr()];
+            directory = [page.as_ptr().cast()];
             ctx.bindings = directory.as_ptr();
-            ctx.method_rows = [].as_ptr();
             JitCapacity::RETAINED
         } else {
             JitCapacity::INACTIVE
@@ -354,7 +366,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
                 Some((
                     PollSite::Instruction(27),
                     Some(JitTrapOrigin {
-                        body: 5,
+                        body: poll_body,
                         caller_pc: 14
                     })
                 ))
@@ -362,7 +374,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             assert_eq!(
                 JitTrapOrigin::decode(ctx.trap_origin),
                 Some(JitTrapOrigin {
-                    body: 5,
+                    body: poll_body,
                     caller_pc: 3
                 })
             );
@@ -371,9 +383,9 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             assert_eq!((banks.pending, sites), (0, [u32::MAX; 2]));
         } else if input != 41 {
             let (body, word) = match i32::MAX - input {
-                0 => (2, 13),
-                1 => (3, 21),
-                2 => (6, 31),
+                0 => (102, 13),
+                1 => (103, 21),
+                2 => (u32::MAX, 31),
                 _ => unreachable!(),
             };
             assert_eq!(status, JitTrap::Overflow.status(word).unwrap());
@@ -540,6 +552,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         )
         .unwrap();
         child.slots = vec![Bool];
+        child.ssa.origin = Some(106);
         child.ssa.homes = Box::new([Scalar(0)]);
         child
             .blocks
@@ -581,6 +594,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     parameters.push(&mut joins, &predecessors, 3, [8, 0]);
     parameters.push(&mut joins, &predecessors, 4, [7, 2]);
     outer.ssa = NativeSsa {
+        origin: None,
         working: Default::default(),
         applications: Default::default(),
         local_roots: None,
@@ -707,7 +721,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         assert_eq!(
             recovery.origin,
             expanded.then_some(JitTrapOrigin {
-                body: 6,
+                body: 106,
                 caller_pc: 15
             })
         );
@@ -932,6 +946,201 @@ fn leaf_adapter_publishes_only_the_selected_reference_home() {
 }
 
 #[test]
+fn a_retained_interface_call_distinguishes_slot_zero_from_a_native_method() {
+    unsafe extern "C" fn lookup(
+        rows: *const c_void,
+        app: u32,
+        ancestor: u32,
+        ordinal: u32,
+    ) -> usize {
+        if (app, ancestor, ordinal) != (17, 2, 3) {
+            return usize::MAX;
+        }
+        // SAFETY: each invocation lends its one selected row.
+        unsafe { *rows.cast::<usize>() }
+    }
+
+    unsafe extern "C" fn replay(_: *mut c_void, pc: usize, _: *const u64, _: *mut u64) -> i32 {
+        if pc == 12 {
+            JIT_STATUS_CANCELLED
+        } else {
+            JIT_STATUS_ENGINE_FAULT
+        }
+    }
+
+    let leaf = JitBody {
+        overflow: Default::default(),
+        group_result: None,
+        scalar_receiver: true,
+        export_leaf: Some(LeafExport::Slot(0)),
+        slots: vec![I32],
+        param_count: 1,
+        ref_count: 0,
+        refs: Box::default(),
+        outgoing_refs: 0,
+        outgoing_scalars: 0,
+        ssa: scalars(&[0]),
+        blocks: vec![JitBlock {
+            parameters: Default::default(),
+            staged_entry: 0,
+            instructions: vec![],
+            terminator: Return {
+                pc: 1,
+                value: JitSlot::Scalar(0),
+            },
+        }],
+    };
+    let mut caller = leaf.clone();
+    caller.scalar_receiver = false;
+    caller.export_leaf = None;
+    caller.ref_count = 1;
+    caller.refs = tag_slots(1);
+    caller.param_count = 0;
+    caller.ssa.homes = Box::new([Root(0), Scalar(0)]);
+    let result = JitSlot::Scalar(1);
+    caller.blocks[0].instructions.push(Call(CallSite {
+        pc: 12,
+        target: CallTarget::Interface {
+            receiver: 0,
+            implementation: None,
+            ancestor: 2,
+            method: 3,
+        },
+        self_tail: false,
+        args: Default::default(),
+        result,
+    }));
+    caller.blocks[0].terminator = Return {
+        pc: 14,
+        value: result,
+    };
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(leaf), Some(caller)], &CancellationToken::default())
+        .unwrap();
+    let entry = image.entry(1).unwrap();
+    assert!(entry.assumptions().is_empty());
+    let mut page = [JitLeafBinding::default(); 64];
+    page[0].function = Some(image.entry(0).unwrap().leaf().unwrap().0);
+    let directory = sparse_directory(&page, [127; 4]);
+    for (slot, expected) in [
+        (0usize, (JIT_STATUS_OK, 42)),
+        (u32::MAX as usize - 63, (JIT_STATUS_OK, 42)),
+        (u32::MAX as usize - 127, (JIT_STATUS_CANCELLED, UNWRITTEN)),
+        (96 * 64, (JIT_STATUS_CANCELLED, UNWRITTEN)),
+        (usize::MAX, (JIT_STATUS_CANCELLED, UNWRITTEN)),
+    ] {
+        let header = (17u64 << 32)
+            | (u64::from(heap::INTERFACE_SCALAR) << 16)
+            | (u64::from(heap::INTERFACE) << 8);
+        let mut boxed = [header, 42];
+        let mut root = boxed.as_mut_ptr().cast();
+        let mut banks = JitBanks {
+            roots: &mut root,
+            ..Default::default()
+        };
+        let mut ctx = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_poll,
+            replay,
+            unexpected_effect,
+        );
+        ctx.capacity = JitCapacity::RETAINED;
+        ctx.bindings = directory[0].as_ptr();
+        ctx.method_rows = ptr::from_ref(&slot).cast();
+        ctx.method_slot = Some(lookup);
+        let mut out = UNWRITTEN;
+        // SAFETY: the box, selected row and scalar receiver leaf remain live.
+        let status = unsafe { entry.select(false).invoke(&mut ctx, [].as_ptr(), &mut out) };
+        assert_eq!((status, out), expected);
+    }
+}
+
+#[test]
+fn reused_struct_constructor_reads_selection_before_reserving() {
+    unsafe extern "C" fn reserve(runtime: *mut c_void, _: usize) -> *mut u8 {
+        // SAFETY: this invocation lends one slot for the entire empty struct.
+        let banks = unsafe { &mut *runtime.cast::<JitBanks>() };
+        mem::take(&mut banks.heap).cast()
+    }
+
+    let body = JitBody {
+        group_result: None,
+        scalar_receiver: false,
+        export_leaf: None,
+        ssa: NativeSsa {
+            homes: Box::new([Root(0), Root(0)]),
+            ..NativeSsa::default()
+        },
+        overflow: Default::default(),
+        slots: vec![],
+        param_count: 0,
+        ref_count: 1,
+        refs: tag_slots(1),
+        outgoing_refs: 0,
+        outgoing_scalars: 0,
+        blocks: vec![JitBlock {
+            parameters: Default::default(),
+            staged_entry: 0,
+            instructions: vec![Allocate(Box::new(Allocation {
+                site: Constructor {
+                    pc: 0,
+                    dst: 1,
+                    kind: ConstructorKind::Struct,
+                    requires_host_check: false,
+                    args: CallArgs::default(),
+                },
+                layout: AllocationLayout {
+                    header: u64::from(heap::STRUCT),
+                    request: 0,
+                    bitmap: None,
+                },
+            }))],
+            terminator: Return {
+                pc: 1,
+                value: JitSlot::Root(1),
+            },
+        }],
+    };
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(body)], &CancellationToken::default())
+        .unwrap();
+    let entry = image.entry(0).unwrap().select(true);
+    for epoch in [0, u16::MAX - 1, u16::MAX] {
+        let mut header = UNWRITTEN;
+        let slot = ptr::from_mut(&mut header).cast();
+        let mut root = ptr::null_mut();
+        let mut banks = JitBanks {
+            roots: &mut root,
+            heap: slot,
+            ..JitBanks::default()
+        };
+        let mut ctx = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_poll,
+            unexpected_call,
+            unexpected_effect,
+        );
+        ctx.reserve = Some(reserve);
+        ctx.struct_epoch = epoch;
+        let mut out = UNWRITTEN;
+        // SAFETY: the empty tail and single output root stay live until return.
+        let status = unsafe { entry.invoke(&mut ctx, [].as_ptr(), &mut out) };
+        if epoch == u16::MAX {
+            assert_eq!(status, JIT_STATUS_ENGINE_FAULT);
+            assert_eq!(
+                (banks.heap, header, root),
+                (slot, UNWRITTEN, ptr::null_mut())
+            );
+        } else {
+            assert_eq!((status, root), (JIT_STATUS_OK, slot));
+            assert_eq!(header, u64::from(heap::STRUCT) | (u64::from(epoch) << 16));
+        }
+    }
+}
+
+#[test]
 fn unpredicted_closure_checks_lease_and_borrows_only_captures() {
     let leaf = choose_root(LeafExport::Closure {
         signature: 7,
@@ -993,15 +1202,18 @@ fn unpredicted_closure_checks_lease_and_borrows_only_captures() {
         .unwrap();
     let (function, _) = image.entry(0).unwrap().leaf().unwrap();
     let entry = image.entry(1).unwrap().select(true);
-    let empty = [JitLeafBinding::default(); JIT_LEAF_PAGE_SIZE];
+    let empty = [JitLeafBinding::default(); 64];
     let captured = ptr::without_provenance_mut(5);
     let explicit = ptr::without_provenance_mut(9);
-    for (flag, signature, count, credit, expected) in [
-        (1, 7, 66, 1, Some(captured)),
-        (0, 7, 66, 1, Some(explicit)),
-        (1, 8, 66, 1, None),
-        (1, 7, 65, 1, None),
-        (1, 7, 66, 0, None),
+    let mut rows = [JitClosureRow::default(); 66];
+    rows[65] = JitClosureRow { image: 11, row: 1 };
+    for (flag, signature, count, credit, image, expected) in [
+        (1, 7, 66, 1, 11, Some(captured)),
+        (0, 7, 66, 1, 11, Some(explicit)),
+        (1, 8, 66, 1, 11, None),
+        (1, 7, 65, 1, 11, None),
+        (1, 7, 66, 0, 11, None),
+        (1, 7, 66, 1, 12, None),
     ] {
         let mut page = empty;
         page[1] = JitLeafBinding {
@@ -1009,13 +1221,15 @@ fn unpredicted_closure_checks_lease_and_borrows_only_captures() {
             body: 0,
             signature,
         };
-        let pages = [empty.as_ptr(), page.as_ptr()];
+        let pages = [empty.as_ptr().cast(), page.as_ptr().cast()];
         // Tag 65, one root followed by one packed Boolean.
         let mut closure = [(65 << 16) | (1 << 32) | (1 << 48), captured as u64, flag];
         let owner = closure.as_mut_ptr().cast();
         let mut roots = [owner, explicit, ptr::null_mut()];
         let mut banks = JitBanks {
             roots: roots.as_mut_ptr(),
+            closure_rows: rows.as_ptr(),
+            closure_row_count: rows.len(),
             ..JitBanks::default()
         };
         let mut ctx = JitVmCtx::new(
@@ -1027,6 +1241,7 @@ fn unpredicted_closure_checks_lease_and_borrows_only_captures() {
         ctx.capacity = JitCapacity::available(0, credit, [0, 0]);
         ctx.closures = pages.as_ptr();
         ctx.closure_count = count;
+        ctx.closure_image = image;
         let mut out = UNWRITTEN;
         // SAFETY: both pages, the live closure and the caller's staged
         // window survive the invocation. No ordinary bindings are installed.

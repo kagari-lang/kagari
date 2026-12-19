@@ -76,7 +76,6 @@ pub(super) struct ActorNative {
     jit_entries: u64,
     aot_entries: u64,
     view: Option<View>,
-    retained_epoch: u64,
     // Sorted exact addresses, with no ownership of executable images.
     exclusions: Vec<(u64, u32)>,
 }
@@ -93,12 +92,9 @@ impl ActorNative {
         if changed {
             self.view = None;
         }
-        if let CompiledCode::Tiered(tiered) = image.code.compiled() {
+        if let Some(tiered) = image.code.compiled().backend() {
             tiered.refresh(&mut self.view);
         }
-        // Eager installations can publish retained loops independently
-        // of the current image. A root without that worker reads no clock.
-        self.retained_epoch = image.retained.epoch();
     }
 
     /// Conversions and multiple tasks in one scheduler drive all borrow
@@ -169,34 +165,49 @@ impl Execution<'_> {
             return false;
         };
         let code = self.image.code.compiled();
-        if let CompiledCode::Tiered(tiered) = code
-            && fresh
+        if fresh
             && state.actor.exclusions.is_empty()
-            && let Some(frame) = self.scratch.frames.last()
-            && frame.image == 0
+            && let Some(tiered) = code.backend()
+            && let Some(&frame) = self.scratch.frames.last()
+            && let Some(body) = self.body(frame).machine.get()
         {
-            tiered.sample(frame.body.index() as usize);
+            tiered.sample_body(body, frame.image != 0);
         }
         state.publication != 0 && code.dispatch_enabled()
     }
 
     #[inline]
-    pub(super) fn select_native_entry<'code>(
+    pub(super) fn select_native_entry(
         &self,
-        lease: &'code CodeLease,
+        lease: &CodeLease,
         index: BodyIndex,
-    ) -> Option<(NativeEntry<'code>, bool)> {
+    ) -> Option<(NativeEntry, bool)> {
         let state = self.native_state()?;
         if state.publication == 0 {
             return None;
         }
-        let entry = lease.compiled().entry(index, state.publication)?;
+        let body = lease.body(index)?.machine.get()?;
+        let view = state.actor.view.as_ref();
+        let current = view.and_then(|view| view.entry(body));
+        let tier = if view.is_some() {
+            NativeTier::Jit
+        } else {
+            NativeTier::Aot
+        };
+        let code = current
+            .or_else(|| body.general(view.map_or(0, |view| view.cutoff)))?
+            .clone();
+        let entry = NativeEntry {
+            tier,
+            code,
+            current: current.is_some(),
+        };
         if entry.tier == NativeTier::Jit
             && !state.actor.exclusions.is_empty()
             && state
                 .actor
                 .exclusions
-                .binary_search(&(lease.image_id(), index.index()))
+                .binary_search(&(body.group, lease.local_index(index).index()))
                 .is_ok()
         {
             return None;
@@ -252,8 +263,14 @@ impl Execution<'_> {
         // Keep the exact owner local so the selected code remains borrowed
         // across helpers without a second lookup in the publication table.
         let lease = Arc::clone(self.frame_lease(frame));
-        let Some((NativeEntry { tier, image, entry }, private)) =
-            self.select_native_entry(&lease, frame.body)
+        let Some((
+            NativeEntry {
+                tier,
+                code,
+                current,
+            },
+            private,
+        )) = self.select_native_entry(&lease, frame.body)
         else {
             return Ok(None);
         };
@@ -264,26 +281,26 @@ impl Execution<'_> {
         let remaining = remaining_stack();
         // A cold leaf can make the current peak too large. Use the
         // general implementation from the start, before any effects.
+        let image = &code.batch.image;
+        let entry = code.entry();
         let active = private
+            && current
             && frame.image == 0
             && check_stack(entry.select(true).stack_bytes(), remaining).is_ok();
-        // A retained specialization supplies code only. The exact lease
-        // continues to supply the caller's live roots, literals and PCs.
         let rebound = if private && frame.image != 0 {
-            let epoch = self
-                .native_state()
-                .expect("selected activation")
-                .actor
-                .retained_epoch;
-            self.image
-                .retained
-                .entry(&lease, frame.body, epoch)
-                .map(|entry| entry.select(true))
-                .filter(|code| check_stack(code.stack_bytes(), remaining).is_ok())
+            self.native_state()
+                .and_then(|state| state.actor.view.as_ref())
+                .and_then(|view| view.rebound(body.machine.get()?))
+                .filter(|candidate| {
+                    check_stack(candidate.entry().select(true).stack_bytes(), remaining).is_ok()
+                })
         } else {
             None
         };
-        let native = rebound.unwrap_or_else(|| entry.select(active));
+        let native = rebound.as_ref().map_or_else(
+            || entry.select(active),
+            |candidate| candidate.entry().select(true),
+        );
         if !active && rebound.is_none() {
             check_stack(native.stack_bytes(), remaining)?;
         }
@@ -341,20 +358,16 @@ impl Execution<'_> {
             context.cancel_flag = state.execution.cancel.flag();
         }
         let bindings = if private {
-            match state.execution.image.code.compiled() {
-                CompiledCode::Jit(code) => Some(&code.exports),
-                CompiledCode::Tiered(_) => state
-                    .execution
-                    .native
-                    .as_ref()
-                    .and_then(|activation| activation.actor.view.as_ref())
-                    .and_then(|view| view.exports.as_deref()),
-                _ => None,
-            }
-            .filter(|code| {
-                headroom >= code.peak
-                    && (!code.leaves.is_empty() || (active && !code.closures.is_empty()))
-            })
+            state
+                .execution
+                .native
+                .as_ref()
+                .and_then(|activation| activation.actor.view.as_ref())
+                .and_then(View::exports)
+                .filter(|code| {
+                    headroom >= code.peak
+                        && (!code.leaves.is_empty() || (active && !code.closures.is_empty()))
+                })
         } else {
             None
         };
@@ -362,6 +375,8 @@ impl Execution<'_> {
         context.constant_owner = constant_owner;
         if active {
             context.no_host_handles = u8::from(no_host_handles);
+            context.struct_epoch = u16::try_from(lease.epoch()).unwrap_or(u16::MAX);
+            context.closure_image = lease.image_id();
             context.reserve = Some(reserve);
             context.repeat_ref = Some(repeat_ref);
             context.native_leaf = Some(native_leaf);
@@ -389,18 +404,25 @@ impl Execution<'_> {
         }
         if let Some(code) = bindings {
             context.bindings = code.leaves.as_ptr();
-            context.method_rows = state.execution.image.method_rows().as_ptr();
+            state.execution.image.bind_method_rows(&mut context);
             if active {
                 // Closure signatures and tags belong to this image. A
                 // retained caller may only consume ordinary stable slots.
-                context.closures = code.closures.as_ptr();
-                context.closure_count = code.closures.count();
+                let group = body
+                    .machine
+                    .get()
+                    .expect("selected native definition")
+                    .group;
+                if let Some(closures) = code.closures.get(&group) {
+                    context.closures = closures.as_ptr();
+                    context.closure_count = closures.count();
+                }
             } else {
                 context.capacity = JitCapacity::RETAINED;
             }
         }
         if rebound.is_some() {
-            // Only unframed dependencies can run in this batch.
+            // This expansion contains only independent unframed leaves.
             context.capacity = JitCapacity::available(0, 0, [0, 0]);
         }
         // All payload bits may be valid. An external group entry publishes
@@ -667,6 +689,7 @@ impl Execution<'_> {
     fn refresh_jit_banks(&mut self, banks: &mut JitBanks) {
         debug_assert_eq!(banks.pending, 0);
         banks.static_roots = self.heap.static_root_bank().cast();
+        self.heap.project_callables(banks);
         let frame = *self.scratch.frames.last().expect("admitted native frame");
         let outgoing = frame.scalar_base as usize + self.body(frame).native_locals();
         let scratch = &mut *self.scratch;
@@ -769,8 +792,12 @@ unsafe extern "C" fn reserve(runtime: *mut c_void, request: usize) -> *mut u8 {
     // by type or excludes Host handles, including for captures. It
     // completes initialization before any transfer or safepoint.
     let slot = leaf(state, |e| unsafe {
-        e.heap.reserve_native(request, &e.image.code)
+        e.heap
+            .reserve_native(request, e.image.image_id(), |address| {
+                e.image.code.native_target(address)
+            })
     });
+    state.execution.heap.project_callables(&mut state.banks);
     #[cfg(feature = "jit-dump")]
     jit_metrics::record(|c| {
         c.reserves += 1;

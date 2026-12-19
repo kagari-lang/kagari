@@ -20,10 +20,7 @@ use kagari_exec::{
 };
 
 use self::arrays::ArrayLayout;
-use super::{
-    GcError, GcHeap, GcSlot, InterfaceReceiver, callables::CallableTable, page::Classes,
-    structure_origins::inline_epoch,
-};
+use super::{GcError, GcHeap, GcSlot, InterfaceReceiver, callables::CallableTable, page::Classes};
 
 pub(super) mod arrays;
 pub(crate) mod native;
@@ -161,7 +158,7 @@ impl FieldCounts {
 }
 
 pub(crate) enum NativeTail {
-    Struct(u64),
+    Struct,
     Variant(u16),
     Closure(BodyIndex, u16),
     RefArray,
@@ -169,7 +166,7 @@ pub(crate) enum NativeTail {
 }
 
 // The native ABI passes one opaque request. The low byte selects a page
-// class. The high 24 bits hold an optional one-based exact body index.
+// class. The high 24 bits hold an optional one-based native address.
 const _: () = assert!(SLOT_SIZES.len() <= 1 << u8::BITS);
 
 struct Reservation {
@@ -194,8 +191,9 @@ impl Reservation {
 }
 
 impl GcHeap {
-    /// Derive the reservation request and the complete header from the
-    /// ordinary allocator layout. Only the native 64-bit little-endian
+    /// Derive the reservation request and fixed header bits from the
+    /// ordinary allocator layout. Structs supply the epoch at entry.
+    /// Only the native 64-bit little-endian
     /// contract can write the two dense tails as consecutive words.
     pub(crate) fn native_layout(
         tail: NativeTail,
@@ -207,10 +205,7 @@ impl GcHeap {
         };
         let mut closure = None;
         let (layout, header) = match tail {
-            NativeTail::Struct(epoch) => fields(
-                ObjectLayout::structure(refs, scalars).ok()?,
-                inline_epoch(epoch)?,
-            )?,
+            NativeTail::Struct => fields(ObjectLayout::structure(refs, scalars).ok()?, 0)?,
             NativeTail::Variant(tag) => fields(ObjectLayout::new(refs, scalars).ok()?, tag)?,
             NativeTail::Closure(target, tag) => {
                 closure = Some(target);
@@ -257,32 +252,45 @@ impl GcHeap {
     /// A miss consumes neither weak metadata nor page storage.
     ///
     /// # Safety
-    /// The caller supplies the exact request from this active lease. Fill
-    /// the verified header and both tails and root the object before any
-    /// transfer or collection.
+    /// The caller supplies the exact request and address directory from
+    /// the same active publication. Fill the verified header and both tails
+    /// and root the object before any transfer or collection.
     #[inline]
     pub(crate) unsafe fn reserve_native(
         &mut self,
         request: usize,
-        owner: &Arc<CodeLease>,
+        image: u64,
+        resolve: impl FnOnce(BodyIndex) -> Option<(Arc<CodeLease>, BodyIndex)>,
     ) -> Option<*mut u8> {
         let slot = if request < SLOT_SIZES.len() {
             self.reserve_existing(request)
         } else {
-            self.reserve_closure(request, owner)
+            self.reserve_closure(request, image, resolve)
         };
         slot.map(GcPtr::uninitialized)
     }
 
     // Keep weak registration and its lease out of ordinary allocations.
     #[inline(never)]
-    fn reserve_closure(&mut self, request: usize, owner: &Arc<CodeLease>) -> Option<GcPtr> {
-        let (class, body) = Reservation::decode_closure(request)?;
-        let tag = owner.body(body)?.closure_tag;
-        if self.callables.bound(tag) {
-            return self.reserve_existing(class);
+    fn reserve_closure(
+        &mut self,
+        request: usize,
+        image: u64,
+        resolve: impl FnOnce(BodyIndex) -> Option<(Arc<CodeLease>, BodyIndex)>,
+    ) -> Option<GcPtr> {
+        let (class, address) = Reservation::decode_closure(request)?;
+        let (owner, body) = resolve(address)?;
+        let tag = owner.body(body)?.closure_tag();
+        if let Some(selected) = self.callables.selection(tag) {
+            return if selected == image {
+                self.reserve_existing(class)
+            } else {
+                None
+            };
         }
-        if !self.callables.has_space(tag) {
+        // A fresh selection wrapper requires allocation. The original
+        // constructor can create it and establish a shared binding.
+        if owner.image_id() != image || !self.callables.has_space(tag) {
             return None;
         }
         let ptr = self.reserve_existing(class)?;
@@ -297,7 +305,7 @@ impl GcHeap {
         // SAFETY: the reserved slot is exclusive and fits a header.
         unsafe { ptr.0.as_ptr().write(empty) };
         self.callables
-            .insert_new(GcSlot::from_ptr(ptr), tag, Arc::clone(owner), body);
+            .insert_new(GcSlot::from_ptr(ptr), tag, owner, body);
         Some(ptr)
     }
 

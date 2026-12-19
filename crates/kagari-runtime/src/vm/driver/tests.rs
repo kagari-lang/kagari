@@ -640,7 +640,7 @@ mod native_return {
         ids::FunctionRef,
         jit::{
             Home::Scalar, JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitVmCtx,
-            NativeSsa, ScalarTerminator,
+            LeafExport, NativeSsa, ScalarTerminator,
         },
     };
     use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -673,8 +673,9 @@ mod native_return {
             let expected = JitBody {
                 scalar_receiver: false,
                 group_result: None,
-                export_leaf: None,
+                export_leaf: Some(LeafExport::Slot(0)),
                 ssa: NativeSsa {
+                    origin: Some(0),
                     homes: Box::new([Scalar(0)]),
                     ..NativeSsa::default()
                 },

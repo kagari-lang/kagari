@@ -13,8 +13,9 @@ use crate::jit_metrics;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     ids::FunctionRef,
-    jit::{JitBody, JitImage, JitLeafBinding, LeafExport},
+    jit::{JitBody, JitImage, LeafExport},
 };
+use rpds::{HashTrieMapSync, RedBlackTreeMapSync};
 use thiserror::Error;
 
 /// Runtime entries while counting is enabled. Private transfers and
@@ -57,14 +58,16 @@ pub fn measure_invocation<T>(run: impl FnOnce() -> T) -> (T, Option<InvocationWo
 }
 
 /// Compile one immutable projection independently of actors and publication locks.
-/// Ordinary slots are indexed by wire function. A retained batch appends
-/// private callers after the adopted wire prefix. Their direct targets
-/// refer to that prefix. Empty slots have no entry in this batch.
+/// Direct targets and optimizer evidence use indices local to this batch.
+/// Runtime origins and ordinary leaf slots are supplied separately.
+/// Empty slots have no entry in this batch.
 /// Eager installations may request these batches on a background worker.
 ///
 /// # Safety
 /// Each populated entry must implement the JIT ABI and semantics of the exact
 /// verified body at its index, including safepoints, stack bounds and no unwind.
+/// The general route supports arbitrary rebinding. Optimized routes must
+/// report all mutable assumptions, including transitive absorbed facts.
 /// Unsupported bodies must have no entry. Preparation must not execute script.
 pub unsafe trait JitPreparation: Send + Sync {
     fn prepare(
@@ -151,109 +154,81 @@ impl JitPreparationConfig {
     pub(crate) fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        wire_entry: Option<FunctionRef>,
+        entry: Option<FunctionRef>,
         cancel: &CancellationToken,
-    ) -> Result<Option<PublishedJit>, JitPreparationError> {
-        let image = if let Some(compiler) = &self.compiler {
-            let result = compiler.backend.prepare(bodies, cancel);
-            cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
-            Some(PublishedJit::link(result?, bodies, None, cancel)?)
-        } else {
-            None
-        };
-        if self.require_entry
-            && wire_entry
-                .and_then(|wire| image.as_ref()?.image.entry(wire.index()))
-                .is_none()
-        {
+    ) -> Result<JitImage, JitPreparationError> {
+        let result = self
+            .compiler
+            .as_ref()
+            .expect("enabled JIT")
+            .backend
+            .prepare(bodies, cancel);
+        cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
+        let image = result?;
+        if self.require_entry && entry.is_some_and(|id| image.entry(id.index()).is_none()) {
             return Err(JitPreparationError::UnsupportedEntry);
         }
         Ok(image)
     }
 }
 
-/// The batch owns its machine code. Earlier exports remain pinned by
-/// the same lease's preceding immutable batches. Nothing points forward.
-#[derive(Debug)]
-pub(crate) struct PublishedJit {
-    pub(crate) image: JitImage,
-    pub(crate) exports: Exports,
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Exports {
     pub(crate) leaves: bindings::Bindings,
-    pub(crate) closures: bindings::Bindings,
+    pub(crate) closures: HashTrieMapSync<u64, bindings::Bindings>,
+    closure_bytes: usize,
+    stacks: RedBlackTreeMapSync<usize, usize>,
     pub(crate) peak: usize,
 }
 
 impl Exports {
     fn table_bytes(&self) -> usize {
-        self.leaves
-            .table_bytes()
-            .saturating_add(self.closures.table_bytes())
+        self.leaves.table_bytes().saturating_add(self.closure_bytes)
     }
 }
 
-impl PublishedJit {
-    fn link(
-        image: JitImage,
-        bodies: &[Option<JitBody>],
-        previous: Option<&Exports>,
-        cancel: &CancellationToken,
-    ) -> Result<Self, JitPreparationError> {
-        let invalid = || JitPreparationError::Compile("invalid native body table".into());
-        if image.body_count() != bodies.len() {
+fn validate(
+    image: &JitImage,
+    bodies: &[Option<JitBody>],
+    slots: usize,
+    cancel: &CancellationToken,
+) -> Result<(), JitPreparationError> {
+    let invalid = || JitPreparationError::Compile("invalid native body table".into());
+    if image.body_count() != bodies.len() {
+        return Err(invalid());
+    }
+    for function in image.functions() {
+        cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
+        if image.entry(function.body as usize).is_none()
+            || function
+                .positions
+                .iter()
+                .any(|p| bodies.get(p.body as usize).is_none_or(Option::is_none))
+        {
             return Err(invalid());
         }
-        // The trusted compiler owns machine offsets and stack accounting.
-        // Check their association with this exact projection before linking.
-        for function in image.functions() {
-            cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
-            if image.entry(function.body as usize).is_none()
-                || function.positions.iter().any(|position| {
-                    bodies
-                        .get(position.body as usize)
-                        .is_none_or(Option::is_none)
-                })
-            {
+    }
+    for (wire, body) in bodies.iter().enumerate() {
+        cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
+        let Some(entry) = image.entry(wire) else {
+            continue;
+        };
+        let body = body.as_ref().ok_or_else(invalid)?;
+        for &assumption in entry.assumptions() {
+            if bodies.get(assumption as usize).is_none_or(Option::is_none) {
                 return Err(invalid());
             }
         }
-        let mut exports = previous.cloned().unwrap_or_default();
-        for (wire, body) in bodies.iter().enumerate() {
-            cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
-            let Some(entry) = image.entry(wire) else {
-                continue;
-            };
-            let body = body.as_ref().ok_or_else(invalid)?;
-            if let Some((function, stack)) = entry.leaf() {
-                let (bindings, slot, count, signature) = match body.export_leaf {
-                    Some(LeafExport::Slot(slot)) if (slot as usize) < bodies.len() => {
-                        (&mut exports.leaves, slot as usize, bodies.len() + 1, 0)
-                    }
-                    Some(LeafExport::Closure { tag, signature, .. })
-                        if tag != 0 && tag != u16::MAX && signature != 0 =>
-                    {
-                        let slot = usize::from(tag);
-                        (&mut exports.closures, slot, slot + 2, signature)
-                    }
-                    _ => return Err(invalid()),
-                };
-                bindings.set(
-                    slot,
-                    count,
-                    JitLeafBinding {
-                        function: Some(function),
-                        body: wire as u32,
-                        signature,
-                    },
-                );
-                exports.peak = exports.peak.max(stack);
+        if entry.leaf().is_some() {
+            match body.export_leaf {
+                Some(LeafExport::Slot(slot)) if (slot as usize) < slots => {}
+                Some(LeafExport::Closure { tag, signature, .. })
+                    if tag != 0 && tag != u16::MAX && signature != 0 => {}
+                _ => return Err(invalid()),
             }
         }
-        Ok(Self { image, exports })
     }
+    Ok(())
 }
 
 /// Diagnostic snapshot for one exact tiered product. Concurrent installation

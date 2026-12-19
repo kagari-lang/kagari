@@ -29,7 +29,7 @@ pub struct Added {}
 impl Read for Added {
     fn read(self) -> i32 {
         val fresh = next(true);
-        fresh()
+        fresh() + 10
     }
 }
 

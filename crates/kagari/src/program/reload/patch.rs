@@ -1,7 +1,9 @@
 //! One SDK and Runtime predecessor for either kind of input.
 
 use super::{Baseline, PreparedUpdate, SharedProgram};
-use crate::{ArtifactInput, Engine, Error, Executable, Program, Result};
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use crate::RuntimeLimits;
+use crate::{ArtifactInput, Engine, Error, Executable, Program, Result, Runtime};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     patch::{Function, Part, Patch},
@@ -177,18 +179,63 @@ fn only_a_committed_binary_discards_replay_even_with_matching_source() -> Result
 fn a_new_receiver_and_the_retained_reader_share_their_generic_cell() -> Result<()> {
     let before = include_str!("../../../tests/fixtures/local-static-grant-before.kgr");
     let after = include_str!("../../../tests/fixtures/local-static-grant-after.kgr");
-    let engine = Engine::builder().build()?;
+    for (engine, jit) in [
+        (Engine::builder().build()?, false),
+        #[cfg(all(feature = "jit", not(target_family = "wasm")))]
+        (Engine::builder().with_jit().build()?, true),
+    ] {
+        let program = engine
+            .compile_incremental(before, &CancellationToken::default())?
+            .into_shared();
+        let run = program.bind::<(bool,), i32>("run")?;
+        let check = |actor: &mut Runtime, use_new, expected| -> Result<()> {
+            actor.start_backend_observation();
+            assert_eq!(actor.call(run, (use_new,))?, expected);
+            let seen = actor.take_backend_observation().unwrap();
+            assert_eq!(seen.jit > 0, jit, "{seen:?}");
+            assert_eq!(seen.interpreted > 0, !jit, "{seen:?}");
+            Ok(())
+        };
+        let mut actor = program.actor();
+        check(&mut actor, false, 1)?;
+        assert!(program.public_type("Added", &[]).is_err());
+        program.reload_source(after)?;
+        program.public_type("Added", &[]).unwrap();
+        // Only Added.read adds ten. Stale dispatch would also advance the cell.
+        check(&mut actor, true, 12)?;
+        check(&mut program.actor(), true, 11)?;
+        check(&mut actor, false, 3)?;
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+#[test]
+fn unchanged_native_caller_roots_its_alias_when_a_leaf_starts_collecting() -> Result<()> {
+    let before = include_str!("../../../tests/fixtures/patch-gc-before.kgr");
+    let after = include_str!("../../../tests/fixtures/patch-gc-after.kgr");
+    // The replacement leaf allocates 4096 arrays. Only run keeps the
+    // original array alive across those collections, through an unchanged relay.
+    let engine = Engine::builder()
+        .with_jit()
+        .with_runtime_limits(RuntimeLimits {
+            max_heap_bytes: 8192,
+            ..RuntimeLimits::default()
+        })
+        .build()?;
     let program = engine
         .compile_incremental(before, &CancellationToken::default())?
         .into_shared();
-    let run = program.bind::<(bool,), i32>("run")?;
+    let run = program.bind::<(i32,), i32>("run")?;
     let mut actor = program.actor();
-    assert_eq!(actor.call(run, (false,))?, 1);
-    assert!(program.public_type("Added", &[]).is_err());
+    let mut check = |expected| -> Result<()> {
+        actor.start_backend_observation();
+        assert_eq!(actor.call(run, (10,))?, expected);
+        let seen = actor.take_backend_observation().unwrap();
+        assert!(seen.jit > 0 && seen.interpreted == 0, "{seen:?}");
+        Ok(())
+    };
+    check(12)?;
     program.reload_source(after)?;
-    program.public_type("Added", &[]).unwrap();
-    assert_eq!(actor.call(run, (true,))?, 2);
-    assert_eq!(program.actor().call(run, (true,))?, 1);
-    assert_eq!(actor.call(run, (false,))?, 3);
-    Ok(())
+    check(4107)
 }

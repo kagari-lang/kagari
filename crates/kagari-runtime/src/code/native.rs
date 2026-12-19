@@ -7,7 +7,7 @@ mod patch_tests;
 
 use self::storage::BufferElements;
 #[cfg(test)]
-use super::CodeLease;
+use super::{CodeLease, machine::Addresses};
 use std::{iter, sync::Arc};
 
 use kagari_base::{
@@ -94,6 +94,7 @@ impl NativeDispatch {
         &mut self,
         base: Option<&Self>,
         units: &[Arc<CodeLease>],
+        mut addresses: Option<&mut Addresses>,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
         for i in base.map_or(0, |d| d.calls.len())..self.calls.len() {
@@ -104,7 +105,11 @@ impl NativeDispatch {
             for (target, owner) in &mut call.selected {
                 poll(cancel)?;
                 if let InterfaceTarget::Script(ClosureTarget::Exact(index)) = target {
-                    *owner = Some(Arc::clone(&units[index.index() as usize]));
+                    let unit = &units[index.index() as usize];
+                    if let Some(addresses) = &mut addresses {
+                        addresses.retain(unit, cancel)?;
+                    }
+                    *owner = Some(Arc::clone(unit));
                 }
             }
         }

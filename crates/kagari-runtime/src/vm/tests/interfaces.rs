@@ -444,7 +444,8 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
     let old_method = Arc::downgrade(before.image.code.select(method_body));
     let callable = vm.heap.root_slot(closure.root()).unwrap();
     // SAFETY: the typed root keeps the generated callable from bind alive.
-    let target = unsafe { vm.heap.generated_target(callable, before.image.image_id()) }.unwrap();
+    let (target, _) =
+        unsafe { vm.heap.generated_target(callable, before.image.image_id()) }.unwrap();
     let factory = before
         .image
         .body_index(before.image.resolve_named(&bind).unwrap())

@@ -78,10 +78,8 @@ impl Engine {
         product: VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Program, patch::Error> {
-        if self.jit.enabled() || self.jit.require_entry {
-            return Err(LinkError::Jit(JitPreparationError::UnsupportedEntry).into());
-        }
-        let linked = StagedProgram::incremental(product, self.linker.installed(), cancel)?;
+        let linked =
+            StagedProgram::incremental(product, self.linker.installed(), &self.jit, cancel)?;
         Ok(Program::new(linked, self.pages.clone()))
     }
 

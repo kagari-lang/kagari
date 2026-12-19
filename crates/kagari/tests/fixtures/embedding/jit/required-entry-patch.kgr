@@ -1,0 +1,19 @@
+use core::fmt::Display;
+
+pub fn step(value: i32, adjustment: i32) -> i32 {
+    if "{value}" == "" {
+        0
+    } else {
+        value - adjustment
+    }
+}
+
+fn main() -> i32 {
+    val values = [7];
+    val value = values[0];
+    if "{value}" == "" {
+        0
+    } else {
+        value
+    }
+}

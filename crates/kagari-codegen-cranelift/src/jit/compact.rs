@@ -92,12 +92,10 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                         (*pc, *target, route, Some(call.0.id))
                     })
                     .collect::<Vec<_>>();
-                // Expansions and calls reserved in the caller's bound
-                // require a current binding even with no spare capacity.
+                // Capacity admits a frame, not the compiled target. A
+                // rebound entry must also drop checked private edges.
                 let fallback = graph.fallback(i);
-                let general = fallback.is_some()
-                    || plan.installed
-                    || plan.reserved_children().next().is_some();
+                let general = fallback.is_some() || plan.installed || !plan.calls.is_empty();
                 maps.body = i as u32;
                 let current = lower::define_linked(
                     module,
@@ -157,8 +155,12 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let entries = entries
             .into_iter()
             .zip(bodies.iter().zip(plans))
-            .map(|(entry, (body, plan))| {
-                let (current, general) = entry?;
+            .enumerate()
+            .map(|(index, (entry, (body, plan)))| {
+                let Some((current, general)) = entry else {
+                    return Ok(None);
+                };
+                let assumptions = plan.assumptions(graph.assumptions(index), cancel)?;
                 let body = body.as_ref().expect("compiled body");
                 let export = plan
                     .core
@@ -186,7 +188,8 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                 });
                 // SAFETY: each bound includes that entry's adapter. Only
                 // active invocations may reach an unguarded expansion.
-                Some(unsafe {
+                // The graph and final routes cover the entire private core.
+                Ok(Some(unsafe {
                     let (function, stack, bytes) = resolve(current);
                     let entry = if let Some(general) = general {
                         let (base, bound, text) = resolve(general);
@@ -194,10 +197,12 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     } else {
                         JitEntry::new(function, stack, bytes)
                     };
-                    entry.with_linkage(local_roots, leaf)
-                })
+                    entry
+                        .with_linkage(local_roots, leaf)
+                        .with_assumptions(assumptions)
+                }))
             })
-            .collect();
+            .collect::<Result<Vec<_>, BackendCompileError>>()?;
         check_cancel(cancel)?;
         let functions = maps.resolve(|id| module.get_finalized_function(id).addr());
         #[cfg(feature = "jit-call-controls")]

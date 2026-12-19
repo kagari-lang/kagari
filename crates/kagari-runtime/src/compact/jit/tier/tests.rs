@@ -154,7 +154,7 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
     tier.refresh(&mut actor);
     let first = actor.as_ref().unwrap();
     let epoch = first.cutoff;
-    let old = Arc::downgrade(first.exports.as_ref().unwrap());
+    let old = Arc::downgrade(first.snapshot.exports.as_ref().unwrap());
     assert!(tier.image(1, epoch).is_some());
     tier.refresh(&mut actor);
     assert_eq!(tier.capture_count(), 1);
@@ -175,10 +175,10 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
     assert!(old.upgrade().is_none());
     let now = actor.as_ref().unwrap().cutoff;
     assert!(tier.image(2, now).is_some());
-    assert!(tier.image(1, now).unwrap().entry(2).is_none());
+    assert!(tier.image(1, now).unwrap().image.entry(2).is_none());
     assert!(Arc::ptr_eq(
-        actor.as_ref().unwrap().exports.as_ref().unwrap(),
-        racing.as_ref().unwrap().exports.as_ref().unwrap()
+        actor.as_ref().unwrap().snapshot.exports.as_ref().unwrap(),
+        racing.as_ref().unwrap().snapshot.exports.as_ref().unwrap()
     ));
     assert_eq!(tier.stats().entries, 2);
     assert_eq!(backend.0.load(Ordering::Relaxed), 3);
@@ -186,6 +186,8 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
     assert!(owners[0].upgrade().is_none());
     assert!(owners[1..].iter().all(|weak| weak.upgrade().is_some()));
     drop(tier);
+    assert!(owners[1..].iter().all(|weak| weak.upgrade().is_some()));
+    drop((actor, racing));
     assert!(owners.iter().all(|weak| weak.upgrade().is_none()));
 }
 
@@ -215,10 +217,10 @@ fn last_worker_generation_preserves_visibility_across_destinations() {
     let idle = idle.unwrap();
     assert_eq!(idle.observed, u64::MAX);
     assert_eq!(idle.cutoff, 0);
-    assert!(idle.exports.is_none());
+    assert!(idle.snapshot.exports.is_none());
     tier.refresh(&mut actor);
     let cutoff = actor.as_ref().unwrap().cutoff;
-    let exports = Arc::downgrade(actor.as_ref().unwrap().exports.as_ref().unwrap());
+    let exports = Arc::downgrade(actor.as_ref().unwrap().snapshot.exports.as_ref().unwrap());
     assert_eq!(cutoff, u64::MAX);
     assert!(tier.image(0, cutoff).is_some());
 
@@ -229,7 +231,7 @@ fn last_worker_generation_preserves_visibility_across_destinations() {
     assert_eq!(after, cutoff);
     assert!(Arc::ptr_eq(
         &exports.upgrade().unwrap(),
-        &retained.exports.unwrap()
+        retained.snapshot.exports.as_ref().unwrap()
     ));
     assert_eq!(tier.capture_count(), 2);
     assert!(tier.image(0, after).is_some());
@@ -326,14 +328,23 @@ fn variable_sized_switches_and_native_ssa_share_the_compilation_budget() {
     assert_eq!(charge(&body, WORK_LIMIT + 14), Some(0));
 }
 
+impl Tiered {
+    fn limit(&mut self, change: impl FnOnce(&mut State)) {
+        let mut head = self.cursor.current.lock().unwrap();
+        *head = Weak::new();
+        change(Arc::get_mut(&mut self.state).unwrap());
+        *head = Arc::downgrade(&self.state);
+    }
+}
+
 #[test]
-fn text_exhaustion_retires_waiting_inputs_and_preserves_published_entries() {
+fn text_exhaustion_blocks_work_until_retirement_frees_the_allocation() {
     const BATCHES: usize = 257;
     let (queue, receiver) = Queue::channel(2);
     let published = queue.published.clone();
     let bodies = (0..BATCHES + 2).map(|_| Some(empty())).collect();
     let mut tier = Tiered::new(queue, bodies);
-    Arc::get_mut(&mut tier.state).unwrap().text_limit = 4 * BATCHES;
+    tier.limit(|state| state.text_limit = 4 * BATCHES);
     let backend = UnitCompiler(AtomicUsize::new(1), Mutex::default());
     let request = |index| {
         for _ in 0..COLD {
@@ -349,8 +360,20 @@ fn text_exhaustion_retires_waiting_inputs_and_preserves_published_entries() {
     }
     receiver.try_recv().unwrap().run(&backend, &published);
     request(BATCHES + 1);
-    assert!(receiver.try_recv().is_err());
-    assert!(tier.state.inputs.lock().unwrap().remaining.is_empty());
+    receiver.try_recv().unwrap().run(&backend, &published);
+    assert_eq!(backend.0.load(Ordering::Relaxed), BATCHES + 1);
+    // A full directory stops work without touching every cold input.
+    let snapshot = tier.state.read();
+    assert!(
+        snapshot
+            .body(BATCHES as u32)
+            .unwrap()
+            .input
+            .lock()
+            .unwrap()
+            .is_some()
+    );
+    drop(snapshot);
     let stats = tier.stats();
     assert_eq!((stats.batches, stats.entries), (BATCHES, BATCHES));
     assert_eq!(stats.code_bytes, 4 * BATCHES);
@@ -361,6 +384,67 @@ fn text_exhaustion_retires_waiting_inputs_and_preserves_published_entries() {
     assert!(tier.image(0, cutoff).is_some());
     assert!(tier.image(BATCHES - 1, cutoff).is_some());
     assert!(tier.image(BATCHES, cutoff).is_none());
+
+    let cancel = CancellationToken::default();
+    let changes = Changes::prepare(BATCHES + 2, vec![0], vec![], 0, None, &cancel).unwrap();
+    let mut next = Tiered::build(tier.queue.clone(), Some(&tier), changes, &cancel).unwrap();
+    let mut commit = next.stage(&tier, &cancel).unwrap().unwrap();
+    commit.switch();
+    commit.finish();
+    next.limit(|state| state.text_limit = 4 * BATCHES);
+    let attempt = || {
+        for _ in 0..COLD {
+            next.sample(BATCHES);
+        }
+        receiver.try_recv().unwrap().run(&backend, &published);
+        next.image(BATCHES, next.epoch()).is_some()
+    };
+    assert!(next.image(0, next.epoch()).is_none());
+    assert!(tier.image(0, cutoff).is_some());
+    assert!(!attempt());
+    let escaped = tier.state.read().body(0).unwrap().clone();
+    drop(tier);
+    assert!(!attempt());
+    assert!(escaped.general(cutoff).is_some());
+    drop(escaped);
+    assert!(attempt());
+}
+
+#[test]
+fn first_request_after_replacement_compiles_only_the_escaped_definition() {
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let tier = Tiered::new(queue, vec![Some(empty())]);
+    let escaped = tier.state.read().body(0).unwrap().clone();
+    let cancel = CancellationToken::default();
+    let changes = Changes::prepare(1, vec![0], vec![Some(empty())], 1, None, &cancel).unwrap();
+    let next = Tiered::build(tier.queue.clone(), Some(&tier), changes, &cancel).unwrap();
+    let mut commit = next.stage(&tier, &cancel).unwrap().unwrap();
+    commit.switch();
+    commit.finish();
+    drop(tier);
+    let cold = next.capture(next.epoch());
+    let compiler = UnitCompiler(AtomicUsize::new(1), Mutex::default());
+    for _ in 0..COLD {
+        next.sample_body(&escaped, true);
+    }
+    receiver.try_recv().unwrap().run(&compiler, &clock);
+    assert!(escaped.general(cold.cutoff).is_none());
+    let current = next.capture(next.epoch());
+    assert!(escaped.general(current.cutoff).is_some());
+    assert!(next.image(0, current.cutoff).is_none());
+    let owner = compiler.1.lock().unwrap()[0].clone();
+    assert!(owner.upgrade().is_some());
+    drop(escaped);
+    assert!(owner.upgrade().is_none());
+    assert_eq!(next.cursor.live.text.load(Ordering::Relaxed), 0);
+    for _ in 0..COLD {
+        next.sample(0);
+    }
+    receiver.try_recv().unwrap().run(&compiler, &clock);
+    assert!(next.image(0, next.epoch()).is_some());
+    assert_eq!(next.stats().entries, 1);
+    assert_eq!(next.stats().code_bytes, 4);
 }
 
 #[test]
@@ -375,14 +459,14 @@ fn missing_page_can_exceed_the_budget_without_disqualifying_a_smaller_job() {
         receiver
             .try_recv()
             .unwrap()
-            .run(&backend, &tier.queue.published);
+            .run(&backend, &tier.queue.as_ref().unwrap().published);
         tier.stats()
     };
     let first = run(&tier, 0);
     let second = run(&tier, 1);
     // Room for one more identical unit in the first page only.
     let limit = second.table_bytes + (second.table_bytes - first.table_bytes);
-    Arc::get_mut(&mut tier.state).unwrap().table_limit = limit;
+    tier.limit(|state| state.table_limit = limit);
     let failed = run(&tier, 128);
     assert!(failed.first_error.unwrap().contains("table budget"));
     assert_eq!(failed.table_bytes, second.table_bytes);
@@ -414,7 +498,7 @@ fn queued_activity_breaks_ties_without_starving_earlier_arrivals() {
     sample(QUEUE, COLD);
     assert!(receiver.try_recv().is_err());
     let backend = UnitCompiler(AtomicUsize::new(1), Mutex::default());
-    let clock = &tier.queue.published;
+    let clock = &tier.queue.as_ref().unwrap().published;
     let mut jobs = ready.into_iter().map(|(_, job)| job);
     jobs.next().unwrap().run(&backend, clock);
     assert!(tier.image(QUEUE - 1, 1).is_some());

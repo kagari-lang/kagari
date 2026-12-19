@@ -1,20 +1,25 @@
 //! Keep real Cranelift output suspended across publication. The channels
 //! control ordering independently of compiler speed and machine load.
-use super::{AFTER, BEFORE, URI, compile, counted_entries, opcode_pc, scratch_for};
+use super::{AFTER, BEFORE, URI, compile, counted_entries, function_ref, opcode_pc, scratch_for};
 #[cfg(feature = "stdlib")]
 use super::{effect_calls::unused_host_engine, release_lowering};
 #[cfg(feature = "stdlib")]
 use kagari::engine::source::{prepare, standard};
 use kagari::engine::{core_engine, with_tiered_jit};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{verify::VerifiedCompactProgram, word::Opcode};
+use kagari_bytecode::{
+    patch::{Directory, Function, Part, Patch},
+    verify::VerifiedCompactProgram,
+    word::Opcode,
+};
 use kagari_codegen::compact::CompactJitCompiler;
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_exec::jit::{JitBody, JitImage};
 use kagari_runtime::{
     compact::{
-        ArrayRoot, Program,
+        ArrayRoot, LinkError, Program, Runtime,
         jit::{JitPreparation, JitPreparationError},
+        patch::Error as PatchError,
     },
     error::RuntimeErrorKind,
 };
@@ -23,6 +28,7 @@ use kagari_source::source::SourceFile;
 #[cfg(feature = "stdlib")]
 use kagari_stdlib::io;
 use std::{
+    collections::HashSet,
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver, Sender},
@@ -428,12 +434,68 @@ fn late_closure_publication_preserves_capture_banks_aliases_and_trap_origin() {
 fn required_entry_is_already_installed_before_the_first_call() {
     let cancel = CancellationToken::default();
     let engine = with_tiered_jit(core_engine(&cancel).unwrap().require_jit_entry()).unwrap();
-    let program = engine.link(compile(URI, BEFORE, &cancel), &cancel).unwrap();
+    let program = engine
+        .link_incremental(compile(URI, BEFORE, &cancel), &cancel)
+        .unwrap();
     assert!(program.native_code_bytes() > 0);
     assert!(program.tiered_stats().is_none());
+    let program = program.into_shared();
+    let step = program.bind::<(i32, i32), i32>("step").unwrap();
     let mut actor = program.runtime(Default::default());
-    assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
-    assert!(actor.jit_entries() > 0);
+    let check_entry = |actor: &mut Runtime| {
+        actor.start_backend_observation();
+        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+        let seen = actor.take_backend_observation().unwrap();
+        assert!(seen.jit > 0 && seen.interpreted == 0, "{seen:?}");
+    };
+    check_entry(&mut actor);
+    assert_eq!(actor.call(step, (7, 2)).unwrap(), 9);
+
+    // Both replacements need interpretation. Only main requires a native entry.
+    let changed = compile(
+        URI,
+        include_str!("../fixtures/embedding/jit/required-entry-patch.kgr"),
+        &cancel,
+    );
+    let replace = |name| {
+        opcode_pc(&changed, name, Opcode::FormatBuiltin);
+        let mut body = changed
+            .function(function_ref(&changed, name))
+            .unwrap()
+            .clone();
+        body.debug = Default::default();
+        let owner = body.identity.module().clone();
+        let mut part = Part::new(owner.clone());
+        let product = changed.program();
+        part.module.constants = product.modules[product.root.index()].constants.clone();
+        let patch = Patch {
+            modules: vec![part],
+            functions: vec![Function::Replace(body)],
+            ..Default::default()
+        };
+        let base = program.patch_base();
+        let bytes = patch
+            .encode(base.directory().unwrap().predecessor(), &cancel)
+            .unwrap();
+        base.prepare_bytes(&bytes, &HashSet::from([owner]), &cancel)
+    };
+    program.publish(replace("step").unwrap()).unwrap();
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(step, (7, 2)).unwrap(), 5);
+    assert_eq!(actor.jit_entries(), before);
+    check_entry(&mut actor);
+    let Err(error) = replace("main") else {
+        panic!("an interpreted replacement for the required entry was accepted")
+    };
+    assert!(
+        matches!(
+            error,
+            PatchError::Link(LinkError::Jit(JitPreparationError::UnsupportedEntry))
+        ),
+        "{error:?}"
+    );
+    check_entry(&mut actor);
+    assert_eq!(actor.call(step, (7, 2)).unwrap(), 5);
 }
 
 #[test]
@@ -448,7 +510,7 @@ fn retained_loop_rebinds_only_ordinary_edges_and_retires_their_proofs() {
     let program = core_engine(&cancel)
         .unwrap()
         .with_jit(backend)
-        .link(compile(FILE, OLD, &cancel), &cancel)
+        .link_incremental(compile(FILE, OLD, &cancel), &cancel)
         .unwrap()
         .into_shared();
     receive.recv_timeout(WAIT).unwrap();
@@ -460,8 +522,31 @@ fn retained_loop_rebinds_only_ordinary_edges_and_retires_their_proofs() {
     let install = |source| {
         release.send(true).unwrap();
         let next = compile(FILE, source, &cancel);
-        let update = program
-            .prepare_update(next.program().clone(), &cancel)
+        let mut helper = next
+            .function(function_ref(&next, "helper"))
+            .unwrap()
+            .clone();
+        helper.debug = Default::default();
+        let owner = helper.identity.module().clone();
+        let mut part = Part::new(owner.clone());
+        let module = &next.program().modules[next.program().root.index()];
+        part.module.constants = module.constants.clone();
+        part.cell_refs = module
+            .statics
+            .iter()
+            .map(|cell| Directory::cell_key(&cell.contract.declaration, &cell.arguments).unwrap())
+            .collect();
+        let patch = Patch {
+            modules: vec![part],
+            functions: vec![Function::Replace(helper)],
+            ..Patch::default()
+        };
+        let base = program.patch_base();
+        let bytes = patch
+            .encode(base.directory().unwrap().predecessor(), &cancel)
+            .unwrap();
+        let update = base
+            .prepare_bytes(&bytes, &HashSet::from([owner]), &cancel)
             .unwrap();
         receive.recv_timeout(WAIT).unwrap();
         program.publish(update).unwrap();
@@ -486,7 +571,15 @@ fn retained_loop_rebinds_only_ordinary_edges_and_retires_their_proofs() {
     release.send(true).unwrap();
     // With physical accounting enabled, four surviving calls cannot
     // look like the two public entries of the expanded loop.
-    until(|| run() == 2);
+    // The unchanged invoke may also lose a guarded private call to
+    // the saved loop. Let its independent recompilation finish in either order.
+    until(|| {
+        let entries = run();
+        if receive.try_recv().is_ok() {
+            release.send(true).unwrap();
+        }
+        entries == 2
+    });
     let failure = actor.call(invoke, (1, i32::MAX - 1)).unwrap_err();
     assert_eq!(failure.kind(), RuntimeErrorKind::ScriptTrap);
     let site = failure.location().unwrap();
@@ -563,4 +656,79 @@ fn unrelated_publication_preserves_interpreter_frame_admission() {
     let mut actor = program.runtime(Default::default());
     assert_eq!(actor.call(direct, (41,)).unwrap(), 42);
     assert_eq!(actor.jit_entries(), 1);
+}
+
+#[test]
+fn patch_and_compilation_publish_in_either_order_without_losing_a_neighbor() {
+    const INITIAL: &str = include_str!("../fixtures/compact-jit-patch.kgr");
+    let cancel = CancellationToken::default();
+    let changed = compile(URI, &INITIAL.replace("    9", "    40"), &cancel);
+    let mut damage = changed
+        .function(function_ref(&changed, "damage"))
+        .unwrap()
+        .clone();
+    damage.debug = Default::default();
+    let owner = damage.identity.module().clone();
+    let patch = Patch {
+        modules: vec![Part::new(owner.clone())],
+        functions: vec![Function::Replace(damage)],
+        ..Default::default()
+    };
+    for batch_first in [true, false] {
+        let (backend, receive, release) = gated_backend();
+        let program = core_engine(&cancel)
+            .unwrap()
+            .with_tiered_jit(backend)
+            .unwrap()
+            .link_incremental(compile(URI, INITIAL, &cancel), &cancel)
+            .unwrap()
+            .into_shared();
+        let tick = program.bind::<(), i32>("tick").unwrap();
+        let heal = program.bind::<(), i32>("heal").unwrap();
+        let mut actor = program.runtime(Default::default());
+        let base = program.patch_base();
+        let bytes = patch
+            .encode(base.directory().unwrap().predecessor(), &cancel)
+            .unwrap();
+        let update = base
+            .prepare_bytes(&bytes, &HashSet::from([owner.clone()]), &cancel)
+            .unwrap();
+        for _ in 0..80 {
+            assert_eq!(actor.call(heal, ()).unwrap(), 17);
+        }
+        receive.recv_timeout(WAIT).unwrap();
+        release.send(true).unwrap();
+        until(|| program.tiered_stats().unwrap().entries == 1);
+        for _ in 0..80 {
+            assert_eq!(actor.call(tick, ()).unwrap(), 11);
+        }
+        receive.recv_timeout(WAIT).unwrap();
+        if batch_first {
+            release.send(true).unwrap();
+            until(|| program.tiered_stats().unwrap().entries == 4);
+            let before = actor.jit_entries();
+            assert_eq!(actor.call(tick, ()).unwrap(), 11);
+            assert!(actor.jit_entries() > before);
+        }
+        program.publish(update).unwrap();
+        if !batch_first {
+            release.send(true).unwrap();
+        }
+        assert_eq!(program.tiered_stats().unwrap().entries, 1);
+        let before = actor.jit_entries();
+        assert_eq!(actor.call(heal, ()).unwrap(), 17);
+        assert_eq!(actor.jit_entries(), before + 1);
+        // Restore sampling after either losing an installed shortcut or
+        // discarding the in-flight result. All intervening calls see 42.
+        until(|| {
+            assert_eq!(actor.call(tick, ()).unwrap(), 42);
+            receive.try_recv().is_ok()
+        });
+        release.send(true).unwrap();
+        until(|| program.tiered_stats().unwrap().entries > 1);
+        let before = actor.jit_entries();
+        assert_eq!(actor.call(tick, ()).unwrap(), 42);
+        assert!(actor.jit_entries() > before);
+        assert!(program.tiered_stats().unwrap().first_error.is_none());
+    }
 }

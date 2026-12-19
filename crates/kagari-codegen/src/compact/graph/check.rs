@@ -239,9 +239,12 @@ pub(super) fn verify(
         || body.overflow != source.overflow
         || body.group_result != source.group_result
         || body.export_leaf != source.export_leaf
+        || body.ssa.origin != source.ssa.origin
         || body.ssa.local_roots != source.ssa.local_roots
     {
-        return Err(invalid("SSA edit changed ingress or original root map"));
+        return Err(invalid(
+            "SSA edit changed ingress, origin or original root map",
+        ));
     }
     if body.ssa.applications != source.ssa.applications {
         return Err(invalid("SSA edit changed original component declarations"));

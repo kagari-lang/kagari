@@ -1,0 +1,22 @@
+use core::cmp::PartialOrd;
+
+pub fn run(seed: i32) -> i32 {
+    val saved = [seed];
+    val alias = saved;
+    val delta = relay();
+    alias[0] += delta;
+    saved[0]
+}
+
+fn relay() -> i32 {
+    leaf() + 1
+}
+
+fn leaf() -> i32 {
+    var i = 0;
+    while i < 4096 {
+        val garbage = [i];
+        i = garbage[0] + 1;
+    }
+    i
+}

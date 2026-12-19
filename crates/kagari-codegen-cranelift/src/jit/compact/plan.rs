@@ -4,6 +4,7 @@ use super::{
     check_cancel,
     column::Tables,
 };
+use crate::internal_error;
 use cranelift_codegen::ir::Endianness;
 use cranelift_module::Module;
 use kagari_base::cancellation::CancellationToken;
@@ -16,6 +17,7 @@ use kagari_codegen::{
     diagnostic::BackendCompileError,
 };
 use kagari_exec::jit::{DirectCall, ScalarTerminator};
+use std::collections::BTreeSet;
 
 pub(super) struct Call(pub(super) Target, pub(super) Admission);
 
@@ -62,6 +64,25 @@ impl Plan {
         self.calls.iter().filter_map(|&((_, child), ref route)| {
             matches!(route, Call(_, Admission::Reserved)).then_some(child)
         })
+    }
+
+    /// Both the public adapter and the exported leaf use this same core.
+    /// A private edge imports the linked child's stack, root and effect
+    /// decisions. Its evidence stays in this image even after rebinding.
+    pub(super) fn assumptions(
+        &self,
+        absorbed: impl Iterator<Item = usize>,
+        cancel: &CancellationToken,
+    ) -> Result<Box<[u32]>, BackendCompileError> {
+        let mut inputs = BTreeSet::new();
+        for target in absorbed.chain(self.calls.iter().map(|&((_, child), _)| child)) {
+            check_cancel(cancel)?;
+            inputs.insert(
+                u32::try_from(target)
+                    .map_err(|_| internal_error("JIT dependency exceeds body index range"))?,
+            );
+        }
+        Ok(inputs.into_iter().collect())
     }
 }
 

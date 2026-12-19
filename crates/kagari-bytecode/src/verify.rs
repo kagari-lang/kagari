@@ -29,7 +29,7 @@ use self::{
 use crate::{
     catalog,
     patch::{Operands, Reference},
-    program::contract::{BodyRole, Call, Layout, Native, Row, Shape, Static, Table},
+    program::contract::{Call, Layout, Native, Row, Shape, Static, Table},
     program::sections::CheckedSections,
     program::{CompactFunction, CompactProgram, CompactVTable, ModuleRef, Origin, SwitchTable},
     word::{DecodedInstruction, MAX_FUNCTION_WORDS, decode_at},
@@ -39,7 +39,6 @@ use kagari_exec::{
     abi::representation::SlotType,
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout, logical::Applications, storage::PackedEnums},
-    roots::LocalRoots,
 };
 use kagari_types::ty::Ty;
 use std::{
@@ -415,23 +414,16 @@ pub(crate) fn decode_body(
     Ok(decoded)
 }
 
-#[derive(Debug)]
-pub(crate) struct CheckedBodies {
-    pub(crate) parts: VerifiedCompactParts,
-    pub(crate) local_roots: Vec<Option<Arc<LocalRoots>>>,
-}
-
 /// Verify only the supplied bodies against the resolved P3 operand directory.
-/// The directory is incomplete by design. Only linker parts may escape here,
-/// never a seal for an independently executable program.
+/// The directory is incomplete. Keep the result private to patch preparation
+/// so an independently executable program cannot be obtained from it.
 pub(crate) fn verify_patch(
     program: CompactProgram,
     references: &[Reference],
     facts: &Operands,
     decoded: Vec<Vec<DecodedInstruction>>,
-    has_buffer: bool,
     cancel: &CancellationToken,
-) -> Result<CheckedBodies, VerifyError> {
+) -> Result<VerifiedCompactProgram, VerifyError> {
     let catalog = catalog::verify_product(&program, Some((references, facts)), cancel)?;
     Rule::Word.require(
         decoded.len() == program.functions.len(),
@@ -439,29 +431,7 @@ pub(crate) fn verify_patch(
     )?;
     let admission = Admission::collect(catalog, Some(decoded), cancel)?;
     Rule::Type.require(admission.sections.reload, "patch evidence")?;
-    let verified = VerifiedCompactProgram::assemble(program, admission, cancel)?;
-    let mut local_roots = allocate(verified.body_count(), "patch root maps")?;
-    let (parts, ()) = verified
-        .prepare_for_link(
-            has_buffer,
-            &HashMap::new(),
-            false,
-            &HashSet::new(),
-            cancel,
-            |input| {
-                for (index, body) in input.program().functions.iter().enumerate() {
-                    cancel.check()?;
-                    local_roots.push(if body.role == BodyRole::Resume {
-                        None
-                    } else {
-                        input.local_roots(FunctionRef::new(index), cancel)?
-                    });
-                }
-                Ok::<_, Cancelled>(())
-            },
-        )
-        .map_err(|_| VerifyError::Cancelled)?;
-    Ok(CheckedBodies { parts, local_roots })
+    VerifiedCompactProgram::assemble(program, admission, cancel)
 }
 
 impl VerifiedCompactProgram {
@@ -594,11 +564,6 @@ impl VerifiedCompactProgram {
         self.native_inputs
             .get(&id)
             .map_or(&self.flow[id.index()], |input| &input.flow)
-    }
-
-    /// Whether native callback liveness can differ from the canonical map.
-    pub fn has_native_placement(&self, id: FunctionRef) -> bool {
-        self.groups.contains_key(&id)
     }
 
     pub(crate) fn groups(&self, id: FunctionRef) -> Option<&groups::Groups> {

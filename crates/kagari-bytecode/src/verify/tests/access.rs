@@ -96,7 +96,6 @@ fn direct_call_checks_dependency_visibility_and_sync_body_kind() {
             &references,
             facts,
             vec![code.clone()],
-            false,
             &cancel,
         )
     };
@@ -109,7 +108,7 @@ fn direct_call_checks_dependency_visibility_and_sync_body_kind() {
         })
     );
     facts.imports_by_owner[0] = Arc::new(HashSet::from([patch.modules[1].identity.clone()]));
-    assert_eq!(admit(&facts).unwrap().parts.decoded, [code]);
+    assert_eq!(admit(&facts).unwrap().into_parts().decoded, [code]);
 }
 
 #[test]

@@ -1,12 +1,17 @@
 //! Admission of a trusted image and its binding assumptions.
 
+use std::sync::Arc;
+
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_exec::{jit::JitImage, native_bundle::UpdateMode};
 use thiserror::Error;
 
+use crate::compact::jit::tier::Batch;
+
 use super::{
-    Bindings, LinkError, StagedProgram, compiled::CodePreparation, host::HostInstallation, poll,
+    Bindings, CompiledCode, LinkError, StagedProgram, compiled::CodePreparation,
+    host::HostInstallation, poll,
 };
 
 /// A trusted AOT image could not be admitted onto its verified product.
@@ -25,12 +30,27 @@ pub enum AotAdmissionError {
 
 #[derive(Debug)]
 pub(crate) struct AotMount {
-    pub(super) image: JitImage,
+    pub(super) batch: Arc<Batch>,
     pub(super) updates: UpdateMode,
     pub(super) require_entry: bool,
 }
 
 impl StagedProgram {
+    /// Check policy before acquiring or decoding a bytecode candidate. A
+    /// reloadable mount keeps its general entries on the exact old bodies.
+    pub(super) fn update_code(&self) -> Result<CodePreparation<'_>, LinkError> {
+        match self.image.code.compiled() {
+            CompiledCode::Aot(Some(mount)) if mount.updates == UpdateMode::Static => {
+                Err(LinkError::StaticAotUpdate)
+            }
+            CompiledCode::Aot(Some(mount)) if mount.require_entry => {
+                Err(LinkError::RequiredAotUpdate)
+            }
+            CompiledCode::Aot(_) => Ok(CodePreparation::Aot(None)),
+            _ => Ok(CodePreparation::Jit(&self.reload.jit)),
+        }
+    }
+
     pub(crate) fn link_aot(
         product: VerifiedCompactProgram,
         image: JitImage,
@@ -51,7 +71,7 @@ impl StagedProgram {
             HostInstallation::new(bindings.host),
             bindings.native,
             CodePreparation::Aot(Some(AotMount {
-                image,
+                batch: Batch::mounted(image),
                 updates,
                 require_entry,
             })),
@@ -62,8 +82,9 @@ impl StagedProgram {
             && image
                 .entry()
                 .and_then(|slot| image.body_index(slot))
-                .filter(|index| image.code.body(*index).is_some_and(|body| !body.is_async))
-                .and_then(|index| image.code.compiled().entry(index, u64::MAX))
+                .and_then(|index| image.code.body(index))
+                .filter(|body| !body.is_async)
+                .and_then(|body| body.machine.get())
                 .is_none()
         {
             return Err(AotAdmissionError::WrongEntry);

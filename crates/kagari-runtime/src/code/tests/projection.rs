@@ -1,5 +1,5 @@
 //! Exercise native placement and fallback with a backend declining
-//! every entry. Tests can arm the release hook during image retirement.
+//! every entry. Observe when the uninstalled image releases its owner.
 use crate::{
     code::{Bindings, LinkError, StagedProgram},
     compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
@@ -25,9 +25,7 @@ impl NativeCodeOwner for ReleaseHook {}
 
 impl Drop for ReleaseHook {
     fn drop(&mut self) {
-        if self.0.swap(false, Ordering::SeqCst) {
-            panic!("retiring first closure image");
-        }
+        self.0.store(true, Ordering::SeqCst);
     }
 }
 

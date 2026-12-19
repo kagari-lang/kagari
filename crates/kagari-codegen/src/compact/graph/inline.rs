@@ -309,6 +309,7 @@ impl Expander<'_> {
                                 && pc < JitTrap::PC_LIMIT
                                 && !tried.contains(&pc)
                                 && let Some(call) = select(&body, op, self.budget)?
+                                && self.input.get(call.target).is_some_and(Option::is_some)
                             {
                                 tried.insert(pc);
                                 queue.push_back(call);
@@ -490,7 +491,6 @@ impl Graph<'_> {
             };
             match pass.transform() {
                 Ok(Some((body, facts))) => {
-                    self.requires_current[index] = !body.ssa.working.scopes.is_empty();
                     self.bodies[index] = Some(body);
                     self.facts[index] = Some(facts);
                 }

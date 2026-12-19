@@ -25,7 +25,7 @@ use kagari_exec::{
         Home::{Root, Scalar},
         JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity, JitEntryFn,
         JitInstruction::{Constant, Copy, CopyRoot, Effect, Hash, Numeric, StageRoot, StaticRoot},
-        JitSlot, JitTrap, JitVmCtx, Join, JumpKind, NativeSsa, PollSite,
+        JitLeafBinding, JitSlot, JitTrap, JitVmCtx, Join, JumpKind, NativeSsa, PollSite,
         ScalarCondition::{LessI32, Truthy},
         ScalarOperand::{Immediate, Slot},
         ScalarSnapshot,
@@ -55,6 +55,22 @@ const UNWRITTEN: u64 = 0xfeed_face_feed_face;
 
 fn counted_private(entries: u64) -> u64 {
     if COUNT_PRIVATE_ENTRIES { entries } else { 0 }
+}
+
+// Pin the four independent arrays of the native ABI. The tests select
+// their own digits independently of the compiler's slot decomposition.
+fn sparse_directory(
+    page: &[JitLeafBinding; 64],
+    digits: [usize; 4],
+) -> [Box<[*const c_void; 128]>; 4] {
+    let mut levels = array::from_fn(|_| Box::new([ptr::null::<c_void>(); 128]));
+    levels[0][..96].fill(page.as_ptr().cast());
+    let mut child = page.as_ptr().cast();
+    for (level, index) in levels.iter_mut().zip(digits).rev() {
+        level[index] = child;
+        child = level.as_ptr().cast();
+    }
+    levels
 }
 
 fn scalars(homes: &[u16]) -> NativeSsa {

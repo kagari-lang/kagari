@@ -754,8 +754,9 @@ impl<'a> BodyLowering<'a> {
         let working = &self.flow.body.ssa.working;
         if let Some(scope) = working.scope(pc) {
             let caller = working.physical(pc);
-            let raw = JitTrapOrigin::encode(scope.target, caller)
-                .ok_or_else(|| internal_error("invalid inlined trap origin"))?;
+            let raw =
+                JitTrapOrigin::encode(JitBody::runtime_origin(self.bodies, scope.target), caller)
+                    .ok_or_else(|| internal_error("invalid inlined trap origin"))?;
             let origin = self.builder.ins().iconst(types::I64, raw as i64);
             self.terminal_failure(caller, status, origin)?;
         } else {
@@ -847,15 +848,18 @@ impl<'a> BodyLowering<'a> {
         self.publish_roots(working.physical(pc))?;
         self.prepare_outgoing()?;
         let (site, mut encoded) = site
-            .in_frame(working)
+            .in_frame(working, self.bodies)
             .ok_or_else(|| internal_error("invalid inlined poll origin"))?;
         let mut nested = None;
         if self.root_base.is_none() {
             encoded |= PollSite::UNFRAMED;
             if let Some(scope) = working.scope(pc) {
                 nested = Some(
-                    JitTrapOrigin::encode(scope.target, working.physical(pc))
-                        .ok_or_else(|| internal_error("invalid terminal poll origin"))?,
+                    JitTrapOrigin::encode(
+                        JitBody::runtime_origin(self.bodies, scope.target),
+                        working.physical(pc),
+                    )
+                    .ok_or_else(|| internal_error("invalid terminal poll origin"))?,
                 );
             }
         }

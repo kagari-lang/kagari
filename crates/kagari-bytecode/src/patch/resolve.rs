@@ -3,7 +3,7 @@
 
 use super::{
     Authority, Directory, Error, Extension, Function, Operands, Patch, Reference, VerifiedPatch,
-    codec,
+    VerifiedPatchBodies, codec,
     directory::{CAPACITY, Records},
     grants, scope, tables,
 };
@@ -275,12 +275,11 @@ impl Directory {
                     .collect(),
             }),
         };
-        let verify::CheckedBodies { parts, local_roots } = verify::verify_patch(
+        let verified = verify::verify_patch(
             program,
             &functions.references,
             &facts,
             functions.decoded,
-            has_buffer,
             cancel,
         )
         .map_err(|mut error| {
@@ -293,20 +292,22 @@ impl Directory {
             error
         })?;
         records.capture(
-            &parts.program,
+            verified.program(),
             &functions.references,
             &facts,
             Some(&self.installed),
             cancel,
         )?;
-        let source_text = parts
-            .program
+        let source_text = verified
+            .program()
             .source_manifest
             .as_ref()
             .and(patch.source_text);
         Ok(VerifiedPatch {
-            local_roots,
-            parts,
+            bodies: VerifiedPatchBodies {
+                verified,
+                has_buffer,
+            },
             slots: functions.slots,
             extension: Extension {
                 base: self.predecessor,

@@ -1,6 +1,9 @@
 use std::{cell::Cell, sync::Arc};
 
-use kagari_exec::ids::FunctionRef;
+use kagari_exec::{
+    ids::FunctionRef,
+    jit::{JitBanks, JitClosureRow},
+};
 use rustc_hash::FxHashMap;
 
 use crate::code::{BodyIndex, CodeLease};
@@ -74,11 +77,16 @@ struct Binding {
 #[derive(Default)]
 pub(super) struct CallableTable {
     untagged: FxHashMap<GcSlot, Generated>,
-    index: Vec<u16>,
+    index: Vec<JitClosureRow>,
     shared: Vec<Binding>,
 }
 
 impl GcHeap {
+    pub(crate) fn project_callables(&self, banks: &mut JitBanks) {
+        banks.closure_rows = self.callables.index.as_ptr();
+        banks.closure_row_count = self.callables.index.len();
+    }
+
     /// Read only the target of an active-image generated callable.
     /// Callers still need an exact signature proof for the selected body.
     ///
@@ -88,10 +96,10 @@ impl GcHeap {
         &self,
         receiver: GcSlot,
         image: u64,
-    ) -> Option<BodyIndex> {
+    ) -> Option<(BodyIndex, &Arc<CodeLease>)> {
         // SAFETY: the caller keeps the receiver rooted until publication.
         let entry = unsafe { self.callables.lookup(receiver) }?;
-        (entry.lease.image_id() == image).then_some(entry.body)
+        (entry.lease.image_id() == image).then_some((entry.body, &entry.lease))
     }
 
     /// Reuse a successful signature check only within the closure's exact
@@ -131,11 +139,15 @@ impl GcHeap {
 
 impl CallableTable {
     fn row(&self, tag: u16) -> Option<usize> {
-        usize::from(*self.index.get(usize::from(tag))?).checked_sub(1)
+        usize::from(self.index.get(usize::from(tag))?.row).checked_sub(1)
     }
 
-    pub(super) fn bound(&self, tag: u16) -> bool {
-        self.row(tag).is_some()
+    /// A tag pins one definition. A second selection of that definition
+    /// can coexist using ordinary per-instance metadata until the last
+    /// instance from the first selection has been swept.
+    pub(super) fn selection(&self, tag: u16) -> Option<u64> {
+        let binding = self.index.get(usize::from(tag))?;
+        (binding.row != 0).then_some(binding.image)
     }
 
     /// # Safety
@@ -171,7 +183,7 @@ impl CallableTable {
             self.index
                 .try_reserve(len - self.index.len())
                 .map_err(|_| GcError::AllocationFailure)?;
-            self.index.resize(len, 0);
+            self.index.resize(len, JitClosureRow::default());
         }
         self.shared
             .try_reserve(1)
@@ -186,7 +198,8 @@ impl CallableTable {
         body: BodyIndex,
     ) {
         debug_assert_ne!(tag, NAMED_CALLABLE_TAG);
-        debug_assert!(!self.bound(tag) && self.has_space(tag));
+        debug_assert!(self.row(tag).is_none() && self.has_space(tag));
+        let image = lease.image_id();
         let target = Generated::new(lease, body);
         if tag == 0 {
             let old = self.untagged.insert(slot, target);
@@ -197,7 +210,10 @@ impl CallableTable {
                 marked: false,
                 target,
             });
-            self.index[usize::from(tag)] = self.shared.len() as u16;
+            self.index[usize::from(tag)] = JitClosureRow {
+                image,
+                row: self.shared.len() as u16,
+            };
         }
     }
 
@@ -233,9 +249,9 @@ impl CallableTable {
                 continue;
             }
             let retired = self.shared.swap_remove(row);
-            self.index[usize::from(retired.tag)] = 0;
+            self.index[usize::from(retired.tag)] = JitClosureRow::default();
             if let Some(moved) = self.shared.get(row) {
-                self.index[usize::from(moved.tag)] = (row + 1) as u16;
+                self.index[usize::from(moved.tag)].row = (row + 1) as u16;
             }
             drop(retired);
         }

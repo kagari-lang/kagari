@@ -2,6 +2,8 @@
 //! ownership follows the direction of the reference, so retaining a shared
 //! helper never keeps its unrelated callers alive.
 
+#[cfg(test)]
+use std::sync::OnceLock;
 use std::{fmt, mem, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
@@ -12,10 +14,33 @@ use super::{BodyIndex, CodeLease, Descriptors, LinkError, PreparedFunc, Storage,
 pub(super) struct Unit {
     local: Box<[(BodyIndex, PreparedFunc)]>,
     children: Option<Box<Children>>,
+    #[cfg(test)]
+    on_release: OnceLock<fn()>,
+}
+
+#[cfg(all(test, target_pointer_width = "64", target_endian = "little"))]
+impl CodeLease {
+    /// Exercise a failing finalizer without installing a fake executable entry.
+    pub(crate) fn on_unit_release(&self, hook: fn()) {
+        let Storage::Unit(unit) = &self.storage else {
+            panic!("expected an exact definition");
+        };
+        unit.on_release.set(hook).unwrap();
+    }
 }
 
 impl Unit {
     #[inline]
+    pub(super) fn members(&self) -> &[(BodyIndex, PreparedFunc)] {
+        &self.local
+    }
+
+    pub(super) fn children(&self) -> impl Iterator<Item = &Arc<CodeLease>> {
+        self.children
+            .iter()
+            .flat_map(|children| children.rows.iter().map(|(_, child)| child))
+    }
+
     fn position(&self, index: BodyIndex) -> Option<usize> {
         if let [(only, _)] = &*self.local {
             return (*only == index).then_some(0);
@@ -73,6 +98,10 @@ impl Drop for Unit {
             }
             pending = current.next.take();
         }
+        #[cfg(test)]
+        if let Some(release) = self.on_release.take() {
+            release();
+        }
     }
 }
 
@@ -101,6 +130,8 @@ pub(super) fn link(
             storage: Storage::Unit(Unit {
                 local: Box::new([(index, body)]),
                 children: None,
+                #[cfg(test)]
+                on_release: OnceLock::new(),
             }),
         }));
     }

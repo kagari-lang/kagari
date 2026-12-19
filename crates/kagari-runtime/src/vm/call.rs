@@ -129,9 +129,9 @@ impl<'image> Execution<'image> {
             // At least one legal implementation must fit. The drive
             // rechecks actual headroom before choosing its implementation.
             .map(|(selected, private)| {
-                let entry = selected.entry;
+                let entry = selected.code.entry();
                 let general = entry.select(false).stack_bytes();
-                if private && frame.image == 0 {
+                if private && selected.current && frame.image == 0 {
                     general.min(entry.select(true).stack_bytes())
                 } else {
                     general

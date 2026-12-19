@@ -124,7 +124,7 @@ pub(crate) fn describe_closure(
         panic!("expected VM unit");
     };
     let target = unit.body_mut(active.body).unwrap();
-    target.closure_tag = tag;
+    target.closure_tag = Some(super::Tag::fixture(tag));
     target.closure_captures = Some(counts);
 }
 

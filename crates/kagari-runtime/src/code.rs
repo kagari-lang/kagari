@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     mem,
-    sync::{Arc, atomic::AtomicU64},
+    sync::{Arc, OnceLock, atomic::AtomicU64},
 };
 
 #[cfg(any(test, feature = "patch-tests"))]
@@ -35,7 +35,6 @@ use kagari_exec::{
     exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
     layout::storage::PackedEnums,
-    native_bundle::UpdateMode,
     numeric_exec::payload::operation::ScalarOperation,
     roots::LocalRoots,
     statics::{StaticContract, StaticDescriptor},
@@ -48,8 +47,8 @@ use thiserror::Error;
 use self::{
     aggregate::{AggregateContracts, AggregateSite, ModuleAggregates, TupleSites},
     boundary::Boundary,
-    closure_tags::ClosureTags,
-    compiled::{CodePreparation, CompiledCode},
+    closure_tags::{ClosureTags, Tag},
+    compiled::{CodePreparation, CompiledCode, NativeLink},
     constants::Constants,
     control::{Projection, StorageSite, StorageSites},
     entry::{CollectionBindings, EntryLink},
@@ -60,18 +59,18 @@ use self::{
     interfaces::{
         InterfaceCall, InterfaceLink, InterfaceSlots, InterfaceTables, InterfaceTarget, ViewId,
     },
+    machine::Addresses,
     native::{
         AdmittedNatives, NativeAdmission, NativeDispatch, NativeProviders, NativeSlots,
         NativeTargets,
     },
     reload::ReloadFacts,
-    retained::{Retained, Template},
     slots::BindingPages,
     statics::{StaticReloadEvidence, StaticSlots},
     symbols::{ImageSymbols, MethodSymbols, MethodVersion},
 };
 use super::{
-    compact::jit::{JitPreparationConfig, JitPreparationError},
+    compact::jit::{JitPreparationConfig, JitPreparationError, tier::Body},
     heap::{GcError, strings::StringLiteralPool},
     host::{BoundHostField, HostBindings, HostFault},
     native::binding::{NativeBindings, NativeLinkFault, PreparedNativeCall},
@@ -93,6 +92,7 @@ pub(super) mod hashing;
 mod host;
 pub(super) mod interfaces;
 mod lease;
+mod machine;
 mod native;
 pub(super) mod numeric;
 #[cfg(any(test, feature = "patch-tests"))]
@@ -100,7 +100,6 @@ pub(super) mod patch;
 mod preparation;
 pub(crate) mod reflection;
 mod reload;
-mod retained;
 mod slots;
 mod statics;
 pub(super) mod symbols;
@@ -123,7 +122,7 @@ pub enum LinkError {
     CandidateVerification(VerifyError),
 
     #[error(transparent)]
-    Jit(#[from] JitPreparationError),
+    Jit(JitPreparationError),
 
     #[error("cannot prepare a bytecode-only update for an AOT-required entry")]
     RequiredAotUpdate,
@@ -335,19 +334,10 @@ enum Storage {
 
 #[derive(Debug)]
 struct Dispatch {
-    bodies: BodyTable,
+    addresses: Option<Addresses>,
     active_funcs: BindingPages,
     compiled: CompiledCode,
     closure_tags: Option<ClosureTags>,
-    templates: Vec<Template>,
-}
-
-#[derive(Debug)]
-enum BodyTable {
-    Vm,
-    // Native projection still resolves original call boundaries and trap
-    // PCs by image-wide ordinal until backend dependency migration (H5).
-    Native(Box<[PreparedFunc]>),
 }
 
 #[derive(Debug, Clone)]
@@ -379,7 +369,6 @@ type StaticBinding = StaticDescriptor<BodyIndex>;
 pub(super) struct ProgramImage {
     pub(super) overflow: OverflowPolicy,
     pub(super) code: Arc<CodeLease>,
-    pub(super) retained: Retained,
     literals: StringLiteralPool,
     interfaces: InterfaceTables,
     statics: VectorSync<StaticDescriptor<Recipe>>,
@@ -403,10 +392,6 @@ impl ProgramImage {
 
     pub(super) fn function(&self, slot: FunctionRef) -> Option<&PreparedFunc> {
         self.code.function(slot)
-    }
-
-    pub(super) fn method_rows(&self) -> &[usize] {
-        &self.interfaces.rows
     }
 
     pub(super) fn interface_method(
@@ -468,6 +453,8 @@ pub(super) struct LineageReloadState {
     root: ModuleIdentity,
     facts: ReloadFacts,
     history: History,
+    #[cfg(any(test, feature = "patch-tests"))]
+    iterations: Arc<HashMap<FunctionRef, FunctionRef>>,
     static_slots: StaticSlots,
     interface_slots: InterfaceSlots,
     native_slots: NativeSlots,
@@ -582,16 +569,7 @@ impl StagedProgram {
         build: impl FnOnce(&Demands) -> Result<VerifiedCompactProgram, E>,
     ) -> Result<Self, E> {
         poll(cancel)?;
-        let code = match self.image.code.compiled() {
-            CompiledCode::Aot(Some(mount)) if mount.updates == UpdateMode::Static => {
-                return Err(LinkError::StaticAotUpdate.into());
-            }
-            CompiledCode::Aot(Some(mount)) if mount.require_entry => {
-                return Err(LinkError::RequiredAotUpdate.into());
-            }
-            CompiledCode::Aot(_) => CodePreparation::Aot(None),
-            _ => CodePreparation::Jit(&self.reload.jit),
-        };
+        let code = self.update_code()?;
         let history = match &self.reload.history {
             History::Complete(facts) => facts,
             #[cfg(any(test, feature = "patch-tests"))]
@@ -719,7 +697,7 @@ impl StagedProgram {
             cancel,
         )?;
         natives.require_calls(&parts.program, &parts.owners, &parts.decoded, cancel)?;
-        let mut interfaces =
+        let interfaces =
             interface_link.resolve(&parts.program.modules, &natives.imports, previous, cancel)?;
 
         let prepared = preparation::Batch {
@@ -731,12 +709,7 @@ impl StagedProgram {
             natives: &natives,
             projection,
         }
-        .prepare(
-            &mut parts,
-            epoch,
-            matches!(&code,CodePreparation::Jit(config) if !config.enabled()),
-            cancel,
-        )?;
+        .prepare(&mut parts, epoch, cancel)?;
         let preparation::Prepared {
             image_id,
             mut bodies,
@@ -747,23 +720,16 @@ impl StagedProgram {
         let known_receivers = parts.known_receivers;
         let closure_tags = ClosureTags::link(previous, &projected, &mut bodies, cancel)?;
         let mut active_funcs = slots.active_slots(previous, image_id, &bodies, &named, cancel)?;
+        let mut addresses = code.native().then(Addresses::default);
+        if let Some(index) = &mut addresses {
+            index.assign(&mut bodies, &mut projected, cancel)?;
+        }
         code.specialize(
             &mut projected,
             &bodies,
-            &slots,
-            &active_funcs,
+            &slots.wire_to_stable,
+            |slot| active_funcs[slot.index()].uniform_transport,
             &natives.dispatch,
-            cancel,
-        )?;
-        interfaces.bind_native(&active_funcs, &mut projected, cancel)?;
-        let (compiled, jit) = code.prepare(&mut projected, wire_entry, cancel)?;
-        let (templates, retained) = Retained::link(
-            previous,
-            &compiled,
-            &jit,
-            projected,
-            &bodies,
-            &active_funcs,
             cancel,
         )?;
         let interface_slots = interface_link.finish();
@@ -788,38 +754,50 @@ impl StagedProgram {
             dto_schemas: Arc::new(dto_schemas),
             collections: Arc::new(collections),
         });
-        let mut unit_owners = None;
-        let bodies = match compiled {
-            CompiledCode::Bytecode => {
-                let owners = units::link(bodies, edges, Arc::clone(&descriptors), cancel)?;
-                #[cfg(test)]
-                natives.dispatch.bind_helpers(None, &owners, cancel)?;
-                for active in &mut active_funcs {
-                    poll(cancel)?;
-                    active.unit = Some(Arc::clone(&owners[active.body.index() as usize]));
-                }
-                unit_owners = Some(owners);
-                BodyTable::Vm
-            }
-            _ => BodyTable::Native(bodies.into_boxed_slice()),
-        };
+        let owners = units::link(bodies, edges, Arc::clone(&descriptors), cancel)?;
+        #[cfg(test)]
+        natives
+            .dispatch
+            .bind_helpers(None, &owners, addresses.as_mut(), cancel)?;
+        for active in &mut active_funcs {
+            poll(cancel)?;
+            active.unit = Some(Arc::clone(&owners[active.body.index() as usize]));
+        }
+        if let Some(index) = &mut addresses {
+            index.insert(
+                &owners,
+                &slots.wire_to_stable,
+                &statics,
+                &mut projected,
+                cancel,
+            )?;
+        }
+        let (compiled, jit) = code.prepare(
+            projected,
+            NativeLink {
+                id: image_id,
+                units: &owners,
+                addresses: addresses.as_ref(),
+                entry: wire_entry,
+                slots: active_funcs.len(),
+                retired: Vec::new(),
+                base: None,
+            },
+            cancel,
+        )?;
         let code = Arc::new(CodeLease {
             descriptors,
             storage: Storage::Root(Box::new(Dispatch {
-                bodies,
+                addresses,
                 active_funcs: BindingPages::from_slots(active_funcs, cancel)?,
                 compiled,
                 closure_tags,
-                templates,
             })),
         });
         let statics = statics::install(
             previous,
             statics,
-            |index| match &unit_owners {
-                Some(owners) => &owners[index.index() as usize],
-                None => &code,
-            },
+            |index| &owners[index.index() as usize],
             cancel,
         )?;
         Ok(Self {
@@ -827,7 +805,6 @@ impl StagedProgram {
             image: Arc::new(ProgramImage {
                 overflow,
                 code,
-                retained,
                 literals,
                 interfaces,
                 statics,
@@ -838,6 +815,8 @@ impl StagedProgram {
             reload: Arc::new(LineageReloadState {
                 root,
                 facts,
+                #[cfg(any(test, feature = "patch-tests"))]
+                iterations: Arc::new(fixed_bodies.installed(&slots.by_identity)),
                 history: History::Complete(Box::new(Complete {
                     demands,
                     slots: slots.by_identity,
@@ -867,7 +846,6 @@ type WireSlots = [Option<FunctionRef>];
 
 struct SlotPlan {
     /// Stable prefix addressable by callers from prior images.
-    inherited: usize,
     by_identity: FunctionSlots,
     wire_to_stable: Vec<Option<FunctionRef>>,
     stable_to_body: Vec<Option<BodyIndex>>,
@@ -892,7 +870,7 @@ struct BodyFacts<'a> {
 }
 
 struct BodyLink<'a> {
-    children: Option<&'a mut Vec<BodyIndex>>,
+    children: &'a mut Vec<BodyIndex>,
     overflow: OverflowPolicy,
     symbols: &'a Arc<ImageSymbols>,
     slots: &'a WireSlots,
@@ -934,6 +912,8 @@ pub(super) struct ClosureSite {
 /// Per-image physical frame contract and linked executable body.
 #[derive(Debug)]
 pub(super) struct PreparedFunc {
+    pub(crate) native_index: Option<BodyIndex>,
+    pub(crate) machine: OnceLock<Arc<Body>>,
     pub(super) values: Option<Box<Frame>>,
     pub(super) local_refs: usize,
     pub(super) local_roots: Option<Arc<LocalRoots>>,
@@ -949,8 +929,8 @@ pub(super) struct PreparedFunc {
     /// Hidden ref/scalar prefixes, separate from the user signature. `Some`
     /// also distinguishes zero-capture generated bodies from named values.
     pub(super) closure_captures: Option<[usize; 2]>,
-    /// Dispatch identity held by this lease, or zero for ordinary lookup.
-    pub(super) closure_tag: u16,
+    /// Pin the dispatch identity while the defining unit is reachable.
+    closure_tag: Option<Box<Tag>>,
     pub(super) signature: Signature,
     pub(super) symbols: MethodSymbols,
     pub(super) entry_pc: ExecPc,
@@ -1196,7 +1176,9 @@ impl PreparedFunc {
             ref_param_count: frame.ref_params,
             scalar_param_count: frame.scalar_params,
             boundary,
-            closure_tag: 0,
+            closure_tag: None,
+            native_index: None,
+            machine: OnceLock::new(),
             closure_captures: closure.map(|entry| {
                 let (refs, scalars) = entry.capture_counts();
                 [refs, scalars]
@@ -1229,11 +1211,6 @@ impl PreparedFunc {
             host_fields: host_fields.finish(),
         };
         Ok(prepared)
-    }
-
-    /// Allocation provenance belongs to the executing body, even after reload.
-    pub(super) fn epoch(&self) -> u64 {
-        self.symbols.version.image.epoch
     }
 
     pub(super) fn debug_operand(&self, source: u32) -> &Ty {

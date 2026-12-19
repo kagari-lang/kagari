@@ -82,17 +82,36 @@ impl SharedProgram {
         candidate: StagedProgram,
         cancel: &CancellationToken,
     ) -> Result<(), Fault> {
+        let draft = candidate.image.clone();
+        let mut backend = if let Some(next) = draft.code.compiled().backend() {
+            let base = self.snapshot();
+            if candidate.base_image_id() != Some(base.image_id()) {
+                return Err(Fault::StaleImage);
+            }
+            match base.code.compiled().backend() {
+                Some(prior) => next.stage(prior, cancel).map_err(|_| Fault::Cancelled)?,
+                None => None,
+            }
+        } else {
+            None
+        };
         let mut current = self.lock();
         if candidate.base_image_id() != Some(current.image.image_id()) {
             return Err(Fault::StaleImage);
         }
         cancel.check().map_err(|_| Fault::Cancelled)?;
+        if let Some(change) = &mut backend {
+            change.switch();
+        }
         let previous = mem::replace(&mut *current, candidate);
         // Publish before another writer can advance the epoch. Retire the
         // previous root only after releasing the publication lock.
         self.published_epoch
             .store(current.image.epoch(), Ordering::Release);
         drop(current);
+        if let Some(change) = backend {
+            change.finish();
+        }
         drop(previous);
         Ok(())
     }

@@ -5,15 +5,13 @@ use std::sync::Arc;
 use kagari_exec::ids::FunctionRef;
 
 use super::{
-    BodyIndex, BodyLink, BodyTable, CodeLease, CompiledCode, Descriptors, Dispatch, LinkError,
-    PreparedFunc, Storage,
+    BodyIndex, BodyLink, CodeLease, CompiledCode, Descriptors, Dispatch, LinkError, PreparedFunc,
+    Storage,
 };
 
 impl BodyLink<'_> {
     pub(super) fn child(&mut self, body: BodyIndex) -> Result<(), LinkError> {
-        let Some(children) = &mut self.children else {
-            return Ok(());
-        };
+        let children = &mut self.children;
         children
             .try_reserve(1)
             .map_err(|_| LinkError::Allocation("lexical edge"))?;
@@ -73,32 +71,32 @@ impl CodeLease {
         }
     }
 
-    /// The original transport of a native caller until backend cutover.
     pub(crate) fn function(&self, slot: FunctionRef) -> Option<&PreparedFunc> {
         self.direct_target(slot).map(|(_, body)| body)
     }
 
     pub(crate) fn direct_target(&self, slot: FunctionRef) -> Option<(BodyIndex, &PreparedFunc)> {
         let active = self.dispatch().active_funcs.get(slot.index())?;
-        match &active.unit {
-            Some(unit) => Some((BodyIndex::from_wire(slot), unit.body(active.body)?)),
-            None => Some((active.body, self.body(active.body)?)),
-        }
+        let body = active.unit.as_ref()?.body(active.body)?;
+        Some((
+            body.native_index
+                .unwrap_or_else(|| BodyIndex::from_wire(slot)),
+            body,
+        ))
     }
 
-    /// Frame addresses in a VM root are stable slots. Resolve their defining
-    /// owner before interpreting a lexical operand or saving a continuation.
+    /// Active constructors encode a native address. The escaped callable
+    /// owns the definition and its local ordinal independently of this root.
+    pub(crate) fn native_target(&self, address: BodyIndex) -> Option<(Arc<Self>, BodyIndex)> {
+        let (unit, local) = self.dispatch().addresses.as_ref()?.get(address)?;
+        Some((Arc::clone(unit), local))
+    }
+
     fn definition(self: &Arc<Self>, index: BodyIndex) -> (&Arc<Self>, BodyIndex) {
         match &self.storage {
-            Storage::Root(root) if matches!(root.bodies, BodyTable::Vm) => {
-                let active = root
-                    .active_funcs
-                    .get(index.index() as usize)
-                    .expect("active slot");
-                (active.unit.as_ref().expect("VM unit"), active.body)
-            }
+            Storage::Root(root) => root.resolve(index).expect("admitted body"),
             Storage::Selected(unit) => (unit, index),
-            _ => (self, index),
+            Storage::Unit(_) => (self, index),
         }
     }
 
@@ -133,10 +131,6 @@ impl CodeLease {
         })
     }
 
-    pub(crate) fn native_root(&self) -> bool {
-        matches!(&self.storage,Storage::Root(root) if matches!(root.bodies,BodyTable::Native(_)))
-    }
-
     #[cfg(test)]
     pub(crate) fn select(self: &Arc<Self>, index: BodyIndex) -> &Arc<Self> {
         match &self.storage {
@@ -150,24 +144,29 @@ impl CodeLease {
     /// Diagnostics pair this ordinal with the defining symbol image.
     pub(crate) fn local_index(&self, index: BodyIndex) -> BodyIndex {
         match &self.storage {
-            Storage::Root(root) if matches!(root.bodies, BodyTable::Vm) => {
-                root.active_funcs
-                    .get(index.index() as usize)
-                    .expect("selected VM body")
-                    .body
-            }
+            Storage::Root(root) => root.resolve(index).expect("selected body").1,
             _ => index,
         }
     }
 
     pub(crate) fn body(&self, index: BodyIndex) -> Option<&PreparedFunc> {
         match &self.storage {
-            Storage::Root(root) => match &root.bodies {
-                BodyTable::Vm => self.function(FunctionRef::new(index.index() as usize)),
-                BodyTable::Native(bodies) => bodies.get(index.index() as usize),
-            },
+            Storage::Root(root) => {
+                let (owner, local) = root.resolve(index)?;
+                owner.body(local)
+            }
             Storage::Unit(unit) => unit.body(index),
             Storage::Selected(unit) => unit.body(index),
         }
+    }
+}
+
+impl Dispatch {
+    fn resolve(&self, index: BodyIndex) -> Option<(&Arc<CodeLease>, BodyIndex)> {
+        if let Some(addresses) = &self.addresses {
+            return addresses.get(index);
+        }
+        let active = self.active_funcs.get(index.index() as usize)?;
+        Some((active.unit.as_ref()?, active.body))
     }
 }

@@ -8,13 +8,12 @@ use std::{
 };
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::verify::VerifiedCompactParts;
+use kagari_bytecode::{native::jit::ProjectionFacts, verify::VerifiedCompactParts};
 use kagari_exec::{ids::FunctionRef, jit::JitBody};
 
 use super::{
-    AdmittedNatives, BodyFacts, BodyIndex, BodyLink, ImageSymbols, InterfaceLink, LinkError,
-    LinkModule, NEXT_IMAGE_ID, PreparedFunc, StaticSlots, WireSlots, compiled::ProjectionFacts,
-    poll, symbols,
+    AdmittedNatives, BodyFacts, BodyIndex, BodyLink, Boundary, ImageSymbols, InterfaceLink,
+    LinkError, LinkModule, NEXT_IMAGE_ID, PreparedFunc, StaticSlots, WireSlots, poll, symbols,
 };
 
 pub(super) struct Batch<'a> {
@@ -39,7 +38,6 @@ impl Batch<'_> {
         mut self,
         parts: &mut VerifiedCompactParts,
         epoch: u64,
-        lexical: bool,
         cancel: &CancellationToken,
     ) -> Result<Prepared, LinkError> {
         let documents = symbols::documents(
@@ -79,12 +77,10 @@ impl Batch<'_> {
         let functions = mem::take(&mut program.functions);
         let count = functions.len();
         let mut edges = Vec::new();
-        if lexical {
-            edges
-                .try_reserve_exact(count)
-                .map_err(|_| LinkError::Allocation("lexical edges"))?;
-            edges.resize_with(count, Vec::new);
-        }
+        edges
+            .try_reserve_exact(count)
+            .map_err(|_| LinkError::Allocation("lexical edges"))?;
+        edges.resize_with(count, Vec::new);
         let mut bodies = Vec::new();
         bodies
             .try_reserve_exact(count)
@@ -119,7 +115,7 @@ impl Batch<'_> {
                     overflow: program.overflow,
                     symbols: &symbols,
                     slots: self.slots,
-                    children: edges.get_mut(i),
+                    children: &mut edges[i],
                     named: self.named,
                     statics: self.statics,
                     module: &program.modules[owner],
@@ -133,6 +129,10 @@ impl Batch<'_> {
             )?);
         }
 
+        for wire in groups.keys() {
+            poll(cancel)?;
+            Boundary::bind_calls(&mut bodies, wire.index(), &decoded[wire.index()], cancel)?;
+        }
         Ok(Prepared {
             image_id: symbols.image_id,
             bodies,

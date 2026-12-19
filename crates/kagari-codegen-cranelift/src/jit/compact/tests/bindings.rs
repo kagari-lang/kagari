@@ -46,7 +46,7 @@ pub(super) fn check_inlined_edge(callee: JitBody) {
         }],
         ..callee.clone()
     };
-    let input = [Some(parent), Some(callee)];
+    let mut input = [Some(parent), Some(callee)];
     let graph = Graph::optimized(
         &input,
         Default::default(),
@@ -75,6 +75,21 @@ pub(super) fn check_inlined_edge(callee: JitBody) {
             invoke(entry, &[0, 2], Some(sites[1])),
             (JIT_STATUS_CANCELLED, UNWRITTEN, sites)
         );
+        // The child's address can exceed the packed poll lane even when
+        // both input indices fit. Keep its physical call in that case.
+        input[1].as_mut().unwrap().ssa.origin = Some(1 << 22);
+        let graph = Graph::optimized(
+            &input,
+            Default::default(),
+            Binding::Current,
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        assert!(matches!(
+            graph.bodies()[0].as_ref().unwrap().blocks[0].instructions[0],
+            Direct(ref site) if site.target == 1
+        ));
+        assert!(graph.bodies()[1].is_some());
     } else {
         assert!(sites.is_empty());
     }
@@ -106,6 +121,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
         export_leaf: None,
         // The second branch overwrites slot one before its call.
         ssa: NativeSsa {
+            origin: None,
             working: Default::default(),
             applications: Default::default(),
             local_roots: None,
@@ -371,6 +387,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
+                origin: None,
                 working: Default::default(),
                 applications: Default::default(),
                 local_roots: None,
@@ -424,6 +441,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     );
     let image = image.into_sparse();
     assert_eq!((image.body_count(), image.entry_count()), (5, 3));
+    assert_eq!(image.entry(3).unwrap().assumptions(), &[0]);
     assert!(image.entry(2).is_none() && image.entry(4).is_none() && image.entry(5).is_none());
     assert!(image.table_bytes() < tables);
     assert_eq!((image.code_bytes(), image.largest_frame()), (text, stack));
@@ -477,6 +495,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         (3, 42, [1; 4], 1, JitTrap::Trap.status(5).unwrap()),
     ] {
         let entry = image.entry(caller).unwrap();
+        sites.fill(u32::MAX);
         roots = [held, ptr::null_mut(), ptr::null_mut()];
         banks.roots = roots.as_mut_ptr();
         let mut ctx = JitVmCtx::new(
@@ -490,6 +509,17 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         ctx.constant_owner = owner;
         ctx.finish = Some(unexpected_finish);
         let mut out = UNWRITTEN;
+        if count != 0 {
+            // A retained invocation has the same headroom and literal
+            // owner but cannot enter the defining image's framed child.
+            // SAFETY: the banks cover both routes. The bridge rejects.
+            let rebound = unsafe { entry.select(false).invoke(&mut ctx, [].as_ptr(), &mut out) };
+            assert_eq!(
+                (rebound, ctx.direct_entries, banks.pending),
+                (JIT_STATUS_ENGINE_FAULT, 0, 0)
+            );
+            assert_eq!((out, sites[0]), (UNWRITTEN, u32::MAX));
+        }
         // SAFETY: the live image and table outlast the call. The child's
         // root, scalar and pending PC fit the supplied windows. No outer arguments or
         // collecting operations are involved and all helpers reject.
@@ -525,6 +555,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
         scalar_receiver: false,
         export_leaf: None,
         ssa: NativeSsa {
+            origin: None,
             working: Default::default(),
             applications: Default::default(),
             local_roots: None,
@@ -891,6 +922,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
+                origin: None,
                 working: Default::default(),
                 applications: Default::default(),
                 local_roots: None,

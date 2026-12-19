@@ -5,7 +5,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::CompactFunction,
     verify::groups::{Action, Groups},
-    word::{DecodedInstruction, read::PreparedInstruction},
+    word::{DecodedInstruction, Operands, read::PreparedInstruction},
 };
 use kagari_exec::{jit::ComponentHome, layout::transport::GroupLayout, roots::LocalRoots};
 use std::sync::Arc;
@@ -21,7 +21,7 @@ struct Site {
 /// Ordinary script selection always resolves the original body.
 #[derive(Debug)]
 pub(crate) struct Boundary {
-    pub(crate) inputs: Box<[GroupLayout]>,
+    pub(crate) inputs: Arc<[GroupLayout]>,
     pub(crate) capture: Option<u16>,
     pub(crate) words: usize,
     pub(crate) result: Option<GroupLayout>,
@@ -29,6 +29,9 @@ pub(crate) struct Boundary {
     pub(crate) extent: usize,
     pub(crate) roots: Option<Arc<LocalRoots>>,
     sites: Box<[Site]>,
+    // A grouped caller can outlive its original callee. Keep only the
+    // immutable argument shapes it staged, shared by sites using that ABI.
+    call_inputs: Box<[(u32, Arc<[GroupLayout]>)]>,
 }
 
 impl Boundary {
@@ -95,7 +98,44 @@ impl Boundary {
             extent: locals + usize::from(groups.outgoing()),
             roots,
             sites: sites.into(),
+            call_inputs: Box::default(),
         }))
+    }
+
+    /// Bind the sparse grouped calls while decoded targets still name the
+    /// original batch. A prepared direct operand already names a stable slot.
+    pub(super) fn bind_calls(
+        bodies: &mut [PreparedFunc],
+        caller: usize,
+        decoded: &[DecodedInstruction],
+        cancel: &CancellationToken,
+    ) -> Result<(), LinkError> {
+        let boundary = bodies[caller].boundary.as_ref().expect("grouped caller");
+        let mut inputs = Vec::new();
+        for site in &boundary.sites {
+            poll(cancel)?;
+            if !matches!(site.transfer, Some(Action::Call { base: Some(_), .. })) {
+                continue;
+            }
+            let Operands::CallDirect { target, .. } = decoded[site.ordinal as usize].operands
+            else {
+                unreachable!("only local direct targets supply grouped arguments");
+            };
+            let target = bodies[target as usize]
+                .boundary
+                .as_ref()
+                .expect("grouped target");
+            inputs
+                .try_reserve(1)
+                .map_err(|_| LinkError::Allocation("grouped call inputs"))?;
+            inputs.push((site.ordinal, Arc::clone(&target.inputs)));
+        }
+        bodies[caller]
+            .boundary
+            .as_mut()
+            .expect("grouped caller")
+            .call_inputs = inputs.into();
+        Ok(())
     }
 
     pub(crate) fn parameters(&self) -> &[GroupLayout] {
@@ -149,6 +189,14 @@ impl PreparedFunc {
                 .unwrap_or_else(|| *self.record(pc)),
             site.and_then(|s| s.transfer),
         )
+    }
+
+    pub(crate) fn native_inputs(&self, pc: ExecPc) -> Option<&[GroupLayout]> {
+        let inputs = &self.boundary.as_ref()?.call_inputs;
+        let index = inputs
+            .binary_search_by_key(&pc.0, |(ordinal, _)| *ordinal)
+            .ok()?;
+        Some(&inputs[index].1)
     }
 
     /// Complete native destination, including the old root retained

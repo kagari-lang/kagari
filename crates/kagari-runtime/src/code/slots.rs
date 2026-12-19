@@ -65,7 +65,6 @@ impl SlotPlan {
         }
         Ok(Self {
             by_identity,
-            inherited,
             wire_to_stable,
             stable_to_body,
         })

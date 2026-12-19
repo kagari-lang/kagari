@@ -1,5 +1,5 @@
 //! Exercise linked tags through real actor entry, reload and collection.
-//! The backend owns a release hook and declines every machine entry.
+//! A declined machine entry leaves only the exact definition to retain.
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
@@ -32,13 +32,14 @@ fn tag(vm: &Vm, closure: &TypedRoot) -> u16 {
 #[test]
 fn releasing_one_generation_cannot_orphan_other_live_closures() {
     let cancel = CancellationToken::default();
-    let armed = Arc::new(AtomicBool::new(false));
+    let released = Arc::new(AtomicBool::new(false));
     let product = compile_as(URI, SOURCE);
     let ids = ["make", "invoke"].map(|name| identity(&product, name));
-    let config = JitPreparationConfig::eager(Arc::new(ProjectionOnly(Arc::clone(&armed))), false);
+    let config =
+        JitPreparationConfig::eager(Arc::new(ProjectionOnly(Arc::clone(&released))), false);
     let first =
         StagedProgram::link_initial(product, Bindings::default(), &config, &cancel).unwrap();
-    let retired = Arc::downgrade(&first.image.code);
+    let root = Arc::downgrade(&first.image.code);
     let [make, call] = ids.map(|id| first.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(first));
     let mut one = Vm::actor(shared.clone(), RuntimeLimits::default());
@@ -51,6 +52,14 @@ fn releasing_one_generation_cannot_orphan_other_live_closures() {
     let peer = create(&mut two, 40, 5);
     let old_tag = tag(&one, &older);
     assert_eq!(tag(&two, &peer), old_tag);
+    assert!(
+        released.load(Ordering::SeqCst),
+        "no machine entry was installed"
+    );
+    let receiver = one.heap.root_slot(older.root()).unwrap();
+    // SAFETY: older roots this generated callable in the first actor.
+    let (_, owner) = unsafe { one.heap.generated_target(receiver, one.active.image_id()) }.unwrap();
+    let retired = Arc::downgrade(owner);
 
     let source = SOURCE
         .replacen("value + 10", "value + 20", 1)
@@ -65,14 +74,20 @@ fn releasing_one_generation_cannot_orphan_other_live_closures() {
     invoke(&mut one, &call, &older, 1, 34);
     invoke(&mut two, &call, &peer, 2, 67);
     invoke(&mut one, &call, &fresh, 1, 117);
+    assert!(
+        root.upgrade().is_none(),
+        "both actors adopted the successor"
+    );
     drop(peer);
     // SAFETY: both actors are idle and their remaining roots are external.
     unsafe { two.heap.collect(&[]) }.unwrap();
-    assert!(retired.upgrade().is_some());
+    retired
+        .upgrade()
+        .expect("older still owns the unit")
+        .on_unit_release(|| panic!("retiring first closure unit"));
     drop(older);
 
     // The earlier target releases its final owner while the next is live.
-    armed.store(true, Ordering::SeqCst);
     let failure = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: fresh is the only surviving external root in this actor.
         unsafe { one.heap.collect(&[]) }.unwrap();
@@ -80,7 +95,7 @@ fn releasing_one_generation_cannot_orphan_other_live_closures() {
     .expect_err("the owner must be released before reclamation");
     assert_eq!(
         failure.downcast_ref::<&str>(),
-        Some(&"retiring first closure image")
+        Some(&"retiring first closure unit")
     );
     assert!(retired.upgrade().is_none());
     invoke(&mut one, &call, &fresh, 1, 118);

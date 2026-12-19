@@ -17,13 +17,30 @@ impl BodyLowering<'_> {
         }
         let miss = self.miss_block();
         let flags = MemFlagsData::trusted();
-        let slot = self.reserve_slot(plan, miss);
-        // Reservation cannot collect or move either bank. Read the verified
-        // inputs once on success, with no failure edge until publication.
-        let header = self
+        let mut header = self
             .builder
             .ins()
             .iconst(types::I64, plan.layout.header as i64);
+        if site.kind == ConstructorKind::Struct {
+            // Reused code can execute under a newer selection. Overflow
+            // needs weak metadata, so check before consuming a page slot.
+            let epoch = self.builder.ins().uload16(
+                types::I64,
+                flags.with_readonly(),
+                self.vmctx,
+                offset_of!(JitVmCtx, struct_epoch) as i32,
+            );
+            let inline = self
+                .builder
+                .ins()
+                .icmp_imm_u(IntCC::NotEqual, epoch, i64::from(u16::MAX));
+            self.require(inline, miss);
+            let tag = self.builder.ins().ishl_imm_u(epoch, (heap::TAG * 8) as i64);
+            header = self.builder.ins().bor(header, tag);
+        }
+        let slot = self.reserve_slot(plan, miss);
+        // Reservation cannot collect or move either bank. Read the verified
+        // inputs once on success, with no failure edge until publication.
         self.builder.ins().store(flags, header, slot, 0);
         let mut offset = heap::HEADER;
         for i in 0..args.roots {

@@ -1,4 +1,5 @@
 //! Verified projection and host ABI for synchronous Compact native entries.
+pub mod directory;
 mod image;
 pub mod origins;
 pub mod rename;
@@ -96,6 +97,16 @@ pub struct JitBody {
 }
 
 impl JitBody {
+    /// Translate a compilation-local target only at a Runtime origin boundary.
+    /// Standalone code and unrelocated images use their input indices directly.
+    pub fn runtime_origin(input: &[Option<Self>], target: usize) -> usize {
+        input
+            .get(target)
+            .and_then(Option::as_ref)
+            .and_then(|body| body.ssa.origin)
+            .map_or(target, |origin| origin as usize)
+    }
+
     /// Scalar types survive inlining even without a recovery address.
     pub fn value_type(&self, id: u32) -> Option<ValueType> {
         match *self.ssa.homes.get(id as usize)? {
@@ -164,6 +175,9 @@ pub struct ComponentHome {
 /// `ref_count` reference inputs. Window bases remain adapter coordinates.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NativeSsa {
+    /// Body address for traps and polls after installation. Graph edges and
+    /// debug metadata retain the original index within this compilation.
+    pub origin: Option<u32>,
     /// Empty in the immutable projection. Owned by the compilation unit.
     pub working: WorkingSet,
     /// Exact component paths and case demands, even when all current
@@ -643,8 +657,9 @@ pub struct Allocation {
     pub layout: AllocationLayout,
 }
 
-/// Linked header and request. A slot requiring extra Runtime metadata
-/// never supplies a bitmap, even if it fits an ordinary page.
+/// Linked header and request. A struct leaves the tag clear for
+/// [JitVmCtx::struct_epoch]. Reservations needing Runtime metadata
+/// never supply a bitmap, even if they fit an ordinary page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllocationLayout {
     pub header: u64,
@@ -1277,8 +1292,8 @@ impl JitTrap {
 }
 
 /// Origin of a native trap in an unframed child or expanded region.
-/// Status carries the innermost faulting word. Pair that body's image-local
-/// index with the call word in the closest physical ancestor.
+/// Status carries the innermost faulting word. Pair that body's Runtime
+/// address with the call word in the closest physical ancestor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JitTrapOrigin {
     pub body: u32,
@@ -1371,6 +1386,10 @@ pub struct JitBanks {
     /// invocation must be in bounds, including those in retained bodies.
     /// Only a committed reference cell has a non-null word.
     pub static_roots: *const *mut c_void,
+    /// Actor-local callable index. Renew after registration or collection.
+    /// A short tag is usable only when its row matches the entry's selection.
+    pub closure_rows: *const JitClosureRow,
+    pub closure_row_count: usize,
     /// Exclusive between helpers. Only linked bitmap slots may project
     /// from this base, and only while the reservation callback is enabled.
     pub heap: *mut c_void,
@@ -1380,6 +1399,15 @@ pub struct JitBanks {
     /// One count per size class. Only a diagnostic layout supplies offsets.
     #[cfg(feature = "jit-entry-counts")]
     pub inline_hits: [usize; 7],
+}
+
+/// Weak binding of a live generated closure tag. Zero denotes absence.
+/// The row number is Runtime's one-based index into its dense owner table.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct JitClosureRow {
+    pub image: u64,
+    pub row: u16,
 }
 
 /// Independent headroom for publication slots, machine frames and both
@@ -1504,6 +1532,9 @@ pub struct JitVmCtx {
     /// a constructor lacks an opaque-input proof or a Buffer accepts
     /// a new reference. Read-only operations need no such proof.
     pub no_host_handles: u8,
+    /// Allocation generation selected at entry, including for pending
+    /// children. The maximum value requires Runtime's overflow table.
+    pub struct_epoch: u16,
     /// Wire module of the outer invocation's immutable constants.
     /// A direct child requiring literals must check this actual owner.
     pub constant_owner: u32,
@@ -1526,20 +1557,23 @@ pub struct JitVmCtx {
     /// physical frame. Otherwise [JitTrapOrigin] names its expanded callee.
     pub trap_origin: u64,
     /// Immutable adopted directory, or null to disable private transfers.
-    /// Stable slot `s` uses page `s / JIT_LEAF_PAGE_SIZE` and offset
-    /// `s % JIT_LEAF_PAGE_SIZE`. Every page pointer must be non-null.
-    /// Unpublished slots and the non-script sentinel have no function.
-    pub bindings: *const *const JitLeafBinding,
+    /// The published root follows [directory]. Unpublished
+    /// slots have no function or an absent branch.
+    pub bindings: *const *const c_void,
     /// Independently admitted pages indexed by the live closure tag.
     /// Only the current image may supply these. A tag outside
     /// `0..closure_count` or a null directory requires ordinary replay.
-    pub closures: *const *const JitLeafBinding,
+    pub closures: *const *const c_void,
     pub closure_count: usize,
-    /// Admitted with bindings. Index by box application to get a row
-    /// base in this array. Subtract a nonzero ancestor position from
-    /// that base to load its row base. Adding the method ordinal to
-    /// the selected base addresses a binding index.
-    pub method_rows: *const usize,
+    /// Nonzero executing selection for private closure dispatch. Check
+    /// [JitBanks::closure_rows] even when comparing an embedded short tag.
+    pub closure_image: u64,
+    /// Borrowed immutable application directory for [Self::method_slot].
+    pub method_rows: *const c_void,
+    /// Noncollecting leaf. Resolve the live box application, verified
+    /// ancestor position (zero for self) and method ordinal to a stable
+    /// slot in [Self::bindings]. Null or `usize::MAX` requires replay.
+    pub method_slot: Option<unsafe extern "C" fn(*const c_void, u32, u32, u32) -> usize>,
     /// Build a small reference array from a live element and a u64 length.
     /// Requires no Host handles. Null is a side-effect-free miss. A non-null
     /// result must be rooted before a transfer. The leaf cannot collect.
@@ -1569,9 +1603,12 @@ impl JitVmCtx {
             bindings: ptr::null(),
             closures: ptr::null(),
             closure_count: 0,
+            closure_image: 0,
             method_rows: ptr::null(),
+            method_slot: None,
             capacity: JitCapacity::INACTIVE,
             no_host_handles: 0,
+            struct_epoch: u16::MAX,
             constant_owner: u32::MAX,
             reserve: None,
             native_leaf: None,
@@ -1643,10 +1680,6 @@ pub struct JitCode {
 /// before any stateful transfer.
 pub type JitLeafFn = unsafe extern "C" fn();
 
-/// Bindings per page in the [JitVmCtx::bindings] directory.
-pub const JIT_LEAF_PAGE_SIZE: usize = 64;
-const _: () = assert!(JIT_LEAF_PAGE_SIZE.is_power_of_two());
-
 /// One selected private target. A missing entry preserves the original
 /// call. The dense body index names the adopted image for trap reporting.
 #[derive(Debug, Clone, Copy, Default)]
@@ -1664,6 +1697,7 @@ pub struct JitLeafBinding {
 pub struct JitEntry {
     general: JitCode,
     current: JitCode,
+    assumptions: Box<[u32]>,
     local_roots: Option<Arc<roots::LocalRoots>>,
     leaf: Option<(JitLeafFn, usize)>,
     code_bytes: usize,
@@ -1684,6 +1718,7 @@ impl JitEntry {
     /// to Runtime before success or a terminal native trap. No pending
     /// frame or raw address may escape the invocation.
     /// `code_bytes` includes private implementations and entry adapters.
+    /// The general entry must permit rebinding every ordinary call.
     pub unsafe fn new(function: JitEntryFn, stack_bytes: usize, code_bytes: usize) -> Self {
         let general = JitCode {
             function,
@@ -1692,6 +1727,7 @@ impl JitEntry {
         Self {
             general,
             current: general,
+            assumptions: Box::default(),
             local_roots: None,
             leaf: None,
             code_bytes,
@@ -1716,6 +1752,24 @@ impl JitEntry {
         };
         self.code_bytes += code_bytes;
         self
+    }
+
+    /// Attach the current implementation's dependencies before publication.
+    ///
+    /// # Safety
+    /// The list must cover [Self::assumptions] for this entry and its export.
+    pub unsafe fn with_assumptions(mut self, inputs: Box<[u32]>) -> Self {
+        self.assumptions = inputs;
+        self
+    }
+
+    /// Sorted unique compilation input indices used by the current entry
+    /// or its exported leaf. Includes absorbed implementations even without
+    /// a standalone entry. Follow linked dependencies in this same image
+    /// through cycles, independent of each target's public eligibility.
+    /// The general entry needs none of these bindings.
+    pub fn assumptions(&self) -> &[u32] {
+        &self.assumptions
     }
 
     /// Attach local root maps and an optional private export.

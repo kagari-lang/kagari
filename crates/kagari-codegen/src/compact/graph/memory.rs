@@ -15,7 +15,10 @@ use kagari_exec::{
     },
     layout::transport::ScalarGroup,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+};
 
 #[derive(Clone, Copy)]
 struct Field {
@@ -30,7 +33,7 @@ struct Field {
 struct Changes {
     copies: BTreeMap<(usize, usize), ScalarGroup<u32>>,
     moves: Vec<loops::Move>,
-    bound: bool,
+    bound: Vec<usize>,
     growth: usize,
 }
 
@@ -114,16 +117,16 @@ impl Search<'_> {
                 || self.fresh.contains(&y) && ingress(x))
     }
 
-    fn kills(&self, op: &Op, field: Field, bound: &mut bool) -> bool {
+    fn kills(&mut self, op: &Op, field: Field, bound: &mut Vec<usize>) -> Result<bool, Error> {
         if field.layout.shape.stable() {
-            return false;
+            return Ok(false);
         }
         if let Op::Field { receiver, .. } = *op
             && self.disjoint(self.aliases[receiver as usize], field.root)
         {
-            return false;
+            return Ok(false);
         }
-        self.effects.clobbers(op, field.words, bound)
+        self.effects.clobbers(op, field.words, bound, self.budget)
     }
 
     /// Walk predecessors until the same dominating load or store has
@@ -133,11 +136,12 @@ impl Search<'_> {
         &mut self,
         at: (usize, usize),
         field: Field,
-    ) -> Result<Option<(ScalarGroup<u32>, bool)>, Error> {
+        edits: &mut Changes,
+    ) -> Result<Option<ScalarGroup<u32>>, Error> {
         let mut pending = vec![at];
         let mut seen = BTreeSet::new();
         let mut source = None;
-        let mut bound = false;
+        let mut bound = Vec::new();
         'walk: while let Some((block, end)) = pending.pop() {
             check_cancel(self.cancel)?;
             let dominates = self.dom.dominates(block, at.0);
@@ -161,7 +165,7 @@ impl Search<'_> {
                     source = Some(prev.values);
                     continue 'walk;
                 }
-                if self.kills(op, field, &mut bound) {
+                if self.kills(op, field, &mut bound)? {
                     return Ok(None);
                 }
             }
@@ -176,7 +180,10 @@ impl Search<'_> {
                 }
             }
         }
-        Ok(source.map(|values| (values, bound)))
+        if source.is_some() {
+            edits.bound.append(&mut bound);
+        }
+        Ok(source)
     }
 
     fn run(mut self) -> Result<Changes, Error> {
@@ -187,11 +194,10 @@ impl Search<'_> {
                 check_cancel(self.cancel)?;
                 if let Some(field) = self.field(op)
                     && !field.store
-                    && let Some((values, bound)) = self.reaching((block, i), field)?
+                    && let Some(values) = self.reaching((block, i), field, &mut edits)?
                 {
                     self.budget.spend(1, 96)?;
                     edits.copies.insert((block, i), values);
-                    edits.bound |= bound;
                     edits.growth += values.width() - 1;
                 }
             }
@@ -268,7 +274,7 @@ impl Graph<'_> {
                 budget: &mut self.budgets[index],
                 cancel,
             };
-            let changes = match search.run() {
+            let mut changes = match search.run() {
                 Ok(edits) => edits,
                 Err(e) if e.is_unsupported() => continue,
                 Err(e) => return Err(e),
@@ -276,7 +282,16 @@ impl Graph<'_> {
             if changes.moves.is_empty() && changes.copies.is_empty() {
                 continue;
             }
-            let bound = changes.bound;
+            let sources = match effects::sources(
+                &self.bodies,
+                mem::take(&mut changes.bound),
+                &mut budget,
+                cancel,
+            ) {
+                Ok(sources) => sources,
+                Err(e) if e.is_unsupported() => continue,
+                Err(e) => return Err(e),
+            };
             let (steps, bytes) = footprint(body);
             let cost = EditCost {
                 steps,
@@ -284,8 +299,9 @@ impl Graph<'_> {
                 growth: changes.growth,
                 ..EditCost::default()
             };
-            if self.edit(index, cost, cancel, |body, _| changes.apply(body))? && bound {
-                self.requires_current[index] = true;
+            if self.edit(index, cost, cancel, |body, _| changes.apply(body))? && !sources.is_empty()
+            {
+                self.memory_assumptions.insert(index, sources);
             }
         }
         Ok(())
