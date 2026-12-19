@@ -129,6 +129,14 @@ name = "architecture_baseline"
 required-features = ["source", "stdlib", "jit"]
 
 [[example]]
+name = "hot_startup"
+required-features = ["source", "jit-entry-counts"]
+
+[[example]]
+name = "hot_reload"
+required-features = ["source", "jit-entry-counts"]
+
+[[example]]
 name = "foundation_baseline"
 required-features = ["source", "stdlib"]
 

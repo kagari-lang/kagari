@@ -1,0 +1,341 @@
+# Incremental Compact publication
+
+**Agreed target for B3, F6 and chapter 14.** This is a change to one
+selected installation. The [current reader](../bytecode.md#current-implementation)
+still uses complete successors during migration. No new delivery kind,
+Supply variant, optional section number, opcode or ABI version is assigned.
+An initial load still requires the complete graph.
+
+## Eligibility
+
+**P1.** For a base, check the framing of [F6](encoding.md#optional-sections)
+before interpreting its contents. Invalid framing fails V-FILE. An absent
+03, or unusable contents inside a correctly bounded 03, leaves the checked
+program executable only. Discard all partial evidence. Report the status
+to the host and refuse installation if patch support was required.
+Cancellation interrupts admission. A valid 03, including two empty lists
+when there are no commitments, qualifies the base subject to B2 and the
+installation's execution mode. Missing evidence cannot be supplied by a
+later patch, source attachment, debug map or executable fingerprint.
+
+During migration apply the [complete-product grammar](encoding.md#reload-contract)
+to 03. At cutover its payload becomes the following, using the existing
+Recipe and T encodings. Replace readers and writers together. Rebuild
+affected unpublished products. No input probing or legacy decoder.
+
+```text
+03 Reload = recipes:[Recipe] extraLayouts:[T]
+```
+
+| Current input | Producer and checked consumer | Obligation at cutover |
+| --- | --- | --- |
+| Presence of 03 | The [emitter](../../../crates/kagari-compiler/src/bytecode/compact_emit/metadata/publication.rs) or independent producer opts in. [Section admission](../../../crates/kagari-bytecode/src/program/sections/admit.rs) gates publication. | Retain the explicit distinction between no evidence and checked empty evidence. |
+| Recipe | Producer records the defining cell, direct bytes and ordered bindings, including eliminated references. [Static admission](../../../crates/kagari-runtime/src/code/statics.rs) compares these and normalized initializer families today. | Keep one valid commitment per new defining cell, including cold and private cells. Keep direct source comparisons at the touched source owner. A patch cannot overwrite any installed commitment, initializer or child. |
+| Body | Selected ordinary calls can survive optimization only as directory entries. [Projection](../../../crates/kagari-bytecode/src/evidence.rs) already visits every ordinary function. | Keep each application in the installed directory, including private applications. Drop the second F. |
+| Dispatch | [Interface emission](../../../crates/kagari-compiler/src/bytecode/compact_emit/metadata/interfaces.rs) materializes even optimized-out selections. Projection uses table definitions. | Keep concrete rows, parents and targets. Drop the second Row. |
+| Import | Selected Native uses establish importer-specific entries. Projection and [coverage](../../../crates/kagari-runtime/src/code/demand.rs) use that importer and instance. | Keep the authorized binding even without any remaining call instruction. Drop the second index. |
+| Static | M4, grants, defining rows and Recipes cover each installed cell. | Retain those records. Drop the extra demand referring to the same row. |
+| Layout | Projection adds types absent from the layout and view directories. | Preserve structural requirements such as Array(I32) in extraLayouts. Resolve nested nominal leaves. A repeated type adds no obligation. |
+
+Until cutover, validate **all** old demands, including those never
+emitted by the current compiler. An out-of-range Body still disables
+that section. Removing the references leaves the actual directories,
+the producer's work to discover eliminated uses and the per-instruction
+checks intact.
+
+## Predecessor identity
+
+**P2.** Use the first 32 output octets of BLAKE3 derive_key, with the
+indicated ASCII context and no terminator. Identity matches publication
+inputs. It confers no authority. Keep only the current digest for matching.
+
+* At initial admission use context `kagari compact publication base`.
+  Use the [canonical executable input](../../../crates/kagari-bytecode/src/wire/archive/emit.rs)
+  with **only the checked 03 enabled**. Hash `"KBC2" 02 00`, then the
+  uncompressed F4 manifest, then F5 records including their length and
+  tag, without block headers, pool digest or envelope. Preserve the
+  resolved module and function order. Put the root package first,
+  then the remaining owning packages in UTF-8 byte order. Use Local
+  supply for all, assigning records to their owning package in one
+  common pool, modules before bodies, in directory order. Regenerate
+  first-use relocation lists. Intern the root package text, then visit
+  module payloads, each function key followed by its body, the checked
+  section, module names and package names, in that order. Intern equal
+  text and types once, types in child-first order, with named outputs
+  in member order. Preserve the section's list order. Use the same
+  logical encoding for in-memory records. Neither physical supplier
+  order nor compression, file locations, origins or source text enter
+  this input. There is no requirement to materialize a KAPP.
+* For each successful publication use context `kagari compact publication step`
+  and material `predecessor "KBC2" 02 00 Core`, where Core is the
+  expanded byte sequence below. For an in-memory change encode those
+  same fields in their supplied order. A producer can compute the next
+  identity offline. Different orderings of the changes can identify
+  different branches. No previous manifest or body is hashed again.
+
+Check predecessor equality against the pinned publication before
+resolving changes. Under the installation's commit lock check the same
+live installation and exact captured revision again. Publish the new
+identity together with the staged state. Failure, cancellation before
+commit and JIT completion leave it unchanged. Never accept an ordinal,
+a short executable fingerprint or the identity of another live instance
+as a substitute for either check.
+
+## Encoding
+
+**P3.** A dedicated patch input takes exactly the following bytes.
+Apply [F1–F2](encoding.md#primitives-and-framing), [record notation](records.md#notation)
+and the ISA 2 word grammar. Core and Tools are the expansions of the two
+Blocks. Zero expanded tool bytes means no tools. The last block ends
+at EOF. A patch cannot be loaded as a package or run in isolation.
+
+```text
+Patch    = predecessor:hash "KBC2" isa:u16le core:Blocks tools:Blocks
+Core     = strings:[text] modules:[Owner] types:[Type] functions:[Function]
+           parts:[Part] grants:[Grant] recipes:[Recipe] extraLayouts:[T]
+Owner    = package:S module:S
+Function = key:Key edit:?Edit
+Edit     = newAccess:?b functions:[F] body:Body
+Part     = owner:M constants:[Constant] publicConstants:[S] structs:[T] enums:[T]
+           cellRefs:[Key] cells:[Static] rowRefs:[Pair] rows:[Definition]
+           importRefs:[Key] imports:[Native] hostFields:[HostField]
+           exports:[Export] layouts:[Layout] interfaces:[View]
+Pair     = receiver:T view:T
+Grant    = cell:Row permitted:[F]
+Tools    = strings:[text] sections:[Section] SourceTail
+```
+
+All S, M, T and F address the Core lists directly, except the tool
+strings and the word operands described below. Apply F4 text, name and
+key uniqueness and T1–T3 to the patch dictionaries. Each Owner selects
+an existing package and module by F4 identity. No dependency, policy,
+root or entry is writable. There is at most one Part per M. An omitted
+Part has empty operand lists. Existing bodies keep their original
+operands. Collect all keys and definitions before resolving operands.
+References can point forward, including mutual calls. The T1 order
+within the type table still applies. Repeated uses of one entry
+reuse its ordinal. Resolving a reference never writes that key.
+
+* A Function without Edit references an installed ordinary application.
+  An Edit without newAccess replaces exactly one installed ordinary
+  script application, inheriting access and preserving its full signature
+  and calling contract. With newAccess it supplies a new definition at
+  that access. Require a fresh ordinary key for an addition. An absent
+  replacement target or an addition colliding with an installed key
+  fails. Roles 1–4 are supplied as new private bodies only. Their keys
+  are local to this input. They cannot replace or select old children.
+  The low 24 bits of each CallDirect, MakeFuture, MakeClosure and
+  CallHelper extension index Edit.functions, a distinct F5 first-use
+  map into Core.functions. Preserve the upper byte. Include every
+  referenced F exactly once, including named function values. For
+  example, map [3, 1] and three extensions bearing 0, 0, 1 select
+  Core entries 3, 3, 1. Static initializers, grants, targets, exports
+  and debug maps use Core F directly. Keep PCs, banks and widths as
+  specified in [chapters 4–6](records.md#4-program-and-module-records).
+* Each Part supplies the operand lists for the incoming bodies of that
+  owner. Static ordinals index cellRefs followed by cells, table ordinals
+  index rowRefs followed by rows, and Native ordinals index importRefs
+  followed by imports. This includes every Row, export and metadata
+  reference to such an ordinal in this input. Definition is the payload
+  of L4 TableRef variant 00 without its tag. A cellRef names a defining
+  cell by Key. A rowRef names a unique definition by concrete receiver
+  and closed view. Resolve both in the union, including forward references.
+  An importRef selects an installed binding by the Part's importer and
+  the Native binding Key. Reject ambiguous or missing references.
+  The suffixes supply **only** new defining cells, table definitions
+  and authorized new imports. No duplicate operand identity within
+  those combined lists. Apply M1–M4 and L1–L4 to accesses, aliases,
+  fields, exports, layouts and views.
+* Constant indices use the named owner's constants followed by
+  publicConstants. Instruction operands always use the executing
+  body's owner. ExportTarget.Constant explicitly names M. Each
+  publicConstants entry is a distinct name resolving to that owner's
+  installed, directly exported constant. A new literal requires
+  its own defining export in the same Part before a foreign module
+  may re-export it. For example, with constants [7] and publicConstants
+  [`MAX`], index 1 selects the installed `MAX`. Even if its value is 7,
+  index 0 needs its own public exposure. Check the declared supplier
+  edge in both cases. No installed physical ordinal crosses the patch.
+* A Grant extends a single installed local cell. Its Row addresses a
+  cellRef in the defining owner's Part. Each F names a supplied body.
+  Apply [P4](#authority) before exposing the grant. A new cell uses
+  Static.scope instead. The two final Core lists are required publication
+  evidence for additions, even when empty. Apply P1 and the F6 Recipe
+  rules against the union, requiring exactly one recipe per new defining
+  row and none for existing rows. The initializer and its exact children
+  must be supplied. No source syntax is consulted.
+* Tools uses its own S dictionary. F6 sections 01 and 02 can describe
+  supplied bodies and additions using Core indices. Apply the usual
+  framing, bounds and optional-content rules. Section 03 is forbidden
+  here. The remaining expanded tool bytes form the optional F6
+  SourceTail. Match text against the supplied Debug documents.
+  Even valid attached source grants no replay context. A bad watch
+  or reflection subject cannot change Core or certify a call.
+  Preserve unrelated admitted tool information.
+
+## Authority
+
+**P4.** The host selects the installation and authorizes changes in
+the affected script owners. Resolve keys in that installation. Apply
+B1, B2 and [activation](../module-activation.md#reload-scope) even
+when a key has a single match. A patch cannot replace a fixed body,
+register a service, borrow an importer's authority, create a new
+module or change installed dependency edges. First use of a fixed
+application needs the installation's approved realization and bindings.
+Check every such concrete addition, including its children, range
+operations and required transitive dependencies. An approval that
+justified one lowering supplies no authority for a different lowering.
+
+**Relationships.** A new script struct or enum declaration can implement
+an existing interface. Check the defining owner, the entire receiver
+and view, associated outputs, parents, diamonds, target keys, access
+and signatures under L1–L4. Do not change an installed selection or
+add a trait declaration. For freshness compare the outer nominal
+declaration (owner and symbol within its kind) independently of its
+arguments. A new `Wrapper<Armor>` application alone cannot authorize
+an implementation on the installed `Wrapper` declaration.
+
+For any other receiver, admit an additional definition only when the
+installation independently authorizes that exact realization of an
+existing relationship. For example, an installed provider can supply
+the approved concrete row with its defining owner, target identities,
+parents and outputs. For a source transaction the installation's
+checked source baseline can establish the unchanged implementation
+and Sema can instantiate it for the requested arguments. Pass the
+resulting concrete authorization to the same linker. An independent
+binary receives no such permission from its bytes. Without an
+independent match, reject the row even when every slot type-checks.
+Using a row that is already installed requires only the ordinary
+binding and access checks.
+
+**Local grants.** Preserve all installed ordinary grants. An existing
+grant follows its concrete application through body replacement.
+A Grant can add a fresh ordinary application only for a proved named
+owner of that cell. For a stripped base, take the declaration common
+to its checked ordinary grants, requiring at least one and exactly
+one distinct declaration. Match package, module, callable kind and
+full opaque symbol, including lexical scope, and require the same
+argument count and access as that owner's granted applications.
+The supplied application must have a unique new closed Key, pass
+ordinary admission and belong to an authorized script owner. Source
+editing also checks the actual binder, owner and specialization.
+With no unique witness, reject a stripped extension. Never infer one
+from a printed name, type similarity or the initializer.
+
+For a new local Static, require its own initializer and explicit M4
+grants. A stripped addition introduces a cell for one named script
+owner in the defining module. Every ordinary grantee must be a supplied
+addition or authorized replacement of that same declaration. A bare
+reference to an installed application cannot give it a new grant.
+Without an ordinary owner witness, or for grants spanning different
+declarations, require independent installation evidence of the precise
+lexical owner and allowed applications. For example, a source transaction
+can establish the owner of a cell in a generic declaration before its
+first concrete use. The initializer alone proves no lineage.
+
+Generated grants identify individual supplied children. Follow only
+MakeClosure to role 1, MakeFuture to role 2 and CallHelper to role 3
+to establish owning roots, including cycles. A named function value
+and a call through an ordinary slot create no lexical edge. Require a
+granted owner for **every** root of a granted child and reject a grant
+to an unattached child. For example, a helper shared by two siblings
+cannot obtain access via just one. A child shared with a fixed recipe
+must stay exact for that recipe. Share its immutable owner or keep
+separate copies with the respective families. No replacement can edit
+the recipe's copy. Check every access, including relocated children.
+Preserve old children's grants only with those exact families. Duplicate
+grants, grants to siblings and attempts to edit an installed recipe fail.
+No cell state is transported.
+
+## Incremental verification
+
+**P5.** Run [chapter 11](../bytecode.md#verification-requirements)
+against one checked base plus the additions and replacements. Each
+supplied Body receives the complete checks, even when unreachable.
+Report V-FILE for malformed framing, maps or unrepresentable indices,
+V-TYPE for invalid closed types or grants, V-LINK for an unauthorized
+operand or unsatisfied supplier, and the usual word, edge, flow and
+root rules at their owning PC. Use V-UPDATE for a predecessor,
+eligibility or installed-contract conflict. An independently legal
+body cannot justify breaking an existing call or changing a recipe.
+
+1. Resolve forward references to the whole proposed group. Reject
+   duplicate writes, missing targets, incomplete groups, conflicting
+   exports, redirects and changes to existing contracts. Check new
+   exports against the installed namespace and exact member keys.
+   Existing paths and unmentioned applications survive automatically.
+   Check indirect exposure and affected dependent lookups.
+2. Resolve operands in their actual importer's scope. Retain
+   authoritative base facts as long as their inputs hold. Revisit
+   affected caller requirements, collecting effects and assumptions
+   about the receiver set until stable. Preserve [native eligibility
+   checks](../jit.md) separately from portable validity. A conservative
+   ordinary call whose contract still holds needs no new analysis.
+3. Build instruction, iteration, root and frame plans only where inputs
+   changed. Check tool data against the supplied bodies' final PCs and
+   proven states. Failure of optional watch analysis discards the
+   affected watch information independently. No diagnostic input can
+   skip a required proof or trigger a new admission of unrelated code.
+4. Apply [F7](encoding.md#limits-and-invalidation) to both byte and
+   in-memory inputs. The reader checks lengths, remaining bytes,
+   expansion and dictionary copies before allocation. The verifier
+   owns traversal, transfer, merge, scratch and type-expansion bounds.
+   The linker checks actual operand and destination widths, including
+   the resulting installed slot and cell indices. A replacement uses
+   its existing slot. A body-local F width constrains that body's
+   operand, independent of the number of installed functions.
+   Preserve fallible allocation, checked arithmetic, host limits and
+   cancellation throughout. No aggregate patch allowance or history
+   replay applies. Report resource failures at their owner.
+
+Preparation never executes a new entry. Failure of a required check,
+including inability to establish affected dependencies, releases the
+draft and leaves the installed state intact. Publish as one
+[transaction](../module-activation.md#selected-code-and-adoption).
+
+## Independent vectors
+
+Start from the [162-byte package](conformance.md#a-complete-standalone-package).
+It returns 42 but has no 03. To enable patching, at original offset
+0x58 replace the zero section count with `01 03 02 00 00`. Set
+the delivery size at 0x04 to 154, graph size at 0x19 to 64, expanded
+manifest size at 0x23 to 50 and raw block size at 0x27 to 0x80000032,
+all little-endian. The pool digest stays the same. Setting the last
+byte of the inserted sequence to 01 instead requests a missing
+layout and disables patching while preserving execution. Truncating
+the outer block is a file error.
+
+For the valid empty section, the first two lines below are the P2
+base identity. The complete 96-byte input replaces only `p::main`.
+Its signature uses T1 and scalar zero uses T0. There are no outgoing
+calls, module operands, grants, commitments or tools.
+
+```text
+44 17 58 58 bb 55 9a 44 75 92 66 b6 20 29 a8 7a
+0d 14 85 ef d0 2e b9 cf a4 e6 4e 6f 65 85 0d 9b
+4b 42 43 32 02 00 2e 00 00 00 2e 00 00 80 02 01
+70 04 6d 61 69 6e 01 00 00 02 03 11 00 00 01 00
+01 00 01 00 00 01 00 00 01 00 00 00 00 02 01 00
+2b 00 1b 00 00 00 00 00 00 00 00 00 00 00 00 00
+```
+
+* Expect 43 after adoption and new identity
+  `f521b35c2197d36980d8efa113ba65058ca6f946d6097c9a59457a11706402ef`.
+  Replay fails P2. From the original base, change byte 50 hex to
+  2c for a branch returning 44. A follow-up for the 43 branch must
+  fail on the 44 branch at the same revision.
+* From the original eligible base, change byte 53 hex to 01 for
+  V-WORD at F0 PC 1 (missing register). Change the final letter of
+  `main` instead to exercise V-UPDATE on an unknown replacement.
+  Each failure leaves 42 callable and the valid patch admissible.
+* In a larger base let F0 of the incoming directory name installed
+  private `apply` without Edit and let F1 replace `tick` with a call
+  to local F0 through map [0]. The call resolves in the same owner.
+  An undeclared foreign caller fails M1. Omitting a previously installed
+  `apply<I32>` entirely preserves its implementation. An unrelated
+  replacement cannot cause that application to be reverified.
+* Grant fresh `next<Bool>` access to the cell of granted `next<I32>`.
+  Require successive results 1 and 2 on one actor and 1 on another.
+  Changing the grant to an identically spelled sibling in a different
+  scope fails P4. A retained child keeps its own grant. A new child
+  using the same local body number without a grant fails M4.

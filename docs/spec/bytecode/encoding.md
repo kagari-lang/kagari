@@ -245,6 +245,11 @@ types and callable shapes come from executable records. The existing
 
 ### Reload contract
 
+The grammar and comparison below describe **complete products** through
+the migration. The [patch rules](patches.md#eligibility) specify which
+facts remain after cutover, what qualifies a base and how a patch adds
+cells without supplying previous recipes.
+
 Section 03 is required for a reloadable installation and each successor.
 Empty lists suffice when there are no statics or additional demands.
 Missing or invalid contents bar publication. A fresh ordinary load may

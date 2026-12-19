@@ -550,14 +550,17 @@ follow in execution order.
    reload ownership and on-demand visibility.
    Recursive specialization and real expansion bounds remain. Windows AOT and LLVM
    execution and the full workspace matrix remain in CI scope.
-6. **[Incremental hot reload](simplified-hot-reload-design.md#implementation-plan).**
-   H0–H7 are queued after P2b-S, before P2c. Settle the ownership and
+6. **[Incremental hot reload and tiered JIT](simplified-hot-reload-design.md#implementation-plan).**
+   H0 baselines are recorded. H1 follows before P2c. Settle the ownership and
    invalidation rules before further optimization. H0 specifies the
    [redundant records to retire](simplified-hot-reload-design.md#compiler-and-bytecode-removals).
    H2 reuses the scalable Compact path. H4–H6 finish removing any remaining
    instruction copies, duplicated publication records and reload-only
-   accounting. H7 checks small patches on the P2b-S large base. See
-   [scope and status](#host-api-and-update-execution).
+   accounting. H3 integrates [tiered adoption](simplified-hot-reload-design.md#tiered-jit-adoption),
+   H5 handles late batches and reuse, and H6 aligns SDK and CLI modes.
+   H0 and H7 compare [large precompiled KAPP startup](simplified-hot-reload-design.md#large-precompiled-application-startup)
+   and small patches on the P2b-S inputs. Source startup optimization is
+   deferred for separate discussion. See [scope and status](#host-api-and-update-execution).
 7. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
@@ -2301,7 +2304,7 @@ remain outside this delivered scope.
 
 ## Host API and update execution
 
-**Queued design, no implementation yet.** The
+**H0 complete locally. H1 is next.** The
 [existing reload plan](simplified-hot-reload-design.md#implementation-plan)
 owns H0–H7, validation and [removal checkpoints](simplified-hot-reload-design.md#reuse-and-removal-decisions).
 Preserve the installation and actor state. Replace implementations and

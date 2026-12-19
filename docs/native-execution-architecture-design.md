@@ -6617,11 +6617,14 @@ concurrent builds or tracing. Keep historical Windows results separate.
     Follow [S1–S3](#p2b-s-implementation-sequence) after V6. Complete the
     [scale cases](#large-project-acceptance) before H0.
 12. **[Incremental hot reload](simplified-hot-reload-design.md#implementation-plan).**
-    Queued after P2b-S. H0–H7 own implementation, measurements
+    Active after P2b-S. H0–H7 own implementation, measurements
     and [removal decisions](simplified-hot-reload-design.md#reuse-and-removal-decisions).
     Preserve stable slots, exact selected computations and actor adoption.
     Share unchanged implementations across patches. Retain the
     [reload performance criteria](#hot-reload-acceptance) throughout.
+    H3 and H5 own [tiered publication and adoption](simplified-hot-reload-design.md#tiered-jit-adoption).
+    H0 and H7 compare [precompiled KAPP startup](simplified-hot-reload-design.md#large-precompiled-application-startup)
+    separately from warm execution.
 13. **P2c — [VL3 temporary elimination](value-layout-design.md#delivery-sequence).**
    Eliminate private cursors, adapters and temporary aggregates after
    Route B. Include the [VL3 collision result comparison](value-layout-design.md#vl3-eliminate-temporary-aggregates).
@@ -10614,30 +10617,20 @@ Show retained space scales with indexed bodies, installed code and live
 changes. Report cold start, foreground latency, native coverage and
 cross-batch throughput. A faster already-compiled function cannot close P0.
 
-**Queued follow-up, 2026-12-16. Host budgets and run modes.** The
-[SDK](../crates/kagari/src/engine.rs) already offers background JIT.
-The [worker](../crates/kagari-runtime/src/compact/jit/tier.rs) fixes
-text and table limits at 8 MiB each per tiered product. The
-[CLI](../crates/kagari-cli/src/compact.rs) currently requests eager
-preparation with a required entry for `--jit`.
+**Queued follow-up, 2026-12-16. Host budgets.** The
+[worker](../crates/kagari-runtime/src/compact/jit/tier.rs) fixes
+text and table limits at 8 MiB each per tiered product.
+[H6](simplified-hot-reload-design.md#execution-modes) owns SDK and CLI
+mode selection independently of budget configuration.
 
-- Expose separate text and table byte limits on the Engine before linking.
-  Document defaults, units, zero handling and exhaustion diagnostics.
-  Evaluate a shared Engine ceiling across linked programs and reloads.
-  Two live versions can each consume a full per-product allowance.
-  Count shared allocations once and release charges with the final owner.
-  Report executable page rounding, pinned old pages and compiler scratch
-  separately before promising a total memory bound. Test a small configured
-  limit, fallback, continued use of admitted code and release after reload.
-- Replace the [run flag](../crates/kagari-cli/src/args.rs) with one mode
-  carried through source, project and stripped KBC execution. Proposed
-  syntax is `kg run --jit=off|eager|tiered`. Default to `off` (interpreter).
-  Keep required-entry checks for `eager`. For `tiered`, use
-  `with_tiered_jit` without `require_jit_entry`, which forces eager linking.
-  Check that cold calls can interpret and later calls can enter published
-  code. A single long invocation need not switch tiers. Test actual routes,
-  invalid modes, builds without JIT and conflicts with `--aot`. Update CLI
-  help and the [JIT spec](spec/jit.md) at implementation.
+Expose separate text and table byte limits on the Engine before linking.
+Document defaults, units, zero handling and exhaustion diagnostics.
+Evaluate a shared Engine ceiling across linked programs and reloads.
+Two live versions can each consume a full per-product allowance.
+Count shared allocations once and release charges with the final owner.
+Report executable page rounding, pinned old pages and compiler scratch
+separately before promising a total memory bound. Test a small configured
+limit, fallback, continued use of admitted code and release after reload.
 
 **Mixed execution, separate control.** [VM dispatch](../crates/kagari-runtime/src/vm/dispatch.rs)
 formerly suppressed verified substitutions in an interpreted caller after

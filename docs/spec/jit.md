@@ -60,7 +60,7 @@ change a call in an activation that has already started.
 
 The engine shares one worker and a bounded queue across its images.
 Workers own immutable projected input. They cannot borrow an actor,
-enter script or publish into another generation. A missing, failed,
+enter script or publish to an unchecked destination. A missing, failed,
 over-budget or cancelled optional job leaves interpretation available.
 `Program::tiered_stats` describes its exact image and
 `SharedProgram::tiered_stats` describes the current publication. Each
@@ -71,6 +71,60 @@ allocator overhead, shared roots and superseded pages held by active readers.
 Batch count does not limit publication. Eager and interpreter configurations return no tiered stats.
 `require_jit_entry` forces eager preparation regardless of builder order.
 Offline AOT loading never starts a JIT worker.
+
+### Incremental adoption target
+
+**H3–H5 contract.** A fresh drive selects the actor's adopted root and
+freezes one native view. Wait for neither compilation nor other actors.
+Keep that selection through synchronous reentry. Cache it across drives
+while the adopted revision and observed worker generation match. A
+fixed tiered installation observes the worker. Eager code with retained
+background work must also observe it, even after the queue empties.
+An unchanged drive needs no batch lock or directory clone to refresh
+visibility. Sampling continues on eligible cold calls.
+
+Capture the worker generation before obtaining the corresponding
+synchronized view. A cold image can have cutoff zero after other images
+publish. Keep this distinct from the generation observed for reuse. A
+new program revision always requires initial capture for that revision.
+Commit the actor cache only after successful static adoption. A concurrent
+advance remains detectable on the next boundary. Generation exhaustion
+rejects the optional batch before any entry becomes visible. Never wrap.
+
+### Optimization dependencies across patches
+
+The final optimized consumer owns each mutable assumption it uses,
+including assumptions absorbed through inlining or folding. Invalidate
+the shortcut in a new view when an assumption changes. Recompute affected
+derived effects through recursive groups until stable. A call through a
+stable slot with conservative effects needs no dependency on its target's
+implementation. A direct address requires the allocation that supplies it.
+
+* If `tick` inlines `apply`, which folds `damage`, changing `damage`
+  invalidates the folded result in `tick` even without an entry for `apply`.
+* A new receiver can break a unique-target proof. A guarded call with a
+  general fallback can keep a still-valid exact receiver binding.
+* A newly collecting call invalidates elided roots and safepoints based
+  on its earlier effects. Recheck any changed stack and transport facts
+  before selecting a retained entry. Use the same selection for reservation
+  and actual entry. Preserve already admitted code through its last reader.
+
+Order batch installation and patch commit at the destination installation.
+If the batch wins, account for new consumers of changed facts and preserve
+unrelated bindings, including neighbors on a shared page. If the patch wins,
+check the job's exact destination and assumptions before installing anything.
+A stale result cannot fill a reused ordinal. An unrelated worker advance
+cannot force a patch retry. Merge changed pages outside the lock and
+recheck the affected inputs before commit. A stale page cannot overwrite
+a newer binding. Publish eligible code, bindings, dependencies
+and cutoff together. A rejected batch exposes none of them.
+
+For invalidated optimizations or discarded stale work, permit renewed
+sampling when the target remains eligible. Optional execution can fall
+back before entry. A missing required entry rejects preparation. Do not
+retry effects or weaken ordinary failure and budget handling. Static AOT
+rejects patches. Reloadable AOT requires valid entries or adapters for
+all affected and retained calls.
 
 ## Runtime ABI and safepoints
 

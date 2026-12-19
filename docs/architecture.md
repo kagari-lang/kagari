@@ -1708,7 +1708,7 @@ such call. The Runtime never specializes missing code.
 
 ### Incremental hot reload target
 
-**Queued after P2b-S.** The [reload plan](simplified-hot-reload-design.md)
+**Active after P2b-S.** The [reload plan](simplified-hot-reload-design.md)
 replaces complete successor preparation with explicit changes to the same
 installation. Keep complete verification for initial loading. Publish an
 immutable revision that shares unchanged code and directories. Replacing a

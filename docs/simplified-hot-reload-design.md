@@ -1,11 +1,14 @@
 # Incremental hot reload for a live installation
 
-**Design and implementation plan, queued after P2b-S.** No patch reader,
+**Active after P2b-S. H0 complete locally, H1 next.** No patch reader,
 public API or wire change has shipped under this plan. The
 [activation contract](spec/module-activation.md) and
 [Runtime walkthrough](architecture/runtime/reload.md) describe today's
 complete successor. The [roadmap](implementation-roadmap.md#host-api-and-update-execution)
-tracks sequencing. This document owns the target and H0–H7 acceptance.
+tracks sequencing. H0–H7 also own tiered JIT adoption and
+[large precompiled application startup](#large-precompiled-application-startup).
+The [background compiler](spec/jit.md#optional-background-compilation)
+already exists. Source startup optimization is a separate discussion.
 
 ## Decision
 
@@ -95,49 +98,96 @@ increment by one. A later patch changes the increment to two. The
 1 then 3 across two specializations on one actor and 2 on an idle actor.
 Removing the cell fails and the first actor can still reach 5.
 
-Preserve type, recursive schema, mutability, scope, permitted named
-bodies, direct initializer and its resolved bindings. Check grants for
-generated children in their own code unit. No sibling gains access by
-naming a slot. Keep direct source comparison for touched owners. A binary
-patch can refer to an old cell but cannot supply another initializer for
-it. Its original recipe and lexical children belong to the installation.
-Ordinary helpers called by the recipe remain replaceable.
+Preserve the installed owner, scope, schema, mutability, existing grants
+and direct recipe with its resolved bindings. Compare touched source
+owners directly. A patch cannot supply a new recipe for an existing cell.
+Its ordinary helpers remain replaceable.
+
+Today [reload checks](../crates/kagari-runtime/src/code/statics.rs) require
+equal concrete grant sets. H0 must specify how a new application proves
+it belongs to the installed named owner. For example, adding `next<bool>`
+to `next<i32>` may extend access to their one cell only after that proof.
+Use the checked declaration and application identity. Reject a missing
+proof, a sibling claiming the same name or a rewrite of an old grant.
+Keep [per-body access checks](../crates/kagari-bytecode/src/verify/structure/ops.rs)
+for both input routes, including generated children in their exact family.
+Revise the [static contract](spec/module-activation.md#static-publication-compatibility)
+before permitting that extension.
 
 ## Ownership and execution
 
-The names in this sketch describe responsibilities. They do not prescribe
-new Rust types or a second execution engine.
+### CodeLease split
+
+Today [ProgramImage and CodeLease](../crates/kagari-runtime/src/code.rs)
+put the slot map, prepared bodies, descriptors and compiled code behind
+one shared lease. A single generated closure can retain all four. Split
+by the lifetime of each reference. The following are logical responsibilities.
+They require neither a Rust type per row nor an allocation per function.
 
 ```text
-Host selects one installation
-  fixed policy, providers, Core / Alloc / Std authority
-  committed root for revision R
-    append-only directories of contracts, slots, layouts, exports and cells
-    immutable dispatch snapshot   slot -> current code unit
-    valid backend entries and their dependencies
-Actor
-  one adopted root per outer entry or drive
-  heap, roots, static values, tasks and scoped Host capabilities
-Selected computation
-  exact code unit + environment, captures, provider and execution position
-  ordinary call -> slot in the actor's adopted snapshot
+Installation
+  concrete function identity -> stable slot, introduction and contract
+  type, layout, Host and static descriptors -> stable installed facts
+  static slot -> exact initializer unit + introducing generation
+Publication -> current root R       Actor -> adopted root R or earlier
+  root -> visible installed facts, including additions in this revision
+       -> binding pages[slot] -> exact unit, local entry
+       -> eligible native entries -> executable owners and required bindings
+
+Selected computation -> exact unit + local body + generation + environment
+  generated child    -> local body in that family
+  ordinary call      -> stable slot in the actor's adopted root
 ```
 
-| Owner | Responsibility and lifetime |
+| Current storage or consumer | Target reference and release rule |
 | --- | --- |
-| Installation | Preserve stable declaration and application keys, slot introduction identity, type and storage contracts, static recipes, module and package access, authorized imports and fixed providers. Additions become visible with the root that introduces them. |
-| Dispatch snapshot | Select one coherent set of targets and backend eligibility. Share immutable unchanged data between revisions. Old snapshots live while actors or explicit snapshot owners use them. |
-| Code unit | Own one named implementation and its exact lexical family, including captures, resume bodies, helpers, constants, mappings, GC and fault information. A shared exact child needs an explicit shared owner. A recipe has its own unit so replacing a method cannot replace the initializer. |
-| Actor | Own all live state. Never write actor heaps or invoke callbacks during staging. Keep the existing generation, root, cancellation, depth, borrow and reentry checks. |
-| Compiler and SDK | Own checked source revisions, dependency queries and the declaration-to-application index for specialization. Runtime takes concrete checked inputs and resolves installation facts independently. |
+| [SlotPlan and ActiveSlot](../crates/kagari-runtime/src/code/slots.rs) | Keep the installation's concrete key, introduction identity and stable caller contract. Only the binding to a unit and entry changes on replacement. Keep the inherited named-callable and transport guarantees across skipped revisions. Store current-body facts with the binding. Resolve wire indices during linking. |
+| [Prepared bodies](../crates/kagari-runtime/src/code.rs) and closure tags | Group a named implementation with its exact children and resume bodies. Keep local offsets, captures' layouts, code-specific constants, fault origins, stack and GC maps together. Store actual captures and roots on the actor. No edge from a unit back to the selecting root. |
+| [Heap callables](../crates/kagari-runtime/src/heap/callables.rs), [Futures](../crates/kagari-runtime/src/heap/futures.rs), [queued work](../crates/kagari-runtime/src/vm/driver.rs) and [parking](../crates/kagari-runtime/src/vm/parking.rs) | A named value stores its slot. Generated closures (even without captures), cold Futures, admitted work and parked frames keep the exact unit, local body, type and provider environments. Acquire ownership before escape, suspension or a safepoint that could remove the last owner. |
+| Aggregates, packed enums, DTO schemas, collection bindings and literals | Keep immutable descriptors and backing storage reachable by their actual users, including [DTO conversions](../crates/kagari-runtime/src/vm/dto/types.rs) and old objects. Preserve originating layout and generation checks. A descriptor or escaped literal alone cannot retain executable code. |
+| [Static slots](#static-cell-adoption) | Each immutable slot owns the original initializer family and its provenance. An actor owns cell state and GC roots. A cold cell needs only its position. |
+| Compiled code and [retained templates](../crates/kagari-runtime/src/code/retained.rs) | Keep rebind inputs with their defining unit. The selected backend view pins its [native allocations](../crates/kagari-exec/src/jit/image.rs), referenced leaf code and metadata through the last reader. A multi-entry allocation retires as a group. Dependency indexes and queued jobs must not pin obsolete units. |
 
-Keep [stable named slots](../crates/kagari-runtime/src/code/slots.rs) and
-the Named/Exact split. A wire ordinal, matching signature or machine address
-cannot identify a published function. Reuse no committed slot. Preserve
-introduction identity so a handle from a losing draft cannot bind the
-winner's addition. Keep ordinary edges as slots, including recursive calls,
-to avoid strong cycles across code units. Exact child offsets stay local
-to their owner.
+Keep exact children local to their family. A shared child needs an explicit
+shared owner. A resumed frame creates children from its original family.
+The actor owns the heap, GC roots, cells and tasks. The compiler and SDK
+own source dependencies and specialization requests. Runtime consumes
+checked concrete applications.
+
+For example, R1 and R2 share the unchanged `heal` unit. Replacing `damage`
+changes one slot binding. A closure from R1 keeps its defining family even
+after the last actor leaves R1. If it calls `damage` by slot, that call
+alone retains neither R1 nor the old `damage` unit. If the closure belongs
+to the old `damage` family, it retains that family until its own release.
+Measure physical batch retention separately from logical unit lifetime.
+
+#### Identity and lifetime
+
+- **Named call.** A [stable slot](../crates/kagari-runtime/src/code/slots.rs)
+  selects the implementation in the adopted root. Preserve lineage and
+  introduction identity across competing drafts. Never recycle committed
+  slots. Ordinary calls, including recursion, create no strong unit edges.
+- **Exact body.** Qualify a local body number by its defining unit. Use
+  that pair for [caller checks](../crates/kagari-runtime/src/heap/callables.rs),
+  captures, root maps and retained entry lookup. Keep the call site within
+  its caller. Wire ordinals and addresses have no independent identity.
+- **Execution generation.** Ordinary entry selects the adopted revision.
+  Admitted frames, closures, Futures, queued invocations and initializer
+  recipes retain their selection. An ordinary call inside them selects
+  again. Carry the selected generation with existing execution state.
+  [VM allocations](../crates/kagari-runtime/src/vm/dispatch/effects.rs)
+  and [native constructors](../crates/kagari-runtime/src/code/compiled.rs)
+  must use it even when the body is shared. Do not bake the original
+  body's epoch into reusable code. Keep original fault locations and
+  [JIT exclusions](spec/jit.md) scoped to their exact image and body.
+
+A [short closure tag](../crates/kagari-runtime/src/code/closure_tags.rs)
+can select a private capture layout. Its binding is an optimization
+dependency. Use the existing installation pool. Recycle a tag only once
+no live callable, usable guard or still-admissible batch can interpret it
+as the old target. Invalidate stale consumers before reuse, including
+[embedded comparisons](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs).
+Preserve ordinary dispatch for tag zero and the named-function sentinel.
 
 Start with copy-on-write pages of slot bindings and a shared indexed
 directory. Copy only changed pages and affected index paths. Avoid cloning
@@ -146,18 +196,43 @@ a measurement choice. Compare lookup cost and memory with current dense
 tables. A global mutable pointer per function cannot publish several
 related changes atomically for independently adopting actors.
 
+### End-to-end flow
+
+```text
+Fresh KAPP -> verify complete artifact -> link installed contracts and R1
+           -> actor enters R1 -> interpret cold tiered entry -> sample hot code
+
+Source edit + SDK baseline -> affected instances -> Compact changes --+
+Independent binary patch --------------------------------------------+
+  -> resolve the pinned base plus additions
+  -> verify changed bodies and affected invariants against base + additions
+  -> stage changed pages, recipes, backend eligibility and SDK baseline action
+  -> commit against the pinned base -> actors adopt on their own outer entries
+
+Worker -> compile immutable projection -> validate result against destination
+       -> publish eligible batch -> later outer entry can use native code
+
+Last reader leaves -> release superseded pages and unreferenced units
+                   -> release native allocations after their final users
+```
+
+Both patch paths use [the same verification rules](#concrete-obligations).
+An initial KAPP load has no patch base. A JIT completion changes executable
+availability only. It cannot commit a source baseline, install a new slot
+or advance an actor's adopted revision.
+
 ### Publication and adoption
 
 1. The host chooses an installation. Pin its exact committed revision,
    provider environment and source baseline where available. Decode or
    compile against this base. Resolve mutual additions in a private
    directory, then validate every change and affected dependency.
-2. Prepare code, append records, static introductions, affected optimized
+2. Prepare code, appended records, static recipes, affected optimized
    entries and the next lookup root privately. Poll cancellation and reserve
    publication resources before commit. Run no script or Host callbacks.
 3. Under the [publication lock](../crates/kagari-runtime/src/vm/publication.rs)
    recheck installation authority, base and cancellation. Commit directories,
-   dispatch, metadata, introduction history and the coordinated SDK baseline
+   dispatch, metadata, static slots and the coordinated SDK baseline
    as one observable revision. Publish the epoch last. Reject stale or
    foreign drafts. Failure leaves no new names, reserved live slots or
    changed cells. Drop retired owners outside the lock.
@@ -166,29 +241,98 @@ related changes atomically for independently adopting actors.
    actor storage before switching. Allocation failure preserves the old
    view and allows retry. No partial adoption or retry after script effects.
 
-Keep [static introduction history](../crates/kagari-runtime/src/vm/publication.rs)
-for actors that skip revisions. If B adds a cell and an actor goes from A
-to C, the first read still enters B's exact recipe and selects C's ordinary
-helper. Ready and Failed persist. Release introduction batches once every
-subscriber has caught up. Keep the recipe available for future actors.
-See [skipped initialization](../crates/kagari-runtime/src/vm/tests/statics.rs).
+#### Static cell adoption
+
+Use the append-only static directory as the sole source of recipes. Each
+root exposes its own immutable prefix, including the exact initializer,
+its checked bindings and origin for every visible slot. A dormant actor
+needs no record of the revisions it missed.
+
+1. Pin the selected root. Read the actor's actual cell count and the
+   root's visible slot count. Cover first entry even on a revision match.
+2. For the missing suffix `cells.len()..visible_count`, check the prefix
+   invariant and [reserve both cells and GC roots](../crates/kagari-runtime/src/vm/statics.rs)
+   before changing either logical length. In a non-reentrant commit append
+   cold states, register the roots and adopt the captured view. No script
+   runs here. Failure leaves the previous view and lengths usable.
+3. On first access use the adopted slot's original recipe. If B adds a
+   cell and an actor skips from A to C, that actor and one created at C
+   both enter B's recipe and call C's ordinary helper. Preserve existing
+   Ready and Failed states, admission retry, cycle handling and
+   [once-only evaluation](spec/module-activation.md#lazy-static-activation).
+
+After H3 proves equivalence, retire the [delivery queue](../crates/kagari-runtime/src/vm/publication.rs),
+subscriber counts used solely for history reclamation and per-cold-cell
+recipe leases. Keep the actor's installation binding and adopted revision.
+
+### Concurrent transitions and failure
+
+Use the [SDK coordinator](../crates/kagari/src/program/reload.rs) and
+Runtime publication boundary for the same installation. Keep the SDK
+baseline lock before the Runtime commit lock. Workers never acquire the
+SDK lock. Prepare, compile, reserve and destroy retired owners outside the
+commit section. Release the SDK lock as well before any retry. The final
+check and publication form a single operation relative to other writers.
+
+| Event | Visible result or failure |
+| --- | --- |
+| Two drafts start at R1 | The first valid commit publishes R2. The other draft fails the exact base check, even if it reserved identical slot numbers. Dropping a draft releases its private state. |
+| Validation, cancellation or reservation fails | Before commit, preserve the old root, SDK baseline, actor views and cells. After commit, cancellation cannot undo publication. |
+| Actor captures R2, then R3 commits during reserve | Adopt only the captured R2 prefix. R3 remains pending. On reserve failure preserve the original revision, cells, roots and cached view and fail entry before effects. |
+| JIT or reload publishes during an activation | Keep the selected bindings, directory and cutoff through synchronous reentry. The next outer entry can refresh. A parked frame keeps its exact unit while later ordinary calls use the resumed actor's bindings. |
+| Last owner leaves during compilation | A weak job can finish private work but cannot publish to a dead destination or keep the installation alive. Discard the result without blocking teardown. |
+
+[Backend publication](#competing-jit-and-patch-commits) covers the race
+where a batch changes optimization dependencies while a patch is staged.
+
+### Tiered JIT adoption
+
+Today [ActorNative::begin](../crates/kagari-runtime/src/vm/jit.rs) takes a
+[tiered snapshot](../crates/kagari-runtime/src/compact/jit/tier.rs) on every
+outer call in tiered mode. Even an unchanged warm actor takes the batch
+lock and clones the `Arc<Exports>` handle. H3 should reuse the actor's last
+coherent view until a reload or a relevant JIT publication changes it.
+
+Use the existing installation revision and [worker publication counter](../crates/kagari-runtime/src/compact/jit/tier.rs).
+The revision selects ordinary bindings and visible static slots. The
+worker generation bounds eligible native entries. Keep the existing
+synchronized publication reads. No combined notification counter, worker
+registration with actors or per-actor mailbox is needed.
+
+- **Outer entry.** Check the revision for reloadable actors. Check the
+  worker whenever the selected root supports current or retained background
+  publication, even if the queue now appears empty.
+  [Eager JIT can compile retained loops](../crates/kagari-runtime/src/code/retained.rs)
+  even without a tiered current image. A fixed tiered program checks only
+  the worker. With neither source of change, skip both checks.
+- **Reuse.** After initial adoption, matching observations let the activation
+  borrow the actor's cached export directory and cutoff without taking
+  the batch lock or cloning the directory. Keep the same view through
+  synchronous reentry. The cold path must still sample eligible work.
+- **Refresh.** On revision change select the new root first and refresh
+  its native view even if the worker generation matches. Sample the
+  worker before capturing the synchronized directory and visible entries.
+  Save only the revision actually adopted and the sampled generation
+  covered by that capture, never a later unsynchronized read. Publish
+  the actor cache only after successful adoption. A concurrent advance
+  stays detectable on the next boundary. Preserve the cold interpreter
+  path even if the worker has already published code for other programs.
+  Keep a cold entry's zero cutoff distinct from the observed worker count.
+- **Scope.** A worker advance alone never switches program revision or
+  reinstalls cells. A batch for another installation sharing the worker
+  can cause a redundant refresh. Measure that cost separately. H0 verifies
+  first use, ordering and counter exhaustion. Preserve the worker's
+  [activation visibility rules](architecture/runtime.md#background-compilation-and-activation-snapshots).
 
 ### Retirement
 
-Replace whole-image `CodeLease` ownership with exact code-unit ownership.
-Created closures, cold Futures, admitted queued invocations, frames and
-parked continuations retain their selected implementation, environments
-and providers. A closure created by a resumed old frame belongs to that
-frame's family. Named function values, typed handles and ordinary interface
-calls select the current slot on the adopted snapshot.
-
-Retire old units when the last actual owner releases them. Keep native
-code allocations alive through the last executing entry. Metadata, escaped
-literal backing, allocation provenance and type layouts must outlive code
-when needed without retaining unrelated executable payloads. Measure
-[R13](review.md#r13--type-and-layout-provenance-retains-retired-code)
-separately. Verify that one parked body cannot pin its old dispatch root
-or an unrelated retired unit. Do not purge a surviving task, scan the heap
+Once the final actor or explicit snapshot holder advances or drops its
+root, release unshared pages. A selection that outlives the activation
+keeps only its [exact dependencies](#codelease-split). Release these on
+completion, cancellation or collection as appropriate. Include idle
+actors' cached directories and in-flight native calls in last-reader
+accounting. Measure [R13](review.md#r13--type-and-layout-provenance-retains-retired-code)
+separately. Do not purge a surviving task, scan the heap
 to permit deletion or impose a two-revision limit.
 
 ## What crosses a publication
@@ -203,28 +347,40 @@ mutation API or new instruction set.
 
 | Input | Producer and purpose | Independent admission and omission |
 | --- | --- | --- |
-| Base reference | SDK or offline builder identifies the expected program and revision. | Host selects the actual installation. Check exact base again at commit. Reject absent, stale or mismatched bases. Portable identity alone cannot choose a live instance. |
+| Base reference | SDK or offline builder names the exact predecessor of the change. | Host selects the actual installation. Check exact base again at commit. Reject absent, stale or mismatched bases. Portable identity alone cannot choose a live instance. |
 | Replacement keys and bodies | Producer names exact ordinary script applications and supplies new Compact bodies with their exact children. | Resolve against the base. Reject duplicate writes, undeclared targets, changed contracts or fixed bodies. Unmentioned applications remain installed. |
 | Appended definitions | Producer supplies new concrete definitions, layouts, tables, methods, exports, static grants and recipes as needed. | Resolve references against the union. Reject collisions, missing suppliers, invalid grants, rewrites of existing records and incomplete mutually dependent groups. |
 | Referenced dependencies | Local operands identify new records or stable installed keys. Derive dependencies from the final graph wherever possible. | Check declared edges, package ownership, access, exact types, ABI, importer-specific service authorization and installed authority. Missing required dependencies fail preparation. |
 | Optional tools | Producer may include valid source origins, diagnostic or reflection data for the changed units. | Check separately. Omission affects only the tool. Metadata grants no executable access or publication rights. |
 
 H0 specifies the precise representation and examples **before implementation**.
+A portable patch must distinguish two branches of the same KAPP that both
+reached revision 2 through different edits. Define how the producer and
+loader agree on the exact predecessor and advance its identity on commit.
+Keep only the current identity for matching. Do not replay history or
+rebuild a full product per edit. Independently check Host authority and
+F6 eligibility because the [executable fingerprint](spec/artifacts.md)
+excludes optional sections. Recheck the actual live base under the
+publication lock even after the portable match succeeds.
+
 Reuse the Compact grammar and local relocation rules where applicable.
 Do not encode physical slots, backend addresses, old source selections
 or an inventory of unaffected functions. Document any stored fact that
 cannot be derived, its consumer and the result of omission. Preserve ISA
 and ABI identifiers under the unpublished development policy.
 
-The [verifier](../crates/kagari-bytecode/src/verify/product.rs) should read
-one resolved directory view backed by either a fresh graph or an immutable
-base plus checked additions. Run the same operand, control-flow, initialization,
-capture, suspension, GC, access and limit rules on every new body. Recheck
-affected global invariants such as export uniqueness, parent mappings,
-call effects and receiver assumptions. Reuse an old result only while its
-inputs remain valid. Reject a candidate if the affected set cannot be
-established within the verifier's work limits. No compiler trust flag or
-silent whole program rebuild. Preserve independent source-free production
+Use one [verifier](../crates/kagari-bytecode/src/verify/product.rs) with
+a resolved directory backed by a fresh graph or the installed base plus
+checked changes. Query the existing [catalog](../crates/kagari-bytecode/src/catalog/graph.rs)
+and the delta directly. Do not materialize a whole successor to filter
+its bodies. Restrict [iteration binding and frame preparation](../crates/kagari-bytecode/src/verify.rs)
+to changed inputs and dependent facts. Run the same operand, control-flow,
+initialization, capture, suspension, GC, access and limit rules on every
+new body. Recheck affected global invariants such as export uniqueness,
+parent mappings, call effects and receiver assumptions. Reuse an old
+result only while its inputs remain valid. Reject a candidate if the
+affected set cannot be established within the verifier's work limits.
+No compiler trust flag or silent whole program rebuild. Preserve independent source-free production
 and editing.
 
 ### Source preparation and specialization
@@ -237,15 +393,22 @@ coherence, predicates and projection reduction. MIR validates concrete
 operands and shape. Keep frontend dependencies out of executable crates.
 
 Index published concrete applications by stable declaration, including
-private applications whose last source caller disappeared. When the source
+private applications whose last source caller disappeared. Reuse that
+lookup for [local static grants](../crates/kagari-compiler/src/bytecode/compact_emit/metadata.rs)
+instead of scanning every function for each cell. When the source
 body of `clamp<T>` changes, seed the [planner](../crates/kagari-compiler/src/source/program/scheduler.rs)
 with every installed `clamp` instance and close only the new requirements.
 Unrelated generic functions keep their existing implementations. A future
 specialization uses the latest checked source. A binary patch targets
 explicit concrete applications. An offline source compiler needs the
 matching base application inventory to implement a declaration-wide edit.
-A binary publication invalidates unmatched source replay. Never compile
-against a stale baseline or infer missing code in Runtime.
+
+Follow the [SDK replay contract](spec/embedding-api.md#source-updates).
+Only a successful SDK source transaction advances the checked source
+baseline. An independent binary commit clears replay even with attached
+source. Subsequent source edits return `MissingCompilationContext`.
+Failure and cancellation before commit leave replay untouched. Runtime
+never infers missing code.
 
 The [before](../crates/kagari/tests/fixtures/compact-source-reload-before.kgr)
 and [after](../crates/kagari/tests/fixtures/compact-source-reload-after.kgr)
@@ -258,21 +421,97 @@ keep that callee. Distinguish these two edits in the regression.
 
 ### Backend dependencies
 
-Track each specialization's assumptions about exact implementations,
-inlined results, receiver sets, transport, purity, writes, allocation,
-safepoints and root maps. Index optimized consumers by the facts they
-depend on, including transitive assumptions. Keep this index with the
-backend that produced the optimization. Remove entries with their code.
-Cover VM substitutions and known method targets as well as machine code.
+Select the body first, then choose how to execute it. For a named call,
+resolve the stable slot in the adopted root. For an exact call, start
+with the retained unit and local body. In either case a native entry must
+match that body, be eligible under the adopted bindings and be visible at
+the [activation cutoff](architecture/runtime.md#background-compilation-and-activation-snapshots).
+Resolve eligibility when preparing the view so ordinary calls need no
+dependency walk. A newer batch cannot make an invalid entry eligible.
 
-If `damage` changes from pure arithmetic to a collecting Host call, a
-slot-based caller with conservative effects can stay unchanged. An inlined
-caller or one that omitted roots must lose eligibility in the new snapshot
-before adoption. Preserve old optimized code for actors completing the old
-turn. A retained body executing under new bindings needs a valid general
-entry or a specialization checked against those bindings. Discard late
-compilation results for invalid dependencies. Preserve the separate
-[background compilation cutoff](architecture/runtime.md#background-compilation-and-activation-snapshots).
+#### Record only assumptions that can change
+
+The optimization producer owns the facts it relied on. Use the same
+checked slot, unit, interface or layout identities used to make the
+decision. Keep the reverse lookup from a changeable fact to the consuming
+optimization at that backend. Reuse existing binding indexes where they
+identify all consumers. Retire references with their entries. Do not
+serialize optimizer facts into Compact or duplicate the ordinary call graph.
+
+| Decision | Dependency and action in a new view |
+| --- | --- |
+| Ordinary slot call with conservative effects and stable transport | Resolve through the adopted slot. Replacing its target needs no caller rebuild. |
+| Inlining, constant folding, direct leaf address or VM substitution | Depend on the selected implementation and any assumptions imported from it. Drop the shortcut if those facts change. Rebind a replaceable leaf table entry where the caller contract permits. Keep its actual executable owner alive. |
+| Devirtualized interface call | A unique-target optimization depends on the applicable receiver set and target. A new receiver can break uniqueness. A guarded exact receiver with a valid fallback depends only on its selected row and assumptions about that target. |
+| Elided roots, safepoints, writes or physical call preparation | Depend on the effect, allocation, transport and layout facts that justified the omission. Recompute affected summaries before admitting dependent code. Preserve immutable installed contract checks at link time. |
+
+For a patch, start from changed bindings, additions and changed derived
+facts. Visit their indexed consumers, invalidate broken assumptions in the
+candidate only, and propagate changed summaries to their users until stable.
+Deduplicate pending work and handle recursive groups together.
+
+If `tick` inlined `apply` which folded `damage`, the final `tick` entry
+must depend on `damage` even if `apply` never had an independent entry
+or has retired. Record the absorbed assumption on the final consumer.
+An existing chain can replace this record only if it remains complete for
+the consumer's entire lifetime. Keep one representation of each dependency.
+A compiler transformation that cannot account for its dependencies must
+keep a general call or forgo that optimization.
+
+If `damage` gains a collecting Host call, a caller that omitted roots
+based on its old effects must lose eligibility before adoption. Keep the
+old entry valid for an actor finishing the old turn. Rebind a [retained caller](../crates/kagari-runtime/src/code/retained.rs)
+from its exact body and the adopted ordinary targets. Recheck transport,
+stack and GC assumptions before native admission. Reservation and [actual
+entry](../crates/kagari-runtime/src/vm/jit.rs) must use the same selection.
+A mandatory verifier or authorization failure always rejects the patch.
+
+#### Competing JIT and patch commits
+
+For reloadable programs, order final batch installation and patch commit
+at the same per-installation publication boundary. Keep the existing worker
+queue and immutable [leaf pages](../crates/kagari-runtime/src/compact/jit/bindings.rs).
+A batch must expose code, bindings, dependencies and cutoff together.
+The short commit section checks the expected destination and publishes
+prepared state. A worker must release private staging locks before taking
+the publication lock. Never wait there for compilation or actor progress.
+
+- **Batch first.** Check the exact semantic base and use the backend's
+  dependency lookup to detect new consumers of changed facts. A new
+  `tick` that folded `damage` requires refreshing affected backend work
+  outside the lock and rechecking at commit. Keep cancellation and reuse
+  verified patch bodies. For an unrelated `heal` batch retain its latest
+  bindings when applying the prepared changes. Do not replace a newer
+  shared page with a stale copy or restart invalidation solely because
+  the global counter moved. Prepare any necessary page merge outside
+  the lock and recheck touched inputs. Reject a changed semantic base.
+- **Patch first.** A [worker](../crates/kagari-runtime/src/compact/jit/tier.rs)
+  checks the exact live destination, binding assumptions and expected backend
+  view at install. A stale batch cannot fill a new slot by ordinal or address.
+  Drop the optional result on mismatch. A surviving old closure can still
+  compile for a valid retained destination. Code that inlined R1's `damage`
+  cannot enter under R2's changed binding.
+- **No publication.** A failed or over-budget optional job leaves prior
+  entries intact. Reject an incompatible linked batch as a unit unless its
+  entries already have independent owners and validation. Never transfer
+  machine addresses across owners or mark a failed batch visible.
+
+Check the actual destination and affected facts under synchronization.
+The worker clock governs activation visibility only. A leaf directory
+alone misses batches that export no leaf. Never scan all batches to find
+a conflict or retry a patch for another installation's publication.
+
+#### Restoring native eligibility
+
+The [worker](../crates/kagari-runtime/src/compact/jit/tier.rs) consumes
+its projection and marks the sample skipped. [Installed entries](../crates/kagari-runtime/src/compact/jit/tier/index.rs)
+are single-assignment. Reuse valid entries unchanged. For an invalidated
+shortcut or a discarded stale job with a still-eligible target, leave a
+fresh destination in the affected view and restore its sampling eligibility.
+Recreate only the needed projection from verified inputs on demand. Keep
+older views intact. Never overwrite an installed entry or retain a spare
+copy of every projection. A real compilation failure, cancellation or
+budget limit still follows the existing worker policy.
 
 Use safe fallback only before entry where the execution policy permits it.
 Never repeat effects. Static AOT rejects patches. Reloadable AOT must have
@@ -337,8 +576,8 @@ cannot replace the definition or authorize a new service.
 **Reuse directly.** Keep `DefinitionId`, `ConcreteFunctionIdentity`, closed
 views, [slot identity](../crates/kagari-runtime/src/code/slots.rs), checked
 access and package membership, Native and Host binding, actor storage,
-the prepare/publish transaction, stale-base checks, epoch adoption, static
-introduction history and independent Compact validation. Keep full initial
+the prepare/publish transaction, stale-base checks, epoch adoption, fixed
+static recipes and independent Compact validation. Keep full initial
 loading, artifact inspection and ordinary deployment.
 
 **Delete directly at H6.** Remove the SDK's whole-package and application
@@ -358,7 +597,7 @@ moves. No permanent dual mode.
 | [Runtime image](../crates/kagari-runtime/src/code.rs) and [slots](../crates/kagari-runtime/src/code/slots.rs) | H1 separates code units, descriptors and slot bindings. H3 shares unchanged pages. | H5 removes image-wide executable leases and whole-table reconstruction after retained native consumers move. |
 | [Reload facts](../crates/kagari-runtime/src/code/reload.rs) and [exports](../crates/kagari-runtime/src/code/reload/exports.rs) | Keep namespace resolution, public lookup, identity, access and addition collision checks in installation indexes. | H6 removes pairwise whole-namespace traversal and recapture/comparison of all installed contracts. |
 | [Layouts](../crates/kagari-runtime/src/code/aggregate.rs), [interfaces](../crates/kagari-runtime/src/code/interfaces.rs) and [Native slots](../crates/kagari-runtime/src/code/native.rs) | H3 shares installed descriptors and relationships. Append new applications with exact access and importer checks. H5 tracks direct method bindings and derived layouts. | H6 drops whole-map layout comparison and full table relinking. Keep per-addition checks and invalidation of dependent entries. |
-| [Cells](../crates/kagari-runtime/src/code/statics.rs) and [fixed bodies](../crates/kagari-runtime/src/code/fixed.rs) | Keep stable cells, lazy recipes, scope grants, source checks for touched declarations and installed authority for first use. | H6 removes successor-wide recipe and fixed-code comparisons when existing records cannot be written. |
+| [Cells](../crates/kagari-runtime/src/code/statics.rs) and [fixed bodies](../crates/kagari-runtime/src/code/fixed.rs) | Keep stable cells, lazy recipes, scope grants, source checks for touched declarations and installed authority for first use. | H3 replaces delivery history with [prefix adoption](#static-cell-adoption) after equivalence checks. H6 removes successor-wide recipe and fixed-code comparisons when existing records cannot be written. |
 | [Demand collection](../crates/kagari-runtime/src/code/demand.rs), [projection](../crates/kagari-bytecode/src/evidence.rs) and [source requests](../crates/kagari-compiler/src/source/program/update_requests.rs) | Keep concrete keys, importer checks, affected-instance lookup, compiler work queues and coverage for escaped and optimized-out uses. | H6 deletes historical full-set reconstruction, candidate superset scans and global re-requesting of unchanged products. |
 | [Reload evidence](../crates/kagari-exec/src/updates/admission.rs) | P2b-S removed the shared accounting and exhaustion fallback. Each [resource owner](#resource-limits) checks its own fields, allocation and cancellation. | H6 removes comparison-specific work with its last consumer and preserves the checks required for independent patch inputs. |
 | [SDK](../crates/kagari/src/program/reload.rs) and [source replay](../crates/kagari/src/engine/source/replay.rs) | H4 routes checked edits and independent patches through one transaction. Keep revision conflict and cancellation behavior. | H6 removes the old staging path and temporary comparison adapters. Migrate callers and examples together. |
@@ -390,24 +629,21 @@ and retain exact operand bindings. Compare work as fan-out grows.
 
 ## Implementation plan
 
-**Queued, no implementation started.** H0 follows the
+**H0 baseline at `f1819d554`.** H0 follows the
 [P2b-S capacity migration and scale checks](native-execution-architecture-design.md#large-project-acceptance).
 Carry forward both the [V6 Compact baseline](native-execution-architecture-design.md#v2-through-v6-implementation)
 and the P2b-S workloads for comparison.
-Keep each intermediate build usable. The current
-complete product can serve as a temporary comparison oracle through H5.
-Never publish a partial result to an unsupported backend.
 
 | Phase | Owner and deliverable | Exit evidence |
 | --- | --- | --- |
-| H0 | Spec, SDK and Bytecode. Freeze baseline inputs and record existing work. Specify patch keys, base matching, additions, old-receiver extension evidence, access, optional metadata, limits and rejection rules. Revise affected activation, embedding, artifact and Compact clauses with independent examples. | Resolve the source versus stripped boundary and F6 consumer inventory. Review the target before changing readers. No speculative tag, extension or ABI bump. |
-| H1 | Runtime and GC. Split installed facts, immutable dispatch and exact code units. Migrate VM ownership first. | A retained closure and a cold recipe survive three publications while unrelated retired code is released. Old object metadata stays readable. |
+| H0 | Spec, SDK and Bytecode. Freeze patch and precompiled KAPP baselines. Specify [identity and lifetime](#identity-and-lifetime), visibility, transitive optimization assumptions, patch keys, exact predecessors, additions, local grants, old-receiver evidence, optional metadata, limits and rejection rules. Revise affected activation, embedding, artifact and Compact clauses with independent examples. | Resolve the source versus stripped boundary and F6 consumer inventory. Review the target before changing readers. No speculative tag, extension or ABI bump. |
+| H1 | Runtime and GC. Split installed facts, immutable dispatch and exact code units. Migrate VM ownership first. Keep worker jobs independent of actor and installation lifetimes. | A retained closure and a cold recipe survive three publications while unrelated retired code is released. Old object metadata stays readable. |
 | H2 | Bytecode and linker. Resolve target keys and additions against one base. Apply the P2b-V verifier with [P2b-S shared layouts and diagnostic analysis](native-execution-architecture-design.md#ownership-and-accounting) to patch bodies and affected graph invariants. | Test valid and malformed independent inputs. Reject conflicts, missing dependencies and unauthorized access. A bad watch cannot restart unrelated bodies or suppress a required check. |
-| H3 | Runtime. Publish shared pages, new types, dispatch rows, names and static introductions transactionally. | Two actors observe coherent changes, including skipped adoption. Stale drafts, cancellation and failed allocation leave the original state usable. |
-| H4 | Sema, Compiler and SDK. Compile changed owners and their concrete dependencies. Update source baselines only on commit. | Source and stripped results agree. Cover a removed last generic caller, added public and private receivers, a local static and rejected source changes. |
-| H5 | VM, JIT and AOT. Invalidate dependent optimizations and rebind retained calls. Release obsolete backend owners. | Witness actual native entry, old and current calls, changed GC effects, devirtualization, late compilation and required-entry rejection. Preserve unrelated hot paths. |
-| H6 | All consumers. Perform the removals above, switch the public workflow and invalidate affected unpublished products together. | No old update reader or hidden full rebuild. Migrate fixtures and examples. Retain fresh installation and the independent source-free, provider, cancellation and lifecycle controls. |
-| H7 | Integration and independent review. Compare correctness, work, retention and latency with H0. | Review all three execution routes, caller selection, scope, removals and measured limits. Report local checks and outstanding CI separately. |
+| H3 | Runtime. Publish shared pages, new types, dispatch rows, names and static slots transactionally. Adopt the [static prefix](#static-cell-adoption) and [cached native view](#tiered-jit-adoption). | Two actors observe coherent changes, including skipped adoption. Stale drafts, cancellation and failed allocation leave the original state usable. |
+| H4 | Sema, Compiler and SDK. Compile changed owners and their concrete dependencies. Advance or clear source replay only on commit. Preserve unchanged instance identities for backend reuse. | Source and stripped results agree. Cover a removed last generic caller, added public and private receivers, a local static and rejected source changes. |
+| H5 | VM, JIT and AOT. Invalidate dependent optimizations, check late batches, rebind retained calls and [restore sampling](#restoring-native-eligibility). Release obsolete backend owners. | Witness actual native entry, old and current calls, changed GC effects, devirtualization, late compilation and required-entry rejection. Preserve unrelated hot paths. |
+| H6 | All consumers. Perform the removals above, switch the public workflow and invalidate affected unpublished products together. Align [SDK and CLI run modes](#execution-modes). | No old update reader or hidden full rebuild. Migrate fixtures and examples. Retain fresh installation and the independent source-free, provider, cancellation and lifecycle controls. |
+| H7 | Integration and independent review. Compare correctness, work, retention, KAPP startup and reload latency with H0. | Review all three execution routes, caller selection, scope, removals and measured limits. Report local checks and outstanding CI separately. |
 
 H0 must specify and H2 must test a source-free base with no optional reload
 section, an unusable section and a valid section. Until eligibility is
@@ -428,6 +664,257 @@ H5 verifies native fallback, retention and release under existing policies.
 If a surviving operation lacks a bound, cover it at its ordinary owner
 before removing its guard. H6 checks for remaining direct constant uses
 and budget-only error paths across all crates.
+
+### H0 findings and validation
+
+The [P2b-S scale checks](native-execution-architecture-design.md#delivery-and-acceptance-across-decoupled-checkpoints)
+and [23 audit repairs](native-execution-architecture-design.md#p2b-s-post-implementation-audit)
+are locally complete. Commit `786de54b1` repaired the audit cases.
+`55ff83efe` and `f1819d554` subsequently changed indexing and named
+function values. Use the latter checkout for executable baselines.
+Keep Windows DLL loading, actual LLVM execution, full workspace tests
+and exhaustive matrices in CI. P2c remains queued.
+
+The [activation target](spec/module-activation.md#incremental-publication-contract)
+and [SDK contract](spec/embedding-api.md#incremental-update-target)
+distinguish declaration-wide edits from concrete binary changes. The
+[Compact clauses](spec/bytecode/patches.md) own the F6 consumer inventory,
+grant authority, predecessor and independent vectors. The [JIT clauses](spec/jit.md#incremental-adoption-target)
+cover both commit orders. As in the Roslyn generation model below, an
+ordinal cannot distinguish sibling edits. A canonical initial input and
+each patch's predecessor plus core give the offline producer the same
+branch identity as the loader. Live instance selection remains a separate
+host decision. No reader or delivery identifier changes in H0.
+
+**Work and guard ownership at entry.** The SDK pins a baseline before
+acquisition. [Replay](../crates/kagari/src/engine/source/replay.rs) can
+reuse semantic results but still builds a complete candidate. H4 must
+retain growth, owner traversal, allocation and cancellation checks during
+specialization and source discovery. Preserve independent editable MIR
+admission. The [P5 checks](spec/bytecode/patches.md#incremental-verification)
+map framing, expansion, flow and actual operand widths to their owners.
+[Linking](../crates/kagari-runtime/src/code.rs) traverses all functions,
+assigns stable slots, prepares each body and then specializes the product.
+Named slots use checked u32 conversion. A tagged exact target in a
+24-bit linked operand has 23 index bits. Static slots use u16. Check
+those widths at the actual write, including new slots after repeated
+appends. Keep fixed-provider realization, range and Host authorization
+at link. Eliminate namespace-pair expansion only when namespace rewrites
+are impossible. No shared evidence limit survives P2b-S.
+
+The current worker selects a bounded batch but allocates an optional
+projection entry per wire body. Keep the queue, transformation work,
+text and table limits. H5 must avoid reconstructing an entire projection
+to resample a single target. The existing release store follows index
+installation and directory replacement under the batch lock. The
+acquire read bounds visibility. An eager installation can still have
+a retained worker. H3 must observe it independently of current tier.
+Six `cargo test -p kagari-runtime --lib compact::jit::tier::tests`
+cases passed. The added final-generation case exercises a cold sibling
+at a nonzero worker generation and failure after the last representable
+publication. It checks entry visibility, directory identity and actual
+release of the failed allocation.
+
+#### H0 startup measurements
+
+Windows 11 build 26300, i9-12900K (16 cores, 24 logical CPUs), 64 GB,
+Rust 1.100.1 x86_64-pc-windows-msvc. Workspace release, default features
+plus `jit-entry-counts`, default parallelism, warm Cargo products.
+Run `uv run python scripts/hot_startup.py --prepare-only`, then
+`uv run python scripts/hot_startup.py --reuse`. The [generator](../scripts/hot_startup.py)
+uses the P2b-S shapes. The flat file is 3,100,269 bytes, 100,007 lines,
+100,008 bodies and a 5,292,267-byte KAPP. The 21-file tree is 14,979,950
+bytes, exactly one million lines, 2,003 bodies and an 8,733,322-byte KAPP.
+Prepare with the core ModuleTree source session and default stripped
+export outside the timed runs. Rebuild from the same inputs after cutover.
+
+The [SDK harness](../crates/kagari/examples/hot_startup.rs) reads each
+KAPP with a warm filesystem cache in three fresh processes per mode.
+Time launch to the flushed 42 result, including process and pipe costs.
+Stage medians are independent. Verification includes decoding. Linking
+includes shared installation and the eager entry count scan. Peak is the
+largest process working set through warmup and steady calls, in MiB.
+
+| Input and mode | Launch min/median/max ms | Setup/read/verify/link ms | Actor/bind/first tick µs | Peak MiB |
+| --- | --- | --- | --- | --- |
+| 100k VM | 459.65/493.59/599.14 | 4.780/1.598/300.074/174.441 | 5.2/12.3/39.4 | 289.7 |
+| 100k eager | 3852.07/3904.50/4461.35 | 4.976/1.604/267.797/3601.171 | 7.9/11.6/30.3 | 524.7 |
+| 100k tiered | 544.64/565.15/617.28 | 6.273/1.743/270.766/273.342 | 5.2/12.1/35.4 | 455.2 |
+| 1M VM | 177.04/177.17/184.84 | 5.194/2.451/128.353/29.845 | 3.7/10.6/39.3 | 125.3 |
+| 1M eager | 5665.45/5792.40/6238.20 | 4.852/2.361/126.424/5644.291 | 4.1/10.3/29.8 | 344.3 |
+| 1M tiered | 305.98/321.31/394.24 | 5.095/2.732/140.701/158.902 | 4.7/11.5/35.8 | 224.2 |
+
+Measure from 42 to the return of the first observed native call. Sample
+`low() == 20` at least 1,024 times and through that first entry.
+Warm percentiles use nearest rank per process, median across processes
+and worst maximum, with 100 ns clock quantization. Steady figures are
+median mean call latency for one or four concurrent actors sharing a
+program, each doing 128 warm calls then 100,000 calls after a barrier.
+
+| Input and mode | Native min/median/max ms | Warm p50/p95/p99/max ns | Steady 1/4 ns | Entries/text bytes |
+| --- | --- | --- | --- | --- |
+| 100k VM | — | 200/200/200/300 | 166.8/207.6 | 0/0 |
+| 100k eager | First tick | 200/200/200/11700 | 151.6/487.3 | 100008/5605422 |
+| 100k tiered | 53.69/55.79/68.19 | 200/300/400/106800 | 181.1/601.3 | 2/1569 |
+| 1M VM | — | 1000/1000/1300/123300 | 1044.8/1185.0 | 0/0 |
+| 1M eager | First tick | 200/300/300/8100 | 208.8/481.8 | 2003/4535106 |
+| 1M tiered | 4.63/5.32/6.82 | 2300/2600/3100/61500 | 240.9/657.6 | 2/3919 |
+
+In one separate gated run per input, pause the first compilation requested
+by a sampling actor. A second actor interpreted 42, 20 and 22 with zero
+published entries. Release the gate and observe native execution on that
+actor at 52.82 and 4.71 ms from 42 respectively. A second gate run
+also asserted zero interpreted transfers on a later call of `low` itself.
+The first native transfer was observed after 63.08 and 4.89 ms in
+that run. The ungated timing observes any native entry. Even with just two
+entries installed, tiered linking still projects the program up front.
+This is a separate cost from worker compilation and activation refresh.
+
+To count snapshot work independently, use a temporary release build
+counting immediately after the `latest` lock in `Tiered::snapshot` and
+before the export Arc clone. Read the counters across the steady interval
+only, with barriers after warmup and after all calls. On both inputs,
+100,000 single-actor calls acquired the lock and cloned the directory
+100,000 times each. Four actors did each operation 400,000 times in
+400,000 calls. The timing build contains neither counter.
+
+#### H0 edit measurements
+
+Same release configuration and machine as the startup runs. Use
+`uv run python scripts/hot_reload.py --cases scale generic physics --rounds 3`
+with warm files, one process per scenario. The [generator](../scripts/hot_reload.py)
+changes the last function from 22 to 23, back to 22, then to 23.
+The [SDK harness](../crates/kagari/examples/hot_reload.rs) checks the
+original binding and, for the flat source, a stored closure and counter.
+The independent binary run starts from stripped output prepared separately.
+Medians below are milliseconds. Each stage is timed independently. The
+first call includes adoption, execution and any release of the previous
+actor view. A retained owner can defer reclamation. The initial binary
+runs selected no retained computation. The final harness names the flat
+and generic cases separately and also checks the 100 application count
+outside the measured stages.
+Peaks are whole-process working sets in bytes.
+
+| VM edit | Source reload | Binary decode+verify | Stage | Publish | First call | Bodies verified per binary edit | Peak source/binary |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1k | 47.745 | 3.040 | 1.617 | 0.276 | 0.233 | 1,008 | 39673856/16289792 |
+| 10k | 421.325 | 36.296 | 21.048 | 4.072 | 2.073 | 10,008 | 169463808/73195520 |
+| 50k | 2597.521 | 181.386 | 127.820 | 23.738 | 10.834 | 50,008 | 737443840/315404288 |
+| 100k | 5772.674 | 402.461 | 292.632 | 51.052 | 22.937 | 100,008 | 1445310464/618528768 |
+| One generic, 100 applications | 21.105 | 0.821 | 0.288 | 0.053 | 0.075 | 201 | 27160576/10539008 |
+
+For R-3/R-4, generate packages with 373 or 723 contact functions
+calling a common impulse rule, plus a separate leaf and an exported
+score. Each round changes the leaf, the common rule and then attempts
+an incompatible score signature. Check the rejection kind, retained
+score of 10, tick sequence 42, 43, 44, 43, 42 and continued editing
+on each installation. Eager calls must enter native code. These are
+controlled edit shapes, without rendering or external demo dependencies.
+
+| Lines and input | VM alone | Eager alone | VM in pair | Eager in pair |
+| --- | --- | --- | --- | --- |
+| 1500 files | 36.9/36.4/35.7 | 186.2/185.5/39.5 | 43.3/42.3/40.4 | 181.7/180.4/42.1 |
+| 1500 package | 38.1/36.9/36.8 | 202.3/205.9/45.9 | 44.6/43.3/41.3 | 190.4/186.2/41.6 |
+| 2900 files | 62.3/62.3/62.0 | 361.8/363.0/64.4 | 78.0/71.0/74.5 | 391.8/359.8/77.5 |
+| 2900 package | 67.6/66.3/71.1 | 347.3/343.3/68.7 | 74.8/90.6/77.4 | 391.0/417.1/81.2 |
+
+Paired runs overlap reloads and check the two actors serially after
+both return. Each triple gives the median of the last two rounds in ms for leaf,
+fanout and rejected edits. The first parallel package leaf edit took
+42.2/197.4 ms for VM/eager at 1500 lines and 75.1/363.4 at 2900.
+
+Run `uv run python scripts/hot_reload.py --cases history --history 3`
+on the 100k base with an added async task. VM working sets peaked at
+533901312, 619802624, 619786240 and 619687936 bytes for no retained
+calculation, closure, waiting task and both. With both retained, tiered
+native warmup took 66.675 ms initially and 62.723 ms after the third
+publication. The old task adds its pre-park 22, the reply 7 and the
+latest high result. This short baseline exposes retention across
+distinct successors. H7 must run 10,000 corrections and check actual
+release separately from the working set.
+
+#### H0 work attribution
+
+Use an isolated instrumented release build of the same inputs. Count
+memo hits and body computations at the existing checkpoints in
+[check.rs](../crates/kagari-sema/src/typeck/check.rs), enable the compiler's
+lowering work metrics, and read function counts at emission, verification
+and `PreparedFunc::link`. Count active slots, iteration and special frame
+plans at `link_against` and entries from the eager compiler. On the first
+flat edit, cold Sema computations/hits were 1/1004, 5910/4095, 45910/4095
+and 95910/4095. The [4096-body memo](../crates/kagari-sema/src/db.rs)
+can evict unchanged owners. H4 needs the checked installation baseline
+independent of memo eviction. All four edits lowered, emitted, verified
+and prepared N+8 bodies, rebuilt N+5 active slots and had no special
+iteration or frame plans. The generic edit had one cold computation,
+101 hits and 201 bodies through all subsequent stages. Both physics
+body edits recomputed one semantic owner but prepared all 377 or 727
+bodies and eager entries. The changed signature recomputed all owners.
+
+For separate allocation samples use the [counting allocator](../crates/kagari/examples/architecture_baseline/memory.rs)
+and accumulate successful allocation and realloc sizes. At 100k the first
+source edit requested 4,013,101,337 bytes and the stripped edit through
+first call 723,702,501 bytes. In the history case force the static to Ready
+even without a saved closure. After three publications live requested bytes
+were 207,409,387 with neither owner and 283,441,489 with both. Resuming
+the task left 283,440,813. Dropping the actor left 207,409,347 and
+dropping the program left 11,861,508 including input buffers. These
+are allocator observations, distinct from process peaks and native text.
+The temporary instrumentation was excluded from timing runs.
+
+Single instrumented samples in ms, including logging and allocator costs,
+give the following breakdown. Acquisition/check includes the file edit or
+package traversal. Link includes JIT. Advance measures the subscription
+switch separately from first call and the caller's drop of the old view.
+
+| Case | Edit or traversal | Acquisition/check | Lower | Emit | Verify | Link | JIT | Publish | Advance |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 100k VM source | 2.931 | 2482.473 | 4193.518 | 496.896 | 190.472 | 387.396 | — | 80.637 | 0.0076 |
+| 2900 eager package leaf | 6.648 | 43.648 | 61.661 | 5.518 | 2.483 | 453.568 | 448.583 | 0.490 | 0.0056 |
+
+Independent review checked the Compact example bytes, branch identities,
+authority and tool boundaries, then reviewed the measurement controls.
+Clarified commit cancellation, page merging and alias failure. Local
+structure, formatting, workspace Clippy, example Clippy with
+`jit-entry-counts` and diff checks passed. H1 must distinguish shared
+children from their callers. Connecting every caller of one helper into
+an undirected unit would allow a single closure to retain unrelated code.
+
+### Migration boundaries
+
+Keep each intermediate build usable. Do not expose a partially supported
+patch route. The complete successor may serve as a comparison oracle through
+H5. Retire each old consumer at the [specified checkpoint](#reuse-and-removal-decisions).
+
+- **H0 to H1.** Freeze identities, ownership edges, the two writer orders
+  and observable examples before moving storage. H1 exercises the new VM
+  references with complete products. Only unmigrated native consumers may
+  still require image-wide executable ownership through H5. Keep that
+  limitation visible in retention measurements.
+- **H2 to H3.** Verify independently produced binary changes before wiring
+  transaction and adoption. Test privately against the VM. Preserve the
+  current public workflow until required backends can accept or reject
+  each patch safely.
+- **H4 to H5.** Feed affected source instances into the same checked path.
+  Compare with fresh builds on the same inputs. H5 moves the remaining
+  native consumers, enforces dependency invalidation and demonstrates
+  retirement without image-wide leases.
+- **H6 to H7.** Switch callers and remove obsolete readers and comparison
+  paths together. H7 uses H0 observations and independent expected results
+  without retaining an executable legacy pipeline.
+
+### Execution modes
+
+At H6 expose the existing interpreter, eager and tiered choices consistently
+through the SDK builder and [CLI](../crates/kagari-cli/src/args.rs). Use one
+selection per run across supported inputs, including precompiled KAPP.
+Today [CLI `--jit`](../crates/kagari-cli/src/compact.rs) requests eager
+preparation. The proposed spelling is `kg run --jit=off|eager|tiered` with `off` as
+the default. Reuse [the SDK entry points](../crates/kagari/src/engine.rs).
+Preserve CLI required-entry checks for eager runs. Never request
+`require_jit_entry` for tiered runs because it forces eager preparation.
+Check actual dispatch, invalid modes, builds without JIT and conflicts with
+`--aot`. Update help and the [JIT spec](spec/jit.md) at cutover.
 
 ### Acceptance and measurement
 
@@ -455,8 +942,10 @@ fixture solely to test an API that has been removed.
   on one installation cannot establish success on the other.
 - Hold one small change constant in graphs of 1,000, 10,000, 50,000 and
   100,000 functions. Reuse the [P2b-S scale inputs](native-execution-architecture-design.md#large-project-acceptance).
-  Count emitted and verified
-  bodies, rebindings, copied pages, invalidated optimizations and bytes.
+  Count catalog records visited, emitted and verified bodies, iteration
+  and frame plans rebuilt, rebindings, copied pages, invalidations and
+  allocated bytes. A leaf edit must not scan the unrelated graph, even
+  when only one body is reported as verified.
   Unrelated bodies must retain identity and receive no repeated preparation.
   Compare a high-fanout edit and a generic with 100 installed instances.
 - Repeat a single-slot correction 10,000 times on the large base. Measure live and retired
@@ -471,14 +960,27 @@ fixture solely to test an API that has been removed.
   that previously exhausted only the evidence allowance. Check rollback
   and diagnostics at the owning layer. Retire the old-counter comparison
   after migration.
+- H2 rejects a patch for a different branch at the same revision number.
+  H4 checks that a binary commit with attached source clears replay and
+  a failed commit preserves it. With an unchanged increment of one,
+  add `next<bool>` to a base with only `next<i32>`. Check successive
+  counts 1 and 2, a fresh actor starting at 1, access by a retained
+  child and rejection of a sibling's grant.
+- H3 compares [skipped initialization](../crates/kagari-runtime/src/vm/tests/statics.rs)
+  with a fresh actor. Assert the original recipe and fault origin, current
+  ordinary calls, preserved Ready and Failed cells and exact GC roots.
+  Force [reservation failure](../crates/kagari-runtime/src/vm/publication.rs)
+  and a newer publication during retry. Verify the adopted prefix, root
+  count and cached view before and after retry, including first entry.
 - Check the same two-function patch before and after adoption. Include
   an actor completing its old turn, reentry, a stale competing draft and
   a failed patch that would have added a name and a cell. Keep exact
   results and cleanup assertions, including the 42/100 and 1/3/2 cases.
 - Follow the [measurement protocol](native-execution-architecture-design.md#scorecard).
   Separate compilation, encoding, verification, linking, commit, adoption,
-  first use and warm execution. Compare source and stripped inputs under
-  matching conditions. Diagnose any graph-wide work before optimizing.
+  first use and warm execution. Compare patch outcomes across source and
+  stripped inputs. Report their preparation costs separately. Diagnose any
+  graph-wide work before optimizing.
   These sizes are planned controls, not measured results or new limits.
 
 Use focused local cases and the [repository checks](../AGENTS.md) at
@@ -486,8 +988,94 @@ implementation checkpoints. Keep full workspace tests and exhaustive
 feature, platform and backend matrices in CI. At completion move durable
 rules to the architecture and specification owners and retire this plan.
 
+#### Large precompiled application startup
+
+H0 freezes the two [P2b-S workloads](native-execution-architecture-design.md#large-project-acceptance)
+with 100,000 functions and one million source lines respectively. H7 repeats
+the runs with the same inputs and result checks. Prepare KAPP files outside
+the timed runs, rebuilding from those inputs if H6 invalidates the files.
+Start each fresh process with only the artifact and its required providers.
+Keep initial verification and Host authorization intact.
+Exclude source compilation and artifact production from startup timing.
+H4 still measures the cost of an incremental source edit.
+
+- Use the SDK at both checkpoints to run the same small set of entries in
+  interpreter, eager and tiered modes. Time from process launch to the first correct
+  application result, including engine setup, file I/O, verification,
+  linking, actor creation, binding and execution. Break out these costs.
+  Record filesystem cache state, peak memory, run count and latency spread.
+- In tiered mode gate the worker and prove the first tick completes in
+  the interpreter without waiting for native compilation. Release the gate
+  and witness actual native entry on a later call to the same hot function.
+  In separate ungated runs record time to first native entry, foreground
+  tick p50/p95/p99 and maximum during warmup, compiled body count and code
+  bytes. Unused, unrelated functions must not trigger a whole-program native build.
+- Compare H7 with H0 per mode and report the cost over interpreter startup
+  and the difference from eager startup. Investigate regressions by stage.
+  Keep cold start, first tick after a patch and steady throughput separate.
+  No hotness policy change or new compilation tier is required.
+
+#### Tiered publication during reload
+
+Extend the [gated tiered cases](../crates/kagari/tests/compact_jit/tiered.rs).
+Exercise a fixed tiered program, a reloadable tiered program and an eager
+program receiving a retained batch for an old loop without another reload. Verify
+initial and skipped adoption, synchronous reentry, release with queued
+work and actual native entry on a later boundary. Failure of an optional
+batch preserves the interpreter and prior valid entries.
+
+Use controlled pauses for both [commit orders](#competing-jit-and-patch-commits).
+Let `tick` inline `apply` which folded `damage`. Give `apply` no independent
+native entry. Check that changing `damage` invalidates `tick` even when a
+stale result arrives late. In optional mode force a correct fallback,
+then witness renewed sampling and actual native entry. Retain the
+required-entry rejection case. Check root survival and cleanup when a
+callee starts collecting and when a new receiver breaks a unique target.
+
+Publish unrelated batches continuously on the same installation during
+a small edit. Check commit progress, preservation of new bindings (even
+on a shared page), retries and affected work. Repeat with a separate
+installation sharing the worker. Count extra actor refreshes separately.
+The latter case must cause no patch retry.
+
+At H0 and H7 compare warm short calls with one actor and several sharing
+one installation. Measure per-call time, batch lock acquisitions and export
+directory reference-count updates separately from cold start. On unchanged
+tiered entries require zero acquisitions and clones for snapshot refresh.
+Keep broader throughput and compiler tuning with NA07.
+
+#### Code unit retirement
+
+At H1 and H5 keep an old object, generated closure and parked frame alive
+across publications. Verify old layout access, correct inner calls and
+release of the old root and unrelated code after all actors advance.
+Drop the last owner of a replaced family and verify its release. Separate
+shared native allocation lifetime from retention by dependency indexes.
+
+- Extend the [field generation case](../crates/kagari-runtime/src/api/runtime/reflection/tests.rs)
+  that changes `check` alone. Reuse `fresh` in VM and JIT. Verify new and
+  retained allocations with both matching and mismatched field handles.
+- Use two families with the same local body number and different capture
+  layouts and roots. Resume the old frame and exclude one exact JIT
+  location without changing the other.
+- Extend [tag exhaustion](../crates/kagari-runtime/src/code/closure_tags.rs)
+  across three revisions with a retained guard, collection and a late
+  batch. Verify ordinary fallback and safe reuse after final release.
+
 ## Reference mechanisms and differences
 
+- [Wasmtime 35.0.0](https://github.com/bytecodealliance/wasmtime/blob/v35.0.0/crates/wasmtime/src/runtime/type_registry.rs#L79-L120)
+  scopes shared type registrations to a live owner. Kagari keeps local
+  body numbers scoped to their unit and guards short tags until last use.
+- [Roslyn 4.0.1](https://github.com/dotnet/roslyn/blob/v4.0.1/src/Compilers/Core/Portable/Emit/EditAndContinue/DeltaMetadataWriter.cs#L262-L274)
+  distinguishes a generation ordinal from the previous edit identity.
+  Kagari also checks the live installation and independent patch authority.
+- [.NET 9.0.0](https://github.com/dotnet/runtime/blob/v9.0.0/src/coreclr/vm/codeversion.cpp#L973-L999)
+  checks the active IL version before publishing a native entry. Kagari
+  additionally permits retained code under checked ordinary bindings.
+- [Rust static items in generic scopes](https://doc.rust-lang.org/reference/items/static-items.html)
+  share one static across monomorphizations. Kagari confines each cell
+  to one actor and verifies access by concrete bodies.
 - [Java SE 25 method redefinition](https://docs.oracle.com/en/java/javase/25/docs/api/java.instrument/java/lang/instrument/Instrumentation.html#redefineClasses(java.lang.instrument.ClassDefinition...))
   separates active frames from new invocations. Kagari extends that
   separation to actor adoption, cold Futures, closures and queued calls.
@@ -495,6 +1083,11 @@ rules to the architecture and specification owners and retire this plan.
   invalidates dependent compiled code during redefinition. Kagari must
   let another actor finish on its old snapshot and preserve parked code.
   Restrict optimization selection per snapshot and lease executing code.
+- OpenJDK 25 [DependencyContext](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/code/dependencyContext.cpp#L58-L90)
+  finds compiled consumers of a changed assumption. [Compiler installation](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/ci/ciEnv.cpp#L943-L997)
+  validates dependencies while excluding intervening changes. Kagari uses
+  per-installation commit ordering and immutable actor views. It can select
+  a different entry before admission and never deoptimizes an active frame.
 - [Rust 1.90.0 monomorphization](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_monomorphize/src/collector.rs)
   discovers uses from roots through MIR. Kagari adds installed instances
   of changed declarations as roots. [Rust incremental queries](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)

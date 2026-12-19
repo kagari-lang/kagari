@@ -718,6 +718,36 @@ the executable image.
 
 ## Hot reload API
 
+### Incremental update target
+
+**H0 contract, pending cutover.** The host selects one shared installation.
+Expose its patch eligibility and [portable predecessor](artifacts.md#patch-predecessors)
+for independent producers. If the host requires patch support, reject
+installation of an execution-only base before returning any live handle.
+Keep full artifacts for initial installation. At cutover the binary update
+input is a patch. There is no implicit comparison of two complete artifacts.
+
+Capture the current revision before acquiring input. Resolve a patch
+against that revision and private additions. An omitted application
+retains its previous implementation. A source edit instead applies to all
+installed applications of each changed declaration, even after its last
+source caller disappeared. Close new dependencies in the compiler. For
+example, replacing only `work` in a patch leaves `helper<i32>` unchanged.
+Editing both declarations in source replaces that specialization too.
+An old queued `work` still selects the adopted `helper<i32>` when calling it.
+
+Publish the checked result and its source replay action together. Successful
+source edits advance replay. Independent binary commits clear it even when
+diagnostic source is attached. Preserve `MissingCompilationContext` for
+subsequent source edits and `UpdateConflict` for foreign or stale drafts.
+Two clones cannot both commit from the same revision. Failure or cancellation
+before commit preserves the last successful inputs, names, code and cells.
+Make the final cancellation check under the publication lock.
+Cancellation after [commit](module-activation.md#selected-code-and-adoption)
+cannot roll back the change.
+
+### Complete successor API during migration
+
 `SharedProgram::prepare_update` accepts borrowed bytes or an `ArtifactInput`.
 It pins the current revision before file IO and validates the complete successor
 against that revision. Every binary update must supply all required dependency
@@ -743,6 +773,9 @@ to the new formula. New lookups use the replacement table. Neither change
 migrates existing objects.
 
 ## Source updates
+
+The table describes the current SDK during migration. At cutover the
+[incremental input](#incremental-update-target) replaces the binary rows.
 
 `into_shared()` consumes the detached program. Previously created actors stay
 on the original image. Shared actors adopt committed code at the Runtime

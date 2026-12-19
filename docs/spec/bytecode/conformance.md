@@ -108,6 +108,10 @@ by the mnemonic, initialized inputs, adequate windows and a legal return.
 
 ## Relocation and publication controls
 
+These comparisons exercise complete successors. For a patch, omission
+preserves the old binding. Use the [independent patch vectors](patches.md#independent-vectors)
+for predecessor, eligibility, access and omission checks.
+
 - Switch instructions at PCs 0 and 2 share a default displacement +4.
   Inserting one word before old PC 5 leaves the first target at 4 and
   moves the second to 7. Split the table into +4 and +5 versions. Reusing

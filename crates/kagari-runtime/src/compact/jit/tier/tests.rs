@@ -121,6 +121,42 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
 }
 
 #[test]
+fn last_worker_generation_preserves_visibility_across_destinations() {
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    clock.store(u64::MAX - 1, Ordering::Relaxed);
+    let cold = Tiered::new(queue.clone(), vec![Some(empty())]);
+    let tier = Tiered::new(queue, vec![Some(empty()), Some(empty())]);
+    let backend = UnitCompiler(AtomicUsize::new(1), Mutex::default());
+    let publish = |index| {
+        for _ in 0..COLD {
+            tier.sample(index);
+        }
+        receiver.try_recv().unwrap().run(&backend, &clock);
+    };
+    let before = tier.snapshot();
+    publish(0);
+    assert!(tier.image(0, before.0).is_none());
+    assert_eq!(cold.epoch(), u64::MAX);
+    assert!(matches!(cold.snapshot(), (0, None)));
+    let (cutoff, exports) = tier.snapshot();
+    assert_eq!(cutoff, u64::MAX);
+    assert!(tier.image(0, cutoff).is_some());
+
+    publish(1);
+    let (after, retained) = tier.snapshot();
+    assert_eq!(after, cutoff);
+    assert!(Arc::ptr_eq(&exports.unwrap(), &retained.unwrap()));
+    assert!(tier.image(0, after).is_some());
+    assert!(tier.image(1, after).is_none());
+    assert_eq!(
+        tier.stats().first_error.as_deref(),
+        Some("tiered publication counter exhausted")
+    );
+    assert!(backend.1.lock().unwrap()[1].upgrade().is_none());
+}
+
+#[test]
 fn variable_sized_switches_and_native_ssa_share_the_compilation_budget() {
     let mut body = empty();
     body.slots.push(ValueType::I32);

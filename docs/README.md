@@ -253,8 +253,10 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   narrowed update scope and pending validation, not a queued migration framework.
   The [incremental reload design](simplified-hot-reload-design.md) and
   [H0–H7 plan](simplified-hot-reload-design.md#implementation-plan) describe
-  the queued transition from complete successors to body replacements,
-  compatible additions and independent code-unit retirement.
+  the transition from complete successors to body replacements,
+  compatible additions and independent code-unit retirement. They also cover
+  [tiered JIT adoption](simplified-hot-reload-design.md#tiered-jit-adoption)
+  and [precompiled KAPP startup](simplified-hot-reload-design.md#large-precompiled-application-startup).
   [Function-local statics](spec/modules.md#function-local-statics) share
   the existing actor-local cells and initialization rules.
 - [Interactive debugger](debugger-design.md): synchronous waiting on the executing

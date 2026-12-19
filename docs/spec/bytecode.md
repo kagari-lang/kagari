@@ -17,6 +17,11 @@ defines ownership. Rebuild earlier unpublished products with the current writer.
 | 13 | [File encoding and relocation](bytecode/encoding.md) |
 | 14 | [Independent construction, mutation and rejection vectors](bytecode/conformance.md) |
 
+The [incremental publication clauses](bytecode/patches.md) specify the
+agreed replacement for complete successor admission. They apply to a
+patch against a selected installation. The current file reader and
+publication route below still consume complete products during migration.
+
 ## Scope
 
 **1.** A valid Compact program defines its own behavior. A producer can
@@ -237,7 +242,10 @@ for a fixed optimization. Visit pairs once to handle cycles. Refuse
 unauthorized platform bindings. If only an optimization lacks evidence,
 use normal checked execution. Pool identity never suffices for either.
 
-**B3.** Initial linking and successor publication are distinct. Check a
+**B3.** Initial linking and successor publication are distinct. For
+[incremental publication](bytecode/patches.md#incremental-verification),
+verify the changes and affected facts against one pinned predecessor.
+The rules in this paragraph describe the complete successor route. Check a
 candidate as a fresh executable first. At publication compare the
 [concrete contracts](module-activation.md#compatible-declaration-changes),
 public namespace, static recipes and [retained demands](module-activation.md#retained-demand-coverage-and-bounds).
@@ -268,7 +276,9 @@ defines ownership and update boundaries for the deferred feature.
 
 ## Verification requirements
 
-**11.** Decode and validate the whole graph before execution. These
+**11.** Decode and validate the whole graph before initial execution.
+The same rules govern all supplied records and the affected dependencies
+of an [incremental publication](bytecode/patches.md). These
 requirements are independent of producer identity. Implementations
 may interleave the passes. No entry can be exposed on partial success.
 

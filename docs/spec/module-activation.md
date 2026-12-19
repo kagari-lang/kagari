@@ -90,6 +90,71 @@ or retained layout/native evidence need them, not merely because source diagnost
 or a named binding survive. [Type-only retention separation](../review.md#r13--type-and-layout-provenance-retains-retired-code)
 remains deferred; releasing final actual owners is not proof that R13 is implemented.
 
+## Incremental publication contract
+
+**Target for H1–H6.** The SDK still takes complete successors. The
+[compatibility table](#compatible-declaration-changes), alias retargeting
+and equal-grant comparison below describe that route until cutover.
+Fresh loading is unchanged.
+
+A [patch](bytecode/patches.md) can replace ordinary script applications and
+append definitions **inside existing script modules**. Omission preserves
+the installed binding. Fix the entry, overflow policy, package graph,
+suppliers, Host authorizations and infrastructure at install. Keep the
+identity, access, receiver, arguments, result, calling convention and
+caller-required effects of every published application, including private
+ones. Preserve nominal layouts, field rights, tags, type arguments, public
+constants, existing trait relationships, parent mappings and associated
+outputs. Resolve additions as a group before making any of them visible.
+
+| Edit | Decision and observable consequence |
+| --- | --- |
+| Replace an async function and change its suspension points | Admit a checked family. A parked frame resumes at its original PC with its old roots. Fresh invocation uses the new family. |
+| Add a private `ArmorRule` struct and its implementation of installed `DamageRule` | Admit a coherent, complete set of applied rows and methods. An old interface consumer can use the new value. No collection is repopulated. |
+| Add a blanket implementation or extend an old outer type by instantiating it with `ArmorRule` | Reject a new relationship on an installed definition. A new application of an unchanged relationship needs [independent authority](bytecode/patches.md#authority). |
+| Change `process<T: Display>` to require `Debug` | Reject a change of the installed source contract even if the current applications satisfy both bounds. Unpublished source still undergoes ordinary semantic checking. |
+| Add a new module or trait declaration, move a published local function, or change a provider | Require fresh installation. Reordering and trivia preserve an unambiguous lexical declaration key. |
+
+Source editing checks touched declarations against their installed binders,
+bounds, implementation relationships and direct initializer commitments,
+including resolved references erased by optimization. Removing a published
+declaration from an edited source owner is an explicit deletion. Sema checks
+the consequences of additions on dependent lookups, including ambiguity and
+coherence. Compact checks concrete keys, rows and executable obligations.
+A stripped patch cannot assert a source proof, authorize itself to add a
+provider or change old contracts by supplying a new declaration with the
+same spelling. Both routes must pass the same final executable checks.
+
+### Selected code and adoption
+
+The installation owns stable named slots and their introduction identities.
+Each immutable publication selects an exact code unit and local entry for
+each visible slot. An ordinary entry uses the actor's adopted generation,
+even when two publications share the same unit. A generated closure,
+Future, admitted invocation, parked frame or initializing cell keeps its
+selected unit, local entry, generation and required environments. A child
+created by a resumed frame uses the frame's family. Neither a local number
+alone nor a function address can identify a capture layout or a GC map.
+Recursion through a named slot selects again. Allocations use the execution
+generation, including on native paths. Retaining an object keeps the
+necessary layout and provenance without retaining its creator's code.
+
+Pin the exact live installation and revision before preparation. Check the
+[portable predecessor](artifacts.md#patch-predecessors) independently.
+At commit recheck the pinned base, authority and cancellation. Install
+bindings, new contracts, names, static slots, eligible native view and SDK
+baseline action as one revision, then make the revision visible. Run no
+script or Host callbacks. A stale or rejected draft consumes no live slots
+and exposes no additions. Cancellation after commit cannot undo publication.
+
+An actor captures a coherent root on outer entry or scheduler drive.
+Synchronous reentry uses that selection throughout the turn. Another actor
+can already be using a later revision. On resumption the old frame uses its
+own maps and code, while its ordinary calls use the newly adopted slots.
+For example, an admitted `10 + helper()` completes with 42 after resumption
+if the new helper returns 32. Replacing the containing function with
+`return 100` affects new invocations only. No completed effect is replayed.
+
 ## Compatible declaration changes
 
 For [reloadable script packages](#reload-scope)
@@ -140,6 +205,12 @@ their own comparison rules. Native registrations and Host passing and storage
 contracts remain installation-owned.
 
 ## Public namespace continuity
+
+**Patch rule.** Keep every installed path bound to its original resolved
+target. If `hit` aliases `damage`, adding a second alias is allowed.
+Reject a patch redirecting `hit` to an identically typed `heal`. Fresh and
+retained bindings still select `damage`. Replacing its body updates both. The function
+alias exception below applies only to complete successors.
 
 Compatible publication preserves each previously public canonical namespace as a
 reachable query start, including namespaces retained through an earlier alias.
@@ -245,6 +316,25 @@ defines the cell/value/recipe graph and non-forcing inspection.
 
 ## Static publication compatibility
 
+**Patch rule.** Each installed slot permanently owns its original recipe
+family, introduction generation, resolved direct bindings and fault origin.
+Only new slots carry recipes. An additional concrete application of the
+same named owner may gain access to its local cell under the
+[grant rule](bytecode/patches.md#authority). Preserve all old grants.
+Check each generated child in its exact lexical family. If `next<i32>`
+increments its local counter from zero to one, a newly admitted
+`next<bool>` increments the same cell to two. A fresh actor starts at
+one. A sibling claiming that name cannot acquire the grant.
+
+Each adopted root exposes a prefix of the append-only static directory.
+On first entry and after skipped revisions reserve the missing suffix of
+both actor cells and GC roots before changing either length or the selected
+view. On failure preserve all three and permit retry before effects. If B
+adds a cold cell and C replaces its ordinary helper, an actor going from A
+to C and an actor created at C both enter B's original recipe and call C's
+helper. Preserve Ready and Failed states, cycle handling, cancellation and
+[admission failure semantics](failure-semantics.md#static-initialization-failures).
+
 Staging builds a per-generation binding plan: existing declarations share their
 installation cells, while additions remain private until commit. No initializer
 runs during staging or commit. Commit rechecks the expected base and publication
@@ -281,6 +371,10 @@ They need not survive publication.
 
 ## Local initializer comparison and body provenance
 
+For complete successors apply the comparison below. A patch cannot
+resubmit an existing recipe. The source editor still checks direct
+commitments when the source owner changes.
+
 Compatibility compares each existing static's direct initializer expression and
 checked direct bindings, not the transitive implementation of its callees. Non-trivia
 tokens remain equal even if different expressions would optimize to the same result;
@@ -316,6 +410,15 @@ Failure to admit a candidate leaves the old publication and statics unchanged;
 publication never implicitly migrates state.
 
 ## Retained-demand coverage and bounds
+
+**Patch rule.** Installed definitions and grants remain available by
+construction. Check changed operands, new commitments and affected
+invariants against the exact base plus additions. Keep independently
+required structural and optimized-out obligations. Reuse checks on
+unchanged inputs while their assumptions hold. Do not rebuild or
+resubmit the historical set described below on each patch. Apply the
+[ordinary verification bounds](bytecode/patches.md#incremental-verification)
+and actual destination widths. A replacement consumes no additional slot.
 
 The installation retains a deduplicated, monotonic union of concrete
 obligations. Each publication contributes every named application and checked

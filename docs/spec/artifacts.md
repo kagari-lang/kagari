@@ -147,6 +147,32 @@ The receiving engine checks actual bindings before publication.
 ABI identifiers remain `kagari-runtime-abi-v139` and
 `kagari-runtime-helper-abi-v6`. Rebuild obsolete whole-program products.
 
+## Patch predecessors
+
+**H0 target, before patch reader cutover.** An incremental input is
+interpreted only by explicit patch preparation for a chosen installation.
+It cannot start a program, substitute for a package or companion, or grant
+provider access. [Compact patch encoding](bytecode/patches.md#encoding)
+defines the input. Existing file tags, instructions and ABI identifiers
+are unchanged.
+
+Use the [predecessor identity](bytecode/patches.md#predecessor-identity)
+for a portable comparison. The initial value accounts for the resolved
+program and publication evidence. Optional source text, debug data and
+compression choices do not establish identity. Check [eligibility](bytecode/patches.md#eligibility)
+separately. A well-framed base with missing or unusable publication evidence
+is execution-only. A valid explicit empty section suffices when there are
+no outstanding commitments. Structural framing errors reject the load.
+
+Suppose two hosts load A and publish different replacements for `hit`.
+Both report revision 2. The replacement returning 3 produces a different
+predecessor from the one returning 4. Reject a patch built for the other
+branch even if it touches only `draw`. A failed preparation, a JIT batch
+or a source attachment cannot advance either predecessor. A matching
+predecessor still requires the host's chosen installation, its current
+authority and the exact live revision at [commit](module-activation.md#selected-code-and-adoption).
+Only the current value is needed for future comparisons.
+
 ## Persistent static contracts
 
 Statics carry their declaration identity, type, visibility, mutability, supplier
