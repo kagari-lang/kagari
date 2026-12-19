@@ -102,7 +102,7 @@ macro_rules! spawned {
 }
 
 macro_rules! infer {
-    ($prepare:ident, $($param:ident $kind:ident $arg:ident),*) => {
+    ($last:literal, $prepare:ident; $($idx:literal $param:ident $kind:ident $arg:ident),*) => {
         fn $prepare<R, $($param, $kind,)*>(
             owner: ProducerOwner,
             index: &ProviderIndex,
@@ -140,12 +140,5 @@ macro_rules! infer {
     };
 }
 
-infer!(prepare_0,);
-infer!(prepare_1, A I a);
-infer!(prepare_2, A I a, B J b);
-infer!(prepare_3, A I a, B J b, C L c);
-infer!(prepare_4, A I a, B J b, C L c, D M d);
-infer!(prepare_5, A I a, B J b, C L c, D M d, E N e);
-infer!(prepare_6, A I a, B J b, C L c, D M d, E N e, F O f);
-infer!(prepare_7, A I a, B J b, C L c, D M d, E N e, F O f, G P g);
-infer!(prepare_8, A I a, B J b, C L c, D M d, E N e, F O f, G P g, H Q h);
+infer!(0, prepare_0;);
+call_arities!(infer);

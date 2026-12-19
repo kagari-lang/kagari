@@ -457,7 +457,7 @@ The complete mappings are beside their owners:
 | How do field/variant declarations differ from constructor values and patterns? | [Struct / Field / Enum / Variant / NativeTypeDeclaration](../../crates/kagari-hir/src/hir/item/adt.rs): complete declaration payloads, owner/member slots and native-provider surfaces. |
 | What do trait/impl headers, associated items and generic bounds store? | [TraitDef / Impl / associated members / bounds](../../crates/kagari-hir/src/hir/item/behavior.rs): required versus defined members, member input versus output constraints and function/constant links. |
 | Where do constant/static initializers, child module bodies and flattened use leaves go? | [Constants and statics](../../crates/kagari-hir/src/hir/item/storage.rs) and [modules/imports](../../crates/kagari-hir/src/hir/item/module.rs): distinct body owners, compile-time versus runtime declarations, header-only children, alias/glob and leaf/root source ranges. |
-| Is the final expression also a statement, and how is `+=` represented? | [BlockView / StmtView](../../crates/kagari-hir/src/hir/stmt.rs): statement iteration, tail absence and place/loop/pattern links. |
+| Is the final expression also a statement, and how is `+=` represented? | [BlockView / StmtView](../../crates/kagari-hir/src/hir/stmt.rs): statement iteration, tail absence and place/pattern links. Loops and jumps use [ExprKind](../../crates/kagari-hir/src/hir/expr.rs) in both positions. |
 | How does `object.run(41)` differ from calling a named function or closure? | [ExprView / ExprKind](../../crates/kagari-hir/src/hir/expr.rs): Call-to-Field links, structured paths versus call type arguments, and borrowed child lists. |
 | Which parts of `items[next_index()].count` are places and which are expressions? | [PlaceView / PlaceKind](../../crates/kagari-hir/src/hir/place.rs): root and projection expansion, once-only target structure and later validation. |
 | Which names bind in a pattern, and what does shorthand synthesize? | [PatternView / PatternKind](../../crates/kagari-hir/src/hir/pattern.rs): all pattern forms, nested IDs and provisional bindings. |
@@ -665,6 +665,16 @@ Native static requirements remain on the checked callable contract. Script defau
 use ordinary admitted body roots and call facts; there is no parallel registration
 catalog or dedicated default-call table in `CheckedModule`. Implementation entries
 and Rust adapters belong to composition/linking, not this handoff.
+
+Loops and jumps have one expression representation. In `loop { break 42 }`
+the block tail is a `Break` with a value operand. Adding a semicolon wraps that
+same expression in `StmtKind::Expr`. Both forms transfer control to the loop
+exit. The checker records candidate values on the innermost lexical loop and
+joins only the sites reached by the block's completion walk. For example, the
+`break` in `loop { continue; break 42; }` contributes no type and the loop
+diverges. A `while` or `for` target accepts only a bare break. MIR uses the
+consumer's demand to decide whether to pass a value on a loop exit edge.
+Discarding the result still evaluates the operand and preserves its effects.
 
 Elaboration also queries [normal completion](../../crates/kagari-sema/src/compile_input/body/flow.rs)
 through the checker's existing work-stack algorithm. For `(loop {})?`, only the

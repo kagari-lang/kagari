@@ -216,6 +216,19 @@ pub enum CheckedExprKind {
         scrutinee: ExprId,
         arms: Vec<CheckedMatchArm>,
     },
+    Return(Option<ExprId>),
+    While {
+        condition: Condition,
+        body: BlockId,
+    },
+    For {
+        pattern: PatternId,
+        iterable: ExprId,
+        body: BlockId,
+        iteration: Box<ResolvedIteration>,
+    },
+    Break(Option<ExprId>),
+    Continue,
     Loop(BlockId),
     Closure {
         key: BodyKey,
@@ -301,21 +314,6 @@ pub enum CheckedStmtKind {
         target: PlaceId,
         value: ExprId,
     },
-    Return(Option<ExprId>),
-    While {
-        condition: Condition,
-        body: BlockId,
-    },
-    Loop(BlockId),
-    For {
-        pattern: PatternId,
-        iterable: ExprId,
-        body: BlockId,
-        iteration: Box<ResolvedIteration>,
-    },
-    Break,
-    BreakValue(ExprId),
-    Continue,
     Expr(ExprId),
 }
 

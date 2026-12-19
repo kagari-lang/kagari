@@ -94,60 +94,6 @@ impl Builder<'_, '_> {
                     CheckedStmtKind::EvaluatePlace(target)
                 }
             }
-            StmtKind::Return { expr } => {
-                if let Some(expr) = expr {
-                    self.expression(expr)?;
-                }
-                CheckedStmtKind::Return(expr)
-            }
-            StmtKind::While { condition, body } => {
-                self.expression(condition.value())?;
-                if self.completes(condition.value())? {
-                    self.condition(&condition)?;
-                    self.block(body)?;
-                    CheckedStmtKind::While { condition, body }
-                } else {
-                    CheckedStmtKind::Expr(condition.value())
-                }
-            }
-            StmtKind::Loop { body } => {
-                self.block(body)?;
-                CheckedStmtKind::Loop(body)
-            }
-            StmtKind::For {
-                pattern,
-                iterable,
-                body,
-            } => {
-                self.expression(iterable)?;
-                if !self.completes(iterable)? {
-                    CheckedStmtKind::Expr(iterable)
-                } else {
-                    let iteration = self
-                        .require(
-                            self.input
-                                .expression_facts(iterable)
-                                .and_then(|facts| facts.iteration),
-                            Some(span),
-                            "missing iteration contract",
-                        )?
-                        .clone();
-                    self.pattern(pattern)?;
-                    self.block(body)?;
-                    CheckedStmtKind::For {
-                        pattern,
-                        iterable,
-                        body,
-                        iteration: Box::new(iteration),
-                    }
-                }
-            }
-            StmtKind::Break => CheckedStmtKind::Break,
-            StmtKind::BreakValue(expr) => {
-                self.expression(expr)?;
-                CheckedStmtKind::BreakValue(expr)
-            }
-            StmtKind::Continue => CheckedStmtKind::Continue,
             StmtKind::Expr(expr) => {
                 self.expression(expr)?;
                 CheckedStmtKind::Expr(expr)

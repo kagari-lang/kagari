@@ -7,7 +7,7 @@ use crate::{
     typeck::{
         BodyTypeEnv,
         body::{BodyChecker, CheckingMode},
-        completion, generic_match,
+        generic_match,
     },
     types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
 };
@@ -423,40 +423,27 @@ impl BodyChecker<'_> {
         if !self.mode.uses_inference() {
             return ty;
         }
-        if ty.is_never()
-            && let Some(expected) = expected
-        {
-            self.inference.defer_never(expected);
-        }
-        let completes = completion::expr_can_complete(
-            &self.lowered.module,
-            self.names,
-            self.type_table,
-            site,
-            self.cancel,
-        )
-        .unwrap_or_else(|_| {
-            self.stopped = true;
-            false
-        });
-        if completes {
-            let variable = self.inference.variable(site, 0);
-            self.constrain_types(&variable, &ty);
+        // The caller already normalized non-completing expressions to Never.
+        if ty.is_never() {
             if let Some(expected) = expected {
-                self.constrain_types(expected, &ty);
+                self.inference.defer_never(expected);
             }
+            return ty;
+        }
+        let variable = self.inference.variable(site, 0);
+        self.constrain_types(&variable, &ty);
+        if let Some(expected) = expected {
+            self.constrain_types(expected, &ty);
         }
         let resolved = self.inference.deep_resolve(&ty);
         if !self.mode.is_solving() && resolved.has_infer() {
-            if completes {
-                self.diagnostics.push(
-                    Diagnostic::error(DiagnosticKind::CannotInferGenericArgument {
-                        function_name: "expression".into(),
-                        parameter: "type (add an annotation)".into(),
-                    })
-                    .with_span(self.lowered.module.expr_span(site)),
-                );
-            }
+            self.diagnostics.push(
+                Diagnostic::error(DiagnosticKind::CannotInferGenericArgument {
+                    function_name: "expression".into(),
+                    parameter: "type (add an annotation)".into(),
+                })
+                .with_span(self.lowered.module.expr_span(site)),
+            );
             return resolved.diagnose_unknowns();
         }
         resolved

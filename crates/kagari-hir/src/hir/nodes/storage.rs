@@ -9,10 +9,7 @@ use std::{num::NonZeroU32, sync::Arc};
 use smallvec::SmallVec;
 
 use crate::hir::{
-    expr::{
-        Condition,
-        storage::{Expr, ExprPools},
-    },
+    expr::storage::{Expr, ExprPools},
     ids::{
         BlockId, BodyOwner, ExprId, HirOwner, LocalId, LoweringId, PatternId, PlaceId, StmtId,
         TypeRefId,
@@ -34,7 +31,7 @@ use crate::hir::{
     place::{LoweredPlace, Place, PlaceKind, PlaceView},
     stmt::{
         BlockData, BlockView, IdRange, LocalExprSlot, LocalFunctionSlot, LocalSlot,
-        LocalStaticSlot, LocalStmtSlot, StmtKind, StoredCondition, StoredStmtKind,
+        LocalStaticSlot, LocalStmtSlot, StmtKind, StoredStmtKind,
     },
     ty::{LoweredType, TypeSlot},
 };
@@ -286,43 +283,6 @@ impl BodyBuilder {
                 op,
                 value: slot!(value, exprs),
             },
-            StmtKind::Return { expr } => StoredStmtKind::Return {
-                expr: expr.map(|expr| slot!(expr, exprs)),
-            },
-            StmtKind::While { condition, body } => {
-                let condition = match condition {
-                    Condition::Expr(value) => StoredCondition {
-                        pattern: None,
-                        value: slot!(value, exprs),
-                    },
-                    Condition::Binding {
-                        pattern,
-                        initializer,
-                    } => StoredCondition {
-                        pattern: Some(slot!(pattern, patterns)),
-                        value: slot!(initializer, exprs),
-                    },
-                };
-                StoredStmtKind::While {
-                    condition,
-                    body: slot!(body, blocks),
-                }
-            }
-            StmtKind::Loop { body } => StoredStmtKind::Loop {
-                body: slot!(body, blocks),
-            },
-            StmtKind::For {
-                pattern,
-                iterable,
-                body,
-            } => StoredStmtKind::For {
-                pattern: slot!(pattern, patterns),
-                iterable: slot!(iterable, exprs),
-                body: slot!(body, blocks),
-            },
-            StmtKind::Break => StoredStmtKind::Break,
-            StmtKind::BreakValue(value) => StoredStmtKind::BreakValue(slot!(value, exprs)),
-            StmtKind::Continue => StoredStmtKind::Continue,
             StmtKind::Expr(value) => StoredStmtKind::Expr(slot!(value, exprs)),
         }
     }

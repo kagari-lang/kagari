@@ -1020,15 +1020,7 @@ stmt            ::= attribute* function_decl
                   | "static" ("val" | "var") IDENT type_annotation "=" expr ";"
                   | binding_stmt
                   | assign_stmt
-                  | expr_stmt
-                  | return_stmt
-                  | if_stmt
-                  | while_stmt
-                  | loop_stmt
-                  | for_stmt
-                  | break_stmt
-                  | continue_stmt
-                  | block ;
+                  | expr_stmt ;
 
 binding_stmt    ::= binding_kind range_pattern type_annotation? init_expr? ";" ;
 
@@ -1047,23 +1039,20 @@ assign_op       ::= "="
                   | "*="
                   | "/=" ;
 
-expr_stmt       ::= expr ";" ;
-
-return_stmt     ::= "return" expr? ";" ;
-
-if_stmt         ::= if_expr ;
+expr_stmt       ::= expr ";"
+                  | block | if_expr | match_expr | loop_expr | while_expr | for_expr ;
 
 if_expr         ::= "if" condition block ("else" (if_expr | block))? ;
 
-while_stmt      ::= "while" condition block ;
+while_expr      ::= "while" condition block ;
 
-loop_stmt       ::= "loop" block ;
+for_expr        ::= "for" pattern "in" expr block ;
 
-for_stmt        ::= "for" pattern "in" expr block ;
+return_expr     ::= "return" expr? ;
 
-break_stmt      ::= "break" expr? ";" ;
+break_expr      ::= "break" expr? ;
 
-continue_stmt   ::= "continue" ";" ;
+continue_expr   ::= "continue" ;
 
 condition       ::= binding_condition
                   | expr ;
@@ -1072,7 +1061,35 @@ binding_condition
                 ::= "val" pattern "=" expr ;
 ```
 
-Kagari keeps Rust-like blocks and control-flow shape while using Kotlin-like `val` and `var` binding declarations.
+A final expression without `;` is the block result. An expression statement
+discards its result. Before another statement or tail, the semicolon is optional
+when the full expression is a block, `if`, `match`, `loop`, `while` or `for`.
+Extending it with a call, field, operator or other suffix removes that exemption.
+A binding or assignment still requires its own semicolon.
+
+`return` exits the current callable. `break` and `continue` target the innermost
+enclosing loop body in that callable. All three have type `!` and can appear
+directly in a match arm. The optional operand of `return` or `break` is a full
+expression evaluated once before the transfer. An exit during that evaluation
+supersedes the transfer. The enclosing arm or statement owns the separator.
+
+```text
+fn choose(n: i32) -> i32 {
+    match n {
+        0 => return 10,
+        _ => (),
+    }
+    loop { break n + 1 }
+}
+```
+
+Each reachable `break value` contributes to the type of its `loop`, even
+when the loop result is discarded. A bare `break` contributes `()`. Without
+a reachable exit the loop has type `!`. A `while` or `for` produces `()` on
+normal completion and allows only bare `break`. A diverging condition or
+iterable prevents entry into the body and produces no result.
+
+Binding and iteration rules apply throughout the block.
 
 - `val x = ...` declares a local binding that cannot be rebound.
 - `var x = ...` declares a local binding that may be rebound.
@@ -1305,6 +1322,11 @@ primary_expr    ::= literal
                   | struct_expr
                   | closure_expr
                   | async_block_expr
+                  | return_expr
+                  | break_expr
+                  | continue_expr
+                  | while_expr
+                  | for_expr
                   | loop_expr
                   | match_expr
                   | block ;

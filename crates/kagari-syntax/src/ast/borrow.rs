@@ -124,6 +124,11 @@ enum_sites!(Expr {
     StructExpr,
     MatchExpr,
     LoopExpr,
+    ReturnExpr,
+    BreakExpr,
+    ContinueExpr,
+    WhileExpr,
+    ForExpr,
     ClosureExpr,
     AsyncBlockExpr,
     TupleExpr,
@@ -154,14 +159,8 @@ enum_sites!(Pattern {
 });
 enum_sites!(Stmt {
     BindingStmt,
-    ReturnStmt,
     ExprStmt,
     AssignStmt,
-    WhileStmt,
-    LoopStmt,
-    ForStmt,
-    BreakStmt,
-    ContinueStmt,
     FnDef,
     StaticDef
 });

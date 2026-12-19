@@ -30,30 +30,10 @@ impl BodyChecker<'_> {
         expected: Option<&Ty>,
     ) -> Ty {
         let mut then_env = env.clone();
-        let condition_completes = match condition {
-            Condition::Expr(expr) => {
-                let Ok(completes) = self.check_condition_type(*expr, "if", env) else {
-                    return Ty::unknown();
-                };
-                completes
-            }
-            Condition::Binding {
-                pattern,
-                initializer,
-            } => {
-                let ty = self.infer_expr_type(*initializer, env);
-                self.check_pattern(*pattern, &ty, &mut then_env);
-                let Ok(completes) = completion::expr_can_complete(
-                    &self.lowered.module,
-                    self.names,
-                    self.type_table,
-                    *initializer,
-                    self.cancel,
-                ) else {
-                    return Ty::unknown();
-                };
-                completes
-            }
+        let Ok(condition_completes) =
+            self.check_branch_condition(*condition, "if", env, &mut then_env)
+        else {
+            return Ty::unknown();
         };
         let mut then_ty = self.infer_block_types_expected(then_branch, &mut then_env, expected);
         match else_branch {

@@ -717,9 +717,9 @@ mod tests {
         let stmt = body.alloc_stmt(stmt_span, StmtKind::Expr(expr));
         let block = body.reserve_block(block_span);
         let nested = body.reserve_block(block_span);
-        let nested_stmt = body.alloc_stmt(stmt_span, StmtKind::Break);
+        let nested_stmt = body.alloc_stmt(stmt_span, StmtKind::Expr(expr));
         body.finish_block(nested, &[nested_stmt], None);
-        let later_stmt = body.alloc_stmt(stmt_span, StmtKind::Continue);
+        let later_stmt = body.alloc_stmt(stmt_span, StmtKind::Expr(expr));
         body.finish_block(block, &[stmt, later_stmt], Some(expr));
         let place = body.alloc_place(place_span, LoweredPlace::Expr(expr));
         let local = body.alloc_local(local_span, "x".into());

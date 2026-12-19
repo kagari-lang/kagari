@@ -1,4 +1,4 @@
-//! Statements distinguish assignment targets, optional values and loop bodies.
+//! Statements distinguish bindings, assignment targets and discarded expressions.
 //!
 //! ```text
 //! var (x, y): Pair = incoming;
@@ -11,7 +11,7 @@
 //! cannot become the pattern. Assignment targets retain their written expression.
 
 use crate::ast::{
-    expr::{BinaryOp, BlockExpr, Condition, Expr, Pattern},
+    expr::{BinaryOp, BlockExpr, Expr, Pattern},
     item::{FnDef, StaticDef},
     misc::{BindingKeyword, TypeAnnotation},
     site::{Required, SyntaxSite},
@@ -27,14 +27,8 @@ use crate::ast::{
 #[derive(Debug)]
 pub enum Stmt {
     BindingStmt(Box<BindingStmt>),
-    ReturnStmt(Box<ReturnStmt>),
     ExprStmt(Box<ExprStmt>),
     AssignStmt(Box<AssignStmt>),
-    WhileStmt(Box<WhileStmt>),
-    LoopStmt(Box<LoopStmt>),
-    ForStmt(Box<ForStmt>),
-    BreakStmt(Box<BreakStmt>),
-    ContinueStmt(Box<ContinueStmt>),
     FnDef(Box<FnDef>),
     StaticDef(Box<StaticDef>),
     Error(SyntaxSite),
@@ -84,19 +78,6 @@ group!(
 );
 
 node!(
-    /// A return keyword, optional value expression and required semicolon.
-    ///
-    /// `return;` has `value = None`; `return x;` has `Some(PathExpr(x))`.
-    /// `keyword` and `terminator` retain their tokens; missing punctuation is
-    /// represented through [`Required`].
-    ReturnStmt {
-        keyword: Token<tokens::ReturnKw>,
-        value: Option<Expr>,
-        terminator: Required<Token<tokens::Semi>>,
-    }
-);
-
-node!(
     /// An expression used as a statement, with context-dependent termination.
     ///
     /// ```text
@@ -138,73 +119,6 @@ node!(
         target: Required<Expr>,
         operator: Required<OperatorToken<AssignmentOp>>,
         value: Required<Expr>,
-        terminator: Required<Token<tokens::Semi>>,
-    }
-);
-
-node!(
-    /// A while keyword with a condition and required block body.
-    ///
-    /// `while ready { work(); }` stores `condition = Expression(PathExpr(ready))`
-    /// and a [`BlockExpr`] in `body`, abbreviating required wrappers.
-    /// Binding conditions use [`Condition::Binding`]; condition and body are distinct roles.
-    WhileStmt {
-        keyword: Token<tokens::WhileKw>,
-        condition: Required<Condition>,
-        body: Required<BlockExpr>,
-    }
-);
-
-node!(
-    /// A loop statement with a keyword token and required block body.
-    ///
-    /// `loop { work(); }` stores `loop` in `keyword` and a [`BlockExpr`] in
-    /// `body`. Expression-position loops use [`LoopExpr`](crate::ast::expr::LoopExpr).
-    LoopStmt {
-        keyword: Token<tokens::LoopKw>,
-        body: Required<BlockExpr>,
-    }
-);
-
-node!(
-    /// A for-loop pattern, iterable expression and block with separate keywords.
-    ///
-    /// ```text
-    /// for (x, y) in pairs { work(); }
-    /// keyword = 'for', pattern = Tuple(x, y), in_keyword = 'in'
-    /// iterable = PathExpr(pairs), body = BlockExpr
-    /// ```
-    ///
-    /// Present required slots are abbreviated. Keywords are tokens; the pattern,
-    /// iterable and body are independent children even during recovery.
-    ForStmt {
-        keyword: Token<tokens::ForKw>,
-        pattern: Required<Pattern>,
-        in_keyword: Required<Token<tokens::InKw>>,
-        iterable: Required<Expr>,
-        body: Required<BlockExpr>,
-    }
-);
-
-node!(
-    /// A break keyword with an optional value and required semicolon.
-    ///
-    /// `break;` has `value = None`; `break result;` has `Some(PathExpr(result))`.
-    /// The parser retains this shape; the enclosing loop's value rules are checked later.
-    BreakStmt {
-        keyword: Token<tokens::BreakKw>,
-        value: Option<Expr>,
-        terminator: Required<Token<tokens::Semi>>,
-    }
-);
-
-node!(
-    /// A continue keyword and required semicolon, with no value field.
-    ///
-    /// `continue;` stores the `continue` token in `keyword` and the `;` token
-    /// in `terminator`; a missing semicolon remains a required missing slot.
-    ContinueStmt {
-        keyword: Token<tokens::ContinueKw>,
         terminator: Required<Token<tokens::Semi>>,
     }
 );

@@ -182,17 +182,18 @@ fn static_malformed_headers_preserve_following_functions_and_methods() {
         "static mut count: i32 = { 0 };",
         "static val (a, b): (i32, i32) = (1, 2);",
     ] {
-        for (prefix, suffix, kind) in [
-            ("", "fn next() {}", SyntaxKind::FnDef),
+        for (prefix, next, suffix, kind) in [
+            ("", "fn next() {}", "", SyntaxKind::FnDef),
             (
                 "fn outer() { val pending = async {",
-                "val next = 1; }; }",
+                "val next = 1;",
+                " }; }",
                 SyntaxKind::BindingStmt,
             ),
-            ("trait T {", "fn next(self); }", SyntaxKind::MethodDef),
-            ("impl S {", "fn next(self) {} }", SyntaxKind::MethodDef),
+            ("trait T {", "fn next(self);", " }", SyntaxKind::MethodDef),
+            ("impl S {", "fn next(self) {}", " }", SyntaxKind::MethodDef),
         ] {
-            let text = format!("{prefix} {broken} {suffix}");
+            let text = format!("{prefix} {broken} {next}{suffix}");
             let parse = common::parse(&text);
             assert!(!parse.diagnostics().is_empty(), "{text}");
             let module = parse.module();
@@ -201,7 +202,7 @@ fn static_malformed_headers_preserve_following_functions_and_methods() {
             assert_eq!(
                 NodeRef::ModuleBody(module.body())
                     .descendants()
-                    .filter(|node| node.kind() == kind)
+                    .filter(|node| node.kind() == kind && node.text().trim() == next)
                     .count(),
                 1,
                 "{text}: {:?}",

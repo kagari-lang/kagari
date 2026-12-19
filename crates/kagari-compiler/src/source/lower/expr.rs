@@ -451,6 +451,35 @@ impl FunctionLowerer<'_, '_> {
             CheckedExprKind::Match { scrutinee, arms } => {
                 return self.lower_match(scrutinee, arms, demand);
             }
+            CheckedExprKind::Return(expr) => {
+                let value = match expr {
+                    Some(expr) => self.lower_into(expr, &mut self.return_demand())?,
+                    None => Normal(None),
+                };
+                if let Normal(value) = value {
+                    self.set_terminator(Terminator::Return(value));
+                }
+                return Ok(Diverged);
+            }
+
+            CheckedExprKind::Break(value) => return self.lower_break(value),
+            CheckedExprKind::Continue => {
+                let scope = self
+                    .loops
+                    .last()
+                    .ok_or(MirLoweringError::InvalidLoopControl)?;
+                self.set_terminator(Terminator::Jump(scope.continue_block));
+                return Ok(Diverged);
+            }
+            CheckedExprKind::While { condition, body } => {
+                return self.lower_while(condition, body, demand);
+            }
+            CheckedExprKind::For {
+                pattern,
+                iterable,
+                body,
+                iteration,
+            } => return self.lower_protocol_for(pattern, iterable, body, *iteration, demand),
             CheckedExprKind::Loop(body) => return self.lower_loop_expr(body, demand),
             CheckedExprKind::Closure {
                 key,

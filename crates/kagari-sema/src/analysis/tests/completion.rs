@@ -56,6 +56,15 @@ fn function_fallthrough_is_checked_only_when_reachable() {
         ),
         ("loop { return 42; }", true),
         ("loop { continue; break; }", true),
+        (
+            "loop { match true { _ => break 42, _ => break false } }",
+            true,
+        ),
+        (
+            "loop { match true { true => break 42, false => break false } }",
+            false,
+        ),
+        ("loop { break return 42 }", true),
         ("loop { loop { break; } }", true),
         ("loop { if true { break; }; }", false),
         ("loop { break; return 42; }", false),

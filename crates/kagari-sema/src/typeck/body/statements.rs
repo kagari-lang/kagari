@@ -1,27 +1,18 @@
-//! Check bindings, assignments, returns and loop control in lexical order.
-//! Updates local type/writeability environments and loop result constraints while
+//! Check bindings, assignments and discarded expressions in lexical order.
+//! Updates local type/writeability environments while
 //! recording statement child facts in the shared type table.
 
-use crate::{
-    typeck::{
-        BodyTypeEnv, applications,
-        body::{BodyChecker, ClosureReturn, LoopResult},
-        completion, interfaces,
-    },
-    types::TyExt,
-};
+use crate::typeck::{BodyTypeEnv, applications, body::BodyChecker, completion, interfaces};
 use kagari_base::{
     identity::{DefinitionKind, definition::DefinitionId},
     span::Span,
 };
 use kagari_hir::hir::{
-    expr::{Condition, ExprKind, ops::BinaryOp},
-    ids::{BlockId, BodyOwner, ExprId, HirOwner, StmtId},
+    expr::{ExprKind, ops::BinaryOp},
+    ids::{BlockId, ExprId, StmtId},
     stmt::StmtKind,
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
-use std::mem;
 
 impl<'a> BodyChecker<'a> {
     pub(super) fn block_value_span(&self, block: BlockId) -> Span {
@@ -108,11 +99,7 @@ impl<'a> BodyChecker<'a> {
                     self.diagnostics.push(diagnostic);
                 }
                 if let Some(block) = else_block {
-                    let reachable = completes
-                        && !self
-                            .names
-                            .pattern_is_irrefutable(&self.lowered.module.nodes, *pattern);
-                    self.check_binding_else(*block, env, reachable);
+                    self.check_binding_else(*block, env);
                 }
                 self.check_declaration_pattern(
                     *pattern,
@@ -199,217 +186,19 @@ impl<'a> BodyChecker<'a> {
                     _ => {}
                 }
             }
-            StmtKind::Return { expr } => {
-                let expected = self.expected_return.clone();
-                let found = expr.map_or(Ty::builtin(BuiltinType::Unit), |expr| {
-                    self.infer_expr_with_coercion(expr, env, Some(&expected))
-                });
-                if let Some(expr) = expr {
-                    let Ok(completes) = completion::expr_can_complete(
-                        &self.lowered.module,
-                        self.names,
-                        self.type_table,
-                        *expr,
-                        self.cancel,
-                    ) else {
-                        return;
-                    };
-                    if !completes {
-                        return;
-                    }
-                }
-                let span = expr.map_or_else(
-                    || self.lowered.module.stmt_span(stmt_id),
-                    |value| self.value_span(value),
-                );
-                let mismatch = self.conflicts(&found, &self.expected_return);
-                if mismatch {
-                    let mut diagnostic = Diagnostic::error(DiagnosticKind::ReturnTypeMismatch {
-                        function_name: self.function_name.to_string(),
-                        expected: self.declarations.display_type(&self.expected_return),
-                        found: self.declarations.display_type(&found),
-                    })
-                    .with_span(span);
-                    // Closures share the enclosing HIR owner but have a separate result contract.
-                    if self.closure_returns.is_empty()
-                        && let HirOwner::Body(BodyOwner::Function(id)) = stmt_id.owner()
-                        && let Some(ty) =
-                            self.lowered.module.headers.functions[id.index()].return_type
-                    {
-                        diagnostic = diagnostic.with_related(self.lowered.module.type_ref_span(ty));
-                    }
-                    self.diagnostics.push(diagnostic);
-                }
-                if let Some(returns) = self.closure_returns.last_mut() {
-                    returns.push(ClosureReturn {
-                        ty: found,
-                        span,
-                        reported: mismatch.then(|| self.expected_return.clone()),
-                    });
-                }
-            }
-            StmtKind::While { condition, body } => {
-                let mut body_env = env.clone();
-                match condition {
-                    Condition::Expr(expr) => {
-                        if self.check_condition_type(*expr, "while", env).is_err() {
-                            return;
-                        }
-                    }
-                    Condition::Binding {
-                        pattern,
-                        initializer,
-                    } => {
-                        let ty = self.infer_expr_type(*initializer, env);
-                        self.check_pattern(*pattern, &ty, &mut body_env);
-                    }
-                }
-                self.loop_depth += 1;
-                self.loop_results.push(LoopResult::Statement);
-                let _ = self.infer_block_types(*body, &mut body_env);
-                self.loop_results.pop();
-                self.loop_depth -= 1;
-            }
-            StmtKind::Loop { body } => {
-                self.loop_depth += 1;
-                self.loop_results.push(LoopResult::Statement);
-                let _ = self.infer_block_types(*body, env);
-                self.loop_results.pop();
-                self.loop_depth -= 1;
-            }
-            StmtKind::For {
-                pattern,
-                iterable,
-                body,
-            } => {
-                let iterable_ty = self.infer_expr_type(*iterable, env);
-                let Some(element_ty) = self.infer_iteration(*iterable, &iterable_ty) else {
-                    if !iterable_ty.is_unresolved() {
-                        self.diagnostics.push(
-                            Diagnostic::error(DiagnosticKind::InvalidForIterable {
-                                type_name: self.declarations.display_type(&iterable_ty),
-                            })
-                            .with_span(self.lowered.module.expr_span(*iterable)),
-                        );
-                    }
-                    return;
-                };
-                let mut body_env = env.clone();
-                self.check_pattern(*pattern, &element_ty, &mut body_env);
-                if !self
-                    .names
-                    .pattern_is_irrefutable(&self.lowered.module.nodes, *pattern)
-                {
-                    self.diagnostics.push(
-                        Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
-                            expected: "irrefutable for binding".into(),
-                            found: "refutable pattern".into(),
-                        })
-                        .with_span(self.lowered.module.pattern_span(*pattern)),
-                    );
-                }
-                self.loop_depth += 1;
-                self.loop_results.push(LoopResult::Statement);
-                let _ = self.infer_block_types(*body, &mut body_env);
-                self.loop_results.pop();
-                self.loop_depth -= 1;
-            }
-            StmtKind::Break => {
-                if self.loop_depth == 0 {
-                    self.diagnostics.push(
-                        Diagnostic::error(DiagnosticKind::BreakOutsideLoop)
-                            .with_span(self.lowered.module.stmt_span(stmt_id)),
-                    );
-                } else {
-                    self.record_loop_break_type(
-                        Ty::builtin(BuiltinType::Unit),
-                        false,
-                        self.lowered.module.stmt_span(stmt_id),
-                    );
-                }
-            }
-            StmtKind::BreakValue(value) => {
-                let context = match self.loop_results.last() {
-                    Some(LoopResult::Expression(value)) => {
-                        value.expected.as_ref().or(value.found.as_ref()).cloned()
-                    }
-                    _ => None,
-                };
-                let ty = self.infer_expr_type_expected(*value, env, context.as_ref());
-                if self.loop_depth == 0 {
-                    self.diagnostics.push(
-                        Diagnostic::error(DiagnosticKind::BreakOutsideLoop)
-                            .with_span(self.lowered.module.stmt_span(stmt_id)),
-                    );
-                } else {
-                    self.record_loop_break_type(ty, true, self.lowered.module.stmt_span(stmt_id));
-                }
-            }
-            StmtKind::Continue => {
-                if self.loop_depth == 0 {
-                    self.diagnostics.push(
-                        Diagnostic::error(DiagnosticKind::ContinueOutsideLoop)
-                            .with_span(self.lowered.module.stmt_span(stmt_id)),
-                    );
-                }
-            }
             StmtKind::Expr(expr) => {
                 let _ = self.infer_expr_type(*expr, env);
             }
         }
     }
 
-    fn check_binding_else(&mut self, block: BlockId, env: &BodyTypeEnv, reachable: bool) {
-        // Isolate just the enclosing value loop. Loops introduced inside the block
-        // still infer their own results, and statement-loop restrictions still apply.
-        let enclosing = self
-            .loop_results
-            .last_mut()
-            .filter(|target| !reachable && matches!(target, LoopResult::Expression(_)))
-            .map(|target| mem::replace(target, LoopResult::UnreachableExpression));
+    fn check_binding_else(&mut self, block: BlockId, env: &BodyTypeEnv) {
         let result = self.infer_block_types(block, &mut env.clone());
-        if let Some(enclosing) = enclosing {
-            *self.loop_results.last_mut().expect("enclosing value loop") = enclosing;
-        }
         if !self.stop_requested() && !result.is_never() {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::BindingElseMustDiverge)
                     .with_span(self.lowered.module.block_span(block)),
             );
-        }
-    }
-
-    pub(super) fn record_loop_break_type(&mut self, ty: Ty, has_value: bool, span: Span) {
-        match self.loop_results.last().cloned() {
-            Some(LoopResult::Statement) => {
-                if has_value {
-                    self.diagnostics.push(
-                        Diagnostic::error(DiagnosticKind::BreakValueOutsideLoopExpression)
-                            .with_span(span),
-                    );
-                }
-            }
-            Some(LoopResult::Expression(value)) => {
-                if let Some(expected) = value.expected.as_ref().or(value.found.as_ref())
-                    && self.conflicts(&ty, expected)
-                {
-                    self.diagnostics.push(
-                        Diagnostic::error(DiagnosticKind::BreakValueTypeMismatch {
-                            expected: self.declarations.display_type(expected),
-                            found: self.declarations.display_type(&ty),
-                        })
-                        .with_span(span),
-                    );
-                }
-                if let Some(LoopResult::Expression(value)) = self.loop_results.last_mut() {
-                    if let Some(previous) = &mut value.found {
-                        previous.recover_from(&ty);
-                    } else {
-                        value.found = Some(ty);
-                    }
-                }
-            }
-            Some(LoopResult::UnreachableExpression) | None => {}
         }
     }
 }

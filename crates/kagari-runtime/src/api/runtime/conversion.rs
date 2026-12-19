@@ -126,7 +126,7 @@ impl Invoke for () {
 }
 
 macro_rules! tuple {
-    ($($idx:literal $arg:ident: $ty:ident),+) => {
+    ($last:literal, $prepare:ident; $($idx:literal $ty:ident $kind:ident $arg:ident),+) => {
         impl<$($ty: CallArgument),+> CallParameters for ($($ty,)+) {
             type Arguments<'a> = ($($ty::Given<'a>,)+);
         }
@@ -155,10 +155,7 @@ macro_rules! tuple {
     };
 }
 
-tuple!(0 a: A);
-tuple!(0 a: A, 1 b: B);
-tuple!(0 a: A, 1 b: B, 2 c: C);
-tuple!(0 a: A, 1 b: B, 2 c: C, 3 d: D);
+call_arities!(tuple);
 
 macro_rules! direct_input {
     ($ty:ty $(, $param:ident: $bound:ident)?) => {

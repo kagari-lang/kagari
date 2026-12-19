@@ -364,7 +364,7 @@ impl<T: ValueType> sealed::ValueType for FutureRoot<T> {
     }
 }
 
-/// The exact argument shape of a typed entry: `()` or a tuple of up to four carriers.
+/// The exact argument shape of a typed entry: `()` or a tuple of up to sixteen carriers.
 /// Argument banks are constructed only during runtime admission.
 ///
 /// ```compile_fail
@@ -400,14 +400,14 @@ impl sealed::Parameters for () {
 }
 
 macro_rules! parameters {
-    ($count:literal; $( $name:ident : $ty:ident ),+) => {
+    ($last:literal, $prepare:ident; $($idx:literal $ty:ident $kind:ident $name:ident),+) => {
         impl<$($ty: Parameter),+> Parameters for ($($ty,)+) {
             type Inputs<'a> = ($($ty::Input<'a>,)+);
         }
 
         impl<$($ty: Parameter),+> sealed::Parameters for ($($ty,)+) {
             type Args<'a> = <Self as Parameters>::Inputs<'a>;
-            type Encoded<'a> = [Argument<'a>; $count];
+            type Encoded<'a> = [Argument<'a>; $last + 1];
 
             fn matches(types: &[Ty]) -> bool {
                 types == [$($ty::ty()),+]
@@ -420,10 +420,7 @@ macro_rules! parameters {
     };
 }
 
-parameters!(1; a: A);
-parameters!(2; a: A, b: B);
-parameters!(3; a: A, b: B, c: C);
-parameters!(4; a: A, b: B, c: C, d: D);
+call_arities!(parameters);
 
 pub(super) mod sealed {
     use kagari_types::ty::Ty;

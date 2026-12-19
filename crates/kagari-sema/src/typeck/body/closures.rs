@@ -91,7 +91,6 @@ impl BodyChecker<'_> {
             &mut self.expected_return,
             expected_result.cloned().unwrap_or(Ty::unknown()),
         );
-        let old_loop_depth = mem::replace(&mut self.loop_depth, 0);
         let old_loop_results = mem::take(&mut self.loop_results);
         let old_name = mem::replace(&mut self.function_name, name);
         self.closure_returns.push(Vec::new());
@@ -179,7 +178,6 @@ impl BodyChecker<'_> {
         self.async_body = old_async;
         self.function_name = old_name;
         self.expected_return = old_return;
-        self.loop_depth = old_loop_depth;
         self.loop_results = old_loop_results;
         if is_async {
             result = async_types::future_type(self.declarations, result, self.cancel)

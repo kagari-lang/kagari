@@ -53,7 +53,6 @@ impl From<&TypedFunction> for LoweringSignature {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum LoopExit {
-    Statement,
     Value,
     Discard,
 }

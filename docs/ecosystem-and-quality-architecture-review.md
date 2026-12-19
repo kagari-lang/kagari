@@ -368,20 +368,15 @@ per-iteration `for` capture.
 ### 5.4 Field Validation: Real-World Embedding & Syntax Friction
 
 Building a standalone 8-module (~1,100 LOC) 60 Hz rigid-body pinball game with
-live hot reload and dual Cranelift JIT / VM execution surfaced four concrete
-host-embedding and language-ergonomics issues (all verified directly against
-tracked SDK and parser owners):
+live hot reload and dual Cranelift JIT / VM execution exposed two issues now
+covered by the [typed call contract](spec/embedding-api.md#synchronous-callbacks-and-typed-calls)
+and [control-flow grammar](spec/syntax.md). The five inputs of
+`tick(dt, left, right, launch, nudge)` fit a typed entry. A standalone `match`
+can precede the next statement without a semicolon, and an arm can exit directly.
 
-1. **Asymmetric host-call vs. callback arity limits:**
-   [ModuleBuilder::func](../crates/kagari/src/module.rs#L129) supports up to
-   **8** parameters for script-to-Rust callbacks, whereas `CallParameters`
-   ([conversion.rs](../crates/kagari-runtime/src/api/runtime/conversion.rs#L158-L161))
-   only implements tuples up to **arity 4** (`(A, B, C, D)`). Binding a routine
-   5-argument game entrypoint like `tick(dt, left, right, launch, nudge)` fails
-   with `E0277`, forcing callers to manually bit-pack flags or split entrypoints.
-   Extend `CallParameters` tuple impls to at least arity 8–12 to match or exceed
-   callback registration.
-2. **Diagnostic rendering is missing from the default SDK error surface:**
+Two embedding issues remain.
+
+1. **Diagnostic rendering2. **Diagnostic rendering is missing from the default SDK error surface:**
    `Error`'s `Display` impl ([failure.rs](../crates/kagari/src/failure.rs#L37-L38))
    formats compile/reload failures as `"source diagnostics emitted"` without any
    file, line, column, or message details, and `DiagnosticReport`
@@ -392,14 +387,7 @@ tracked SDK and parser owners):
    compile error. Provide a built-in `DiagnosticReport::render_plain()` /
    `Display` implementation and surface primary diagnostics cleanly from SDK
    errors.
-3. **Statement-position `match` requires a trailing semicolon:**
-   [stmt.rs](../crates/kagari-syntax/src/parser/grammar/stmt.rs#L107-L111)
-   exempts `Expr::IfExpr(_)` and `Expr::BlockExpr(_)` from requiring `;` when
-   used as a statement inside a block, but omits `Expr::MatchExpr(_)`, causing
-   `E0058: expected ';' after statement` after any braced `match` block followed
-   by another statement. Align `Expr::MatchExpr(_)` with `IfExpr`/`BlockExpr`
-   so brace-terminated control-flow expressions behave consistently.
-4. **Background `SharedProgram` reload guidance for frame-paced hosts:**
+2. **Background `SharedProgram` reload guidance for frame-paced hosts:**
    `SharedProgram::reload_package()` is designed for lock-free transactional
    publication ([reload.rs](../crates/kagari/src/program/reload.rs#L1)), so
    60 Hz hosts never stall when cloning `SharedProgram` onto a background reload
@@ -571,7 +559,7 @@ replay. Key defects to address:
 | **P0-2** | Live bugs & config drift | Fix Playground `protocol.js` (`'char'`), `ui.js` double `\n`, `kagari-web` bounded `max_heap_bytes`, and `worker.js` `BrowserSession` reuse (~514 ms/run saved); wire `Kagari.tools.toml` into `kagari-analyzer` formatting & lint | Eliminates fatal Worker crash, OOM, output bug, and IDE-vs-CLI disagreement |
 | **P0-3** | Safety & CI blind spots | Expand Miri `gc-safety` filter (`heap::storage::native`, `heap::arrays`, `vm::native::buffer`, `vm::native::guard`); add `compact` fuzzer, `macos-15` `vm::dispatch::arm64` tests, Windows `storage`/`stdlib` tests, and headless WASM/browser smoke tests to CI; harden `ArrayKind` decode, `leaf()`, and `guard.rs` `assert_eq!`; add Rust/WASM caching to `pages.yml` | Closes the highest-risk `unsafe` and cross-platform regression blind spots; slashes `pages.yml` PR wait |
 | **P1-4** | Async & multi-actor scale | Lift `MAX_ACTIVE_TASKS = 256` and eliminate the 3 O(N²) loops (`CancellationToken::subscribe`, `Ticket::retire`, `check_dependency`); short-circuit `check_parkable` when `!access.has_issued_handles()`; add `Runtime::collect()`/`shrink()`, shard/size `PagePool`, reduce `publication` lock contention, and fix the 4 old-generation `CodeLease` leaks (`Cell::Cold`, dormant actor epoch, uncollected closures, `StringLiteralPool`) | Unlocks 1,000+ concurrent tasks/actor and 1,000+ shared-program actors without idle memory bloat or hot-reload leaks |
-| **P1-5** | Language, SDK & stdlib UX | Ship `Option`/`Result` combinators + `panic`/`assert`/`assert_eq`, `String + String`/`parse`/`char` predicates, primitive `MIN`/`MAX` + int utilities, unified collection mutator returns/`Default`/`Eq`/`with_capacity`/`From`/`prelude`, `Json` trait impls; **fix field-tested SDK/syntax friction** (`CallParameters` tuple arity 4 → 8–12, built-in `DiagnosticReport` `Display`/`render_plain` + readable `kagari::Error` output, omit statement `;` after `Expr::MatchExpr(_)`, and document async background `SharedProgram` reload); then tackle built-in `#[derive]`, `IndexSet`, first-class module functions, expression interpolation, and `i32`-vs-`u64` indexing ergonomics | Cuts everyday script & host-embedding boilerplate dramatically and aligns SDK/language UX before publication |
+| **P1-5** | Language, SDK & stdlib UX | Ship `Option`/`Result` combinators + `panic`/`assert`/`assert_eq`, `String + String`/`parse`/`char` predicates, primitive `MIN`/`MAX` + int utilities, unified collection mutator returns/`Default`/`Eq`/`with_capacity`/`From`/`prelude`, `Json` trait impls; **improve embedding** with readable `DiagnosticReport` and `kagari::Error` output and background `SharedProgram` reload guidance; then tackle built-in `#[derive]`, `IndexSet`, first-class module functions, expression interpolation, and `i32`-vs-`u64` indexing ergonomics | Cuts everyday script & host-embedding boilerplate dramatically and aligns SDK/language UX before publication |
 | **P1-6** | Tooling, WASM size & NA alignment | Rebase `debugger-design.md` onto `NA00`–`NA09` before `D01`; expose `Runtime::heap_stats()` + `NA03`/`NA04` profiler/event hooks; add `[profile.wasm-release]` + `wasm-opt` for `kagari-web`; fix `kagari-format` 4× lexing/layout bugs and upgrade `kagari-lint` with `LintPass` + autofix + `unused_must_use` | Prevents post-NA debugger rework, adds production observability, and trims the 16.3 MiB WASM bundle |
 
 ---

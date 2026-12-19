@@ -6,10 +6,11 @@ use kagari_source::source::SourceFile;
 use crate::ast::{
     borrow::{Ast, AstNode},
     expr::{
-        ArrayExpr, AsyncBlockExpr, AwaitExpr, BinaryExpr, BlockExpr, CallExpr, CastExpr,
-        ClosureExpr, Expr, FieldExpr, IfExpr, IndexExpr, InterpolatedString, Interpolation,
-        Literal, LoopExpr, MatchExpr, ParenExpr, PathExpr, PatternLiteral, PrefixExpr,
-        PropagateExpr, RangeExpr, StructExpr, TupleExpr,
+        ArrayExpr, AsyncBlockExpr, AwaitExpr, BinaryExpr, BindingCondition, BlockExpr, BreakExpr,
+        CallExpr, CastExpr, ClosureExpr, ContinueExpr, Expr, FieldExpr, ForExpr, IfExpr, IndexExpr,
+        InterpolatedString, Interpolation, Literal, LoopExpr, MatchExpr, ParenExpr, PathExpr,
+        PatternLiteral, PrefixExpr, PropagateExpr, RangeExpr, ReturnExpr, StructExpr, TupleExpr,
+        WhileExpr,
     },
     item::{
         ConstDef, EnumDef, FnDef, ImplBlock, Item, ModuleDef, NativeTypeDef, StaticDef, StructDef,
@@ -17,14 +18,19 @@ use crate::ast::{
     },
     misc::{AssociatedTypeBinding, Path},
     site::SyntaxSite,
-    stmt::{
-        AssignStmt, BindingStmt, BreakStmt, ContinueStmt, ExprStmt, ForStmt, LoopStmt, ReturnStmt,
-        Stmt, WhileStmt,
-    },
+    stmt::{AssignStmt, BindingStmt, ExprStmt, Stmt},
     tokens::{Bang, FormatText, Token},
     ty::{AppliedType, ArrayType, FunctionType, GroupedType, QualifiedType, TupleType, TypeSyntax},
     visit::NodeRef,
 };
+
+/// A present condition in either an if or a while expression.
+/// A missing condition is absent on the parent during recovery.
+#[derive(Debug, Clone, Copy)]
+pub enum ConditionView<'a> {
+    Expression(ExprView<'a>),
+    Binding(Ast<'a, BindingCondition>),
+}
 
 /// Ordered string fragments; literal decoding remains in `kagari-source`.
 #[derive(Debug, Clone, Copy)]
@@ -106,6 +112,11 @@ borrowed_enum!(
         StructExpr: StructExpr,
         MatchExpr: MatchExpr,
         LoopExpr: LoopExpr,
+        ReturnExpr: ReturnExpr,
+        BreakExpr: BreakExpr,
+        ContinueExpr: ContinueExpr,
+        WhileExpr: WhileExpr,
+        ForExpr: ForExpr,
         ClosureExpr: ClosureExpr,
         AsyncBlockExpr: AsyncBlockExpr,
         TupleExpr: TupleExpr,
@@ -135,14 +146,8 @@ borrowed_enum!(
     Stmt,
     StmtView {
         BindingStmt: BindingStmt,
-        ReturnStmt: ReturnStmt,
         ExprStmt: ExprStmt,
         AssignStmt: AssignStmt,
-        WhileStmt: WhileStmt,
-        LoopStmt: LoopStmt,
-        ForStmt: ForStmt,
-        BreakStmt: BreakStmt,
-        ContinueStmt: ContinueStmt,
         FnDef: FnDef,
         StaticDef: StaticDef,
     }

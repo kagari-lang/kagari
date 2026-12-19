@@ -208,25 +208,7 @@ impl<'a> ScopeIndex<'a> {
                 self.place(*target, scope);
                 self.expr(*value, scope);
             }
-            StmtKind::Return { expr } => {
-                if let Some(expr) = expr {
-                    self.expr(*expr, scope);
-                }
-            }
-            StmtKind::While { condition, body } => self.condition_block(condition, *body, scope),
-            StmtKind::Loop { body } => self.block(*body, scope),
-            StmtKind::For {
-                pattern,
-                iterable,
-                body,
-            } => {
-                self.expr(*iterable, scope);
-                let span = self.lowered.module.block_span(*body);
-                let child = self.child(scope, span);
-                self.pattern(child, *pattern, span.start);
-                self.block(*body, child);
-            }
-            StmtKind::Expr(expr) | StmtKind::BreakValue(expr) => self.expr(*expr, scope),
+            StmtKind::Expr(expr) => self.expr(*expr, scope),
             StmtKind::Function(id) => self.function(*id, Some(scope)),
             StmtKind::Static(id) => {
                 let module = &self.lowered.module;
@@ -239,7 +221,6 @@ impl<'a> ScopeIndex<'a> {
                 let child = self.scope(BodyOwner::Static(*id), module.expr_span(root), Some(scope));
                 self.expr(root, child);
             }
-            StmtKind::Break | StmtKind::Continue => {}
         }
     }
 
@@ -315,6 +296,24 @@ impl<'a> ScopeIndex<'a> {
                     self.expr(expr, scope);
                 }
             }
+            ExprKind::Return(expr) | ExprKind::Break(expr) => {
+                if let Some(expr) = expr {
+                    self.expr(*expr, scope);
+                }
+            }
+            ExprKind::While { condition, body } => self.condition_block(condition, *body, scope),
+            ExprKind::For {
+                pattern,
+                iterable,
+                body,
+            } => {
+                self.expr(*iterable, scope);
+                let span = self.lowered.module.block_span(*body);
+                let child = self.child(scope, span);
+                self.pattern(child, *pattern, span.start);
+                self.block(*body, child);
+            }
+            ExprKind::Continue => {}
             ExprKind::Block(block) | ExprKind::Loop { body: block } => self.block(*block, scope),
             ExprKind::Closure { params, body, .. } => {
                 let child = self.child(scope, self.lowered.module.expr_span(id));

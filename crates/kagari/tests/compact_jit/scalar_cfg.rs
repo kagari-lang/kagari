@@ -615,6 +615,9 @@ fn scalar_cfg_reaches_switch_arms_returns_and_loop_exits() {
     ] {
         backends.returns("sparse_dispatch", (value,), expected);
     }
+    for (start, expected) in [(-1i32, 0i32), (0, 42), (2, 3)] {
+        backends.returns("choose_exit", (start,), expected);
+    }
     backends.returns("step_until", (1i32, 6i32, 2i32), 7i32);
     backends.returns("counted", (3i32, 6i32), 12i32);
     backends.returns("until_equal", (2i32, 8i32), 3i32);

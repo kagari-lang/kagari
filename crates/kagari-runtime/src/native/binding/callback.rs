@@ -412,16 +412,6 @@ macro_rules! infer {
     };
 }
 
-infer!();
-infer!(A I a);
-infer!(A I a, B J b);
-infer!(A I a, B J b, C L c);
-infer!(A I a, B J b, C L c, D M d);
-infer!(A I a, B J b, C L c, D M d, E N e);
-infer!(A I a, B J b, C L c, D M d, E N e, F O f);
-infer!(A I a, B J b, C L c, D M d, E N e, F O f, G P g);
-infer!(A I a, B J b, C L c, D M d, E N e, F O f, G P g, H Q h);
-
 macro_rules! method {
     ($access:ident $loan:ident $borrow:ident [$($mut:tt)*] [$($cancel:ident: $token:ty)?], $($param:ident $arg:ident),*) => {
         impl<Func,R,K,T,$($param,)*> IntoCallback<Method, ($loan,T,K,$($param,)*)> for Func
@@ -539,8 +529,9 @@ macro_rules! host_method {
     };
 }
 
-macro_rules! methods {
-    ($($param:ident $kind:ident $arg:ident),*) => {
+macro_rules! adapters {
+    ($last:literal, $prepare:ident; $($idx:literal $param:ident $kind:ident $arg:ident),*) => {
+        infer!($($param $kind $arg),*);
         method!(Shared Shared borrow [] [], $($param $arg),*);
         method!(Mutable Unique borrow_mut [mut] [], $($param $arg),*);
         method!(Shared SharedWithCancel borrow [] [cancel: &CancellationToken], $($param $arg),*);
@@ -554,10 +545,5 @@ macro_rules! methods {
     }
 }
 
-methods!();
-methods!(A I a);
-methods!(A I a, B J b);
-methods!(A I a, B J b, C L c);
-methods!(A I a, B J b, C L c, D M d);
-methods!(A I a, B J b, C L c, D M d, E N e);
-methods!(A I a, B J b, C L c, D M d, E N e, F O f);
+adapters!(0, prepare_0;);
+call_arities!(adapters);

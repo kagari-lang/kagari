@@ -283,14 +283,12 @@ pub enum SyntaxKind {
     BlockExpr,
     /// A `val` or `var` local declaration with optional type and initializer. See [`BindingStmt`](crate::ast::stmt::BindingStmt).
     BindingStmt,
-    /// A `return` statement with an optional result expression. See [`ReturnStmt`](crate::ast::stmt::ReturnStmt).
-    ReturnStmt,
+    /// A `return` expression with an optional result expression. See [`ReturnExpr`](crate::ast::expr::ReturnExpr).
+    ReturnExpr,
     /// An assignment or compound assignment to a syntactic target. See [`AssignStmt`](crate::ast::stmt::AssignStmt).
     AssignStmt,
-    /// A while loop with an expression or binding condition. See [`WhileStmt`](crate::ast::stmt::WhileStmt).
-    WhileStmt,
-    /// A `loop` parsed directly as a block statement. See [`LoopStmt`](crate::ast::stmt::LoopStmt).
-    LoopStmt,
+    /// A while loop with an expression or binding condition. See [`WhileExpr`](crate::ast::expr::WhileExpr).
+    WhileExpr,
     /// A `loop` used in expression position, such as a binding initializer. See [`LoopExpr`](crate::ast::expr::LoopExpr).
     LoopExpr,
     /// A closure parameter list followed by its expression body. See [`ClosureExpr`](crate::ast::expr::ClosureExpr).
@@ -301,12 +299,12 @@ pub enum SyntaxKind {
     ClosureParam,
     /// A `fn(...) -> ...` type with separate input list and result. See [`FunctionType`](crate::ast::ty::FunctionType).
     FunctionType,
-    /// A pattern binding, iterable expression and loop body. See [`ForStmt`](crate::ast::stmt::ForStmt).
-    ForStmt,
-    /// A `break` statement with an optional loop result expression. See [`BreakStmt`](crate::ast::stmt::BreakStmt).
-    BreakStmt,
-    /// A `continue;` statement with no value child. See [`ContinueStmt`](crate::ast::stmt::ContinueStmt).
-    ContinueStmt,
+    /// A pattern binding, iterable expression and loop body. See [`ForExpr`](crate::ast::expr::ForExpr).
+    ForExpr,
+    /// A `break` expression with an optional loop result expression. See [`BreakExpr`](crate::ast::expr::BreakExpr).
+    BreakExpr,
+    /// A `continue` expression with no value child. See [`ContinueExpr`](crate::ast::expr::ContinueExpr).
+    ContinueExpr,
     /// An expression consumed as a statement rather than a block tail. See [`ExprStmt`](crate::ast::stmt::ExprStmt).
     ExprStmt,
     /// An unresolved expression path or qualified member spelling. See [`PathExpr`](crate::ast::expr::PathExpr).

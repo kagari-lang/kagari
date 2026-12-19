@@ -3,7 +3,7 @@
 use std::{marker::PhantomData, num::NonZeroU32};
 
 use crate::hir::{
-    expr::{Condition, ops::BinaryOp},
+    expr::ops::BinaryOp,
     ids::{BlockId, ExprId, FunctionId, PatternId, PlaceId, StaticId, StmtId, TypeRefId},
     writeability::Writeability,
 };
@@ -173,7 +173,7 @@ pub struct StmtView {
 // Keep the stored and public statement forms in sync; only the links differ.
 macro_rules! statement_kind {
     ($(#[$meta:meta])* $vis:vis enum $name:ident {
-        $function:ty, $static_id:ty, $pattern:ty, $ty:ty, $expr:ty, $block:ty, $place:ty, $condition:ty
+        $function:ty, $static_id:ty, $pattern:ty, $ty:ty, $expr:ty, $block:ty, $place:ty
     }) => {
         $(#[$meta])*
         #[derive(Debug, Clone)]
@@ -204,38 +204,6 @@ macro_rules! statement_kind {
                 /// Right-hand value expression.
                 value: $expr,
             },
-            /// A `return` with an optional value.
-            Return {
-                /// Returned value, or `None` for bare `return`.
-                expr: Option<$expr>,
-            },
-            /// A `while` with an ordinary or pattern-binding condition.
-            While {
-                /// Condition evaluated before each iteration.
-                condition: $condition,
-                /// Loop body block.
-                body: $block,
-            },
-            /// A statement-position unconditional `loop`.
-            Loop {
-                /// Loop body block; value-position loops also have an expression form.
-                body: $block,
-            },
-            /// A `for pattern in iterable` loop before iterable protocol selection.
-            For {
-                /// Pattern introducing iteration bindings.
-                pattern: $pattern,
-                /// Source iterable expression; selected protocol facts belong to type checking.
-                iterable: $expr,
-                /// Block run for each matched element.
-                body: $block,
-            },
-            /// A bare `break`; loop validity is checked later.
-            Break,
-            /// A `break value` carrying the result expression for a value-producing loop.
-            BreakValue($expr),
-            /// A `continue` to the enclosing loop.
-            Continue,
             /// An expression used as a statement rather than the block tail.
             Expr($expr),
         }
@@ -254,11 +222,6 @@ statement_kind! {
 /// | `var n = 1;` | Same Binding, with `Var` and `ty: None` (inference) |
 /// | `items[i] += step();` | `Assign { target: indexed_place, op: Some(Add), value: call }` |
 /// | `n = 2;` | `Assign { target: name_place, op: None, value: two }` |
-/// | `return n;` / `return;` | `Return { expr: Some(n_expr) }` / `Return { expr: None }` |
-/// | `while ready { work(); }` | `While { condition: Condition::Expr(ready_expr), body: block }` |
-/// | `loop { work(); }` in statement position | `Loop { body: block }` |
-/// | `for (x, y) in pairs { work(x); }` | `For { pattern: tuple_pattern, iterable: pairs_expr, body: block }` |
-/// | `break;` / `break n;` / `continue;` | `Break` / `BreakValue(n_expr)` / `Continue` |
 /// | `work();` | `Expr(call)`; the Call itself lives in HirNodes.exprs |
 /// | `fn inner() {}` | `Function(f)`; f indexes Module.functions with a separate body owner |
 ///
@@ -267,29 +230,19 @@ statement_kind! {
 /// and outer writeability applies to every canonical leaf. Missing initializers
 /// recover as ExprKind::Missing, not uninitialized declarations. Mutation
 /// targets enter HirNodes.places, retaining the writable path once rather than
-/// desugaring `+=` to a duplicated target read. HirNodes.patterns owns declaration/for
-/// patterns, and HirNodes.blocks owns loop blocks. Binding while conditions use Condition::Binding.
-///
-/// `if ...` and bare blocks in statement position are Expr statements wrapping
-/// ExprKind::If/Block; there are no separate If/Block statement variants. A final
-/// value-position loop uses ExprKind::Loop. Lowering records syntax; checking
+/// desugaring `+=` to a duplicated target read.
+/// Control flow uses expression statements or block tails. Checking
 /// validates writes, conditions, iteration and loop-control scope. Function
 /// statements link separately checked bodies and emit no runtime instruction.
-pub enum StmtKind { FunctionId, StaticId, PatternId, TypeRefId, ExprId, BlockId, PlaceId, Condition }
+pub enum StmtKind { FunctionId, StaticId, PatternId, TypeRefId, ExprId, BlockId, PlaceId }
 }
 
 statement_kind! {
     #[derive(Copy)]
     pub(super) enum StoredStmtKind {
         LocalFunctionSlot, LocalStaticSlot, LocalPatternSlot, LocalTypeSlot, LocalExprSlot,
-        LocalBlockSlot, LocalPlaceSlot, StoredCondition
+        LocalBlockSlot, LocalPlaceSlot
     }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct StoredCondition {
-    pub(super) pattern: Option<LocalPatternSlot>,
-    pub(super) value: LocalExprSlot,
 }
 
 const _: () = assert!(size_of::<StoredStmtKind>() <= 32);
@@ -327,35 +280,6 @@ impl StoredStmtKind {
                 op,
                 value: expr(value),
             },
-            Self::Return { expr: value } => StmtKind::Return {
-                expr: value.map(expr),
-            },
-            Self::While {
-                condition: StoredCondition { pattern, value },
-                body,
-            } => StmtKind::While {
-                condition: match pattern {
-                    Some(pattern) => Condition::Binding {
-                        pattern: pattern_id(pattern),
-                        initializer: expr(value),
-                    },
-                    None => Condition::Expr(expr(value)),
-                },
-                body: block(body),
-            },
-            Self::Loop { body } => StmtKind::Loop { body: block(body) },
-            Self::For {
-                pattern,
-                iterable,
-                body,
-            } => StmtKind::For {
-                pattern: pattern_id(pattern),
-                iterable: expr(iterable),
-                body: block(body),
-            },
-            Self::Break => StmtKind::Break,
-            Self::BreakValue(value) => StmtKind::BreakValue(expr(value)),
-            Self::Continue => StmtKind::Continue,
             Self::Expr(value) => StmtKind::Expr(expr(value)),
         };
         StmtView { kind }

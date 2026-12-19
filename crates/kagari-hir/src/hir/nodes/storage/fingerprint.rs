@@ -5,7 +5,7 @@ use blake3::Hasher;
 use crate::hir::{
     expr::{
         literal::{Literal, LiteralKind},
-        storage::{Expr, StoredExprPath},
+        storage::{Expr, StoredCondition, StoredExprPath},
     },
     nodes::storage::{Body, LocalRoot},
     path::Symbol,
@@ -13,7 +13,7 @@ use crate::hir::{
         Pattern, PatternLiteral, PatternLiteralSlot, StoredPatternBound, StoredPositionalPatterns,
     },
     place::Place,
-    stmt::{IdRange, LocalSlot, StoredCondition, StoredStmtKind},
+    stmt::{IdRange, LocalSlot, StoredStmtKind},
 };
 
 impl Body {
@@ -257,6 +257,30 @@ impl BodyEncoder<'_, '_> {
                     e.slot(arm.expr);
                 });
             }
+            Expr::Return(value) => {
+                self.tag(24);
+                self.optional(value, Self::slot);
+            }
+            Expr::Break(value) => {
+                self.tag(25);
+                self.optional(value, Self::slot);
+            }
+            Expr::Continue => self.tag(26),
+            Expr::While { condition, body } => {
+                self.tag(27);
+                self.condition(condition);
+                self.slot(body);
+            }
+            Expr::For {
+                pattern,
+                iterable,
+                body,
+            } => {
+                self.tag(28);
+                self.slot(pattern);
+                self.slot(iterable);
+                self.slot(body);
+            }
             Expr::Loop { body } => {
                 self.tag(16);
                 self.slot(body);
@@ -347,35 +371,6 @@ impl BodyEncoder<'_, '_> {
                 self.optional(op, |e, op| e.tag(op as u8));
                 self.slot(value);
             }
-            StoredStmtKind::Return { expr } => {
-                self.tag(3);
-                self.optional(expr, Self::slot);
-            }
-            StoredStmtKind::While { condition, body } => {
-                self.tag(4);
-                self.condition(condition);
-                self.slot(body);
-            }
-            StoredStmtKind::Loop { body } => {
-                self.tag(5);
-                self.slot(body);
-            }
-            StoredStmtKind::For {
-                pattern,
-                iterable,
-                body,
-            } => {
-                self.tag(6);
-                self.slot(pattern);
-                self.slot(iterable);
-                self.slot(body);
-            }
-            StoredStmtKind::Break => self.tag(7),
-            StoredStmtKind::BreakValue(value) => {
-                self.tag(8);
-                self.slot(value);
-            }
-            StoredStmtKind::Continue => self.tag(9),
             StoredStmtKind::Expr(value) => {
                 self.tag(10);
                 self.slot(value);

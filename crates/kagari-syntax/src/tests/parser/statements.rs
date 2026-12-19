@@ -86,7 +86,11 @@ fn parses_let_return_and_tail_expr_in_block() {
     }
 
     match &statements[2] {
-        StmtView::ReturnStmt(stmt) => assert!(stmt.expr().is_none()),
+        StmtView::ExprStmt(stmt) => {
+            assert!(
+                matches!(stmt.expr(), Some(ExprView::ReturnExpr(jump)) if jump.expr().is_none())
+            )
+        }
         other => panic!("unexpected third statement: {other:?}"),
     }
 
@@ -100,6 +104,9 @@ fn parses_let_return_and_tail_expr_in_block() {
 fn statement_terminators_follow_the_completed_expression_kind() {
     for (expression, needs_terminator) in [
         ("{1}", false),
+        ("match x { _ => return 2 }", false),
+        ("match x { _ => 1 } + 2", true),
+        ("for n in ns { continue }", false),
         ("if flag {1} else {2}", false),
         ("{1} + 2", true),
         ("if flag {1} else {2} + 3", true),

@@ -58,7 +58,11 @@ impl Builder<'_, '_> {
             ExprKind::Index { receiver, index } => vec![*receiver, *index],
             ExprKind::ArrayRepeat { value, count } => vec![*value, *count],
             ExprKind::Range { start, end, .. } => start.iter().chain(end).copied().collect(),
-            ExprKind::If { condition, .. } => vec![condition.value()],
+            ExprKind::Return(value) | ExprKind::Break(value) => value.iter().copied().collect(),
+            ExprKind::For { iterable, .. } => vec![*iterable],
+            ExprKind::If { condition, .. } | ExprKind::While { condition, .. } => {
+                vec![condition.value()]
+            }
             ExprKind::Match { scrutinee, .. } => vec![*scrutinee],
             ExprKind::StructInit { fields, base, .. } => fields
                 .iter()
@@ -73,6 +77,7 @@ impl Builder<'_, '_> {
             | ExprKind::Name { .. }
             | ExprKind::Literal(_)
             | ExprKind::Block(_)
+            | ExprKind::Continue
             | ExprKind::Loop { .. }
             | ExprKind::Closure { .. }
             | ExprKind::AsyncBlock { .. } => return Ok(None),

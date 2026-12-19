@@ -2,12 +2,9 @@
 
 use crate::ast::{
     borrow::Ast,
-    expr::{BindingCondition, BlockExpr, Condition, Pattern},
+    expr::{BlockExpr, Pattern},
     misc::Writeability,
-    stmt::{
-        AssignStmt, AssignmentOp, BindingStmt, BreakStmt, ExprStmt, ForStmt, LoopStmt, ReturnStmt,
-        WhileStmt,
-    },
+    stmt::{AssignStmt, AssignmentOp, BindingStmt, ExprStmt},
     ty::TypeSyntax,
     views::ExprView,
 };
@@ -62,44 +59,4 @@ impl<'a> Ast<'a, AssignStmt> {
 
 impl<'a> Ast<'a, ExprStmt> {
     required_expression!(expr, expression);
-}
-
-impl<'a> Ast<'a, ReturnStmt> {
-    pub fn expr(self) -> Option<ExprView<'a>> {
-        self.node.value.as_ref().map(|expr| self.with(expr).view())
-    }
-}
-
-impl<'a> Ast<'a, BreakStmt> {
-    pub fn expr(self) -> Option<ExprView<'a>> {
-        self.node.value.as_ref().map(|expr| self.with(expr).view())
-    }
-}
-
-impl<'a> Ast<'a, WhileStmt> {
-    required_child!(body, BlockExpr, body);
-
-    pub fn condition(self) -> Option<ExprView<'a>> {
-        match self.node.condition.as_ref()? {
-            Condition::Expression(expr) => Some(self.with(expr).view()),
-            Condition::Binding(_) => None,
-        }
-    }
-
-    pub fn binding_condition(self) -> Option<Ast<'a, BindingCondition>> {
-        match self.node.condition.as_ref()? {
-            Condition::Binding(binding) => Some(self.with::<BindingCondition>(binding)),
-            Condition::Expression(_) => None,
-        }
-    }
-}
-
-impl<'a> Ast<'a, LoopStmt> {
-    required_child!(body, BlockExpr, body);
-}
-
-impl<'a> Ast<'a, ForStmt> {
-    required_child!(pattern, Pattern, pattern);
-    required_child!(body, BlockExpr, body);
-    required_expression!(iterable, iterable);
 }

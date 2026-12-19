@@ -4,7 +4,6 @@ use crate::{
     hir::{
         ids::{BlockId, BodyOwner, HirOwner, PlaceId, StmtId},
         item::function::FunctionKind,
-        pattern::LoweredPattern,
         place::LoweredPlace,
         stmt::StmtKind,
         writeability::Writeability,
@@ -96,43 +95,6 @@ impl Lowerer {
                     .map(|expr| self.lower_expr(&expr))
                     .unwrap_or_else(|| self.missing_expr()),
             },
-            StmtView::ReturnStmt(stmt) => StmtKind::Return {
-                expr: stmt.expr().map(|expr| self.lower_expr(&expr)),
-            },
-            StmtView::WhileStmt(stmt) => StmtKind::While {
-                condition: self.lower_condition(stmt.binding_condition(), stmt.condition()),
-                body: match stmt.body() {
-                    Some(body) => self.lower_block(&body),
-                    None => self.reserve_block(syntax_span(stmt)),
-                },
-            },
-            StmtView::LoopStmt(stmt) => StmtKind::Loop {
-                body: match stmt.body() {
-                    Some(body) => self.lower_block(&body),
-                    None => self.reserve_block(syntax_span(stmt)),
-                },
-            },
-            StmtView::ForStmt(stmt) => StmtKind::For {
-                pattern: stmt
-                    .pattern()
-                    .map(|pattern| self.lower_pattern(&pattern))
-                    .unwrap_or_else(|| {
-                        self.alloc_pattern(syntax_span(stmt), LoweredPattern::Wildcard)
-                    }),
-                iterable: stmt
-                    .iterable()
-                    .map(|expr| self.lower_expr(&expr))
-                    .unwrap_or_else(|| self.missing_expr()),
-                body: match stmt.body() {
-                    Some(body) => self.lower_block(&body),
-                    None => self.reserve_block(syntax_span(stmt)),
-                },
-            },
-            StmtView::BreakStmt(stmt) => match stmt.expr() {
-                Some(expr) => StmtKind::BreakValue(self.lower_expr(&expr)),
-                None => StmtKind::Break,
-            },
-            StmtView::ContinueStmt(_) => StmtKind::Continue,
             StmtView::Error(_) => StmtKind::Expr(self.missing_expr()),
             StmtView::ExprStmt(stmt) => StmtKind::Expr(
                 stmt.expr()

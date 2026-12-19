@@ -47,7 +47,8 @@ pub fn deep_completion_body(nodes: &mut HirNodes, expected: bool) -> (ExprId, Pl
         )
     } else {
         let returning = body.reserve_block(span);
-        let stmt = body.alloc_stmt(span, StmtKind::Return { expr: None });
+        let jump = body.alloc_expr(span, LoweredExpr::Return(None));
+        let stmt = body.alloc_stmt(span, StmtKind::Expr(jump));
         body.finish_block(returning, &[stmt], None);
         body.alloc_expr(span, LoweredExpr::Block(returning))
     };
@@ -98,10 +99,12 @@ pub fn shared_completion_body(nodes: &mut HirNodes) -> (ExprId, StmtId, BlockId)
     for _ in 0..48 {
         expr = builder.alloc_expr(span, LoweredExpr::Tuple(smallvec::smallvec![expr, expr]));
     }
-    let breaking = builder.alloc_stmt(span, StmtKind::Break);
+    let jump = builder.alloc_expr(span, LoweredExpr::Break(None));
+    let breaking = builder.alloc_stmt(span, StmtKind::Expr(jump));
     let body = builder.reserve_block(span);
     builder.finish_block(body, &[breaking], None);
-    let looping = builder.alloc_stmt(span, StmtKind::Loop { body });
+    let control = builder.alloc_expr(span, LoweredExpr::Loop { body });
+    let looping = builder.alloc_stmt(span, StmtKind::Expr(control));
     builder.finish_block(root, &[looping], Some(expr));
     nodes.finish_body(builder, BodyRoot::Block(root));
     (expr, looping, body)

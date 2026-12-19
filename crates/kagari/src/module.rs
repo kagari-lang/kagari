@@ -126,7 +126,7 @@ pub struct ModuleBuilder {
 }
 
 impl ModuleBuilder {
-    /// Register a closure with up to eight arguments. Owned arguments are converted before
+    /// Register a closure with up to sixteen arguments. Owned arguments are converted before
     /// lending call-local strings; neither borrowed data nor VM access escapes.
     pub fn func<A>(&mut self, name: &str, callback: impl IntoCallback<Plain, A>) -> Result<()> {
         self.callback(CallbackMode::Direct, None, name, callback)
@@ -156,7 +156,7 @@ impl ModuleBuilder {
         self.callback(CallbackMode::Pending, None, name, callback)
     }
 
-    /// Register a checked Native context closure with up to eight other arguments.
+    /// Register a checked Native context closure with up to sixteen other arguments.
     pub fn func_with_ctx<A>(
         &mut self,
         name: &str,
@@ -167,7 +167,7 @@ impl ModuleBuilder {
 
     /// Borrow an installed Native or Host payload for a synchronous method. Accept a
     /// shared or exclusive receiver, an optional leading cancellation token and
-    /// up to six user arguments.
+    /// up to sixteen user arguments.
     pub fn method<A>(
         &mut self,
         receiver: &str,

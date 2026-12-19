@@ -9,6 +9,7 @@ use crate::{
         },
         ids::ExprId,
         path::Path,
+        pattern::LoweredPattern,
     },
     lower::{
         context::{Lowerer, lower_binary_op, syntax_span, token_span},
@@ -17,9 +18,9 @@ use crate::{
 };
 use kagari_syntax::ast::{
     borrow::Ast,
-    expr::{BindingCondition, PathExpr, PrefixOp as AstPrefixOp},
+    expr::{PathExpr, PrefixOp as AstPrefixOp},
     misc::GenericArgList,
-    views::{ExprView, StringPartView},
+    views::{ConditionView, ExprView, StringPartView},
 };
 
 use kagari_source::literal::decode_string_fragment_with_cancellation;
@@ -89,14 +90,9 @@ impl Lowerer {
         }
     }
 
-    /// Prefers binding-condition syntax over the plain expression accessor and supplies missing children for recovery.
-    pub(crate) fn lower_condition(
-        &mut self,
-        binding: Option<Ast<'_, BindingCondition>>,
-        plain: Option<ExprView<'_>>,
-    ) -> Condition {
-        if let Some(binding) = binding {
-            Condition::Binding {
+    fn lower_condition(&mut self, condition: Option<ConditionView<'_>>) -> Condition {
+        match condition {
+            Some(ConditionView::Binding(binding)) => Condition::Binding {
                 pattern: binding
                     .pattern()
                     .map(|pattern| self.lower_pattern(&pattern))
@@ -105,14 +101,9 @@ impl Lowerer {
                     .initializer()
                     .map(|expr| self.lower_expr(&expr))
                     .unwrap_or_else(|| self.missing_expr()),
-            }
-        } else {
-            Condition::Expr(
-                plain
-                    .as_ref()
-                    .map(|expr| self.lower_expr(expr))
-                    .unwrap_or_else(|| self.missing_expr()),
-            )
+            },
+            Some(ConditionView::Expression(expr)) => Condition::Expr(self.lower_expr(&expr)),
+            None => Condition::Expr(self.missing_expr()),
         }
     }
 
@@ -261,7 +252,7 @@ impl Lowerer {
                     .unwrap_or_else(|| self.missing_expr()),
             },
             ExprView::IfExpr(if_expr) => LoweredExpr::If {
-                condition: self.lower_condition(if_expr.binding_condition(), if_expr.condition()),
+                condition: self.lower_condition(if_expr.condition()),
                 then_branch: match if_expr.then_branch() {
                     Some(block) => self.lower_block(&block),
                     None => self.reserve_block(syntax_span(if_expr)),
@@ -321,6 +312,36 @@ impl Lowerer {
                     })
                     .collect::<SmallVec<[_; 4]>>(),
             },
+            ExprView::ReturnExpr(node) => {
+                LoweredExpr::Return(node.expr().map(|expr| self.lower_expr(&expr)))
+            }
+            ExprView::WhileExpr(node) => LoweredExpr::While {
+                condition: self.lower_condition(node.condition()),
+                body: match node.body() {
+                    Some(body) => self.lower_block(&body),
+                    None => self.reserve_block(syntax_span(node)),
+                },
+            },
+            ExprView::ForExpr(node) => LoweredExpr::For {
+                pattern: node
+                    .pattern()
+                    .map(|pattern| self.lower_pattern(&pattern))
+                    .unwrap_or_else(|| {
+                        self.alloc_pattern(syntax_span(node), LoweredPattern::Wildcard)
+                    }),
+                iterable: node
+                    .iterable()
+                    .map(|expr| self.lower_expr(&expr))
+                    .unwrap_or_else(|| self.missing_expr()),
+                body: match node.body() {
+                    Some(body) => self.lower_block(&body),
+                    None => self.reserve_block(syntax_span(node)),
+                },
+            },
+            ExprView::BreakExpr(node) => {
+                LoweredExpr::Break(node.expr().map(|expr| self.lower_expr(&expr)))
+            }
+            ExprView::ContinueExpr(_) => LoweredExpr::Continue,
             ExprView::LoopExpr(loop_expr) => LoweredExpr::Loop {
                 body: loop_expr
                     .body()

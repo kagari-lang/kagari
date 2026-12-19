@@ -45,6 +45,7 @@ mod asynchronous;
 mod calls;
 mod closures;
 mod constructors;
+mod control;
 mod direct;
 mod methods;
 mod patterns;
@@ -61,18 +62,14 @@ mod relations;
 mod solving;
 mod standard;
 
-#[derive(Clone)]
 enum LoopResult {
-    Statement,
+    UnitOnly,
     Expression(Box<LoopValue>),
-    /// A break here targets a value loop but cannot contribute a result to it.
-    UnreachableExpression,
 }
 
-#[derive(Clone)]
 struct LoopValue {
     expected: Option<Ty>,
-    found: Option<Ty>,
+    breaks: Vec<(ExprId, Ty)>,
 }
 
 struct ClosureReturn {
@@ -147,7 +144,6 @@ pub(crate) struct BodyChecker<'a> {
     /// Result contract of the currently checked callable context.
     expected_return: Ty,
     async_body: bool,
-    loop_depth: usize,
     /// Nested loop result expectations and observed `break` value types.
     loop_results: Vec<LoopResult>,
     /// Expression-inference recursion depth, limited before nested inference proceeds.
@@ -283,7 +279,6 @@ impl<'a> BodyChecker<'a> {
             body_span: contract.span,
             query_error: Cell::new(None),
             async_body: false,
-            loop_depth: 0,
             loop_results: Vec::new(),
             inference_depth: 0,
             closure_returns: Vec::new(),
@@ -311,19 +306,7 @@ impl<'a> BodyChecker<'a> {
         env: &mut BodyTypeEnv,
         expected: Option<&Ty>,
     ) -> Ty {
-        let block = self.lowered.module.block(block_id);
-        for stmt in block.statements() {
-            self.check_stmt(stmt, env);
-            if self.stop_requested() {
-                return Ty::unknown();
-            }
-        }
-
-        let result = block
-            .tail_expr()
-            .map_or(Ty::builtin(BuiltinType::Unit), |expr| {
-                self.infer_expr_with_coercion(expr, env, expected)
-            });
+        let result = self.infer_block_contents(block_id, env, expected);
         if completion::block_can_complete(
             &self.lowered.module,
             self.names,
@@ -339,6 +322,27 @@ impl<'a> BodyChecker<'a> {
         } else {
             Ty::builtin(BuiltinType::Never)
         }
+    }
+
+    fn infer_block_contents(
+        &mut self,
+        block_id: BlockId,
+        env: &mut BodyTypeEnv,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        let block = self.lowered.module.block(block_id);
+        for stmt in block.statements() {
+            self.check_stmt(stmt, env);
+            if self.stop_requested() {
+                return Ty::unknown();
+            }
+        }
+
+        block
+            .tail_expr()
+            .map_or(Ty::builtin(BuiltinType::Unit), |expr| {
+                self.infer_expr_with_coercion(expr, env, expected)
+            })
     }
 
     pub(crate) fn infer_expr_type(&mut self, expr_id: ExprId, env: &mut BodyTypeEnv) -> Ty {
@@ -382,17 +386,18 @@ impl<'a> BodyChecker<'a> {
             return Ty::unknown();
         }
         self.type_table.insert_expr(expr_id, result.clone());
-        let result = if completion::expr_can_complete(
-            &self.lowered.module,
-            self.names,
-            self.type_table,
-            expr_id,
-            self.cancel,
-        )
-        .unwrap_or_else(|_| {
-            self.stopped = true;
-            true
-        }) {
+        let result = if result.is_never()
+            || completion::expr_can_complete(
+                &self.lowered.module,
+                self.names,
+                self.type_table,
+                expr_id,
+                self.cancel,
+            )
+            .unwrap_or_else(|_| {
+                self.stopped = true;
+                true
+            }) {
             result
         } else {
             Ty::builtin(BuiltinType::Never)
@@ -795,22 +800,36 @@ impl<'a> BodyChecker<'a> {
                         .unwrap_or_else(|| self.inference_variable(expr_id, 1))
                 })))
             }
-            ExprKind::Loop { body } => {
-                self.loop_depth += 1;
-                self.loop_results
-                    .push(LoopResult::Expression(Box::new(LoopValue {
-                        expected: expected.cloned(),
-                        found: None,
-                    })));
-                let _ = self.infer_block_types(*body, env);
-                self.loop_depth -= 1;
-                match self.loop_results.pop() {
-                    Some(LoopResult::Expression(value)) => {
-                        value.found.unwrap_or(Ty::builtin(BuiltinType::Never))
-                    }
-                    _ => Ty::unknown(),
-                }
+            ExprKind::Return(value) => {
+                self.check_return(expr_id, *value, env);
+                Ty::builtin(BuiltinType::Never)
             }
+            ExprKind::Break(value) => {
+                self.check_break(expr_id, *value, env);
+                Ty::builtin(BuiltinType::Never)
+            }
+            ExprKind::Continue => {
+                if self.loop_results.is_empty() {
+                    self.diagnostics.push(
+                        Diagnostic::error(DiagnosticKind::ContinueOutsideLoop)
+                            .with_span(self.lowered.module.expr_span(expr_id)),
+                    );
+                }
+                Ty::builtin(BuiltinType::Never)
+            }
+            ExprKind::While { condition, body } => {
+                self.check_while(*condition, *body, env);
+                Ty::builtin(BuiltinType::Unit)
+            }
+            ExprKind::For {
+                pattern,
+                iterable,
+                body,
+            } => {
+                self.check_for(*pattern, *iterable, *body, env);
+                Ty::builtin(BuiltinType::Unit)
+            }
+            ExprKind::Loop { body } => self.infer_loop(*body, env, expected),
             ExprKind::Block(block) => self.infer_block_types_expected(*block, env, expected),
         };
 

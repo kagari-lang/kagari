@@ -5,15 +5,16 @@ use crate::{
         borrow::Ast,
         expr::{
             ArrayContents, ArrayExpr, AsyncBlockExpr, AwaitExpr, BinaryExpr, BinaryOp,
-            BindingCondition, BlockExpr, CallExpr, CastExpr, ClosureExpr, ClosureParam,
-            ClosureParams, Condition, FieldExpr, FieldInit, FieldInitList, IfExpr, IndexExpr,
-            InterpolatedString, Interpolation, Literal, LoopExpr, MatchArm, MatchArmList,
-            MatchExpr, ParenExpr, PathExpr, PrefixExpr, PrefixOp, PropagateExpr, RangeExpr,
-            RangeOp, StringPart, StructEntry, StructExpr, StructUpdateBase, TupleExpr,
+            BindingCondition, BlockExpr, BreakExpr, CallExpr, CastExpr, ClosureExpr, ClosureParam,
+            ClosureParams, Condition, FieldExpr, FieldInit, FieldInitList, ForExpr, IfExpr,
+            IndexExpr, InterpolatedString, Interpolation, Literal, LoopExpr, MatchArm,
+            MatchArmList, MatchExpr, ParenExpr, PathExpr, Pattern, PrefixExpr, PrefixOp,
+            PropagateExpr, RangeExpr, RangeOp, ReturnExpr, StringPart, StructEntry, StructExpr,
+            StructUpdateBase, TupleExpr, WhileExpr,
         },
         misc::{GenericArgList, Name, Path},
         ty::{QualifiedType, TypeSyntax},
-        views::{ExprView, StmtView, StringPartView},
+        views::{ConditionView, ExprView, StmtView, StringPartView},
     },
     kind::SyntaxKind,
 };
@@ -162,7 +163,7 @@ impl<'a> Ast<'a, CallExpr> {
     /// ```
     /// use kagari_source::source::SourceFile;
     /// use kagari_syntax::{
-    ///     ast::{site::Required, views::{ExprView, ItemView}},
+    ///     ast::{site::Required, views::{ConditionView, ExprView, ItemView}},
     ///     parser::{ParseOptions, parse},
     /// };
     /// let source = SourceFile::new("recovery.kgr", "fn f() { f(a,,b,) }");
@@ -197,20 +198,21 @@ impl<'a> Ast<'a, IndexExpr> {
     required_expression!(index, index);
 }
 
-impl<'a> Ast<'a, IfExpr> {
-    pub fn condition(self) -> Option<ExprView<'a>> {
-        match self.node.condition.as_ref()? {
-            Condition::Expression(expr) => Some(self.with(expr).view()),
-            Condition::Binding(_) => None,
+macro_rules! condition_access {
+    () => {
+        pub fn condition(self) -> Option<ConditionView<'a>> {
+            Some(match self.node.condition.as_ref()? {
+                Condition::Expression(expr) => ConditionView::Expression(self.with(expr).view()),
+                Condition::Binding(binding) => {
+                    ConditionView::Binding(self.with::<BindingCondition>(binding))
+                }
+            })
         }
-    }
+    };
+}
 
-    pub fn binding_condition(self) -> Option<Ast<'a, BindingCondition>> {
-        match self.node.condition.as_ref()? {
-            Condition::Binding(binding) => Some(self.with::<BindingCondition>(binding)),
-            Condition::Expression(_) => None,
-        }
-    }
+impl<'a> Ast<'a, IfExpr> {
+    condition_access!();
 
     required_child!(then_branch, BlockExpr, then_body);
 
@@ -388,4 +390,28 @@ impl<'a> Ast<'a, Interpolation> {
     pub fn debug(self) -> bool {
         self.node.debug.is_some()
     }
+}
+
+impl<'a> Ast<'a, ReturnExpr> {
+    pub fn expr(self) -> Option<ExprView<'a>> {
+        self.node.value.as_ref().map(|expr| self.with(expr).view())
+    }
+}
+
+impl<'a> Ast<'a, BreakExpr> {
+    pub fn expr(self) -> Option<ExprView<'a>> {
+        self.node.value.as_ref().map(|expr| self.with(expr).view())
+    }
+}
+
+impl<'a> Ast<'a, WhileExpr> {
+    required_child!(body, BlockExpr, body);
+
+    condition_access!();
+}
+
+impl<'a> Ast<'a, ForExpr> {
+    required_child!(pattern, Pattern, pattern);
+    required_child!(body, BlockExpr, body);
+    required_expression!(iterable, iterable);
 }

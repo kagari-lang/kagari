@@ -305,6 +305,8 @@ impl Parser<'_> {
                     TokenKind::TypeKw,
                     TokenKind::ConstKw,
                     TokenKind::StaticKw,
+                    TokenKind::ValKw,
+                    TokenKind::VarKw,
                     TokenKind::StructKw,
                     TokenKind::EnumKw,
                     TokenKind::TraitKw,

@@ -1361,14 +1361,23 @@ pub(super) mod carrier {
         }
     }
 
-    macro_rules! parameters {
+    macro_rules! nominal_arguments {
         ($($param:ident),+ $(,)?) => {
             impl<$($param: NominalArgument),+> NominalArguments for ($($param,)+) {
                 fn types() -> Vec<Ty> {
                     vec![$($param::argument_type()),+]
                 }
             }
+        };
+    }
 
+    nominal_arguments!(A);
+    nominal_arguments!(A, B);
+    nominal_arguments!(A, B, C);
+    nominal_arguments!(A, B, C, D);
+
+    macro_rules! parameters {
+        ($last:literal, $prepare:ident; $($idx:literal $param:ident $kind:ident $arg:ident),+) => {
             impl<$($param: Parameter),+> Parameters for ($($param,)+) {
                 type Decoded<'a> = ($($param::Decoded<'a>,)+);
 
@@ -1391,8 +1400,5 @@ pub(super) mod carrier {
         };
     }
 
-    parameters!(A);
-    parameters!(A, B);
-    parameters!(A, B, C);
-    parameters!(A, B, C, D);
+    call_arities!(parameters);
 }

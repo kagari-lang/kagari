@@ -77,3 +77,19 @@ pub fn until_equal(start: i32, limit: i32) -> i32 {
 pub fn selected_count(key: i32, start: i32) -> i32 {
     until_equal(start, sparse_dispatch(key))
 }
+
+pub fn choose_exit(start: i32) -> i32 {
+    var n = start;
+    match n {
+        - 1 => return n + 1,
+        _ => (),
+    }
+    loop {
+        n += 1;
+        match n {
+            1 => continue,
+            2 => break n + 40,
+            _ => return n,
+        }
+    }
+}

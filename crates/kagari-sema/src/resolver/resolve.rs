@@ -232,34 +232,6 @@ impl<'a> BodyResolver<'a> {
                 self.resolve_place(*target);
                 self.resolve_expr(*value);
             }
-            StmtKind::Return { expr } => {
-                if let Some(expr) = expr {
-                    self.resolve_expr(*expr);
-                }
-            }
-            StmtKind::While { condition, body } => {
-                self.resolve_expr(condition.value());
-                if let Condition::Binding { pattern, .. } = condition {
-                    self.push_child_scope();
-                    self.bind_pattern(*pattern);
-                }
-                self.resolve_block(*body);
-                if matches!(condition, Condition::Binding { .. }) {
-                    self.pop_scope();
-                }
-            }
-            StmtKind::Loop { body } => self.resolve_block(*body),
-            StmtKind::For {
-                pattern,
-                iterable,
-                body,
-            } => {
-                self.resolve_expr(*iterable);
-                self.push_child_scope();
-                self.bind_pattern(*pattern);
-                self.resolve_block(*body);
-                self.pop_scope();
-            }
             StmtKind::Expr(expr) => self.resolve_expr(*expr),
             StmtKind::Static(id) => {
                 let item = self.module.static_item(*id);
@@ -274,8 +246,18 @@ impl<'a> BodyResolver<'a> {
             StmtKind::Function(id) => {
                 self.local_scopes.insert(*id, self.scopes.clone());
             }
-            StmtKind::Break | StmtKind::Continue => {}
-            StmtKind::BreakValue(expr) => self.resolve_expr(*expr),
+        }
+    }
+
+    fn resolve_condition_block(&mut self, condition: Condition, body: BlockId) {
+        self.resolve_expr(condition.value());
+        if let Condition::Binding { pattern, .. } = condition {
+            self.push_child_scope();
+            self.bind_pattern(pattern);
+            self.resolve_block(body);
+            self.pop_scope();
+        } else {
+            self.resolve_block(body);
         }
     }
 
@@ -348,15 +330,7 @@ impl<'a> BodyResolver<'a> {
                 then_branch,
                 else_branch,
             } => {
-                self.resolve_expr(condition.value());
-                if let Condition::Binding { pattern, .. } = condition {
-                    self.push_child_scope();
-                    self.bind_pattern(*pattern);
-                }
-                self.resolve_block(*then_branch);
-                if matches!(condition, Condition::Binding { .. }) {
-                    self.pop_scope();
-                }
+                self.resolve_condition_block(*condition, *then_branch);
                 if let Some(expr) = else_branch {
                     self.resolve_expr(*expr);
                 }
@@ -410,6 +384,26 @@ impl<'a> BodyResolver<'a> {
                 }
             }
             ExprKind::Block(block) => self.resolve_block(*block),
+            ExprKind::Return(expr) | ExprKind::Break(expr) => {
+                if let Some(expr) = expr {
+                    self.resolve_expr(*expr);
+                }
+            }
+            ExprKind::While { condition, body } => {
+                self.resolve_condition_block(*condition, *body);
+            }
+            ExprKind::For {
+                pattern,
+                iterable,
+                body,
+            } => {
+                self.resolve_expr(*iterable);
+                self.push_child_scope();
+                self.bind_pattern(*pattern);
+                self.resolve_block(*body);
+                self.pop_scope();
+            }
+            ExprKind::Continue => {}
             ExprKind::Loop { body } => self.resolve_block(*body),
             ExprKind::Closure { params, body, .. } => {
                 self.resolve_closure(expr_id, *params, *body);

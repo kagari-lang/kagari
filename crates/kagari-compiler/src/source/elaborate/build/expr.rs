@@ -410,6 +410,49 @@ impl Builder<'_, '_> {
                     arms: checked,
                 }
             }
+            ExprKind::Return(expr) => {
+                if let Some(expr) = expr {
+                    self.expression(expr)?;
+                }
+                CheckedExprKind::Return(expr)
+            }
+            ExprKind::While { condition, body } => {
+                self.expression(condition.value())?;
+                self.condition(&condition)?;
+                self.block(body)?;
+                CheckedExprKind::While { condition, body }
+            }
+            ExprKind::For {
+                pattern,
+                iterable,
+                body,
+            } => {
+                self.expression(iterable)?;
+                let iteration = self
+                    .require(
+                        self.input
+                            .expression_facts(iterable)
+                            .and_then(|facts| facts.iteration),
+                        Some(span),
+                        "missing iteration contract",
+                    )?
+                    .clone();
+                self.pattern(pattern)?;
+                self.block(body)?;
+                CheckedExprKind::For {
+                    pattern,
+                    iterable,
+                    body,
+                    iteration: Box::new(iteration),
+                }
+            }
+            ExprKind::Break(expr) => {
+                if let Some(value) = expr {
+                    self.expression(value)?;
+                }
+                CheckedExprKind::Break(expr)
+            }
+            ExprKind::Continue => CheckedExprKind::Continue,
             ExprKind::Loop { body } => {
                 self.block(body)?;
                 CheckedExprKind::Loop(body)

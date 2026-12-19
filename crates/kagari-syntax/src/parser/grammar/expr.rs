@@ -6,13 +6,13 @@ use crate::{
     ast::{
         expr::{
             AppliedPath, ArrayContents, ArrayExpr, AsyncBlockExpr, AwaitExpr, BinaryExpr, BinaryOp,
-            BindingCondition, BlockExpr, CallApplication, CallExpr, CastExpr, ClosureExpr,
-            ClosureParam, ClosureParamList, ClosureParams, Condition, DebugMarker, ElseClause,
-            Expr, FieldExpr, FieldInit, FieldInitList, FieldValue, IfExpr, IndexExpr,
-            InterpolatedString, Interpolation, Literal, LoopExpr, MatchArm, MatchArmList,
-            MatchExpr, MatchGuard, ParenExpr, PathExpr, PathMember, PrefixExpr, PrefixOp,
-            PropagateExpr, RangeExpr, RangeOp, StringPart, StructEntry, StructExpr,
-            StructUpdateBase, TupleExpr,
+            BindingCondition, BlockExpr, BreakExpr, CallApplication, CallExpr, CastExpr,
+            ClosureExpr, ClosureParam, ClosureParamList, ClosureParams, Condition, ContinueExpr,
+            DebugMarker, ElseClause, Expr, FieldExpr, FieldInit, FieldInitList, FieldValue,
+            ForExpr, IfExpr, IndexExpr, InterpolatedString, Interpolation, Literal, LoopExpr,
+            MatchArm, MatchArmList, MatchExpr, MatchGuard, ParenExpr, PathExpr, PathMember,
+            PrefixExpr, PrefixOp, PropagateExpr, RangeExpr, RangeOp, ReturnExpr, StringPart,
+            StructEntry, StructExpr, StructUpdateBase, TupleExpr, WhileExpr,
         },
         site::{ListEntry, Required},
         tokens,
@@ -40,6 +40,11 @@ impl Parser<'_> {
                     | TokenKind::IfKw
                     | TokenKind::MatchKw
                     | TokenKind::LoopKw
+                    | TokenKind::ReturnKw
+                    | TokenKind::BreakKw
+                    | TokenKind::ContinueKw
+                    | TokenKind::WhileKw
+                    | TokenKind::ForKw
                     | TokenKind::LParen
                     | TokenKind::LBracket
                     | TokenKind::Minus
@@ -400,6 +405,55 @@ impl Parser<'_> {
         lhs
     }
 
+    fn parse_while(&mut self) -> Built<Expr> {
+        let mark = self.begin();
+        let keyword = self.take();
+        let (condition, body) = self.parse_condition_body();
+        let site = self.end(mark);
+        Built::present(
+            Expr::WhileExpr(Box::new(WhileExpr {
+                site,
+                keyword,
+                condition: condition.node,
+                body: body.node,
+            })),
+            self.completed_depth,
+        )
+    }
+
+    fn parse_for(&mut self) -> Built<Expr> {
+        let mark = self.begin();
+        let keyword = self.take();
+        let pattern = self.parse_match_pattern();
+        let in_keyword = self.expect(TokenKind::InKw, DiagnosticKind::UnexpectedToken);
+        let iterable = self.parse_condition_expr();
+        let body = self.parse_block();
+        let site = self.end(mark);
+        Built::present(
+            Expr::ForExpr(Box::new(ForExpr {
+                site,
+                keyword,
+                pattern: pattern.node,
+                in_keyword,
+                iterable: iterable.node,
+                body: body.node,
+            })),
+            self.completed_depth,
+        )
+    }
+
+    // A jump consumes a full operand. Leave separators and closing delimiters
+    // to the enclosing call, arm or block.
+    fn jump_operand(&mut self) -> Option<Expr> {
+        if !self.expr_starts() {
+            return None;
+        }
+        match self.parse_expr().node {
+            Required::Present(expr) => Some(expr),
+            Required::Missing { .. } => None,
+        }
+    }
+
     fn parse_atom(&mut self) -> Built<Expr> {
         match self.current_kind() {
             TokenKind::Lt => self.parse_path_or_struct(),
@@ -430,6 +484,45 @@ impl Parser<'_> {
             TokenKind::LBracket => self.with_struct_literals(true, Self::parse_array),
             TokenKind::IfKw => self.parse_if(),
             TokenKind::MatchKw => self.parse_match(),
+            TokenKind::WhileKw => self.parse_while(),
+            TokenKind::ForKw => self.parse_for(),
+            TokenKind::ReturnKw => {
+                let mark = self.begin();
+                let keyword = self.take();
+                let value = self.jump_operand();
+                let site = self.end(mark);
+                Built::present(
+                    Expr::ReturnExpr(Box::new(ReturnExpr {
+                        site,
+                        keyword,
+                        value,
+                    })),
+                    self.completed_depth,
+                )
+            }
+            TokenKind::BreakKw => {
+                let mark = self.begin();
+                let keyword = self.take();
+                let value = self.jump_operand();
+                let site = self.end(mark);
+                Built::present(
+                    Expr::BreakExpr(Box::new(BreakExpr {
+                        site,
+                        keyword,
+                        value,
+                    })),
+                    self.completed_depth,
+                )
+            }
+            TokenKind::ContinueKw => {
+                let mark = self.begin();
+                let keyword = self.take();
+                let site = self.end(mark);
+                Built::present(
+                    Expr::ContinueExpr(Box::new(ContinueExpr { site, keyword })),
+                    self.completed_depth,
+                )
+            }
             TokenKind::LoopKw => {
                 let mark = self.begin();
                 let keyword = self.take();

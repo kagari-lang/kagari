@@ -9,10 +9,7 @@ use crate::{
         expr::{BinaryOp, BlockExpr, Expr},
         misc::{BindingKeyword, Writeability},
         site::Required,
-        stmt::{
-            AssignStmt, AssignmentOp, BindingElse, BindingStmt, BreakStmt, ContinueStmt, ExprStmt,
-            ForStmt, Initializer, LoopStmt, ReturnStmt, Stmt, WhileStmt,
-        },
+        stmt::{AssignStmt, AssignmentOp, BindingElse, BindingStmt, ExprStmt, Initializer, Stmt},
     },
     kind::SyntaxKind,
     parser::core::{Built, Parser},
@@ -84,12 +81,6 @@ impl Parser<'_> {
                     ))
                 }
                 TokenKind::ValKw | TokenKind::VarKw => Some(self.parse_binding_stmt()),
-                TokenKind::ReturnKw => Some(self.parse_return()),
-                TokenKind::WhileKw => Some(self.parse_while()),
-                TokenKind::LoopKw => Some(self.parse_loop_stmt()),
-                TokenKind::ForKw => Some(self.parse_for()),
-                TokenKind::BreakKw => Some(self.parse_break()),
-                TokenKind::ContinueKw => Some(self.parse_continue()),
                 _ if self.expr_starts() => {
                     let expression = self.parse_expr();
                     if self.assignment_operator().is_some() {
@@ -106,7 +97,14 @@ impl Parser<'_> {
                             Some(Required::Present(self.take()))
                         } else if matches!(
                             expression.node,
-                            Required::Present(Expr::IfExpr(_) | Expr::BlockExpr(_))
+                            Required::Present(
+                                Expr::IfExpr(_)
+                                    | Expr::BlockExpr(_)
+                                    | Expr::MatchExpr(_)
+                                    | Expr::LoopExpr(_)
+                                    | Expr::WhileExpr(_)
+                                    | Expr::ForExpr(_)
+                            )
                         ) {
                             None
                         } else {
@@ -239,27 +237,6 @@ impl Parser<'_> {
         )
     }
 
-    fn parse_return(&mut self) -> Built<Stmt> {
-        let mark = self.begin();
-        let keyword = self.take();
-        let value = (!self.at(TokenKind::Semi)).then(|| self.parse_expr());
-        let value = value.and_then(|value| match value.node {
-            Required::Present(value) => Some(value),
-            Required::Missing { .. } => None,
-        });
-        let terminator = self.expect(TokenKind::Semi, DiagnosticKind::ExpectedStatementTerminator);
-        let site = self.end(mark);
-        Built::present(
-            Stmt::ReturnStmt(Box::new(ReturnStmt {
-                site,
-                keyword,
-                value,
-                terminator,
-            })),
-            self.completed_depth,
-        )
-    }
-
     fn assignment_operator(&self) -> Option<(AssignmentOp, usize)> {
         let operation = match self.current_kind() {
             TokenKind::Eq => return Some((AssignmentOp::Assign, 1)),
@@ -299,94 +276,6 @@ impl Parser<'_> {
                 target: target.node,
                 operator,
                 value: value.node,
-                terminator,
-            })),
-            self.completed_depth,
-        )
-    }
-
-    fn parse_while(&mut self) -> Built<Stmt> {
-        let mark = self.begin();
-        let keyword = self.take();
-        let (condition, body) = self.parse_condition_body();
-        let site = self.end(mark);
-        Built::present(
-            Stmt::WhileStmt(Box::new(WhileStmt {
-                site,
-                keyword,
-                condition: condition.node,
-                body: body.node,
-            })),
-            self.completed_depth,
-        )
-    }
-
-    fn parse_loop_stmt(&mut self) -> Built<Stmt> {
-        let mark = self.begin();
-        let keyword = self.take();
-        let body = self.parse_block();
-        let site = self.end(mark);
-        Built::present(
-            Stmt::LoopStmt(Box::new(LoopStmt {
-                site,
-                keyword,
-                body: body.node,
-            })),
-            self.completed_depth,
-        )
-    }
-
-    fn parse_for(&mut self) -> Built<Stmt> {
-        let mark = self.begin();
-        let keyword = self.take();
-        let pattern = self.parse_match_pattern();
-        let in_keyword = self.expect(TokenKind::InKw, DiagnosticKind::UnexpectedToken);
-        let iterable = self.parse_condition_expr();
-        let body = self.parse_block();
-        let site = self.end(mark);
-        Built::present(
-            Stmt::ForStmt(Box::new(ForStmt {
-                site,
-                keyword,
-                pattern: pattern.node,
-                in_keyword,
-                iterable: iterable.node,
-                body: body.node,
-            })),
-            self.completed_depth,
-        )
-    }
-
-    fn parse_break(&mut self) -> Built<Stmt> {
-        let mark = self.begin();
-        let keyword = self.take();
-        let value = (!self.at(TokenKind::Semi)).then(|| self.parse_expr());
-        let value = value.and_then(|value| match value.node {
-            Required::Present(value) => Some(value),
-            Required::Missing { .. } => None,
-        });
-        let terminator = self.expect(TokenKind::Semi, DiagnosticKind::ExpectedStatementTerminator);
-        let site = self.end(mark);
-        Built::present(
-            Stmt::BreakStmt(Box::new(BreakStmt {
-                site,
-                keyword,
-                value,
-                terminator,
-            })),
-            self.completed_depth,
-        )
-    }
-
-    fn parse_continue(&mut self) -> Built<Stmt> {
-        let mark = self.begin();
-        let keyword = self.take();
-        let terminator = self.expect(TokenKind::Semi, DiagnosticKind::ExpectedStatementTerminator);
-        let site = self.end(mark);
-        Built::present(
-            Stmt::ContinueStmt(Box::new(ContinueStmt {
-                site,
-                keyword,
                 terminator,
             })),
             self.completed_depth,

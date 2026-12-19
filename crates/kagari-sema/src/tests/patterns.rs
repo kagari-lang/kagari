@@ -304,7 +304,7 @@ fn declaration_pattern_else_unreachable_breaks_do_not_join_the_enclosing_loop() 
         );
         assert_pattern_diagnostics(&source, &[]);
     }
-    let diagnostics = check_source("fn f() { loop { val _ = 0 else { break 1; }; break; } }");
+    let diagnostics = check_source("fn f() { while true { val _ = 0 else { break 1; }; break; } }");
     assert!(
         matches!(diagnostics.as_slice(), [d] if d.kind == DiagnosticKind::BreakValueOutsideLoopExpression),
         "{diagnostics:?}"

@@ -1,7 +1,7 @@
 use crate::{
     ast::{
         borrow::AstNode,
-        views::{ExprView, StmtView},
+        views::{ConditionView, ExprView, StmtView},
         visit::NodeRef,
     },
     tests::common,
@@ -18,7 +18,9 @@ fn parses_if_expression_with_else_block() {
     match expr {
         ExprView::IfExpr(if_expr) => {
             match if_expr.condition().expect("expected condition") {
-                ExprView::PathExpr(path) => assert_eq!(path.name_text().as_deref(), Some("cond")),
+                ConditionView::Expression(ExprView::PathExpr(path)) => {
+                    assert_eq!(path.name_text().as_deref(), Some("cond"))
+                }
                 other => panic!("unexpected if condition: {other:?}"),
             }
 
@@ -48,7 +50,7 @@ fn parses_if_expression_with_else_block() {
 }
 
 #[test]
-fn parses_while_loop_break_and_continue_statements() {
+fn parses_while_loop_break_and_continue_expressions() {
     for condition in ["flag", "{ check(); flag }", "val Some(value) = input"] {
         let module = common::parse_ok(&format!(
             "fn main() {{ while {condition} {{ break ; }} loop {{ continue ; }} }}"
@@ -58,40 +60,42 @@ fn parses_while_loop_break_and_continue_statements() {
         let body = function.body().expect("expected function body");
         let statements: Vec<_> = body.statements().collect();
 
-        assert_eq!(statements.len(), 2);
+        assert_eq!(statements.len(), 1);
 
-        match &statements[0] {
-            StmtView::WhileStmt(stmt) => {
-                if let Some(binding) = stmt.binding_condition() {
-                    assert!(
+        let StmtView::ExprStmt(first) = &statements[0] else {
+            panic!("expected expression statement")
+        };
+        match first.expr() {
+            Some(ExprView::WhileExpr(stmt)) => {
+                match stmt.condition().expect("expected while condition") {
+                    ConditionView::Binding(binding) => assert!(
                         matches!(binding.initializer(), Some(ExprView::PathExpr(path)) if path.name_text().as_deref() == Some("input"))
-                    );
-                } else {
-                    match stmt.condition().expect("expected while condition") {
-                        ExprView::PathExpr(path) => {
-                            assert_eq!(path.name_text().as_deref(), Some("flag"))
-                        }
-                        ExprView::BlockExpr(block) => {
-                            assert!(
-                                matches!(block.tail_expr(), Some(ExprView::PathExpr(path)) if path.name_text().as_deref() == Some("flag"))
-                            );
-                        }
-                        other => panic!("unexpected while condition: {other:?}"),
+                    ),
+                    ConditionView::Expression(ExprView::PathExpr(path)) => {
+                        assert_eq!(path.name_text().as_deref(), Some("flag"))
                     }
+                    ConditionView::Expression(ExprView::BlockExpr(block)) => assert!(
+                        matches!(block.tail_expr(), Some(ExprView::PathExpr(path)) if path.name_text().as_deref() == Some("flag"))
+                    ),
+                    other => panic!("unexpected while condition: {other:?}"),
                 }
 
                 let body = stmt.body().expect("expected while body");
                 let inner: Vec<_> = body.statements().collect();
-                assert!(matches!(inner.first(), Some(StmtView::BreakStmt(_))));
+                assert!(
+                    matches!(inner.first(), Some(StmtView::ExprStmt(s)) if matches!(s.expr(),Some(ExprView::BreakExpr(_))))
+                );
             }
             other => panic!("unexpected first statement: {other:?}"),
         }
 
-        match &statements[1] {
-            StmtView::LoopStmt(stmt) => {
+        match body.tail_expr() {
+            Some(ExprView::LoopExpr(stmt)) => {
                 let body = stmt.body().expect("expected loop body");
                 let inner: Vec<_> = body.statements().collect();
-                assert!(matches!(inner.first(), Some(StmtView::ContinueStmt(_))));
+                assert!(
+                    matches!(inner.first(), Some(StmtView::ExprStmt(s)) if matches!(s.expr(),Some(ExprView::ContinueExpr(_))))
+                );
             }
             other => panic!("unexpected second statement: {other:?}"),
         }
@@ -116,7 +120,10 @@ fn conditions_allow_struct_expressions_inside_delimiters() {
         let Some(ExprView::IfExpr(conditional)) = body.tail_expr() else {
             panic!("expected conditional: {condition}");
         };
-        assert_eq!(conditional.condition().unwrap().source_text(), condition);
+        let Some(ConditionView::Expression(test)) = conditional.condition() else {
+            panic!("expected expression condition")
+        };
+        assert_eq!(test.source_text(), condition);
         assert_eq!(
             conditional.then_branch().unwrap().source_text(),
             "{ body(); }"

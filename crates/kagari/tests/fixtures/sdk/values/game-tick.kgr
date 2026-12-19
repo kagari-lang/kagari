@@ -1,0 +1,37 @@
+use core::cmp::PartialOrd;
+
+pub fn tick(dt: f32, left: bool, right: bool, launch: bool, nudge: bool) -> i32 {
+    match launch {
+        false => return 0,
+        true => (),
+    }
+    var total = 0;
+    val moved: () = while total < 1 {
+        total += 1;
+    };
+    val advanced: () = for i in 0..2 {
+        total += i;
+    };
+    loop {
+        break {
+            total += 1;
+            99
+        }
+    };
+    match nudge {
+        true => return total,
+        _ => (),
+    }
+    loop {
+        if left {
+            break 1
+        }
+        if right {
+            break 2
+        }
+        if dt > 0.0 {
+            break total + 39
+        }
+        break 0
+    }
+}

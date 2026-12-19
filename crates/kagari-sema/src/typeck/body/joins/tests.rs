@@ -108,7 +108,7 @@ fn conflicts_locate_only_values_that_can_establish_the_result() {
         ),
         ("val x: bool = { 7 }; 0", "E0218", "7", "bool"),
         ("return true;", "E0229", "true", "i32"),
-        ("return;", "E0229", "return;", "i32"),
+        ("return;", "E0229", "return", "i32"),
         (
             "val read = || { if flag { return true; } 7 }; 0",
             "E0229",

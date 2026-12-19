@@ -54,6 +54,11 @@ recovered_walk!(expr::Expr {
     StructExpr,
     MatchExpr,
     LoopExpr,
+    ReturnExpr,
+    BreakExpr,
+    ContinueExpr,
+    WhileExpr,
+    ForExpr,
     ClosureExpr,
     AsyncBlockExpr,
     TupleExpr,
@@ -81,14 +86,8 @@ recovered_walk!(item::Member {
 });
 recovered_walk!(stmt::Stmt {
     BindingStmt,
-    ReturnStmt,
     ExprStmt,
     AssignStmt,
-    WhileStmt,
-    LoopStmt,
-    ForStmt,
-    BreakStmt,
-    ContinueStmt,
     FnDef,
     StaticDef
 });

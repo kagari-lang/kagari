@@ -227,9 +227,14 @@ the field path and the failing script location when available.
 
 ### Synchronous callbacks and typed calls
 
-Module callbacks registered with `func` or `func_with_ctx` accept up to
-eight user arguments. A Native or Host `method` accepts up to six. The injected
-context, cancellation token and receiver do not count toward these limits.
+Typed entry calls, reentrant calls, `func`, `func_with_ctx` and Native or
+Host `method` callbacks support zero through sixteen user arguments.
+Injected contexts, cancellation tokens, receivers and completion endpoints
+are separate. This bound applies to generated Rust adapters. Script functions
+can have wider signatures. For wider entries supported by the dynamic API,
+pass `call_dynamic` a `&[Value]` matching the declared length and types.
+This does not change the supported shapes of tuple values or generic types.
+
 Use a concrete error type when returning `Result` from a closure. For
 example, `Ok::<_, NativeFault>(score)` selects a fallible callback that
 returns `Score` to the script. An owned `Result<Score, String>` carries the
@@ -408,7 +413,7 @@ independent of source acquisition.
 ## Native operation adapters
 
 `HostPackage::bind_native(&id, operation)` binds an authorized, closed
-Native declaration. Use a Rust function with zero through four sealed scalar
+Native declaration. Use a Rust function with zero through sixteen sealed scalar
 arguments and a scalar, `Option<scalar>` or `Result<scalar, NativeFault>`
 return. For exact typed arguments and results, pass `typed::<N>()` for a
 `NativeFn`. Its `NativeCtx` protects managed arguments and results. A
@@ -921,7 +926,7 @@ spawn related work, as in the [two-service host](../../crates/kagari/examples/as
 ### Registering asynchronous Native functions
 
 Both routes expose a cold `core::future::Future<R>`. Calling the Native
-function snapshots up to eight owned arguments before returning. A later
+function snapshots up to sixteen owned arguments before returning. A later
 mutation of the script request cannot change that snapshot. The first drive
 starts the producer once. Dropping a cold Future starts no work.
 

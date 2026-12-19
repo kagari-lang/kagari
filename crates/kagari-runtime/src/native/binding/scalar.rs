@@ -41,7 +41,7 @@ impl<T: Scalar> ScalarResult for Result<T, NativeFault> {
 }
 
 macro_rules! operation {
-    ($($param:ident $arg:ident),*) => {
+    ($last:literal, $prepare:ident; $($idx:literal $param:ident $kind:ident $arg:ident),*) => {
         impl<F, R, $($param,)*> IntoOperation<($($param,)*)> for F
         where
             F: Fn($($param),*) -> R + Send + Sync + 'static,
@@ -64,8 +64,5 @@ macro_rules! operation {
     };
 }
 
-operation!();
-operation!(A a);
-operation!(A a, B b);
-operation!(A a, B b, C c);
-operation!(A a, B b, C c, D d);
+operation!(0, prepare_0;);
+call_arities!(operation);

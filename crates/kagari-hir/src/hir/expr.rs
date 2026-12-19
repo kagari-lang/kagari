@@ -44,7 +44,7 @@ pub struct ExprView<'a> {
 macro_rules! expression_kind {
     ($(#[$meta:meta])* $vis:vis enum $kind:ident $(<$lt:lifetime>)? {
         $expr:ty, $ty:ty, $block:ty, $exprs:ty, $types:ty, $name:ty, $literal:ty,
-        $path:ty, $condition:ty, $arms:ty, $fields:ty, $params:ty
+        $path:ty, $pattern:ty, $condition:ty, $arms:ty, $fields:ty, $params:ty
     }) => {
         $(#[$meta])*
         #[derive(Debug, Clone)]
@@ -145,11 +145,33 @@ macro_rules! expression_kind {
                 /// Pattern, guard and result records in source order.
                 arms: $arms,
             },
-            /// A value-position unconditional `loop` expression.
+            /// An unconditional `loop` expression.
             Loop {
                 /// Loop block; `break value` can determine its result type.
                 body: $block,
             },
+            /// A `return` with an optional value.
+            Return(Option<$expr>),
+            /// A `while` with an ordinary or pattern-binding condition.
+            While {
+                /// Condition evaluated before each iteration.
+                condition: $condition,
+                /// Loop body block.
+                body: $block,
+            },
+            /// A `for pattern in iterable` loop before iterable protocol selection.
+            For {
+                /// Pattern introducing iteration bindings.
+                pattern: $pattern,
+                /// Source iterable expression; selected protocol facts belong to type checking.
+                iterable: $expr,
+                /// Block run for each matched element.
+                body: $block,
+            },
+            /// A loop exit with an optional result.
+            Break(Option<$expr>),
+            /// A `continue` to the enclosing loop.
+            Continue,
             /// A closure such as `|x| x + 1`.
             Closure {
                 /// Whether this closure explicitly carries the `async` modifier.
@@ -283,9 +305,13 @@ expression_kind! {
 /// fallback_arm = MatchArm { pattern: p_wildcard, guard: None, expr: e_0 }
 /// p_some -> PatternKind::EnumVariant { path: ["Some"], fields: [p_x] }
 ///
-/// loop { break 1; } in value position -> Loop { body: b }
+/// loop { break 1; } -> Loop { body: b }
 /// b -> BlockData { statements: [break_stmt], tail_expr: None }
-/// break_stmt -> StmtKind::BreakValue(e_1)
+/// break_stmt -> StmtKind::Expr(e_break)
+/// e_break -> Break(Some(e_1))
+/// return x -> Return(Some(e_x))
+/// while ready {} -> While { condition: Condition::Expr(e_ready), body: b }
+/// for x in xs {} -> For { pattern: p_x, iterable: e_xs, body: b }
 ///
 /// |x: i32| x + 1
 /// -> Closure { is_async: false, params: [ClosureParam { local: l, ty: Some(t_i32) }],
@@ -315,14 +341,14 @@ expression_kind! {
 #[derive(Copy)]
 pub enum ExprKind<'a> {
     ExprId, TypeRefId, BlockId, ExprList<'a>, CallTypeArgs<'a>, &'a str, &'a Literal,
-    ExprPath<'a>, Condition, MatchArms<'a>, FieldInits<'a>, ClosureParams<'a>
+    ExprPath<'a>, PatternId, Condition, MatchArms<'a>, FieldInits<'a>, ClosureParams<'a>
 }
 }
 
 expression_kind! {
     pub(crate) enum LoweredExpr<'a> {
         ExprId, TypeRefId, BlockId, SmallVec<[ExprId; 4]>, TypeBuffer, String, Literal,
-        LoweredExprPath<'a>, Condition, SmallVec<[MatchArm; 4]>, SmallVec<[FieldInit<String>; 4]>,
+        LoweredExprPath<'a>, PatternId, Condition, SmallVec<[MatchArm; 4]>, SmallVec<[FieldInit<String>; 4]>,
         SmallVec<[ClosureParam; 4]>
     }
 }

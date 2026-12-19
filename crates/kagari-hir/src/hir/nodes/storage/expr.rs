@@ -6,14 +6,14 @@ use crate::hir::{
     expr::{
         Condition, ExprView, LoweredExpr, LoweredExprPath,
         storage::{
-            Expr, ExprPools, ExtraExprPools, StoredClosureParam, StoredExprPath, StoredFieldInit,
-            StoredMatchArm,
+            Expr, ExprPools, ExtraExprPools, StoredClosureParam, StoredCondition, StoredExprPath,
+            StoredFieldInit, StoredMatchArm,
         },
     },
     ids::{ExprId, HirOwner, LoweringId, TypeRefId},
     nodes::storage::{Body, BodyBuilder, ty::checked_slot as checked_type_slot},
     path::NameStorage,
-    stmt::{IdRange, LocalExprSlot, LocalSlot, StoredCondition},
+    stmt::{IdRange, LocalExprSlot, LocalSlot},
     ty::TypeSlot,
 };
 
@@ -71,6 +71,19 @@ impl BodyBuilder {
         }
 
         let expr = |id: ExprId| slot!(id, exprs);
+        let map_condition = |condition: Condition| match condition {
+            Condition::Expr(value) => StoredCondition {
+                pattern: None,
+                value: expr(value),
+            },
+            Condition::Binding {
+                pattern,
+                initializer,
+            } => StoredCondition {
+                pattern: Some(slot!(pattern, patterns)),
+                value: expr(initializer),
+            },
+        };
         let type_count = self.types.as_ref().map_or(0, |types| types.len());
         let ty = |id: TypeRefId| checked_type_slot(arena, owner, type_count, id);
         let pools = &mut self.expr_pools;
@@ -143,19 +156,7 @@ impl BodyBuilder {
                 then_branch,
                 else_branch,
             } => Expr::If {
-                condition: match condition {
-                    Condition::Expr(value) => StoredCondition {
-                        pattern: None,
-                        value: expr(value),
-                    },
-                    Condition::Binding {
-                        pattern,
-                        initializer,
-                    } => StoredCondition {
-                        pattern: Some(slot!(pattern, patterns)),
-                        value: expr(initializer),
-                    },
-                },
+                condition: map_condition(condition),
                 then_branch: slot!(then_branch, blocks),
                 else_branch: else_branch.map(expr),
             },
@@ -170,6 +171,22 @@ impl BodyBuilder {
                         expr: expr(arm.expr),
                     }),
                 ),
+            },
+            LoweredExpr::Return(value) => Expr::Return(value.map(expr)),
+            LoweredExpr::Break(value) => Expr::Break(value.map(expr)),
+            LoweredExpr::Continue => Expr::Continue,
+            LoweredExpr::While { condition, body } => Expr::While {
+                condition: map_condition(condition),
+                body: slot!(body, blocks),
+            },
+            LoweredExpr::For {
+                pattern,
+                iterable,
+                body,
+            } => Expr::For {
+                pattern: slot!(pattern, patterns),
+                iterable: expr(iterable),
+                body: slot!(body, blocks),
             },
             LoweredExpr::Loop { body } => Expr::Loop {
                 body: slot!(body, blocks),

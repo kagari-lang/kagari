@@ -4,7 +4,7 @@ use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
 use kagari_syntax::{
     ast::{
         site::{RecoveryPart, Required},
-        views::{ExprView, ItemView},
+        views::{ConditionView, ExprView, ItemView},
         visit::{ElementRef, NodeRef},
     },
     parser::{ParseOptions, parse},
@@ -41,7 +41,7 @@ fn missing_condition_and_else_body_cannot_shift_field_roles() {
         if text.contains("true") {
             assert!(matches!(
                 conditional.condition(),
-                Some(ExprView::BlockExpr(_))
+                Some(ConditionView::Expression(ExprView::BlockExpr(_)))
             ));
         }
         assert_eq!(conditional.data().else_clause.is_some(), has_else);

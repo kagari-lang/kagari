@@ -41,6 +41,11 @@ pub enum Expr {
     StructExpr(Box<StructExpr>),
     MatchExpr(Box<MatchExpr>),
     LoopExpr(Box<LoopExpr>),
+    ReturnExpr(Box<ReturnExpr>),
+    BreakExpr(Box<BreakExpr>),
+    ContinueExpr(Box<ContinueExpr>),
+    WhileExpr(Box<WhileExpr>),
+    ForExpr(Box<ForExpr>),
     ClosureExpr(Box<ClosureExpr>),
     AsyncBlockExpr(Box<AsyncBlockExpr>),
     TupleExpr(Box<TupleExpr>),
@@ -510,7 +515,7 @@ node!(
     /// An expression-form loop with a keyword token and required block.
     ///
     /// In `val x = loop { break 1; };`, `keyword` holds `loop` and `body`
-    /// holds a [`BlockExpr`] containing the break statement.
+    /// holds a [`BlockExpr`] containing the break expression.
     LoopExpr {
         keyword: Token<tokens::LoopKw>,
         body: Required<BlockExpr>,
@@ -852,5 +857,62 @@ group!(
     FieldPattern {
         pub colon: Token<tokens::Colon>,
         pub pattern: Required<Pattern>,
+    }
+);
+
+node!(
+    /// A while keyword with a condition and required block body.
+    ///
+    /// `while ready { work(); }` stores `condition = Expression(PathExpr(ready))`
+    /// and a [`BlockExpr`] in `body`, abbreviating required wrappers.
+    /// Binding conditions use [`Condition::Binding`]; condition and body are distinct roles.
+    WhileExpr {
+        keyword: Token<tokens::WhileKw>,
+        condition: Required<Condition>,
+        body: Required<BlockExpr>,
+    }
+);
+
+node!(
+    /// A for-loop pattern, iterable expression and block with separate keywords.
+    ///
+    /// ```text
+    /// for (x, y) in pairs { work(); }
+    /// keyword = 'for', pattern = Tuple(x, y), in_keyword = 'in'
+    /// iterable = PathExpr(pairs), body = BlockExpr
+    /// ```
+    ///
+    /// Present required slots are abbreviated. Keywords are tokens; the pattern,
+    /// iterable and body are independent children even during recovery.
+    ForExpr {
+        keyword: Token<tokens::ForKw>,
+        pattern: Required<Pattern>,
+        in_keyword: Required<Token<tokens::InKw>>,
+        iterable: Required<Expr>,
+        body: Required<BlockExpr>,
+    }
+);
+
+node!(
+    /// In `return n + 1;`, the value is the sum. Bare `return` has no value.
+    /// The surrounding statement or match arm owns its separator.
+    ReturnExpr {
+        keyword: Token<tokens::ReturnKw>,
+        value: Option<Expr>,
+    }
+);
+
+node!(
+    /// `break n` supplies the loop result. Bare `break` has no written value.
+    BreakExpr {
+        keyword: Token<tokens::BreakKw>,
+        value: Option<Expr>,
+    }
+);
+
+node!(
+    /// `continue` has no operand. Its target is the enclosing loop.
+    ContinueExpr {
+        keyword: Token<tokens::ContinueKw>,
     }
 );

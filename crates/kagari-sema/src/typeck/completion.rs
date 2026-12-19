@@ -63,6 +63,26 @@ pub(super) fn block_can_complete(
     .normal)
 }
 
+/// Only reached operands enter the traversal's fact table. Reuse that walk to
+/// select the break sites of one lexical loop, including guards and binding failures.
+pub(super) fn block_reachability(
+    module: &Module,
+    names: &ResolvedNames,
+    types: &TypeTable,
+    block: BlockId,
+    cancel: &CancellationToken,
+) -> Result<impl Fn(ExprId) -> bool + use<>, Cancelled> {
+    let mut facts = HashMap::default();
+    Completion {
+        nodes: &module.nodes,
+        names,
+        types,
+        cancel,
+    }
+    .run_cached(Task::Visit(Node::Block(block)), &mut facts)?;
+    Ok(move |id| facts.contains_key(&Node::Expr(id)))
+}
+
 struct Completion<'a> {
     nodes: &'a HirNodes,
     names: &'a ResolvedNames,
@@ -431,40 +451,6 @@ impl<'a> Completion<'a> {
                             StmtKind::Assign { target, value, .. } => {
                                 Box::new([Node::Place(*target), Node::Expr(*value)].into_iter())
                             }
-                            StmtKind::Return { expr } => {
-                                work.push(Task::Return);
-                                work.push(Task::Visit(expr.map_or(Node::Normal, Node::Expr)));
-                                continue;
-                            }
-                            StmtKind::Break => {
-                                value = Exits {
-                                    normal: false,
-                                    breaks: true,
-                                };
-                                continue;
-                            }
-                            StmtKind::BreakValue(expr) => {
-                                work.push(Task::Break);
-                                work.push(Task::Visit(Node::Expr(*expr)));
-                                continue;
-                            }
-                            StmtKind::Continue => {
-                                value = Exits::default();
-                                continue;
-                            }
-                            StmtKind::While { condition, .. } => {
-                                work.push(Task::Visit(Node::Expr(condition.value())));
-                                continue;
-                            }
-                            StmtKind::Loop { body } => {
-                                work.push(Task::Loop);
-                                work.push(Task::Visit(Node::Block(*body)));
-                                continue;
-                            }
-                            StmtKind::For { iterable, .. } => {
-                                work.push(Task::Visit(Node::Expr(*iterable)));
-                                continue;
-                            }
                         },
                         Node::Place(id) => match &self.nodes.place(id).kind {
                             PlaceKind::Name(_) => {
@@ -555,6 +541,28 @@ impl<'a> Completion<'a> {
                             }
                             ExprKind::Block(block) => {
                                 work.push(Task::Visit(Node::Block(*block)));
+                                continue;
+                            }
+                            ExprKind::Return(expr) => {
+                                work.push(Task::Return);
+                                work.push(Task::Visit(expr.map_or(Node::Normal, Node::Expr)));
+                                continue;
+                            }
+                            ExprKind::Break(expr) => {
+                                work.push(Task::Break);
+                                work.push(Task::Visit(expr.map_or(Node::Normal, Node::Expr)));
+                                continue;
+                            }
+                            ExprKind::Continue => {
+                                value = Exits::default();
+                                continue;
+                            }
+                            ExprKind::While { condition, .. } => {
+                                work.push(Task::Visit(Node::Expr(condition.value())));
+                                continue;
+                            }
+                            ExprKind::For { iterable, .. } => {
+                                work.push(Task::Visit(Node::Expr(*iterable)));
                                 continue;
                             }
                             ExprKind::Loop { body } => {

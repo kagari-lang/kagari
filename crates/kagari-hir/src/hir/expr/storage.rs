@@ -9,7 +9,7 @@ use crate::hir::{
     },
     ids::{BlockId, ExprId, LocalId, PatternId, TypeRefId},
     path::{NameStorage, Symbol},
-    stmt::{IdRange, LocalExprSlot, LocalSlot, StoredCondition},
+    stmt::{IdRange, LocalExprSlot, LocalSlot},
 };
 use kagari_types::scalar::BuiltinType;
 
@@ -17,10 +17,16 @@ type PatternSlot = LocalSlot<PatternId>;
 type TypeSlot = LocalSlot<TypeRefId>;
 type BlockSlot = LocalSlot<BlockId>;
 
+#[derive(Debug, Clone, Copy)]
+pub(in crate::hir) struct StoredCondition {
+    pub(in crate::hir) pattern: Option<PatternSlot>,
+    pub(in crate::hir) value: LocalExprSlot,
+}
+
 expression_kind! {
     pub(in crate::hir) enum Expr {
         LocalExprSlot, TypeSlot, BlockSlot, IdRange<LocalExprSlot>, IdRange<TypeSlot>,
-        Symbol, Literal, StoredExprPath, StoredCondition, IdRange<StoredMatchArm>,
+        Symbol, Literal, StoredExprPath, PatternSlot, StoredCondition, IdRange<StoredMatchArm>,
         IdRange<StoredFieldInit>, IdRange<StoredClosureParam>
     }
 }
@@ -157,6 +163,13 @@ impl ExprPools {
         let block = |slot: BlockSlot| BlockId::new(id.arena(), id.owner(), slot.index());
         let links = |range| ExprList::new(id, slice(range, &self.links));
         let path = |path| Self::path(id, path, names);
+        let map_condition = |condition: StoredCondition| match condition.pattern {
+            Some(pattern) => Condition::Binding {
+                pattern: PatternId::new(id.arena(), id.owner(), pattern.index()),
+                initializer: expr(condition.value),
+            },
+            None => Condition::Expr(expr(condition.value)),
+        };
         let kind = match *row {
             Expr::Missing => ExprKind::Missing,
             Expr::Cast {
@@ -218,19 +231,29 @@ impl ExprPools {
                 then_branch,
                 else_branch,
             } => ExprKind::If {
-                condition: match condition.pattern {
-                    Some(pattern) => Condition::Binding {
-                        pattern: PatternId::new(id.arena(), id.owner(), pattern.index()),
-                        initializer: expr(condition.value),
-                    },
-                    None => Condition::Expr(expr(condition.value)),
-                },
+                condition: map_condition(condition),
                 then_branch: block(then_branch),
                 else_branch: else_branch.map(expr),
             },
             Expr::Match { scrutinee, arms } => ExprKind::Match {
                 scrutinee: expr(scrutinee),
                 arms: MatchArms::new(id, self.extra_slice(arms, |p| &p.arms)),
+            },
+            Expr::Return(value) => ExprKind::Return(value.map(expr)),
+            Expr::Break(value) => ExprKind::Break(value.map(expr)),
+            Expr::Continue => ExprKind::Continue,
+            Expr::While { condition, body } => ExprKind::While {
+                condition: map_condition(condition),
+                body: block(body),
+            },
+            Expr::For {
+                pattern,
+                iterable,
+                body,
+            } => ExprKind::For {
+                pattern: PatternId::new(id.arena(), id.owner(), pattern.index()),
+                iterable: expr(iterable),
+                body: block(body),
             },
             Expr::Loop { body } => ExprKind::Loop { body: block(body) },
             Expr::Closure {

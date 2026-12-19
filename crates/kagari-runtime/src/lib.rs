@@ -7,6 +7,9 @@
 #[cfg(test)]
 extern crate self as kagari_runtime;
 
+#[macro_use]
+mod call_arities;
+
 mod api;
 mod code;
 pub mod compact;

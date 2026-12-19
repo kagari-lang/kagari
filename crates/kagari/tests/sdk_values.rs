@@ -627,15 +627,30 @@ fn wide_callbacks_preserve_banks_and_injected_parameters() -> kagari::Result<()>
                 "add",
                 |cancel: &CancellationToken,
                  counter: &mut GameCounter,
-                 a: i32,
-                 b: i32,
-                 c: i32,
-                 d: i32,
-                 e: i32,
-                 f: i32| {
+                 x1: i32,
+                 x2: i32,
+                 x3: i32,
+                 x4: i32,
+                 x5: i32,
+                 x6: i32,
+                 x7: i32,
+                 x8: i32,
+                 x9: i32,
+                 x10: i32,
+                 x11: i32,
+                 x12: i32,
+                 x13: i32,
+                 x14: i32,
+                 x15: i32,
+                 x16: i32| {
                     assert!(cancel.check().is_ok());
-                    assert_eq!([a, b, c, d, e, f], [1, 2, 3, 4, 5, 6]);
-                    counter.total += f;
+                    assert_eq!(
+                        [
+                            x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16
+                        ],
+                        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+                    );
+                    counter.total += x16;
                     counter.total
                 },
             )
@@ -643,8 +658,30 @@ fn wide_callbacks_preserve_banks_and_injected_parameters() -> kagari::Result<()>
         .build()?;
     let bytes = engine.export_bytes(include_str!("fixtures/sdk/values/wide-callbacks.kgr"))?;
     let program = engine.load_bytes(&bytes)?;
-    let run = program.bind::<(), i32>("run")?;
-    assert_eq!(program.actor().call(run, ())?, 30);
+    let run = program.bind::<(
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+    ), i32>("run")?;
+    assert_eq!(
+        program
+            .actor()
+            .call(run, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))?,
+        40
+    );
     Ok(())
 }
 
@@ -677,6 +714,45 @@ fn input_failure_prevents_entry_and_output_failure_preserves_one_write() -> kaga
         assert_eq!(err.kind(), RuntimeErrorKind::ResourceLimitExceeded);
         assert_eq!(actor.call(calls, ())?, 1);
     }
+    Ok(())
+}
+
+#[test]
+fn typed_tick_executes_unit_loops_and_discarded_break_operands_once() -> kagari::Result<()> {
+    let program = Engine::builder()
+        .build()?
+        .compile(include_str!("fixtures/sdk/values/game-tick.kgr"))?;
+    let tick = program.bind::<(f32, bool, bool, bool, bool), i32>("tick")?;
+    let mut actor = program.actor();
+    for (left, right, launch, nudge, expected) in [
+        (false, false, false, false, 0),
+        (true, false, true, false, 1),
+        (false, true, true, false, 2),
+        (false, false, true, true, 3),
+        (false, false, true, false, 42),
+    ] {
+        assert_eq!(
+            actor.call(tick, (0.016, left, right, launch, nudge))?,
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn dynamic_calls_accept_signatures_wider_than_typed_adapters() -> kagari::Result<()> {
+    let params = (1..=17)
+        .map(|i| format!("x{i}: i32"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!("pub fn wide({params}) -> i32 {{ x1 * 100 + x17 }}");
+    let program = Engine::builder().build()?.compile(&source)?;
+    let wide = program.function("wide")?;
+    let args = (1..=17).map(Value::I32).collect::<Vec<_>>();
+    assert!(matches!(
+        program.actor().call_dynamic(&wide, &args)?,
+        Value::I32(117)
+    ));
     Ok(())
 }
 

@@ -64,7 +64,7 @@ obligation. A concrete call or a list of exact bindings cannot close an open
 declaration. Keep generic algorithms in Script or register distinct closed
 operations backed by a shared Rust helper.
 
-- Use `bind_native` with a Rust function for zero through four scalar arguments
+- Use `bind_native` with a Rust function for zero through sixteen scalar arguments
   and a scalar, `Option<scalar>` or `Result<scalar, NativeFault>` result.
 - Use `typed::<N>()` for a `NativeFn` with exact argument and result carriers.
   In `SplitOnce`, the two `NativeRef` arguments identify managed strings for
