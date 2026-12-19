@@ -12,28 +12,19 @@ mod tests;
 
 use crate::{
     CompileResult,
-    engine::source::inputs::{append_source_text, copy_source_text, source_error},
+    engine::source::inputs::{append_source_text, source_error},
     error::EmbeddingError,
 };
-use kagari_base::cancellation::CancellationToken;
-use kagari_package::modules::ModuleLimits;
-use kagari_source::source::SourceFile;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_source::source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile};
 use kagari_syntax::{
     ast::visit::{ElementRef, NodeRef},
     kind::SyntaxKind,
-    lexer::lex_with_cancellation,
     parser::{ParseLimits, ParseOptions, parse},
 };
 
 use std::str;
 
-// Per physical document. The unit owns aggregate limits. At most two
-// lexical pieces per operator and one separating space per element, with
-// room for EOF because the root contributes no token. Each wire element
-// costs at most a u16 tag and a u32 count in addition to its text.
-const MAX_ELEMENTS: usize = 256 * 1024;
-const MAX_TOKENS: usize = 3 * MAX_ELEMENTS;
-const MAX_HEADERS: usize = 6 * MAX_ELEMENTS;
 const TOKEN: u16 = 1 << 15;
 const OPERATOR: u16 = 1 << 14;
 const JOINT: u16 = 1 << 13;
@@ -49,22 +40,30 @@ fn check(cancel: &CancellationToken) -> CompileResult<()> {
 
 pub(super) fn encode(
     source: &SourceFile,
+    output: &mut Vec<u8>,
     cancel: &CancellationToken,
-) -> CompileResult<(Vec<u8>, usize)> {
+) -> CompileResult<()> {
+    let start = output.len();
+    emit(source, cancel, &mut |part| {
+        if part.len() > u32::MAX as usize - (output.len() - start) {
+            return Err(invalid("syntax tree exceeds frame length"));
+        }
+        output
+            .try_reserve(part.len())
+            .map_err(|_| invalid("cannot reserve syntax frame"))?;
+        output.extend_from_slice(part);
+        Ok(())
+    })
+}
+
+fn emit(
+    source: &SourceFile,
+    cancel: &CancellationToken,
+    write: &mut impl FnMut(&[u8]) -> CompileResult<()>,
+) -> CompileResult<()> {
     check(cancel)?;
-    let max_text = ModuleLimits::default().max_file_bytes;
-    if source.text().len() > max_text {
+    if source.text().len() > MAX_SOURCE_DOCUMENT_BYTES {
         return Err(invalid("document too large"));
-    }
-    // A forged literal could expand to many lexical records before the AST
-    // can be compared. Bound parsing independently of the wire child counts.
-    if source.text().len() >= MAX_TOKENS
-        && lex_with_cancellation(source.text(), cancel)
-            .map_err(|_| EmbeddingError::Cancelled)?
-            .len()
-            > MAX_TOKENS
-    {
-        return Err(invalid("too many tokens"));
     }
     let parsed =
         parse(source, ParseOptions::default(), cancel).map_err(|_| EmbeddingError::Cancelled)?;
@@ -74,9 +73,7 @@ pub(super) fn encode(
     let module = parsed.module();
     let root = NodeRef::ModuleBody(module.body());
     let mut stack = vec![(ElementRef::Node(root), None, 1)];
-    let mut elements = 1;
-    let mut bytes = Vec::new();
-    let mut rendered = 0;
+    let mut rendered = 0usize;
     while let Some((element, tight, depth)) = stack.pop() {
         check(cancel)?;
         let (role, kind, text, start) = match element {
@@ -99,12 +96,10 @@ pub(super) fn encode(
                     !matches!(child, ElementRef::Token(t)
                     if t.kind() == SyntaxKind::Eof || (t.kind().is_trivia() && tight.is_none()))
                 });
-                elements += children.len();
-                if elements > MAX_ELEMENTS {
-                    return Err(invalid("too many elements"));
-                }
-                bytes.extend((node.kind() as u16).to_le_bytes());
-                bytes.extend((children.len() as u32).to_le_bytes());
+                let count = u32::try_from(children.len())
+                    .map_err(|_| invalid("child count exceeds record width"))?;
+                write(&(node.kind() as u16).to_le_bytes())?;
+                write(&count.to_le_bytes())?;
                 stack.extend(
                     children
                         .into_iter()
@@ -123,26 +118,22 @@ pub(super) fn encode(
             ElementRef::Missing { .. } => return Err(invalid("missing grammar element")),
         };
         let joint = tight.is_some_and(|first| start > first);
-        rendered += text.len() + usize::from(rendered != 0 && !joint);
-        if rendered > max_text {
-            return Err(invalid("virtual document too large"));
-        }
+        rendered = document_length(rendered, text.len(), rendered != 0 && !joint)?;
         let tag = role | kind as u16 | if joint { JOINT } else { 0 };
-        bytes.extend(tag.to_le_bytes());
+        write(&tag.to_le_bytes())?;
         match spelling::fixed(kind as u16)? {
             None => {
-                bytes.extend((text.len() as u32).to_le_bytes());
+                write(&(text.len() as u32).to_le_bytes())?;
                 for chunk in text.as_bytes().chunks(64 * 1024) {
                     check(cancel)?;
-                    bytes.extend_from_slice(chunk);
+                    write(chunk)?;
                 }
             }
             Some(expected) if text != expected => return Err(invalid("unexpected token spelling")),
             Some(_) => {}
         }
     }
-    check(cancel)?;
-    Ok((bytes, rendered))
+    check(cancel)
 }
 
 fn read<const N: usize>(input: &mut &[u8]) -> CompileResult<[u8; N]> {
@@ -157,16 +148,17 @@ fn count(input: &mut &[u8]) -> CompileResult<usize> {
     Ok(u32::from_le_bytes(read(input)?) as usize)
 }
 
-pub(super) fn decode(bytes: &[u8], cancel: &CancellationToken) -> CompileResult<String> {
+pub(super) fn decode(
+    bytes: &[u8],
+    uri: String,
+    owner: ModuleIdentity,
+    cancel: &CancellationToken,
+) -> CompileResult<SourceFile> {
     check(cancel)?;
-    let max_text = ModuleLimits::default().max_file_bytes;
-    if bytes.len() > max_text + MAX_HEADERS {
-        return Err(invalid("record too large"));
-    }
     let mut input = bytes;
     let mut text = String::new();
     let mut remaining = vec![1];
-    let mut budget = MAX_ELEMENTS - 1;
+    let mut pending = 1usize;
     while let Some(children) = remaining.last_mut() {
         if *children == 0 {
             remaining.pop();
@@ -174,6 +166,7 @@ pub(super) fn decode(bytes: &[u8], cancel: &CancellationToken) -> CompileResult<
         }
         check(cancel)?;
         *children -= 1;
+        pending -= 1;
         let tag = u16::from_le_bytes(read(&mut input)?);
         let kind = tag & !FLAGS;
         if tag & FLAGS == 0 {
@@ -183,9 +176,11 @@ pub(super) fn decode(bytes: &[u8], cancel: &CancellationToken) -> CompileResult<
                 return Err(invalid("invalid node kind or depth"));
             }
             let count = count(&mut input)?;
-            budget = budget
-                .checked_sub(count)
-                .ok_or_else(|| invalid("too many elements"))?;
+            // Even the shortest possible child consumes a two-byte tag.
+            pending = pending
+                .checked_add(count)
+                .filter(|count| *count <= input.len() / 2)
+                .ok_or_else(|| invalid("truncated record"))?;
             remaining.push(count);
             continue;
         }
@@ -204,9 +199,9 @@ pub(super) fn decode(bytes: &[u8], cancel: &CancellationToken) -> CompileResult<
             }
         };
         let separate = !text.is_empty() && tag & JOINT == 0;
-        if text.len() + spelling.len() + usize::from(separate) > max_text {
-            return Err(invalid("virtual document too large"));
-        }
+        let length = document_length(text.len(), spelling.len(), separate)?;
+        text.try_reserve(length - text.len())
+            .map_err(|_| invalid("cannot reserve virtual document"))?;
         if separate {
             text.push(' ');
         }
@@ -217,9 +212,25 @@ pub(super) fn decode(bytes: &[u8], cancel: &CancellationToken) -> CompileResult<
     }
     // Check grouping, grammar roles, spelling and jointness before admitting
     // the virtual document. A valid parse alone would permit forged subtrees.
-    let source = SourceFile::new("unit:///document.kgr", text);
-    if encode(&source, cancel)?.0 != bytes {
+    let source = SourceFile::new_in_module(uri, text, owner)
+        .map_err(|error| source_error(error.to_string()))?;
+    let mut expected = bytes;
+    emit(&source, cancel, &mut |part| {
+        expected = expected
+            .strip_prefix(part)
+            .ok_or_else(|| invalid("noncanonical syntax tree"))?;
+        Ok(())
+    })?;
+    if !expected.is_empty() {
         return Err(invalid("noncanonical syntax tree"));
     }
-    copy_source_text(source.text(), cancel)
+    Ok(source)
+}
+
+fn document_length(current: usize, spelling: usize, separate: bool) -> CompileResult<usize> {
+    current
+        .checked_add(spelling)
+        .and_then(|length| length.checked_add(usize::from(separate)))
+        .filter(|length| *length <= MAX_SOURCE_DOCUMENT_BYTES)
+        .ok_or_else(|| invalid("virtual document too large"))
 }

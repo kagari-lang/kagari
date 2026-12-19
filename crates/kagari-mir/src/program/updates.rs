@@ -23,16 +23,16 @@ pub(crate) fn empty() -> UpdateEvidence {
 }
 
 use crate::function::MirModule;
-use kagari_base::cancellation::CancellationToken;
+use indexmap::IndexSet;
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_exec::{
     exec_types::ConcreteFunctionIdentity,
     updates::{
-        BodyClassification, BodyRecord, CallRequirement, CanonicalOperand, InitializerCode,
-        SourceRecord, StaticInitializer, UpdateEvidence, admission,
-        limits::{Budget, Limits, MAX_NESTED, UpdateError},
+        BodyClassification, BodyRecord, CallRequirement, InitializerCode, SourceRecord,
+        StaticInitializer, UpdateError, UpdateEvidence, admission,
     },
 };
-use std::collections::{HashMap, HashSet};
+use std::{collections::HashMap, mem};
 
 /// Checked source templates and explicit compiler instance classifications.
 /// Call before optimization; source-free producers must supply the same contracts.
@@ -43,14 +43,35 @@ pub struct EvidenceInputs {
     pub classifications: HashMap<ConcreteFunctionIdentity, BodyClassification>,
 }
 
-/// Capture executable bodies before simplification. This does not grant a verifier seal.
+/// Capture independently editable evidence for the given complete executable.
 pub fn build(
     modules: &[MirModule],
     inputs: EvidenceInputs,
     cancel: &CancellationToken,
 ) -> Result<UpdateEvidence, UpdateError> {
     let modules = modules.iter().collect::<Vec<_>>();
-    let mut budget = Budget::new(Limits::default(), cancel)?;
+    let context = Context::new(&modules, cancel)?;
+    let mut evidence = capture(&context, inputs, true)?;
+    admit_generated(&context, &mut evidence)?;
+    Ok(evidence)
+}
+
+pub(super) fn capture_before_optimization(
+    modules: &[MirModule],
+    inputs: EvidenceInputs,
+    cancel: &CancellationToken,
+) -> Result<UpdateEvidence, UpdateError> {
+    let modules = modules.iter().collect::<Vec<_>>();
+    let context = Context::new(&modules, cancel)?;
+    capture(&context, inputs, false)
+}
+
+fn capture(
+    context: &Context<'_>,
+    inputs: EvidenceInputs,
+    actual: bool,
+) -> Result<UpdateEvidence, UpdateError> {
+    let cancel = context.cancel;
     let mut evidence = UpdateEvidence {
         reloadable: true,
         source_manifest: None,
@@ -60,26 +81,24 @@ pub fn build(
         targets: vec![],
         selections: inputs.selections,
     };
-    let extraction = Context::new(&modules, cancel, &mut budget)?;
     let mut classifications = inputs.classifications;
-    for module in &modules {
+    for module in context.modules {
         for function in &module.functions {
-            budget.visit()?;
+            cancel.check()?;
             let classification = classifications
                 .remove(&function.instance)
                 .ok_or(UpdateError::InvalidEvidence)?;
-            let mut body = canonical::extract(
-                &extraction,
-                module,
-                function,
-                classification,
-                None,
-                &mut budget,
-            )?;
+            let mut body =
+                canonical::extract(context, module, function, classification, None, actual)?;
             if body.belongs_to_initializer() {
+                let instructions = if actual {
+                    body.actual_instructions.clone()
+                } else {
+                    mem::take(&mut body.actual_instructions)
+                };
                 body.initializer_code = Some(InitializerCode {
                     format: body.actual_format,
-                    instructions: body.actual_instructions.clone(),
+                    instructions,
                 });
             }
             evidence.bodies.push(body);
@@ -88,45 +107,41 @@ pub fn build(
     if !classifications.is_empty() {
         return Err(UpdateError::InvalidEvidence);
     }
-    // Associate named/static recipes without rescanning every unused template.
     let mut source_indices = HashMap::new();
-    let mut source_bodies = Vec::new();
+    let mut owners = HashMap::new();
     for (index, source) in evidence.sources.iter().enumerate() {
-        budget.visit()?;
-        if source.bodies.len() > MAX_NESTED
-            || source_indices
-                .insert(source.declaration.clone(), index)
-                .is_some()
-        {
+        cancel.check()?;
+        if source_indices.insert(&source.declaration, index).is_some() {
             return Err(UpdateError::InvalidEvidence);
         }
-        let mut seen = HashSet::new();
         for body in &source.bodies {
-            budget.visit()?;
-            seen.insert(body.clone());
-        }
-        source_bodies.push(seen);
-    }
-    for body in &evidence.bodies {
-        budget.visit()?;
-        let source = match &body.classification {
-            BodyClassification::Named(id) => Some(extraction.source(id)),
-            BodyClassification::StaticInitializer(id) => Some(id.clone()),
-            _ => None,
-        };
-        if let Some(index) = source.and_then(|id| source_indices.get(&id)).copied() {
-            let origin = body.requirement.origin.clone();
-            if source_bodies[index].insert(origin.clone()) {
-                if evidence.sources[index].bodies.len() >= MAX_NESTED {
-                    return Err(UpdateError::LimitExceeded);
-                }
-                evidence.sources[index].bodies.push(origin);
+            cancel.check()?;
+            if owners.insert(body, index).is_some() {
+                return Err(UpdateError::InvalidEvidence);
             }
         }
     }
-    let index = inventory::collect(&modules, &evidence.bodies, cancel, &mut budget)?;
-    evidence.targets = index.targets.clone();
-    admission::validate_inventory(&evidence, &index.borrowed(), &mut budget)?;
+    let mut additions = Vec::new();
+    for body in &evidence.bodies {
+        cancel.check()?;
+        let Some(source) = source(context, body) else {
+            continue;
+        };
+        let index = *source_indices
+            .get(source)
+            .ok_or(UpdateError::InvalidEvidence)?;
+        let origin = &body.requirement.origin;
+        if let Some(previous) = owners.insert(origin, index) {
+            if previous != index {
+                return Err(UpdateError::InvalidEvidence);
+            }
+        } else {
+            additions.push((index, origin.clone()));
+        }
+    }
+    for (index, body) in additions {
+        evidence.sources[index].bodies.push(body);
+    }
     Ok(evidence)
 }
 
@@ -136,35 +151,54 @@ pub fn refresh(
     previous: &UpdateEvidence,
     cancel: &CancellationToken,
 ) -> Result<UpdateEvidence, UpdateError> {
-    refresh_borrowed(&modules.iter().collect::<Vec<_>>(), previous, cancel)
+    refresh_borrowed(
+        &modules.iter().collect::<Vec<_>>(),
+        previous.clone(),
+        cancel,
+    )
 }
 
 pub(super) fn refresh_borrowed(
     modules: &[&MirModule],
-    previous: &UpdateEvidence,
+    mut evidence: UpdateEvidence,
     cancel: &CancellationToken,
 ) -> Result<UpdateEvidence, UpdateError> {
-    let mut budget = Budget::new(Limits::default(), cancel)?;
-    admission::charge_evidence(previous, &mut budget)?;
-    let mut bodies = extract(modules, previous, cancel, &mut budget)?;
-    for (body, declared) in bodies.iter_mut().zip(&previous.bodies) {
-        budget.visit()?;
-        if !declared.same_contract(body) {
+    let context = Context::new(modules, cancel)?;
+    let mut declared = HashMap::new();
+    for body in mem::take(&mut evidence.bodies) {
+        cancel.check()?;
+        if declared
+            .insert(body.requirement.origin.clone(), body)
+            .is_some()
+        {
             return Err(UpdateError::InvalidEvidence);
         }
-        body.initializer_code.clone_from(&declared.initializer_code);
     }
-    let index = inventory::collect(modules, &bodies, cancel, &mut budget)?;
-    let evidence = UpdateEvidence {
-        reloadable: true,
-        source_manifest: previous.source_manifest.clone(),
-        sources: previous.sources.clone(),
-        bodies,
-        initializers: previous.initializers.clone(),
-        targets: index.targets.clone(),
-        selections: previous.selections.clone(),
-    };
-    admission::validate_inventory(&evidence, &index.borrowed(), &mut budget)?;
+    for module in modules {
+        for function in &module.functions {
+            cancel.check()?;
+            let previous = declared
+                .remove(&function.instance)
+                .ok_or_else(|| UpdateError::MissingBody(function.instance.clone()))?;
+            let mut body = canonical::extract(
+                &context,
+                module,
+                function,
+                previous.classification.clone(),
+                Some(&previous.requirement.calls),
+                true,
+            )?;
+            if !previous.same_contract(&body) {
+                return Err(UpdateError::InvalidEvidence);
+            }
+            body.initializer_code = previous.initializer_code;
+            evidence.bodies.push(body);
+        }
+    }
+    if !declared.is_empty() {
+        return Err(UpdateError::InvalidEvidence);
+    }
+    admit_generated(&context, &mut evidence)?;
     Ok(evidence)
 }
 
@@ -173,98 +207,102 @@ pub(crate) fn verify(
     evidence: &UpdateEvidence,
     cancel: &CancellationToken,
 ) -> Result<(), UpdateError> {
-    let mut budget = Budget::new(Limits::default(), cancel)?;
-    let index = inventory::collect(modules, &evidence.bodies, cancel, &mut budget)?;
-    admission::validate_inventory(evidence, &index.borrowed(), &mut budget)?;
-    let actual = extract(modules, evidence, cancel, &mut budget)?;
-    let sources = evidence
-        .sources
+    let context = Context::new(modules, cancel)?;
+    let index = inventory::collect(&context)?;
+    validate(&context, evidence, &index.borrowed())?;
+    let functions = modules
         .iter()
-        .map(|source| (&source.declaration, source))
-        .collect::<HashMap<_, _>>();
-    let extraction = Context::new(modules, cancel, &mut budget)?;
-    for body in &actual {
-        budget.visit()?;
-        let source = match &body.classification {
-            BodyClassification::Named(id) => Some(extraction.source(id)),
-            BodyClassification::StaticInitializer(id) => Some(id.clone()),
-            _ => None,
-        };
-        if let Some(id) = source {
-            let source = sources.get(&id).ok_or(UpdateError::InvalidEvidence)?;
-            if !source.bodies.contains(&body.requirement.origin) {
+        .flat_map(|module| module.functions.iter().map(move |f| (*module, f)));
+    for ((module, function), declared) in functions.zip(&evidence.bodies) {
+        cancel.check()?;
+        let actual = canonical::extract(
+            &context,
+            module,
+            function,
+            declared.classification.clone(),
+            Some(&declared.requirement.calls),
+            true,
+        )?;
+        admission::validate_executable_edges(declared, &actual, cancel)?;
+    }
+    Ok(())
+}
+
+fn admit_generated(
+    context: &Context<'_>,
+    evidence: &mut UpdateEvidence,
+) -> Result<(), UpdateError> {
+    let mut index = inventory::collect(context)?;
+    mem::swap(&mut index.targets, &mut evidence.targets);
+    let mut inventory = index.borrowed();
+    inventory.targets = &evidence.targets;
+    validate(context, evidence, &inventory)
+}
+
+fn validate(
+    context: &Context<'_>,
+    evidence: &UpdateEvidence,
+    inventory: &admission::Inventory<'_>,
+) -> Result<(), UpdateError> {
+    let owners = admission::validate_inventory(evidence, inventory, context.cancel)?;
+    for body in &evidence.bodies {
+        context.cancel.check()?;
+        if let Some(source) = source(context, body)
+            && owners.get(&body.requirement.origin).copied() != Some(source)
+        {
+            return Err(UpdateError::InvalidEvidence);
+        }
+        if body.belongs_to_initializer() && body.initializer_code.is_none() {
+            return Err(UpdateError::InvalidEvidence);
+        }
+    }
+    Ok(())
+}
+
+fn source<'a>(context: &'a Context<'_>, body: &'a BodyRecord) -> Option<&'a DefinitionId> {
+    match &body.classification {
+        BodyClassification::Named(id) => Some(context.source(id)),
+        BodyClassification::StaticInitializer(id) => Some(id),
+        _ => None,
+    }
+}
+
+/// First-use order is also the order of the serialized call directory.
+#[derive(Default)]
+struct CallDirectory(IndexSet<CallRequirement>);
+
+impl CallDirectory {
+    fn with_previous(
+        previous: &[CallRequirement],
+        cancel: &CancellationToken,
+    ) -> Result<Self, UpdateError> {
+        let mut directory = Self::default();
+        directory
+            .0
+            .try_reserve(previous.len())
+            .map_err(|_| UpdateError::LimitExceeded)?;
+        for requirement in previous {
+            cancel.check()?;
+            if !directory.0.insert(requirement.clone()) {
                 return Err(UpdateError::InvalidEvidence);
             }
         }
+        Ok(directory)
     }
-    for (declared, actual) in evidence.bodies.iter().zip(&actual) {
-        if declared.belongs_to_initializer() && declared.initializer_code.is_none() {
-            return Err(UpdateError::InvalidEvidence);
-        }
-        admission::validate_executable_edges(declared, actual, &mut budget)?;
-    }
-    // The canonical walk checks the operands of each surviving operation.
-    // Validate the retained applications against the candidate products at
-    // the end of lowering. No source predicates belong to MIR admission.
-    budget.check()
-}
 
-fn extract(
-    modules: &[&MirModule],
-    evidence: &UpdateEvidence,
-    cancel: &CancellationToken,
-    budget: &mut Budget<'_>,
-) -> Result<Vec<BodyRecord>, UpdateError> {
-    let mut declared = HashMap::new();
-    for body in &evidence.bodies {
-        budget.visit()?;
-        if declared.insert(&body.requirement.origin, body).is_some() {
-            return Err(UpdateError::InvalidEvidence);
+    fn insert(&mut self, requirement: CallRequirement) -> Result<u32, UpdateError> {
+        if let Some(index) = self.0.get_index_of(&requirement) {
+            return u32::try_from(index).map_err(|_| UpdateError::LimitExceeded);
         }
+        let index = u32::try_from(self.0.len()).map_err(|_| UpdateError::LimitExceeded)?;
+        self.0
+            .try_reserve(1)
+            .map_err(|_| UpdateError::LimitExceeded)?;
+        self.0.insert(requirement);
+        Ok(index)
     }
-    let extraction = Context::new(modules, cancel, budget)?;
-    let mut actual = Vec::new();
-    for module in modules {
-        for function in &module.functions {
-            budget.visit()?;
-            let previous = declared
-                .remove(&function.instance)
-                .ok_or_else(|| UpdateError::MissingBody(function.instance.clone()))?;
-            actual.push(canonical::extract(
-                &extraction,
-                module,
-                function,
-                previous.classification.clone(),
-                Some(previous),
-                budget,
-            )?);
-        }
-    }
-    if !declared.is_empty() {
-        return Err(UpdateError::InvalidEvidence);
-    }
-    // The certificate body order is canonical module/function order, not a lookup
-    // hint that could silently associate a recipe with a different executable.
-    Ok(actual)
-}
 
-/// Stable call indexes preserve references in the pre-optimization instruction list.
-fn call(
-    calls: &mut Vec<CallRequirement>,
-    required: CallRequirement,
-    budget: &mut Budget<'_>,
-) -> Result<CanonicalOperand, UpdateError> {
-    for (index, call) in calls.iter().enumerate() {
-        budget.visit()?;
-        if call == &required {
-            return Ok(CanonicalOperand::Call(index as u32));
-        }
+    fn into_calls(self) -> Vec<CallRequirement> {
+        self.0.into_iter().collect()
     }
-    budget.records(1)?;
-    if calls.len() >= MAX_NESTED {
-        return Err(UpdateError::LimitExceeded);
-    }
-    let index = calls.len();
-    calls.push(required);
-    Ok(CanonicalOperand::Call(index as u32))
 }

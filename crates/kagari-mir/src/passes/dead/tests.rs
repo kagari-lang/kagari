@@ -149,7 +149,7 @@ fn eliminate(module: MirModule) -> (VerifiedMirModule, usize) {
     let cancel = CancellationToken::default();
     let mut work = Work::checked(&cancel, false, 1000);
     let checked = verify_mir(module, &cancel).unwrap();
-    let removals = find(&checked, &mut work).unwrap();
+    let removals = find(&checked.functions, &mut work).unwrap();
     assert!(!removals.is_empty());
     let mut raw = checked.into_unverified();
     compaction::apply(&mut raw.functions, &removals, &mut work).unwrap();

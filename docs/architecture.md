@@ -76,7 +76,7 @@ respective changes land.
 
 ## Large project scalability
 
-**P2b-S target, implementation pending.** An ordinary program can grow by
+An ordinary program can grow by
 adding independent definitions. Its size alone should never exhaust a
 fixed allowance shared by all unrelated functions. Apply hard bounds to
 the field or operation that requires them. Check actual representation,
@@ -85,10 +85,10 @@ Keep the same rules for direct compilation, independent bytecode, linked
 packages, applications and live additions.
 
 For example, 50,000 functions averaging 40 Compact words occupy 2,000,000
-words. The [current F7 rule](spec/bytecode/encoding.md#limits-and-invalidation)
-rejects this graph even if each function fits and its call targets are
-representable. The target accepts it when all execution, resource and
-binding checks pass. Verify each body and release its scratch. Retain
+words. [F7](spec/bytecode/encoding.md#limits-and-invalidation) imposes
+no graph-wide word quota. Each function and its call targets must fit
+their representations and pass execution, resource and binding checks.
+Verify each body and release its scratch. Retain
 only the facts required by later consumers. Changing the package split
 must preserve the outcome for the same resolved graph and Host policy.
 
@@ -99,10 +99,24 @@ must preserve the outcome for the same resolved graph and Host policy.
 | Codec and linker | Validate lengths against framing, remaining input and representable destinations. Bound decompression and reference expansion before materialization. Share definitions across packages. |
 | Runtime and backends | Check actual slot and operand ranges before narrowing. Keep actor and Native protections. Isolate optional compilation failure to its affected work. Reuse stable slots for replacements. |
 
+**Reusing validation results.** Identify the failure a check prevents,
+which owner already established the fact and what could have invalidated
+it. Reuse the result while the input, authority and relevant state remain
+unchanged. Recheck only the facts affected by a transformation, an
+independent input or a change to shared state.
+
+For example, an instruction's position stays fixed while the verifier
+checks control flow and debug ranges. Both consumers can share the
+position map while enforcing their own rules. By contrast, two valid
+updates can start from the same installation. Once one commits, the
+other must fail the [base comparison](../crates/kagari-runtime/src/vm/publication.rs)
+under the publication lock. Repeating bytecode verification could never
+detect that change.
+
 The [P2b-S scale plan](native-execution-architecture-design.md#large-project-acceptance)
-owns removal of artificial totals and cross-layer validation. Existing
-limits remain in effect until the specified cutover. Scale measurements
-are acceptance evidence, never runtime quotas.
+owns cross-layer validation. Its [audit](native-execution-architecture-design.md#p2b-s-post-implementation-audit)
+tracks remaining cases where a single body exhausts a local allowance.
+Scale measurements are acceptance evidence, never runtime quotas.
 
 ## Compact verification boundary
 
@@ -778,21 +792,19 @@ may require another candidate; it resumes the same lowering state rather than
 regenerating bodies. Uncovered non-progressing demands fail. State is discarded
 on completion, cancellation or error, and incomplete candidates cannot publish.
 
-**Current compiler.** Compilation uses persistent module-local
-admission/instruction charges and emitted-product debits against deterministic
-module-prefix allowances. Earlier module growth rechecks later allowances. Closed
-generated bridge tables retain their post-module output debit and do not introduce
-new module-local layout roots; explicit layout demands still do. Type traversal
-and proof work retain their separate scopes. The current complete successor
-also uses a dedicated update budget.
-No output is charged again for a duplicate request or candidate copy.
+**Current compiler.** The scheduler deduplicates concrete requests in
+discovery order. Recursive descendants share a growth guard for the
+active declaration. Independent roots have separate scopes. Earlier
+modules consume no allowance from later modules. Closed generated
+bridge tables introduce no new module-local layout roots. Explicit
+layout demands still do.
 
-**P2b-S target.** [Large project scalability](#large-project-scalability)
-removes the fixed program totals and prefix debits. Keep deterministic
-ordering and the distinction between generated bridges and explicit
-layout demands. Eliminate evidence ceilings that would reimpose those
-totals. The [incremental cutover](#incremental-hot-reload-target) retires
-the remaining whole-successor machinery.
+Compilation still builds a complete successor. Its
+[MIR evidence](spec/module-activation.md#retained-demand-coverage-and-bounds)
+has no aggregate update budget. Local operand bounds still apply during
+canonical extraction and admission. The
+[incremental cutover](#incremental-hot-reload-target) retires the
+remaining whole-successor machinery.
 
 This follows the operation-owned root/use graph and visited-state principles of
 [Rust 1.90's mono collector](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_monomorphize/src/collector.rs),
@@ -1827,13 +1839,10 @@ actors and their provider leases.
 
 ### User-facing resource settings
 
-**Target SDK.** Ordinary users can run with defaults or set just two
+Ordinary users can run with defaults or set just two
 per-actor limits on `RuntimeLimits`. Both fields are `usize` byte counts.
-The [current SDK](spec/embedding-api.md#synchronous-callbacks-and-typed-calls)
-still spells the stack field `bytes` until the
-[planned rename](native-execution-architecture-design.md#runtime-limits-api-migration).
 
-| Target field | Default | Scope |
+| Field | Default | Scope |
 | --- | --- | --- |
 | `max_stack_bytes` | 8 MiB | Committed VM execution storage, including frame records, value banks, code leases and cleanup records. Synchronous reentry shares it. |
 | `max_heap_bytes` | `usize::MAX` | Live GC-managed storage, including checked backing growth. The default imposes no additional heap quota. |
@@ -1903,9 +1912,9 @@ not the shared physical file. A loose file under a root uses its exports; an
 `untitled:` or other rootless file uses only the bundled foundation.
 
 Ordinary edits use the committed disk observations and the current overlays.
-The package loader records the ordered module declarations that drove its search
-and the remaining byte capacity. A worker inspects edited sources in their
-existing roots. If declarations and bounds still admit the same graph, Main
+The package loader records the ordered module declarations that drove its search.
+A worker inspects edited sources in their existing roots. If declarations and
+the physical document bound still admit the same graph, Main
 replaces the edited text in affected projections using their existing bindings
 and package scopes. A malformed leaf can keep its bindings. Recovery in an
 ancestor that used to declare children requires renewed discovery. Opening,
@@ -1915,7 +1924,10 @@ until one of these refreshes observes it. Accepted observations also invalidate
 other roots that consume the changed shared base.
 
 The semantic coordinator initializes and mutates Sema databases and returns
-immutable views. Each live context keeps its database across input revisions.
+immutable views. Body checking uses the imported declarations recorded for
+authored paths and direct bindings by HIR. Checked type surfaces are shared
+within a view. Portable type identities still need an accessibility check at
+their point of use. Each live context keeps its database across input revisions.
 Removing a context releases its handle and cancels the outstanding build;
 an in-flight job releases its own handle when it stops.
 Each physical source allocation reuses live projected bindings by logical module

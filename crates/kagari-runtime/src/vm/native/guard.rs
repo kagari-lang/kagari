@@ -121,7 +121,7 @@ impl Execution<'_> {
             GuardOperation::Exclusive if previous == 0 => u64::MAX,
             _ => return Err(conflict()),
         };
-        self.scratch.reserve_guard(self.limits.bytes)?;
+        self.scratch.reserve_guard(self.limits.max_stack_bytes)?;
         let root = self.heap.scoped_reserve(1)?;
         // SAFETY: the outgoing bank still roots the receiver. Publish the new
         // root before the state change; no fallible growth follows the write.

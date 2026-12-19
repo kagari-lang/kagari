@@ -25,7 +25,7 @@ use thiserror::Error;
 
 pub const MAGIC: [u8; 4] = *b"KBC2";
 pub const ISA_VERSION: u16 = 2;
-pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
+const COUNT: usize = u32::MAX as usize;
 
 const WRAPPING: u32 = 1 << 31;
 const SHORT: usize = u16::MAX as usize;
@@ -51,26 +51,19 @@ pub enum CompactCodecError {
 /// Encode one editable standalone package without verification. Project
 /// closures with companions use the artifact package API.
 pub fn encode(program: &CompactProgram, cancel: &CancellationToken) -> Result<Vec<u8>, Error> {
-    let files = archive::encode(program, Delivery::Package, archive::installed(), 0, cancel)?;
+    let mut files = archive::encode(program, Delivery::Package, archive::installed(), cancel)?;
     require(
         files.len() == 1,
         "standalone encoding requires a single delivery",
     )?;
-    framing::encode(&files[0].bytes, None, cancel)
+    framing::encode(files.remove(0).bytes, None, cancel)
 }
 
 /// Decode the editable graph of a complete file. Text is exposed only by
 /// the verified artifact API.
 pub fn decode(bytes: &[u8], cancel: &CancellationToken) -> Result<CompactProgram, Error> {
-    let (delivery, source) = framing::decode(bytes)?;
-    Ok(archive::decode(
-        delivery,
-        &[],
-        archive::installed(),
-        source.map_or(0, <[u8]>::len),
-        cancel,
-    )?
-    .program)
+    let (delivery, _) = framing::decode(bytes)?;
+    Ok(archive::decode(delivery, &[], archive::installed(), cancel)?.program)
 }
 
 pub(crate) fn fingerprint(

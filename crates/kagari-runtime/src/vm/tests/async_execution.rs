@@ -703,7 +703,7 @@ fn insufficient_resume_capacity_cannot_publish_the_await_result_or_replay_effect
     let task = vm.start_task(&future).unwrap();
     assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     let limits = vm.limits;
-    vm.limits.bytes = 1;
+    vm.limits.max_stack_bytes = 1;
     assert!(complete.complete(Value::Scalar(99)).unwrap());
     assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     let outcome = task.outcome().unwrap();

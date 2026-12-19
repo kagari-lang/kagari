@@ -235,7 +235,7 @@ fn host_policy_records_round_trip_without_second_signatures() {
     let codec = DefaultOptions::new().with_fixint_encoding();
     let type_bytes = codec.serialize(&type_record).unwrap();
     let type_record: TypeDeclarationRecord = codec.deserialize(&type_bytes).unwrap();
-    let decoding = encoding.table.decode().unwrap();
+    let decoding = encoding.table.decode(&Default::default()).unwrap();
     assert_eq!(&type_record.decode(&decoding, &cancel).unwrap(), schema);
 
     let mut bytes = codec.serialize(&native_record).unwrap();

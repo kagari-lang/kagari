@@ -260,14 +260,6 @@ fn type_export_bounds_and_cancellation() {
         );
     }
 
-    let mut exports = graph(&root, TypeExport::OpenAlias { arity: 1 });
-    exports.namespaces.get_mut(&root).unwrap().types = (0..MAX_EXPORT_RECORDS)
-        .map(|index| (format!("T{index}"), TypeExport::OpenAlias { arity: 1 }))
-        .collect();
-    assert!(matches!(
-        exports.validate(&root, &Default::default(), |_, _| true, |_| true),
-        Err(DefinitionReferenceError::LimitExceeded)
-    ));
     let exports = graph(&root, TypeExport::Closed(Ty::builtin(BuiltinType::I32)));
     let cancel = CancellationToken::default();
     cancel.cancel();

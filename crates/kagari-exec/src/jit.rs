@@ -18,7 +18,6 @@ use crate::{
         native::NativeCodeOwner,
         representation::{SlotType, ValueType},
     },
-    decode_limits::MAX_INSTRUCTIONS,
     heap::ArrayKind,
     ids::FunctionRef,
     layout::{
@@ -1243,11 +1242,13 @@ pub enum JitTrap {
 
 impl JitTrap {
     const PC_BITS: u32 = 24;
-    const PC_MASK: u32 = (1 << Self::PC_BITS) - 1;
+    /// Exclusive bound of the native status word-PC lane.
+    pub const PC_LIMIT: usize = 1 << Self::PC_BITS;
+    const PC_MASK: u32 = Self::PC_LIMIT as u32 - 1;
     const SIGN: u32 = 1 << 31;
 
     pub fn status(self, pc: usize) -> Option<i32> {
-        if pc >= MAX_INSTRUCTIONS {
+        if pc >= Self::PC_LIMIT {
             return None;
         }
         Some((Self::SIGN | ((self as u32) << Self::PC_BITS) | pc as u32) as i32)
@@ -1271,11 +1272,9 @@ impl JitTrap {
             _ => return None,
         };
         let pc = (raw & Self::PC_MASK) as usize;
-        (pc < MAX_INSTRUCTIONS).then_some((trap, pc))
+        Some((trap, pc))
     }
 }
-
-const _: () = assert!(MAX_INSTRUCTIONS <= 1 << JitTrap::PC_BITS);
 
 /// Origin of a native trap in an unframed child or expanded region.
 /// Status carries the innermost faulting word. Pair that body's image-local
@@ -1291,8 +1290,8 @@ impl JitTrapOrigin {
     /// unframed child passes an expanded fault to its physical caller.
     pub const CALLER_MASK: u64 = u32::MAX as u64;
 
-    /// Reserve zero for a trap in the materialized frame. Verified word
-    /// starts are below MAX_INSTRUCTIONS, so both indices can start at zero.
+    /// Reserve zero for a trap in the materialized frame. The biased caller
+    /// word and the body index each occupy one u32 lane.
     pub fn encode(body: usize, caller_pc: usize) -> Option<u64> {
         let body = u32::try_from(body).ok()?;
         let pc = u32::try_from(caller_pc).ok()?.checked_add(1)?;

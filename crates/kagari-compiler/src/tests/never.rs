@@ -59,7 +59,6 @@ fn specialized_never_operand_does_not_admit_later_calls_or_layouts() {
     ));
     let options = MirLoweringOptions {
         // Only `collect<!>` fits; its callback's result is symbolic before specialization.
-        max_generic_instances: 1,
         ..Default::default()
     };
     let program =

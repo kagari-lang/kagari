@@ -1,11 +1,11 @@
-//! Resolve references in read order. Forward layout references are materialized
-//! only after the owner definitions have been collected for all modules.
+//! Decode type references in read order. The executable catalog resolves
+//! aggregate operands after collecting their owner definitions.
 
 mod sections;
 
 use super::{
-    Error, SHORT, check_cancel,
-    io::{Budget, Input},
+    COUNT, Error, SHORT, check_cancel,
+    io::{Input, reserve},
     names,
     relocation::Relocation,
     require,
@@ -21,14 +21,10 @@ use crate::{
     },
     word::{CompactOp, MAX_INTERFACE_CONTRACT},
 };
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity},
-};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_exec::{
     abi::representation::SlotType,
     declarations::reference::ReferenceAccess,
-    decode_limits::MAX_TABLE_RECORDS,
     exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
@@ -41,10 +37,10 @@ use kagari_types::{
     variant::VariantShape,
     visibility::Visibility,
 };
-use std::collections::HashMap;
+use std::sync::Arc;
 
 pub(super) struct Tables {
-    pub(super) strings: Vec<String>,
+    pub(super) strings: Vec<Arc<str>>,
     pub(super) modules: Vec<ModuleIdentity>,
     pub(super) types: Vec<Ty>,
     pub(super) functions: usize,
@@ -54,11 +50,6 @@ pub(super) struct Reader<'a, 'c, 't> {
     pub(super) input: Input<'a, 'c>,
     tables: &'t Tables,
     map: Relocation<'t>,
-}
-
-pub(super) struct ModuleOperands {
-    structures: Vec<Ty>,
-    enumerations: Vec<Ty>,
 }
 
 impl<'a, 'c, 't> Reader<'a, 'c, 't> {
@@ -77,26 +68,31 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
         mut f: impl FnMut(&mut Self) -> Result<T, Error>,
     ) -> Result<Vec<T>, Error> {
         let n = self.input.count(max)?;
-        self.input.budget.owned(n.saturating_mul(size_of::<T>()))?;
-        let mut result = Vec::with_capacity(n.min(4096));
+        let mut result = Vec::new();
+        reserve(&mut result, n.min(4096))?;
         for i in 0..n {
             if i % 256 == 0 {
                 check_cancel(self.input.cancel)?;
             }
-            result.push(f(self)?);
+            let item = f(self)?;
+            reserve(&mut result, 1)?;
+            result.push(item);
         }
         Ok(result)
     }
 
     fn text(&mut self) -> Result<String, Error> {
+        let name = self.string()?;
+        self.input.budget.owned(name.len())?;
+        Ok(name.to_string())
+    }
+
+    fn string(&mut self) -> Result<&'t Arc<str>, Error> {
         let id = self.map.string(self.input.u()?)?;
-        let name = self
-            .tables
+        self.tables
             .strings
             .get(id as usize)
-            .ok_or(Error::Invalid("string index"))?;
-        self.input.budget.owned(name.len())?;
-        Ok(name.clone())
+            .ok_or(Error::Invalid("string index"))
     }
 
     fn m(&mut self) -> Result<ModuleRef, Error> {
@@ -166,7 +162,7 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
         Ok(Key {
             owner: self.tables.modules[owner.index()].clone(),
             symbol,
-            arguments: self.list(MAX_TABLE_RECORDS, Self::ty)?,
+            arguments: self.list(COUNT, Self::ty)?,
         })
     }
 
@@ -216,7 +212,7 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
             BuiltinType::Char => ConstantOperand::Char(
                 char::from_u32(self.input.w()?).ok_or(Error::Invalid("invalid Char"))?,
             ),
-            BuiltinType::String => ConstantOperand::Str(self.text()?),
+            BuiltinType::String => ConstantOperand::Str(self.string()?.clone()),
             BuiltinType::Never => return Err(Error::Invalid("Never constant")),
         };
         Ok(TypedConstant { ty, value })
@@ -251,8 +247,10 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
         let scalars = self.list(SHORT, Self::slot)?;
         let max_out_refs = self.input.short()?;
         let max_out_scalars = self.input.short()?;
+        let count = self.input.word_count()?;
         let mut words = Vec::new();
-        for i in 0..self.input.word_count()? {
+        reserve(&mut words, count)?;
+        for i in 0..count {
             if i % 256 == 0 {
                 check_cancel(self.input.cancel)?;
             }
@@ -261,7 +259,7 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
         self.map.words(&mut words, self.input.cancel)?;
         let switches = self.list(SHORT, |reader| {
             Ok(SwitchTable {
-                cases: reader.list(MAX_TABLE_RECORDS, |r| {
+                cases: reader.list(COUNT, |r| {
                     Ok(SwitchCase {
                         choice: r.constant()?,
                         offset: r.input.w()? as i32,
@@ -297,13 +295,11 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
         mut self,
         identity: ModuleIdentity,
         dependencies: Vec<ModuleRef>,
-    ) -> Result<(CompactModule, ModuleOperands), Error> {
+    ) -> Result<CompactModule, Error> {
         require(self.input.b()? == 0, "expected module record")?;
-        let constants = self.list(MAX_TABLE_RECORDS, Self::constant)?;
-        let operands = ModuleOperands {
-            structures: self.list(SHORT, Self::ty)?,
-            enumerations: self.list(SHORT, Self::ty)?,
-        };
+        let constants = self.list(COUNT, Self::constant)?;
+        let structures = self.list(SHORT, Self::ty)?;
+        let enumerations = self.list(SHORT, Self::ty)?;
         let statics = self.list(SHORT, Self::cell)?;
         let vtables = self.list(SHORT, |r| {
             if r.input.flag()? {
@@ -313,8 +309,8 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
                     access: r.access()?,
                     receiver: r.ty()?,
                     view: r.interface()?,
-                    targets: r.list(MAX_TABLE_RECORDS, Self::target)?,
-                    parents: r.list(MAX_TABLE_RECORDS, Self::row)?,
+                    targets: r.list(COUNT, Self::target)?,
+                    parents: r.list(COUNT, Self::row)?,
                 }))
             }
         })?;
@@ -327,7 +323,7 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
                 2 => Some(ReferenceAccess::Mutable),
                 _ => return Err(Error::Invalid("Native receiver loan")),
             };
-            let callbacks = r.list(MAX_TABLE_RECORDS, Self::target)?;
+            let callbacks = r.list(COUNT, Self::target)?;
             let result_adapter = r.input.flag()?.then(|| r.row()).transpose()?;
             Ok(Native {
                 instance,
@@ -343,7 +339,7 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
             let TyKind::Host(_) = owner.kind() else {
                 return Err(Error::Invalid("Host field owner"));
             };
-            let binding = r.text()?;
+            let binding = r.string()?.clone();
             let ty = r.ty()?;
             let rights = r.input.b()?;
             require((1..=3).contains(&rights), "Host field rights")?;
@@ -355,14 +351,14 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
                 write: rights & 2 != 0,
             })
         })?;
-        let exports = self.list(MAX_TABLE_RECORDS, Self::export)?;
-        let layouts = self.list(MAX_TABLE_RECORDS, Self::layout)?;
-        let interfaces = self.list(MAX_TABLE_RECORDS, |r| {
+        let exports = self.list(COUNT, Self::export)?;
+        let layouts = self.list(COUNT, Self::layout)?;
+        let interfaces = self.list(COUNT, |r| {
             Ok(View {
                 interface: r.interface()?,
                 access: r.access()?,
-                parents: r.list(MAX_TABLE_RECORDS, Self::interface)?,
-                methods: r.list(MAX_TABLE_RECORDS, |r| {
+                parents: r.list(COUNT, Self::interface)?,
+                methods: r.list(COUNT, |r| {
                     Ok(Method {
                         symbol: r.text()?,
                         signature: r.signature()?,
@@ -371,24 +367,21 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
             })
         })?;
         self.finish()?;
-        Ok((
-            CompactModule {
-                realization_of: None,
-                identity,
-                dependencies,
-                layouts,
-                interfaces,
-                exports,
-                structures: vec![],
-                enumerations: vec![],
-                constants,
-                statics,
-                vtables,
-                native_imports,
-                host_fields,
-            },
-            operands,
-        ))
+        Ok(CompactModule {
+            realization_of: None,
+            identity,
+            dependencies,
+            layouts,
+            interfaces,
+            exports,
+            structures,
+            enumerations,
+            constants,
+            statics,
+            vtables,
+            native_imports,
+            host_fields,
+        })
     }
 
     fn cell(&mut self) -> Result<Static, Error> {
@@ -410,7 +403,7 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
         let permitted = self
             .input
             .flag()?
-            .then(|| self.list(MAX_TABLE_RECORDS, Self::f))
+            .then(|| self.list(COUNT, Self::f))
             .transpose()?;
         Ok(Static {
             contract,
@@ -427,14 +420,14 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
             1 => ExportTarget::Function(self.f()?),
             2 => ExportTarget::Type {
                 ty: self.ty()?,
-                inputs: self.list(MAX_TABLE_RECORDS, Self::ty)?,
+                inputs: self.list(COUNT, Self::ty)?,
             },
             3 => ExportTarget::Static(self.row()?),
             4 => ExportTarget::Native(self.row()?),
             5 => ExportTarget::Constant(self.row()?),
             6 => ExportTarget::Member {
                 receiver: self.ty()?,
-                arguments: self.list(MAX_TABLE_RECORDS, Self::ty)?,
+                arguments: self.list(COUNT, Self::ty)?,
                 has_receiver: self.input.flag()?,
                 target: self.target()?,
             },
@@ -470,7 +463,7 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
                     let declaration =
                         names::child(&item.declaration, DefinitionKind::Variant, &r.text()?)?;
                     let tag = r.input.b()?;
-                    let payload = r.list(MAX_TABLE_RECORDS, Self::ty)?;
+                    let payload = r.list(COUNT, Self::ty)?;
                     let shape = match tag {
                         0 if payload.is_empty() => VariantShape::Positional,
                         1 => VariantShape::Positional,
@@ -512,70 +505,4 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
         };
         Ok(Layout { access, shape })
     }
-}
-
-/// Only owner definitions are serialized. The execution operand vectors
-/// borrow their logical shape from those definitions after forward resolution.
-pub(super) fn resolve_layouts(
-    modules: &mut [CompactModule],
-    operands: Vec<ModuleOperands>,
-    budget: &Budget,
-    cancel: &CancellationToken,
-) -> Result<(), Error> {
-    let mut layouts = HashMap::new();
-    for module in modules.iter() {
-        for item in &module.layouts {
-            check_cancel(cancel)?;
-            let bytes = match &item.shape {
-                Shape::Structure(def) => {
-                    def.fields
-                        .iter()
-                        .map(|f| f.name.len() + size_of::<StructFieldLayout>())
-                        .sum::<usize>()
-                        + def.arguments.len() * size_of::<Ty>()
-                }
-                Shape::Enumeration { layout, .. } => {
-                    layout
-                        .variants
-                        .iter()
-                        .map(|v| v.payload.len() * 40 + size_of::<EnumVariantLayout>())
-                        .sum::<usize>()
-                        + layout.arguments.len() * size_of::<Ty>()
-                }
-                Shape::Service { .. } => continue,
-            };
-            require(
-                layouts.insert(item.ty(), (&item.shape, bytes)).is_none(),
-                "duplicate layout definition",
-            )?;
-        }
-    }
-    let mut resolved = Vec::new();
-    for pending in operands {
-        let mut structs = Vec::new();
-        for ty in pending.structures {
-            check_cancel(cancel)?;
-            let Some((Shape::Structure(item), bytes)) = layouts.get(&ty) else {
-                return Err(Error::Invalid("unknown struct operand layout"));
-            };
-            budget.owned(*bytes)?;
-            structs.push(item.clone());
-        }
-        let mut enums = Vec::new();
-        for ty in pending.enumerations {
-            check_cancel(cancel)?;
-            let Some((Shape::Enumeration { layout, .. }, bytes)) = layouts.get(&ty) else {
-                return Err(Error::Invalid("unknown enum operand layout"));
-            };
-            budget.owned(*bytes)?;
-            enums.push(layout.clone());
-        }
-        resolved.push((structs, enums));
-    }
-    drop(layouts);
-    for (module, (structs, enums)) in modules.iter_mut().zip(resolved) {
-        module.structures = structs;
-        module.enumerations = enums;
-    }
-    Ok(())
 }

@@ -8,7 +8,7 @@ use kagari_base::{
 use kagari_exec::{
     declarations::callable::CallableImplementation,
     exec_types::{ConcreteFunctionIdentity, PublicItem, named::NamedContract, trait_contract},
-    updates::limits::{Budget, UpdateError},
+    updates::UpdateError,
 };
 use kagari_types::ty::{Ty, TyKind};
 use std::collections::{HashMap, HashSet};
@@ -34,7 +34,6 @@ impl<'a> Context<'a> {
     pub fn new(
         modules: &'a [&'a MirModule],
         cancel: &'a CancellationToken,
-        budget: &mut Budget<'_>,
     ) -> Result<Self, UpdateError> {
         let mut value = Self {
             modules,
@@ -47,26 +46,26 @@ impl<'a> Context<'a> {
             creations: HashMap::new(),
         };
         for module in modules {
-            budget.visit()?;
+            cancel.check()?;
             for record in &module.abi.named_declarations {
-                budget.visit()?;
+                cancel.check()?;
                 if matches!(record.contract, NamedContract::Function(_)) {
                     value.named.insert(record.declaration.clone());
                 }
             }
 
             for function in &module.functions {
-                budget.visit()?;
+                cancel.check()?;
                 if !value.bodies.insert(function.instance.clone()) {
                     return Err(UpdateError::InvalidEvidence);
                 }
             }
         }
-        value.index_table_methods(budget)?;
+        value.index_table_methods()?;
         for module in modules {
             for owner in &module.functions {
                 for instruction in owner.blocks.iter().flat_map(|block| &block.instructions) {
-                    budget.visit()?;
+                    cancel.check()?;
                     let (target, values, future) = match instruction {
                         Instruction::MakeClosure {
                             function, captures, ..
@@ -82,11 +81,10 @@ impl<'a> Context<'a> {
                         .functions
                         .get(target.index())
                         .ok_or(UpdateError::InvalidEvidence)?;
-                    budget.records(values.len() + 1)?;
                     let captures = values
                         .iter()
                         .map(|value| {
-                            budget.visit()?;
+                            cancel.check()?;
                             let ty = owner
                                 .semantic
                                 .registers
@@ -113,15 +111,21 @@ impl<'a> Context<'a> {
         Ok(value)
     }
 
-    fn index_table_methods(&mut self, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
+    fn index_table_methods(&mut self) -> Result<(), UpdateError> {
+        let cancel = self.cancel;
+        let owners = self
+            .modules
+            .iter()
+            .map(|module| (&module.identity, *module))
+            .collect::<HashMap<_, _>>();
         for module in self.modules {
             let mut local_bodies = HashSet::new();
             for function in &module.functions {
-                budget.visit()?;
+                cancel.check()?;
                 local_bodies.insert(&function.instance);
             }
             for item in &module.abi.public_items {
-                budget.visit()?;
+                cancel.check()?;
                 let PublicItem::InterfaceTable(table) = item else {
                     continue;
                 };
@@ -130,7 +134,7 @@ impl<'a> Context<'a> {
                     return Err(UpdateError::InvalidEvidence);
                 };
                 for method in &table.methods {
-                    budget.visit()?;
+                    cancel.check()?;
                     if method.implementation != CallableImplementation::Script {
                         continue;
                     }
@@ -158,23 +162,20 @@ impl<'a> Context<'a> {
                     if self.named.contains(&declaration) {
                         continue;
                     }
-                    let mut contract = None;
-                    for owner in self.modules {
-                        budget.visit()?;
-                        if let Some(found) = trait_contract(
-                            &owner.identity,
-                            &owner.abi.public_items,
-                            &owner.abi.trait_contracts,
-                            &interface.declaration,
-                        ) {
-                            contract = Some(found);
-                            break;
-                        }
-                    }
-                    let contract = contract.ok_or(UpdateError::InvalidEvidence)?;
+                    let contract = owners
+                        .get(interface.declaration.module())
+                        .and_then(|owner| {
+                            trait_contract(
+                                &owner.identity,
+                                &owner.abi.public_items,
+                                &owner.abi.trait_contracts,
+                                &interface.declaration,
+                            )
+                        })
+                        .ok_or(UpdateError::InvalidEvidence)?;
                     let mut has_default = false;
                     for required in &contract.methods {
-                        budget.visit()?;
+                        cancel.check()?;
                         if required.signature.name == method.signature.name {
                             has_default = required.implementation == CallableImplementation::Script;
                             break;
@@ -197,11 +198,8 @@ impl<'a> Context<'a> {
         Ok(())
     }
 
-    pub fn source(&self, declaration: &DefinitionId) -> DefinitionId {
-        self.default_sources
-            .get(declaration)
-            .unwrap_or(declaration)
-            .clone()
+    pub fn source<'b>(&'b self, declaration: &'b DefinitionId) -> &'b DefinitionId {
+        self.default_sources.get(declaration).unwrap_or(declaration)
     }
 
     pub fn is_named(&self, body: &ConcreteFunctionIdentity) -> bool {

@@ -17,7 +17,7 @@ use kagari_types::{
 };
 
 #[test]
-fn closed_construction_inventory_collects_evidence_and_preserves_limits() {
+fn closed_construction_inventory_deduplicates_and_preserves_order_and_cancellation() {
     let root = DefinitionId::root(ModuleIdentity::single_file("construction.kgr")).unwrap();
     let entry = root.child(DefinitionKind::Function, "main", 0).unwrap();
     let implementation = root.child(DefinitionKind::Impl, "MarkerForBox", 0).unwrap();
@@ -77,27 +77,24 @@ fn closed_construction_inventory_collects_evidence_and_preserves_limits() {
             ],
         },
     ];
+    let expected = [
+        InterfaceTableApplication {
+            key: direct.into(),
+            arguments: vec![scalar.clone()],
+        },
+        InterfaceTableApplication {
+            key: implementation.into(),
+            arguments: vec![scalar],
+        },
+    ];
     assert_eq!(
-        closed_constructions(&bodies, &[], 16, &Default::default()).unwrap(),
-        [
-            InterfaceTableApplication {
-                key: direct.into(),
-                arguments: vec![scalar.clone()],
-            },
-            InterfaceTableApplication {
-                key: implementation.into(),
-                arguments: vec![scalar],
-            },
-        ]
-    );
-    assert_eq!(
-        closed_constructions(&bodies, &[], 1, &Default::default()),
-        Err(TypeTransformError::LimitExceeded)
+        closed_constructions(&bodies, &[], &Default::default()).unwrap(),
+        expected
     );
     let cancel = CancellationToken::default();
     cancel.cancel();
     assert_eq!(
-        closed_constructions(&bodies, &[], 16, &cancel),
+        closed_constructions(&bodies, &[], &cancel),
         Err(TypeTransformError::Cancelled)
     );
 
@@ -106,10 +103,10 @@ fn closed_construction_inventory_collects_evidence_and_preserves_limits() {
     repeated.push(ConstructionBody {
         identity: repeated[1].identity.clone(),
         parameters: vec![],
-        steps: vec![],
+        steps: vec![ConstructionStep::Interface(expected[0].clone())],
     });
     assert_eq!(
-        closed_constructions(&repeated, &[], 2, &Default::default()),
-        Err(TypeTransformError::LimitExceeded)
+        closed_constructions(&repeated, &[], &Default::default()).unwrap(),
+        expected
     );
 }

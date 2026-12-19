@@ -1,12 +1,9 @@
 //! The admission walker either reports a missing product or batches it for the planner.
 use crate::{
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
-    updates::{
-        CallRequirement, DemandRequests, NativeWitness,
-        accounting::{account_call, account_construction_request},
-        limits::{Budget, UpdateError},
-    },
+    updates::{DemandRequests, NativeWitness, UpdateError},
 };
+use kagari_base::cancellation::CancellationToken;
 use kagari_types::ty::Ty;
 use std::collections::HashSet;
 
@@ -17,20 +14,6 @@ pub(super) enum Request {
     NativeWitness(Box<NativeWitness>),
     Construction(InterfaceTableApplication),
     Layout(Ty),
-}
-
-impl Request {
-    fn account(&self, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
-        let call = match self {
-            Self::Construction(application) => {
-                return account_construction_request(application, budget);
-            }
-            Self::Function(id) | Self::NativeApplication(id) => CallRequirement::Direct(id.clone()),
-            Self::NativeWitness(witness) => CallRequirement::Native(witness.clone()),
-            Self::Layout(ty) => CallRequirement::Layout(ty.clone()),
-        };
-        account_call(&call, budget)
-    }
 }
 
 pub(super) struct Requests {
@@ -55,9 +38,9 @@ impl Requests {
     pub(super) fn missing(
         &mut self,
         request: Request,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), UpdateError> {
-        budget.visit()?;
+        cancel.check()?;
         if !self.collect {
             return Err(match request {
                 Request::Function(id) => UpdateError::MissingTarget(id),
@@ -68,16 +51,9 @@ impl Requests {
                 _ => UpdateError::MissingCoverage,
             });
         }
-        if self.seen.contains(&request) {
+        if !self.seen.insert(request.clone()) {
             return Ok(());
         }
-        request.account(budget)?;
-        match &request {
-            Request::Function(id) | Request::NativeApplication(id) => budget.application(id)?,
-            Request::NativeWitness(witness) => budget.application(&witness.import.instance)?,
-            _ => {}
-        }
-        self.seen.insert(request.clone());
         match request {
             Request::Function(value) | Request::NativeApplication(value) => {
                 self.result.functions.push(value)

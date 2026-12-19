@@ -122,13 +122,10 @@ pub(super) fn prepare(
     cancel: &CancellationToken,
 ) -> Result<HashMap<FunctionRef, Box<Frame>>, Cancelled> {
     let mut single = HashSet::new();
-    for (module, plans) in product.program.modules.iter().zip(&product.layouts) {
+    for (ty, &storage) in &product.enum_storage {
         cancel.check()?;
-        for (layout, plan) in module.enumerations.iter().zip(&plans.enums) {
-            cancel.check()?;
-            if plan.storage != EnumStorage::Boxed {
-                single.insert(layout.application());
-            }
+        if storage != EnumStorage::Boxed {
+            single.insert(ty.clone());
         }
     }
     let types = Layouts::derive(&product.applications, &single, cancel)?;

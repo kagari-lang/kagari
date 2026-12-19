@@ -6,20 +6,16 @@ use super::{
 use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    artifact::{ArtifactKind, CompactArtifact},
+    artifact::{ArtifactKind, CompactArtifact, MAX_ENVELOPE_BYTES},
     native::bundle,
-    wire::MAX_FILE_BYTES,
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{JitEntry, JitEntryFn, JitImage},
-    native_bundle::{
-        BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES, UpdateMode,
-        symbol,
-    },
+    native_bundle::{BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, UpdateMode, symbol},
 };
 use kagari_runtime::compact::{AotAdmissionError, Engine, Program};
-use std::{path::Path, sync::Arc};
+use std::{fs::File, path::Path, sync::Arc};
 
 /// The complete verified artifact and its optional per-body native implementation.
 /// Loading does not install providers or publish a program.
@@ -141,7 +137,7 @@ struct Deployment {
 
 fn verify_deployment(directory: &Path, cancel: &CancellationToken) -> Result<Deployment, AotError> {
     let decoded = bundle::decode_manifest(
-        &read_bounded(&directory.join(MANIFEST_FILE), MAX_MANIFEST_BYTES)?,
+        &read_bounded(&directory.join(MANIFEST_FILE), isize::MAX as u64, cancel)?,
         BUILD_CONTRACT,
     )
     .map_err(|error| AotError(error.to_string()))?;
@@ -151,18 +147,21 @@ fn verify_deployment(directory: &Path, cancel: &CancellationToken) -> Result<Dep
             "bundle execution cancellation policy mismatch".into(),
         ));
     }
-    let bytecode = read_bounded(&directory.join(BYTECODE_FILE), MAX_FILE_BYTES as u64)?;
+    let bytecode = read_bounded(&directory.join(BYTECODE_FILE), MAX_ENVELOPE_BYTES, cancel)?;
     if hash(&bytecode).as_bytes() != &manifest.bytecode_digest {
         return Err(AotError("bundle bytecode digest mismatch".into()));
     }
     check_cancel(cancel)?;
-    let image = read_bounded(&directory.join(IMAGE_FILE), MAX_IMAGE_BYTES)?;
-    if image.is_empty() || image_digest(manifest.updates, &image) != manifest.image_digest {
+    if image_digest(
+        manifest.updates,
+        File::open(directory.join(IMAGE_FILE))?,
+        cancel,
+    )? != manifest.image_digest
+    {
         return Err(AotError(
             "bundle image is empty or its digest differs".into(),
         ));
     }
-    drop(image);
     let artifact = CompactArtifact::from_bytes(&bytecode, cancel)
         .map_err(|error| AotError(error.to_string()))?;
     if artifact.kind() != ArtifactKind::Package {

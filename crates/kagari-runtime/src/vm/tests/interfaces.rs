@@ -11,7 +11,7 @@ use kagari_bytecode::{
     verify::{VerifiedCompactProgram, VerifyError},
     word::{decode_at, encode},
 };
-use kagari_exec::updates::limits::UpdateError;
+use kagari_exec::updates::UpdateError;
 use kagari_types::{scalar::BuiltinType, ty::TyKind, visibility::Visibility};
 
 use super::{

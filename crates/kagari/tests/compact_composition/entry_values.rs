@@ -112,7 +112,7 @@ fn callbacks_preserve_effects_and_leave_the_actor_reusable() {
     for (engine, jit) in engines(|| standard(&cancel)) {
         let linked = engine.link(load(&bytes, &cancel), &cancel).unwrap();
         let mut actor = linked.runtime(RuntimeLimits {
-            bytes: 32 * 1024,
+            max_stack_bytes: 32 * 1024,
             max_heap_bytes: 8192,
         });
         let make = linked.bind_interface_func::<()>("make").unwrap();

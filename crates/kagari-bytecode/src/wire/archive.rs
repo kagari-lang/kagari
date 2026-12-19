@@ -13,7 +13,7 @@ use self::{
     directory::{Directory, Role},
     header::{Header, Subject},
 };
-use super::{Error, MAX_FILE_BYTES, check_cancel, io::Budget, require};
+use super::{Error, check_cancel, io::Budget, require};
 use crate::{
     artifact::{self, ArtifactKind},
     program::{
@@ -76,14 +76,15 @@ struct Platform<'a> {
 impl<'a> Platform<'a> {
     fn new(group: &str, bytes: &'a [u8], cancel: &CancellationToken) -> Result<Self, Error> {
         let bytes = artifact::payload(bytes)?;
-        let mut remaining = MAX_FILE_BYTES;
-        let directory = Directory::parse(bytes, cancel, &mut remaining)?;
-        require(
-            directory.role == Role::Platform && directory.id == group,
-            "platform product identity",
-        )?;
-        let expanded = manifest::unpack(directory.graph, remaining, cancel)?;
-        let budget = Budget::default();
+        let directory = Directory::parse(bytes, cancel, |role, id, _| {
+            require(
+                role == Role::Platform && id == group,
+                "platform product identity",
+            )
+        })?;
+        let expanded = manifest::unpack(directory.graph, cancel)?;
+        let budget = Budget::new(expanded.len());
+        budget.credit(directory.expanded_len());
         let (header, _) = Header::read(&expanded, &directory, cancel, &budget)?;
         let mut subjects = vec![None; directory.entries.len()];
         for (subject, location) in header.records() {
@@ -199,10 +200,9 @@ pub(crate) fn encode(
     program: &CompactProgram,
     delivery: Delivery<'_>,
     catalog: &Catalog<'_>,
-    attachment: usize,
     cancel: &CancellationToken,
 ) -> Result<Vec<OutputFile>, Error> {
-    emit::encode(program, delivery, catalog, attachment, cancel)
+    emit::encode(program, delivery, catalog, cancel)
 }
 
 pub(crate) struct Linked {
@@ -216,10 +216,9 @@ pub(crate) fn decode(
     bytes: &[u8],
     deps: &[&[u8]],
     catalog: &Catalog<'_>,
-    attachment: usize,
     cancel: &CancellationToken,
 ) -> Result<Linked, Error> {
-    link::decode(bytes, deps, catalog, attachment, cancel)
+    link::decode(bytes, deps, catalog, cancel)
 }
 
 fn check_application(program: &CompactProgram) -> Result<(), Error> {

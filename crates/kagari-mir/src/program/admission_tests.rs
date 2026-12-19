@@ -13,7 +13,9 @@ use crate::{
     },
     verify::{MirVerificationErrorKind, verify_mir},
 };
-use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{
+    DefinitionKind, ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError,
+};
 use kagari_exec::{
     abi::representation::ValueType,
     contracts::ContractError,
@@ -28,7 +30,7 @@ use kagari_exec::{
     numeric_exec::NumericConversion,
     operations::BinaryOp,
     statics::{StaticContract, StaticDescriptor},
-    updates::{CallRequirement, CanonicalOperand, UnknownReason, limits::UpdateError},
+    updates::{CallRequirement, CanonicalOperand, UnknownReason, UpdateError},
 };
 use kagari_types::{
     declaration::VariantDef,
@@ -89,20 +91,21 @@ fn module(name: &str) -> MirModule {
     }
 }
 
-fn verify_modules(mut modules: Vec<MirModule>) -> Result<VerifiedMirProgram, ProgramError> {
+fn verify_modules(modules: Vec<MirModule>) -> Result<VerifiedMirProgram, ProgramError> {
+    verify_program(program(modules), &Default::default())
+}
+
+fn program(mut modules: Vec<MirModule>) -> MirProgram {
     // Deliberately malformed bodies must still reach the executable verifier.
     let update_evidence = evidence(&mut modules).unwrap_or_else(|_| empty());
-    verify_program(
-        MirProgram {
-            interface_views: Default::default(),
-            overflow: Default::default(),
-            root: modules[0].identity.clone(),
-            modules,
-            exports: Default::default(),
-            update_evidence,
-        },
-        &Default::default(),
-    )
+    MirProgram {
+        interface_views: Default::default(),
+        overflow: Default::default(),
+        root: modules[0].identity.clone(),
+        modules,
+        exports: Default::default(),
+        update_evidence,
+    }
 }
 
 #[test]
@@ -418,13 +421,37 @@ fn source_free_array_elements_require_exact_host_identity_in_consumer_closure() 
         .registers
         .insert(0, Ty::array(Box::new(Ty::host(host.clone()))));
     function.effects = array(host.clone()).effects();
-    function.blocks[0].instructions.push(array(host));
+    function.blocks[0].instructions.push(array(host.clone()));
     function.blocks[0]
         .instruction_spans
         .push(Default::default());
     function.blocks[0].instruction_scopes.push(0);
     let mut modules = vec![entry, provider, consumer, facade];
-    verify_modules(modules.clone()).unwrap();
+    let mut valid = program(modules.clone());
+    let source = valid
+        .update_evidence
+        .sources
+        .iter_mut()
+        .find(|source| source.declaration.module() == &modules[2].identity)
+        .unwrap();
+    source.inputs.push(CanonicalOperand::Declaration(host));
+    verify_program(valid.clone(), &cancel).unwrap();
+
+    // The program has an entry body, but a retained source input in the consumer
+    // has no authority to name it. The executable inventory is unchanged.
+    let source = valid
+        .update_evidence
+        .sources
+        .iter_mut()
+        .find(|source| source.declaration.module() == &modules[2].identity)
+        .unwrap();
+    source.inputs[0] =
+        CanonicalOperand::Declaration(modules[0].functions[0].instance.declaration.clone());
+    assert!(matches!(
+        verify_program(valid, &cancel),
+        Err(error) if *error.module == modules[2].identity
+            && matches!(error.kind, ProgramErrorKind::Updates(UpdateError::Identity(DefinitionReferenceError::InvalidContract)))
+    ));
 
     // The provider is in the program, but only the entry module can reach it now.
     modules[3].dependencies.clear();
@@ -733,7 +760,7 @@ fn host_field_callbacks_survive_optimization_and_keep_exact_update_evidence() {
 }
 
 #[test]
-fn whole_program_analysis_budget_cannot_be_reset_by_splitting_modules() {
+fn independent_modules_retain_sparse_points_without_a_shared_analysis_budget() {
     let mut modules = (0..24)
         .map(|index| {
             let mut module = module(&format!("member{index}"));
@@ -779,14 +806,18 @@ fn whole_program_analysis_budget_cannot_be_reset_by_splitting_modules() {
         .skip(1)
         .map(|module| module.identity.clone())
         .collect();
-    let root = modules[0].identity.clone();
-    let error =
-        verify_modules(modules).expect_err("program exceeded the aggregate analysis budget");
-    assert_ne!(*error.module, root, "{error:?}");
-    assert!(
-        matches!(&error.kind, ProgramErrorKind::Verification(error) if matches!(error.kind,
-            MirVerificationErrorKind::Limit { resource: "MIR analysis state bytes", .. }
-        )),
-        "{error:?}"
-    );
+    let program = verify_modules(modules).unwrap();
+    assert_eq!(program.modules().len(), 24);
+    for module in program.modules() {
+        let point = module
+            .analysis(InstanceId::new(0))
+            .unwrap()
+            .block(BlockId::new(0))
+            .unwrap()
+            .instruction(16_383)
+            .unwrap();
+        assert_eq!(point.logical_offset(), 16_383);
+        assert_eq!(point.live().temps().collect::<Vec<_>>(), [TempId::new(0)]);
+        assert_eq!(point.roots().temps().next(), None);
+    }
 }

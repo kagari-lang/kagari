@@ -159,7 +159,7 @@ impl Sampling {
         };
         // Havlak's recursive DFS can visit thousands of nodes before unwinding.
         let limits = RuntimeLimits {
-            bytes: 32 * 1024 * 1024,
+            max_stack_bytes: 32 * 1024 * 1024,
             ..RuntimeLimits::default()
         };
         let mut actor = program.runtime(limits);

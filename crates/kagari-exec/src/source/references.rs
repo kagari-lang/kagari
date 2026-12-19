@@ -17,7 +17,7 @@ impl DefinitionReferences for SourceManifest {
         visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
-        self.validate_limits(cancel)?;
+        check_cancel(cancel)?;
         for declaration in &self.declarations {
             check_cancel(cancel)?;
             visit(&declaration.declaration)?;
@@ -31,7 +31,7 @@ impl NormalizeDefinitions for SourceManifest {
         &self,
         mapper: &mut DefinitionNormalization<'_>,
     ) -> Result<Self, DefinitionReferenceError> {
-        self.validate_limits(mapper.cancellation())?;
+        check_cancel(mapper.cancellation())?;
         Ok(Self {
             documents: self.documents.clone(),
             declarations: map_sequence(&self.declarations, |record| {

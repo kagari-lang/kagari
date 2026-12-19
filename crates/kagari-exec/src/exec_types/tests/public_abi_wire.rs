@@ -242,7 +242,7 @@ fn public_abi_records_roundtrip_independently_constructed_ids_and_preserve_bindi
         assert_eq!(bytes, encode(other));
         let (wire, table): (PublicItemRecord, PortableDefinitionTable) =
             codec().deserialize(&bytes).unwrap();
-        let decoding = table.decode().unwrap();
+        let decoding = table.decode(&Default::default()).unwrap();
         let value = wire.decode(&decoding, &cancel).unwrap();
         assert_eq!(&value, item);
         let (wire, table): (PublicItemRecord, PortableDefinitionTable) =
@@ -250,7 +250,7 @@ fn public_abi_records_roundtrip_independently_constructed_ids_and_preserve_bindi
         let cancelled = CancellationToken::default();
         cancelled.cancel();
         assert!(matches!(
-            wire.decode(&table.decode().unwrap(), &cancelled),
+            wire.decode(&table.decode(&Default::default()).unwrap(), &cancelled),
             Err(DefinitionReferenceError::Cancelled)
         ));
     }
@@ -301,8 +301,11 @@ fn public_abi_writer_enforces_nested_signature_counts() {
     let (wire, table): (PublicItemRecord, PortableDefinitionTable) =
         codec().deserialize(&bytes).unwrap();
     assert_eq!(
-        wire.decode(&table.decode().unwrap(), &Default::default())
-            .unwrap(),
+        wire.decode(
+            &table.decode(&Default::default()).unwrap(),
+            &Default::default()
+        )
+        .unwrap(),
         value
     );
 

@@ -8,14 +8,11 @@ pub mod type_validation;
 mod tests;
 
 use crate::{
-    declarations::{NativeDeclaration, callable::CallableImplementation},
+    declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
     decode_limits::MAX_NESTED_RECORDS,
 };
 use crate::{
-    exec_types::{
-        PublicItem,
-        named::{NamedContract, NamedDeclaration},
-    },
+    exec_types::named::{NamedContract, NamedDeclaration},
     exports::path::{PublicPathKind, PublicPathTarget},
     slots::FunctionTypeFacts,
 };
@@ -32,8 +29,6 @@ use kagari_types::{
     visibility::Visibility,
 };
 use std::collections::{BTreeMap, HashSet};
-
-pub const MAX_EXPORT_RECORDS: usize = 65_536;
 
 /// Public module aliases, type exports, constants, statics and script functions.
 /// Generic function leaves grant declaration lookup, not executable instance authority.
@@ -191,19 +186,8 @@ impl ProgramExports {
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
-        let mut count = self.namespaces.len() + usize::from(self.entry.is_some());
-        if count > MAX_EXPORT_RECORDS {
-            return Err(DefinitionReferenceError::LimitExceeded);
-        }
         for (identity, namespace) in &self.namespaces {
             check_cancel(cancel)?;
-            count = count
-                .checked_add(namespace.modules.len())
-                .and_then(|count| count.checked_add(namespace.functions.len()))
-                .and_then(|count| count.checked_add(namespace.data.len()))
-                .and_then(|count| count.checked_add(namespace.types.len()))
-                .filter(|count| *count <= MAX_EXPORT_RECORDS)
-                .ok_or(DefinitionReferenceError::LimitExceeded)?;
             if !identity.within_path_limit()
                 || identity.package().as_str().is_empty()
                 || identity.segments().any(|name| !valid_name(name))
@@ -255,7 +239,7 @@ fn valid_name(name: &str) -> bool {
 pub fn public_generic_function_matches(
     record: &NamedDeclaration,
     owner: &ModuleIdentity,
-    items: &[PublicItem],
+    public: Option<&FnDecl>,
 ) -> bool {
     let Ok(path) = free_function(&record.declaration) else {
         return false;
@@ -268,9 +252,7 @@ pub fn public_generic_function_matches(
         && path.name() == Some(function.signature.name.as_str())
         && !function.signature.generic_params.is_empty()
         && function.implementation == CallableImplementation::Script
-        && items
-            .iter()
-            .any(|item| matches!(item, PublicItem::Function(public) if public == function))
+        && public == Some(function)
 }
 
 /// Match a public, non-generic script declaration against its semantic signature.
@@ -278,21 +260,17 @@ pub fn public_generic_function_matches(
 pub fn public_function_matches(
     id: &DefinitionId,
     owner: &ModuleIdentity,
-    items: &[PublicItem],
+    public: Option<&FnDecl>,
     semantic: &impl FunctionTypeFacts,
 ) -> bool {
     let Ok(path) = free_function(id) else {
         return false;
     };
-    let Some(function) = items.iter().find_map(|item| match item {
-        PublicItem::Function(function) if path.name() == Some(function.signature.name.as_str()) => {
-            Some(function)
-        }
-        _ => None,
-    }) else {
+    let Some(function) = public else {
         return false;
     };
     path.module() == owner
+        && path.name() == Some(function.signature.name.as_str())
         && function.signature.generic_params.is_empty()
         && function.implementation == CallableImplementation::Script
         && function.signature.params.len() == semantic.params().len()
@@ -321,7 +299,7 @@ fn free_function(id: &DefinitionId) -> Result<&DefinitionId, DefinitionReference
 /// owner checks its physical parameter count. Native declarations never grant this entry.
 pub fn entry_function_matches(
     id: &DefinitionId,
-    items: &[PublicItem],
+    public: Option<&FnDecl>,
     native: &[NativeDeclaration],
     semantic: &impl FunctionTypeFacts,
 ) -> bool {
@@ -331,7 +309,5 @@ pub fn entry_function_matches(
     semantic.params().is_empty()
         && semantic.result().is_some()
         && !native.iter().any(|record| &record.declaration == id)
-        && (!items.iter().any(
-            |item| matches!(item, PublicItem::Function(record) if path.name() == Some(record.signature.name.as_str())),
-        ) || public_function_matches(id, path.module(), items, semantic))
+        && (public.is_none() || public_function_matches(id, path.module(), public, semantic))
 }

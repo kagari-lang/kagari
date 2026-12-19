@@ -350,15 +350,7 @@ impl<'a> Body<'a> {
     }
 
     fn bind(&self, record: &Record) -> Option<BodyCheckResult> {
-        let size = serialized_size(&record.definitions).ok()?;
-        if !record
-            .definitions
-            .within_expanded_name_limit(size, 4 * MAX_BYTES, self.cancel)
-            .ok()?
-        {
-            return None;
-        }
-        let ids = record.definitions.decode().ok()?;
+        let ids = record.definitions.decode(self.cancel).ok()?;
         if ids.resolve(record.owner).ok()? != self.id {
             return None;
         }

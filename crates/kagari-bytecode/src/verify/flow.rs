@@ -1,5 +1,5 @@
 use super::{
-    Budget, Rule, VerifyError, charge,
+    Budget, Rule, VerifyError, allocate, charge,
     operands::Operands,
     origins::{WatchWord, Watches},
 };
@@ -120,19 +120,8 @@ impl State {
         self.initialized[local as usize / 64] |= 1 << (local % 64);
     }
 
-    fn apply(
-        &mut self,
-        effect: &Effect,
-        watched: &[WatchWord],
-        budget: &mut Budget<'_>,
-    ) -> Result<(), VerifyError> {
-        budget.work(1 + watched.len())?;
-        for &(word, bits) in watched {
-            Rule::Metadata.require(
-                bits & !self.initialized[word] == 0,
-                "watch of uninitialized local",
-            )?;
-        }
+    fn apply(&mut self, effect: &Effect, budget: &mut Budget<'_>) -> Result<(), VerifyError> {
+        budget.work(1)?;
         for local in effect.local_reads(budget)? {
             Rule::Flow.require(
                 self.initialized[local as usize / 64] & (1 << (local % 64)) != 0,
@@ -171,6 +160,12 @@ impl State {
         Ok(())
     }
 
+    fn can_watch(&self, watched: &[WatchWord]) -> bool {
+        watched
+            .iter()
+            .all(|&(word, bits)| bits & !self.initialized[word] == 0)
+    }
+
     fn join(&mut self, incoming: &Self) -> bool {
         let mut changed = incoming.staged_refs > self.staged_refs;
         self.staged_refs = self.staged_refs.max(incoming.staged_refs);
@@ -192,6 +187,12 @@ impl State {
         self.initialized.len() + self.window.len()
     }
 
+    fn copy_from(&mut self, other: &Self) {
+        self.initialized.copy_from_slice(&other.initialized);
+        self.window.copy_from_slice(&other.window);
+        self.staged_refs = other.staged_refs;
+    }
+
     fn bytes(&self) -> usize {
         self.initialized.len() * size_of::<u64>() + self.window.len() * size_of::<u32>()
     }
@@ -199,14 +200,15 @@ impl State {
 
 pub(super) fn verify(
     steps: &[Step],
-    watches: &Watches,
+    mut watches: Option<(&Watches, &mut Budget<'_>)>,
     local_count: usize,
     window_count: usize,
     parameters: impl Iterator<Item = u32>,
     budget: &mut Budget<'_>,
-) -> Result<Cfg, VerifyError> {
+) -> Result<(Cfg, bool), VerifyError> {
     // Keep snapshots only at block entrances, not for every sequential instruction.
-    let mut leader = vec![false; steps.len()];
+    let mut leader = allocate(steps.len(), "flow leaders")?;
+    leader.resize(steps.len(), false);
     leader[0] = true;
     for (index, step) in steps.iter().enumerate() {
         budget.check()?;
@@ -228,25 +230,35 @@ pub(super) fn verify(
     for parameter in parameters {
         entry.initialize(parameter);
     }
-    let mut cfg = Flow::new(&leader, entry);
+    let mut state = entry.clone();
+    let mut cfg = Flow::new(&leader, entry)?;
+    let mut watch_valid = true;
     while let Some(block) = cfg.pending.pop_front() {
         budget.check()?;
         let entry = &mut cfg.entries[block];
         entry.queued = false;
         let incoming = entry.state.as_ref().unwrap();
         budget.work(incoming.width())?;
-        let mut state = incoming.clone();
+        state.copy_from(incoming);
         let range = entry.range.clone();
         for step in &steps[range.clone()] {
+            if watch_valid && let Some((watches, budget)) = &mut watches {
+                let watched = watches.words(step.watch);
+                watch_valid = match budget.work(watched.len()) {
+                    Ok(()) => state.can_watch(watched),
+                    Err(VerifyError::Limit(_)) => false,
+                    Err(error) => return Err(error),
+                };
+            }
             state
-                .apply(&step.effect, watches.words(step.watch), budget)
+                .apply(&step.effect, budget)
                 .map_err(|error| error.at_pc(step.pc as usize))?;
         }
         for successor in steps[range.end - 1].control.successors(range.end) {
             cfg.propagate(cfg.indices[successor], &state, budget)?;
         }
     }
-    cfg.into_cfg(budget)
+    Ok((cfg.into_cfg(budget)?, watch_valid))
 }
 
 #[derive(Default)]
@@ -264,32 +276,36 @@ struct Flow {
 }
 
 impl Flow {
-    fn new(leaders: &[bool], initial: State) -> Self {
+    fn new(leaders: &[bool], initial: State) -> Result<Self, VerifyError> {
         let mut entries: Vec<Entry> = Vec::new();
-        let mut indices = vec![usize::MAX; leaders.len()];
+        let mut indices = allocate(leaders.len(), "flow block indices")?;
+        indices.resize(leaders.len(), usize::MAX);
         for (start, _) in leaders.iter().enumerate().filter(|&(_, leader)| *leader) {
             indices[start] = entries.len();
             if let Some(previous) = entries.last_mut() {
                 previous.range.end = start;
             }
+            entries
+                .try_reserve(1)
+                .map_err(|_| VerifyError::Limit("flow blocks"))?;
             entries.push(Entry {
                 range: start..leaders.len(),
                 ..Entry::default()
             });
         }
-        let bytes_left = MAX_STATE_BYTES - initial.bytes();
+        let bytes_left = MAX_STATE_BYTES - 2 * initial.bytes();
         entries[0].state = Some(initial);
         entries[0].queued = true;
-        Self {
+        Ok(Self {
             indices,
             entries,
             pending: VecDeque::from([0]),
             bytes_left,
-        }
+        })
     }
 
     fn into_cfg(self, budget: &Budget<'_>) -> Result<Cfg, VerifyError> {
-        let mut blocks = Vec::with_capacity(self.entries.len());
+        let mut blocks = allocate(self.entries.len(), "flow block states")?;
         for entry in self.entries {
             budget.check()?;
             // Even a stage without a definite type can carry a root.
@@ -400,7 +416,7 @@ impl Cfg {
         roots: [u32; 2],
         budget: &Budget<'_>,
     ) -> Result<VerifiedFlow, VerifyError> {
-        let mut blocks = Vec::new();
+        let mut blocks = allocate(self.blocks.len(), "verified flow blocks")?;
         for (range, staged) in self.blocks {
             budget.check()?;
             let Some(staged) = staged else { continue };
@@ -414,14 +430,19 @@ impl Cfg {
                 edges: 0,
             });
         }
-        // Word and operand limits bound all ordinals and edge offsets.
+        // Local word width bounds ordinals. Expanded edges have their own
+        // physical offset, even when several lead to the same block.
         let mut targets = Vec::new();
         for block in &mut blocks {
             budget.check()?;
-            block.edges = targets.len() as u32;
+            block.edges = u32::try_from(targets.len())
+                .map_err(|_| VerifyError::Limit("verified edge offsets"))?;
             let next = block.ops.end as usize;
             for ordinal in steps[next - 1].control.successors(next) {
                 budget.check()?;
+                targets
+                    .try_reserve(1)
+                    .map_err(|_| VerifyError::Limit("verified flow edges"))?;
                 targets.push(self.indices[ordinal] as u32);
             }
         }

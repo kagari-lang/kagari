@@ -4,7 +4,7 @@ use crate::{
         CompactProgram, Origin,
         sections::{Demand, Diagnostics, Item, Reload, Subject},
     },
-    wire::{Error, check_cancel, io::Budget, relocation::Relocation},
+    wire::{Error, check_cancel, relocation::Relocation},
 };
 use kagari_exec::abi::representation::SlotBank;
 
@@ -21,8 +21,7 @@ impl Writer<'_, '_> {
             if !enabled {
                 continue;
             }
-            let budget = Budget::default();
-            let mut writer = Writer::new(self.pool, Relocation::global(), self.out.cancel, &budget);
+            let mut writer = Writer::new(self.pool, Relocation::global(), self.out.cancel);
             match index {
                 0 => writer.debug(program, program.source_manifest.as_ref().unwrap())?,
                 1 => writer.reflection(program.reflection.as_ref().unwrap())?,

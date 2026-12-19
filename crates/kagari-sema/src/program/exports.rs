@@ -24,8 +24,6 @@ use kagari_hir::{
 use kagari_types::{names::NameNamespace, ty::Ty, visibility::Visibility};
 use std::collections::BTreeMap;
 
-const MAX_EXPORT_RECORDS: usize = 65_536;
-
 /// One public namespace, retaining independent type/module and value spellings.
 /// A module alias points to its canonical namespace rather than copying members.
 #[derive(Debug, Clone, Default)]
@@ -105,7 +103,6 @@ impl ProgramExports {
         let mut pending = vec![NamespaceId::Module(unit)];
         let mut seen = HashSet::default();
         let mut result = Self::default();
-        let mut records = 0usize;
         while let Some(namespace) = pending.pop() {
             cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
             if !seen.insert(namespace) {
@@ -159,12 +156,6 @@ impl ProgramExports {
                             pending.push(child);
                         }
                         _ => continue,
-                    }
-                    records += 1;
-                    if records > MAX_EXPORT_RECORDS {
-                        return Err(ProgramCheckError::Exports(
-                            "public export record limit exceeded".into(),
-                        ));
                     }
                 }
             }

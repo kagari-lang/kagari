@@ -61,6 +61,10 @@ Changing policy requires a new installation.
 
 Ordinary direct, recursive, fixed-slot interface and native-callback calls
 select the current implementation of their already checked declaration/application.
+Each live named application has a stable slot. A compatible replacement
+reuses its slot independently of its position in the successor's body table.
+The linker checks the actual width of each prepared operand. An instruction
+with a narrow operand places no count limit on unrelated bodies.
 Typed function handles and named function values
 select current bodies. Public path lookup happens at
 binding: changing an alias does not retarget a retained binding to another declaration.
@@ -147,8 +151,10 @@ leaves the same handles observing the old contents; success exposes additions
 without reacquisition.
 
 Existing public paths and signatures, nominal type applications and the separate
-root `main` contract remain checked. Bounded cyclic-graph comparison permits
-compatible additions and equivalent graph shapes, not removed/private paths.
+root `main` contract remain checked. Cyclic-graph comparison permits
+compatible additions and equivalent graph shapes. When retargeted aliases
+expand into distinct namespace pairs, staging bounds the expansion by the
+compared input and reports resource exhaustion before publication.
 A function alias may retarget to another public declaration with the same checked
 signature: fresh binding chooses the new declaration, while retained bindings call
 the original declaration's current implementation. Type aliases instead preserve
@@ -340,19 +346,22 @@ coverage to be admitted.
 Cross-function optimization must not fold, inline or remove a replaceable call in a
 way that hides its required current-version selection from retained callers.
 
-Shared hard admission limits are 64 MiB of canonical records, 1,000,000 records/edges
-and fixed-point work visits, 65,536 body applications and 4,096 entries per nested
-list, with existing type depth/transform limits. Ordered MIR frame records
-and the full initializer input table use aggregate limits. Individual
-instruction operands and nested facts remain bounded. A MIR
+MIR evidence has no aggregate byte, record, work-visit or application quota.
+One declaration can own any representable number of distinct concrete bodies.
+Each body has an ordered call directory whose indices fit in a `u32`; its
+length is independent of the bounds on an individual operand or type.
+Ordered MIR frame records use checked local indices. A MIR
 `MakeInterface` record identifies its input, output and typed construction
 requirement by call index. The typed record carries the selected table,
 applied arguments, operations and nested witnesses. It counts against the
-same record, byte, depth and traversal limits as other typed requirements.
-An opaque byte operand has one record and no edges. Its full encoded length
-counts against the byte budget and remains subject to the nested length cap. Requests may tighten the
-admission bounds. Traversal observes cancellation and rejects overflow or
-exhaustion; it never truncates history or evidence to admit a publication. Retirement releases the summary; there
+same type depth and expansion checks as other typed requirements.
+An opaque byte operand has no edges and remains subject to the local
+operand length bound. Independently provided MIR and its final evidence must
+agree on normalized instructions and on the meaning of every call index.
+Additional pre-optimization obligations remain admissible. Traversal observes
+cancellation and rejects unrepresentable indices. It never truncates history
+or evidence to admit a publication. On-disk delivery checks are specified
+separately in [chapter 13](bytecode/encoding.md). Retirement releases the summary; there
 is no claim of precise liveness pruning or an unlimited number of updates. The
 contract owner is [updates](../../crates/kagari-exec/src/updates.rs), shared by
 compiler, verifier and runtime rather than independently reimplemented solvers.

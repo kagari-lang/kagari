@@ -1,6 +1,6 @@
 //! Mark from observable operations and terminators, then sweep unused SSA definitions.
 use crate::{
-    function::{BasicBlock, MirFunction, MirModule},
+    function::{BasicBlock, MirFunction},
     ids::{BlockId, TempId},
     instruction::{CallTarget, Instruction, MirValue, Terminator},
     passes::{Work, copies},
@@ -102,11 +102,11 @@ pub(super) enum BlockEdit {
 /// Plan removals on the optimizer's private SSA before rebuilding the seal.
 /// Use current block indices after folding and CFG simplification.
 pub(super) fn find(
-    module: &MirModule,
+    functions: &[MirFunction],
     work: &mut Work<'_>,
 ) -> Result<RemovalPlan, MirVerificationError> {
     let mut removals = RemovalPlan::default();
-    for (index, function) in module.functions.iter().enumerate() {
+    for (index, function) in functions.iter().enumerate() {
         let mut marker = Marker::new(function, work)?;
         marker.propagate(work)?;
         marker.collect_removals(index, &mut removals, work)?;

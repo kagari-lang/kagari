@@ -8,7 +8,7 @@ use super::{
 use crate::{
     program::ModuleRef,
     wire::{
-        Error, WRAPPING, check_cancel,
+        COUNT, Error, WRAPPING, check_cancel,
         decode::{Reader, Tables},
         io::{Budget, Input},
         names,
@@ -21,13 +21,9 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
-use kagari_exec::{
-    decode_limits::{MAX_FUNCTIONS, MAX_MODULES, MAX_TABLE_RECORDS},
-    exec_types::ConcreteFunctionIdentity,
-    ids::FunctionRef,
-};
+use kagari_exec::{exec_types::ConcreteFunctionIdentity, ids::FunctionRef};
 use kagari_types::{arithmetic::OverflowPolicy, visibility::Visibility};
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Supply {
@@ -108,19 +104,19 @@ impl Header {
         let overflow = OverflowPolicy::from_checks(root & WRAPPING == 0);
         let root = ModuleRef::new((root & !WRAPPING) as usize);
         let mut unique = HashSet::new();
-        let strings = input.list(MAX_TABLE_RECORDS, |input| {
+        let strings = input.list(COUNT, |input| {
             let value = input.text()?;
             require(unique.insert(value), "duplicate graph string")?;
-            Ok(value.to_owned())
+            Ok(Arc::<str>::from(value))
         })?;
         let text = |id: u32| {
             strings
                 .get(id as usize)
-                .map(String::as_str)
+                .map(Arc::as_ref)
                 .ok_or(Error::Invalid("graph string index"))
         };
         let mut identifiers = HashSet::new();
-        let packages = input.list(MAX_TABLE_RECORDS, |input| {
+        let packages = input.list(COUNT, |input| {
             let name = text(input.u()?)?;
             require(
                 !name.is_empty() && identifiers.insert(name),
@@ -147,7 +143,7 @@ impl Header {
         let mut owners = Vec::new();
         let mut names = HashSet::new();
         let mut identities = HashSet::new();
-        let modules = input.list(MAX_MODULES, |input| {
+        let modules = input.list(COUNT, |input| {
             let package = input.u()? as usize;
             let group = packages
                 .get(package)
@@ -166,7 +162,7 @@ impl Header {
             require(identities.insert(id.clone()), "duplicate module identity")?;
             owners.push(id);
             let dependencies =
-                input.list(MAX_MODULES, |input| Ok(ModuleRef::new(input.u()? as usize)))?;
+                input.list(COUNT, |input| Ok(ModuleRef::new(input.u()? as usize)))?;
             let location = Location::read(input)?;
             Ok(ModuleEntry {
                 package,
@@ -179,7 +175,7 @@ impl Header {
             "root module index or package",
         )?;
         let types = raw.resolve(&owners, &strings, budget, cancel)?;
-        let count = input.count(MAX_FUNCTIONS)?;
+        let count = input.count(COUNT)?;
         let tables = Tables {
             strings,
             modules: owners,

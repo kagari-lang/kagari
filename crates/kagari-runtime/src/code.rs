@@ -32,7 +32,6 @@ use kagari_bytecode::{
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     declarations::collection::CollectionDemand,
-    decode_limits::MAX_FUNCTIONS,
     exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
     layout::storage::PackedEnums,
@@ -40,7 +39,7 @@ use kagari_exec::{
     numeric_exec::payload::operation::ScalarOperation,
     roots::LocalRoots,
     statics::StaticDescriptor,
-    updates::limits::UpdateError,
+    updates::UpdateError,
 };
 use kagari_types::{arithmetic::OverflowPolicy, callable::Signature, ty::Ty};
 use thiserror::Error;
@@ -140,8 +139,8 @@ pub enum LinkError {
     #[error("reload did not preserve a public namespace, path contract, or entry")]
     IncompatibleExports,
 
-    #[error("compact public namespace comparison limit exceeded")]
-    ExportComparisonLimit,
+    #[error("retargeted public namespaces exceed comparison expansion allowance")]
+    NamespaceComparisonExpansion,
 
     #[error("compact image identity or epoch space exhausted")]
     IdentityExhausted,
@@ -167,8 +166,11 @@ pub enum LinkError {
     #[error("reload removed or changed static contract for {0:?}")]
     IncompatibleStatic(DefinitionId),
 
-    #[error("compact lineage function slot limit exceeded")]
+    #[error("compact function address does not fit its target representation")]
     FunctionSlotLimit,
+
+    #[error("unable to allocate compact {0}")]
+    Allocation(&'static str),
 
     #[error("compact static slot limit exceeded")]
     StaticSlotLimit,
@@ -273,7 +275,6 @@ impl BodyIndex {
 /// The linker tags exact-epoch targets in its private copy of the 24-bit
 /// operand. Wire bytecode never uses this tag or addresses stable slots.
 const EXACT_BODY: u32 = 1 << 23;
-const _: () = assert!(MAX_FUNCTIONS <= EXACT_BODY as usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ClosureTarget {
@@ -290,11 +291,12 @@ impl ClosureTarget {
         }
     }
 
-    fn encode(self) -> u32 {
-        match self {
-            Self::Named(slot) => slot.index() as u32,
-            Self::Exact(body) => EXACT_BODY | body.0,
-        }
+    fn encode(self) -> Option<u32> {
+        let (index, tag) = match self {
+            Self::Named(slot) => (slot.index() as u32, 0),
+            Self::Exact(body) => (body.0, EXACT_BODY),
+        };
+        (index < EXACT_BODY).then_some(index | tag)
     }
 }
 
@@ -637,6 +639,8 @@ impl StagedProgram {
             groups,
             mut frames,
             layouts,
+            layout_definitions,
+            enum_storage,
             packed_enums,
             decoded,
             owners,
@@ -650,18 +654,12 @@ impl StagedProgram {
         let fixed_bodies = fixed.finish();
         let mut interface_link =
             InterfaceLink::new(&program.modules, &vtable_abis, previous, &slots, cancel)?;
-        let mut aggregates = AggregateContracts::default();
+        let aggregates =
+            AggregateContracts::link(&program, &layout_definitions, &enum_storage, cancel)?;
         let mut literals = previous
             .map(|base| base.image.literals.clone())
             .unwrap_or_default();
-        let mut modules = link_modules(
-            &program.modules,
-            layouts,
-            &mut aggregates,
-            &mut literals,
-            &host,
-            cancel,
-        )?;
+        let mut modules = link_modules(&program, layouts, &mut literals, &host, cancel)?;
         if let Some(base) = previous {
             aggregates.check_reload(&base.image.code.aggregates, cancel)?;
         }
@@ -1021,7 +1019,9 @@ impl PreparedFunc {
                         link.named.insert(wire);
                     }
                     *last = Extension(*last)
-                        .replace_function_target(target.encode())
+                        .replace_function_target(
+                            target.encode().ok_or(LinkError::FunctionSlotLimit)?,
+                        )
                         .ok_or(LinkError::FunctionSlotLimit)?;
                 }
                 Operands::Index { index, .. }
@@ -1285,20 +1285,27 @@ struct LinkModule {
 }
 
 fn link_modules(
-    product_modules: &[CompactModule],
+    product: &CompactProgram,
     layouts: Vec<ModuleLayout>,
-    aggregates: &mut AggregateContracts,
     literals: &mut StringLiteralPool,
     host: &HostInstallation,
     cancel: &CancellationToken,
 ) -> Result<Vec<LinkModule>, LinkError> {
-    let mut modules = Vec::with_capacity(product_modules.len());
-    for (module, layout) in product_modules.iter().zip(layouts) {
+    let mut modules = Vec::with_capacity(product.modules.len());
+    // Constant rows in this immutable product can share one wire dictionary value.
+    let mut inputs = HashMap::new();
+    for (module, layout) in product.modules.iter().zip(layouts) {
         poll(cancel)?;
 
         modules.push(LinkModule {
-            constants: Constants::link(modules.len() as u32, module, literals, cancel)?,
-            aggregates: aggregates.module(module, layout, cancel)?,
+            constants: Constants::link(
+                modules.len() as u32,
+                module,
+                literals,
+                &mut inputs,
+                cancel,
+            )?,
+            aggregates: layout.into(),
             host: ModuleHostFields::new(module, host.bindings(), cancel)?,
         });
     }

@@ -4,7 +4,6 @@ use crate::bytecode::compact_emit::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::DebugLocal;
-use kagari_exec::decode_limits::MAX_TABLE_RECORDS;
 use kagari_mir::{
     analysis::{PointAnalysis, SafepointKind, SlotSet},
     debug::MirLocalDebugInfo,
@@ -210,8 +209,8 @@ impl<'a> Watches<'a> {
             {
                 check_limit(
                     self.intervals.len() + 1,
-                    MAX_TABLE_RECORDS,
-                    "compact debug locals",
+                    u32::MAX as usize,
+                    "compact debug local count",
                 )
                 .map_err(|error| function_error(self.function, watch.local.span, error))?;
                 self.intervals.push(WatchInterval {

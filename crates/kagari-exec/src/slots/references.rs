@@ -50,7 +50,6 @@ impl NormalizeDefinitions for SemanticSlots {
                 .map(|value| (value).normalize_definitions(mapper))
                 .transpose()?,
             params: map_entries(
-                self.params.len(),
                 self.params
                     .iter()
                     .map(|(key, value)| Ok((*(key), (value).normalize_definitions(mapper)?))),
@@ -61,13 +60,11 @@ impl NormalizeDefinitions for SemanticSlots {
                 .map(|value| (value).normalize_definitions(mapper))
                 .transpose()?,
             locals: map_entries(
-                self.locals.len(),
                 self.locals
                     .iter()
                     .map(|(key, value)| Ok((*(key), (value).normalize_definitions(mapper)?))),
             )?,
             registers: map_entries(
-                self.registers.len(),
                 self.registers
                     .iter()
                     .map(|(key, value)| Ok((*(key), (value).normalize_definitions(mapper)?))),

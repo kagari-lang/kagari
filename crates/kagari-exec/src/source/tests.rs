@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    decode_limits::MAX_NESTED_RECORDS,
-    source::manifest::{SourceDocumentAnchor, SourceManifest},
-};
+use crate::source::manifest::{SourceDocumentAnchor, SourceManifest};
 use kagari_base::identity::definition::DefinitionId;
 use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 #[test]
@@ -16,7 +13,7 @@ fn manifest_bounds_identity_authorities_and_cancellation() {
         documents: vec![SourceDocumentAnchor {
             modules: vec![module],
             uri: "src/lib.kgr".into(),
-            byte_length: text.len() as u64,
+            byte_length: text.len() as u32,
             fingerprint: text_fingerprint(text),
         }],
         declarations: vec![AuthoredDeclaration {
@@ -47,19 +44,32 @@ fn manifest_bounds_identity_authorities_and_cancellation() {
     bad.declarations[0].document = u32::MAX;
     assert!(bad.validate(&cancel).is_err());
     let mut bad = manifest.clone();
-    bad.documents[0].byte_length = MAX_SOURCE_BYTES as u64;
+    bad.documents[0]
+        .modules
+        .push(ModuleIdentity::single_file("unused"));
     assert_eq!(
-        bad.validate_limits(&cancel),
-        Err(DefinitionReferenceError::LimitExceeded)
+        bad.validate(&cancel),
+        Err(DefinitionReferenceError::InvalidContract)
     );
-    let mut bad = manifest.clone();
-    bad.documents[0].modules.resize(
-        MAX_NESTED_RECORDS + 1,
-        ModuleIdentity::single_file("anchors"),
-    );
+    // An origin can recur in a different package. Its module still selects
+    // the proper physical document, even if ranges fit both copies.
+    let mut pair = manifest.clone();
+    let other = ModuleIdentity::single_file("independent");
+    let mut document = pair.documents[0].clone();
+    document.modules = vec![other.clone()];
+    pair.documents.push(document);
+    let mut record = pair.declarations[0].clone();
+    record.declaration = DefinitionId::root(other)
+        .unwrap()
+        .child(DefinitionKind::Function, "f", 0)
+        .unwrap();
+    record.document = 1;
+    pair.declarations.push(record);
+    pair.validate(&cancel).unwrap();
+    pair.declarations[1].document = 0;
     assert_eq!(
-        bad.validate_limits(&cancel),
-        Err(DefinitionReferenceError::LimitExceeded)
+        pair.validate(&cancel),
+        Err(DefinitionReferenceError::InvalidContract)
     );
     cancel.cancel();
     assert_eq!(

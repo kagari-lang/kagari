@@ -2,7 +2,6 @@
 //! field ordinal at each level. Only the selected case contributes edges.
 //! Counts are independent of any call convention or owner's vacancy code.
 use super::EnumLayout;
-use crate::decode_limits::MAX_TABLE_RECORDS;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_types::{
     scalar::BuiltinType,
@@ -145,7 +144,6 @@ impl Applications {
             layouts: Self::default(),
             enums: HashMap::new(),
             active: HashSet::new(),
-            remaining: MAX_TABLE_RECORDS,
             cancel,
         };
         let mut roots = Vec::new();
@@ -174,7 +172,6 @@ struct Builder<'a, 'b> {
     layouts: Applications,
     enums: HashMap<Ty, &'a EnumLayout>,
     active: HashSet<Ty>,
-    remaining: usize,
     cancel: &'b CancellationToken,
 }
 
@@ -262,22 +259,7 @@ impl Builder<'_, '_> {
         let mut components = Vec::with_capacity(fields.len());
         for ty in fields {
             self.cancel.check()?;
-            let (kind, width, domain) = if self.remaining == 0
-                && matches!(ty.kind(), TyKind::Tuple(_) | TyKind::Enum(_))
-                && self.layouts.get(ty).is_none()
-            {
-                (
-                    Kind::Indirect,
-                    Demand {
-                        scalars: 0,
-                        roots: 1,
-                    },
-                    States::Indirect,
-                )
-            } else {
-                self.remaining = self.remaining.saturating_sub(1);
-                self.visit(ty)?
-            };
+            let (kind, width, domain) = self.visit(ty)?;
             components.push(Component {
                 ty: ty.clone(),
                 kind,

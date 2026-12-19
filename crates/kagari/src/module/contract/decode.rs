@@ -26,7 +26,6 @@ use kagari_exec::{
         wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
     },
     decode_limits::{MAX_MODULES, MAX_NESTED_RECORDS},
-    source::MAX_SOURCE_BYTES,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -55,7 +54,6 @@ pub(super) fn read(bytes: &[u8], cancel: &CancellationToken) -> Result<HostContr
     let mut input = Input {
         bytes: payload,
         cancel,
-        names: MAX_SOURCE_BYTES,
     };
     let decoded = input.contract(expected);
     cancel.check()?;
@@ -65,7 +63,6 @@ pub(super) fn read(bytes: &[u8], cancel: &CancellationToken) -> Result<HostContr
 struct Input<'a> {
     bytes: &'a [u8],
     cancel: &'a CancellationToken,
-    names: usize,
 }
 
 impl Read for Input<'_> {
@@ -124,20 +121,9 @@ impl Input<'_> {
     }
 
     fn definitions(&mut self) -> Result<DefinitionDecoding> {
-        let before = self.bytes.len();
-        let table = self.record::<PortableDefinitionTable>()?;
-        let size = before - self.bytes.len();
-        // Charge an upper bound on expanded symbols across *all* tables.
-        // The table checks its own dictionary before materializing any IDs.
-        let mut budget = size.min(self.names);
-        while !table.within_expanded_name_limit(size, budget, self.cancel)? {
-            if budget == self.names {
-                return Err(invalid("expanded definition names exceed limit"));
-            }
-            budget = (2 * budget).min(self.names);
-        }
-        self.names -= budget;
-        table.decode().map_err(invalid)
+        self.record::<PortableDefinitionTable>()?
+            .decode(self.cancel)
+            .map_err(invalid)
     }
 
     fn types(&mut self, definitions: &DefinitionDecoding) -> Result<Vec<TypeDeclaration>> {

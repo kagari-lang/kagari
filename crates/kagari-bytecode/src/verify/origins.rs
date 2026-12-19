@@ -1,10 +1,166 @@
-use super::{Budget, Rule, VerifyError, charge, structure::control::Starts};
-use crate::program::CompactFunction;
+use super::{
+    Budget, Rule, VerifyError, charge,
+    flow::{Cfg, Step},
+    structure::control::Starts,
+};
+use crate::{
+    program::{CompactFunction, CompactProgram, FuncDebugInfo, Origin},
+    word::DecodedInstruction,
+};
+use kagari_base::cancellation::CancellationToken;
 use kagari_exec::abi::representation::SlotBank;
 use std::{collections::BTreeMap, mem::size_of};
 
 const MAX_WATCH_BYTES: usize = 32 * 1024 * 1024;
 const WATCH_MEMORY: &str = "watch state memory per function";
+
+/// Invalid framing is rejected by the reader. Invalid static diagnostic
+/// contents discard the diagnostic payload, and failure to prove a
+/// structurally valid watch discards watches only.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Diagnostics {
+    Complete,
+    OriginsOnly,
+    Discard,
+}
+
+impl Diagnostics {
+    pub(super) fn from_program(
+        program: &CompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<Self, VerifyError> {
+        if let Some(manifest) = &program.source_manifest {
+            for doc in &manifest.documents {
+                cancel.check().map_err(|_| VerifyError::Cancelled)?;
+                if doc.uri.len() > 4096 {
+                    return Ok(Self::Discard);
+                }
+            }
+        }
+        Ok(Self::Complete)
+    }
+
+    pub(super) fn admit_body(
+        &mut self,
+        program: &CompactProgram,
+        body: &CompactFunction,
+        starts: &Starts,
+        decoded: &[DecodedInstruction],
+        budget: &mut Budget<'_>,
+    ) -> Result<Watches, VerifyError> {
+        if *self == Self::Discard {
+            return Ok(Watches::default());
+        }
+        if !valid_positions(program, body, starts, decoded, budget.cancel)? {
+            *self = Self::Discard;
+            return Ok(Watches::default());
+        }
+        if *self == Self::Complete {
+            return Ok(self
+                .optional(Watches::new(body, budget))?
+                .unwrap_or_default());
+        }
+        Ok(Watches::default())
+    }
+
+    pub(super) fn optional<T>(
+        &mut self,
+        result: Result<T, VerifyError>,
+    ) -> Result<Option<T>, VerifyError> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(
+                VerifyError::Limit(_)
+                | VerifyError::InvalidProduct {
+                    rule: Rule::Metadata,
+                    ..
+                },
+            ) => {
+                self.reject_watches();
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn reject_watches(&mut self) {
+        if *self == Self::Complete {
+            *self = Self::OriginsOnly;
+        }
+    }
+
+    pub(super) fn strip(
+        self,
+        program: &mut CompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<(), VerifyError> {
+        if self == Self::Complete {
+            return Ok(());
+        }
+        if self == Self::Discard {
+            program.source_manifest = None;
+        }
+        for body in &mut program.functions {
+            cancel.check().map_err(|_| VerifyError::Cancelled)?;
+            match self {
+                Self::Discard => body.debug = FuncDebugInfo::default(),
+                Self::OriginsOnly => body.debug.locals = Vec::new(),
+                Self::Complete => unreachable!(),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn valid_positions(
+    program: &CompactProgram,
+    body: &CompactFunction,
+    starts: &Starts,
+    decoded: &[DecodedInstruction],
+    cancel: &CancellationToken,
+) -> Result<bool, VerifyError> {
+    let documents = program.source_manifest.as_ref().map(|m| &m.documents);
+    let executable = |pc| !starts.before_entry(pc) && starts.contains(pc);
+    let mut prior = None;
+    for point in &body.debug.origins {
+        cancel.check().map_err(|_| VerifyError::Cancelled)?;
+        let pc = point.pc as usize;
+        let origin_site = executable(pc) || {
+            let p = decoded.partition_point(|op| op.start_pc <= pc);
+            p.checked_sub(1)
+                .and_then(|index| decoded[index].for_loop_back_edge_origin_pc())
+                == Some(pc)
+        };
+        if prior.is_some_and(|previous| previous >= pc) || !origin_site {
+            return Ok(false);
+        }
+        prior = Some(pc);
+        if let Origin::Source { file, span } = &point.origin
+            && (span.start > span.end
+                || documents
+                    .and_then(|docs| docs.get(*file as usize))
+                    .is_none_or(|doc| span.end > doc.byte_length))
+        {
+            return Ok(false);
+        }
+    }
+    for local in &body.debug.locals {
+        cancel.check().map_err(|_| VerifyError::Cancelled)?;
+        let limit = match local.bank {
+            SlotBank::Ref => body.refs.len(),
+            SlotBank::Scalar => body.scalars.len(),
+        };
+        let end = local.pcs.end as usize;
+        if usize::from(local.slot) >= limit
+            || local.pcs.is_empty()
+            || !executable(local.pcs.start as usize)
+            || (end != body.words.len() && !executable(end))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 
 type Event = (u32, u32, bool);
 
@@ -21,11 +177,7 @@ struct Mask {
 pub(super) struct Watches(Vec<Mask>);
 
 impl Watches {
-    pub(super) fn new(
-        function: &CompactFunction,
-        starts: &Starts,
-        budget: &mut Budget<'_>,
-    ) -> Result<Self, VerifyError> {
+    fn new(function: &CompactFunction, budget: &mut Budget<'_>) -> Result<Self, VerifyError> {
         let locals = &function.debug.locals;
         if locals.is_empty() {
             return Ok(Self::default());
@@ -42,21 +194,11 @@ impl Watches {
         let ref_count = function.refs.len();
         for local in locals {
             budget.check()?;
-            let (base, bank_len) = match local.bank {
-                SlotBank::Ref => (0, ref_count),
-                SlotBank::Scalar => (ref_count, function.scalars.len()),
+            let base = match local.bank {
+                SlotBank::Ref => 0,
+                SlotBank::Scalar => ref_count,
             };
             let slot = usize::from(local.slot);
-            Rule::Metadata.require(slot < bank_len, "watch local slot index")?;
-            let start = local.pcs.start as usize;
-            let end = local.pcs.end as usize;
-            Rule::Metadata.require(
-                !starts.before_entry(start)
-                    && start < end
-                    && starts.contains(start)
-                    && (end == function.words.len() || starts.contains(end)),
-                "watch local PC interval",
-            )?;
             let slot = (base + slot) as u32;
             events.push((local.pcs.start, slot, true));
             events.push((local.pcs.end, slot, false));
@@ -144,6 +286,27 @@ impl Watches {
 
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub(super) fn verify_reachability(
+        &self,
+        steps: &[Step],
+        flow: &Cfg,
+        budget: &mut Budget<'_>,
+    ) -> Result<(), VerifyError> {
+        for (_, range, reachable) in flow.blocks() {
+            budget.check()?;
+            if !reachable {
+                for step in &steps[range] {
+                    budget.work(1)?;
+                    Rule::Metadata.require(
+                        self.words(step.watch).is_empty(),
+                        "watch on unreachable instruction",
+                    )?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn advance(&self, mut index: u32, pc: u32) -> u32 {

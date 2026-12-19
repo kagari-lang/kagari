@@ -14,7 +14,6 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_compiler::source::COMPILER_FINGERPRINT;
-use kagari_exec::source::MAX_SOURCE_BYTES;
 use kagari_sema::{
     analysis::inputs::AnalysisInputs,
     db::{ProjectView, SemanticReuse},
@@ -22,7 +21,7 @@ use kagari_sema::{
 use kagari_source::{
     identity::FileId,
     presentation::DiagnosticSource,
-    source::SourceFile,
+    source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile},
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
 use std::{borrow::Cow, collections::BTreeSet, iter, sync::Arc};
@@ -359,17 +358,12 @@ impl<'a> DocumentInput<'a> {
     }
 }
 
-/// Validate final text sizes before copying candidate text, including unchanged documents.
-/// Source-package verification separately accounts for its metadata overhead.
+/// Snapshot edited documents for rechecking. Each document is copied with
+/// checked storage and cooperative cancellation.
 fn capture_documents(
     documents: Vec<DocumentInput<'_>>,
     cancel: &CancellationToken,
 ) -> CompileResult<Vec<CapturedSource>> {
-    let mut budget = SourceTextBudget::default();
-    for document in &documents {
-        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-        budget.add_document(document.text.len())?;
-    }
     documents
         .into_iter()
         .filter(|document| !document.foundation)
@@ -387,39 +381,11 @@ fn capture_documents(
         .collect()
 }
 
-/// A preallocation check using the existing retained-source limit, not another quota.
-#[derive(Default)]
-pub(crate) struct SourceTextBudget {
-    bytes: usize,
-}
-
-impl SourceTextBudget {
-    pub(crate) fn add_document(&mut self, bytes: usize) -> CompileResult<()> {
-        let total = self
-            .bytes
-            .checked_add(bytes)
-            .filter(|total| bytes <= MAX_SOURCE_BYTES && *total <= MAX_SOURCE_BYTES)
-            .ok_or_else(source_size_error)?;
-        self.bytes = total;
-        Ok(())
+pub(super) fn validate_source_size(bytes: usize) -> CompileResult<()> {
+    if bytes > MAX_SOURCE_DOCUMENT_BYTES {
+        return Err(source_error("document exceeds the source coordinate range"));
     }
-}
-
-/// Compute the complete result, not an order-dependent intermediate edit size.
-pub(crate) fn replaced_source_len(
-    original: usize,
-    removed: usize,
-    inserted: usize,
-) -> CompileResult<usize> {
-    original
-        .checked_sub(removed)
-        .and_then(|bytes| bytes.checked_add(inserted))
-        .filter(|bytes| *bytes <= MAX_SOURCE_BYTES)
-        .ok_or_else(source_size_error)
-}
-
-fn source_size_error() -> EmbeddingError {
-    source_error("resulting source exceeds 64 MiB of retained source UTF-8")
+    Ok(())
 }
 
 pub(crate) fn source_text_buffer(
@@ -427,7 +393,7 @@ pub(crate) fn source_text_buffer(
     cancel: &CancellationToken,
 ) -> CompileResult<String> {
     cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-    let bytes = replaced_source_len(bytes, 0, 0)?;
+    validate_source_size(bytes)?;
     let mut text = String::new();
     text.try_reserve_exact(bytes)
         .map_err(|error| source_error(format!("cannot reserve source text: {error}")))?;
@@ -506,37 +472,9 @@ mod tests {
     }
 
     #[test]
-    fn resulting_source_size_preflight_counts_retained_replacements_and_additions() {
-        const MIB: usize = 1024 * 1024;
-        // Replacement bytes alone fit; the retained comments make the result too big.
-        assert!(replaced_source_len(40 * MIB + 10, 10, 32 * MIB).is_err());
-        assert_eq!(
-            replaced_source_len(40 * MIB + 10, 10, 24 * MIB).unwrap(),
-            MAX_SOURCE_BYTES
-        );
-        assert_eq!(
-            replaced_source_len(MAX_SOURCE_BYTES, MAX_SOURCE_BYTES, "π🦀".len()).unwrap(),
-            6
-        );
-        assert!(replaced_source_len(1, 2, 0).is_err());
-        assert!(replaced_source_len(usize::MAX, 0, 1).is_err());
-        assert!(replaced_source_len(MAX_SOURCE_BYTES, 0, 1).is_err());
-        assert!(source_text_buffer(MAX_SOURCE_BYTES + 1, &CancellationToken::default()).is_err());
-
-        let mut budget = SourceTextBudget::default();
-        budget.add_document(40 * MIB).unwrap(); // Retained, unedited physical document.
-        budget.add_document(24 * MIB).unwrap(); // Whole-file replacement or added file.
-        assert!(budget.add_document(1).is_err());
-        assert!(
-            SourceTextBudget::default()
-                .add_document(MAX_SOURCE_BYTES + 1)
-                .is_err()
-        );
-        assert!(budget.add_document(usize::MAX).is_err());
-        assert_eq!(
-            budget.bytes, MAX_SOURCE_BYTES,
-            "rejection must not advance accounting"
-        );
+    fn source_size_matches_the_coordinate_range() {
+        assert!(validate_source_size(MAX_SOURCE_DOCUMENT_BYTES).is_ok());
+        assert!(validate_source_size(MAX_SOURCE_DOCUMENT_BYTES + 1).is_err());
     }
 
     #[test]

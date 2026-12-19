@@ -146,7 +146,8 @@ enum Visit {
     Exit(BlockId),
 }
 
-fn reverse_postorder<E>(
+/// Entry-reachable blocks in reverse postorder, including cycles with no exit.
+pub(crate) fn reverse_postorder<E>(
     entry: BlockId,
     blocks: &[BasicBlock],
     charge: &mut impl FnMut(usize) -> Result<(), E>,

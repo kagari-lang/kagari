@@ -5,71 +5,67 @@ use crate::{
     program::sections::Diagnostics,
     source_package::{SourceDocument, SourcePackage},
     wire::{
-        CompactCodecError, MAX_FILE_BYTES,
-        io::{Budget, Input, Output, length_bytes},
+        CompactCodecError,
+        io::{Budget, Input, Output, length_bytes, reserve},
     },
 };
 use kagari_base::cancellation::CancellationToken;
 
 const MAGIC: [u8; 4] = *b"KBCE";
-const HEADER_BYTES: usize = 12;
+pub(super) const HEADER_BYTES: u64 = 12;
 
-pub(super) fn source_size(source: &SourcePackage) -> usize {
-    source
+fn source_size(source: &SourcePackage) -> Result<u32, CompactCodecError> {
+    let size = source
         .documents
         .iter()
-        .fold(length_bytes(source.documents.len()), |size, doc| {
-            size.saturating_add(length_bytes(doc.text.len()))
-                .saturating_add(doc.text.len())
+        .try_fold(length_bytes(source.documents.len()), |size, doc| {
+            size.checked_add(length_bytes(doc.text.len()))?
+                .checked_add(doc.text.len())
         })
-}
-
-fn check_size(executable: usize, source: usize) -> Result<(), CompactCodecError> {
-    if HEADER_BYTES
-        .saturating_add(executable)
-        .saturating_add(source)
-        > MAX_FILE_BYTES
-    {
-        return Err(CompactCodecError::Limit("artifact bytes"));
-    }
-    Ok(())
+        .ok_or(CompactCodecError::Limit("source section length"))?;
+    u32::try_from(size).map_err(|_| CompactCodecError::Limit("source section length"))
 }
 
 pub(crate) fn encode(
-    executable: &[u8],
+    mut executable: Vec<u8>,
     package: Option<&SourcePackage>,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, CompactCodecError> {
-    check_size(executable.len(), 0)?;
-    let budget = Budget::default();
-    let mut out = Output::new(cancel, &budget);
-    out.bytes(&MAGIC)?;
-    out.w(executable.len() as u32)?;
-    out.w(0)?;
-    out.bytes(executable)?;
+    let length = u32::try_from(executable.len())
+        .map_err(|_| CompactCodecError::Limit("delivery section length"))?;
+    let source_length = package.map(source_size).transpose()?.unwrap_or(0);
+    cancel.check().map_err(|_| CompactCodecError::Cancelled)?;
+    let header = HEADER_BYTES as usize;
+    let extra = header
+        .checked_add(source_length as usize)
+        .ok_or(CompactCodecError::Limit("envelope storage"))?;
+    reserve(&mut executable, extra)?;
+    let end = executable.len() + header;
+    executable.resize(end, 0);
+    executable.copy_within(..end - header, header);
+    executable[..4].copy_from_slice(&MAGIC);
+    executable[4..8].copy_from_slice(&length.to_le_bytes());
+    executable[8..header].copy_from_slice(&source_length.to_le_bytes());
+    let mut out = Output {
+        bytes: executable,
+        cancel,
+    };
     if let Some(package) = package {
-        let start = out.bytes.len();
         out.count(package.documents.len())?;
         for doc in &package.documents {
             out.blob(doc.text.as_bytes())?;
         }
-        let length = (out.bytes.len() - start) as u32;
-        out.bytes[8..HEADER_BYTES].copy_from_slice(&length.to_le_bytes());
     }
     cancel.check().map_err(|_| CompactCodecError::Cancelled)?;
     Ok(out.bytes)
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), CompactCodecError> {
-    if bytes.len() > MAX_FILE_BYTES {
-        return Err(CompactCodecError::Limit("artifact bytes"));
-    }
     let bytes = bytes
         .strip_prefix(&MAGIC)
         .ok_or(CompactCodecError::BadMagic)?;
     let (executable, bytes) = length(bytes)?;
     let (source, bytes) = length(bytes)?;
-    check_size(executable, source)?;
     let (executable, bytes) = bytes
         .split_at_checked(executable)
         .ok_or(CompactCodecError::Invalid("truncated executable section"))?;
@@ -95,7 +91,7 @@ pub(super) fn decode_source(
     fingerprint: u64,
     cancel: &CancellationToken,
 ) -> Result<SourcePackage, CompactCodecError> {
-    let budget = Budget::default();
+    let budget = Budget::new(bytes.len());
     let mut input = Input::new(bytes, cancel, &budget);
     if input.count(manifest.documents.len())? != manifest.documents.len() {
         return Err(CompactCodecError::Invalid("source document count"));
@@ -104,7 +100,8 @@ pub(super) fn decode_source(
     for anchor in &manifest.documents {
         cancel.check().map_err(|_| CompactCodecError::Cancelled)?;
         let text = input.text()?;
-        budget.owned(anchor.uri.len() + text.len())?;
+        budget.owned(anchor.uri.len())?;
+        reserve(&mut documents, 1)?;
         documents.push(SourceDocument {
             uri: anchor.uri.clone(),
             text: text.to_owned(),

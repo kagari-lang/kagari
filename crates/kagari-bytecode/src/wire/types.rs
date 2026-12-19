@@ -2,7 +2,7 @@
 //! expanded cost of every vertex before creating any recursive value.
 
 use super::{
-    Error, check_cancel,
+    COUNT, Error, check_cancel,
     io::{Budget, Input, Output},
     limit, names, require,
 };
@@ -14,20 +14,24 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_exec::decode_limits::{MAX_NESTED_RECORDS, MAX_TABLE_RECORDS};
+use kagari_exec::decode_limits::MAX_NESTED_RECORDS;
 use kagari_types::{
     callable::Signature,
     range::RangeKind,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 #[derive(Default)]
 pub(super) struct Pool {
     pub(super) modules: HashMap<ModuleIdentity, u32>,
-    pub(super) strings: Vec<String>,
-    string_ids: HashMap<String, u32>,
+    pub(super) strings: Vec<Arc<str>>,
+    string_ids: HashMap<Arc<str>, u32>,
+    literal_ids: HashMap<*const u8, (Arc<str>, u32)>,
     types: Vec<Record>,
     pub(super) type_ids: HashMap<Ty, u32>,
     pub(super) values: Vec<Ty>,
@@ -40,7 +44,10 @@ impl Pool {
         for (i, module) in program.modules.iter().enumerate() {
             require(
                 pool.modules
-                    .insert(module.identity.clone(), i as u32)
+                    .insert(
+                        module.identity.clone(),
+                        u32::try_from(i).map_err(|_| Error::Limit("module index"))?,
+                    )
                     .is_none(),
                 "duplicate module identity",
             )?;
@@ -59,10 +66,30 @@ impl Pool {
         if let Some(&id) = self.string_ids.get(value) {
             return Ok(id);
         }
-        limit(self.strings.len() + 1, MAX_TABLE_RECORDS, "text dictionary")?;
-        let id = self.strings.len() as u32;
-        self.strings.push(value.to_owned());
-        self.string_ids.insert(value.to_owned(), id);
+        self.add_string(Arc::from(value))
+    }
+
+    pub(super) fn literal(&mut self, value: &Arc<str>) -> Result<u32, Error> {
+        let key = value.as_ptr();
+        if let Some((_, id)) = self.literal_ids.get(&key) {
+            return Ok(*id);
+        }
+        let id = match self.string_ids.get(value.as_ref()) {
+            Some(&id) => id,
+            None => self.add_string(value.clone())?,
+        };
+        self.literal_ids
+            .try_reserve(1)
+            .map_err(|_| Error::Limit("literal index allocation"))?;
+        // Own the exact identity until every relocation using this pool ends.
+        self.literal_ids.insert(key, (value.clone(), id));
+        Ok(id)
+    }
+
+    fn add_string(&mut self, value: Arc<str>) -> Result<u32, Error> {
+        let id = u32::try_from(self.strings.len()).map_err(|_| Error::Limit("string index"))?;
+        self.strings.push(value.clone());
+        self.string_ids.insert(value, id);
         Ok(id)
     }
 
@@ -81,14 +108,14 @@ impl Pool {
                 let start = pending.len();
                 value.for_each_child(|child| pending.push((child, false)));
                 pending[start..].reverse();
-                limit(pending.len(), MAX_TABLE_RECORDS, "type work")?;
+                limit(pending.len(), MAX_NESTED_RECORDS, "type work")?;
                 continue;
             }
             let record = self.record(value)?;
             let n = record.size(&self.sizes)?;
             self.sizes.push(n);
-            limit(self.types.len() + 1, MAX_TABLE_RECORDS, "type dictionary")?;
-            self.type_ids.insert(value.clone(), self.types.len() as u32);
+            let id = u32::try_from(self.types.len()).map_err(|_| Error::Limit("type index"))?;
+            self.type_ids.insert(value.clone(), id);
             self.types.push(record);
             self.values.push(value.clone());
         }
@@ -339,7 +366,7 @@ pub(super) struct RawTypes(Vec<Record>);
 impl RawTypes {
     pub(super) fn read(input: &mut Input<'_, '_>) -> Result<Self, Error> {
         let mut sizes = vec![];
-        let records = input.list(MAX_TABLE_RECORDS, |input| {
+        let records = input.list(COUNT, |input| {
             let record = Record::read(input)?;
             let size = record.size(&sizes)?;
             sizes.push(size);
@@ -351,7 +378,7 @@ impl RawTypes {
     pub(super) fn resolve(
         self,
         modules: &[ModuleIdentity],
-        strings: &[String],
+        strings: &[Arc<str>],
         budget: &Budget,
         cancel: &CancellationToken,
     ) -> Result<Vec<Ty>, Error> {

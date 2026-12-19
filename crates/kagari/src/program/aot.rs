@@ -19,8 +19,8 @@ use kagari_codegen_llvm::{
 use kagari_exec::{
     ids::FunctionRef,
     native_bundle::{
-        BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_IMAGE_BYTES, NativeBody,
-        NativeBundleManifest, UpdateMode, symbol,
+        BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, NativeBody, NativeBundleManifest, UpdateMode,
+        symbol,
     },
 };
 use std::{
@@ -228,7 +228,7 @@ impl AotBuild {
                 *hash(&self.bytecode).as_bytes(),
                 bodies,
             );
-            manifest.image_digest = image_digest(linked.updates, &linked.bytes);
+            manifest.image_digest = linked.digest;
             fs::write(staging.join(BYTECODE_FILE), &self.bytecode)?;
             let manifest = bundle::encode_manifest(&manifest, BUILD_CONTRACT)
                 .map_err(|error| AotError(error.to_string()))?;
@@ -248,7 +248,7 @@ impl AotBuild {
 struct Linked {
     updates: UpdateMode,
     evidence: Vec<Option<ObjectBody>>,
-    bytes: Vec<u8>,
+    digest: [u8; 32],
 }
 
 impl Product {
@@ -262,21 +262,19 @@ impl Product {
         let link_image = |probe| {
             check_cancel(cancel)?;
             link(work, probe, image)?;
-            check_cancel(cancel)?;
-            let bytes = read_bounded(image, MAX_IMAGE_BYTES)?;
-            if bytes.is_empty() {
-                return Err(AotError("linker emitted an empty image".into()));
-            }
-            Ok(bytes)
+            check_cancel(cancel)
         };
-        let (updates, evidence, image_bytes) = match self {
+        let (updates, evidence, digest) = match self {
             Product::Cranelift(object) => {
                 fs::write(work.join("program.obj"), object.bytes)?;
-                (UpdateMode::Reloadable, object.bodies, link_image(false)?)
+                link_image(false)?;
+                let digest = image_digest(UpdateMode::Reloadable, File::open(image)?, cancel)?;
+                (UpdateMode::Reloadable, object.bodies, digest)
             }
             Product::Llvm(module) => {
                 let emission = tools::compile(work, &module.ir, cancel).map_err(backend_error)?;
-                let bytes = link_image(emission.probe_object.is_some())?;
+                link_image(emission.probe_object.is_some())?;
+                let bytes = read_bounded(image, isize::MAX as u64, cancel)?;
                 let bodies = MachineOutput {
                     object: &emission.object,
                     stack_sizes: &emission.stack_sizes,
@@ -285,13 +283,14 @@ impl Product {
                 }
                 .reconcile(&module.selected, cancel)
                 .map_err(backend_error)?;
-                (UpdateMode::Static, bodies, bytes)
+                let digest = image_digest(UpdateMode::Static, bytes.as_slice(), cancel)?;
+                (UpdateMode::Static, bodies, digest)
             }
         };
         Ok(Linked {
             updates,
             evidence,
-            bytes: image_bytes,
+            digest,
         })
     }
 }

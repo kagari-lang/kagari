@@ -3,13 +3,10 @@
 use super::Checker;
 use crate::{
     program::CompactFunction,
-    verify::{Budget, Rule, VerifyError},
+    verify::{Budget, Rule, VerifyError, allocate},
     word::{DecodedInstruction, MAX_FUNCTION_WORDS, decode_at, is_switch_type},
 };
-use kagari_exec::{
-    abi::representation::{SlotBank, SlotType},
-    decode_limits::MAX_TABLE_RECORDS,
-};
+use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_types::ty::TyKind;
 use std::collections::HashSet;
 
@@ -49,19 +46,18 @@ impl Starts {
 pub(super) fn scan(
     function: &CompactFunction,
     entry_pc: usize,
-    budget: &mut Budget<'_>,
+    budget: &Budget<'_>,
 ) -> Result<(Vec<DecodedInstruction>, Starts), VerifyError> {
     let words = &function.words;
-    Rule::Type.require(!words.is_empty(), "empty function word stream")?;
     if words.len() > MAX_FUNCTION_WORDS {
         return Err(VerifyError::Limit("compact function words"));
     }
-    budget.words(words.len())?;
     let mut decoded = Vec::new();
-    let mut starts = vec![NOT_START; words.len()];
+    let mut starts = allocate(words.len(), "instruction starting positions")?;
+    starts.resize(words.len(), NOT_START);
     let mut pc = 0;
     while pc < words.len() {
-        budget.work(1)?;
+        budget.check()?;
         let instruction = decode_at(words, pc).map_err(|_| {
             Rule::Word
                 .invalid("invalid instruction word encoding")
@@ -69,6 +65,9 @@ pub(super) fn scan(
         })?;
         starts[pc] = decoded.len() as u32;
         pc = instruction.next_pc;
+        decoded
+            .try_reserve(1)
+            .map_err(|_| VerifyError::Limit("decoded body"))?;
         decoded.push(instruction);
     }
     Ok((
@@ -82,20 +81,19 @@ pub(super) fn scan(
 
 pub(super) fn switch_tables(
     function: &CompactFunction,
-    budget: &mut Budget<'_>,
+    budget: &Budget<'_>,
 ) -> Result<(), VerifyError> {
     if function.switches.len() > usize::from(u16::MAX) {
         return Err(VerifyError::Limit("switch tables"));
     }
-    let mut cases_left = MAX_TABLE_RECORDS;
     for table in &function.switches {
-        budget.work(1)?;
-        cases_left = cases_left
-            .checked_sub(table.cases.len())
-            .ok_or(VerifyError::Limit("switch cases"))?;
-        let mut choices = HashSet::with_capacity(table.cases.len());
+        budget.check()?;
+        let mut choices = HashSet::new();
+        choices
+            .try_reserve(table.cases.len())
+            .map_err(|_| VerifyError::Limit("switch choices"))?;
         for case in &table.cases {
-            budget.work(1)?;
+            budget.check()?;
             Rule::Word.require(
                 is_switch_type(case.choice.ty) && case.choice.is_canonical(),
                 "switch choice payload",
@@ -140,11 +138,11 @@ impl Checker<'_, '_> {
             .get(index as usize)
             .ok_or(Rule::Word.invalid("switch table index"))?;
         let len = 1 + table.cases.len();
-        budget.operands(len)?;
+        budget.expanded::<usize>(len)?;
         if let Some(case) = table.cases.first() {
             Rule::Word.require(*ty == case.choice.ty, "switch choice exact type")?;
         }
-        let mut targets = Vec::with_capacity(len);
+        let mut targets = allocate(len, "switch successors")?;
         targets.push(self.forward_target(pc, i64::from(table.default))?);
         for case in &table.cases {
             budget.work(1)?;

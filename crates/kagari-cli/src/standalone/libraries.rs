@@ -64,12 +64,8 @@ impl Libraries {
                 other => embedding_error(other),
             };
             let unit = LibraryUnit::from_bytes(
-                &member(&metadata, LibraryUnit::MAX_METADATA_BYTES, cancel)?,
-                &member(
-                    &implementation,
-                    LibraryUnit::MAX_IMPLEMENTATION_BYTES,
-                    cancel,
-                )?,
+                member(&metadata, cancel)?,
+                member(&implementation, cancel)?,
                 cancel,
             )
             .map_err(at)?;
@@ -105,7 +101,7 @@ fn directory(path: &Path) -> Result<PathBuf, CliError> {
     })
 }
 
-fn member(path: &Path, limit: usize, cancel: &CancellationToken) -> Result<Vec<u8>, CliError> {
+fn member(path: &Path, cancel: &CancellationToken) -> Result<Vec<u8>, CliError> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
         CliError::message(
             1,
@@ -120,7 +116,7 @@ fn member(path: &Path, limit: usize, cancel: &CancellationToken) -> Result<Vec<u
             ),
         ));
     }
-    contracts::read(path, limit, cancel).map_err(|error| {
+    contracts::read(path, isize::MAX as usize, cancel).map_err(|error| {
         if error.is_cancelled() {
             embedding_error(EmbeddingError::Cancelled)
         } else {

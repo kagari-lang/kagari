@@ -541,14 +541,18 @@ follow in execution order.
    installed provider authority and source-only diagnostics in P2b-S.
    Cross-installation linking remains deferred.
 5. **[P2b-S — Large project scalability](native-execution-architecture-design.md#na05-resource-limits-and-large-programs).**
-   Queued immediately after V6. Preserve the repaired Compact baseline.
-   Reproduce the first capacity blockers and update the affected specifications.
-   Remove [arbitrary program totals](native-execution-architecture-design.md#whole-program-limits-to-remove)
-   through lowering, MIR, evidence, Compact, linking and installed slots.
-   Share layout definitions, reuse verification for diagnostics and complete
-   the [RuntimeLimits migration](#rust-embedding-sdk). Run the
-   [scale cases](native-execution-architecture-design.md#large-project-acceptance)
-   and repeat affected V6 controls before H0.
+   [S1–S3](native-execution-architecture-design.md#p2b-s-implementation-sequence)
+   passed the local [scale cases](native-execution-architecture-design.md#large-project-acceptance),
+   including VM and actual JIT entry. The
+   [post-implementation audit](native-execution-architecture-design.md#p2b-s-post-implementation-audit)
+   remains open before H0. First address the Compact argument-window
+   regression, the MIR operand limit and the shared MIR optimization
+   allowance that aborts app builds. Pair these fixes with the
+   [optimization](native-execution-architecture-design.md#p2b-s-optimization)
+   and [evidence changes](native-execution-architecture-design.md#p2b-s-evidence-and-reload).
+   Apply the remaining verifier and frontend decisions, retain recursive
+   family guards and resolve module visibility on demand. Windows AOT and LLVM
+   execution and the full workspace matrix remain in CI scope.
 6. **[Incremental hot reload](simplified-hot-reload-design.md#implementation-plan).**
    H0–H7 are queued after P2b-S, before P2c. Settle the ownership and
    invalidation rules before further optimization. H0 specifies the
@@ -2439,12 +2443,11 @@ Remaining host scope stays here or with existing owners, not a replacement HM qu
 
 ## Rust embedding SDK
 
-**P2b-S, pending.** Expose only the [stack and heap limits](architecture.md#user-facing-resource-settings)
-as ordinary resource settings. Rename `RuntimeLimits.bytes` to
-`max_stack_bytes` and keep `max_heap_bytes`. Preserve defaults, per-actor
-overrides and advanced Host options. The [migration and acceptance checks](native-execution-architecture-design.md#runtime-limits-api-migration)
-cover all consumers and the specification cutover. The current SDK still
-uses `bytes`.
+The SDK exposes the [stack and heap limits](architecture.md#user-facing-resource-settings)
+as ordinary resource settings. P2b-S renamed the stack field to
+`max_stack_bytes` and kept `max_heap_bytes`, their defaults and per-actor
+overrides. The [migration and acceptance checks](native-execution-architecture-design.md#runtime-limits-api-migration)
+cover the consumer and specification cutover.
 
 The [embedding guide](spec/embedding-api.md) owns the SDK surface and
 the [architecture](architecture.md) defines publication ownership. The

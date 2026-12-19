@@ -325,7 +325,7 @@ success:"
             return self.runtime_call(pc, site.args, site.result, false, cancel);
         }
         if let Some(site) = self.polls.call(pc) {
-            self.poll(format_args!("call{pc}"), site);
+            self.poll(format_args!("call{pc}"), site)?;
         }
         let child = child.ok_or_else(|| invalid("missing private LLVM callee"))?;
         let target = core_symbol(site.target);

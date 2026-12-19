@@ -19,7 +19,7 @@ use kagari_base::{
     decode_limits::bounded_vec,
     identity::{
         definition::DefinitionId,
-        wire::{PortableDefinitionRef, PortableDefinitionTable},
+        wire::{PortableDefinitionError, PortableDefinitionRef, PortableDefinitionTable},
     },
 };
 use kagari_hir::{
@@ -363,15 +363,13 @@ impl Reads {
         let Ok(bytes) = serialized_size(&self.definitions) else {
             return Ok(false);
         };
-        if bytes > MAX_NAME_BYTES
-            || !self
-                .definitions
-                .within_expanded_name_limit(bytes, MAX_NAME_BYTES, inputs.cancel)?
-        {
+        if bytes > MAX_NAME_BYTES {
             return Ok(false);
         }
-        let Ok(definitions) = self.definitions.decode() else {
-            return Ok(false);
+        let definitions = match self.definitions.decode(inputs.cancel) {
+            Ok(definitions) => definitions,
+            Err(PortableDefinitionError::Cancelled) => return Err(Cancelled),
+            Err(_) => return Ok(false),
         };
         let mut budget = Budget::default();
         for (query, expected) in &self.entries {

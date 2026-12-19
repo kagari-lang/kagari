@@ -216,7 +216,7 @@ fn reentrant_host_cannot_swallow_stack_exhaustion_or_keep_its_reservation() {
 
     RECURSIVE.set(Some(recursive));
     let mut actor = program.runtime(RuntimeLimits {
-        bytes: 1024,
+        max_stack_bytes: 1024,
         ..RuntimeLimits::default()
     });
     let [player, source, keep] = [7_i32, 3, 23].map(|hp| {

@@ -43,12 +43,8 @@ impl InstancePlanner<'_> {
         {
             return Err(invalid());
         }
-        if let Some(target) = self
-            .native_targets
-            .iter()
-            .find(|target| target.instance == required.instance)
-        {
-            return if target == required {
+        if let Some(&index) = self.native_indices.get(&required.instance) {
+            return if self.native_targets[index] == *required {
                 Ok(())
             } else {
                 Err(invalid())
@@ -61,12 +57,11 @@ impl InstancePlanner<'_> {
             &required.instance.arguments,
             span,
         )?;
-        self.charge_native_target(&import, span)?;
         self.complete_native_import(&mut import, span)?;
         if import != *required {
             return Err(invalid());
         }
-        self.native_targets.push(import);
+        self.append_native_target(import);
         Ok(())
     }
 
@@ -110,28 +105,18 @@ impl InstancePlanner<'_> {
         mut import: NativeImport,
         span: Span,
     ) -> Result<(), MirLoweringError> {
-        if self
-            .native_targets
-            .iter()
-            .any(|target| target.instance == import.instance)
-        {
+        if self.native_indices.contains_key(&import.instance) {
             return Ok(());
         }
-        self.charge_native_target(&import, span)?;
         self.complete_native_import(&mut import, span)?;
-        self.native_targets.push(import);
+        self.append_native_target(import);
         Ok(())
     }
 
-    fn charge_native_target(
-        &mut self,
-        import: &NativeImport,
-        span: Span,
-    ) -> Result<(), MirLoweringError> {
-        if !import.instance.arguments.is_empty() {
-            self.charge_layout_instance(span)?;
-        }
-        Ok(())
+    fn append_native_target(&mut self, import: NativeImport) {
+        self.native_indices
+            .insert(import.instance.clone(), self.native_targets.len());
+        self.native_targets.push(import);
     }
 
     pub(super) fn native_target_import(

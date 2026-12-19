@@ -680,6 +680,23 @@ fn discarded_runtime_operations_keep_independent_failures_when_wrapping() {
 
 #[test]
 fn pass_limits_and_cancellation_do_not_publish_partial_modules() {
+    let source = (0..128)
+        .map(|index| format!("pub fn f{index}() -> i32 {{ 1 + 2 }}\n"))
+        .collect::<String>();
+    let independent = checked(&source);
+    let bounded = optimize(
+        independent,
+        OverflowPolicy::Checked,
+        &PassOptions {
+            max_work: 1024,
+            ..Default::default()
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(bounded.module.functions.len(), 128);
+    assert_eq!(bounded.statistics.constants_folded, 128);
+
     let original = checked("fn main() -> i32 { 1 + 2 }");
     let error = optimize(
         original.clone(),

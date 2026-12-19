@@ -285,7 +285,7 @@ fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operand
 
         // The unused reference slot in the helper still consumes stack budget.
         let limits = execution.limits;
-        execution.limits.bytes = size_of::<CallFrame>() + 3 * size_of::<u64>();
+        execution.limits.max_stack_bytes = size_of::<CallFrame>() + 3 * size_of::<u64>();
         assert!(matches!(
             execution.reenter_exact(exact, args),
             Err(error) if matches!(error.fault, Fault::StackOverflow) && error.location.is_none()
@@ -383,7 +383,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         let mut vm = Vm::dedicated(
             shared.snapshot(),
             RuntimeLimits {
-                bytes,
+                max_stack_bytes: bytes,
                 ..RuntimeLimits::default()
             },
         );

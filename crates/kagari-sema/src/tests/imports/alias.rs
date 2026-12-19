@@ -290,9 +290,7 @@ fn type_alias_rejects_native_only_attributes() {
         let declared = declare_analysis(lowered, imports, graph.catalog.clone(), &cancel).unwrap();
         let (surfaces, _) = WorkspaceTypeSurfaces::prepare([&declared], None, &cancel).unwrap();
         let types = surfaces.imported_types();
-        let prepared = declared
-            .check_signatures(types, &mut Default::default(), None, &cancel)
-            .unwrap();
+        let prepared = declared.check_signatures(types, None, &cancel).unwrap();
         assert!(prepared.signatures.diagnostics().iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidTypeAlias { reason, .. } if reason.contains("attribute"))), "{attribute}: {:?}", prepared.signatures.diagnostics());
     }
 }

@@ -13,7 +13,7 @@ use kagari_compiler::source::{
     lower::instances::MirLoweringOptions,
     program::{SourceProgramError, lower_program_observed},
 };
-use kagari_exec::updates::limits::UpdateError;
+use kagari_exec::updates::UpdateError;
 use kagari_mir::program::{ProgramErrorKind, VerifiedMirProgram};
 
 pub(super) fn lower_mir(

@@ -19,7 +19,7 @@ use kagari_exec::{
     declarations::{
         FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
     },
-    updates::limits::UpdateError,
+    updates::UpdateError,
 };
 use kagari_sema::{compile_input::native::checked_native_signature, db::SemanticDb};
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};

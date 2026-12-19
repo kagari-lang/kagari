@@ -168,7 +168,9 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
 
         // Open a scope in the pending middle frame. Its nested child
         // cannot release it, even though neither frame is published yet.
-        scratch.reserve_guard(execution.limits.bytes).unwrap();
+        scratch
+            .reserve_guard(execution.limits.max_stack_bytes)
+            .unwrap();
         let scope = execution.heap.scoped_reserve(1).unwrap();
         execution.heap.scoped_truncate(scope);
         let owner = execution.heap.alloc_leaf(0, &[0]).unwrap();

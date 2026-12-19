@@ -5,12 +5,11 @@ use super::Op;
 use kagari_exec::jit::ScalarTerminator as Term;
 use kagari_exec::{
     abi::representation::ValueType,
-    decode_limits::MAX_INSTRUCTIONS,
     jit::{
         BlockParams, CallTarget, DirectCall, EnumOp, EnumPayload, FieldLayout, FieldShape, Home,
         JitBlock, JitBody, JitSlot, JumpKind, ScalarCondition, Transfer,
         rename::{self, Rename},
-        working::{Fragment, InlineScope, ReceiverFields},
+        working::{Fragment, InlineScope, ReceiverFields, WorkingSet},
     },
 };
 use std::{collections::BTreeSet, mem, ops::Range};
@@ -249,8 +248,7 @@ pub(super) fn apply(
     };
     let first = u32::try_from(body.ssa.operands.len()).ok()?;
     first.checked_add(u32::try_from(child.ssa.operands.len()).ok()?)?;
-    let base = (body.ssa.working.scopes.len() + 1).checked_mul(MAX_INSTRUCTIONS)?;
-    u32::try_from(base.checked_add(MAX_INSTRUCTIONS)?).ok()?;
+    let base = WorkingSet::base(body.ssa.working.scopes.len().checked_add(1)?)?;
     let mut inputs = site.captures.map(|c| ReceiverFields {
         receiver: c.receiver,
         refs: c.refs,

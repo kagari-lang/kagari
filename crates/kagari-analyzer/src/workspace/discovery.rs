@@ -65,8 +65,7 @@ pub struct CommittedProjectGraph {
 
 #[derive(Default)]
 struct OverlayTopology {
-    declarations: BTreeMap<String, (usize, ModuleDeclarations)>,
-    byte_headroom: usize,
+    declarations: BTreeMap<String, ModuleDeclarations>,
     lookup_bytes: BTreeMap<String, Option<usize>>,
 }
 
@@ -139,7 +138,6 @@ pub fn discover_project(
             Some(capture.declarations),
             OverlayTopology {
                 declarations: capture.sources.declarations,
-                byte_headroom: capture.sources.byte_headroom,
                 lookup_bytes: capture.lookup_bytes,
             },
         )
@@ -328,26 +326,18 @@ impl CommittedProjectGraph {
         self.topology.declarations.contains_key(file.name())
     }
 
-    /// Return additional bytes relative to discovery if the edited source can
-    /// keep its captured bindings. An unbound lookup, reserved source without
-    /// captured text, or edited export requires discovery.
-    pub fn overlay_growth(
+    /// Check whether the edited source can keep its captured bindings. An
+    /// unbound lookup, reserved source without text, or export needs discovery.
+    pub fn reuses_overlay(
         &self,
         file: &SourceFile,
         declarations: Option<&ModuleDeclarations>,
-    ) -> Option<usize> {
-        let Some((bytes, expected)) = self.topology.declarations.get(file.name()) else {
-            return (!self.contains_path(file.name())).then_some(0);
+    ) -> bool {
+        let Some(expected) = self.topology.declarations.get(file.name()) else {
+            return !self.contains_path(file.name());
         };
-        (file.text().len() <= ModuleLimits::default().max_file_bytes
-            && declarations == Some(expected))
-        .then(|| file.text().len().saturating_sub(*bytes))
-    }
-
-    /// Can every discovery read still fit? A growing source may be counted once
-    /// against earlier trees' shared budget and once within the current tree.
-    pub fn fits_overlay_growth(&self, growth: usize) -> bool {
-        growth <= self.topology.byte_headroom / 2
+        file.text().len() <= ModuleLimits::default().max_file_bytes
+            && declarations == Some(expected)
     }
 
     /// Whether this absolute path or local file URI was a manifest input (including the

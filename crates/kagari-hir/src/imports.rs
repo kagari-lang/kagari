@@ -357,9 +357,15 @@ pub struct ModuleImportFacts {
     /// Deduplicated module dependencies used for reachability and cache checks.
     pub dependencies: Vec<ModuleIdentity>,
     pub(crate) participation_fingerprint: [u8; 32],
+    pub(crate) foreign_sources: HashSet<SourceDeclRef>,
 }
 
 impl ModuleImportFacts {
+    /// Foreign declarations selected by the source unit's direct bindings or written paths.
+    pub fn foreign_sources(&self) -> impl Iterator<Item = SourceDeclRef> + '_ {
+        self.foreign_sources.iter().copied()
+    }
+
     /// Span-free fingerprint of qualified references and implicit Future participation.
     pub fn participation_fingerprint(&self) -> [u8; 32] {
         self.participation_fingerprint

@@ -257,34 +257,4 @@ fn field_write_verifier_checks_declared_access_exact_source_and_stable_member() 
             VerifyError::InvalidProduct { reason: actual, .. } if actual == error
         );
     }
-
-    let mut forged = product;
-    let fixed = member("fixed");
-    // A local operand may not grant rights absent from the supplying definition.
-    for copy in forged
-        .modules
-        .iter_mut()
-        .flat_map(|module| &mut module.structures)
-    {
-        if copy.declaration == item.declaration && copy.arguments == item.arguments {
-            copy.fields[fixed as usize].mutable = true;
-        }
-    }
-    replace(
-        &mut forged.functions[id.index()],
-        store,
-        Operands::StructFieldWrite {
-            receiver,
-            src,
-            layout,
-            field: fixed,
-        },
-    );
-    assert!(matches!(
-        VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct {
-            reason: "duplicate or inconsistent struct operand",
-            ..
-        }
-    ));
 }

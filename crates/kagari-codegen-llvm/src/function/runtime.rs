@@ -100,7 +100,7 @@ impl Function<'_> {
                     "  br i1 %resumed, label %repeat{pc}, label %select{pc}\nrepeat{pc}:"
                 )
                 .unwrap();
-                self.poll(format_args!("tail{pc}"), site);
+                self.poll(format_args!("tail{pc}"), site)?;
                 writeln!(self.ir, "  br label %restart{pc}").unwrap();
             } else {
                 writeln!(

@@ -5,7 +5,7 @@ use crate::{
     resolver::resolved::ResolvedName, semantic::signatures::TypedFunction,
 };
 use kagari_hir::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     imports::{SourceDeclRef, SourceItem},
 };
 use std::collections::BTreeMap;
@@ -76,13 +76,13 @@ impl ImportedFunctions {
     /// Projects contracts for accessible sources from the matching signed project.
     pub(crate) fn bindings(
         modules: &BTreeMap<FileId, SignedModule>,
-        sources: &HashSet<SourceDeclRef>,
+        sources: impl Iterator<Item = SourceDeclRef>,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         let mut result = Self::default();
         for source in sources {
             cancel.check()?;
-            if let Some(function) = Self::resolve(modules, source) {
+            if let Some(function) = Self::resolve(modules, &source) {
                 result
                     .functions
                     .insert(function.declaration.clone(), function);
@@ -107,12 +107,13 @@ impl ImportedFunctions {
         if declaration.kind() == Some(DefinitionKind::Method) {
             return None;
         }
+        // Signature checking emits one row per HIR function in header order.
         let signature = module
             .signatures
             .facts
             .functions()
-            .iter()
-            .find(|candidate| candidate.id == function)?;
+            .get(function.index())
+            .filter(|signature| signature.id == function)?;
         Some(ImportedFunction {
             id: *target,
             declaration: declaration.clone(),

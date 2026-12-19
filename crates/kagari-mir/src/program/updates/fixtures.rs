@@ -8,8 +8,8 @@ use kagari_exec::{
     declarations::{FnDecl, callable::CallableImplementation},
     exec_types::named::{NamedContract, NamedDeclaration},
     updates::{
-        BodyClassification, SourceRecord, SourceToken, StaticInitializer, UpdateEvidence,
-        limits::UpdateError,
+        BodyClassification, SourceRecord, SourceToken, StaticInitializer, UpdateError,
+        UpdateEvidence,
     },
 };
 use kagari_types::{

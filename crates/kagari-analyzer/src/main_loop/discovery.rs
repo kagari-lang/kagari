@@ -56,8 +56,6 @@ pub(super) struct Root {
     capture_epoch: u64,
     scan: DeclarationScan,
     pending_overlays: BTreeMap<FileId, EditedOverlay>,
-    overlay_growth: BTreeMap<FileId, usize>,
-    total_growth: usize,
 }
 
 pub(super) struct DiscoveryReport {
@@ -89,7 +87,7 @@ struct OverlayJob {
 }
 
 pub(super) struct OverlayReport {
-    growth: Option<BTreeMap<FileId, usize>>,
+    reusable: bool,
     elapsed: Option<Duration>,
 }
 
@@ -189,8 +187,6 @@ impl MainLoop<'_> {
                 capture_epoch: 0,
                 scan: DeclarationScan::default(),
                 pending_overlays: BTreeMap::new(),
-                overlay_growth: BTreeMap::new(),
-                total_growth: 0,
             },
         );
         Some(id)
@@ -358,7 +354,7 @@ impl MainLoop<'_> {
                     root,
                     discovery,
                     OverlayReport {
-                        growth: None,
+                        reusable: false,
                         elapsed: None,
                     },
                 );
@@ -375,23 +371,9 @@ impl MainLoop<'_> {
             return;
         }
         let files = mem::take(&mut root.pending_overlays);
-        let total = report.growth.as_ref().and_then(|growth| {
-            // Subtract every displaced contribution before adding replacements.
-            let unchanged = growth.keys().fold(root.total_growth, |bytes, file| {
-                bytes - root.overlay_growth.get(file).copied().unwrap_or_default()
-            });
-            let total = growth
-                .values()
-                .try_fold(unchanged, |a, b| a.checked_add(*b))?;
-            root.graph
-                .as_ref()
-                .expect("inspected a committed graph")
-                .fits_overlay_growth(total)
-                .then_some(total)
-        });
         let edits = files.values().map(|file| file.trace).collect::<Vec<_>>();
         if let Some(elapsed) = report.elapsed {
-            let status = if total.is_some() {
+            let status = if report.reusable {
                 "reused"
             } else {
                 "discover"
@@ -405,19 +387,11 @@ impl MainLoop<'_> {
                 Some(0),
             );
         }
-        let Some(total) = total else {
+        if !report.reusable {
             self.submit_discovery(id, discovery, edits);
             return;
-        };
-        let root = self.roots.entries.get_mut(&id).expect("registered root");
-        root.total_growth = total;
-        for (file, bytes) in report.growth.expect("growth was checked") {
-            if bytes == 0 {
-                root.overlay_growth.remove(&file);
-            } else {
-                root.overlay_growth.insert(file, bytes);
-            }
         }
+        let root = self.roots.entries.get_mut(&id).expect("registered root");
         root.state = DiscoveryState::Committed(discovery);
         self.update_edited_contexts(Some(id), files.keys().copied());
         self.prune_diagnostics();
@@ -519,8 +493,6 @@ impl MainLoop<'_> {
                 }
                 root.graph = Some(Arc::new(graph));
                 root.state = DiscoveryState::Committed(discovery);
-                root.overlay_growth.clear();
-                root.total_growth = 0;
                 if let Some(watch) = &mut root.watch {
                     watch.update_target(target, &mut self.outgoing);
                 }
@@ -729,36 +701,37 @@ fn inspect_overlays(jobs: Vec<OverlayJob>, trace: bool, emit: &Sender<Event>) {
     let mut parsed = BTreeMap::new();
     for job in jobs {
         let started = trace.then(Instant::now);
-        let growth = job
-            .files
-            .iter()
-            .map(|(&id, overlay)| {
-                job.cancel.check().ok()?;
-                let file = &overlay.file;
-                let declarations = if job.graph.inspects_overlay(file) {
-                    if file.text().len() > ModuleLimits::default().max_file_bytes {
-                        return None;
+        let reusable = job.files.iter().all(|(&id, overlay)| {
+            let file = &overlay.file;
+            if job.cancel.check().is_err()
+                || file.text().len() > ModuleLimits::default().max_file_bytes
+            {
+                return false;
+            }
+            let declarations = if job.graph.inspects_overlay(file) {
+                let key = (id, file.revision());
+                let entry = match parsed.entry(key) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        let Ok(declarations) = ModuleDeclarations::inspect(file, &job.cancel)
+                        else {
+                            return false;
+                        };
+                        entry.insert(declarations)
                     }
-                    let key = (id, file.revision());
-                    let entry = match parsed.entry(key) {
-                        Entry::Occupied(entry) => entry.into_mut(),
-                        Entry::Vacant(entry) => {
-                            entry.insert(ModuleDeclarations::inspect(file, &job.cancel).ok()?)
-                        }
-                    };
-                    Some(&*entry)
-                } else {
-                    None
                 };
-                Some((id, job.graph.overlay_growth(file, declarations)?))
-            })
-            .collect();
+                Some(&*entry)
+            } else {
+                None
+            };
+            job.graph.reuses_overlay(file, declarations)
+        });
         if job.cancel.check().is_ok() {
             let _ = emit.send(Event::OverlayInspected {
                 root: job.root,
                 discovery: job.discovery,
                 report: OverlayReport {
-                    growth,
+                    reusable,
                     elapsed: started.map(|start| start.elapsed()),
                 },
             });

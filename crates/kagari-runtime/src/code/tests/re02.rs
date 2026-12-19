@@ -309,7 +309,7 @@ fn host_product() -> (CompactProgram, TypeDeclaration, HostFieldRef) {
         .iter()
         .map(|f| HostField {
             owner: host.clone(),
-            binding: f.name.clone(),
+            binding: f.name.as_str().into(),
             ty: f.ty.clone(),
             read: true,
             write: f.mutable,

@@ -696,7 +696,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         let expanded = second == held;
         let mut expected = Vec::new();
         if EXECUTION_CANCELLATION {
-            expected.extend([PollSite::ForLoopBackEdge(1).encode(), 3, 5, 12, 8]);
+            expected.extend([PollSite::ForLoopBackEdge(1).encode().unwrap(), 3, 5, 12, 8]);
             if expanded {
                 expected.push(15);
             }
@@ -734,13 +734,13 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     unsafe extern "C" fn observe(runtime: *mut c_void, site: usize) -> i32 {
         // SAFETY: entry four borrows this renewal through its child.
         let state = unsafe { &mut *runtime.cast::<Renewal>() };
-        if site == PollSite::Instruction(4).encode()
+        if site == PollSite::Instruction(4).encode().unwrap()
             && state.banks.pending == 0
             && state.banks.roots == state.fresh
         {
             return JIT_STATUS_OK;
         }
-        if site != PollSite::Instruction(12).encode() || state.observed.is_some() {
+        if site != PollSite::Instruction(12).encode().unwrap() || state.observed.is_some() {
             return JIT_STATUS_ENGINE_FAULT;
         }
         state.observed = Some((state.banks.pending, state.banks.roots));

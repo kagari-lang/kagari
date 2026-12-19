@@ -13,23 +13,18 @@ use crate::{
 use blake3::{Hash, Hasher};
 use kagari::{engine::source::units::LibraryUnit, error::EmbeddingError};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{artifact::MAX_DEPENDENCIES, wire::MAX_FILE_BYTES};
+use kagari_bytecode::artifact::MAX_ENVELOPE_BYTES;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     str,
 };
 
-// Either a complete library or an executable graph and optional MIR.
-// Each frame has an eight-byte length. The KBC slot also carries a count.
-const LIBRARY: usize = LibraryUnit::MAX_METADATA_BYTES + LibraryUnit::MAX_IMPLEMENTATION_BYTES + 16;
-const EXECUTABLE: usize = 2 * MAX_FILE_BYTES + (MAX_DEPENDENCIES + 3) * 8;
-const MAX_CACHE: usize = 32
-    + if LIBRARY > EXECUTABLE {
-        LIBRARY
-    } else {
-        EXECUTABLE
-    };
+const MAX_ENVELOPE: usize = if usize::BITS < 64 {
+    isize::MAX as usize
+} else {
+    MAX_ENVELOPE_BYTES as usize
+};
 
 pub(super) struct Cache<'a> {
     store: Store,
@@ -89,7 +84,7 @@ impl<'a> Cache<'a> {
             if !file(&path)? {
                 return Ok(None);
             }
-            contracts::read(&path, MAX_CACHE, cancel).ok()
+            contracts::read(&path, isize::MAX as usize, cancel).ok()
         };
         let products = bytes
             .as_deref()
@@ -123,28 +118,26 @@ impl<'a> Cache<'a> {
             cancel.check().ok()?;
             match slot {
                 Emit::Unit => {
-                    let metadata = frame(&mut body, LibraryUnit::MAX_METADATA_BYTES)?;
-                    let implementation = frame(&mut body, LibraryUnit::MAX_IMPLEMENTATION_BYTES)?;
+                    let metadata = frame(&mut body, isize::MAX as usize)?;
+                    let implementation = frame(&mut body, isize::MAX as usize)?;
                     let unit = LibraryUnit::from_bytes(metadata, implementation, cancel).ok()?;
                     products = Products::library(self.paths, unit);
                 }
                 Emit::Mir => {
-                    let data = frame(&mut body, MAX_FILE_BYTES)?;
+                    let data = frame(&mut body, isize::MAX as usize)?;
                     str::from_utf8(data).ok()?;
                     products.files.insert(slot, data.to_vec());
                 }
                 Emit::Kbc | Emit::Kapp => {
-                    let root = frame(&mut body, MAX_FILE_BYTES)?;
+                    let root = frame(&mut body, MAX_ENVELOPE)?;
                     let mut dependencies = Vec::new();
                     if slot == Emit::Kbc {
                         let count = length(&mut body)?;
-                        if count > MAX_DEPENDENCIES || count > names.len() {
+                        if count > names.len() || count > body.len() / 8 {
                             return None;
                         }
-                        let mut remaining = MAX_FILE_BYTES - root.len();
                         for _ in 0..count {
-                            let dependency = frame(&mut body, remaining)?;
-                            remaining -= dependency.len();
+                            let dependency = frame(&mut body, MAX_ENVELOPE)?;
                             dependencies.push(dependency);
                         }
                     }
@@ -173,9 +166,6 @@ impl<'a> Cache<'a> {
         for slot in slots(self.paths) {
             check(cancel)?;
             let data = &products.files[&slot];
-            if slot == Emit::Mir && data.len() > MAX_FILE_BYTES {
-                return Ok(());
-            }
             append(&mut bytes, data);
             if slot == Emit::Kbc {
                 bytes.extend_from_slice(&(products.companions().len() as u64).to_le_bytes());

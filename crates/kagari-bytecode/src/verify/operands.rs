@@ -4,7 +4,7 @@
 //! temporary type numbers never escape verification.
 
 use super::{
-    Budget, VerifyError,
+    Budget, VerifyError, allocate,
     flow::{Step, Window},
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
@@ -97,7 +97,7 @@ impl Operands {
         budget: &Budget<'_>,
     ) -> Result<Self, VerifyError> {
         let local = |slot| Slot::split(slot, roots);
-        let mut operations = Vec::with_capacity(steps.len());
+        let mut operations = allocate(steps.len(), "verified operands")?;
         let mut windows = Vec::new();
         let mut arguments = Vec::new();
         let mut types = HashMap::new();

@@ -17,9 +17,6 @@ use kagari_base::{
     span::Span,
 };
 
-/// Aggregate source text/metadata budget, checked before diagnostic projection.
-pub const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
-
 /// Whether a complete declaration has a script body or only a declared origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthoredKind {

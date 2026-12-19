@@ -164,12 +164,11 @@ pub(super) fn solve(
     for (module, unit) in sources.iter().zip(&units) {
         cancel.check()?;
         let ns = NamespaceId::Module(*unit);
-        let mut scope = (*catalog.namespaces[&ns].names).clone();
+        let mut scope = catalog.namespaces[&ns].names.clone();
         let reserved = reserve(module, &mut scope, cancel)?;
         if !reserved.is_empty() {
             pending_globs.insert(ns, reserved.into());
         }
-        let scope = Arc::new(scope);
         catalog
             .namespaces
             .get_mut(&ns)
@@ -334,7 +333,7 @@ pub(super) fn solve(
 
 fn reserve(
     module: &LoweredModule,
-    names: &mut NameTable,
+    names: &mut Arc<NameTable>,
     cancel: &CancellationToken,
 ) -> Result<Vec<BindingCandidate>, Cancelled> {
     let mut pending = Vec::new();
@@ -359,7 +358,7 @@ fn reserve(
         binding.resolution = LookupOutcome::Pending;
         if let Some(name) = import.local_name().and_then(LocalName::new) {
             for namespace in NameNamespace::ALL {
-                names.add(namespace, name.clone(), binding.clone());
+                Arc::make_mut(names).add(namespace, name.clone(), binding.clone());
             }
         } else if matches!(import.kind, ImportLeaf::Glob) {
             pending.push(binding);

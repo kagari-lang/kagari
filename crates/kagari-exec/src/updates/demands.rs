@@ -9,17 +9,15 @@ use crate::{
     native_import::NativeImport,
     updates::{
         BodyClassification, BodyRequirement, CallRequirement, CurrentTarget, DemandEnvelope,
-        DemandRequests, UpdateEvidence,
-        accounting::account_call,
+        DemandRequests, UpdateError, UpdateEvidence,
         demands::{
             native::NativeIndex,
             requests::{Request, Requests},
         },
-        limits::{Budget, UpdateError},
         shape::LeafShape,
     },
 };
-use kagari_base::identity::ModuleIdentity;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_types::ty::Ty;
 use std::{
     borrow::Cow,
@@ -98,11 +96,11 @@ pub struct Coverage<'a> {
 /// admission supplies the authoritative base and checks successor coverage.
 pub fn publication_demands(
     evidence: &UpdateEvidence,
-    budget: &mut Budget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<DemandEnvelope, UpdateError> {
     let publication = Publication::verified(evidence);
-    let inventory = CandidateIndex::new(&publication, budget)?;
-    inventory.obligations(&DemandEnvelope::default(), &publication, &[], budget)
+    let inventory = CandidateIndex::new(&publication, cancel)?;
+    inventory.obligations(&DemandEnvelope::default(), &publication, &[], cancel)
 }
 
 /// Resolve every inherited and new obligation against this verified candidate.
@@ -111,14 +109,14 @@ pub fn publication_demands(
 pub fn check_coverage(
     previous: &DemandEnvelope,
     coverage: &Coverage<'_>,
-    budget: &mut Budget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<DemandEnvelope, UpdateError> {
     if coverage.publication.targets.is_none() {
         return Err(UpdateError::InvalidEvidence);
     }
-    let inventory = CandidateIndex::new(&coverage.publication, budget)?;
-    let next = inventory.obligations(previous, &coverage.publication, coverage.layouts, budget)?;
-    check(inventory, &next, coverage, false, budget)?;
+    let inventory = CandidateIndex::new(&coverage.publication, cancel)?;
+    let next = inventory.obligations(previous, &coverage.publication, coverage.layouts, cancel)?;
+    check(inventory, &next, coverage, false, cancel)?;
     Ok(next)
 }
 
@@ -127,10 +125,10 @@ pub fn check_coverage(
 pub fn expand_requests(
     previous: &DemandEnvelope,
     coverage: &Coverage<'_>,
-    budget: &mut Budget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<DemandRequests, UpdateError> {
-    let inventory = CandidateIndex::new(&coverage.publication, budget)?;
-    check(inventory, previous, coverage, true, budget)
+    let inventory = CandidateIndex::new(&coverage.publication, cancel)?;
+    check(inventory, previous, coverage, true, cancel)
 }
 
 /// Exact children live in this inventory for one check only. All bodies are
@@ -141,13 +139,13 @@ struct CandidateIndex<'a> {
 }
 
 impl<'a> CandidateIndex<'a> {
-    fn new(publication: &Publication<'a>, budget: &mut Budget<'_>) -> Result<Self, UpdateError> {
+    fn new(publication: &Publication<'a>, cancel: &CancellationToken) -> Result<Self, UpdateError> {
         let mut inventory = Self {
             bodies: HashMap::new(),
             targets: HashMap::new(),
         };
         for &(body, classification) in &publication.bodies {
-            budget.application(&body.origin)?;
+            body.origin.check_leaf(cancel)?;
             if inventory
                 .bodies
                 .insert(&body.origin, classification)
@@ -163,12 +161,12 @@ impl<'a> CandidateIndex<'a> {
                     declaration: declaration.clone(),
                     arguments: body.origin.arguments.clone(),
                 };
-                inventory.target(Cow::Owned(application), &body.origin, budget)?;
+                inventory.target(Cow::Owned(application), &body.origin, cancel)?;
             }
         }
         if let Some(targets) = publication.targets {
             for target in targets {
-                inventory.target(Cow::Borrowed(&target.application), &target.body, budget)?;
+                inventory.target(Cow::Borrowed(&target.application), &target.body, cancel)?;
             }
         }
         Ok(inventory)
@@ -178,11 +176,11 @@ impl<'a> CandidateIndex<'a> {
         &mut self,
         application: Cow<'a, ConcreteFunctionIdentity>,
         body: &'a ConcreteFunctionIdentity,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), UpdateError> {
-        budget.visit()?;
-        budget.key(&application)?;
-        budget.key(body)?;
+        cancel.check()?;
+        application.check_leaf(cancel)?;
+        body.check_leaf(cancel)?;
         if self.targets.insert(application, body).is_some() {
             return Err(UpdateError::InvalidEvidence);
         }
@@ -192,9 +190,9 @@ impl<'a> CandidateIndex<'a> {
     fn local(
         &self,
         body: &ConcreteFunctionIdentity,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), UpdateError> {
-        budget.key(body)?;
+        body.check_leaf(cancel)?;
         if !self.bodies.contains_key(body) {
             return Err(UpdateError::MissingBody(body.clone()));
         }
@@ -206,22 +204,22 @@ impl<'a> CandidateIndex<'a> {
         previous: &DemandEnvelope,
         publication: &Publication<'_>,
         layouts: &[Ty],
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<DemandEnvelope, UpdateError> {
         // Layouts survive even if optimization removed the last visible
         // constructor. Source updates must request them before linking.
         let mut targets = Vec::new();
         for layout in layouts {
-            budget.visit()?;
+            cancel.check()?;
             targets.push(CallRequirement::Layout(layout.clone()));
         }
         for target in publication.targets.ok_or(UpdateError::InvalidEvidence)? {
-            budget.visit()?;
+            cancel.check()?;
             targets.push(CallRequirement::Direct(target.application.clone()));
         }
         let mut calls = Vec::new();
         for call in &previous.requirements {
-            budget.visit()?;
+            cancel.check()?;
             if matches!(call, CallRequirement::RetainedBody(_)) {
                 return Err(UpdateError::InvalidEvidence);
             }
@@ -229,13 +227,13 @@ impl<'a> CandidateIndex<'a> {
         }
         calls.extend(&targets);
         for call in publication.selections {
-            budget.visit()?;
+            cancel.check()?;
             calls.push(call);
         }
         for &(body, _) in &publication.bodies {
-            budget.visit()?;
+            cancel.check()?;
             for call in &body.calls {
-                budget.visit()?;
+                cancel.check()?;
                 check_importer(body, call)?;
                 calls.push(call);
             }
@@ -243,15 +241,12 @@ impl<'a> CandidateIndex<'a> {
         let mut seen = HashSet::new();
         let mut next = DemandEnvelope::default();
         for call in calls {
-            budget.visit()?;
-            account_call(call, budget)?;
+            cancel.check()?;
+            call.check_leaf(cancel)?;
             match call {
-                CallRequirement::RetainedBody(body) => self.local(body, budget)?,
+                CallRequirement::RetainedBody(body) => self.local(body, cancel)?,
                 CallRequirement::Unknown(_) => {}
                 _ => {
-                    if let CallRequirement::Direct(instance) = call {
-                        budget.application(instance)?;
-                    }
                     if seen.insert(call) {
                         next.requirements.push(call.clone());
                     }
@@ -276,16 +271,16 @@ fn check<'a>(
     envelope: &DemandEnvelope,
     coverage: &'a Coverage<'a>,
     collect_requests: bool,
-    budget: &mut Budget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<DemandRequests, UpdateError> {
     let mut layouts = HashSet::new();
     for ty in coverage.layouts {
-        budget.visit()?;
+        cancel.check()?;
         layouts.insert(ty);
     }
     let mut walker = CoverageCheck {
         layouts,
-        natives: NativeIndex::new(coverage.natives, budget)?,
+        natives: NativeIndex::new(coverage.natives, cancel)?,
         coverage,
         requests: Requests::new(collect_requests),
         depth: 0,
@@ -293,35 +288,35 @@ fn check<'a>(
         native_seen: HashSet::new(),
     };
     for call in &envelope.requirements {
-        walker.call(call, budget)?;
+        walker.call(call, cancel)?;
     }
     if collect_requests {
         // Planning runs before the final envelope is built. Visit every
         // lowered body's edges directly, with no historical graph expansion.
         for &(body, _) in &coverage.publication.bodies {
-            budget.visit()?;
+            cancel.check()?;
             for call in &body.calls {
                 check_importer(body, call)?;
-                walker.call(call, budget)?;
+                walker.call(call, cancel)?;
             }
         }
         for call in coverage.publication.selections {
-            walker.call(call, budget)?;
+            walker.call(call, cancel)?;
         }
         if let Some(targets) = coverage.publication.targets {
             for target in targets {
-                walker.direct(&target.application, budget)?;
+                walker.direct(&target.application, cancel)?;
             }
         }
     }
     // Every checked table supplies its whole method inventory. This includes
     // new receivers even when the candidate itself has no dynamic call sites.
     for method in coverage.methods {
-        budget.visit()?;
+        cancel.check()?;
         if !method.parameters.is_empty() || !method.arguments.is_empty() {
             return Err(UpdateError::InvalidEvidence);
         }
-        walker.current(&method.body, budget)?;
+        walker.current(&method.body, cancel)?;
     }
     Ok(walker.requests.finish())
 }
@@ -340,26 +335,26 @@ impl CoverageCheck<'_> {
     fn current(
         &mut self,
         body: &ConcreteFunctionIdentity,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), UpdateError> {
-        budget.key(body)?;
+        body.check_leaf(cancel)?;
         if self.inventory.bodies.contains_key(body) {
             return Ok(());
         }
-        if self.native_application(body, None, budget)? {
+        if self.native_application(body, None, cancel)? {
             return Ok(());
         }
         self.requests
-            .missing(Request::Function(body.clone()), budget)
+            .missing(Request::Function(body.clone()), cancel)
     }
 
     fn direct(
         &mut self,
         instance: &ConcreteFunctionIdentity,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), UpdateError> {
-        budget.visit()?;
-        budget.key(instance)?;
+        cancel.check()?;
+        instance.check_leaf(cancel)?;
         if let Some(&target) = self.inventory.targets.get(instance) {
             if self.inventory.bodies.contains_key(target) {
                 return Ok(());
@@ -373,21 +368,25 @@ impl CoverageCheck<'_> {
             {
                 return Ok(());
             }
-            if self.native_application(instance, None, budget)? {
+            if self.native_application(instance, None, cancel)? {
                 return Ok(());
             }
         }
         self.requests
-            .missing(Request::Function(instance.clone()), budget)
+            .missing(Request::Function(instance.clone()), cancel)
     }
 
-    fn call(&mut self, call: &CallRequirement, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
-        budget.visit()?;
+    fn call(
+        &mut self,
+        call: &CallRequirement,
+        cancel: &CancellationToken,
+    ) -> Result<(), UpdateError> {
+        cancel.check()?;
         if self.depth >= 64 {
             return Err(UpdateError::LimitExceeded);
         }
         self.depth += 1;
-        let result = self.call_inner(call, budget);
+        let result = self.call_inner(call, cancel);
         self.depth -= 1;
         result
     }
@@ -395,24 +394,24 @@ impl CoverageCheck<'_> {
     fn call_inner(
         &mut self,
         call: &CallRequirement,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), UpdateError> {
         match call {
-            CallRequirement::Direct(instance) => self.direct(instance, budget),
-            CallRequirement::RetainedBody(body) => self.inventory.local(body, budget),
-            CallRequirement::Interface(call) => self.interface(call, budget),
-            CallRequirement::Native(witness) => self.native_witness(witness, budget),
-            CallRequirement::Operation(operation) => self.operation(operation, budget),
-            CallRequirement::Construction(construction) => self.witness(construction, budget),
+            CallRequirement::Direct(instance) => self.direct(instance, cancel),
+            CallRequirement::RetainedBody(body) => self.inventory.local(body, cancel),
+            CallRequirement::Interface(call) => self.interface(call, cancel),
+            CallRequirement::Native(witness) => self.native_witness(witness, cancel),
+            CallRequirement::Operation(operation) => self.operation(operation, cancel),
+            CallRequirement::Construction(construction) => self.witness(construction, cancel),
             CallRequirement::Layout(ty) => {
                 if !ty.is_concrete() {
                     return Err(UpdateError::InvalidEvidence);
                 }
-                ty.check_leaf(budget)?;
+                ty.check_leaf(cancel)?;
                 if self.layouts.contains(ty) {
                     return Ok(());
                 }
-                self.requests.missing(Request::Layout(ty.clone()), budget)
+                self.requests.missing(Request::Layout(ty.clone()), cancel)
             }
             // This is not a complete target-set proof. The envelope still requires
             // every previously published target and checked route, independently of
@@ -424,29 +423,29 @@ impl CoverageCheck<'_> {
     fn interface(
         &mut self,
         call: &InterfaceCallContract,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), UpdateError> {
         let interface = &call.interface;
         let ty = Ty::interface(interface.clone());
         if !ty.is_concrete() {
             return Err(UpdateError::InvalidEvidence);
         }
-        ty.check_leaf(budget)
+        ty.check_leaf(cancel)
     }
 
     fn construction(
         &mut self,
         application: &InterfaceTableApplication,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), UpdateError> {
-        application.check_leaf(budget)?;
+        application.check_leaf(cancel)?;
         for available in self.coverage.constructions {
-            budget.visit()?;
+            cancel.check()?;
             if available == application {
                 return Ok(());
             }
         }
         self.requests
-            .missing(Request::Construction(application.clone()), budget)
+            .missing(Request::Construction(application.clone()), cancel)
     }
 }

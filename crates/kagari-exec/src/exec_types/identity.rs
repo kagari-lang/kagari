@@ -9,7 +9,7 @@ use kagari_base::{
         DefinitionKind, ModuleIdentity,
         definition::{DefinitionId, DefinitionIdError, DefinitionSegment},
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
-        wire::{MAX_PORTABLE_IDENTITY_RECORDS, PortableDefinitionError},
+        wire::PortableDefinitionError,
     },
 };
 use std::collections::HashSet;
@@ -154,9 +154,6 @@ impl Inventory<'_> {
             return Err(DefinitionReferenceError::InvalidContract);
         }
         self.ids.insert(id);
-        if self.ids.len() > MAX_PORTABLE_IDENTITY_RECORDS {
-            return Err(DefinitionReferenceError::LimitExceeded);
-        }
         Ok(())
     }
 
@@ -241,6 +238,7 @@ pub(crate) fn identity_error(_: DefinitionIdError) -> DefinitionReferenceError {
 
 pub(crate) fn wire_error(error: PortableDefinitionError) -> DefinitionReferenceError {
     match error {
+        PortableDefinitionError::Cancelled => DefinitionReferenceError::Cancelled,
         PortableDefinitionError::RecordLimit | PortableDefinitionError::InvalidIdentity(_) => {
             DefinitionReferenceError::LimitExceeded
         }

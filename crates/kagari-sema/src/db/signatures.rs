@@ -32,7 +32,7 @@ use kagari_base::{
 use kagari_hir::{
     collections::{HashMap, HashSet},
     hir::item::function::FunctionKind,
-    imports::{ModuleGraph, declared::DeclarationBudget, scope::DeclarationNames},
+    imports::{ModuleGraph, scope::DeclarationNames},
     lower::LoweredModule,
 };
 use kagari_source::{diagnostic::Diagnostic, identity::FileId, source::SourceFile};
@@ -174,7 +174,6 @@ impl DeclaredModule {
     pub(crate) fn check_signatures(
         &self,
         imported_types: ImportedTypes,
-        budget: &mut DeclarationBudget,
         contracts: Option<&CallableContracts>,
         cancel: &CancellationToken,
     ) -> Result<SignedModule, DefinitionReferenceError> {
@@ -187,7 +186,6 @@ impl DeclaredModule {
             &self.lowered,
             &mut declarations,
             signatures.facts(),
-            budget,
             cancel,
         )?;
         Ok(SignedModule {
@@ -242,14 +240,12 @@ pub(super) fn prepare_signatures(
     let imported_types = surfaces.imported_types();
     let mut files = BTreeMap::new();
     let mut needs_validation = HashSet::default();
-    let mut budget = graph.catalog.remaining_declarations();
     for (id, declaration) in declared.iter() {
         cancel.check()?;
         let identity = declaration.source().module_identity();
         let replay = cached.as_ref().and_then(|pure| pure.modules.get(identity));
         let signed = declaration.header.check_signatures(
             imported_types.clone(),
-            &mut budget,
             replay.map(|replayed| &replayed.callables),
             cancel,
         )?;

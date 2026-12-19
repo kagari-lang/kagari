@@ -20,7 +20,7 @@ use kagari::{
     prelude::*,
 };
 use kagari_bytecode::artifact::CompactArtifact;
-use kagari_exec::updates::limits::UpdateError;
+use kagari_exec::updates::UpdateError;
 use kagari_package::filesystem::FilesystemSources;
 use kagari_runtime::compact::NativeLinkFault;
 

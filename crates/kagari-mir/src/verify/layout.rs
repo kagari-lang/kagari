@@ -7,7 +7,7 @@ use kagari_exec::{
     declarations::verify::validate_native_declarations,
     exec_types::{
         inherent::native_signatures_match,
-        named::verify as named_verify,
+        named::verify::{self as named_verify, NamedDeclarationIndex},
         verify::{self as abi_verify, private_types},
     },
     host, layout,
@@ -15,7 +15,10 @@ use kagari_exec::{
 };
 use std::iter;
 
-pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), MirVerificationError> {
+pub(super) fn verify<'a>(
+    module: &'a MirModule,
+    context: Context<'_>,
+) -> Result<NamedDeclarationIndex<'a>, MirVerificationError> {
     host::validate(
         &module.external_types,
         &module.abi.public_items,
@@ -95,7 +98,7 @@ pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), Mir
             })
         },
     )?;
-    named_verify::validate(
+    let named = named_verify::validate(
         &module.abi.named_declarations,
         &module.abi.public_items,
         &module.identity,
@@ -172,8 +175,8 @@ pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), Mir
             LayoutValidationError::Cancelled => Error::Cancelled,
         })
     })?;
-    layout::validate_enum_layouts(&module.enumerations, &module.structures, context.cancel).map_err(
-        |error| {
+    layout::validate_enum_layouts(&module.enumerations, &module.structures, context.cancel)
+        .map_err(|error| {
             context.error(match error {
                 LayoutValidationError::Invalid => Error::InvalidEnumLayout,
                 LayoutValidationError::Limit { resource, limit } => {
@@ -181,6 +184,6 @@ pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), Mir
                 }
                 LayoutValidationError::Cancelled => Error::Cancelled,
             })
-        },
-    )
+        })?;
+    Ok(named)
 }

@@ -113,15 +113,15 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
         .zip(&owners)
         .map(|(import, owner)| NativeClosure::borrowed(owner, import))
         .collect();
-    let mut envelope = publication_demands(&candidate, &mut f.budget()).unwrap();
+    let mut envelope = publication_demands(&candidate, &f.cancel).unwrap();
     envelope
         .requirements
         .insert(0, CallRequirement::Direct(instance));
     let mut available = coverage(&candidate);
     available.natives = &natives;
-    check_coverage(&envelope, &available, &mut f.budget()).unwrap();
+    check_coverage(&envelope, &available, &f.cancel).unwrap();
     assert!(
-        expand_requests(&envelope, &available, &mut f.budget())
+        expand_requests(&envelope, &available, &f.cancel)
             .unwrap()
             .is_empty()
     );
@@ -135,11 +135,11 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
         let mut available = coverage(&incomplete);
         available.natives = &natives;
         assert_eq!(
-            check_coverage(&envelope, &available, &mut f.budget()),
+            check_coverage(&envelope, &available, &f.cancel),
             Err(UpdateError::MissingTarget(missing.clone()))
         );
         assert_eq!(
-            expand_requests(&envelope, &available, &mut f.budget())
+            expand_requests(&envelope, &available, &f.cancel)
                 .unwrap()
                 .functions,
             slice::from_ref(missing)
@@ -148,11 +148,11 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
     // A different valid placement is not a substitute for an exact retained import.
     available.natives = &natives[..1];
     assert_eq!(
-        check_coverage(&envelope, &available, &mut f.budget()),
+        check_coverage(&envelope, &available, &f.cancel),
         Err(UpdateError::InvalidEvidence)
     );
     assert_eq!(
-        expand_requests(&envelope, &available, &mut f.budget()).unwrap(),
+        expand_requests(&envelope, &available, &f.cancel).unwrap(),
         DemandRequests {
             native_witnesses: vec![NativeWitness::new(&owners[1], imports[1].clone())],
             ..Default::default()
@@ -183,7 +183,7 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
     ];
     available.natives = &forged_natives;
     assert_eq!(
-        check_coverage(&envelope, &available, &mut f.budget()),
+        check_coverage(&envelope, &available, &f.cancel),
         Err(UpdateError::InvalidEvidence)
     );
 }

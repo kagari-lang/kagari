@@ -64,7 +64,7 @@ fn request(decl: &TypeDeclaration) -> HostField {
     let field = &decl.definition.fields[0];
     HostField {
         owner: Ty::host(decl.declaration.clone()),
-        binding: field.name.clone(),
+        binding: field.name.as_str().into(),
         ty: field.ty.clone(),
         read: true,
         write: field.mutable,

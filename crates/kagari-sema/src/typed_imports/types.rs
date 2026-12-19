@@ -376,6 +376,9 @@ impl TypeCatalogDraft<'_> {
             let mut next = self.data.surfaces.as_ref().clone();
             for module in self.data.modules.values() {
                 cancel.check()?;
+                if module.lowered.module.headers.traits.is_empty() {
+                    continue;
+                }
                 let declarations = module
                     .declarations
                     .with_imported_types(self.data.imported_types());

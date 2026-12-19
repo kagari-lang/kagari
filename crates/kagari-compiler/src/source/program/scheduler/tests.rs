@@ -30,7 +30,7 @@ use kagari_exec::{
         ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication, PublicItem,
         bridges::{InterfaceTableKey, ProtocolHelper},
     },
-    updates::{CallRequirement, DemandRequests, demands::publication_demands, limits::Budget},
+    updates::{CallRequirement, DemandRequests, demands::publication_demands},
 };
 use kagari_mir::instruction::{CallTarget, Instruction};
 use kagari_sema::{
@@ -151,18 +151,9 @@ fn removed_closed_calls_retain_native_witnesses_in_the_original_importer() {
         lower_program_with_demands(&input, &options, retained).unwrap()
     };
     let live = lower(ACTIVE, IDLE, None);
-    let proof = publication_demands(
-        live.update_evidence(),
-        &mut Budget::new(Default::default(), cancel).unwrap(),
-    )
-    .unwrap();
+    let proof = publication_demands(live.update_evidence(), cancel).unwrap();
     let loaded = source_free_compact(&live, cancel);
-    let retained = Demands::capture(
-        &loaded,
-        &mut Budget::new(Default::default(), cancel).unwrap(),
-    )
-    .unwrap()
-    .unwrap();
+    let retained = Demands::capture(&loaded, cancel).unwrap().unwrap();
     let required = proof
         .requirements
         .iter()

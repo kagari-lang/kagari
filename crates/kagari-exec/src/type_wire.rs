@@ -365,7 +365,7 @@ mod tests {
     #[test]
     fn character_wire_type_is_distinct_from_u32() {
         let encoding = PortableDefinitionTable::encode([]).unwrap();
-        let decoding = encoding.table.decode().unwrap();
+        let decoding = encoding.table.decode(&Default::default()).unwrap();
         let cancel = CancellationToken::default();
         let character = Ty::builtin(BuiltinType::Char);
         let wire = WireType::encode(&character, &encoding, &cancel).unwrap();
@@ -393,7 +393,7 @@ mod tests {
         let owner = encoding.reference(&trait_name).unwrap();
         let item = encoding.reference(&item_name).unwrap();
         let other = encoding.reference(&other_name).unwrap();
-        let decoding = encoding.table.decode().unwrap();
+        let decoding = encoding.table.decode(&Default::default()).unwrap();
         for bindings in [vec![item, item], vec![other, item]] {
             let nodes = vec![
                 Node::Trait(owner, 0, bindings),
@@ -442,7 +442,7 @@ mod tests {
         let decoding = PortableDefinitionTable::encode([])
             .unwrap()
             .table
-            .decode()
+            .decode(&Default::default())
             .unwrap();
         let decode = |nodes: Vec<Node>| {
             let bytes = codec().serialize(&nodes).unwrap();

@@ -4,14 +4,9 @@ use crate::{
         CompactProgram, DebugLocal, FuncDebugInfo, Origin, PcOrigin,
         sections::{Demand, Diagnostics, Document, Item, Recipe, Reload, Subject},
     },
-    wire::{
-        Error, check_cancel,
-        io::{Budget, Input},
-        relocation::Relocation,
-        require,
-    },
+    wire::{COUNT, Error, check_cancel, io::Input, relocation::Relocation, require},
 };
-use kagari_exec::{abi::representation::SlotBank, decode_limits::MAX_TABLE_RECORDS};
+use kagari_exec::abi::representation::SlotBank;
 use std::collections::HashSet;
 
 impl Reader<'_, '_, '_> {
@@ -25,7 +20,7 @@ impl Reader<'_, '_, '_> {
             )?;
             previous = kind;
             let bytes = self.input.blob()?;
-            let budget = Budget::default();
+            let budget = self.input.budget.independent();
             let reader = Reader::new(
                 Input::new(bytes, self.input.cancel, &budget),
                 self.tables,
@@ -48,7 +43,7 @@ impl Reader<'_, '_, '_> {
     }
 
     fn debug(mut self, program: &mut CompactProgram) -> Result<(), Error> {
-        let documents = self.list(MAX_TABLE_RECORDS, |r| {
+        let documents = self.list(COUNT, |r| {
             Ok(Document {
                 uri: r.text()?,
                 byte_length: r.input.u()?,
@@ -59,7 +54,7 @@ impl Reader<'_, '_, '_> {
         let maps = self.list(program.functions.len(), |reader| {
             let id = reader.f()?;
             require(seen.insert(id), "duplicate debug map")?;
-            let origins = reader.list(MAX_TABLE_RECORDS, |r| {
+            let origins = reader.list(COUNT, |r| {
                 Ok(PcOrigin {
                     pc: r.input.u()?,
                     origin: Origin::Source {
@@ -68,7 +63,7 @@ impl Reader<'_, '_, '_> {
                     },
                 })
             })?;
-            let locals = reader.list(MAX_TABLE_RECORDS, |r| {
+            let locals = reader.list(COUNT, |r| {
                 Ok(DebugLocal {
                     name: r.text()?,
                     bank: if r.input.flag()? {
@@ -91,7 +86,7 @@ impl Reader<'_, '_, '_> {
     }
 
     fn reflection(mut self, program: &mut CompactProgram) -> Result<(), Error> {
-        let items = self.list(MAX_TABLE_RECORDS, |reader| {
+        let items = self.list(COUNT, |reader| {
             let subject = match reader.input.b()? {
                 0 => Subject::Type(reader.ty()?),
                 1 => Subject::Function(reader.f()?),
@@ -104,9 +99,7 @@ impl Reader<'_, '_, '_> {
                 _ => return Err(Error::Invalid("reflection subject")),
             };
             let name = reader.text()?;
-            let attributes = reader.list(MAX_TABLE_RECORDS, |r| {
-                Ok((r.text()?, r.input.text()?.to_owned()))
-            })?;
+            let attributes = reader.list(COUNT, |r| Ok((r.text()?, r.input.text()?.to_owned())))?;
             Ok(Item {
                 subject,
                 name,
@@ -119,14 +112,14 @@ impl Reader<'_, '_, '_> {
     }
 
     fn reload(mut self, program: &mut CompactProgram) -> Result<(), Error> {
-        let recipes = self.list(MAX_TABLE_RECORDS, |r| {
+        let recipes = self.list(COUNT, |r| {
             Ok(Recipe {
                 cell: r.row()?,
                 direct: r.input.blob()?.to_owned(),
-                bindings: r.list(MAX_TABLE_RECORDS, Self::key)?,
+                bindings: r.list(COUNT, Self::key)?,
             })
         })?;
-        let demands = self.list(MAX_TABLE_RECORDS, |r| {
+        let demands = self.list(COUNT, |r| {
             Ok(match r.input.b()? {
                 0 => Demand::Body(r.f()?),
                 1 => Demand::Layout(r.ty()?),

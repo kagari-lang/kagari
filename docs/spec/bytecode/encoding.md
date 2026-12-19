@@ -180,17 +180,16 @@ effect on execution, identity, authorization or publication. Editors
 discard unknown sections when they can no longer establish their validity.
 A consumer rejecting an invalid optional payload reports an unavailable
 feature. Within these sections only invalid outer framing, including
-order, tag, uniqueness, length and aggregate file limits, invalidates
+order, tag, uniqueness and unrepresentable lengths, invalidates
 the file. Apply the same distinction to SourceTail. With a valid outer
 size, bad inner lengths, UTF-8 or digest disable the attachment.
-An inner vector budget failure disables that section. Preserve the
-independently valid offset map if only the text is unusable.
+Dictionary-copy amplification disables only the affected feature. Each of
+the defined features checks its own copies against the expanded input.
+Preserve the independently valid offset map if only the text is unusable.
 
-If collecting complete reload evidence exceeds the publication budget,
-a first load runs without reload support. Discard all partial evidence.
-For example, repeated valid Body demands can exhaust the visit budget
-even though they resolve to one application. A successor over budget
-fails staging. Cancellation still stops either operation.
+Validate reload evidence independently and discard all partial evidence
+when it is invalid. Repeated valid demands resolve to the same application.
+Cancellation still stops verification or staging.
 
 ```text
 01 Debug      = documents:[Document] functions:[Map]
@@ -225,6 +224,12 @@ half-open word PC ranges with executable starts and an end at a start
 or code length. Require startPC < endPC and an in-range local.
 Expose a watch only on a reachable, definitely initialized pre-step
 state, with any debug-only roots retained separately.
+A malformed diagnostic map, including an invalid watch interval, discards
+the diagnostic payload. If a well-formed watch cannot be proved reachable
+and initialized or exceeds watch-analysis resources, discard the watches
+for the product and retain valid documents and origins. Program liveness
+and the required executable checks are independent of optional watches.
+Cancellation interrupts admission, including during diagnostics.
 A nonempty source tail requires Debug and one UTF-8
 byte string per document in order, matching size and the ordinary
 unkeyed BLAKE3 digest. Verify span boundaries before slicing text.
@@ -297,36 +302,45 @@ successful publication. Reject missing coverage before execution.
 
 ## Limits and invalidation
 
-**F7.** Use checked arithmetic, check counts against remaining bytes
-before allocation and limit expansion before decoding. The following
-are inclusive. Exceeding a resource budget is a limit failure.
+**F7.** Use checked arithmetic and check counts against remaining bytes
+before allocating. The manifest and each local pool have separate u32
+expanded lengths. The outer envelope has independent u32 lengths for the
+delivery and source sections. Each encoded vector count and relocation
+index has a u32 range. Validate the width of an instruction operand after
+relocation, including the 24-bit direct function index where used.
 
 | Quantity | Limit |
 | --- | ---: |
-| Combined explicit inputs including attachments | 64 MiB |
-| Explicit companion files | 1,024 |
-| Expanded manifest and referenced pool records together, plus attachments | 64 MiB |
-| Modules / functions in the linked graph | 1,024 / 65,536 |
-| Total instruction words including extensions and prefixes | 1,000,000 |
-| Total executable vector elements excluding words, raw bytes and text | 1,000,000 |
-| Vector elements per optional payload, counted separately | 1,000,000 |
 | Type dependency depth and individually expanded type nodes | 4,096 each |
 | Local plus outgoing capacity per bank | 65,535 |
 | Body call descriptors | 16,384 |
 | Each module's structs, enums, statics, tables, natives and hostFields | 65,535 entries each |
 | Fields per struct, variants per enum, switches per body | 65,535 each |
-| Constants per module, including indices above 65,535 | 1,000,000 subject to total |
+| Constant operand index when the instruction uses its wide form | 0–16,777,215 |
 | Enum payload positions addressed by an instruction | 0–255 |
 
-One MiB is 1,048,576 bytes. Count entries, including nested lists,
-once per serialized occurrence. Use wide constant loads for indices
-above 65,535. Enforce combined expansion limits before allocating
-chunks, including unused local and companion payloads. Count repeated edges when bounding type
-expansion. Check the DAG using saturating size arithmetic and bounded
-iteration before recursively materializing anything. Account for
-unused and duplicate records while parsing. Bound each external
-platform image at installation before accepting references to it.
-Use bounded cancellation-aware worklists for graph resolution, type
-walks and data flow. A machine with stricter available resources may
-report exhaustion. It may never continue with incomplete validation.
+Use wide constant loads for indices above 65,535. Each compressed block
+must consume its framed bytes and emit exactly its specified portion of
+the expanded section, at most 64 KiB. Account for all blocks, including
+unused local and companion payloads, and reserve memory fallibly.
+Count repeated edges when bounding a type's expansion. Check the type
+DAG with checked size arithmetic and bounded iteration before materializing
+it. Bound cumulative dictionary-reference copies proportionally to the
+validated decoded input, including copies in optional sections. A layout
+operand identifies a single shared definition by its type and retains its
+module-local operand position. Check each definition and resolve each
+reference for the requesting module. A definition needed only by a type
+argument, signature, export or retained layout demand does not require an
+operand position. Source emission assigns struct and enum positions to
+the first instruction in the module that addresses each shape. For
+example, a function specialized on `Record` without a field or
+constructor instruction can refer to its type through the definition
+directory without adding `Record` to the local struct operand table.
+
+Independent records can grow to the represented bounds. Vector storage
+uses checked counts and suspends on cancellation. Validation must finish
+or report failure before exposing the graph. For example, a root containing
+600,000 words and a companion containing 500,000 words can be resolved
+together if each body and operand is representable. A small record listing
+a larger word count than its remaining bytes is invalid before allocation.
 No order of instantiation or producer-specific cache is required.

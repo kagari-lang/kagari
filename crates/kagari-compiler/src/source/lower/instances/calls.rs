@@ -92,10 +92,15 @@ impl InstancePlanner<'_> {
                 span,
             )?))
         } else {
+            let arguments = arguments
+                .iter()
+                .map(|ty| self.encode_type(ty))
+                .collect::<Vec<_>>();
+            self.record_foreign_origin(&declaration, &arguments, span)?;
             Ok(CallTarget::SourceFunction(Box::new(
                 SourceFunctionContract {
                     declaration,
-                    arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
+                    arguments,
                     params: params
                         .iter()
                         .map(|ty| self.value_type(ty, &Default::default(), span))

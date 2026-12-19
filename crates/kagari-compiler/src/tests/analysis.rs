@@ -6,10 +6,9 @@ use kagari_mir::{
     analysis::SafepointKind,
     function::{MirModule, MirTemp},
     ids::{BlockId, LocalId, TempId},
-    instruction::{Constant, Instruction, MirValue, OperationResult, Terminator},
+    instruction::{Instruction, MirValue, OperationResult, Terminator},
     verify::{MirVerificationErrorKind, VerifiedMirModule},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 fn checked(source: &str) -> VerifiedMirModule {
     lower_root(&common::program_ok(source), &Default::default()).unwrap()
@@ -285,46 +284,6 @@ fn scalar_temporaries_die_after_their_last_use() {
     assert!(!after.live().contains_temp(lhs));
     assert!(!after.live().contains_temp(rhs));
     assert!(after.live().contains_temp(dst));
-}
-
-#[test]
-fn point_analysis_storage_is_bounded_before_allocation() {
-    let mut module = checked("fn main() -> i32 { 1 }").into_unverified();
-    let function = &mut module.functions[0];
-    function.temps.resize(
-        u16::MAX as usize,
-        MirTemp {
-            ty: ValueType::Unit,
-        },
-    );
-    let unit = Ty::builtin(BuiltinType::Unit);
-    function
-        .semantic
-        .registers
-        .extend((1..3000).map(|index| (index, unit.clone())));
-    let block = &mut function.blocks[function.entry.index()];
-    block
-        .instructions
-        .extend((1..3000).map(|index| Instruction::LoadConst {
-            dst: MirValue {
-                temp: TempId::new(index),
-                ty: ValueType::Unit,
-            },
-            constant: Constant::Unit,
-        }));
-    block
-        .instruction_spans
-        .resize(3000, block.instruction_spans[0]);
-    block
-        .instruction_scopes
-        .resize(3000, block.instruction_scopes[0]);
-    assert_eq!(
-        common::verify_edited(module).unwrap_err().kind,
-        MirVerificationErrorKind::Limit {
-            resource: "MIR analysis state bytes",
-            limit: 64 * 1024 * 1024,
-        }
-    );
 }
 
 #[test]

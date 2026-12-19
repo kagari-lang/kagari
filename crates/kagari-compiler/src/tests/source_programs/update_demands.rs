@@ -7,7 +7,7 @@ use crate::source::{
 use crate::tests::{common::compilation, standard};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{evidence::Demands, program::contract::BodyRole};
-use kagari_exec::updates::limits::{Budget, UpdateError};
+use kagari_exec::updates::UpdateError;
 use kagari_mir::program::VerifiedMirProgram;
 use kagari_runtime::compact::LinkError;
 use kagari_source::source_database::SourceDatabase;
@@ -16,12 +16,7 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 pub(super) fn history(program: &VerifiedMirProgram) -> Demands {
     let cancel = CancellationToken::default();
     let graph = stripped(program, &cancel);
-    Demands::capture(
-        &graph,
-        &mut Budget::new(Default::default(), &cancel).unwrap(),
-    )
-    .unwrap()
-    .unwrap()
+    Demands::capture(&graph, &cancel).unwrap().unwrap()
 }
 
 #[test]
@@ -88,18 +83,10 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
             .iter()
             .any(|body| body.identity == kept.instance)
     );
-    let next = Demands::capture(
-        &bytecode,
-        &mut Budget::new(Default::default(), &options.cancel).unwrap(),
-    )
-    .unwrap()
-    .unwrap();
+    let next = Demands::capture(&bytecode, &options.cancel)
+        .unwrap()
+        .unwrap();
     assert!(next.bodies.contains(&kept.instance));
-    let limited = MirLoweringOptions {
-        max_generic_instances: 0,
-        ..Default::default()
-    };
-    assert!(lower_program_with_demands(&compilation(&source), &limited, Some(&history)).is_err());
     // An absent body can have an opaque KBC symbol. The compiler must not
     // guess its source. The installation checks the original target itself.
     insert(

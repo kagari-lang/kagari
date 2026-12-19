@@ -25,7 +25,8 @@ privilege matrix.
 
 ## Execution control
 
-The SDK exposes the execution budget through `RuntimeLimits`. Its `bytes` field defaults to 8 MiB. It bounds the committed capacities
+The SDK exposes execution storage through `RuntimeLimits`. Its
+`max_stack_bytes` field defaults to 8 MiB and bounds the committed capacities
 of [Scratch](../../crates/kagari-runtime/src/vm/scratch.rs), including the
 scalar and reference banks, frame records, retained code leases and guard
 cleanup records. Synchronous reentry shares this storage. Even an empty

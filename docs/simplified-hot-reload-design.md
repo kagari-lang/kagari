@@ -360,7 +360,7 @@ moves. No permanent dual mode.
 | [Layouts](../crates/kagari-runtime/src/code/aggregate.rs), [interfaces](../crates/kagari-runtime/src/code/interfaces.rs) and [Native slots](../crates/kagari-runtime/src/code/native.rs) | H3 shares installed descriptors and relationships. Append new applications with exact access and importer checks. H5 tracks direct method bindings and derived layouts. | H6 drops whole-map layout comparison and full table relinking. Keep per-addition checks and invalidation of dependent entries. |
 | [Cells](../crates/kagari-runtime/src/code/statics.rs) and [fixed bodies](../crates/kagari-runtime/src/code/fixed.rs) | Keep stable cells, lazy recipes, scope grants, source checks for touched declarations and installed authority for first use. | H6 removes successor-wide recipe and fixed-code comparisons when existing records cannot be written. |
 | [Demand collection](../crates/kagari-runtime/src/code/demand.rs), [projection](../crates/kagari-bytecode/src/evidence.rs) and [source requests](../crates/kagari-compiler/src/source/program/update_requests.rs) | Keep concrete keys, importer checks, affected-instance lookup, compiler work queues and coverage for escaped and optimized-out uses. | H6 deletes historical full-set reconstruction, candidate superset scans and global re-requesting of unchanged products. |
-| [Reload limits](../crates/kagari-exec/src/updates/limits.rs) and [accounting](../crates/kagari-exec/src/updates/accounting.rs) | Move surviving checks to their [resource owners](#resource-limits). Preserve cancellation, checked arithmetic and semantic validation. | H6 removes `updates::limits::{Budget, Limits}`, reload-only constants, counter plumbing and exhaustion fallback after the last consumer moves. Delete accounting for eliminated work outright. |
+| [Reload evidence](../crates/kagari-exec/src/updates/admission.rs) | P2b-S removed the shared accounting and exhaustion fallback. Each [resource owner](#resource-limits) checks its own fields, allocation and cancellation. | H6 removes comparison-specific work with its last consumer and preserves the checks required for independent patch inputs. |
 | [SDK](../crates/kagari/src/program/reload.rs) and [source replay](../crates/kagari/src/engine/source/replay.rs) | H4 routes checked edits and independent patches through one transaction. Keep revision conflict and cancellation behavior. | H6 removes the old staging path and temporary comparison adapters. Migrate callers and examples together. |
 | [Compiler publication records](../crates/kagari-compiler/src/bytecode/compact_emit/metadata/publication.rs) and [F6 section 03](spec/bytecode/encoding.md#reload-contract) | H0 inventories each consumer of Recipe and Demand, including source-free eligibility, optimized-out requirements and direct static bindings. | H6 deletes only redundant fields after their last consumer moves. Remove section 03 only if all obligations are independently covered. Keep debug and reflection separate. |
 
@@ -375,7 +375,7 @@ edits. Never use an old seal to admit an edited body.
 
 | Current mechanism | Action and last consumer |
 | --- | --- |
-| [Ordinary MIR body records](../crates/kagari-exec/src/updates.rs) | H4 derives surviving calls and contracts from checked MIR. Keep necessary selections lost during optimization. Remove ordinary `actual_format` and `actual_instructions`, [repeated extraction](../crates/kagari-mir/src/program/updates.rs) and [transcript comparison](../crates/kagari-exec/src/updates/admission.rs) by H6. Verify MIR after edits and preserve signature, captures, role and callable identity. |
+| [Ordinary MIR body records](../crates/kagari-exec/src/updates.rs) | The [P2b-S repair](native-execution-architecture-design.md#p2b-s-evidence-and-reload) owns deletion of ordinary transcripts from generated and verified programs. Keep exact comparison at editable MIR admission. H4 reuses checked contracts and retained selections for changed bodies. H6 retires remaining whole-successor consumers. |
 | [Source provenance](../crates/kagari-compiler/src/source/provenance/update.rs) | H4 uses existing signature indexes and checked source owners. Remove reload-only collection. Retire `SourceBudget` only after ordinary source and [library template collection](../crates/kagari-compiler/src/source/provenance/update/library.rs) have equivalent input and traversal checks. Preserve static initializer identities, direct bindings and lexical children. |
 | F6 `Body`, `Dispatch`, `Import` and `Static` demands | H2 resolves each obligation from the installed directories plus additions. H4 stops emitting redundant references. H6 removes their tags, readers, writers and validators together. Preserve independent producer coverage for ordinary bodies, dispatch, importer-specific authority and static grants. |
 | F6 `Layout` and `Recipe` | Keep extra structural types without a definition row and any required initializer commitments that cannot be derived. Remove duplicate layout references. Preserve cold cells, fixed providers and optimized-out uses. Delete the section only if no independent obligation or eligibility signal remains. |
@@ -418,13 +418,12 @@ Keep the mandatory checks for direct initializer bindings, published static
 grants and installed providers. Never delete a mixed-purpose module solely
 because one comparison disappears.
 
-H0 maps each remaining
-counter to a deleted operation or an ordinary resource check and revises
-the activation and optional-section rules before implementation. H2 covers
-decoding, evidence, verification and linked totals. H3 checks those totals
-against the exact base at commit and moves static recipes, fixed providers
-and [range analysis](../crates/kagari-runtime/src/code/fixed/ranges.rs) off
-the shared reload counter. H4 covers source discovery, MIR and emission.
+H0 maps each remaining resource check to its owner and revises the
+activation and optional-section rules before implementation. H2 covers
+decoding, evidence and verification. H3 checks the exact base at commit and
+preserves static recipes, fixed providers and
+[range analysis](../crates/kagari-runtime/src/code/fixed/ranges.rs).
+H4 covers source discovery, MIR and emission.
 H5 verifies native fallback, retention and release under existing policies.
 If a surviving operation lacks a bound, cover it at its ordinary owner
 before removing its guard. H6 checks for remaining direct constant uses

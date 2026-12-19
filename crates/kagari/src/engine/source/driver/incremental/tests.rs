@@ -173,31 +173,6 @@ fn generations_rebind_unchanged_consumers_and_discard_invalid_inputs() -> Compil
 }
 
 #[test]
-fn rebound_literal_still_consumes_the_current_instruction_budget() -> CompileResult<()> {
-    let entry = "fn main() -> i32 { 40 }";
-    let first = compile(COMBAT, RULES, entry, Some(&[]))?
-        .generation
-        .unwrap();
-    let previous = [first.bytes];
-    let warm = compile(COMBAT, RULES, entry, Some(&previous))?;
-    assert!(warm.generation.unwrap().mir.reused > 0);
-    let failure = |previous: Option<&[Vec<u8>]>| {
-        let mut options = ArtifactOptions::default();
-        options.lowering.max_instructions = 0;
-        let Err(failure) = compile_with(COMBAT, RULES, entry, previous, options) else {
-            panic!("expected the literal to consume an instruction");
-        };
-        let report = failure.diagnostics().unwrap();
-        let diagnostic = &report.records()[0];
-        assert_eq!(diagnostic.code, "E0503");
-        assert!(diagnostic.message.contains("generated instructions"));
-        report.excerpt(diagnostic.span.unwrap()).unwrap().to_owned()
-    };
-    assert_eq!(failure(None), failure(Some(&previous)));
-    Ok(())
-}
-
-#[test]
 fn equal_parameter_types_do_not_make_their_slots_interchangeable() -> CompileResult<()> {
     let entry = include_str!("../../../../../tests/fixtures/sdk/parameter-return.kgr");
     let first = compile(COMBAT, RULES, entry, Some(&[]))?

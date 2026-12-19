@@ -9,9 +9,10 @@ use kagari_base::{
     identity::references::{DefinitionReferenceError, check_cancel},
 };
 use kagari_exec::exec_types::named::{NamedContract, NamedDeclaration};
+use std::collections::HashMap;
 
 /// Require authored function/constant owners in the named declaration inventory.
-/// Statics retain their separate owning contracts. Admission owns the shared budget.
+/// Statics retain their separate owning contracts.
 pub fn collect<'a>(
     module: &'a CheckedModule<'_>,
     inventory: &[NamedDeclaration],
@@ -19,25 +20,31 @@ pub fn collect<'a>(
 ) -> Result<&'a SourceEvidence, DefinitionReferenceError> {
     let evidence = module.provenance();
     check_cancel(cancel)?;
+    let mut declarations = HashMap::new();
+    for record in inventory {
+        check_cancel(cancel)?;
+        if declarations
+            .insert(&record.declaration, &record.contract)
+            .is_some()
+        {
+            return Err(DefinitionReferenceError::InvalidContract);
+        }
+    }
     for body in &evidence.bodies {
         check_cancel(cancel)?;
-        if body.kind == SourceBodyKind::StaticInitializer {
-            continue;
-        }
-        if !inventory.iter().any(|record| {
-            record.declaration == body.declaration
-                && matches!(
-                    (&record.contract, body.kind),
-                    (NamedContract::Constant(_), SourceBodyKind::Constant)
-                        | (
-                            NamedContract::Function(_),
-                            SourceBodyKind::Function
-                                | SourceBodyKind::AsyncFunction
-                                | SourceBodyKind::Native
-                                | SourceBodyKind::Required
-                        )
-                )
-        }) {
+        if body.kind != SourceBodyKind::StaticInitializer
+            && !matches!(
+                (declarations.get(&body.declaration).copied(), body.kind),
+                (Some(NamedContract::Constant(_)), SourceBodyKind::Constant)
+                    | (
+                        Some(NamedContract::Function(_)),
+                        SourceBodyKind::Function
+                            | SourceBodyKind::AsyncFunction
+                            | SourceBodyKind::Native
+                            | SourceBodyKind::Required
+                    )
+            )
+        {
             return Err(DefinitionReferenceError::InvalidContract);
         }
     }

@@ -48,11 +48,27 @@ Neither can be installed. An executable companion cannot substitute for them.
   Recipients can reconstruct program logic. Treat both files as sensitive.
 - The [pair format](../../crates/kagari/src/engine/source/units/wire.rs)
   binds the implementation payload digest into metadata and the complete
-  metadata digest into the implementation header. A reader bounds frames
-  and checks compiler identity, canonical order, ownership and the entire
-  dependency inventory. It never opens recorded origins. The explicit
-  closure allows at most 256 units, 128 MiB of paired files and 64 MiB of
-  reconstructed documents including their virtual names.
+  metadata digest into the implementation header. The existing 32-bit frame
+  lengths delimit the metadata header, module owners and individual syntax
+  trees. Each length must fit the remaining bytes before use. The reader
+  checks compiler identity, canonical order, ownership and the entire
+  dependency inventory. Recorded origins never authorize file reads.
+
+The caller can supply any number of complete pairs and independent documents
+that fit their actual representations and available storage. Within a syntax
+frame, each child consumes a record and each spelling is either governed by
+its own length or is a fixed grammar spelling. A separating space contributes
+at most one byte per token. Decoding checks the total reconstructed length
+for that document against source coordinates and keeps the parser's depth
+bound. For example, adding a second source document creates a second framed
+tree. A claim of additional children in the first frame cannot allocate
+nodes or consume bytes from the second.
+
+Portable declaration dictionaries use 32-bit references and preserve the
+existing per-identity path bounds. A decoded symbol owns one spelling. Its
+definition children share that immutable spelling across different parents
+and occurrences, so more references to a long symbol add definition records
+without duplicating the symbol bytes.
 
 Digests establish consistency only. For compilation the consumer rebuilds
 read-only syntax under each original owner, checks canonical grammar and
@@ -113,15 +129,16 @@ and static commitments are carried as reload evidence. Compare actual
 initializer instructions when staging a successor. The resolved
 program in [canonical KBC2 order](../../crates/kagari-bytecode/src/wire.rs)
 determines the executable fingerprint, independent of delivery kind. Hash
-an empty section list for this identity while charging the full file size.
+an empty section list for this identity.
 Changing only the reload data cannot detach matching source text. The
 installation checks the actual publication inputs on each update. Installation
 IDs, live values and process pointers are never transported. Digests and the
 fingerprint check consistency and cannot authenticate the sender.
 
-Explicit inputs together are limited to 64 MiB and 1,024 dependency files.
-Expanded manifests, record data, canonical executable, nested counts and
-portable identity expansion are independently bounded. Reject truncation,
+The outer envelope and each compressed region have independent length
+fields. The root may name any representable number of matching companions.
+Apply the field widths, framing, allocation and expansion checks in
+[F7](bytecode/encoding.md#limits-and-invalidation). Reject truncation,
 overlap, duplicates, conflicting suppliers, unused inputs and trailing data.
 All members undergo independent whole-graph verification including word
 grammar, instruction starts, branch targets, banks and types, initialization,
@@ -199,3 +216,8 @@ attachment. Incorrect outer lengths still invalidate the file. Cancellation
 still interrupts loading. The source section does not confer code loading, compilation-input,
 publication or file-access authority. Debug locations can still use verified
 offsets when the source section is absent.
+
+Each physical document has a length representable by the Debug document
+record. Document references, attached byte lengths and UTF-8 ranges must
+match the admitted table and content. Independent complete documents add to
+the package without a separate aggregate text limit.

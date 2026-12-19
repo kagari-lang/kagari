@@ -2,7 +2,7 @@
 //! private until all reaching definitions and parallel edge inputs are known.
 //! No instruction evaluating a stored value is moved or speculated.
 use crate::{
-    function::{MirFunction, MirModule, MirTemp, dominance::BlockDominance},
+    function::{MirFunction, MirTemp, dominance::BlockDominance},
     ids::{BlockId, LocalId, TempId},
     instruction::{Instruction, MirValue},
     passes::{Work, compaction},
@@ -16,23 +16,15 @@ mod placement;
 mod tests;
 
 pub(super) fn apply(
-    module: &mut MirModule,
+    function: &mut MirFunction,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
     work.charge(0)?;
-    // Reserve once per module. Recomputing half the remainder per function
-    // could consume virtually the entire budget before copies and DCE run.
-    let ceiling = work.used + work.limit.saturating_sub(work.used) / 2;
-    for function in &mut module.functions {
-        if work.used >= ceiling {
-            break;
-        }
-        work.charge(1)?;
-        // Suspension retains frame locations. Leave these functions alone
-        // until promotion can account for both resume and watch demand.
-        if function.effects.may_suspend || function.locals.len() == function.params.len() {
-            continue;
-        }
+    // Suspension retains frame locations. Leave these functions alone
+    // until promotion can account for both resume and watch demand.
+    if !function.effects.may_suspend && function.locals.len() != function.params.len() {
+        // Leave half the remaining allowance for copies and cleanup.
+        let ceiling = work.used + work.limit.saturating_sub(work.used) / 2;
         try_commit(function, function.locals.len(), ceiling, work)?;
     }
     work.charge(0)

@@ -10,7 +10,7 @@ use kagari_base::{
     identity::definition::DefinitionId,
 };
 use kagari_hir::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     hir::writeability::Writeability,
     imports::{SourceDeclRef, SourceItem},
 };
@@ -45,7 +45,7 @@ impl ImportedStatics {
 
     pub(crate) fn bindings(
         modules: &BTreeMap<FileId, SignedModule>,
-        sources: &HashSet<SourceDeclRef>,
+        sources: impl Iterator<Item = SourceDeclRef>,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         let mut result = Self::default();

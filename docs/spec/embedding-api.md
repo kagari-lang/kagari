@@ -260,7 +260,7 @@ creates a lease and `actor.read_root(&root)` takes a fresh snapshot. See
 `actor()` and `actor_with_limits(limits)` inherit the conversion budget.
 Use `Runtime::with_conversion_limits` to override it on one actor.
 
-The `bytes` field of `RuntimeLimits` bounds [committed execution storage](security.md#execution-control)
+The `max_stack_bytes` field of `RuntimeLimits` bounds [committed execution storage](security.md#execution-control)
 and defaults to 8 MiB. The `max_heap_bytes` field bounds the live managed
 heap and defaults to `usize::MAX`. Actual frame and bank storage, retained
 images and machine stack space determine which calls fit. The number of

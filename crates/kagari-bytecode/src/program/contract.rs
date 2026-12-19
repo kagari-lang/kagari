@@ -15,6 +15,7 @@ use kagari_types::{
     ty::{NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
+use std::sync::Arc;
 
 /// Compact has three scopes. In particular owner access excludes child modules.
 pub(crate) fn permits(access: Visibility, owner: &CompactModule, caller: &CompactModule) -> bool {
@@ -137,6 +138,20 @@ pub fn nominal(declaration: &DefinitionId, arguments: &[Ty]) -> NominalTy {
 }
 
 impl Layout {
+    pub fn structure(&self) -> Option<&StructLayout> {
+        match &self.shape {
+            Shape::Structure(layout) => Some(layout),
+            _ => None,
+        }
+    }
+
+    pub fn enumeration(&self) -> Option<&EnumLayout> {
+        match &self.shape {
+            Shape::Enumeration { layout, .. } => Some(layout),
+            _ => None,
+        }
+    }
+
     pub fn ty(&self) -> Ty {
         match &self.shape {
             Shape::Structure(item) => Ty::structure(nominal(&item.declaration, &item.arguments)),
@@ -197,7 +212,7 @@ pub struct Native {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HostField {
     pub owner: Ty,
-    pub binding: String,
+    pub binding: Arc<str>,
     pub ty: Ty,
     pub read: bool,
     pub write: bool,

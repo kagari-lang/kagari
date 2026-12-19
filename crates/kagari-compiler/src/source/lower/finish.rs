@@ -2,7 +2,7 @@
 
 use crate::source::lower::{
     FinishedModule, MirLoweringError, ModuleLowering, ModuleLoweringInputs, host,
-    instances::MirLoweringOptions,
+    instances::{MirLoweringOptions, limit_diagnostic},
 };
 use kagari_mir::{function::MirModule, ids::InstanceId};
 
@@ -11,10 +11,14 @@ impl ModuleLowering<'_> {
     pub fn finish(
         self,
         inputs: &ModuleLoweringInputs<'_>,
-        available: &MirLoweringOptions,
+        options: &MirLoweringOptions,
     ) -> Result<FinishedModule, MirLoweringError> {
-        self.check_budget(available)?;
-        if !self.ready
+        options
+            .cancel
+            .check()
+            .map_err(|_| MirLoweringError::Cancelled)?;
+        if self.failed_in.is_some()
+            || !self.ready
             || self.functions.len() != self.instances.instances.len()
             || self.bridges.processed != self.instances.interface_bridges.len()
             || !self.instances.layout_roots.is_empty()
@@ -26,8 +30,16 @@ impl ModuleLowering<'_> {
         let module = self.owner;
         Self::check_owner(module, inputs)?;
         let mut functions = self.functions;
+        let count = functions.len().checked_add(self.bridges.functions.len());
+        if count.is_none_or(|count| count > u32::MAX as usize) {
+            return Err(MirLoweringError::diagnostic(limit_diagnostic(
+                "function instances",
+                u32::MAX as usize,
+                Default::default(),
+            )));
+        }
         for mut bridge in self.bridges.functions {
-            available
+            options
                 .cancel
                 .check()
                 .map_err(|_| MirLoweringError::Cancelled)?;
@@ -53,7 +65,7 @@ impl ModuleLowering<'_> {
             functions,
         };
         mir.external_types =
-            host::collect(inputs, &self.instances.host_types, &mir, &available.cancel)?;
+            host::collect(inputs, &self.instances.host_types, &mir, &options.cancel)?;
         Ok(FinishedModule {
             module: mir,
             boxing_proofs: self.instances.boxing_proofs,

@@ -95,6 +95,16 @@ and back-edge cancellation retain
 distinct source origins at the same logical word PC. Numeric traps retain the
 interpreter's fault kind and word PC.
 
+Native trap statuses encode the exact word PC in a 24-bit lane. A
+cancellation callback encodes a 20-bit poll word, and an inlined poll on a
+64-bit host also carries the nearest physical caller word plus one in a
+20-bit lane and the selected body index in a 22-bit lane. The high two
+bits keep their taken-loop and unframed meanings. These limits apply to
+individual native sites. A backend declines a body with an unrepresentable
+required site before entry, and the optimizer can keep a call unexpanded
+when only the inline coordinate would overflow. Compact execution and
+project-wide body indexes do not use these lane widths.
+
 For an installed zero-argument Native that always reports a fixed
 failure, a current expansion can report that failure at the Native
 call word. Runtime resolves the message from the admitted adapter

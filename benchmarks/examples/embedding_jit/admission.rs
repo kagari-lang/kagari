@@ -13,7 +13,7 @@ fn limited(program: &Program) -> Runtime {
     program.actor_with_limits(RuntimeLimits {
         // Two 24-byte frame records and eight scalar words cover
         // mixed → offset or mixed → helper, but not all three.
-        bytes: 2 * 24 + size_of::<[u64; 8]>(),
+        max_stack_bytes: 2 * 24 + size_of::<[u64; 8]>(),
         ..RuntimeLimits::default()
     })
 }

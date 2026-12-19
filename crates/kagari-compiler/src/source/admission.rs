@@ -6,7 +6,7 @@ mod source_registration;
 mod tests;
 
 use self::source_registration::ProviderEvidence;
-use crate::source::provenance::update::{self, SourceBudget, SourceEvidence};
+use crate::source::provenance::update::{self, SourceEvidence};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
@@ -91,7 +91,6 @@ impl<'a> CheckedModule<'a> {
         source: CheckedSourceModule<'a>,
         program: &'a CheckedProgram,
         evidence: Option<&ExecutableModule>,
-        budget: &mut SourceBudget<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, AdmissionError> {
         let analysis = source.checked_analysis();
@@ -107,7 +106,7 @@ impl<'a> CheckedModule<'a> {
             .definition_scope_from(analysis, cancel)
             .map_err(|_| AdmissionError::Cancelled)?;
         let provider = ProviderEvidence::admit(analysis, evidence, &contains, cancel)?;
-        let provenance = update::collect(analysis, budget)
+        let provenance = update::collect(analysis, cancel)
             .and_then(|record| {
                 record.visit_definition_ids(
                     &mut |id| {
@@ -287,7 +286,6 @@ impl<'a> CheckedCompilation<'a> {
         let sources = CheckedSourceModule::for_program(program, cancel)?;
         let mut modules = Vec::with_capacity(sources.len());
         let mut by_identity = HashMap::default();
-        let mut budget = SourceBudget::new(cancel);
         for source in sources {
             let identity = source.source().module_identity();
             if by_identity.insert(identity, modules.len()).is_some() {
@@ -299,7 +297,6 @@ impl<'a> CheckedCompilation<'a> {
                 source,
                 program,
                 providers.get(identity).copied(),
-                &mut budget,
                 cancel,
             )?);
         }

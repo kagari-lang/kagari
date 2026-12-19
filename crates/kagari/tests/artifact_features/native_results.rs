@@ -2,6 +2,7 @@
 
 #[path = "native_results/members.rs"]
 mod members;
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
 use kagari::engine::with_jit;
 use kagari::{
     CompileResult,
@@ -42,9 +43,7 @@ use kagari_types::{
     ty::{NominalTy, Ty},
 };
 use rstest::rstest;
-#[cfg(all(feature = "jit", not(target_family = "wasm")))]
-use std::assert_matches;
-use std::slice;
+use std::{assert_matches, slice};
 
 const CLIENT: &str = "native-results-client";
 const PROVIDER: &str = include_str!("../fixtures/embedding/native-results/provider.kgr");

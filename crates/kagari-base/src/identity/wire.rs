@@ -1,20 +1,18 @@
 //! Canonical identity-only portable records. No process-local table ID is encoded.
 use crate::{
-    cancellation::{CancellationToken, Cancelled},
+    cancellation::CancellationToken,
     decode_limits::{bounded_slice, bounded_vec},
     identity::{
         DefinitionKind, ModuleIdentity,
-        definition::{DefinitionId, DefinitionIdError},
+        definition::{DefinitionId, DefinitionIdError, DefinitionName},
     },
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::{
-    collections::{BTreeSet, HashMap, HashSet},
-    mem::size_of,
-};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use thiserror::Error;
 
-pub const MAX_PORTABLE_IDENTITY_RECORDS: usize = 1_000_000;
+/// Entries are indexed by a zero-based u32. No value is reserved in this table.
+pub const MAX_PORTABLE_IDENTITY_RECORDS: usize = (u32::MAX as usize).saturating_add(1);
 
 fn records<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
@@ -74,8 +72,10 @@ pub struct PortableDefinitionTable {
 
 #[derive(Debug, Error)]
 pub enum PortableDefinitionError {
-    #[error("portable identity table exceeds its record limit")]
+    #[error("portable identity table exceeds its reference width or available storage")]
     RecordLimit,
+    #[error("portable identity conversion cancelled")]
+    Cancelled,
     #[error("invalid or duplicate portable identity record")]
     InvalidRecord,
     #[error("portable definition reference is outside the decoded table")]
@@ -134,6 +134,9 @@ impl PortableDefinitionTable {
         for id in ids {
             let mut current = Some(id);
             while let Some(id) = current {
+                required
+                    .try_reserve(1)
+                    .map_err(|_| PortableDefinitionError::RecordLimit)?;
                 if !required.insert(id) {
                     break;
                 }
@@ -162,8 +165,13 @@ impl PortableDefinitionTable {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let mut references = HashMap::with_capacity(ids.len());
-        let mut nodes = Vec::with_capacity(ids.len());
+        let limit = PortableDefinitionError::RecordLimit;
+        let mut references = HashMap::new();
+        references.try_reserve(ids.len()).map_err(|_| limit)?;
+        let mut nodes = Vec::new();
+        nodes
+            .try_reserve_exact(ids.len())
+            .map_err(|_| PortableDefinitionError::RecordLimit)?;
         for id in ids {
             let reference = PortableDefinitionRef(nodes.len() as u32);
             let node = match id.parent() {
@@ -196,48 +204,31 @@ impl PortableDefinitionTable {
         })
     }
 
-    /// Bound copied definition names before materializing context-free IDs.
-    /// For Compact's fixed-integer bincode framing, the table byte length
-    /// less UTF-8 payloads counts the fixed fields, including every node's
-    /// u32 tag. That conservatively bounds the number of symbol copies.
-    pub fn within_expanded_name_limit(
-        &self,
-        encoded_bytes: usize,
-        limit: usize,
-        cancel: &CancellationToken,
-    ) -> Result<bool, Cancelled> {
-        let mut text_bytes: usize = 0;
-        for module in &self.modules {
-            cancel.check()?;
-            let path_bytes = module.segments().map(str::len).sum::<usize>();
-            text_bytes = text_bytes
-                .saturating_add(module.package().as_str().len())
-                .saturating_add(path_bytes);
-        }
-        let mut longest = 0;
-        for symbol in &self.symbols {
-            cancel.check()?;
-            text_bytes = text_bytes.saturating_add(symbol.len());
-            longest = longest.max(symbol.len());
-        }
-        Ok(encoded_bytes
-            .checked_sub(text_bytes)
-            .is_some_and(|fixed| (fixed / size_of::<u32>()).saturating_mul(longest) <= limit))
-    }
-
     /// Check structure and build shared context-free IDs.
     /// This does not validate declaration membership, ABI semantics, or authority.
-    pub fn decode(&self) -> Result<DefinitionDecoding, PortableDefinitionError> {
+    pub fn decode(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<DefinitionDecoding, PortableDefinitionError> {
+        cancel
+            .check()
+            .map_err(|_| PortableDefinitionError::Cancelled)?;
         if !self.within_record_limit() {
             return Err(PortableDefinitionError::RecordLimit);
         }
-        if !self.has_valid_dictionaries() {
-            return Err(PortableDefinitionError::InvalidRecord);
-        }
+        let symbols = self.checked_symbols(cancel)?;
         let invalid = || PortableDefinitionError::InvalidRecord;
-        let mut references: Vec<DefinitionId> = Vec::with_capacity(self.nodes.len());
+        let limit = || PortableDefinitionError::RecordLimit;
+        let mut references: Vec<DefinitionId> = Vec::new();
+        references
+            .try_reserve_exact(self.nodes.len())
+            .map_err(|_| limit())?;
         let mut unique = HashSet::new();
+        unique.try_reserve(self.nodes.len()).map_err(|_| limit())?;
         for node in &self.nodes {
+            cancel
+                .check()
+                .map_err(|_| PortableDefinitionError::Cancelled)?;
             let id = match *node {
                 PortableNode::Root(module) => DefinitionId::root(
                     self.modules
@@ -250,11 +241,13 @@ impl PortableDefinitionTable {
                     kind,
                     name,
                     occurrence,
-                } => references.get(parent.index()).ok_or_else(invalid)?.child(
-                    kind,
-                    self.symbols.get(name as usize).ok_or_else(invalid)?,
-                    occurrence,
-                )?,
+                } => {
+                    let symbol = symbols.get(name as usize).ok_or_else(invalid)?;
+                    references
+                        .get(parent.index())
+                        .ok_or_else(invalid)?
+                        .child_with_name(kind, || symbol.clone(), occurrence)?
+                }
             };
             if !unique.insert(id.clone()) {
                 return Err(invalid());
@@ -270,17 +263,43 @@ impl PortableDefinitionTable {
             && self.nodes.len() <= MAX_PORTABLE_IDENTITY_RECORDS
     }
 
-    fn has_valid_dictionaries(&self) -> bool {
+    fn checked_symbols(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<DefinitionName>, PortableDefinitionError> {
+        let invalid = PortableDefinitionError::InvalidRecord;
+        let limit = || PortableDefinitionError::RecordLimit;
         let mut modules = HashSet::new();
-        if self
-            .modules
-            .iter()
-            .any(|module| !module.within_path_limit() || !modules.insert(module))
-        {
-            return false;
+        modules
+            .try_reserve(self.modules.len())
+            .map_err(|_| limit())?;
+        for module in &self.modules {
+            cancel
+                .check()
+                .map_err(|_| PortableDefinitionError::Cancelled)?;
+            if !module.within_path_limit() || !modules.insert(module) {
+                return Err(invalid);
+            }
         }
+        drop(modules);
+        let mut names = Vec::new();
+        names
+            .try_reserve_exact(self.symbols.len())
+            .map_err(|_| limit())?;
         let mut symbols = HashSet::new();
-        self.symbols.iter().all(|symbol| symbols.insert(symbol))
+        symbols
+            .try_reserve(self.symbols.len())
+            .map_err(|_| limit())?;
+        for symbol in &self.symbols {
+            cancel
+                .check()
+                .map_err(|_| PortableDefinitionError::Cancelled)?;
+            if !symbols.insert(symbol) {
+                return Err(invalid);
+            }
+            names.push(DefinitionName::new(symbol));
+        }
+        Ok(names)
     }
 }
 
@@ -314,43 +333,40 @@ mod tests {
     }
 
     #[test]
-    fn expanded_name_bound_excludes_utf8_payloads_and_keeps_fixed_fields() {
+    fn decoded_children_share_spelling_across_occurrences() {
         let mut table = valid_table();
-        table.modules[0] = ModuleIdentity::new("包", ["path", "é"]).unwrap();
-        let encoded = bincode::DefaultOptions::new()
-            .with_fixint_encoding()
-            .serialize(&table)
-            .unwrap();
-        // Three table lengths, four string/sequence lengths in the module,
-        // two symbol lengths, a two-word root and two five-word children.
-        let fixed_words = ((3 + 4 + 2) * 8 + (2 + 2 * 5) * 4) / 4;
-        let limit = fixed_words * "Player".len();
+        let PortableNode::Child {
+            parent, kind, name, ..
+        } = table.nodes[1]
+        else {
+            panic!("table needs a child");
+        };
+        table.nodes.push(PortableNode::Child {
+            parent,
+            kind,
+            name,
+            occurrence: 1,
+        });
         let cancel = CancellationToken::default();
-        assert!(
-            table
-                .within_expanded_name_limit(encoded.len(), limit, &cancel)
-                .unwrap()
-        );
-        assert!(
-            !table
-                .within_expanded_name_limit(encoded.len(), limit - 1, &cancel)
-                .unwrap()
-        );
+        let decoded = table.decode(&cancel).unwrap();
+        let first = decoded.resolve(PortableDefinitionRef(1)).unwrap();
+        let second = decoded.resolve(PortableDefinitionRef(3)).unwrap();
+        assert_ne!(first, second);
+        assert!(std::ptr::eq(first.name().unwrap(), second.name().unwrap()));
         cancel.cancel();
-        assert!(
-            table
-                .within_expanded_name_limit(encoded.len(), limit, &cancel)
-                .is_err()
-        );
+        assert!(matches!(
+            table.decode(&cancel),
+            Err(PortableDefinitionError::Cancelled)
+        ));
     }
 
     #[test]
     fn portable_tables_reject_missing_refs_cycles_and_duplicate_identities() {
         let valid = valid_table();
-        assert!(valid.decode().is_ok());
+        assert!(valid.decode(&Default::default()).is_ok());
         let assert_invalid = |changed: PortableDefinitionTable| {
             assert!(matches!(
-                changed.decode(),
+                changed.decode(&Default::default()),
                 Err(PortableDefinitionError::InvalidRecord)
             ));
         };
@@ -412,7 +428,7 @@ mod tests {
             table.nodes.push(child(parent));
         }
         let at_limit = table
-            .decode()
+            .decode(&Default::default())
             .unwrap()
             .resolve(PortableDefinitionRef(MAX_IDENTITY_PATH_SEGMENTS as u32))
             .unwrap();
@@ -420,7 +436,7 @@ mod tests {
 
         table.nodes.push(child(MAX_IDENTITY_PATH_SEGMENTS));
         assert!(matches!(
-            table.decode(),
+            table.decode(&Default::default()),
             Err(PortableDefinitionError::InvalidIdentity(_))
         ));
     }
@@ -461,7 +477,7 @@ mod tests {
         }
         assert_eq!(hex, LEGACY_HEX);
         let round_trip: PortableDefinitionTable = bincode::deserialize(&bytes).unwrap();
-        let decoding = round_trip.decode().unwrap();
+        let decoding = round_trip.decode(&Default::default()).unwrap();
         let included = [root, function, sibling, earlier, later, field, other];
         for (index, id) in included.iter().enumerate() {
             let reference = PortableDefinitionRef(index as u32);
@@ -483,7 +499,7 @@ mod tests {
         };
         let codec = bincode::DefaultOptions::new().with_fixint_encoding();
         let mut bytes = codec.serialize(&table).unwrap();
-        bytes[..8].copy_from_slice(&u64::MAX.to_le_bytes());
+        bytes[..8].copy_from_slice(&(u64::from(u32::MAX) + 2).to_le_bytes());
         let error = codec
             .deserialize::<PortableDefinitionTable>(&bytes)
             .unwrap_err();

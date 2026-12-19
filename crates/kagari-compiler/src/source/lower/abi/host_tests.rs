@@ -239,7 +239,7 @@ fn host_field_lowering_preserves_current_location_and_external_schema() {
     assert_eq!(caller_bytecode.host_fields.len(), 3);
     let refers = |request: &HostField, id: &HostFieldRef| {
         request.owner == Ty::host(id.owner().clone())
-            && Some(request.binding.as_str()) == id.field().name()
+            && Some(request.binding.as_ref()) == id.field().name()
     };
     assert!([&baseline, &hp, &boxed].into_iter().all(|field| {
         caller_bytecode

@@ -91,27 +91,13 @@ fn input_paths_limits_and_cancellation_are_enforced_before_publication() {
         .is_err()
     );
     let input = support::sources(&[("lib.kgr", "mod child {}")]);
-    for limits in [
-        ModuleLimits {
-            max_modules: 1,
-            ..ModuleLimits::default()
-        },
-        ModuleLimits {
-            max_file_bytes: 1,
-            ..ModuleLimits::default()
-        },
-        ModuleLimits {
-            max_total_bytes: 1,
-            ..ModuleLimits::default()
-        },
-    ] {
-        assert!(
-            ModuleTree::load(&input, "lib.kgr", limits, &cancel)
-                .unwrap_err()
-                .to_string()
-                .contains("limit")
-        );
-    }
+    let limits = ModuleLimits { max_file_bytes: 1 };
+    assert!(
+        ModuleTree::load(&input, "lib.kgr", limits, &cancel)
+            .unwrap_err()
+            .to_string()
+            .contains("limit")
+    );
     cancel.cancel();
     assert!(matches!(
         ModuleTree::load(&input, "lib.kgr", ModuleLimits::default(), &cancel),
@@ -178,10 +164,7 @@ fn filesystem_and_unattributed_virtual_inputs_discover_the_same_module_tree() {
         ModuleTree::load(
             &provider,
             "src/lib.kgr",
-            ModuleLimits {
-                max_file_bytes: 1,
-                ..ModuleLimits::default()
-            },
+            ModuleLimits { max_file_bytes: 1 },
             &cancel
         )
         .unwrap_err()

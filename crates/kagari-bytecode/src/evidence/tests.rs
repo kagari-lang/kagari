@@ -21,7 +21,6 @@ use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
-    updates::limits::Budget,
 };
 use kagari_types::{
     callable::Signature,
@@ -34,12 +33,7 @@ use std::assert_matches;
 
 fn selected(program: &CompactProgram, cancel: &CancellationToken) -> code::Body {
     let product = VerifiedCompactProgram::new(program.clone(), cancel).unwrap();
-    code::body(
-        &product,
-        FunctionRef::new(0),
-        &mut Budget::new(Default::default(), cancel).unwrap(),
-    )
-    .unwrap()
+    code::body(&product, FunctionRef::new(0), cancel).unwrap()
 }
 
 fn program() -> CompactProgram {
@@ -338,19 +332,13 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
     // standalone delivery borrows its record and emits the platform file
     // separately. Roundtrip the root with that dependency.
     let catalog = wire::archive::installed();
-    let files = wire::archive::encode(
-        &program,
-        wire::archive::Delivery::Package,
-        catalog,
-        0,
-        &cancel,
-    )
-    .unwrap();
+    let files = wire::archive::encode(&program, wire::archive::Delivery::Package, catalog, &cancel)
+        .unwrap();
     let payloads: Vec<&[u8]> = files[1..]
         .iter()
         .map(|file| file.bytes.as_slice())
         .collect();
-    let decoded = wire::archive::decode(&files[0].bytes, &payloads, catalog, 0, &cancel).unwrap();
+    let decoded = wire::archive::decode(&files[0].bytes, &payloads, catalog, &cancel).unwrap();
     let verified = VerifiedCompactProgram::new(decoded.program, &cancel).unwrap();
     let resume_id = FunctionRef::new(1);
     assert_eq!(
@@ -369,12 +357,7 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
     assert_eq!(entry.entry_pc(), 1);
     assert!(verified.park_liveness(closure_id).unwrap().is_empty());
 
-    let children = code::lexical(
-        &verified,
-        vec![FunctionRef::new(0)],
-        &mut Budget::new(Default::default(), &cancel).unwrap(),
-    )
-    .unwrap();
+    let children = code::lexical(&verified, vec![FunctionRef::new(0)], &cancel).unwrap();
     assert_eq!(children.len(), 3);
     let mut anchored = program.clone();
     anchored.source_manifest = Some(Diagnostics {
@@ -400,7 +383,6 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
         &anchored,
         wire::archive::Delivery::Package,
         catalog,
-        0,
         &cancel,
     )
     .unwrap();
@@ -408,7 +390,7 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
         .iter()
         .map(|file| file.bytes.as_slice())
         .collect();
-    let decoded = wire::archive::decode(&files[0].bytes, &payloads, catalog, 0, &cancel).unwrap();
+    let decoded = wire::archive::decode(&files[0].bytes, &payloads, catalog, &cancel).unwrap();
     VerifiedCompactProgram::new(decoded.program, &cancel).unwrap();
     let artifact = CompactArtifact::from_verified(
         VerifiedCompactProgram::new(anchored.clone(), &cancel).unwrap(),

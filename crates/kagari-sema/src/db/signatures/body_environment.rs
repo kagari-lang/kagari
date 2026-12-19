@@ -31,13 +31,12 @@ use std::{mem, sync::Arc};
 impl SignedModule {
     fn accessible_constants(
         &self,
-        sources: HashSet<SourceDeclRef>,
         aggregates: &CatalogView<'_>,
         cancel: &CancellationToken,
     ) -> Result<HashSet<SourceDeclRef>, Cancelled> {
         let names = &self.names.facts;
         let mut constants = HashSet::default();
-        for source in sources {
+        for source in names.imports.foreign_sources() {
             cancel.check()?;
             if matches!(source.item, SourceItem::Const(_)) {
                 constants.insert(source);
@@ -110,10 +109,11 @@ impl SignatureFacts {
                 .for_module(file.source().module_identity(), cancel)?;
             let catalog = aggregates.scope(cancel)?;
             let names = &file.names.facts;
-            let sources = names.catalog.reachable_sources(&names.items, cancel)?;
-            let functions = ImportedFunctions::bindings(&self.files, &sources, cancel)?;
-            let statics = ImportedStatics::bindings(&self.files, &sources, cancel)?;
-            let constants = file.accessible_constants(sources, &catalog, cancel)?;
+            let functions =
+                ImportedFunctions::bindings(&self.files, names.imports.foreign_sources(), cancel)?;
+            let statics =
+                ImportedStatics::bindings(&self.files, names.imports.foreign_sources(), cancel)?;
+            let constants = file.accessible_constants(&catalog, cancel)?;
             let required: HashSet<_> = constants
                 .iter()
                 .map(|source| source.unit.file)
@@ -169,12 +169,19 @@ impl SignatureFacts {
                 ),
                 None => {
                     let names = &record.names.facts;
-                    let sources = names.catalog.reachable_sources(&names.items, cancel)?;
                     (
                         self.aggregates
                             .for_module(record.source().module_identity(), cancel)?,
-                        ImportedFunctions::bindings(&self.files, &sources, cancel)?,
-                        ImportedStatics::bindings(&self.files, &sources, cancel)?,
+                        ImportedFunctions::bindings(
+                            &self.files,
+                            names.imports.foreign_sources(),
+                            cancel,
+                        )?,
+                        ImportedStatics::bindings(
+                            &self.files,
+                            names.imports.foreign_sources(),
+                            cancel,
+                        )?,
                     )
                 }
             };

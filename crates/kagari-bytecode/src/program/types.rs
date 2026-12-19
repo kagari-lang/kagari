@@ -2,7 +2,7 @@
 
 use super::{
     CompactFunction, CompactModule, CompactVTable,
-    contract::{ExportTarget, Shape, nominal},
+    contract::{ExportTarget, Shape},
 };
 use kagari_types::{callable::Signature, ty::Ty};
 
@@ -23,15 +23,10 @@ impl CompactModule {
     /// Visit every direct type operand, including those in definitions that
     /// need no instruction in their defining module.
     pub fn visit_types(&self, visit: &mut impl FnMut(&Ty)) {
-        for layout in &self.structures {
-            visit(&Ty::structure(nominal(
-                &layout.declaration,
-                &layout.arguments,
-            )));
-        }
-        for layout in &self.enumerations {
-            visit(&layout.application());
-        }
+        self.structures
+            .iter()
+            .chain(&self.enumerations)
+            .for_each(&mut *visit);
         for cell in &self.statics {
             cell.arguments.iter().for_each(&mut *visit);
             visit(&cell.contract.ty);

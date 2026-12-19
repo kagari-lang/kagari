@@ -205,6 +205,9 @@ impl SourceInput for FilesystemSources {
             if length > max_bytes.saturating_sub(bytes.len()) {
                 return Err(PackageError::input(&origin, "source exceeds byte limit"));
             }
+            bytes.try_reserve(length).map_err(|error| {
+                PackageError::input(&origin, format!("cannot reserve source text: {error}"))
+            })?;
             bytes.extend_from_slice(&chunk[..length]);
         }
         let text = String::from_utf8(bytes)

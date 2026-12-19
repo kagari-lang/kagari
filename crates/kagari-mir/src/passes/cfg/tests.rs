@@ -155,7 +155,7 @@ fn run(raw: MirModule) -> VerifiedMirModule {
 fn sweep(checked: VerifiedMirModule) -> VerifiedMirModule {
     let cancel = CancellationToken::default();
     let mut work = Work::checked(&cancel, true, 10_000);
-    let removals = dead::find(&checked, &mut work).unwrap();
+    let removals = dead::find(&checked.functions, &mut work).unwrap();
     let mut raw = checked.into_unverified();
     compaction::apply(&mut raw.functions, &removals, &mut work).unwrap();
     verify_mir(raw, &cancel).unwrap()

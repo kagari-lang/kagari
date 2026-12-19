@@ -17,7 +17,7 @@ use kagari_bytecode::{
 };
 use kagari_exec::{
     declarations::{executable::ExecutableModule, reference::ReferenceAccess},
-    updates::limits::UpdateError,
+    updates::UpdateError,
 };
 use kagari_runtime::{
     compact::{

@@ -191,10 +191,16 @@ pub(super) fn write(
                 values::literal(writer, value)?;
             }
             Table::Structure => {
-                values::structure(writer, &context, owner, slot, &module.structures[slot])?
+                let layout = verified
+                    .struct_layout(function, slot as u32)
+                    .expect("verified struct operand");
+                values::structure(writer, &context, owner, slot, layout)?
             }
             Table::Enumeration => {
-                values::enumeration(writer, &context, owner, slot, &module.enumerations[slot])?
+                let layout = verified
+                    .enum_layout(function, slot as u32)
+                    .expect("verified enum operand");
+                values::enumeration(writer, &context, owner, slot, layout)?
             }
             Table::Interface => write_interface(writer, &context, verified, reference, function)?,
             Table::HostField => write_host_field(writer, &context, module, reference)?,

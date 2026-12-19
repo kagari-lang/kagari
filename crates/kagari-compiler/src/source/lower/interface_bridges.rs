@@ -183,9 +183,6 @@ impl InterfaceBridges {
                 .fold(terminator.effects(), |effects, instruction| {
                     effects.union(instruction.effects())
                 });
-            for _ in 0..=count {
-                planner.charge_instruction(span);
-            }
             planner.check()?;
             let mut function = MirFunction {
                 semantic: SemanticSlots {

@@ -232,7 +232,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
         panic!("one Host field")
     };
     assert_eq!(request.owner, Ty::host(field.owner().clone()));
-    assert_eq!(Some(request.binding.as_str()), field.field().name());
+    assert_eq!(Some(request.binding.as_ref()), field.field().name());
     let get_import = |binding: &DefinitionId| {
         caller
             .native_imports

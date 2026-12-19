@@ -10,9 +10,9 @@ use kagari_exec::{
         CallArgs, Constructor, ConstructorKind, EnumOp, EnumPayload, FieldLayout, FieldShape,
         JitInstruction, JitSlot, TagStorage, Transfer,
     },
-    layout::{StructLayout, storage::ArrayStorage, transport::ScalarGroup},
+    layout::{storage::ArrayStorage, transport::ScalarGroup},
 };
-use kagari_types::ty::TyKind;
+use kagari_types::ty::{Ty, TyKind};
 use std::collections::{HashMap, hash_map::Entry};
 
 use super::ProjectionError;
@@ -29,7 +29,7 @@ pub(super) struct Layouts<'a> {
     owner: u32,
     module: &'a ModuleLayout,
     program: &'a VerifiedCompactProgram,
-    structures: &'a [StructLayout],
+    structures: &'a [Ty],
     function: &'a CompactFunction,
     tuples: HashMap<u32, TailPlan>,
 }
@@ -37,13 +37,23 @@ pub(super) struct Layouts<'a> {
 impl<'a> Layouts<'a> {
     pub(super) fn struct_field(&self, index: u32, field: u32, ordinal: u16) -> FieldLayout {
         let tail = &self.module.structures[index as usize];
-        let mutable = self.structures[index as usize].fields[field as usize].mutable;
+        let mutable = self.field_mutable(index, field);
         FieldLayout {
             refs: tail.counts[0].try_into().expect("verified struct extent"),
             scalars: tail.counts[1].try_into().expect("verified struct extent"),
             ordinal,
             shape: FieldShape::Struct { mutable },
         }
+    }
+
+    fn field_mutable(&self, index: u32, field: u32) -> bool {
+        let ty = &self.structures[index as usize];
+        self.program
+            .layout_definition(ty)
+            .and_then(|layout| layout.structure())
+            .expect("verified struct operand")
+            .fields[field as usize]
+            .mutable
     }
 
     pub(super) fn array_storage(&self, receiver: u32) -> ArrayStorage {
@@ -365,7 +375,7 @@ impl<'a> Layouts<'a> {
                     field,
                 },
             ) => {
-                let mutable = self.structures[layout as usize].fields[field as usize].mutable;
+                let mutable = self.field_mutable(layout, field);
                 access(
                     op,
                     receiver,

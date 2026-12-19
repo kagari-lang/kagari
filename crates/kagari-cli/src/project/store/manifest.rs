@@ -2,13 +2,9 @@
 //! against that derivation and never joined to a filesystem root directly.
 use super::{digest, failure, json, valid_digest};
 use crate::{CliError, delivery::Delivery, report::product::Product};
-use kagari_base::decode_limits::bounded_vec;
-use kagari_bytecode::{
-    artifact::{ArtifactKind, MAX_DEPENDENCIES},
-    wire::MAX_FILE_BYTES,
-};
+use kagari_bytecode::artifact::{ArtifactKind, MAX_ENVELOPE_BYTES};
 use kagari_package::identity::PackageSelection;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     iter,
@@ -123,12 +119,7 @@ pub(super) struct Generation {
     pub kind: String,
     pub input: String,
     pub root: Entry,
-    #[serde(deserialize_with = "dependencies")]
     pub dependencies: Vec<Entry>,
-}
-
-fn dependencies<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Entry>, D::Error> {
-    bounded_vec(d, MAX_DEPENDENCIES, "generation dependencies")
 }
 
 impl Generation {
@@ -169,24 +160,21 @@ impl Generation {
             || self.kind != owner.kind
             || !valid_digest(&self.input)
             || self.root.name != owner.name
-            || self.dependencies.len() > MAX_DEPENDENCIES
             || (self.kind == "kapp" && !self.dependencies.is_empty())
         {
             return Err(failure("inconsistent generation"));
         }
-        let mut remaining = MAX_FILE_BYTES;
         let mut seen = BTreeSet::new();
         for (index, entry) in self.entries().enumerate() {
             let kind = if index == 0 { &owner.kind } else { "kbc" };
             if !valid_digest(&entry.digest)
                 || entry.path != format!("deps/{}.{kind}", entry.digest)
                 || entry.length == 0
-                || entry.length > remaining
+                || entry.length as u64 > MAX_ENVELOPE_BYTES
                 || !seen.insert(&entry.digest)
             {
                 return Err(failure("invalid generation product"));
             }
-            remaining -= entry.length;
         }
         Ok(())
     }

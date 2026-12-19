@@ -1,15 +1,11 @@
-use super::{FactKind, SourceBodyKind, SourceBudget, SourceEvidence, collect};
+use super::{FactKind, SourceBodyKind, SourceEvidence, collect};
 use crate::tests::common::program_ok;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_sema::{CheckedAnalysis, db::SemanticDb};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 fn evidence(module: &CheckedAnalysis) -> SourceEvidence {
-    collect(
-        module,
-        &mut SourceBudget::new(&CancellationToken::default()),
-    )
-    .unwrap()
+    collect(module, &CancellationToken::default()).unwrap()
 }
 
 #[test]

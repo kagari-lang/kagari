@@ -72,21 +72,21 @@ impl<T: NormalizeDefinitions> NormalizeDefinitions for Vec<T> {
 
 pub(crate) fn map_sequence<T, U>(
     source: &[T],
-    convert: impl FnMut(&T) -> Result<U, DefinitionReferenceError>,
+    mut convert: impl FnMut(&T) -> Result<U, DefinitionReferenceError>,
 ) -> Result<Vec<U>, DefinitionReferenceError> {
-    if source.len() > 1_000_000 {
-        return Err(DefinitionReferenceError::LimitExceeded);
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(source.len())
+        .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+    for record in source {
+        result.push(convert(record)?);
     }
-    source.iter().map(convert).collect()
+    Ok(result)
 }
 
 pub(crate) fn map_entries<K: Ord, V>(
-    source_len: usize,
     entries: impl Iterator<Item = Result<(K, V), DefinitionReferenceError>>,
 ) -> Result<BTreeMap<K, V>, DefinitionReferenceError> {
-    if source_len > 1_000_000 {
-        return Err(DefinitionReferenceError::LimitExceeded);
-    }
     let mut normalized = BTreeMap::new();
     for entry in entries {
         let (key, value) = entry?;

@@ -222,9 +222,7 @@ pub(crate) fn lower_function<'a>(
     let typed = module
         .environment()
         .signatures()
-        .functions()
-        .iter()
-        .find(|typed| typed.id == function.id)
+        .function(function.id)
         .ok_or(MirLoweringError::MissingTypedFunction(function.id))?;
     let mut typed = typed.clone();
     if instance.is_future_body() {

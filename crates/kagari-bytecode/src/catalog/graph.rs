@@ -4,13 +4,13 @@
 use super::{check, check_modules};
 use crate::{
     program::{
-        CompactProgram,
+        CompactProgram, ModuleRef,
         contract::{BodyRole, Layout, Row, ServiceRole, Shape, Table, View, permits},
     },
     verify::{Record, Rule, VerifyError},
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_exec::decode_limits::{MAX_FUNCTIONS, MAX_INSTRUCTIONS, MAX_MODULES, MAX_TABLE_RECORDS};
+use kagari_exec::decode_limits::MAX_NESTED_RECORDS;
 use kagari_types::{
     range::RangeKind,
     scalar::BuiltinType,
@@ -23,7 +23,8 @@ pub(crate) struct Graph<'a> {
     pub(crate) program: &'a CompactProgram,
     owners: HashMap<&'a ModuleIdentity, usize>,
     imports: Vec<HashSet<usize>>,
-    pub(super) layouts: HashMap<Ty, &'a Layout>,
+    body_owners: Vec<usize>,
+    layouts: HashMap<Ty, Row>,
     pub(super) views: HashMap<&'a NominalTy, &'a View>,
     pub(super) ancestry: HashMap<&'a NominalTy, Vec<&'a NominalTy>>,
 }
@@ -35,18 +36,20 @@ impl<'a> Graph<'a> {
     ) -> Result<Self, VerifyError> {
         check(cancel)?;
         let count = program.modules.len();
-        if count > MAX_MODULES || program.functions.len() > MAX_FUNCTIONS {
-            return Err(VerifyError::Limit("compact directories"));
+        if u32::try_from(count).is_err() || u32::try_from(program.functions.len()).is_err() {
+            return Err(VerifyError::Limit("32-bit compact directories"));
         }
         Rule::Type.require(program.root.index() < count, "root module index")?;
         let mut graph = Self {
             program,
             owners: HashMap::new(),
             imports: vec![HashSet::new(); count],
+            body_owners: Vec::new(),
             layouts: HashMap::new(),
             views: HashMap::new(),
             ancestry: HashMap::new(),
         };
+        let mut type_sizes = HashMap::new();
         check_modules(program, cancel, |index, module| {
             Rule::Type.require(
                 !module.identity.package().as_str().is_empty()
@@ -61,19 +64,32 @@ impl<'a> Graph<'a> {
                     "duplicate or out-of-range module dependency",
                 )?;
             }
-            for layout in &module.layouts {
+            if module.layouts.len() > u32::MAX as usize {
+                return Err(VerifyError::Limit("module layout definition indices"));
+            }
+            for (ordinal, layout) in module.layouts.iter().enumerate() {
                 check(cancel)?;
+                let ty = layout.ty();
+                validate_size(&ty, &mut type_sizes, cancel)?;
                 Rule::Link.require(
                     layout
                         .declaration()
                         .is_some_and(|id| id.module() == &module.identity)
                         && valid_access(layout.access)
-                        && graph.layouts.insert(layout.ty(), layout).is_none(),
+                        && graph
+                            .layouts
+                            .insert(ty, Row::new(ModuleRef::new(index), ordinal))
+                            .is_none(),
                     "duplicate or misplaced layout definition",
                 )?;
             }
             for view in &module.interfaces {
                 check(cancel)?;
+                validate_size(
+                    &Ty::interface(view.interface.clone()),
+                    &mut type_sizes,
+                    cancel,
+                )?;
                 Rule::Link.require(
                     view.interface.declaration.module() == &module.identity
                         && valid_access(view.access)
@@ -96,7 +112,7 @@ impl<'a> Graph<'a> {
                 .invalid("unreachable compact module")
                 .at(Record::Module(index)));
         }
-        graph.validate_types(cancel)?;
+        graph.validate_types(&mut type_sizes, cancel)?;
         Ok(graph)
     }
 
@@ -111,28 +127,58 @@ impl<'a> Graph<'a> {
         caller == owner || self.imports[caller].contains(&owner)
     }
 
+    pub(crate) fn body_owner(&self, index: usize) -> usize {
+        self.body_owners[index]
+    }
+
+    /// Check visibility policy when the caller already resolved a direct edge.
+    pub(super) fn permits(&self, caller: usize, owner: usize, access: Visibility) -> bool {
+        permits(
+            access,
+            &self.program.modules[owner],
+            &self.program.modules[caller],
+        )
+    }
+
     pub(crate) fn access(&self, caller: usize, owner: &ModuleIdentity, access: Visibility) -> bool {
         self.owners.get(owner).is_some_and(|&index| {
-            self.visible(caller, index)
-                && permits(
-                    access,
-                    &self.program.modules[index],
-                    &self.program.modules[caller],
-                )
+            self.visible(caller, index) && self.permits(caller, index, access)
         })
     }
 
     pub(crate) fn service(&self, ty: &Ty, role: ServiceRole) -> bool {
-        self.layouts.get(ty).is_some_and(
+        self.layout(ty).is_some_and(
             |def| matches!(&def.shape, Shape::Service { role: actual, .. } if *actual == role),
         )
     }
 
     pub(crate) fn layout_access(&self, ty: &Ty, caller: usize) -> bool {
-        self.layouts.get(ty).is_some_and(|def| {
-            def.declaration()
-                .is_some_and(|id| self.access(caller, id.module(), def.access))
-        })
+        self.visible_layout(ty, caller).is_some()
+    }
+
+    pub(crate) fn visible_layout(&self, ty: &Ty, caller: usize) -> Option<&'a Layout> {
+        let row = *self.layouts.get(ty)?;
+        let def = self.program.layout_definition(row)?;
+        let owner = row.owner.index();
+        (self.visible(caller, owner)
+            && permits(
+                def.access,
+                &self.program.modules[owner],
+                &self.program.modules[caller],
+            ))
+        .then_some(def)
+    }
+
+    pub(crate) fn layout(&self, ty: &Ty) -> Option<&'a Layout> {
+        self.program.layout_definition(*self.layouts.get(ty)?)
+    }
+
+    pub(crate) fn view(&self, ty: &NominalTy) -> Option<&'a View> {
+        self.views.get(ty).copied()
+    }
+
+    pub(crate) fn into_layouts(self) -> HashMap<Ty, Row> {
+        self.layouts
     }
 
     pub(super) fn table(&self, caller: usize, row: Row) -> Result<&'a Table, VerifyError> {
@@ -160,27 +206,40 @@ impl<'a> Graph<'a> {
             .ok_or(Rule::Link.invalid("unknown interface"))
     }
 
-    fn validate_types(&self, cancel: &CancellationToken) -> Result<(), VerifyError> {
-        let mut work = Work::new(cancel);
+    fn validate_types(
+        &mut self,
+        type_sizes: &mut HashMap<Ty, usize>,
+        cancel: &CancellationToken,
+    ) -> Result<(), VerifyError> {
         let mut seen = vec![HashSet::new(); self.program.modules.len()];
         let mut pending = Vec::new();
-        let mut validate = |caller: usize, pending: &mut Vec<Ty>| {
-            while let Some(ty) = pending.pop() {
-                work.charge(1)?;
-                if seen[caller].insert(ty.clone()) {
-                    self.validate_type(&ty, caller)?;
-                    ty.for_each_child(|item| pending.push(item.clone()));
+        let mut validate =
+            |caller: usize, pending: &mut Vec<Ty>, type_sizes: &mut HashMap<Ty, usize>| {
+                while let Some(ty) = pending.pop() {
+                    check(cancel)?;
+                    validate_size(&ty, type_sizes, cancel)?;
+                    if seen[caller].insert(ty.clone()) {
+                        self.validate_type(&ty, caller)?;
+                        ty.for_each_child(|item| pending.push(item.clone()));
+                    }
                 }
-            }
-            Ok::<_, VerifyError>(())
-        };
+                Ok::<_, VerifyError>(())
+            };
         let mut identities = HashSet::new();
-        let mut words = MAX_INSTRUCTIONS;
+        let mut body_owners = Vec::new();
+        body_owners
+            .try_reserve_exact(self.program.functions.len())
+            .map_err(|_| VerifyError::Limit("body owner allocation"))?;
         for (index, body) in self.program.functions.iter().enumerate() {
             check(cancel)?;
             let at = |error: VerifyError| error.at(Record::Function(index));
             let owner = self.owner(body.identity.module()).map_err(at)?;
+            body_owners.push(owner);
             let name = &body.identity.declaration;
+            for argument in &body.identity.arguments {
+                check(cancel)?;
+                validate_size(argument, type_sizes, cancel).map_err(at)?;
+            }
             Rule::Type
                 .require(
                     body.identity.generated.is_none()
@@ -196,9 +255,6 @@ impl<'a> Graph<'a> {
                     "nonordinary body visibility",
                 )
                 .map_err(at)?;
-            words = words
-                .checked_sub(body.words.len())
-                .ok_or(VerifyError::Limit("instruction words"))?;
             Rule::Type
                 .require(!body.words.is_empty(), "empty compact body")
                 .map_err(at)?;
@@ -212,12 +268,14 @@ impl<'a> Graph<'a> {
                     .map_err(at)?;
             }
             body.visit_types(&mut |ty| pending.push(ty.clone()));
-            validate(owner, &mut pending).map_err(at)?;
+            validate(owner, &mut pending, type_sizes).map_err(at)?;
         }
         check_modules(self.program, cancel, |owner, module| {
             module.visit_types(&mut |ty| pending.push(ty.clone()));
-            validate(owner, &mut pending)
-        })
+            validate(owner, &mut pending, type_sizes)
+        })?;
+        self.body_owners = body_owners;
+        Ok(())
     }
 
     pub(crate) fn validate_type(&self, ty: &Ty, caller: usize) -> Result<(), VerifyError> {
@@ -270,26 +328,48 @@ pub(super) fn valid_access(access: Visibility) -> bool {
     access != Visibility::PublicSuper
 }
 
-/// Bound total work on shared dependency edges independently of their depth.
-pub(super) struct Work<'a> {
-    cancel: &'a CancellationToken,
-    remaining: usize,
-}
-
-impl<'a> Work<'a> {
-    pub(super) fn new(cancel: &'a CancellationToken) -> Self {
-        Self {
-            cancel,
-            remaining: MAX_TABLE_RECORDS * 16,
+/// Check the expanded size without expanding shared type subtrees. As with
+/// the file's postorder dictionary, repeated edges each count toward a root.
+fn validate_size(
+    ty: &Ty,
+    sizes: &mut HashMap<Ty, usize>,
+    cancel: &CancellationToken,
+) -> Result<(), VerifyError> {
+    if sizes.contains_key(ty) {
+        return Ok(());
+    }
+    let mut pending = vec![(ty, false)];
+    while let Some((current, post)) = pending.pop() {
+        check(cancel)?;
+        if sizes.contains_key(current) {
+            continue;
+        }
+        let full_range = matches!(current.kind(), TyKind::Range(_, RangeKind::Full));
+        if !post && !full_range {
+            pending.push((current, true));
+            let mut too_wide = false;
+            current.for_each_child(|child| {
+                if !sizes.contains_key(child) {
+                    if pending.len() >= MAX_NESTED_RECORDS {
+                        too_wide = true;
+                    } else {
+                        pending.push((child, false));
+                    }
+                }
+            });
+            if too_wide {
+                return Err(VerifyError::Limit("expanded type"));
+            }
+        } else {
+            let mut nodes = 1usize;
+            if !full_range {
+                current.for_each_child(|child| nodes = nodes.saturating_add(sizes[child]));
+            }
+            if nodes > MAX_NESTED_RECORDS {
+                return Err(VerifyError::Limit("expanded type"));
+            }
+            sizes.insert(current.clone(), nodes);
         }
     }
-
-    pub(super) fn charge(&mut self, count: usize) -> Result<(), VerifyError> {
-        check(self.cancel)?;
-        self.remaining = self
-            .remaining
-            .checked_sub(count)
-            .ok_or(VerifyError::Limit("compact graph work"))?;
-        Ok(())
-    }
+    Ok(())
 }

@@ -4,7 +4,10 @@ use crate::source::{
     admission::{CheckedCompilation, CheckedModule},
     elaborate::ElaborationError,
     lower::{
-        instances::state::InstanceState, interface_bridges::InterfaceBridges, layouts::Layouts,
+        instances::state::InstanceState,
+        interface_bridges::InterfaceBridges,
+        layouts::Layouts,
+        recursion::{ForeignCallOrigin, ForeignCallOrigins},
     },
 };
 use kagari_base::{
@@ -22,7 +25,7 @@ use kagari_exec::{
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
     layout::{EnumLayout, StructLayout},
     native_import::NativeImport,
-    updates::{BodyClassification, DemandRequests, limits::UpdateError},
+    updates::{BodyClassification, DemandRequests, UpdateError},
 };
 use kagari_hir::hir::ids::{ExprId, FunctionId, LocalId, PlaceId};
 use kagari_mir::{
@@ -48,6 +51,7 @@ mod interface_bridges;
 mod layouts;
 mod lifecycle;
 mod place;
+pub(crate) mod recursion;
 mod state;
 mod statics;
 mod stmt;
@@ -216,8 +220,8 @@ fn scope_module_catalog<'a>(
 
 /// Retained, unoptimized lowering products for one output module.
 ///
-/// Initialize once, process demand deltas with the current deterministic prefix
-/// allowance, then move closed products into one candidate. Ordinary function IDs remain
+/// Initialize once, process demand deltas, then move closed products into one
+/// candidate. Ordinary function IDs remain
 /// stable; bridge wrappers receive candidate-local tail IDs. Processing errors
 /// invalidate this state; discard it rather than attempting partial publication.
 pub(crate) struct ModuleLowering<'a> {
@@ -229,21 +233,10 @@ pub(crate) struct ModuleLowering<'a> {
     abi: ModuleContract,
     classifications: Vec<(ConcreteFunctionIdentity, BodyClassification)>,
     source_bodies: Vec<(DefinitionId, ConcreteFunctionIdentity)>,
+    /// Sparse authored function slots whose unscanned foreign uses have ancestry.
+    pub(crate) foreign_calls: HashMap<usize, ForeignCallOrigins>,
     failed_in: Option<ModuleIdentity>,
     ready: bool,
-}
-
-/// Independent local admission charges and emitted-product prefix debits.
-///
-/// Generic admissions deliberately differ from products with nonempty identity
-/// arguments. The program driver subtracts output debits in module order and
-/// rechecks local charges against each resulting prefix allowance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ModuleLoweringUsage {
-    pub generic_admissions: usize,
-    pub instruction_charges: usize,
-    pub generic_products: usize,
-    pub instructions: usize,
 }
 
 /// Borrowed append-only products for delta discovery, without a candidate clone.
@@ -282,6 +275,8 @@ pub fn module_contract(
 #[derive(Default)]
 pub(crate) struct LoweringRequests {
     pub products: DemandRequests,
+    /// First authored origin, by ordinal in this delta's function requests.
+    pub function_origins: HashMap<usize, ForeignCallOrigin>,
     pub imports: Vec<ConcreteFunctionIdentity>,
     pub dispatch: Vec<Dispatch>,
     pub boxes: Vec<InterfaceTableApplication>,

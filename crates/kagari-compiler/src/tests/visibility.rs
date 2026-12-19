@@ -18,7 +18,10 @@ use kagari_exec::{
 };
 use kagari_mir::program::verify_program as verify_mir_program;
 use kagari_types::{
-    declaration::FnSignatureCore, scalar::BuiltinType, ty::Ty, visibility::Visibility,
+    declaration::FnSignatureCore,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+    visibility::Visibility,
 };
 use std::assert_matches;
 
@@ -40,7 +43,7 @@ fn player_layout(module: &CompactModule) -> usize {
     module
         .structures
         .iter()
-        .position(|layout| layout.declaration == player)
+        .position(|ty| matches!(ty.kind(), TyKind::Struct(layout) if layout.declaration == player))
         .expect("root Player layout")
 }
 
@@ -50,7 +53,8 @@ fn field_visibility_survives_source_free_artifacts() {
     let decoded = common::source_free_compact(&mir, &Default::default());
     let program = decoded.program();
     let module = &program.modules[program.root.index()];
-    let layout = &module.structures[player_layout(module)];
+    let ty = &module.structures[player_layout(module)];
+    let layout = decoded.layout_definition(ty).unwrap().structure().unwrap();
     let expected = [
         Visibility::Private,
         Visibility::PublicCrate,
@@ -73,15 +77,15 @@ fn field_visibility_survives_source_free_artifacts() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(definition, layout);
+    assert!(std::ptr::eq(definition, layout));
 }
 
 #[test]
-fn field_operands_must_agree_with_the_closed_layout() {
+fn struct_operands_are_unique_within_the_module() {
     let mut draft = common::compact_ok(SOURCE);
     let module = &mut draft.modules[draft.root.index()];
     let player = player_layout(module);
-    module.structures[player].fields[0].visibility = Visibility::Public;
+    module.structures.push(module.structures[player].clone());
     assert_matches!(
         VerifiedCompactProgram::new(draft, &Default::default()).unwrap_err(),
         VerifyError::InvalidProduct {

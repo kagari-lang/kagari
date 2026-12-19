@@ -245,18 +245,6 @@ fn local_body_edits_change_snapshots_without_changing_the_lock_or_retained_input
             .text
             .contains("{ 1 }")
     );
-    let error = graph
-        .capture(
-            &sources,
-            &graph.members()["game"],
-            ModuleLimits {
-                max_modules: 1,
-                ..ModuleLimits::default()
-            },
-            &cancel,
-        )
-        .unwrap_err();
-    assert!(error.to_string().contains("limit"));
 }
 
 #[test]

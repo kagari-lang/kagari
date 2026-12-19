@@ -62,12 +62,13 @@ pub(super) fn callee<'a>(
         body.role == BodyRole::Ordinary,
         "direct call requires an ordinary body",
     )?;
+    let supplier = graph.body_owner(target as usize);
     Rule::Link.require(
-        graph.visible(owner, graph.owner(body.identity.module())?),
+        graph.visible(owner, supplier),
         "direct call target dependency",
     )?;
     Rule::Link.require(
-        graph.access(owner, body.identity.module(), body.access),
+        graph.permits(owner, supplier, body.access),
         "direct call target visibility",
     )?;
     Ok(body)

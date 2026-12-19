@@ -1,4 +1,4 @@
-//! Portable, bounded whole-workspace lock records and explicit update policy.
+//! Portable whole-workspace lock records and explicit update policy.
 
 mod filesystem;
 
@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use toml::{from_str, to_string_pretty};
 
-pub const MAX_LOCK_BYTES: usize = 16 * 1024 * 1024;
 const MAX_LOCATOR_BYTES: usize = 4096;
 
 /// Locked prohibits graph changes; offline prohibits network acquisition.
@@ -162,30 +161,23 @@ impl Lockfile {
         lock
     }
 
-    /// Decodes bounded TOML and rejects malformed, duplicated or dangling graph records.
+    /// Decodes TOML and rejects malformed, duplicated or dangling graph records.
     pub fn parse(
         origin: &str,
         text: &str,
         cancel: &CancellationToken,
     ) -> Result<Self, PackageError> {
         cancel.check()?;
-        if text.len() > MAX_LOCK_BYTES {
-            return Err(PackageError::input(origin, "lock exceeds byte limit"));
-        }
         let mut lock = from_str::<Self>(text).map_err(|error| PackageError::Input {
             origin: origin.into(),
             range: error.span(),
             message: error.message().into(),
         })?;
-        if lock.format != 1 || lock.packages.len() > 4096 || lock.members.len() > 4096 {
-            return Err(PackageError::input(
-                origin,
-                "unsupported lock format or graph size",
-            ));
+        if lock.format != 1 {
+            return Err(PackageError::input(origin, "unsupported lock format"));
         }
         let mut selections = BTreeSet::new();
         let mut local_families = BTreeSet::new();
-        let mut edges = 0usize;
         for package in &lock.packages {
             cancel.check()?;
             let selection = &package.selection;
@@ -194,10 +186,6 @@ impl Lockfile {
                     origin,
                     "invalid or duplicate locked selection",
                 ));
-            }
-            edges = edges.saturating_add(package.dependencies.len());
-            if edges > 16384 {
-                return Err(PackageError::input(origin, "lock edge limit exceeded"));
             }
             match (&selection.source, &package.host_content) {
                 (LockedSource::Local { directory }, None) => {
@@ -227,6 +215,7 @@ impl Lockfile {
             }
         }
         for (member, selection) in &lock.members {
+            cancel.check()?;
             if !matches!(&selection.source, LockedSource::Local { directory } if directory == member)
             {
                 return Err(PackageError::input(
@@ -237,6 +226,7 @@ impl Lockfile {
         }
         for package in &lock.packages {
             for edge in package.dependencies.values() {
+                cancel.check()?;
                 match (&edge.package.source, &edge.host_key) {
                     (LockedSource::Local { .. }, None) => {}
                     (LockedSource::Host { .. }, Some(key)) if !key.is_empty() => {}

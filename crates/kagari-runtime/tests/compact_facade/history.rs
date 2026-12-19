@@ -7,7 +7,7 @@ use kagari_bytecode::{
     program::{CompactProgram, ConstantOperand},
     verify::VerifiedCompactProgram,
 };
-use kagari_exec::{declarations::native::BufferMethod, updates::limits::UpdateError};
+use kagari_exec::{declarations::native::BufferMethod, updates::UpdateError};
 use kagari_runtime::{
     compact::{
         ArrayRoot, BindError, CompactProviders, ConversionLimits, DtoRoot, IndexedRoot, LinkError,
@@ -303,7 +303,7 @@ fn collect_under_quota(actor: &mut Runtime, cancel: &CancellationToken) {
 fn contains_old_literal(draft: &CompactProgram) -> bool {
     draft.modules.iter().any(|module| {
         module.constants.iter().any(|constant| {
-            matches!(&constant.value, ConstantOperand::Str(text) if text.as_str() == OLD_LITERAL)
+            matches!(&constant.value, ConstantOperand::Str(text) if text.as_ref() == OLD_LITERAL)
         })
     })
 }

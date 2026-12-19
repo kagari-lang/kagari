@@ -3,10 +3,7 @@ use super::{
 };
 use crate::{AnalyzerQueries, workspace::tests::TestProject};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_package::{
-    identity::PackageSelection,
-    modules::{ModuleDeclarations, ModuleLimits},
-};
+use kagari_package::{identity::PackageSelection, modules::ModuleDeclarations};
 use kagari_sema::db::SemanticDb;
 use kagari_source::{
     declaration_tree::{DEFAULT_DIRECTORY, publish},
@@ -95,11 +92,11 @@ fn overlay_inspection_matches_frozen_discovery_and_tracks_inline_lookup_paths() 
             .unwrap()
     };
     let previous = project(&committed, &sources);
-    let overlay_growth = |graph: &CommittedProjectGraph, sources: &SourceDatabase, id| {
+    let reuses_overlay = |graph: &CommittedProjectGraph, sources: &SourceDatabase, id| {
         let snapshot = sources.snapshot();
         let file = snapshot.file(id).unwrap();
         let parsed = ModuleDeclarations::inspect(file, &cancel).unwrap();
-        graph.overlay_growth(file, Some(&parsed))
+        graph.reuses_overlay(file, Some(&parsed))
     };
 
     // Changing offsets, and recovery in a leaf, preserve all physical bindings.
@@ -110,9 +107,8 @@ fn overlay_inspection_matches_frozen_discovery_and_tracks_inline_lookup_paths() 
         &format!("\n{INLINE_PARENT}"),
     );
     set_overlay(&mut sources, &mut overlays, &left, "fn incomplete(");
-    let growth = overlay_growth(&committed, &sources, main_id).unwrap()
-        + overlay_growth(&committed, &sources, left_id).unwrap();
-    assert!(committed.fits_overlay_growth(growth));
+    assert!(reuses_overlay(&committed, &sources, main_id));
+    assert!(reuses_overlay(&committed, &sources, left_id));
     let cold = capture(root, &overlays, None)
         .unwrap()
         .commit(&mut sources, &cancel)
@@ -140,7 +136,7 @@ fn overlay_inspection_matches_frozen_discovery_and_tracks_inline_lookup_paths() 
         .replace("mod right {}", "mod right { mod child; }");
     for text in [broken, &moved] {
         set_overlay(&mut sources, &mut overlays, &main, text);
-        assert_eq!(overlay_growth(&committed, &sources, main_id), None);
+        assert!(!reuses_overlay(&committed, &sources, main_id));
     }
     let missing = capture(root, &overlays, None)
         .unwrap()
@@ -175,31 +171,9 @@ fn overlay_inspection_matches_frozen_discovery_and_tracks_inline_lookup_paths() 
             .any(|id| id == right_id)
     );
 
-    // The existing per-file limit still rejects a topology-preserving overlay.
-    let limit = ModuleLimits::default().max_file_bytes;
-    let before = sources.snapshot();
-    let declarations = ModuleDeclarations::inspect(before.file(main_id).unwrap(), &cancel).unwrap();
-    let mut at_limit = moved;
-    at_limit.push_str(&" ".repeat(limit - at_limit.len()));
-    set_overlay(&mut sources, &mut overlays, &main, &at_limit);
-    let snapshot = sources.snapshot();
-    let file = snapshot.file(main_id).unwrap();
-    assert!(
-        ambiguous
-            .overlay_growth(file, Some(&declarations))
-            .is_some()
-    );
-    at_limit.push(' ');
-    set_overlay(&mut sources, &mut overlays, &main, &at_limit);
-    let snapshot = sources.snapshot();
-    let file = snapshot.file(main_id).unwrap();
-    assert_eq!(ambiguous.overlay_growth(file, Some(&declarations)), None);
-    assert!(
-        capture(root, &overlays, None)
-            .err()
-            .unwrap()
-            .contains("source exceeds byte limit")
-    );
+    // The ambiguous candidate stays unbound when the declaring overlay only grows.
+    set_overlay(&mut sources, &mut overlays, &main, &format!("{moved}\n"));
+    assert!(reuses_overlay(&ambiguous, &sources, main_id));
 }
 
 #[test]

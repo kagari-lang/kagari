@@ -1,0 +1,19 @@
+mod first {
+    pub fn swap<L, R>(left: L, right: R, count: i32) -> i32 {
+        if count == 0 {
+            42
+        } else {
+            crate::second::pass(right, left, count - 1)
+        }
+    }
+}
+
+mod second {
+    pub fn pass<L, R>(left: L, right: R, count: i32) -> i32 {
+        crate::first::swap(left, right, count)
+    }
+}
+
+fn main() -> i32 {
+    first::swap(1, true, 3)
+}

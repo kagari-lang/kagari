@@ -889,12 +889,12 @@ pub(crate) fn check_bodies_controlled(
                     cancel,
                 }
                 .uses(
-                    |reference| {
-                        let span = lowered.module.type_ref_span(reference);
-                        body_span.start <= span.start
-                            && span.end <= body_span.end
-                            && reference.owner() == body.owner()
-                    },
+                    lowered.module.nodes.body_type_ref_sites(owner).filter_map(
+                        |(reference, span)| {
+                            (body_span.start <= span.start && span.end <= body_span.end)
+                                .then_some(reference)
+                        },
+                    ),
                     scope.assumptions(),
                     &mut diagnostics,
                 );

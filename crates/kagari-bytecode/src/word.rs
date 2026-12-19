@@ -382,7 +382,7 @@ impl Opcode {
         )
     }
 
-    fn select_width(self, operands: Operands) -> Self {
+    pub(crate) fn select_width(self, operands: Operands) -> Self {
         let (offset, long) = match (self, operands) {
             (Self::LoadConst, Operands::Index { index, .. }) if u16::try_from(index).is_err() => {
                 return Self::LoadConstWide;

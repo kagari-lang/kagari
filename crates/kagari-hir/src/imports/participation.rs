@@ -11,10 +11,10 @@ use crate::{
 use blake3::Hasher;
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{ModuleIdentity, PackageId, definition::DefinitionId},
+    identity::{ModuleIdentity, PackageId},
 };
 use kagari_types::{language::binding, names::NameNamespace};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub(super) fn add_references(
     module: &LoweredModule,
@@ -61,6 +61,11 @@ pub(super) fn add_references(
         let path = ReferencePath(path, role);
         path.fingerprint(&mut hash);
         if let Some(hit) = path.lookup(catalog, &facts.scope, cancel)? {
+            if let ResolvedTarget::Source(source) = hit.target
+                && Some(&source.unit) != facts.scope.source_unit()
+            {
+                facts.foreign_sources.insert(source);
+            }
             for origin in hit.via {
                 if let BindingOrigin::Package(package) = origin
                     && &package != module.source.module_identity().package()
@@ -75,28 +80,36 @@ pub(super) fn add_references(
     Ok(())
 }
 
-/// Project lexical trait bindings without traversing imported module namespaces.
-pub(super) fn method_traits(
-    facts: &ModuleImportFacts,
+/// Retain direct declaration bindings and lexical method traits from the same lookup.
+pub(super) fn add_scope_bindings(
+    facts: &mut ModuleImportFacts,
     catalog: &NamespaceCatalog,
     cancel: &CancellationToken,
-) -> Result<BTreeSet<DefinitionId>, Cancelled> {
-    let mut traits = BTreeSet::new();
-    let mut add = |target| {
+) -> Result<(), Cancelled> {
+    let unit = facts.scope.source_unit();
+    let mut add_trait = |target| {
         if let ResolvedTarget::Source(source) = target
             && matches!(source.item, SourceItem::Trait(_))
             && let Some(definition) = catalog.source_definition(&source)
         {
-            traits.insert(definition.clone());
+            facts.method_traits.insert(definition.clone());
         }
     };
     for name in facts.scope.entries.keys() {
         cancel.check()?;
-        if let Some(hit) = catalog
-            .lookup_name(&facts.scope, name.as_str(), NameNamespace::Type, cancel)?
-            .hit()
-        {
-            add(hit.target);
+        for namespace in NameNamespace::ALL {
+            if let Some(hit) = catalog
+                .scope_hit(&facts.scope, name.as_str(), namespace)
+                .hit()
+                && let ResolvedTarget::Source(source) = hit.target
+            {
+                if Some(&source.unit) != unit {
+                    facts.foreign_sources.insert(source);
+                }
+                if namespace == NameNamespace::Type {
+                    add_trait(hit.target);
+                }
+            }
         }
     }
     for directive in &facts.directives {
@@ -104,11 +117,11 @@ pub(super) fn method_traits(
         if matches!(&directive.kind, ImportKind::Named { alias: Some(alias) } if alias.as_str() == "_")
         {
             for &target in directive.resolution.targets() {
-                add(target);
+                add_trait(target);
             }
         }
     }
-    Ok(traits)
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

@@ -6614,9 +6614,8 @@ concurrent builds or tracing. Keep historical Windows results separate.
     Remove source proof search from executable consumers. Accept safe
     transformed programs and check update compatibility separately.
 11. **[P2b-S — Large project scalability](#na05-resource-limits-and-large-programs).**
-    After V6, remove arbitrary program totals across compilation, Compact
-    and installation. Complete the [RuntimeLimits migration](#runtime-limits-api-migration)
-    and [scale cases](#large-project-acceptance) before H0.
+    Follow [S1–S3](#p2b-s-implementation-sequence) after V6. Complete the
+    [scale cases](#large-project-acceptance) before H0.
 12. **[Incremental hot reload](simplified-hot-reload-design.md#implementation-plan).**
     Queued after P2b-S. H0–H7 own implementation, measurements
     and [removal decisions](simplified-hot-reload-design.md#reuse-and-removal-decisions).
@@ -8783,30 +8782,716 @@ remain open. This closes P0-R and leaves P2b and NA06–NA09 untouched.
 
 **NA05-C P2b-S — Large project scalability.** This phase follows
 [P2b-V V6](#na05-c-p2b-v-compact-verification) and precedes incremental
-reload H0. Implementation is pending. Apply the
+reload H0. The implementation and scale results are recorded at
+[S1–S3](#p2b-s-implementation-sequence). The next pass addresses the
+[post-implementation audit](#p2b-s-post-implementation-audit) before H0. Apply the
 [scalability rule](architecture.md#large-project-scalability) to the
 [scale cases](#large-project-acceptance) below. Preserve the repaired
 V6 baseline and repeat affected controls after migration. Existing
 specifications remain authoritative until each replacement lands.
 
+##### P2b-S review baseline
+
+At `98c7ad1ce`, two local cases isolated the first rejection on each
+route using the dev build with JIT off. Throughput and downstream
+capacity remain unmeasured.
+
+- **Source.** Each public wrapper passed a distinct single-field struct
+  through `apply<T>(x: T) -> T`. The entry called the first and last
+  wrappers. With 1,024 types, `kg build --app` and `kg run --no-jit`
+  succeeded. The 1,025th distinct application failed during lowering
+  with `E0503` (generic instances). Keeping all 1,025 wrappers and
+  structs and reusing the first type in the last call restored success.
+- **Independent Compact.** Using the [source-free producer](../crates/kagari/tests/compact_composition/producer.rs),
+  each function loaded 42 into one scalar slot 999 times and returned
+  it. With 600 functions in the root and 400 in its dependency, the
+  in-memory graph verified, linked and returned 42 on the VM. Adding
+  one load to the last dependency body raised the total from 1,000,000
+  to 1,000,001 words. The [catalog](../crates/kagari-bytecode/src/catalog/graph.rs)
+  rejected it with `Limit("instruction words")`. A 600,000-word root
+  and 500,000-word dependency hit the same limit.
+
+Two further controls used `SourceSession::core`, `compile_source` and
+`CheckedModule::lower` on the same revision. All cases passed source
+checking. Success here means verified MIR only.
+
+**Instances per declaration.** Set only `max_generic_instances` to 8,192
+to isolate the next barrier. Distribute distinct wrapper applications
+between two generic identity functions. Moving a single call to the
+second function changed the outcome without changing the total.
+
+| Total instances | Split rejected with `Identity(LimitExceeded)` | Split accepted |
+| --- | --- | --- |
+| 4,097 | 4,097 + 0 | 4,096 + 1 |
+| 4,098 | 4,097 + 1 | 4,096 + 2 |
+
+The [current rule](spec/module-activation.md#retained-demand-coverage-and-bounds)
+limits the length of each nested list. One declaration can produce many
+independent bodies without increasing type depth.
+
+**Distinct callees.** Use default options and N public functions that
+add one to their argument. In `main`, start at zero and assign each
+result to the same variable. Calling 500 distinct functions passed.
+At larger sizes keep all N declarations and N calls in both variants.
+
+| N | Call each function once | Call the first function N times |
+| --- | --- | --- |
+| 1,000 | `Updates(LimitExceeded)` during MIR verification | Passed |
+| 1,500 | `LimitExceeded` earlier during demand summarization | Passed |
+
+##### P2b-S implementation sequence
+
+| Checkpoint | Change | Evidence to carry forward |
+| --- | --- | --- |
+| S1 — Compiler and MIR | Remove repeated body and call searches before retiring blocking evidence limits and lowering quotas. Reuse signature and module indices, simplify visibility checks and separate analysis scratch from retained facts. | Compare the [two source distributions](#p2b-s-review-baseline), growing recursion, module visits and live storage. Record downstream blockers at their owners. |
+| S2 — Compact and delivery | Remove graph and file ceilings through encoding, decoding, relocation and verification. Share layout definitions and instruction analysis. Migrate consumers of changed representations in the same step. | Run the independent graph in memory and through KBC and KAPP. Verify shared layouts, optional diagnostics, malformed inputs and actual field boundaries. |
+| S3 — Installation and execution | Remove remaining slot, linking and backend ceilings. Complete the [RuntimeLimits migration](#runtime-limits-api-migration) and exercise the current whole-successor update path. | Complete the [scale cases](#large-project-acceptance) on VM and actual JIT, including one edit, retained calls and rollback. Recheck affected V6 and native consumers. |
+
+Keep each checkpoint buildable. Reuse passing evidence for unchanged
+paths and extend the same inputs as each downstream consumer becomes
+available. Leave incremental patch delivery and repeated edits to H0–H7.
+
+**S1 implementation and focused evidence.** Module lowering deduplicates
+concrete applications in its existing worklist and checks recursive growth
+along the request chain. It no longer totals independent module work or
+recounts emitted products. Authored associations and signature lookup use
+indexed identity. A per-body ordered hash directory assigns the same call
+index on repeated uses. Final refresh reuses one inventory and extraction
+for each body. Source compilation collects pre-optimization obligations and
+initializer recipes without encoding an ordinary pre-optimization body.
+The independently editable optimize and verify entries compare supplied
+instruction records and surviving operand bindings. The scoped visibility
+walk checks evidence after placement admission with one module's closure
+live at a time, plus the root closure. A direct dependency on the root
+reuses that same full scope after the root's reachability has been proved.
+
+The generated source controls use `SourceSession::core`, `compile_source`
+and `CheckedModule::lower` with all default lowering options. Each
+specialization uses a distinct single-field record and is reachable through a
+public wrapper. Call controls keep the same declarations and number of call
+sites in both distributions. The table gives medians of three fresh dev
+processes on Apple M1 Max, ARM64 macOS, 32 GiB, Rust 1.100 and Cargo's
+workspace dev profile (opt level 1, default parallelism, warm build). The
+reported stages exclude executable delivery and JIT. Some runs shared the
+machine with Cargo builds.
+
+| Input | Checked source (ms) | Verified MIR (ms) | Process peak RSS (MiB) |
+| --- | ---: | ---: | ---: |
+| 1,024 + 0 | 132 | 111 | 60.6 |
+| 1,025 + 0 | 144 | 99 | 61.2 |
+| 4,097 + 0 | 823 | 665 | 181.9 |
+| 4,096 + 1 | 1,055 | 895 | 182.5 |
+| 4,097 + 1 | 1,229 | 834 | 180.0 |
+| 4,096 + 2 | 803 | 597 | 181.8 |
+| 500 distinct / repeated | 73 / 83 | 22 / 23 | 31.9 / 32.2 |
+| 1,000 distinct / repeated | 104 / 111 | 46 / 45 | 44.4 / 45.2 |
+| 1,500 distinct / repeated | 155 / 152 | 69 / 68 | 57.1 / 56.8 |
+
+The six application cases produced 2,049, 2,051, 8,195, 8,195, 8,197
+and 8,197 bodies respectively. Separate allocator instrumented runs
+observed about 33–34 MiB of retained allocations at 1,024–1,025
+applications and 122 MiB at 4,097–4,098. At 1,500 calls, the distinct and
+repeated variants retained 29.5 and 29.4 MiB. Hash lookup replaces the
+1,124,250 insertion comparisons in the 1,500 distinct case. Independent
+verification checks each used call index directly.
+
+One checked matrix is reused for forward and backward dataflow in a
+function. Its storage and convergence guards are local to that function.
+Retained point sets account for allocated dense words. The split sparse
+MIR test produced 393,240 points across 24 linked modules. The old dense
+payload estimate was 75,502,080 bytes. Those points have zero dense payload
+in the new representation. Separate dev test processes measured 0.44 s
+and 226.4 MiB peak RSS for the split case, and 0.03 s and 73.8 MiB for the
+wide sparse plus dense rejection case. The no-exit case verifies backward
+liveness through a cycle without a terminal block.
+
+For 10,000 otherwise empty linked MIR modules, the star took 11.0 ms
+and the chain 3.65 s, with about 25.5 and 26.0 MiB of peak RSS.
+The two old module-directory scans accounted for 200 million candidate
+visits on either shape. The reachability walk visits 19,999 vertices on
+the star and 50,005,000 on the chain. The chain still computes transitive
+reachability, with at most the current closure and the root closure live.
+
+**S2 implementation and focused evidence.** Compact layouts are indexed
+once by closed type. Raw and file inputs supply the same ordered operand
+keys. Verification and execution resolve each operand against the canonical
+row and share the derived physical layout. When 256 modules each reference
+a structure with 1,024 fields, the shared case retains 1,024 fields and the
+independent case retains 262,144. Fresh dev processes took 0.36 and 26.1 ms
+for in-memory verification and 0.57 and 51.3 ms for wire decode. They used
+4.9 and 56.2 MiB of peak RSS and emitted 13,556 and 131,439 bytes.
+
+Companion framing and the selected header commitment are checked before
+pool expansion. Decoding allocates against actual framed items and words
+and bounds remaining dictionary-reference copies in proportion to expanded
+input. LZ4 block sizes and repeated edges in expanded types are checked
+before materialization. The writer releases records as it partitions them,
+reuses companion digests and writes relocated word extensions directly.
+Diagnostic admission shares required instruction positions and preserves
+program liveness when watches are dropped. Source-free instruction editing
+keeps short branches that fit. An out-of-range displacement promotes the
+short branches together and recomputes positions once, bounding relocation
+to linear work even when widening one branch moves another branch's target.
+
+The independent word controls load 42 in bodies of at most 1,000 words.
+Their root calls the last body. The 10-million-word case assigns 4, 3,
+and 3 million words to three modules and shares one dependency. KBC
+supplies two companions in reverse order. A separate program loads and
+compares a 270 MiB printable string generated by Xorshift64 with seed
+`0x940c3bae127f54d1` and ASCII bytes from `33 + state % 94`. This
+references the stored data and returns true.
+
+The flat 100,000-application control reached MIR and first hit the module's
+16-bit struct operand table because emission populated it with all closed
+layouts. First addressed use now assigns each operand slot. The definitions
+remain available from the graph's type index. For example, a Native
+`partial_cmp` adapter returns `Option<Ordering>` even if no body constructs
+that enum. Runtime and frame preparation now use the bound storage for its
+verified definition. An instruction that does construct the enum still uses
+its caller's local operand plan.
+
+The following fresh dev processes used the same Mac and default Runtime
+limits. Delivery load includes verification and fingerprinting. Times are
+milliseconds. Memory is process RSS and includes allocator retention.
+The 10-million-word KAPP run observed two actual JIT entries.
+
+| Input / route | Verify draft | Fingerprint / encode | Load | Install | Call | Peak / after call (MiB) | Encoded bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 600,000 + 400,001, memory / VM | 76.0 | — | — | 20.4 | 0.108 | 119.7 / 119.7 | — |
+| 600,000 + 400,001, KBC / VM | 74.9 | 32.5 / 31.3 | 127.6 | 19.6 | 0.029 | 138.8 / 138.8 | 31,082 |
+| 600,000 + 400,001, KAPP / VM | 76.7 | 32.3 / 30.5 | 127.3 | 17.7 | 0.021 | 141.6 / 141.6 | 30,976 |
+| 600,000 + 500,000, memory / VM | 82.7 | — | — | 20.8 | 0.026 | 131.1 / 131.1 | — |
+| 600,000 + 500,000, KBC / VM | 82.8 | 35.7 / 34.3 | 139.5 | 20.4 | 0.028 | 168.2 / 168.2 | 34,115 |
+| 600,000 + 500,000, KAPP / VM | 82.7 | 35.6 / 33.2 | 139.6 | 20.4 | 0.027 | 170.1 / 170.1 | 34,010 |
+| 10 million, memory / VM | 760.0 | — | — | 223.2 | 0.030 | 1,128.7 / 1,128.7 | — |
+| 10 million, KBC / VM | 773.4 | 331.4 / 322.9 | 1,280.7 | 182.8 | 0.025 | 1,255.9 / 1,255.8 | 319,224 |
+| 10 million, KAPP / JIT | 754.6 | 329.3 / 307.1 | 1,290.9 | 8,943.8 | 0.084 | 3,426.2 / 2,649.8 | 318,967 |
+| Large literal, KBC / VM | <0.1 | 379.7 / 280.5 | 488.7 | 94.2 | 0.033 | 1,630.2 / 1,630.1 | 283,132,994 |
+| Large literal, KAPP / VM | <0.1 | 385.2 / 273.6 | 482.7 | 93.5 | 0.024 | 1,631.2 / 1,631.2 | 283,132,994 |
+
+These samples preceded the final companion-header and in-place envelope
+changes. The final codec repeated all eleven routes successfully. The
+split KBC input expanded to 40,348,581 bytes across the manifest and
+record pools. The large KAPP input expanded to 283,115,627 bytes. Its
+270 MiB literal remains a single shared byte string after verification.
+Retained process RSS after execution remains distinct from these expanded
+lengths. Encoded sizes exclude filesystem allocation overhead.
+
+**S3 installation and backend changes.** Named slots retain checked 32-bit
+identities across successor installations. Direct calls, closure tags and
+Native reservations separately check their actual packed operand widths.
+Moving a body within a candidate does not move the inherited named slot.
+Optional Native compilation checks trap and poll coordinates before entry.
+Runtime and Native ABI identifiers remain unchanged. AOT manifest records
+keep their fixed encoding and are checked against the available input
+before allocation. A manifest control admitted 65,537 rows at high
+function and module offsets.
+
+The first 100,000-function source run used a 3,100,256-byte document with
+100,007 lines. It stayed in source checking and was stopped after profiling.
+Each body filtered the result of a complete module type-reference walk.
+For one annotation per function, that performs about ten billion visits.
+Sema now asks HIR for the current body's sites, while signatures and
+other scopes retain their existing checks.
+
+The first 10,000-module source run spent 51 CPU seconds in signature
+preparation before it was stopped. Each source unit enumerated its complete
+accessible namespace, including the same package's other source units. The
+body environment repeated the walk for callables, statics and constants.
+HIR already resolves written qualified paths when it records participation.
+It now retains those foreign declaration hits together with direct scope
+bindings. Sema projects contracts from those references, checks their exact
+source units, and follows inherited trait and associated constraints. Local
+trait surfaces use the owning module's headers, and checked alias templates
+are shared across signature environments. Provider-supplied type identities
+without a source path still require namespace access, including re-exports.
+The package lock reader and writer also follow the actual graph. The former
+package count, edge count and encoded-byte limits were removed together.
+
+Independent review checked cyclic public aliases, initializer evidence,
+optional section isolation and packed Native slots. Ordinary namespace
+comparisons visit canonical pairs once. Retargeted edges can create a
+product graph even for two sparse cycles, so only their additional pair
+work is bounded in proportion to the stored declarations and edges.
+Compact constants and Host field names share resolved dictionary strings.
+Runtime linking reuses a literal by exact input identity during one link,
+and publication compares each immutable string pair by contents once.
+Debug, Reflection and Reload each receive an independent dictionary-copy
+allowance. Stable Native admissions use checked 32-bit indices, and direct
+Native relocation checks the 24-bit field where it is used.
+
+##### P2b-S post-implementation audit
+
+Open at `8196a1c43`. The large independent inputs passed locally. The
+following smaller inputs isolate work that still depends on the shape
+of one body. These decisions describe the next repair pass. The shipped
+contracts still apply until their owners and consumers migrate together.
+Fix each P1 with its related state or evidence changes. Then handle the
+remaining P2 items and the measured P3 chain. Leave incremental delivery
+to H0–H7. Keep existing protections explicitly marked for retention.
+
+Start with the [reproductions](#p2b-s-reproductions). Pair the MIR
+changes with [optimization](#p2b-s-optimization) and
+[evidence ownership](#p2b-s-evidence-and-reload). The remaining decisions
+cover [verification](#p2b-s-verification), [frontend solvers](#p2b-s-frontend-solvers)
+and [dependency traversal](#p2b-s-dependency-traversal).
+
+###### P2b-S reproductions
+
+**Reproduction and baseline.** Use `SourceSession::standard`, `compile_source`
+and `export(&checked, Default::default())`. The table records export outcomes
+from the retained `98c7ad1ce` build and the S3 build. On S3, compare
+`kg check case.kgr` with `kg build case.kgr --app -o case.kapp` to reach
+the failing lowering step. Source checking alone passes.
+
+- Define `inc(x: i32)` returning `x + 1` and `pick(items: [i32])` returning
+  `items[0u32]`. In public `main`, emit `val a = inc(0);`, then a literal
+  array `val items = [a, a, …];` with N explicit elements, then
+  `var x = pick(items);`. Emit M separate `x = inc(x);` statements and
+  return `x`. In the split case, move the initialization through `pick`
+  into `seed()` and start `main` with `var x = seed();`.
+- Separately export `pub fn text() -> String` returning a literal of N
+  ASCII `a` characters. Let `main` return 42.
+
+| Input | `98c7ad1ce` | `8196a1c43` |
+| --- | --- | --- |
+| N = 233, M = 1,000 | Pass | Pass |
+| N = 234 or 256, M = 1,000 | Pass | BytecodeLowering, F7 instruction verification work |
+| N = 256, M = 1,000, split | Pass | Pass |
+| M = 0, N = 507 then 508 | Pass then MIR limit | Pass then MIR limit |
+| Text of 4,072 then 4,073 bytes | Pass then MIR limit | Pass then MIR limit |
+
+These cutoffs describe the probes only. After repair, check export and
+execution on the same inputs. Expect 1,001 for both call distributions,
+1 with no extra calls and the exact string from `text()`.
+
+**P1 — Peak argument window causes a new F7 rejection.**
+[Window consumption](../crates/kagari-bytecode/src/verify/flow.rs) in
+`State::apply` charges the input slots plus the entire window and clears
+the whole window on each consume. One wide array therefore makes every
+later unary call pay for the peak width. This existing work now exhausts
+[the per-body allowance](../crates/kagari-bytecode/src/verify.rs) of
+`64 × owned + 32,768`.
+
+[HotSpot 25](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/classfile/verifier.cpp#L2814-L2824)
+checks the current signature by popping its arguments. Compact has two
+addressable banks. Check the current inputs and reset only staged state.
+Both banks must be logically empty after consumption, including sparse and
+surplus writes. A join can lose exact type information while a reference
+may still be dirty. Preserve that distinction, definite initialization
+and GC roots. Keep the existing instruction format.
+
+Use one indexed scratch window per function and a vector of written
+indices. The first write to a zero slot appends its index. Rewrites only
+replace the type. On every consume, check the requested slots, zero the
+listed entries and empty the list, even for a zero-argument call. This
+uses [LLVM 20.1.8 SparseSet](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/include/llvm/ADT/SparseSet.h#L80-L96)'s
+dense iteration idea. The current type array already gives membership,
+so no inverse map, generation tags or extra set is needed.
+
+At a reached block entry retain only definite `(slot, type)` pairs.
+The first predecessor supplies them. Later predecessors filter the
+stored pairs against scratch in place. Restore scratch from those pairs
+after clearing the previous block's writes. Keep `staged_refs` separate,
+joining by maximum including the scalar-only `Some(0)`. Queue on loss
+of a definite fact or growth of possible dirtiness. Only consumption
+cleans both. Include actual pair capacity and scratch in the flow memory
+bound. Reuse the [partial joins and park masks](../crates/kagari-bytecode/src/verify/tests/async_cases.rs)
+and [dirty backedge](../crates/kagari-bytecode/src/verify/tests/park_cases.rs).
+
+Hold M fixed and vary N in the probe above. Count slots visited by the
+later unary calls separately. Their reset work must stay independent of
+N. Raising the allowance or moving the array into a helper leaves the
+underlying cost intact.
+
+**P1 — Ordinary MIR records inherit an existing opaque operand limit.**
+Both builds fail in `MirLowering` with `LimitExceeded` (S3 reports
+`Updates(LimitExceeded)`). [Canonical extraction](../crates/kagari-mir/src/program/updates/canonical.rs)
+serializes a whole instruction, including framing, under the 4,096-byte
+limit that [admission](../crates/kagari-exec/src/updates/admission.rs)
+applies to `CanonicalOperand::Bytes`. Array width and literal length can
+reach it independently of type depth and Compact encoding. Revise the
+[activation contract](spec/module-activation.md#retained-demand-coverage-and-bounds)
+first. Bring forward only the part of H4–H6 needed to retire ordinary
+instruction transcripts on this path. Preserve pre-optimization initializer
+recipes, retained call obligations, call index meaning and rejection of
+independently edited MIR with stale evidence. Keep bounds on actual opaque
+operands, nesting and allocation.
+
+**MIR ownership after cutover.** [Rust 1.100.0](https://github.com/rust-lang/rust/blob/1.100.0/compiler/rustc_mir_transform/src/lib.rs#L728-L750)
+separates optimized function bodies from constant evaluation. Kagari
+also has independent editable inputs and reload obligations. Use the
+existing [MirProgram evidence parameter](../crates/kagari-mir/src/program/records.rs)
+to keep those lifetimes distinct.
+
+| Input and owner | What survives | What to remove |
+| --- | --- | --- |
+| Source compilation and verified programs | Keep origin, role, signature, captures, ordered call requirements, source ownership and required selections. The verified function owns its frame and instructions. | Remove `actual_format` and `actual_instructions` from [BodyRecord](../crates/kagari-exec/src/updates.rs), their reference walks and the ordinary instruction encoder on this path. |
+| Static initializer and its lexical children | Capture the original recipe once before optimization, including direct bindings. Ordinary callees have their own contracts. | Do not clone the recipe as a second final listing. Leave Compact Recipe and Demand delivery unchanged. |
+| Independently editable MIR | Build the exact normalized frame and instruction comparison input only at editable export, `updates::build` or `refresh`. Keep it in MIR alongside the editable evidence. Compare it against a streamed walk of the checked input before optimization or final admission. Discard it after comparison. | Move the comparison out of Exec. Avoid a second materialized listing, digest shortcuts and any way to skip comparison on supplied data. |
+
+Use one normalization walk for the last two cases. Keep exact literal
+bits, ordered operands, declaration references and call indices. A
+`CanonicalOperand::Call` must still select the same typed requirement.
+Move the encoded instruction, block parameters and edge arguments out
+of the opaque leaf category into the existing normalized record. Size
+its payload from the actual input with checked arithmetic and fallible
+allocation. Keep typed references visible to the reference walk. Remove
+the `Bytes` variant with its last producer. Never split one value into
+arbitrary 4 KiB pieces. On the
+editable path reject missing or extra rows, a changed frame, 42 → 43
+with stale evidence and a rebound call index. An explicit refresh must
+allow the valid edit. Extend the [existing owner test](../crates/kagari-mir/src/program/updates/tests.rs)
+with the large literal through editable and initializer paths. Update
+the activation clause before changing the representation. H4–H6 inherit
+this result through the [reload plan](simplified-hot-reload-design.md#compiler-and-bytecode-removals).
+
+**P1 — Optional MIR optimization exhausts the shared allowance.**
+Reproduced on the local S3 dev build only. The first affected revision
+is unknown. Generate `pub fn sample(arg: i32) -> i32` with N variables
+`var x0 = arg;` through `x{N-1}`. For each j from 0 through M−1, emit a
+separate `if arg > j { xK = xK + 1; }` with the literal j and K = j modulo N.
+Initialize `var sum = 0;`, add each variable to it in order and return
+`sum`. Let public `main` return `sample(1)`. Compare `kg check probe.kgr`
+with `KAGARI_DEV_MIR=sample kg build probe.kgr --app -o probe.kapp`.
+
+| Variables N | Branches M | Source check | App build | Expected result after repair |
+| --- | --- | --- | --- | --- |
+| 128 | 400 | Pass | Pass | 129 |
+| 256 | 200 | Pass | Pass | 257 |
+| 256 | 400 | Pass | MIR optimization work limit | 257 |
+
+On the failing input the [pass trace](../crates/kagari-mir/src/passes/diagnostics.rs)
+reported 35,811 units for constants and 21,218 for rotation.
+[Promotion](../crates/kagari-mir/src/passes/promotion.rs) spent 471,485
+units with no MIR change. Copy propagation failed after charging another
+471,685, bringing the total to 1,000,199 against 1,000,000. A declined
+optimization can therefore prevent a later pass from finishing. Retire
+the shared debit without adding refunds. Verify the same
+results with optimization enabled and skipped. Only the first branch
+executes its increment for `sample(1)`.
+
+###### P2b-S optimization
+
+**P2 — Remove general work counters from compilation and verification.**
+The remaining budget findings come from code inspection. Remove repeated
+work and its accounting together.
+Use the existing owners. Avoid a shared budget API, replacement multipliers,
+new caches or a second verification pass.
+
+**Delete directly.** Drop step charges from single scans of explicit
+inputs such as [MIR block parameters and edge arguments](../crates/kagari-mir/src/verify/ssa.rs).
+Keep their semantic checks. Remove the charge for each pair in
+[Compact self-tail recognition](../crates/kagari-bytecode/src/verify/tail.rs).
+This optional scan can currently reject an already verified body. Retain
+cancellation in the traversals and delete accounting-only helpers, errors
+and tests as their last consumers disappear.
+
+**Make expensive optimizations optional.** [Rust 1.100.0 constant propagation](https://github.com/rust-lang/rust/blob/1.100.0/compiler/rustc_mir_transform/src/dataflow_const_prop.rs#L29-L64)
+can skip a large body or track fewer places. [HotSpot 25 C2](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/compile.cpp#L2833-L2871)
+can abandon a compilation when its graph grows too large. Apply the
+decision at the transformation that incurs the cost. Keep Kagari's
+verified input usable when an optional transformation is declined.
+
+In [MIR passes](../crates/kagari-mir/src/passes.rs) remove the cause of
+amplification before deleting `PassOptions.max_work`, `Work.used/limit`,
+fractional allowances, cost estimates, charge callbacks and the tests
+that bisect debit totals. Keep cancellation polls in long traversals,
+including dominance and cleanup. Use the current final verifier once.
+Cancellation, invalid IR and failed allocation remain errors.
+
+- [LLVM 20.1.8 mem2reg](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Utils/PromoteMemoryToRegister.cpp#L754-L782)
+  prunes join placement with live-in blocks. Keep Kagari's existing
+  [placement](../crates/kagari-mir/src/passes/promotion/placement.rs)
+  for eligible direct homes. Reuse its marks. Keep the single-store
+  and write-only paths free of frontier construction. Charge only
+  actual repeated frontier and predecessor visits if a local planning
+  bound is still needed. A declined plan leaves the body unchanged.
+  Commit only representable parameters and parallel edge inputs.
+  Suspension, cells and observable debug homes retain their exclusions.
+- [Rotation](../crates/kagari-mir/src/passes/rotation.rs) already limits
+  duplicated rows and checks temporary capacity. Keep both checks on
+  the immutable CFG. Delete the second estimate of rewrite effort.
+- [Private constructors](../crates/kagari-mir/src/passes/memory/constructors/private.rs)
+  currently reserve a quarter of the remaining work. Keep the existing
+  field-use, temporary-home and placement checks. Only a committed
+  removal exposing a nested object may restart the walk. Delete row
+  debit estimates. Nested SSA placement can still decline after stores
+  were inserted. Keep the local undo for that case until placement can
+  decide before insertion. Do not add a speculative CFG copy or transaction.
+
+**P2 — Delete the block-by-local snapshot matrix with the P1 pass fix.**
+[Rust 1.100.0 copy propagation](https://github.com/rust-lang/rust/blob/1.100.0/compiler/rustc_mir_transform/src/copy_prop.rs#L10-L45)
+unifies single-assignment copies. In [Kagari](../crates/kagari-mir/src/passes/copies.rs)
+leave joins of mutable definitions to promotion. Delete predecessor lists,
+the `outgoing` vectors and their full-width meets. Keep temporary aliases,
+constant reuse and one block-local scratch vector cleared by touched
+index. Invalidate affected facts at calls and suspension.
+
+Preserve the [common snapshot in both profiles](../crates/kagari-compiler/src/tests/passes.rs)
+without a second solver. During the existing definition scan identify
+direct non-parameter homes with a single entry-block store of a unique
+compatible value. In call-free, non-suspending bodies that store dominates
+reachable successor loads. Use the value only after the store, preserving
+the store, observation points, carrier and type. For other cross-block
+cases keep the load unless promotion already supplied the value. Check
+`agreed`, `divergent`, `across_call` and the loop in the
+[fixture](../crates/kagari-compiler/tests/fixtures/debug-local-snapshots.kgr).
+On the P1 grid measure retained slots and predecessor comparisons. Neither
+should include a blocks-times-locals term from copies.
+
+###### P2b-S verification
+
+**P2 — Keep one worklist per analysis.**
+[Rust 1.100.0 MIR](https://github.com/rust-lang/rust/blob/1.100.0/compiler/rustc_mir_dataflow/src/framework/mod.rs#L284-L354)
+processes dirty blocks in flow order. Keep Kagari's changed-block queues.
+[Java 25](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-4.html#jvms-4.10.1)
+can check incoming states against declared stack maps. Compact derives
+them from final instructions. Add no serialized proofs.
+
+- In [MIR SSA](../crates/kagari-mir/src/verify/ssa.rs) resolve a tuple
+  index once by following aliases iteratively. Mark the active path in
+  the existing definition slots, reject a cycle or nonconstant endpoint
+  and replace the traversed aliases with the resolved index. Keep each
+  use's tuple bound and result type checks. Exercise a long shared tail
+  and a cycle. In [point analysis](../crates/kagari-mir/src/verify/analysis.rs)
+  reuse the preceding visibility result only within the same block and
+  lexical scope while local initialization is unchanged. Preserve every
+  logical point. Keep the existing matrix reuse and separate limits on
+  live rows and retained dense words.
+- Forward joins intersect initialized bits and exact window facts.
+  Possible dirtiness only increases at an entry. Backward liveness
+  unions bits. Seed every reachable block, including no-exit cycles.
+  Requeue once per outstanding change. In [park analysis](../crates/kagari-bytecode/src/verify/liveness.rs)
+  skip empty unions and unchanged outputs. Reuse the CFG and scratch
+  with fresh facts for optional watches. Preserve independent program
+  roots when debug information is discarded.
+- Finite monotone joins establish termination. They do not bound the
+  cost of repeatedly scanning a wide loop. Remove ordinary visit debits.
+  For cyclic revisits retain a local work bound on repeated transfers
+  and edge merges while those can amplify input. Keep the current
+  100-million and `64 × owned + 32,768` guards on uncovered work until
+  its owner demonstrates equivalent protection. Delete each old counter
+  with its last such use. Keep the separate 32 MiB flow, park scratch
+  and watch storage checks and 64 MiB retained park check. Compare
+  revisits, words copied and peak bytes on straight lines, repeated
+  edges, no-exit loops and sparse awaits. A single linear scan should
+  never exhaust a convergence guard.
+
+**P2 — Keep Compact expansion proportional to actual use.**
+
+- [Window construction](../crates/kagari-bytecode/src/verify/structure.rs)
+  should borrow ordered signature and layout slots during checking.
+  Represent a homogeneous run by bank, start, count and one type.
+  Iterate the run for required slot checks. Preserve mixed-bank order,
+  per-use bases and original root types through [sealing](../crates/kagari-bytecode/src/verify/operands.rs).
+  Migrate consumers of contiguous slices together. Keep the 16 MiB
+  expansion check on still-materialized rows until checked range ends,
+  `u32` offsets and [Native SSA IDs](../crates/kagari-bytecode/src/native/ssa.rs)
+  have their own bounds. A compact range also needs a bound on repeated
+  expansion if consumers still enumerate it. Check mixed, empty and
+  repeated wide calls through verification and actual Native lowering.
+- [Interface ancestry](../crates/kagari-bytecode/src/catalog/interfaces.rs)
+  already constructs a seen set and preorder. Replace the pair with
+  one insertion-ordered index for membership, ordered iteration and
+  target position. Keep active-path cycle checks, visibility and the
+  `u16` ordinal bound. Drop the per-upcast linear search. Exercise a
+  diamond with distinct applied arguments.
+- [Switch verification](../crates/kagari-bytecode/src/verify/structure/control.rs)
+  validates choices once per table and resolves offsets from each use PC.
+  Validate every target. Collapse repeated destinations for propagation
+  only where consumers need a set. Preserve ordered arms for dispatch.
+  In [editing](../crates/kagari-bytecode/src/edit.rs) relocate directly
+  into one insertion-ordered collection keyed by the resulting table.
+  Its position is the emitted index. Move unique tables out in order,
+  deleting the map-key clone and parallel output copy. Two PCs can
+  relocate the same input differently. Keep the 32× check on cases
+  actually visited until repeated relocation is bounded even for
+  identical outputs. Test both identical and distinct relocations.
+- [LLVM 20.1.8 StringRef](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/include/llvm/ADT/StringRef.h#L40-L53)
+  borrows storage for its owner's lifetime. In [wire decoding](../crates/kagari-bytecode/src/wire/decode.rs)
+  borrow dictionary values during lookup and reuse existing shared
+  strings where they escape. Never keep an input buffer alive for a
+  small name. Keep the [256× bound](../crates/kagari-bytecode/src/wire/io.rs)
+  for owned names, signature arrays and applied views that still expand.
+  Debit each actual copy once. Preserve independent optional sections
+  and [F7](spec/bytecode/encoding.md#limits-and-invalidation). Compare
+  shared literals and repeated owned signatures separately.
+
+###### P2b-S frontend solvers
+
+**P2 — Give each frontend solver an explicit stopping rule.**
+
+- [Rust 1.100.0 imports](https://github.com/rust-lang/rust/blob/1.100.0/compiler/rustc_resolve/src/imports.rs#L724-L764)
+  retry unresolved imports while progress is possible. Kagari's strong
+  slots and globs can reverse a selection. Keep the [existing watchers](../crates/kagari-hir/src/imports/solver.rs),
+  simultaneous closure of pending groups, bounded exact history and
+  deterministic queue. Count final contributions during scope assembly
+  or replacement, including removals. Delete the accounting-only scope
+  scan. Keep the visit and candidate bounds for now. Eight checkpoints
+  cannot exclude a longer oscillation. Removing these guards requires
+  a decreasing measure covering retractions and reseeding. Reuse the
+  [pending-glob and idle-module controls](../crates/kagari-hir/src/imports/tests/solver.rs).
+- [Body inference](../crates/kagari-sema/src/typeck/body/solving.rs)
+  already keys [variables](../crates/kagari-sema/src/typeck/inference.rs)
+  by expression and role or annotation hole. Check that every role
+  comes from a finite source or declared binder position. Each durable
+  union or binding eliminates one unresolved root. Retry only on such
+  progress, keeping numeric, propagation and divergence defaults in
+  their current order and one final diagnostic pass. After confirming
+  stable keys and irreversible transitions remove the 128-round cap.
+  Keep cancellation, occurs checks and bounds on actual type expansion.
+  Test a long dependent chain, an unresolved hole and an occurs cycle.
+  Avoid a second constraint graph or a new per-expression cache.
+- [Rust 1.100.0 trait caching](https://github.com/rust-lang/rust/blob/1.100.0/compiler/rustc_type_ir/src/search_graph/global_cache.rs#L73-L107)
+  checks the available depth on a hit. Kagari's [root queries](../crates/kagari-sema/src/typeck/trait_solver.rs)
+  can spend the remaining candidate allowance on associated outputs.
+  Keep the existing constant-time cost replay for bounded queries.
+  Preserve scope, minimum depth, remaining checks and cancellation.
+  Never reuse provisional or unresolved results. Use the [warm and cold
+  tests](../crates/kagari-sema/src/typeck/trait_solver/tests.rs) for
+  selection, ambiguity, projections and exhaustion. In [applied ancestry](../crates/kagari-types/src/ty/inheritance.rs)
+  replace path clones per pending parent with enter and leave events
+  and one active declaration path. Check cycles before deduplicating
+  normalized applications. Keep the distinct depth, edge and expansion
+  protections. Do not share normalized views across proof scopes.
+
+**P2 — Separate default constant evaluation from explicit Host limits.**
+[Rust 1.100.0 CTFE](https://github.com/rust-lang/rust/blob/1.100.0/compiler/rustc_const_eval/src/const_eval/machine.rs#L903-L959)
+tracks long evaluation in its interpreter. Kagari's [scalar evaluator](../crates/kagari-sema/src/typeck/const_eval.rs)
+already memoizes each constant and breaks active cycles. Keep validation
+of cycles, short-circuit behavior and the default depth of 64. Use
+`Option<usize>` for [ConstLimits.max_steps](../crates/kagari-sema/src/typeck/const_budget.rs).
+Default to `None` and skip step counting. An explicit
+[Host limit](../crates/kagari/src/engine/source.rs) of `Some(n)`, including
+zero or the former default 100,000, spans [both phases](../crates/kagari-sema/src/typeck/check.rs)
+for the entire file. Update callers directly. Include presence, value
+and depth in [cache identity](../crates/kagari-sema/src/db/semantic_cache.rs).
+Reuse [SDK controls](../crates/kagari/src/engine/tests/source_snapshots.rs)
+for the first exhaustion span, invalid initializers, zero and cancellation.
+Switch the same many-constant source from default to explicit 100,000
+and back across snapshots. Require the correct result on both query routes.
+
+**Keep targeted protections.** Preserve recursive specialization and type
+expansion guards, checked arithmetic, fallible allocation and Host resource
+limits. Keep a local complexity bound for [pattern exhaustiveness](../crates/kagari-sema/src/typeck/body/joins/exhaustiveness.rs).
+Pattern matrices can branch exponentially. [Rust 1.100.0](https://github.com/rust-lang/rust/blob/1.100.0/compiler/rustc_pattern_analysis/src/usefulness.rs#L789-L800)
+also bounds this search locally. Preserve optional watch, query fingerprint,
+spelling, native projection, inlining and tiered JIT limits where exhaustion
+only declines optional work. [Required offline images](../crates/kagari-codegen/src/compact/graph.rs)
+must report missing candidates before emission.
+
+###### P2b-S evidence and reload
+
+**P2 — Consolidate evidence preparation with the MIR cutover.**
+
+1. [Candidate assembly](../crates/kagari-compiler/src/source/program/candidate.rs)
+   selects source records once and passes authored associations with
+   the frozen bodies. Move the merge from [attach_bodies](../crates/kagari-compiler/src/source/program/update_records.rs)
+   to [MIR capture](../crates/kagari-mir/src/program/updates.rs). Build
+   one source index and body-to-owner map there. Reject duplicates in
+   supplied lists and conflicting owners. Coalesce repeated discovery of
+   the same association. Retain foreign defaults and lexical children.
+2. [Planning](../crates/kagari-compiler/src/source/program/demand_planning.rs)
+   owns summaries until the candidate freezes. Use the same [edge walk](../crates/kagari-mir/src/program/updates/edges.rs)
+   for capture. Transfer a summary only for an unchanged body, target
+   numbering and named-origin classification. Recompute for rewritten
+   bridges or independently supplied inputs. Restrict completion to
+   manifest attachment and [appending boxing obligations](../crates/kagari-compiler/src/source/program/boxing_evidence.rs).
+   Replace the unrestricted mutable evidence callback before trusting
+   generated associations. Preserve cancellation and the existing
+   before-optimization notification.
+3. With `OptLevel::None`, admit that completed candidate once. For
+   transformed MIR, verify the final bodies and derive surviving calls
+   in the same ordered directory seeded by earlier requirements. Never
+   renumber a retained call. Rebuild only invalidated facts. Release
+   preparation maps when linking finishes.
+4. [Inventory](../crates/kagari-mir/src/program/updates/inventory.rs)
+   supplies generated targets directly. Delete the swap, rebinding and
+   self-comparison in `admit_generated`. Keep [independent admission](../crates/kagari-exec/src/updates/admission.rs)
+   for a supplied target list. Both paths check initializer membership,
+   source references, selections and final coverage. Count contexts and
+   extraction walks with optimization off and on. Reject stale inventory,
+   conflicting owners and missing optimized-away obligations.
+
+**P2 — One owner for published aggregate members.**
+[HotSpot 25 redefinition](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/prims/jvmtiRedefineClasses.cpp#L899-L963)
+checks field identity and physical offsets. Kagari also has services,
+applied generics and a separate enum representation.
+
+- Keep [AggregateContracts](../crates/kagari-runtime/src/code/aggregate.rs)
+  on `CodeLease` as the Runtime owner of ordered fields, variants and
+  physical enum storage. Replace [ReloadFacts.layouts](../crates/kagari-runtime/src/code/reload.rs)
+  on `LineageReloadState` with only the remaining declaration facts
+  keyed by applied type. Keep access, shape kind, unit flags and service
+  binding and role. Delete cloned member vectors from reload state.
+- At the [existing compatibility check](../crates/kagari-runtime/src/code.rs)
+  borrow the previous image's aggregate contracts and the candidate's
+  checked layout directory. Compare common members once, before consuming
+  the candidate. Later `check_reload` checks only independent installed
+  storage facts. Preserve schema, demand and declaration error precedence.
+  Neither owner needs a reference to an older image or a new global
+  interner. Test same-size reorder, unit versus empty variant, changed
+  storage, access and services, rejection atomicity and retained calls.
+  Observe one member comparison and release after the last old lease.
+
+###### P2b-S dependency traversal
+
+**P2 — Retain recursive scope ownership.**
+[Rust 1.100.0 monomorphization](https://github.com/rust-lang/rust/blob/1.100.0/compiler/rustc_monomorphize/src/collector.rs#L609-L649)
+tracks recursion by declaration. Kagari [queues child batches](../crates/kagari-compiler/src/source/lower/lifecycle.rs)
+and resumes [foreign requests](../crates/kagari-compiler/src/source/lower/instances/requests.rs)
+after the original caller returns. A stack depth alone misses shallow
+permutations of seven arguments (5,040 combinations). Keep the existing
+[shared family counter](../crates/kagari-compiler/src/source/lower/recursion.rs)
+and its 1,024 bound. Share across descendants, charge after exact-key
+deduplication and isolate independent roots. Keep the empty ordinary
+path. No ordering failure or measured reason to change the persistent
+map or atomic representation was found. Vary which local or foreign
+path discovers the same key first. A different admission result would
+require fixing origin propagation before changing storage.
+
+**P3 — Resolve visibility on demand.** The S1 star and chain visit
+19,999 and 50,005,000 vertices respectively for 10,000 modules.
+[LLVM 20.1.8 reachability](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Analysis/CFG.cpp#L146-L196)
+uses a visited worklist. Kagari needs an exact authorization answer.
+Keep the [root closure](../crates/kagari-mir/src/program.rs) once to
+reject unreachable modules. For each importer answer self and direct
+owners first. On a transitive query advance one local worklist until
+the owner is found or the frontier empties. Preserve pending siblings
+for the next query. Share that walk with [scoped evidence](../crates/kagari-mir/src/verify/ownership.rs)
+and bindings. Exhaust it only on a miss or when [Native selection](../crates/kagari-mir/src/program/native.rs)
+requires enumerating visible suppliers. Drop it after that importer.
+No graph-wide closure matrix. Repeat the star and chain, check zero
+additional transitive walks for modules using only local declarations, and keep
+facades, cycles, missing owners and unrelated suppliers distinguishable.
+
+**Acceptance for this repair pass.** Reuse the three P1 inputs and
+affected [scale controls](#large-project-acceptance). Compare visits,
+copied state and peak storage on the same inputs. For optional passes
+compare observable results with the pass skipped and enabled. For
+Compact, exercise independent bytecode with a valid join and a missing
+or mistyped input on one path. Preserve cancellation and GC checks.
+Remove temporary instrumentation. Record the work actually deleted
+and the resource protected by each remaining guard. Keep CI-only
+platform and full workspace results separate from local evidence.
+
 ##### Whole-program limits to remove
 
-The values below identify current barriers. Remove the artificial totals
-and any equivalent fallback at another layer. Raising the same constants
-or introducing a larger preset would leave the design incomplete.
+The table records the pre-S1 barriers and the intended replacements.
+See [S1–S3](#p2b-s-implementation-sequence) for the implemented changes.
 
-| Current barrier | P2b-S change | Protection that stays |
+| Baseline barrier | P2b-S change | Protection that stays |
 | --- | --- | --- |
 | [Lowering](../crates/kagari-compiler/src/source/lower/instances.rs) defaults of 1,024 generic instances and 1,000,000 MIR instructions, including [module prefix debits](../crates/kagari-compiler/src/source/program/scheduler.rs) | Remove program quotas, remaining-allowance propagation and duplicate output debits. Deduplicate by concrete identity. Keep counts for measurement. | Deterministic order, cycle detection, growing type and specialization chains, checked storage and cancellation. Count distinct functions, layouts, interface instances and Native targets in the study. |
 | [MIR analysis](../crates/kagari-mir/src/verify/analysis.rs) reserves a cumulative 64 MiB dense estimate and caps work at 100 million | Charge live scratch only while in use. Keep compact retained facts. Remove fixed request-wide estimates and step cutoffs for independent bodies. | Bound real per-analysis allocations and pathological convergence. Test sparse and dense inputs and a no-exit cycle. |
 | [Compact directories](../crates/kagari-exec/src/decode_limits.rs) cap modules at 1,024, functions at 65,536, words and aggregate records at 1,000,000 each | Remove these graph caps from producers, readers, writers, relocation, catalog, verifier and [stable slot allocation](../crates/kagari-runtime/src/code/slots.rs). Separate module-local fields from graph counts. | Check actual field widths, reserved values, operand addressing and allocation arithmetic. Preserve per-bank and per-body encoding constraints. |
 | [Input acquisition](../crates/kagari/src/engine/source/inputs.rs) and [artifact loading](../crates/kagari-bytecode/src/artifact.rs) impose independent 64 MiB totals. F7 also limits expanded input and 1,024 companion files. | Remove arbitrary aggregate source, file, companion, expanded manifest and vector allowances. Follow the same data through archive emission, linking, canonicalization, attachments and SDK file reads. Check package discovery and compiler-unit inputs for equivalent blockers. | Validate framing and counts before allocation. Bound individual expansion, overlapping buffers and cumulative amplification, including unused input. Honor Host restrictions and reject malformed dependencies. |
 | [Graph](../crates/kagari-bytecode/src/catalog/graph.rs) and [verifier](../crates/kagari-bytecode/src/verify.rs) use fixed multiples of the old totals, including 32 million work units, two million expanded operands and 64 MiB of park maps | Remove multipliers tied to old ceilings. Bound the algorithm using validated structure and actual expansion. Retain only necessary maps. | Preserve complete control-flow, initialization, watch, safepoint, GC and suspension checks. Prevent repeated references or retries from bypassing real resource protection. |
-| [Source records](../crates/kagari-compiler/src/source/provenance/update.rs) and [update evidence](../crates/kagari-exec/src/updates/limits.rs) can reimpose the same ceilings during ordinary compilation or installation | Remove blocking totals in P2b-S, including direct application-count comparisons. Move forward the necessary MIR, evidence and accounting deletions from H4–H6. A large eligible installation must remain reloadable. | Preserve complete current obligations, initializer bindings, fixed providers, cancellation and atomic rejection until the incremental path replaces whole-successor comparison. |
+| [Source records](../crates/kagari-compiler/src/source/provenance/update.rs) and [update evidence](../crates/kagari-exec/src/updates/admission.rs) formerly shared aggregate ceilings during ordinary compilation or installation | Remove blocking totals in P2b-S, including direct application-count comparisons. Move forward the necessary MIR, evidence and accounting deletions from H4–H6. A large eligible installation must remain reloadable. | Preserve complete current obligations, initializer bindings, fixed providers, cancellation and atomic rejection until the incremental path replaces whole-successor comparison. |
 
-**Order within P2b-S.** Start with a representative source case and an
-independently generated Compact graph that cross today's limits. Record
-the first rejection in each route. Specify revisions to
+**Contract changes.** At the checkpoint that owns each change, specify
+the affected rules in
 [F7](spec/bytecode/encoding.md#limits-and-invalidation),
 [artifact delivery](spec/artifacts.md#current-executable-contract),
 [MIR and executable verification](spec/bytecode.md#verification-requirements)
@@ -8824,18 +9509,17 @@ real format width blocks the target, specify and migrate that field and
 all consumers together. Never truncate, silently omit code, or trust a
 producer's declared size.
 
-Migrate compiler and MIR, then codec and verifier, then installed and
-native consumers in buildable steps. Apply matching checks to in-memory
-and file products. Retire obsolete counters, error paths and old-limit
+Apply matching checks to in-memory and file products.
+Retire obsolete counters, error paths and old-limit
 tests with their final consumers. Preserve an independent oracle for
 each surviving rejection. Invalidate affected unpublished products
 together. No parallel loader or global limits API.
 
 ##### Runtime limits API migration
 
-**Planned with P2b-S, code unchanged.** Keep the
+**S3 API migration implemented.** The
 [ordinary SDK surface](architecture.md#user-facing-resource-settings)
-at two optional tuning choices. The same defaults serve small and large
+has two optional tuning choices. The same defaults serve small and large
 programs. This Rust field rename is independent of Compact capacity and
 requires no file, ABI or project configuration change.
 
@@ -8866,15 +9550,46 @@ cases unless the workload itself requires different execution storage.
 
 ##### Ownership and accounting
 
-**Drop from the plan now.** Cancel the proposed `ProgramLimits` API,
-Sandbox/Embedded/Desktop/Server presets, Host/project/request policy
-merging, limit provenance tracking and cache revalidation for that
-hypothetical policy. Remove the dedicated configuration migration and
-preset test matrix. Use existing measurements for scale work. A new
-`kg inspect --stats` mode is unnecessary for acceptance. Keep existing
-Host controls and validation of cached products against real inputs.
+The S1–S3 decisions below describe the migration from the review baseline.
+Use the [audit](#p2b-s-post-implementation-audit) for remaining work.
 
-**Direct compiler cleanup in P2b-S.** Replace the
+Apply the [validation reuse rule](architecture.md#large-project-scalability)
+before removing a check. Eliminate repeated work first, then remove the
+counters that measured it. Preserve independent validation of source-free
+products, Host restrictions and cached inputs.
+Use existing measurements. Exclude a global `ProgramLimits` API, size
+presets, shared budget frameworks and speculative caches.
+
+**S1 — Lowering.** The [scheduler](../crates/kagari-compiler/src/source/program/scheduler.rs)
+previously rebuilt the remaining allowance each round, even for unchanged
+modules, and checked the final output again. S1 removed that bookkeeping. Use concrete
+identities already collected by lowering to check deduplication and
+reachability in the [existing cases](../crates/kagari-compiler/src/tests/lower.rs).
+The [pending request queue](../crates/kagari-compiler/src/source/program/update_requests.rs)
+uses an insertion-ordered index for each product kind. It deduplicates new
+keys by membership and delivers each suffix in first-use order. Keep the
+growing recursive case independent of project size.
+
+Distinct applications reached from one recursive seed can also grow without
+larger types. A seven-parameter swap and rotation reached 5,040 applications
+with constant type depth. The local planner processes a root's newly discovered
+bodies depth-first, using the active authored function IDs to count fresh
+applications across descendant branches. In a second 840-byte control, separating
+two mutually recursive declarations into different modules reached 10,080
+applications before the guard, because each late call arrived as a fresh module
+request. The source scheduler now carries the authored path and call span with
+the first such request and hands it to the receiving module for actual admission.
+The path uses the structurally shared [rpds 1.2 hash trie](https://docs.rs/rpds/1.2.1/rpds/map/hash_trie_map/struct.HashTrieMap.html)
+so carrying an outgoing path does not copy its ancestors. A foreign generic
+call, including a script callback selected by an authored body, retains this
+temporary metadata when the caller has an active path. An existing concrete
+key does not add an application. Independent roots open separate scopes
+and completed MIR retains the assigned slot order. This follows the active path
+used by the Rust 1.100.0 mono collector below, adapted to count branching
+families across Kagari's append-only slots and module request boundaries.
+Type shape and depth checks still stop expanding type expressions.
+
+**S1 — Function signatures.** Replace the
 [per-function signature scan](../crates/kagari-compiler/src/source/provenance/update.rs)
 with the existing [module-local lookup](../crates/kagari-sema/src/semantic/signatures.rs).
 This needs no format change. Preserve declaration ownership and missing-ID
@@ -8882,6 +9597,146 @@ failure. Compare work as the number of named functions grows. The
 [library collector](../crates/kagari-compiler/src/source/provenance/update/library.rs)
 already uses that lookup for templates. Keep its distinction between
 template spelling and ordinary implementation references.
+
+The first 100,000-function source run sampled a second quadratic frontend
+operation. Each function's alias validation visited the module's complete
+type-reference site inventory to filter by that function's owner, including
+types on other declarations. One return-type annotation per function requires
+about 10 billion candidate visits. Body validation now borrows the original
+type sites from the HIR owner's source rows and applies the same body-range
+and alias-bound checks to that slice.
+
+The 100,000-application probe also exposed repeated nominal contract lookups
+in linked MIR. `verify_members` scanned the defining module's complete
+private-type list for each layout. It now uses the same exact declaration
+index as public export verification, after applying the caller's dependency
+scope. External Host bindings continue to require a public declaration.
+
+After the source import fix, the 10,000-module probe sampled nearly all
+remaining compiler time in the module scheduler. Its seeds iterated visible
+implementations and aggregate declarations to select the current owner.
+The seeds now read only the current owner's ranges in the checked catalog,
+preserving the catalog's original visibility and ordering.
+
+**S1 — Module visibility.** After computing transitive dependencies,
+[linked MIR verification](../crates/kagari-mir/src/program.rs) formerly scanned the
+whole module table twice per module to build a closure and a second,
+retained evidence scope. Even a root with 9,999 independent leaves implies
+200 million candidate visits in those two scans alone (`2 × 10,000²`
+by inspection). Traversal of the dependencies adds further work.
+
+- Resolve a known owner through the existing module index and check
+  membership in the current module's dependency set. Preserve public
+  facade traversal and public-only lookup for external types. Enumerate
+  reachable modules only where a consumer such as [Native target selection](../crates/kagari-mir/src/program/native.rs)
+  needs to search beyond the declaration owner.
+- Group [scoped references](../crates/kagari-mir/src/verify/ownership.rs)
+  by their source or body origin. Reuse the corresponding visibility
+  set and release it after its last use. Preserve the [admission order](../crates/kagari-mir/src/program/updates/tests.rs).
+  Reconcile body placement before checking references. An authored
+  default can still be materialized by a foreign implementation. Avoid retaining
+  every transitive closure or adding a global reachability matrix.
+- Compare module visits and peak storage for a sparse star and a chain.
+  A chain can still require quadratic traversal after removing the two
+  scans. Check a permitted transitive call and an unrelated owner.
+  [Compact access](../crates/kagari-bytecode/src/catalog/graph.rs) still
+  requires the caller's own module or a direct import.
+
+**S1 — Frontend and MIR analysis.** Reuse package and source input
+counts where acquisition and ownership match. Inspect repeated HIR import
+visits and candidate scans before changing work limits. Preserve parser
+recursion and tree depth, constant evaluation, type expansion, generic
+termination checks and deterministic module order. Simplify
+[Trait search cost replay](../crates/kagari-sema/src/aggregates/implementations.rs)
+only if cold and warm lookups agree at the same boundary, including
+ambiguity, depth exhaustion and cancellation. Separate
+[MIR scratch](../crates/kagari-mir/src/verify/analysis.rs) from retained
+point sets. Release transient rows at last use and account for the
+actual retained representation. Bound dense working state before
+allocation. Compare sparse and dense bodies and split-module inputs.
+
+**S1 — Authored ownership.** [Attaching bodies](../crates/kagari-compiler/src/source/program/update_records.rs)
+already indexes each concrete body by owner. Use the insertion result
+to append once, accept a repeated association and reject conflicting
+owners. Remove the second linear search. Use the [admitted ownership map](../crates/kagari-exec/src/updates/admission.rs)
+for the expected source check in [MIR](../crates/kagari-mir/src/program/updates.rs).
+Preserve rejection of duplicate records in supplied evidence. Remove the
+4,096-entry cap on source bodies and distinct call requirements across
+construction, admission, accounting and reference walks. Keep independent
+depth, operand width and allocation checks.
+
+**S1 — Call requirements.** [Demand planning](../crates/kagari-mir/src/program/updates/edges.rs)
+and [instruction extraction](../crates/kagari-mir/src/program/updates/canonical.rs)
+both searched a growing call list before S1. For 1,500 distinct calls, insertion alone
+requires 1,124,250 comparisons. At 1,000, looking up the existing entries
+and then scanning again for membership in [edge validation](../crates/kagari-exec/src/updates/admission.rs)
+requires 500,500 visits each against one million shared visits. These
+counts follow from the loops. Replace the searches with a per-body index
+keyed by the full requirement. Preserve first-use order and check
+[index meaning](../crates/kagari-exec/src/updates/tests/repairs.rs) at each
+call operand. Check membership through the same index and keep obligations
+that survive an optimized-away call.
+
+**S1 — Evidence lifetime.** On the optimized path, [linking](../crates/kagari-mir/src/program.rs)
+previously refreshed the final evidence and later extracted the same
+unchanged MIR again. S1 removed the second extraction.
+
+| Boundary | What can differ | Decision |
+| --- | --- | --- |
+| [Before and after optimization](../crates/kagari-mir/src/passes.rs) | A removed call can still be required by an old caller. Frame layout and control flow can change. | Preserve original obligations and initializer recipes. Verify the final MIR and derive its execution facts once. |
+| [Refresh and admission](../crates/kagari-mir/src/program/updates.rs) within one link | The linker holds the same final bodies throughout. Source associations, recipes and call indices still need checking. | Reuse the final extraction and inventory. Perform the remaining checks once before exposing the verified program. |
+| [Separately supplied MIR and evidence](../crates/kagari-mir/src/program/updates/tests.rs) | A caller can change a constant from 42 to 43 or change a frame slot while keeping the old record. | Compare supplied records with the actual bodies. A successful earlier extraction cannot cover an editable input. |
+| [Planning and final coverage](../crates/kagari-exec/src/updates/demands.rs) | Planning can request missing products. The final candidate must contain them, including obligations retained by the installation. | Share the coverage rules. Reject missing final products and preserve the installed history on failure. |
+
+S1 removed the former 65,536-body/target ceiling in MIR,
+[admission](../crates/kagari-exec/src/updates/admission.rs) and
+[reference checking](../crates/kagari-exec/src/updates/references.rs)
+with the shared accounting. Coverage and duplicate, missing or misplaced
+record checks still apply.
+
+**S2 — Layouts.** [KBC encoding](../crates/kagari-bytecode/src/wire/encode.rs)
+already writes type references. Replace [expanded operand copies](../crates/kagari-bytecode/src/wire/decode.rs)
+with references to checked definitions for file and in-memory products.
+Preserve the ordering of local operand slots when resolving type keys.
+Move [catalog](../crates/kagari-bytecode/src/catalog/definitions.rs),
+VM and native consumers together. Remove deep equality and the
+corresponding clone estimates once duplicate layouts cannot be supplied.
+Keep type, kind, ownership, access and uniqueness checks. Compare one
+large layout used by many modules with independent layouts.
+
+**S2 — Diagnostics.** [Optional sections](../crates/kagari-bytecode/src/program/sections/admit.rs)
+currently decode bodies with origins or watches again. Derive valid
+positions from the [mandatory scan](../crates/kagari-bytecode/src/verify/structure/control.rs).
+Exclude capture records and distinguish poll origins from watch
+boundaries. Replace the [whole-program retry](../crates/kagari-bytecode/src/verify.rs)
+with local handling of optional failures. Separate mandatory dataflow
+from extra debug liveness. A valid watch can affect roots across await.
+When discarding all watches, recompute roots in every affected
+body before exposing them. Preserve fault and poll
+PCs, current metadata discard semantics and cancellation. A bad watch
+must neither mask invalid code nor restart unrelated verification.
+
+**S2 — Verification.** [Direct calls](../crates/kagari-bytecode/src/catalog.rs)
+look up the owner and dependency twice through `visible` and `access`.
+Resolve once and keep [distinct failures](../crates/kagari-bytecode/src/verify/tests/access.rs)
+for an absent dependency, denied access and an invalid body role. Reject
+empty bodies once at catalog admission. Both the [catalog](../crates/kagari-bytecode/src/catalog/graph.rs)
+and the [function scan](../crates/kagari-bytecode/src/verify/structure/control.rs)
+debit every body against separate copies of the same word ceiling.
+Remove both counters and the optional diagnostics debit. Keep [wire expansion](../crates/kagari-bytecode/src/wire/io.rs),
+[graph work](../crates/kagari-bytecode/src/catalog/graph.rs), dataflow
+scratch and retained park maps bounded where their costs differ. One
+enclosing traversal cannot reset its allowance inside a module loop.
+Preserve independent bounds on direct in-memory input and allocation
+before decoding. Check bytes, elements, nested widths and depth where
+they govern different growth.
+
+**S3 — Stable slots.** [Installation](../crates/kagari-runtime/src/code/slots.rs)
+uses the function count ceiling for a table inherited across generations.
+Check the current body index and the next stable slot against their own
+representations before narrowing. Replacements reuse their stable slots.
+Verify a high-index replacement and an incompatible update on the same
+base used for execution.
 
 **Delete after consumer migration.** The
 [H0–H7 plan](simplified-hot-reload-design.md#compiler-and-bytecode-removals)
@@ -8895,54 +9750,16 @@ the latest deletion points for the rest.
 | MIR and Exec, H4–H6 | Remove ordinary-body instruction transcripts, repeated extraction and nested retained-call scans. Delete counters for eliminated copies and visits. | Check actual MIR and final Compact independently. Preserve concrete requirements lost to optimization, static recipes and fixed providers. |
 | Compact and Runtime, H0–H6 | Retire redundant F6 directory references, whole-successor coverage reconstruction and reload-only limits. | Keep required extra layouts, access checks, atomic publication, old callers and stable cells. Test independent producers and edits. |
 
-**Simplify existing representations.** These changes require migrating
-consumers before deleting their current checks.
-
-- **P2b-S, layouts.** [KBC encoding](../crates/kagari-bytecode/src/wire/encode.rs)
-  already writes type references. Replace [expanded operand copies](../crates/kagari-bytecode/src/wire/decode.rs)
-  with references to checked definitions for file and in-memory products.
-  Move [catalog](../crates/kagari-bytecode/src/catalog/definitions.rs),
-  VM and native consumers together. Remove deep equality and the
-  corresponding clone estimates once duplicate layouts cannot be supplied.
-  Keep type, kind, ownership, access and uniqueness checks. Compare one
-  large layout used by many modules with independent layouts.
-- **P2b-S, diagnostics.** Reuse the [instruction scan](../crates/kagari-bytecode/src/verify/structure.rs)
-  for origin and watch ranges. Replace the [whole-program retry](../crates/kagari-bytecode/src/verify.rs)
-  with local handling of optional failures. Separate mandatory dataflow
-  from extra debug liveness. A valid watch can affect roots across await.
-  Recompute affected facts before exposing them. Preserve fault and poll
-  PCs, current metadata discard semantics and cancellation. A bad watch
-  must neither mask invalid code nor restart unrelated verification.
-- **P2b-S, verifier.** Remove duplicate passes
-  before consolidating counters. Keep [wire expansion](../crates/kagari-bytecode/src/wire/io.rs),
-  [graph work](../crates/kagari-bytecode/src/catalog/graph.rs), dataflow
-  scratch and retained park maps bounded where their costs differ. One
-  enclosing traversal cannot reset its allowance inside a module loop.
-  Preserve independent bounds on direct in-memory input and allocation
-  before decoding. Check bytes, elements, nested widths and depth where
-  they govern different growth.
-- **P2b-S, frontend and MIR.** Reuse package and source input
-  counts where acquisition and ownership match. Inspect repeated HIR import
-  visits and candidate scans before changing work limits. Preserve parser
-  recursion and tree depth, constant evaluation, type expansion, generic
-  termination checks and deterministic module order. Simplify
-  [Trait search cost replay](../crates/kagari-sema/src/aggregates/implementations.rs)
-  only if cold and warm lookups agree at the same boundary, including
-  ambiguity, depth exhaustion and cancellation. Separate
-  [MIR scratch](../crates/kagari-mir/src/verify/analysis.rs) from retained
-  point sets. Release transient rows at last use and account for the
-  actual retained representation. Bound dense working state before
-  allocation. Compare sparse and dense bodies and split-module inputs.
-- **P0-1 through NA07, optional native work.** Keep
-  [SSA controls](../crates/kagari-codegen/src/compact/graph.rs) internal.
-  Retire counters that track only eliminated work or duplicate the same
-  growth. Bound actual graph growth, compiler work, scratch, queued jobs
-  and resident code. Preserve actor and conversion limits, explicit
-  cancellation, GC safety, stack checks and cleanup.
+**P0-1 through NA07, optional native work.** Keep
+[SSA controls](../crates/kagari-codegen/src/compact/graph.rs) internal.
+Retire counters that track only eliminated work or duplicate the same
+growth. Bound actual graph growth, compiler work, scratch, queued jobs
+and resident code. Preserve actor and conversion limits, explicit
+cancellation, GC safety, stack checks and cleanup.
 
 ##### Large project acceptance
 
-**Required in P2b-S, not yet demonstrated.** Generate reproducible inputs
+**Scale cases demonstrated locally.** Generate reproducible inputs
 using existing producers and independent source-free controls. Scale
 each dimension separately so an early failure cannot hide another
 barrier. Also run a representative mixed project with shared dependencies,
@@ -8956,9 +9773,12 @@ These are test sizes only. No implementation may branch on them.
 | 10,000,000 Compact words and a separate valid artifact of at least 256 MiB | Exercise direct in-memory products, separate KBC dependencies and KAPP. Measure actual input, expanded and retained bytes separately. Use referenced data for the large file. No padding-only witness. |
 | Same large program, one edited function | Verify current whole-successor correctness, preserved eligibility, retained calls and failed publication rollback. H7 separately measures incremental work and 10,000 successive fixes on this base. |
 
-For example, a 600,000-word root and 500,000-word dependency fail the
-current graph total. Require both delivery forms to execute the same
-known result after migration. Vary dependency order and sharing. Check
+Reuse the [review inputs](#p2b-s-review-baseline). All instance splits
+and both call distributions must reach verified MIR under default
+settings. Compare lookup counts as the number of distinct callees grows
+to confirm the quadratic searches are gone. Require the split graph to
+return 42 in memory and through KBC and KAPP. Vary dependency order and
+sharing. Check
 that exact and adjacent true encoding boundaries still behave correctly.
 Exercise truncated lengths, decompression amplification, oversized
 windows, deep types, interrupted verification and failed reservations.
@@ -8974,7 +9794,135 @@ measurement environment. Recheck affected AOT and LLVM consumers under
 their existing contracts. An unrun or blocked case stays open. A clean
 rejection alone cannot establish capacity.
 
+###### Source-route measurements
+
+Generate each case with ordinary declarations. For the 100,000 functions, emit
+one flat file with `pub fn f000000() -> i32 { 20 }` and functions `f000001`
+through `f099999` returning 22. Provide `low` and `high` wrappers calling the
+first and last functions, `main` adding their results, and a static counter and
+stored closure called by `visit`. The provider control calls `String.len` on
+a static value from the stored closure. For the million lines, make 20 files with
+100 ordinary functions each and cycle the functions across files. Each body
+initializes a mutable scalar, performs repeated assignments, and returns the
+scalar. Fill exactly 1,000,000 lines including module declarations and wrappers.
+For 10,000 modules, make the root declare 9,999 sibling files, each with one
+public `value` function, and call the first and last module from the wrappers.
+For the mixed tree, make 256 sibling files with a static counter, a closure and
+48 invoice functions each. Each file imports the same provider with a generic
+struct, checked trait, concrete implementation and dynamic trait call. In the
+separate generic case, declare 100,000 structures with one `i32` field. In the
+original control call `apply<T>(x: T) -> T` with a structure of each type. In the
+isolated specialization control call `apply<T>(x: i32) -> i32` with each
+structure supplied as an explicit type argument and pass an `i32` value.
+Group calls in batches of 250 and count the distinct emitted `apply` bodies.
+Run the isolated control both flat and with four modules containing 25,000
+applications each. In the split case the root calls the first and fourth
+modules' public wrappers around their lowest and highest applications.
+
+Compile through the SDK source session or the standalone module-tree capture
+for file trees. Use default source, lowering and actor options. Verify MIR,
+emit stripped Compact and write KAPP. In separate processes read and verify the
+file, link, bind `low` and `high`, assert 20 and 22 and assert entry 42. Use VM
+and tiered JIT, checking actual native entry counts. The measurements used
+macOS 26.6.2, M1 Max with 32 GiB, Rust 1.100.0, workspace dev profile and
+`jit-entry-counts`. Cargo had its default parallelism. Each generated case ran
+serially, with integration builds elsewhere on the machine. No source or
+artifact cache was used. Times below are wall seconds. Peak RSS is the
+operating system's maximum for the compile process.
+
+| Source case | Files / linked modules | Source bytes / lines | Compact bodies / words | Capture / check / verified MIR / verified Compact / KAPP encode | Compile peak RSS | KAPP bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100,000 functions, original edit control | 1 / 1 | 3,100,256 / 100,007 | 100,008 / 200,030 | 0.0006 / 2.775 / 4.122 / 0.771 / 0.140 | 1,402,929,152 B | 5,292,054 |
+| 100,000 functions, with bundled provider | 1 / 10 | 3,100,340 / 100,009 | 100,085 / 201,460 | 0.0007 / 2.155 / 3.765 / 0.654 / 0.147 | 1,499,283,456 B | 5,304,219 |
+| 1,000,000 source lines | 21 / 21 | 15,990,081 / 1,000,000 | 2,003 / 995,993 | 0.536 / 8.065 / 13.570 / 0.943 / 0.056 | 3,183,198,208 B | 8,740,645 |
+| 10,000 linked modules, after sparse source projections | 10,000 / 10,000 | 480,089 / 20,001 | 10,002 / 20,010 | 0.719 / 4.561 / 18.196 / 0.157 / 0.028 | 626,737,152 B | 638,050 |
+| 10,000 linked modules, after owner-local lowering seeds | 10,000 / 10,000 | 480,089 / 20,001 | 10,002 / 20,010 | 0.531 / 5.008 / 0.388 / 0.104 / 0.024 | 628,015,104 B | 638,050 |
+| Mixed project before sparse source projections | 258 / 258 | 793,800 / 14,349 | 13,061 / 66,591 | 0.061 / 39.442 / 2.276 / 0.204 / 0.025 | 3,920,609,280 B | 561,354 |
+| Mixed project with sparse source projections | 258 / 258 | 793,800 / 14,349 | 13,061 / 66,591 | 0.037 / 0.441 / 1.078 / 0.115 / 0.021 | 343,588,864 B | 561,354 |
+| 100,000 specializations before binder lookup fix | 1 / pending | 6,708,138 / 200,804 | Pending | 0.0012 / stopped in aggregate signature preparation | 714,375,168 B at stop | Pending |
+| 100,000 explicit specializations before operand separation | 1 / 1 | 5,908,114 / 200,804 | Verified MIR, Compact operand table rejected | 0.0011 / 4.616 / 8.155 / failed / pending | 1,866,874,880 B | Pending |
+| 100,000 explicit specializations split across owners | 5 / 5 | 5,908,463 / 200,815 | 100,407 / 400,832 | 0.345 / 3.346 / 5.193 / 1.279 / 0.219 | 1,833,222,144 B | 4,540,702 |
+| 100,000 explicit specializations after operand separation | 1 / 1 | 5,908,114 / 200,804 | 100,403 / 400,816 | 0.0010 / 2.770 / 4.493 / 1.083 / 0.226 | 1,836,957,696 B | 4,515,751 |
+
+| Completed source case | VM verify / link / peak RSS | JIT verify / link / peak RSS | Actual low / high JIT warmup |
+| --- | ---: | ---: | ---: |
+| 100,000 functions, original edit control | 0.354 / 0.138 / 353,058,816 B | 0.356 / 0.215 / 560,480,256 B | 0.127 / 0.116 |
+| 100,000 functions, with bundled provider | 0.359 / 0.150 / 356,253,696 B | 0.357 / 0.247 / 567,721,984 B | 0.132 / 0.118 |
+| 1,000,000 source lines | 0.173 / 0.026 / 189,431,808 B | 0.172 / 0.121 / 321,355,776 B | 0.086 / 0.085 |
+| 10,000 linked modules, final | 0.063 / 0.019 / 76,578,816 B | 0.063 / 0.027 / 94,289,920 B | 0.099 / 0.098 |
+| Mixed project before sparse source projections | 0.067 / 0.021 / 65,683,456 B | 0.100 / 0.036 / 94,830,592 B | 0.230 / 0.000003 |
+| 100,000 explicit specializations split across owners | 0.647 / 0.218 / 428,081,152 B | 0.980 / 0.377 / 619,315,200 B | 0.286 / 0.167 |
+| 100,000 explicit specializations after operand separation | 0.746 / 0.228 / 400,867,328 B | 0.602 / 0.324 / 587,923,456 B | 0.146 / 0.135 |
+| Mixed project with sparse source projections | 0.061 / 0.018 / 62,554,112 B | 0.060 / 0.031 / 96,206,848 B | 0.086 / 0.000003 |
+
+Retained process RSS includes allocator pages. After encoding, VM calls and
+JIT calls respectively, samples in KiB were 1,372,976 / 302,576 / 554,416 for
+the provider function case, 1,732,464 / 391,472 / 574,112 for flat generics,
+592,864 / 74,784 / 92,080 for the module tree, 332,944 / 61,088 / 93,952 for
+the mixed project, and 3,108,544 / 164,192 / 300,352 for the million lines.
+The same VM low/high calls took 84, 34, 21, 35 and 25 microseconds.
+Calls after JIT warmup took 1–2 microseconds in these samples.
+
+The original edit replaced only `f099999`, at Compact body index 100,001.
+A bound wrapper and the cached static closure observed 23 after publication.
+The static call count advanced from one to two. A successor with a different
+overflow policy was rejected, and the published result and static count held.
+Edited source check, staging, publication and rejection took 2.588, 4.267,
+0.077 and 0.134 s respectively, with 2,383,839,232 B peak RSS.
+The provider control repeated those assertions and kept a direct typed handle
+to `f099999`, at body index 100,078. The saved closure executed its verified
+bundled `String.len` import before and after publication. The corresponding
+edit times were 1.933, 5.988, 0.054 and 0.127 s, with peak RSS 2,465,218,560 B.
+
+The first generic run spent 2,331 of 2,342 samples in the aggregate catalog's
+per-declaration binder lookup. A file of 100,000 independent structures was
+repeatedly enumerated even for owners with no binders. [Sema](../crates/kagari-sema/src/declarations.rs)
+now follows the exact HIR identity from ordinal zero through its contiguous
+owner-local binder records. It no longer scans or sorts the module inventory.
+On retry the source check finished in 35.167 s with 859,616 KiB retained
+RSS. A source sample attributed the remaining verification time to alias
+context lookup visiting aggregate headers for primitive references. Alias
+validation now selects only actual alias applications and locates their
+non-function owners by binary search over the existing HIR item order. MIR's
+subsequent layout validation hit a second repeated scan over the declaration
+inventory. The checked declaration index now supplies those lookups.
+The first explicit flat case then reached verified MIR and failed F7 during
+Compact verification. Each concrete type reserved an operand row even though
+the code used the type only as a specialization argument. The emitter now
+retains closed definitions from checked MIR and assigns each narrow struct
+or enum operand position when an emitted instruction first addresses that
+shape. The split control independently reached the full 100,000 applications
+through the earlier emitter with 25,000 applications per owner. The flat
+control passed through KAPP and actual JIT after this separation. Both checked
+the exact number of emitted `apply` instances even with repeated low/high calls.
+The actual struct operand control used `MakeStruct` on every declared shape
+within one module. At 65,535 shapes it passed verified MIR, Compact, KAPP,
+VM and JIT, with a 6,237,069-byte KAPP, 622,261 words and 1,484,161,024 B
+compile peak RSS. At 65,536 shapes the same route reached verified MIR and
+rejected the first out-of-range operand at its `MakeStruct` source span
+with `CompileLimitExceeded` for `compact module struct operands`. The
+adjacent compile attempt peaked at 1,452,408,832 B.
+
 ##### Delivery and acceptance across decoupled checkpoints
+
+**Local scale results at `8196a1c43`.** The
+[post-implementation audit](#p2b-s-post-implementation-audit) remains open.
+S1 admitted the instance splits and covered
+recursive growth, owner visibility and MIR allocation boundaries. S2 passed
+source-free relocation, optional-section isolation and the direct and split
+delivery routes. S3 passed the default scale cases, actual VM and JIT execution,
+and whole-successor publication and rollback with retained provider calls.
+The exact addressed layout boundary was checked on both sides. The full
+pipeline uses the wide definition directory even when a function has no
+instruction that addresses its type argument.
+
+The structure checker, workspace formatter, workspace Clippy and diff check
+passed. Focused checks covered source imports and generic recursion, linked
+MIR, independent Compact verification and editing, provider and closure
+retention, package lock validation, and Native packing. The SDK AOT consumer
+build and the compiler-free loader check passed. Local LLVM tests covered
+IR emission. Windows DLL loading and actual LLVM execution, full workspace
+tests and exhaustive feature/backend matrices remain in their CI scope.
 
 1. **P2b-S through H7.** Finish the P2b-S checks above before H0. Carry
    forward the same workloads and baseline metrics. H0 records extraction
@@ -9003,8 +9951,28 @@ rejection alone cannot establish capacity.
    fifty million per graph, one million functions, 65,536 modules and 1 GiB
    of aggregate input separate from defaults and supported capacities.
 
-**Reference mechanisms.** [Rust 1.90's mono collector](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_monomorphize/src/collector.rs)
-traces uses from roots. The [Rust MIR dataflow guide](https://rustc-dev-guide.rust-lang.org/mir/dataflow.html)
+**Reference mechanisms.** The [Rust 1.100.0 mono collector](https://github.com/rust-lang/rust/blob/1.100.0/compiler/rustc_monomorphize/src/collector.rs)
+indexes uses, traces roots and checks recursion along the instantiation
+path. Its [MIR pass manager](https://github.com/rust-lang/rust/blob/1.100.0/compiler/rustc_mir_transform/src/pass_manager.rs#L298-L369)
+gates per-pass validation separately from phase checks.
+Kagari also accepts independently produced code, so compiler reachability
+cannot exempt a Compact body from verification. [JVMS 25 §4.11](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-4.html#jvms-4.11)
+ties representation limits to individual classes and methods. Compact
+must check its own operand widths and Runtime must separately account
+for slots inherited across updates.
+
+[wasmparser 0.240.0](https://github.com/bytecodealliance/wasm-tools/blob/v1.240.0/crates/wasmparser/src/validator/func.rs#L22-L52)
+returns storage for reuse by the next function validator. Its
+[module limits](https://github.com/bytecodealliance/wasm-tools/blob/v1.240.0/crates/wasmparser/src/limits.rs#L15-L24)
+serve cross-engine consistency. Kagari can reuse scratch while keeping
+suspension facts with their body. Its linked graph can span many files.
+
+OpenJDK 25 build 36 [shares instruction positions](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/classfile/verifier.cpp#L674-L690)
+across handlers, locals and stack maps. It [rechecks linkage](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/instanceKlass.cpp#L884-L928)
+after work that can link the class recursively. Kagari can share immutable
+positions while checking the current installation at commit.
+
+The [Rust MIR dataflow guide](https://rustc-dev-guide.rust-lang.org/mir/dataflow.html)
 describes consumers querying computed facts. Kagari also needs separate
 receiver validation and debugger roots across suspension. OpenJDK 25
 build 36 separates stream bytes, depth,

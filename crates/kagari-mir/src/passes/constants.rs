@@ -6,7 +6,7 @@
 //! convergence: a loop backedge may invalidate a provisional branch condition.
 
 use crate::{
-    function::{BasicBlock, MirFunction, MirModule, MirTemp},
+    function::{BasicBlock, MirFunction, MirTemp},
     ids::{LocalId, TempId},
     instruction::{Constant, Instruction, MirValue, Terminator},
     passes::{PassStatistics, Work, compaction, dead::RemovalPlan, scalar::Scalar},
@@ -24,13 +24,13 @@ use std::{collections::VecDeque, mem};
 mod tests;
 
 pub(super) fn simplify(
-    module: &mut MirModule,
+    functions: &mut [MirFunction],
     statistics: &mut PassStatistics,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
     work.charge(0)?;
     let mut removals = RemovalPlan::default();
-    for (index, function) in module.functions.iter_mut().enumerate() {
+    for (index, function) in functions.iter_mut().enumerate() {
         let facts = Sccp::solve(function, work)?;
         let folded = facts.rewrite(function, statistics, work)?;
         if work.release && folded {
@@ -38,7 +38,7 @@ pub(super) fn simplify(
         }
     }
     if !removals.is_empty() {
-        compaction::apply(&mut module.functions, &removals, work)?;
+        compaction::apply(functions, &removals, work)?;
         statistics.dead_operations_removed += removals.len();
     }
     Ok(())

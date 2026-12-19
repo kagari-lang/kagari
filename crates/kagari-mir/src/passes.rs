@@ -12,15 +12,16 @@
 #[cfg(debug_assertions)]
 use self::diagnostics::Trace;
 use self::memory::Layouts;
+use crate::{
+    function::MirFunction,
+    verify::{MirVerificationError, MirVerificationErrorKind, VerifiedMirModule, verify_mir},
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_types::arithmetic::OverflowPolicy;
+use std::slice;
 #[cfg(debug_assertions)]
 use std::time::Instant;
 
-use crate::verify::{
-    MirVerificationError, MirVerificationErrorKind, VerificationBudget, VerifiedMirModule,
-    verify_local_with_budget,
-};
 mod cfg;
 #[cfg(test)]
 mod cleanup_tests;
@@ -48,7 +49,7 @@ pub enum OptLevel {
 #[derive(Debug, Clone)]
 pub struct PassOptions {
     pub level: OptLevel,
-    /// Visits, operand accesses, temporary-state initialization and compaction moves.
+    /// Per-body visits, operand accesses, scratch initialization and compaction moves.
     /// MIR verification/analysis additionally enforces its own resource bounds.
     pub max_work: usize,
 }
@@ -87,22 +88,6 @@ pub fn optimize(
     options: &PassOptions,
     cancel: &CancellationToken,
 ) -> Result<PassResult, MirVerificationError> {
-    optimize_with_budget(
-        module,
-        overflow,
-        options,
-        cancel,
-        &mut VerificationBudget::default(),
-    )
-}
-
-pub(crate) fn optimize_with_budget(
-    module: VerifiedMirModule,
-    overflow: OverflowPolicy,
-    options: &PassOptions,
-    cancel: &CancellationToken,
-    budget: &mut VerificationBudget,
-) -> Result<PassResult, MirVerificationError> {
     let mut work = Work {
         overflow,
         used: 0,
@@ -122,59 +107,76 @@ pub(crate) fn optimize_with_budget(
         work.trace = Trace::begin(&module, options);
     }
     let mut raw = module.into_unverified();
-
-    // Keep a single pass sequence. In release builds this expands to just the call and `?`.
-    macro_rules! pass {
-        ($pass:ident::$run:ident($($arg:expr),*)) => {{
-            #[cfg(debug_assertions)]
-            let timer = work.trace.as_ref().map(|_| Instant::now());
-            let result = $pass::$run($($arg),*);
-            #[cfg(debug_assertions)]
-            if let (Some(trace), Some(start)) = (work.trace.as_mut(), timer) {
-                trace.pass(stringify!($pass), start.elapsed(), work.used, result.is_ok(), &raw);
-            }
-            result?
-        }};
-    }
-
-    pass!(constants::simplify(&mut raw, &mut statistics, &mut work));
-    // Rotate closed conditions before copy propagation shares their snapshots
-    // with the body. The subsequent copy pass meets the new incoming edges.
-    pass!(rotation::apply(&mut raw, &mut work));
-    if work.release {
-        pass!(promotion::apply(&mut raw, &mut work));
-    }
-    pass!(copies::simplify(&mut raw, &mut statistics, &mut work));
-    if options.level == OptLevel::Release {
-        // Compose empty forwarding edges before matching constructors to
-        // projected block parameters, including nested conditional results.
-        pass!(cfg::apply(&mut raw.functions, &mut work));
-        let layouts = Layouts::new(&raw.structures, &raw.enumerations, &mut work)?;
-        pass!(memory::apply(
-            &mut raw.functions,
-            &layouts,
-            &mut statistics,
-            &mut work
-        ));
-        pass!(cse::apply(&mut raw.functions, &mut work));
-        pass!(licm::apply(&mut raw.functions, &layouts, &mut work));
-    }
-    // The final mark already sees live copies and all join inputs after forwarding,
-    // CSE and LICM. Plan their cleanup there rather than replaying the pipeline.
-    let removals = pass!(dead::find(&raw, &mut work));
-    statistics.copies_removed += removals.forwarded_moves;
-    statistics.dead_operations_removed += removals.len() - removals.forwarded_moves;
-    if !removals.is_empty() {
-        pass!(compaction::apply(&mut raw.functions, &removals, &mut work));
+    let layouts = if work.release {
+        Layouts::new(&raw.structures, &raw.enumerations, &mut work)?
+    } else {
+        Layouts::default()
+    };
+    for function in &mut raw.functions {
+        work.used = 0;
+        #[cfg(debug_assertions)]
+        if let Some(trace) = &mut work.trace {
+            trace.begin_function();
+        }
+        optimize_function(function, &layouts, &mut statistics, &mut work)?;
     }
     #[cfg(debug_assertions)]
     let timer = work.trace.take().map(|trace| (trace, Instant::now()));
-    let module = verify_local_with_budget(raw, cancel, budget)?;
+    let module = verify_mir(raw, cancel)?;
     #[cfg(debug_assertions)]
     if let Some((trace, start)) = timer {
         trace.finish(&module, start.elapsed(), &statistics);
     }
     Ok(PassResult { module, statistics })
+}
+
+fn optimize_function(
+    function: &mut MirFunction,
+    layouts: &Layouts<'_>,
+    statistics: &mut PassStatistics,
+    work: &mut Work<'_>,
+) -> Result<(), MirVerificationError> {
+    let functions = slice::from_mut(function);
+
+    // Keep a single pass sequence. In release builds this expands to just the call and `?`.
+    macro_rules! pass {
+        ($pass:ident::$run:ident($($arg:expr),*)) => {{
+            #[cfg(debug_assertions)]
+            let timer = work.trace.as_ref().filter(|trace| trace.selects(functions[0].id)).map(|_| Instant::now());
+            let result = $pass::$run($($arg),*);
+            #[cfg(debug_assertions)]
+            if let (Some(trace), Some(start)) = (work.trace.as_mut(), timer) {
+                trace.pass(stringify!($pass), start.elapsed(), work.used, result.is_ok(), &functions[0]);
+            }
+            result?
+        }};
+    }
+
+    pass!(constants::simplify(functions, statistics, work));
+    // Rotate closed conditions before copy propagation shares their snapshots
+    // with the body. The subsequent copy pass meets the new incoming edges.
+    pass!(rotation::apply(&mut functions[0], work));
+    if work.release {
+        pass!(promotion::apply(&mut functions[0], work));
+    }
+    pass!(copies::simplify(&mut functions[0], statistics, work));
+    if work.release {
+        // Compose empty forwarding edges before matching constructors to
+        // projected block parameters, including nested conditional results.
+        pass!(cfg::apply(functions, work));
+        pass!(memory::apply(functions, layouts, statistics, work));
+        pass!(cse::apply(functions, work));
+        pass!(licm::apply(functions, layouts, work));
+    }
+    // The final mark already sees live copies and all join inputs after forwarding,
+    // CSE and LICM. Plan their cleanup there rather than replaying the pipeline.
+    let removals = pass!(dead::find(functions, work));
+    statistics.copies_removed += removals.forwarded_moves;
+    statistics.dead_operations_removed += removals.len() - removals.forwarded_moves;
+    if !removals.is_empty() {
+        pass!(compaction::apply(functions, &removals, work));
+    }
+    Ok(())
 }
 
 struct Work<'a> {

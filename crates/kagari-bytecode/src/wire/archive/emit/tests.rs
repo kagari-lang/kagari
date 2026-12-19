@@ -74,6 +74,7 @@ fn borrow_entry(
         &graph.header.packages[0].id,
         &manifest,
         &pools[0],
+        digest(&pools[0], cancel).unwrap(),
         cancel,
     )
     .unwrap()
@@ -88,7 +89,7 @@ fn installed_caller_checks_relocated_operands_and_transitive_local_tables() {
     let (bytes, _) = artifact.build_provider("core", &[], &cancel).unwrap();
     let catalog = Catalog::new(&[("core", &bytes)]);
     let platform = catalog.platform("core", &cancel).unwrap().unwrap();
-    let read = |input: &[u8]| wire::archive::decode(input, &[], &catalog, 0, &cancel);
+    let read = |input: &[u8]| wire::archive::decode(input, &[], &catalog, &cancel);
     let valid = borrow_entry(&original, platform, &cancel);
     assert!(
         read(&valid)
@@ -119,8 +120,8 @@ fn installed_caller_checks_relocated_operands_and_transitive_local_tables() {
     ] {
         let malicious = borrow_entry(&edited, platform, &cancel);
         assert!(matches!(read(&malicious), Err(Error::Invalid(label)) if label == reason));
-        let files = encode(&edited, Delivery::Package, &catalog, 0, &cancel).unwrap();
-        let emitted = framing::encode(&files[0].bytes, None, &cancel).unwrap();
+        let mut files = encode(&edited, Delivery::Package, &catalog, &cancel).unwrap();
+        let emitted = framing::encode(files.remove(0).bytes, None, &cancel).unwrap();
         let (delivery, _) = framing::decode(&emitted).unwrap();
         let decoded = read(delivery).unwrap().program;
         assert_eq!(decoded.functions[0].words, edited.functions[0].words);
@@ -156,10 +157,11 @@ fn package_access_uses_the_directory_even_for_qualified_local_names() {
         &graph.header.packages[0].id,
         &packed,
         &pools[0],
+        digest(&pools[0], &cancel).unwrap(),
         &cancel,
     )
     .unwrap();
-    let decoded = wire::archive::decode(&input, &[], &catalog, 0, &cancel)
+    let decoded = wire::archive::decode(&input, &[], &catalog, &cancel)
         .unwrap()
         .program;
     VerifiedCompactProgram::new(decoded.clone(), &cancel).unwrap();
@@ -176,12 +178,11 @@ fn package_access_uses_the_directory_even_for_qualified_local_names() {
     );
     let mut separate = decoded;
     separate.modules[1].realization_of = None;
-    let files = encode(&separate, Delivery::Package, &catalog, 0, &cancel).unwrap();
+    let files = encode(&separate, Delivery::Package, &catalog, &cancel).unwrap();
     assert_eq!(files[1].id, "q");
-    let different =
-        wire::archive::decode(&files[0].bytes, &[&files[1].bytes], &catalog, 0, &cancel)
-            .unwrap()
-            .program;
+    let different = wire::archive::decode(&files[0].bytes, &[&files[1].bytes], &catalog, &cancel)
+        .unwrap()
+        .program;
     assert!(matches!(
         VerifiedCompactProgram::new(different, &cancel),
         Err(VerifyError::InvalidProduct {

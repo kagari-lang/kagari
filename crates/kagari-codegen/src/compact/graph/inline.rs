@@ -7,12 +7,9 @@ use super::{Analysis, Binding, Budget, Graph, check_cancel, escape, footprint, v
 use crate::compact::guards::Guards;
 use crate::diagnostic::BackendCompileError as Error;
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::{
-    decode_limits::MAX_INSTRUCTIONS,
-    jit::{
-        CallTarget, ClosureInputs, ConstructorKind, DirectCall, JitBody, JitInstruction as Op,
-        JitSlot, NativeEffect,
-    },
+use kagari_exec::jit::{
+    CallTarget, ClosureInputs, ConstructorKind, DirectCall, JitBody, JitInstruction as Op, JitSlot,
+    JitTrap, NativeEffect,
 };
 #[cfg(feature = "jit-call-controls")]
 use std::env;
@@ -309,7 +306,7 @@ impl Expander<'_> {
                         for op in body.blocks.iter().flat_map(|b| &b.instructions) {
                             if matches!(op, Op::Call(_) | Op::Dispatch(_))
                                 && let Some(pc) = super::origin(op)
-                                && pc < MAX_INSTRUCTIONS
+                                && pc < JitTrap::PC_LIMIT
                                 && !tried.contains(&pc)
                                 && let Some(call) = select(&body, op, self.budget)?
                             {

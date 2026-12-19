@@ -7,7 +7,7 @@ use crate::{
     },
     decode_limits::MAX_NESTED_RECORDS,
     exec_types::{PublicItem, TraitContract},
-    exports::{MAX_EXPORT_RECORDS, TypeExport},
+    exports::TypeExport,
     layout::{
         StructLayout,
         definition::{FieldProof, struct_matches},
@@ -23,13 +23,9 @@ use kagari_types::ty::{
     validation::{bounds_valid, concrete_type_valid, parameters},
 };
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::{HashMap, HashSet},
 };
-
-// One admission budget covers indexing, alias queries and all uncached walks.
-// Individual type transforms retain their own bounds.
-const MAX_EXPORT_PROOF_WORK: usize = MAX_EXPORT_RECORDS * 64;
 
 /// Borrowed facts from an independently checked executable module.
 /// Private declarations must not be added to `public_items` to satisfy an export.
@@ -58,13 +54,11 @@ pub struct TypeExportValidator<'a> {
     binders_checked: RefCell<HashSet<DefinitionId>>,
     public_types_checked: RefCell<HashSet<Ty>>,
     dependency_types_checked: RefCell<HashSet<Ty>>,
-    work: Cell<usize>,
     cancel: &'a CancellationToken,
 }
 
 impl<'a> TypeExportValidator<'a> {
-    /// Index checked declaration/layout facts once, with cancellation and a shared
-    /// work bound. Errors never produce a partially initialized proof owner.
+    /// Index checked declaration/layout facts once, with cancellation.
     pub fn new(
         modules: impl IntoIterator<Item = TypeExportModule<'a>>,
         cancel: &'a CancellationToken,
@@ -80,15 +74,14 @@ impl<'a> TypeExportValidator<'a> {
             binders_checked: RefCell::default(),
             public_types_checked: RefCell::default(),
             dependency_types_checked: RefCell::default(),
-            work: Cell::new(MAX_EXPORT_PROOF_WORK),
             traits: HashMap::new(),
             cancel,
         };
         for module in modules {
-            validator.spend(1)?;
+            validator.check_cancel()?;
             let root = DefinitionId::root((module.identity).clone()).ok();
             for item in module.public_items {
-                validator.spend(1)?;
+                validator.check_cancel()?;
                 let (kind, name) = match item {
                     PublicItem::Type(record) => (record.kind.definition_kind(), &record.name),
                     PublicItem::Trait(record) => (DefinitionKind::Trait, &record.name),
@@ -116,7 +109,7 @@ impl<'a> TypeExportValidator<'a> {
                 }
             }
             for contract in module.trait_contracts {
-                validator.spend(1)?;
+                validator.check_cancel()?;
                 require(
                     validator
                         .traits
@@ -125,7 +118,7 @@ impl<'a> TypeExportValidator<'a> {
                 )?;
             }
             for declaration in module.private_types {
-                validator.spend(1)?;
+                validator.check_cancel()?;
                 require(
                     validator
                         .dependency_nominals
@@ -134,10 +127,7 @@ impl<'a> TypeExportValidator<'a> {
                 )?;
             }
             for layout in module.structures {
-                validator.spend(1)?;
-                for ty in &layout.arguments {
-                    validator.charge_type(ty)?;
-                }
+                validator.check_cancel()?;
                 validator
                     .exact_layouts
                     .insert((layout.declaration.clone(), &layout.arguments));
@@ -151,10 +141,25 @@ impl<'a> TypeExportValidator<'a> {
         Ok(validator)
     }
 
+    /// Looks up an indexed data definition. Callers apply their own visibility scope.
+    pub fn definition(&self, id: &DefinitionId) -> Option<&'a TypeDef> {
+        self.dependency_nominals.get(id).copied()
+    }
+
+    /// Looks up a definition carried in the public ABI.
+    pub fn public_definition(&self, id: &DefinitionId) -> Option<&'a TypeDef> {
+        self.public_nominals.get(id).copied()
+    }
+
+    /// Looks up an indexed trait contract. Callers apply their own visibility scope.
+    pub fn trait_definition(&self, id: &DefinitionId) -> Option<&'a TraitDef> {
+        self.traits.get(id).copied()
+    }
+
     /// Prove a leaf against public authority, exact binders and executable layouts.
-    /// Invalid authority/applications, work exhaustion and cancellation fail closed.
+    /// Invalid authority or applications and cancellation fail closed.
     pub fn validate(&self, export: &TypeExport) -> Result<(), TypeTransformError> {
-        self.spend(1)?;
+        self.check_cancel()?;
         match export {
             TypeExport::OpenAlias { arity } => {
                 require(*arity > 0 && (*arity as usize) <= MAX_NESTED_RECORDS)
@@ -188,26 +193,10 @@ impl<'a> TypeExportValidator<'a> {
         }
     }
 
-    fn spend(&self, count: usize) -> Result<(), TypeTransformError> {
+    fn check_cancel(&self) -> Result<(), TypeTransformError> {
         self.cancel
             .check()
-            .map_err(|_| TypeTransformError::Cancelled)?;
-        self.work.set(
-            self.work
-                .get()
-                .checked_sub(count)
-                .ok_or(TypeTransformError::LimitExceeded)?,
-        );
-        Ok(())
-    }
-
-    fn charge_type(&self, ty: &Ty) -> Result<(), TypeTransformError> {
-        let mut pending = vec![ty];
-        while let Some(ty) = pending.pop() {
-            self.spend(1)?;
-            children(ty, &mut pending);
-        }
-        Ok(())
+            .map_err(|_| TypeTransformError::Cancelled)
     }
 
     fn binders(
@@ -219,7 +208,7 @@ impl<'a> TypeExportValidator<'a> {
         if self.binders_checked.borrow().contains(&id) {
             return Ok(());
         }
-        self.spend(1 + declared.len() + bounds.len())?;
+        self.check_cancel()?;
         let scope = parameters(declared, &id, &Default::default())
             .ok_or(TypeTransformError::InvalidContract)?;
         require(bounds_valid(bounds, &scope, self.cancel))?;
@@ -228,11 +217,10 @@ impl<'a> TypeExportValidator<'a> {
     }
 
     fn concrete(&self, ty: &Ty, public: bool) -> Result<(), TypeTransformError> {
-        self.spend(1)?;
+        self.check_cancel()?;
         // Bound trees before hashing or cloning a cache key. Caches distinguish
         // public target authority from dependency-only application evidence.
         require(ty.within_wire_limits())?;
-        self.charge_type(ty)?;
         let checked = if public {
             &self.public_types_checked
         } else {
@@ -254,7 +242,7 @@ impl<'a> TypeExportValidator<'a> {
         applications.validate_type(ty)?;
         let mut pending = vec![ty];
         while let Some(ty) = pending.pop() {
-            self.spend(1)?;
+            self.check_cancel()?;
             match ty.kind() {
                 TyKind::Struct(applied) | TyKind::Enum(applied) | TyKind::NativeObject(applied) => {
                     if public {
@@ -288,7 +276,6 @@ impl<'a> TypeExportValidator<'a> {
                         .traits
                         .get(&applied.declaration)
                         .ok_or(TypeTransformError::InvalidContract)?;
-                    self.spend(1 + contract.associated_types.len())?;
                     self.binders(
                         applied.declaration.clone(),
                         &contract.generic_params,
@@ -335,14 +322,14 @@ impl<'a> TypeExportValidator<'a> {
         if self.layouts_checked.borrow().contains(&id) {
             return Ok(());
         }
-        self.spend(1)?;
+        self.check_cancel()?;
         let template = record
             .generic_params
             .iter()
             .map(GenericParam::as_type)
             .collect::<Vec<_>>();
         for layout in self.layouts.get(&id).into_iter().flatten() {
-            self.spend(1 + layout.fields.len())?;
+            self.check_cancel()?;
             require(
                 record.kind == TypeDefKind::Struct
                     && layout.arguments.len() == template.len()
@@ -350,9 +337,6 @@ impl<'a> TypeExportValidator<'a> {
                         || layout.arguments.iter().all(Ty::is_concrete)),
             )?;
             require(layout.types_valid(self.cancel))?;
-            for field in &layout.fields {
-                self.charge_type(&field.ty)?;
-            }
             require(struct_matches(
                 layout,
                 record,

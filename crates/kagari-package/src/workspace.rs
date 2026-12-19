@@ -20,8 +20,8 @@ pub struct WorkspaceLimits {
 impl Default for WorkspaceLimits {
     fn default() -> Self {
         Self {
-            max_manifests: 4096,
-            max_directories: 16384,
+            max_manifests: usize::MAX,
+            max_directories: usize::MAX,
             max_depth: 64,
         }
     }

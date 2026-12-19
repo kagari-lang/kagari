@@ -28,8 +28,8 @@ pub struct GraphLimits {
 impl Default for GraphLimits {
     fn default() -> Self {
         Self {
-            max_packages: 4096,
-            max_edges: 16384,
+            max_packages: usize::MAX,
+            max_edges: usize::MAX,
             workspace: WorkspaceLimits::default(),
         }
     }
@@ -113,44 +113,37 @@ impl ResolvedGraph {
         root: &PackageSelection,
         cancel: &CancellationToken,
     ) -> Result<BTreeSet<PackageSelection>, PackageError> {
-        let mut seen = BTreeSet::new();
-        let mut families: BTreeMap<&PackageFamily, (PackageSelection, Vec<String>)> =
-            BTreeMap::new();
-        let mut pending = vec![(root.clone(), vec![root.family.name().to_owned()])];
-        while let Some((selection, chain)) = pending.pop() {
+        let mut seen = ClosureParents::new();
+        let mut families: BTreeMap<&PackageFamily, &PackageSelection> = BTreeMap::new();
+        let mut pending = vec![(root, None)];
+        while let Some((selection, edge)) = pending.pop() {
             cancel.check()?;
-            if !seen.insert(selection.clone()) {
+            if seen.contains_key(selection) {
                 continue;
             }
-            let package = self.packages.get(&selection).ok_or_else(|| {
+            seen.insert(selection, edge);
+            let package = self.packages.get(selection).ok_or_else(|| {
                 PackageError::input(selection.family.name(), "missing resolved package")
             })?;
-            if let Some((previous, previous_chain)) = families.insert(
-                &package.selection.family,
-                (selection.clone(), chain.clone()),
-            ) && previous != selection
+            if let Some(previous) = families.insert(&package.selection.family, selection)
+                && previous != selection
             {
                 return Err(PackageError::input(
                     root.family.name(),
                     format!(
                         "conflicting selections of {}: {} versus {}",
                         selection.family.name(),
-                        previous_chain.join(" -> "),
-                        chain.join(" -> ")
+                        selection_path(root, previous, &seen),
+                        selection_path(root, selection, &seen),
                     ),
                 ));
             }
             for (alias, dependency) in package.dependencies.iter().rev() {
-                let mut next = chain.clone();
-                next.push(format!(
-                    "{alias} ({} {:?})",
-                    dependency.version, dependency.revision
-                ));
-                pending.push((dependency.clone(), next));
+                pending.push((dependency, Some((selection, alias.as_str()))));
             }
         }
         cancel.check()?;
-        Ok(seen)
+        Ok(seen.into_keys().cloned().collect())
     }
 
     pub(crate) fn validate_cycles(&self, cancel: &CancellationToken) -> Result<(), PackageError> {
@@ -163,6 +156,26 @@ impl ResolvedGraph {
             cancel,
         )
     }
+}
+
+type ClosureParents<'a> = BTreeMap<&'a PackageSelection, Option<(&'a PackageSelection, &'a str)>>;
+
+fn selection_path<'a>(
+    root: &PackageSelection,
+    mut selection: &'a PackageSelection,
+    parents: &ClosureParents<'a>,
+) -> String {
+    let mut path = Vec::new();
+    while let Some((parent, alias)) = parents[selection] {
+        path.push(format!(
+            "{alias} ({} {:?})",
+            selection.version, selection.revision
+        ));
+        selection = parent;
+    }
+    path.push(root.family.name().to_owned());
+    path.reverse();
+    path.join(" -> ")
 }
 
 /// Resolves local source packages for editor analysis, without a lock or Host catalog.

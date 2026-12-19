@@ -2,7 +2,7 @@
 
 use super::{Checker, Layout};
 use crate::{
-    program::contract::nominal,
+    program::contract::Layout as LayoutDefinition,
     verify::{
         Budget, Rule, VerifyError,
         flow::{Effect, Window},
@@ -12,14 +12,14 @@ use crate::{
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
-    layout::StructFieldLayout,
+    layout::{EnumLayout, StructFieldLayout, StructLayout},
 };
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
 
-impl Checker<'_, '_> {
+impl<'a> Checker<'a, '_> {
     pub(super) fn construct(
         &mut self,
         dst: u32,
@@ -28,13 +28,8 @@ impl Checker<'_, '_> {
         bases: [u32; 2],
         budget: &mut Budget<'_>,
     ) -> Result<Effect, VerifyError> {
-        let module = self.product.module(self.owner);
         let (local, inputs) = if let Some(variant) = variant {
-            let enumeration = module
-                .enumerations
-                .get(index as usize)
-                .ok_or(Rule::Word.invalid("enum layout index"))?;
-            self.require_nominal_access(&enumeration.application())?;
+            let enumeration = self.enum_layout(index)?;
             let member = enumeration
                 .variants
                 .get(variant as usize)
@@ -45,14 +40,7 @@ impl Checker<'_, '_> {
                 self.window_inputs(member.payload.iter(), bases, budget)?,
             )
         } else {
-            let structure = module
-                .structures
-                .get(index as usize)
-                .ok_or(Rule::Word.invalid("struct layout index"))?;
-            self.require_nominal_access(&Ty::structure(nominal(
-                &structure.declaration,
-                &structure.arguments,
-            )))?;
+            let structure = self.struct_layout(index)?;
             budget.work(structure.fields.len())?;
 
             Rule::Link.require(
@@ -132,7 +120,6 @@ impl Checker<'_, '_> {
         index: u32,
         member: AggregateMember,
     ) -> Result<Effect, VerifyError> {
-        let module = self.product.module(self.owner);
         let layout = self.layout;
         let (source, ty) = match member {
             AggregateMember::Field(field) => {
@@ -140,11 +127,7 @@ impl Checker<'_, '_> {
                 (receiver, field.ty.clone())
             }
             _ => {
-                let enumeration = module
-                    .enumerations
-                    .get(index as usize)
-                    .ok_or(Rule::Word.invalid("enum layout index"))?;
-                self.require_nominal_access(&enumeration.application())?;
+                let enumeration = self.enum_layout(index)?;
                 let variant = |index: u32| {
                     enumeration
                         .variants
@@ -201,15 +184,7 @@ impl Checker<'_, '_> {
         field: u32,
         write: bool,
     ) -> Result<(u32, &StructFieldLayout), VerifyError> {
-        let module = self.product.module(self.owner);
-        let structure = module
-            .structures
-            .get(index as usize)
-            .ok_or(Rule::Word.invalid("struct layout index"))?;
-        self.require_nominal_access(&Ty::structure(nominal(
-            &structure.declaration,
-            &structure.arguments,
-        )))?;
+        let structure = self.struct_layout(index)?;
         let field = structure
             .fields
             .get(field as usize)
@@ -232,11 +207,32 @@ impl Checker<'_, '_> {
         Ok((local, field))
     }
 
-    fn require_nominal_access(&self, ty: &Ty) -> Result<(), VerifyError> {
-        Rule::Link.require(
-            self.product.graph().layout_access(ty, self.owner),
-            "private aggregate access",
-        )
+    fn struct_layout(&self, index: u32) -> Result<&'a StructLayout, VerifyError> {
+        let ty = self
+            .product
+            .module(self.owner)
+            .structures
+            .get(index as usize)
+            .ok_or(Rule::Word.invalid("struct layout index"))?;
+        self.product
+            .graph()
+            .visible_layout(ty, self.owner)
+            .and_then(LayoutDefinition::structure)
+            .ok_or(Rule::Link.invalid("private aggregate access"))
+    }
+
+    fn enum_layout(&self, index: u32) -> Result<&'a EnumLayout, VerifyError> {
+        let ty = self
+            .product
+            .module(self.owner)
+            .enumerations
+            .get(index as usize)
+            .ok_or(Rule::Word.invalid("enum layout index"))?;
+        self.product
+            .graph()
+            .visible_layout(ty, self.owner)
+            .and_then(LayoutDefinition::enumeration)
+            .ok_or(Rule::Link.invalid("private aggregate access"))
     }
 
     pub(super) fn struct_field_write(

@@ -2,7 +2,7 @@
 
 use crate::{
     declarations::{TypeDeclaration, TypeDef, TypeDefKind, verify::type_definition_valid},
-    decode_limits::{MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
+    decode_limits::MAX_NESTED_RECORDS,
 };
 use crate::{
     exec_types::PublicItem,
@@ -40,7 +40,6 @@ pub fn validate(
     cancel: &CancellationToken,
 ) -> Result<(), LayoutValidationError> {
     check_cancel(cancel)?;
-    limit(declarations.len(), MAX_TABLE_RECORDS)?;
     let mut names = HashSet::new();
     for item in public_items {
         check_cancel(cancel)?;

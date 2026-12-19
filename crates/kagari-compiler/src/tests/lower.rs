@@ -9,7 +9,7 @@ use crate::{
             MirLoweringError, ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions,
             optimize_module,
         },
-        program::lower_program_with_demands,
+        program::{SourceProgramError, lower_program_with_demands},
     },
     tests::{common, standard},
 };
@@ -34,9 +34,8 @@ use kagari_types::{
 
 const STANDARD_VEC_EFFECTS: &str = include_str!("../../tests/fixtures/standard-vec-effects.kgr");
 
-/// Use standalone fixtures for exact budgets: imported non-generic structs can
-/// require generic field layouts in the root even without any calls.
-fn lower_budgeted_root(
+/// Lower just the local product so tests can inspect its bodies and layouts.
+fn lower_local_root(
     program: &CheckedProgram,
     options: &MirLoweringOptions,
 ) -> Result<VerifiedMirModule, MirLoweringError> {
@@ -74,18 +73,11 @@ fn inherent_constant_lowers_the_selected_initializer_not_the_trait_default() {
 }
 
 #[test]
-fn generic_interface_instances_share_the_instantiation_budget() {
+fn generic_interface_instances_deduplicate_repeated_conversions() {
     let checked = common::bare_program(
         "trait Read {} struct Holder<T> { val value: T } impl<T> Read for Holder<T> {} fn main() -> i32 { val first: Read = Holder { value: 20 }; val second: Read = Holder { value: 22 }; 42 }",
     );
-    let ir = lower_budgeted_root(
-        &checked,
-        &MirLoweringOptions {
-            max_generic_instances: 2,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let ir = lower_local_root(&checked, &Default::default()).unwrap();
     let bytecode = common::compact_with_edited_root(&checked, &ir);
     assert_eq!(
         bytecode.modules[bytecode.root.index()]
@@ -98,38 +90,14 @@ fn generic_interface_instances_share_the_instantiation_budget() {
             .count(),
         1
     );
-    let Err(MirLoweringError::Diagnostic(d)) = lower_budgeted_root(
-        &checked,
-        &MirLoweringOptions {
-            max_generic_instances: 1,
-            ..Default::default()
-        },
-    ) else {
-        panic!("layout and interface share the budget")
-    };
-    assert!(matches!(
-        d.kind,
-        DiagnosticKind::CompileLimitExceeded {
-            resource: "generic instances",
-            limit: 1
-        }
-    ));
 }
 
 #[test]
-fn aggregate_instances_are_concrete_deduplicated_and_budgeted_with_functions() {
+fn aggregate_and_function_instances_are_concrete_and_deduplicated() {
     let checked = common::bare_program(
         "struct Cell<T> { var value: T } enum Packet<T> { Data(T) } fn get<T>(x: Cell<T>) -> T { Cell { ..x }.value } fn main() -> (i32, bool) { val a = Cell { value: 1 }; val b = Cell { value: 2 }; val c = Cell { value: true }; val p = Packet::Data(a); (get(b), c.value) }",
     );
-    let ir = lower_budgeted_root(
-        &checked,
-        &MirLoweringOptions {
-            // Two Cell applications, the Packet template and application, and get<i32>.
-            max_generic_instances: 5,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let ir = lower_local_root(&checked, &Default::default()).unwrap();
     assert_eq!(ir.structures.len(), 2);
     let local_enums = ir
         .enumerations
@@ -142,22 +110,6 @@ fn aggregate_instances_are_concrete_deduplicated_and_budgeted_with_functions() {
     assert_eq!(instances[0].declaration, templates[0].declaration);
     assert_eq!(ir.functions.len(), 2);
     common::compact_with_edited_root(&checked, &ir);
-    let Err(MirLoweringError::Diagnostic(d)) = lower_budgeted_root(
-        &checked,
-        &MirLoweringOptions {
-            max_generic_instances: 4,
-            ..Default::default()
-        },
-    ) else {
-        panic!("function and layouts share the budget")
-    };
-    assert!(matches!(
-        d.kind,
-        DiagnosticKind::CompileLimitExceeded {
-            resource: "generic instances",
-            limit: 4
-        }
-    ));
 }
 
 #[test]
@@ -165,10 +117,10 @@ fn growing_recursive_aggregate_layouts_are_bounded() {
     let checked = common::bare_program(
         "struct Grow<T> { val next: [Grow<[T]>] } fn accept(x: Grow<i32>) {} fn main() {}",
     );
-    let Err(MirLoweringError::Diagnostic(d)) = lower_budgeted_root(
+    let Err(MirLoweringError::Diagnostic(d)) = lower_local_root(
         &checked,
         &MirLoweringOptions {
-            max_generic_instances: 3,
+            max_type_depth: 16,
             ..Default::default()
         },
     ) else {
@@ -177,25 +129,18 @@ fn growing_recursive_aggregate_layouts_are_bounded() {
     assert!(matches!(
         d.kind,
         DiagnosticKind::CompileLimitExceeded {
-            resource: "generic instances",
-            limit: 3
+            resource: "instantiated type depth",
+            limit: 16
         }
     ));
 }
 
 #[test]
-fn unreachable_aggregate_constructors_do_not_consume_instance_budget() {
+fn unreachable_aggregate_constructors_do_not_create_layouts() {
     let checked = common::bare_program(
         "struct Cell<T> { val value: T } fn main() { return; val c = Cell { value: 1 }; }",
     );
-    let ir = lower_budgeted_root(
-        &checked,
-        &MirLoweringOptions {
-            max_generic_instances: 0,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let ir = lower_local_root(&checked, &Default::default()).unwrap();
     assert!(ir.structures.is_empty());
 }
 
@@ -333,14 +278,7 @@ fn monomorphizes_reachable_arguments_and_deduplicates_instances() {
 fn unreachable_calls_after_return_do_not_create_instances() {
     let analyzed =
         common::bare_program("fn grow<T>(x: T) { grow((x, x)); } fn main() { return; grow(1); }");
-    let ir = lower_budgeted_root(
-        &analyzed,
-        &MirLoweringOptions {
-            max_generic_instances: 0,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let ir = lower_local_root(&analyzed, &Default::default()).unwrap();
     assert_eq!(ir.functions.len(), 1);
     common::compact_with_edited_root(&analyzed, &ir);
 }
@@ -359,10 +297,10 @@ fn irrefutable_match_arms_stop_unreachable_instantiation() {
             "fn grow<T>(x: T) -> i32 {{ grow((x, x)) }} fn main() -> i32 {{ match 42 {{ {first_arm}, _ => grow(1) }} }}"
         ));
 
-        let result = lower_budgeted_root(
+        let result = lower_local_root(
             &analyzed,
             &MirLoweringOptions {
-                max_generic_instances: 0,
+                max_type_nodes: 31,
                 ..Default::default()
             },
         );
@@ -372,8 +310,8 @@ fn irrefutable_match_arms_stop_unreachable_instantiation() {
                     &result,
                     Err(MirLoweringError::Diagnostic(diagnostic))
                         if matches!(diagnostic.kind, DiagnosticKind::CompileLimitExceeded {
-                            resource: "generic instances",
-                            limit: 0,
+                            resource: "instantiated type nodes",
+                            limit: 31,
                         })
                 ),
                 "{first_arm}: {result:?}"
@@ -391,14 +329,7 @@ fn returning_call_argument_stops_later_arguments_and_instantiation() {
     let analyzed = common::bare_program(
         "fn grow<T>(x: T) { grow((x, x)); } fn take<T>(first: (), second: T) {} fn main() -> i32 { take(if true { return 42; } else { return 7; }, grow(1)); }",
     );
-    let ir = lower_budgeted_root(
-        &analyzed,
-        &MirLoweringOptions {
-            max_generic_instances: 0,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let ir = lower_local_root(&analyzed, &Default::default()).unwrap();
     assert_eq!(ir.functions.len(), 1);
     common::compact_with_edited_root(&analyzed, &ir);
 }
@@ -418,14 +349,7 @@ fn returning_aggregate_member_stops_later_members() {
             "enum Pair {{ Data((), ()) }} struct PairStruct {{ val first: (), val second: () }} fn grow<T>(x: T) {{ grow((x, x)); }} fn make<T>(x: T) -> PairStruct {{ grow(x); PairStruct {{ first: (), second: () }} }} fn main() -> i32 {{ val unused = {expression}; }}"
         ));
 
-        let ir = lower_budgeted_root(
-            &analyzed,
-            &MirLoweringOptions {
-                max_generic_instances: 2,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let ir = lower_local_root(&analyzed, &Default::default()).unwrap();
         assert_eq!(ir.functions.len(), 1, "{expression}");
         assert!(
             ir.functions[0]
@@ -455,14 +379,7 @@ fn terminating_equality_operand_prevents_later_calls() {
     let analyzed = common::bare_program(include_str!(
         "../../tests/fixtures/terminating-equality-operand.kgr"
     ));
-    let ir = lower_budgeted_root(
-        &analyzed,
-        &MirLoweringOptions {
-            max_generic_instances: 0,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let ir = lower_local_root(&analyzed, &Default::default()).unwrap();
     assert_eq!(ir.functions.len(), 1);
     assert!(
         ir.functions[0]
@@ -484,14 +401,7 @@ fn terminating_place_components_stop_remaining_indexes_and_rhs() {
             "fn grow<T>(x: T) -> i32 {{ grow((x, x)) }} fn index(value: ()) -> i32 {{ 0 }} fn matrix(value: ()) -> [[i32]] {{ [[0]] }} fn main() -> i32 {{ val grid = [[0]]; {target} = grow(2); 9 }}"
         ));
 
-        let ir = lower_budgeted_root(
-            &analyzed,
-            &MirLoweringOptions {
-                max_generic_instances: 0,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let ir = lower_local_root(&analyzed, &Default::default()).unwrap();
         assert_eq!(
             ir.functions.len(),
             3,
@@ -518,16 +428,88 @@ fn recursive_instantiation_reuses_the_current_instance() {
     let analyzed = common::bare_program(
         "fn repeat<T>(x: T, n: i32) -> T { if n == 0 { x } else { repeat(x, n - 1) } } fn main() -> i32 { repeat(7, 3) }",
     );
-    let ir = lower_budgeted_root(
-        &analyzed,
-        &MirLoweringOptions {
-            max_generic_instances: 1,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let ir = lower_local_root(&analyzed, &Default::default()).unwrap();
     assert_eq!(ir.functions.len(), 2);
     common::compact_with_edited_root(&analyzed, &ir);
+}
+
+#[test]
+fn recursive_argument_rebinding_closes_existing_specializations() {
+    let analyzed = common::bare_program(include_str!(
+        "../../tests/fixtures/recursive-generic-rebinding.kgr"
+    ));
+    let ir =
+        lower_program_with_demands(&compilation(&analyzed), &Default::default(), None).unwrap();
+    for (owner, function) in [("first", "swap"), ("second", "pass")] {
+        let module = ir
+            .modules()
+            .iter()
+            .find(|module| module.identity.last_segment() == Some(owner))
+            .unwrap();
+        let arguments: Vec<_> = module
+            .functions
+            .iter()
+            .filter(|body| body.instance.declaration.name() == Some(function))
+            .map(|body| body.instance.arguments.as_slice())
+            .collect();
+        let i32_ty = Ty::builtin(BuiltinType::I32);
+        let bool_ty = Ty::builtin(BuiltinType::Bool);
+        let forward = [i32_ty.clone(), bool_ty.clone()];
+        let reverse = [bool_ty, i32_ty];
+        assert_eq!(arguments.len(), 2);
+        assert!(arguments.contains(&forward.as_slice()));
+        assert!(arguments.contains(&reverse.as_slice()));
+    }
+    common::source_free_compact(&ir, &Default::default());
+}
+
+#[test]
+fn recursive_permutations_are_bounded_even_with_shallow_types() {
+    let source = include_str!("../../tests/fixtures/recursive-generic-permutations.kgr");
+    let analyzed = common::bare_program(source);
+    let Err(MirLoweringError::Diagnostic(diagnostic)) =
+        lower_local_root(&analyzed, &Default::default())
+    else {
+        panic!("mutually recursive swaps and rotations reach 5,040 applications per declaration");
+    };
+    assert_eq!(
+        diagnostic.kind,
+        DiagnosticKind::CompileLimitExceeded {
+            resource: "recursive specialization applications",
+            limit: 1_024,
+        }
+    );
+    let span = diagnostic.span.unwrap();
+    let call = &source[span.start..span.end];
+    assert!(call.starts_with("apply_a(") || call.starts_with("apply_b("));
+}
+
+#[test]
+fn recursive_specialization_scope_follows_foreign_calls() {
+    let source = include_str!("../../tests/fixtures/recursive-generic-cross-module.kgr");
+    let analyzed = common::bare_program(source);
+    let result = lower_program_with_demands(&compilation(&analyzed), &Default::default(), None);
+    let Err(SourceProgramError::Lowering {
+        module,
+        error: MirLoweringError::Diagnostic(diagnostic),
+    }) = result
+    else {
+        panic!("cross-module swaps and rotations must reach the recursive specialization guard");
+    };
+    assert_eq!(
+        diagnostic.kind,
+        DiagnosticKind::CompileLimitExceeded {
+            resource: "recursive specialization applications",
+            limit: 1_024,
+        }
+    );
+    let span = diagnostic.span.unwrap();
+    let call = &source[span.start..span.end];
+    match module.last_segment() {
+        Some("a") => assert!(call.starts_with("crate::b::apply_b(") || call.starts_with("route(")),
+        Some("b") => assert!(call.starts_with("crate::a::apply_a(")),
+        _ => panic!("diagnostic must identify the authored call module"),
+    }
 }
 
 #[test]
@@ -535,14 +517,6 @@ fn recursive_type_growth_is_bounded_before_execution() {
     let analyzed =
         common::bare_program("fn grow<T>(x: T) { grow((x, x)); } fn main() { grow(1); }");
     for (options, resource, limit) in [
-        (
-            MirLoweringOptions {
-                max_generic_instances: 2,
-                ..Default::default()
-            },
-            "generic instances",
-            2,
-        ),
         (
             MirLoweringOptions {
                 max_type_nodes: 31,
@@ -560,8 +534,7 @@ fn recursive_type_growth_is_bounded_before_execution() {
             2,
         ),
     ] {
-        let Err(MirLoweringError::Diagnostic(diagnostic)) =
-            lower_budgeted_root(&analyzed, &options)
+        let Err(MirLoweringError::Diagnostic(diagnostic)) = lower_local_root(&analyzed, &options)
         else {
             panic!("growth must be rejected");
         };
@@ -574,7 +547,7 @@ fn recursive_type_growth_is_bounded_before_execution() {
 }
 
 #[test]
-fn lowering_honors_instruction_limits_and_cancellation() {
+fn lowering_propagates_cancellation_and_trait_search_errors() {
     assert!(matches!(
         MirLoweringError::from(ImplementationSearchError::Cancelled),
         MirLoweringError::Cancelled
@@ -584,34 +557,15 @@ fn lowering_honors_instruction_limits_and_cancellation() {
         MirLoweringError::ImplementationSearchLimitExceeded
     ));
     let analyzed = common::bare_program("fn main() -> i32 { 7 }");
-    assert!(matches!(
-        lower_budgeted_root(
-            &analyzed,
-            &MirLoweringOptions {
-                max_instructions: 1,
-                ..Default::default()
-            }
-        ),
-        Err(MirLoweringError::Diagnostic(_))
-    ));
-    lower_budgeted_root(
-        &analyzed,
-        &MirLoweringOptions {
-            max_instructions: 2,
-            max_generic_instances: 0,
-            ..Default::default()
-        },
-    )
-    .unwrap();
     let options = MirLoweringOptions::default();
     options.cancel.cancel();
     assert!(matches!(
-        lower_budgeted_root(&analyzed, &options),
+        lower_local_root(&analyzed, &options),
         Err(MirLoweringError::Cancelled)
     ));
     let empty = common::bare_program("");
     assert!(matches!(
-        lower_budgeted_root(&empty, &options),
+        lower_local_root(&empty, &options),
         Err(MirLoweringError::Cancelled)
     ));
 }

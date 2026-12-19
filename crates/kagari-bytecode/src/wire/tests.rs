@@ -1,8 +1,11 @@
 use super::{
     CompactCodecError as Error,
     chapter_14::standalone,
-    decode, encode,
+    decode,
+    decode::{Reader, Tables},
+    encode,
     io::{Budget, Input},
+    relocation::Relocation,
     types::RawTypes,
 };
 use crate::{
@@ -47,7 +50,7 @@ proptest! {
                 TypedConstant { ty: BuiltinType::U64, value: ConstantOperand::U64(bits) },
                 TypedConstant { ty: BuiltinType::F64, value: ConstantOperand::F64(f64::from_bits(bits)) },
                 TypedConstant { ty: BuiltinType::Char, value: ConstantOperand::Char(codepoint) },
-                TypedConstant { ty: BuiltinType::String, value: ConstantOperand::Str(codepoint.to_string()) },
+                TypedConstant { ty: BuiltinType::String, value: ConstantOperand::Str(codepoint.to_string().into()) },
             ]);
         }
         let image = encode(&program, &cancel).unwrap();
@@ -261,9 +264,37 @@ fn optional_records_cannot_change_execution_or_authenticate_each_other() {
 }
 
 #[test]
+fn invalid_debug_cannot_spend_reflections_dictionary_allowance() {
+    let cancel = CancellationToken::default();
+    let mut program = decode(&standalone(), &cancel).unwrap();
+    let tables = Tables {
+        strings: vec!["a".repeat(200).into()],
+        functions: program.functions.len(),
+        modules: vec![],
+        types: vec![],
+    };
+    // Debug decodes one valid document, exhausting most of its allowance,
+    // then references an absent string for the second document.
+    let mut sections = vec![2, 1, 36, 2, 0, 0];
+    sections.extend([0; 32]);
+    sections.extend([1, 2, 5, 1, 1, 0, 0, 0]);
+    let budget = Budget::new(1);
+    Reader::new(
+        Input::new(&sections, &cancel, &budget),
+        &tables,
+        Relocation::global(),
+    )
+    .sections(&mut program)
+    .unwrap();
+    assert!(program.source_manifest.is_none());
+    let rows = program.reflection.unwrap();
+    assert_eq!(rows[0].name.as_str(), tables.strings[0].as_ref());
+}
+
+#[test]
 fn closed_host_keys_keep_their_arguments_before_installation() {
     let cancel = CancellationToken::default();
-    let budget = Budget::default();
+    let budget = Budget::new(32);
     // T1. I32 and String followed by two applications of the same Host key.
     let bytes = [4, 3, 13, 0x17, 0, 0, 1, 0, 0x17, 0, 0, 1, 1];
     let mut input = Input::new(&bytes, &cancel, &budget);
@@ -295,7 +326,7 @@ fn closed_host_keys_keep_their_arguments_before_installation() {
 #[test]
 fn type_expansion_counts_repeated_edges_before_resolution() {
     let cancel = CancellationToken::default();
-    let budget = Budget::default();
+    let budget = Budget::new(32);
     // One I32 and eleven pairs (T, T) expand to 4095 nodes.
     let mut bytes = vec![13, 3];
     for t in 0..11 {
@@ -327,7 +358,7 @@ fn type_expansion_counts_repeated_edges_before_resolution() {
 #[test]
 fn bounded_fields_and_cancellation_precede_adoption() {
     let cancel = CancellationToken::default();
-    let budget = Budget::default();
+    let budget = Budget::new(32);
     let mut count = Input::new(&[0xff; 5], &cancel, &budget);
     assert!(matches!(
         count.u(),

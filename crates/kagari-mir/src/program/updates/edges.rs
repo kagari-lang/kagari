@@ -3,18 +3,15 @@
 use crate::{
     function::MirFunction,
     instruction::{CallTarget, ConstructionTarget, Instruction},
-    program::updates::call,
+    program::updates::CallDirectory,
 };
-use kagari_base::identity::ModuleIdentity;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_exec::{
     call_contracts::construction::evidence::{
         ConstructionRequirement, ConstructionSelection, ConstructionWitness,
     },
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
-    updates::{
-        BodyRequirement, CallRequirement, NativeWitness, UnknownReason,
-        limits::{Budget, UpdateError},
-    },
+    updates::{BodyRequirement, CallRequirement, NativeWitness, UnknownReason, UpdateError},
 };
 use kagari_types::ty::{Ty, TyKind};
 
@@ -26,24 +23,23 @@ pub fn summarize_demands(
     function: &MirFunction,
     functions: &[MirFunction],
     named: impl Fn(&ConcreteFunctionIdentity) -> bool,
-    budget: &mut Budget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<BodyRequirement, UpdateError> {
-    budget.records(1)?;
-    let mut calls = Vec::new();
+    let mut calls = CallDirectory::default();
     for block in &function.blocks {
-        budget.visit()?;
+        cancel.check()?;
         for instruction in &block.instructions {
-            budget.visit()?;
+            cancel.check()?;
             if let Some(requirement) =
                 requirement(importer, instruction, function, functions, &named)?
             {
-                call(&mut calls, requirement, budget)?;
+                calls.insert(requirement)?;
             }
         }
     }
     Ok(BodyRequirement {
         origin: function.instance.clone(),
-        calls,
+        calls: calls.into_calls(),
     })
 }
 

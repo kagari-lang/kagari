@@ -90,22 +90,19 @@ impl Checker<'_, '_> {
         next: Option<Opcode>,
         budget: &mut Budget<'_>,
     ) -> Result<Effect, VerifyError> {
-        let call = self
-            .layout
-            .function
+        let (interface, signature) = self
             .interface_calls
             .get(index as usize)
+            .copied()
             .ok_or(Rule::Word.invalid("interface call descriptor index"))?;
-        let signature = &interfaces::method(self.product.graph(), self.owner, call)?.signature;
-        budget.work(signature.params.len())?;
         let args = &signature.params;
 
         let (read, source) = self.interface_local(receiver)?;
         // A contract can be shared by sites with different receiver views.
-        let ancestor = if source == &call.interface {
+        let ancestor = if source == interface {
             0
         } else {
-            self.require_interface_view(source, &call.interface, budget)?
+            self.require_interface_view(source, interface, budget)?
         };
         let write = self.layout.guarded_result_slot(
             &signature.result,

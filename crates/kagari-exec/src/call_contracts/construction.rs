@@ -2,10 +2,7 @@
 pub mod evidence;
 
 use crate::{
-    call_contracts::{
-        construction::evidence::{ConstructionSelection, ConstructionWitness},
-        evidence::EvidenceRef,
-    },
+    call_contracts::construction::evidence::{ConstructionSelection, ConstructionWitness},
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     native_import::{NativeImport, callables::NativeCallableApplication},
 };
@@ -72,13 +69,9 @@ pub fn native_construction(import: &NativeImport) -> Option<ConstructionBody> {
 pub fn closed_constructions<'a>(
     bodies: &'a [ConstructionBody],
     methods: &[ConstructionMethod],
-    limit: usize,
     cancel: &CancellationToken,
 ) -> Result<Vec<InterfaceTableApplication>, TypeTransformError> {
     cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-    if bodies.len() > limit {
-        return Err(TypeTransformError::LimitExceeded);
-    }
     let mut instances = HashSet::new();
     let mut results = Vec::new();
     let mut remember = |instance: &'a InterfaceTableApplication| {
@@ -92,9 +85,6 @@ pub fn closed_constructions<'a>(
             return Err(TypeTransformError::InvalidContract);
         }
         if instances.insert(instance) {
-            if results.len() >= limit {
-                return Err(TypeTransformError::LimitExceeded);
-            }
             results.push(instance.clone());
         }
         Ok(())
@@ -118,7 +108,7 @@ pub fn closed_constructions<'a>(
                     operations,
                     constructions,
                 } => {
-                    visit_constructions(operations, constructions, limit, cancel, &mut remember)?;
+                    visit_constructions(operations, constructions, 0, cancel, &mut remember)?;
                 }
                 ConstructionStep::Interface(instance) => remember(instance)?,
                 ConstructionStep::Call { body, arguments }
@@ -131,50 +121,28 @@ pub fn closed_constructions<'a>(
 }
 
 fn visit_constructions<'a>(
-    operations: &'a [NativeCallableApplication],
+    operations: &[NativeCallableApplication],
     constructions: &'a [ConstructionWitness],
-    limit: usize,
+    depth: usize,
     cancel: &CancellationToken,
     remember: &mut impl FnMut(&'a InterfaceTableApplication) -> Result<(), TypeTransformError>,
 ) -> Result<(), TypeTransformError> {
-    if operations.len().saturating_add(constructions.len()) > limit {
+    if depth > 64 && (!constructions.is_empty() || !operations.is_empty()) {
         return Err(TypeTransformError::LimitExceeded);
     }
-    let mut pending: Vec<_> = operations
-        .iter()
-        .map(EvidenceRef::Operation)
-        .chain(constructions.iter().map(EvidenceRef::Construction))
-        .map(|node| (node, 0))
-        .collect();
-    let mut count = 0;
-    while let Some((node, depth)) = pending.pop() {
+    // Only construction witnesses can introduce a table. Member operations
+    // are leaves and need no scan here, but participate in the depth check.
+    for construction in constructions.iter().rev() {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        count += 1;
-        if count > limit || depth > 64 {
-            return Err(TypeTransformError::LimitExceeded);
-        }
-        if let EvidenceRef::Construction(ConstructionWitness {
-            selection: ConstructionSelection::Declared { implementation, .. },
-            ..
-        }) = node
+        if let ConstructionSelection::Declared {
+            implementation,
+            operations,
+            constructions,
+        } = &construction.selection
         {
             remember(implementation)?;
+            visit_constructions(operations, constructions, depth + 1, cancel, remember)?;
         }
-        let (operations, constructions) = node.children();
-        let remaining = limit - count - pending.len();
-        if operations.len().saturating_add(constructions.len()) > remaining {
-            return Err(TypeTransformError::LimitExceeded);
-        }
-        pending.extend(
-            operations
-                .iter()
-                .map(|child| (EvidenceRef::Operation(child), depth + 1)),
-        );
-        pending.extend(
-            constructions
-                .iter()
-                .map(|child| (EvidenceRef::Construction(child), depth + 1)),
-        );
     }
     Ok(())
 }

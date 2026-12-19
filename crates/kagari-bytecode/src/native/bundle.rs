@@ -1,28 +1,30 @@
 //! Wire codec and pre-load admission for multi-body Compact bundles.
 
 use super::{jit::project, scalar::ProjectionError};
-use crate::{
-    verify::{ClosureEntry, VerifiedCompactProgram},
-    word::MAX_FUNCTION_WORDS,
-};
-use bincode::{DefaultOptions, Error as CodecError, Options};
+use crate::verify::{ClosureEntry, VerifiedCompactProgram};
+use bincode::{DefaultOptions, Error as CodecError, ErrorKind as CodecErrorKind, Options};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
-    decode_limits::{MAX_FUNCTIONS, MAX_MODULES},
     ids::FunctionRef,
+    jit::{JitTrap, PollSite},
     native_bundle::{
-        FORMAT, MAGIC, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES, MAX_STACK_BYTES, NativeBody,
-        NativeBundleManifest, TARGET,
+        FORMAT, MAGIC, MAX_PE_IMAGE_BYTES, MAX_STACK_BYTES, NativeBody, NativeBundleManifest,
+        TARGET,
     },
     roots::LocalRoots,
 };
 use std::sync::Arc;
 use thiserror::Error;
 
+const PREFIX_BYTES: usize = 4 + 2;
+const TRAILER_BYTES: usize = 1 + 4 + 2 * 32;
+const LENGTH_BYTES: usize = size_of::<u64>();
+const BODY_BYTES: usize = 5 * size_of::<u32>();
+
 #[derive(Debug, Error)]
 pub enum BundleError {
-    #[error("native manifest exceeds its byte limit")]
+    #[error("native manifest is too large to allocate")]
     Size,
     #[error("invalid native manifest encoding: {0}")]
     Encoding(#[from] CodecError),
@@ -32,7 +34,7 @@ pub enum BundleError {
     Abi,
     #[error("unsupported native target (expected baseline Windows x64)")]
     Target,
-    #[error("native manifest must contain between 1 and {MAX_FUNCTIONS} bodies")]
+    #[error("native manifest must contain at least one body")]
     BodyCount,
     #[error("native body {function} is not strictly ordered after body {previous}")]
     BodyOrder { function: u32, previous: u32 },
@@ -76,7 +78,26 @@ pub fn encode_manifest(
     build_contract: &str,
 ) -> Result<Vec<u8>, BundleError> {
     validate_manifest(manifest, build_contract)?;
-    Ok(codec().serialize(manifest)?)
+    let header = PREFIX_BYTES
+        + TRAILER_BYTES
+        + 5 * LENGTH_BYTES
+        + manifest.build_contract.len()
+        + manifest.runtime_abi.len()
+        + manifest.helper_abi.len()
+        + manifest.target.len();
+    let size = manifest
+        .bodies
+        .len()
+        .checked_mul(BODY_BYTES)
+        .and_then(|bodies| header.checked_add(bodies))
+        .ok_or(BundleError::Size)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|_| BundleError::Size)?;
+    codec().serialize_into(&mut bytes, manifest)?;
+    debug_assert_eq!(bytes.len(), size);
+    Ok(bytes)
 }
 
 /// Immutable, structurally checked metadata. File digests and exact
@@ -101,9 +122,7 @@ pub struct VerifiedBody {
 /// Decode the complete manifest and check the build, ABI, target and body bounds.
 /// The caller must also check both file digests and admit the body table.
 pub fn decode_manifest(bytes: &[u8], build_contract: &str) -> Result<DecodedManifest, BundleError> {
-    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err(BundleError::Size);
-    }
+    preflight_body_table(bytes)?;
     let manifest = codec().deserialize(bytes)?;
     validate_manifest(&manifest, build_contract)?;
     Ok(DecodedManifest(manifest))
@@ -114,7 +133,34 @@ fn codec() -> impl Options {
         .with_fixint_encoding()
         .with_little_endian()
         .reject_trailing_bytes()
-        .with_limit(MAX_MANIFEST_BYTES)
+}
+
+// KGAO v1 has a fixed-width prefix, four length-prefixed strings, then two
+// digests, flags, and the final fixed-width body sequence. Check the actual
+// sequence extent before Serde reserves its vector from the declared count.
+fn preflight_body_table(bytes: &[u8]) -> Result<(), BundleError> {
+    let malformed = || {
+        BundleError::Encoding(Box::new(CodecErrorKind::Custom(
+            "native manifest length does not match its body table".into(),
+        )))
+    };
+    let mut input = bytes.get(PREFIX_BYTES..).ok_or_else(malformed)?;
+    for _ in 0..4 {
+        let (len, body) = input
+            .split_first_chunk::<LENGTH_BYTES>()
+            .ok_or_else(malformed)?;
+        let len = usize::try_from(u64::from_le_bytes(*len)).map_err(|_| malformed())?;
+        input = body.get(len..).ok_or_else(malformed)?;
+    }
+    let (count, rows) = input
+        .get(TRAILER_BYTES..)
+        .and_then(|body| body.split_first_chunk::<LENGTH_BYTES>())
+        .ok_or_else(malformed)?;
+    let count = u64::from_le_bytes(*count);
+    if count.checked_mul(BODY_BYTES as u64) != Some(rows.len() as u64) {
+        return Err(malformed());
+    }
+    Ok(())
 }
 
 /// Check deployment metadata without encoding it or opening an image.
@@ -141,11 +187,16 @@ fn validate_manifest(
 }
 
 fn validate_body_table(manifest: &NativeBundleManifest) -> Result<(), BundleError> {
-    if manifest.bodies.is_empty() || manifest.bodies.len() > MAX_FUNCTIONS {
+    if manifest.bodies.is_empty() {
         return Err(BundleError::BodyCount);
     }
     let mut previous = None;
     let mut total_code = 0;
+    let pc_limit = if manifest.cancellation {
+        PollSite::PC_LIMIT
+    } else {
+        JitTrap::PC_LIMIT
+    };
     for body in &manifest.bodies {
         let function = body.function;
         if let Some(previous) = previous
@@ -155,16 +206,10 @@ fn validate_body_table(manifest: &NativeBundleManifest) -> Result<(), BundleErro
         }
         previous = Some(function);
         for (field, value, valid) in [
-            ("function ID", function, (function as usize) < MAX_FUNCTIONS),
-            (
-                "module ID",
-                body.module,
-                (body.module as usize) < MAX_MODULES,
-            ),
             (
                 "entry word PC",
                 body.entry_pc,
-                (body.entry_pc as usize) < MAX_FUNCTION_WORDS,
+                (body.entry_pc as usize) < pc_limit,
             ),
             (
                 "stack bytes",
@@ -174,7 +219,7 @@ fn validate_body_table(manifest: &NativeBundleManifest) -> Result<(), BundleErro
             (
                 "code bytes",
                 body.code_bytes,
-                (1..=MAX_IMAGE_BYTES).contains(&u64::from(body.code_bytes)),
+                (1..=MAX_PE_IMAGE_BYTES).contains(&u64::from(body.code_bytes)),
             ),
         ] {
             if !valid {
@@ -186,7 +231,7 @@ fn validate_body_table(manifest: &NativeBundleManifest) -> Result<(), BundleErro
             }
         }
         total_code += u64::from(body.code_bytes);
-        if total_code > MAX_IMAGE_BYTES {
+        if total_code > MAX_PE_IMAGE_BYTES {
             return Err(BundleError::TotalCodeBytes { function });
         }
     }
@@ -205,7 +250,10 @@ pub fn verify_bodies(
 ) -> Result<Vec<VerifiedBody>, BundleError> {
     let check = || cancel.check().map_err(|_| BundleError::Cancelled);
     check()?;
-    let mut verified = Vec::with_capacity(manifest.0.bodies.len());
+    let mut verified = Vec::new();
+    verified
+        .try_reserve_exact(manifest.0.bodies.len())
+        .map_err(|_| BundleError::Size)?;
     for body in manifest.0.bodies {
         check()?;
         let function = body.function;
@@ -265,7 +313,8 @@ mod tests {
         exec_types::ConcreteFunctionIdentity,
         ids::FunctionRef,
         native_bundle::{
-            MAX_IMAGE_BYTES, MAX_STACK_BYTES, NativeBody, NativeBundleManifest, UpdateMode, symbol,
+            MAX_PE_IMAGE_BYTES, MAX_STACK_BYTES, NativeBody, NativeBundleManifest, UpdateMode,
+            symbol,
         },
     };
     use kagari_types::{
@@ -327,7 +376,7 @@ mod tests {
         bytes.extend_from_slice(&u64::MAX.to_le_bytes());
         let error = decode_manifest(&bytes, BUILD).unwrap_err();
         assert!(
-            matches!(&error, BundleError::Encoding(cause) if cause.to_string() == "function count limit exceeded")
+            matches!(&error, BundleError::Encoding(cause) if cause.to_string() == "native manifest length does not match its body table")
         );
 
         manifest.helper_abi.push('!');
@@ -389,7 +438,7 @@ mod tests {
             })
         ));
         manifest.bodies[1] = NativeBody {
-            code_bytes: MAX_IMAGE_BYTES as u32,
+            code_bytes: MAX_PE_IMAGE_BYTES as u32,
             ..callee
         };
         assert!(matches!(
@@ -398,6 +447,23 @@ mod tests {
         ));
         manifest.bodies[1].code_bytes -= manifest.bodies[0].code_bytes;
         assert!(encode_manifest(&manifest, BUILD).is_ok());
+    }
+
+    #[test]
+    fn manifest_framing_allows_large_sparse_body_directories() {
+        let mut manifest = manifest();
+        let first = NativeBody {
+            module: 10_000,
+            ..manifest.bodies[0]
+        };
+        manifest.bodies = (100_000..165_537)
+            .map(|function| NativeBody { function, ..first })
+            .collect();
+        let bytes = encode_manifest(&manifest, BUILD).unwrap();
+        let decoded = decode_manifest(&bytes, BUILD).unwrap();
+        assert_eq!(decoded.metadata().bodies.len(), 65_537);
+        assert_eq!(decoded.metadata().bodies[0], manifest.bodies[0]);
+        assert_eq!(decoded.metadata().bodies.last(), manifest.bodies.last());
     }
 
     #[test]
@@ -419,13 +485,13 @@ mod tests {
             verify_bodies(decode_manifest(&bytes, BUILD).unwrap(), program, &cancel)
         };
         admit(&manifest).unwrap();
-        manifest.bodies[1].module = 1;
+        manifest.bodies[1].module = 10_000;
         assert!(matches!(
             admit(&manifest),
             Err(BundleError::Owner {
                 function: 1,
                 expected: 0,
-                actual: 1
+                actual: 10_000
             })
         ));
         manifest.bodies[1].module = 0;
@@ -437,10 +503,10 @@ mod tests {
             );
         }
         manifest.bodies[1].entry_pc = 1;
-        manifest.bodies[1].function = 2;
+        manifest.bodies[1].function = 100_000;
         assert!(matches!(
             admit(&manifest),
-            Err(BundleError::UnknownFunction { function: 2 })
+            Err(BundleError::UnknownFunction { function: 100_000 })
         ));
     }
 

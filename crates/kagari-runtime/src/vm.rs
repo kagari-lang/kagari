@@ -75,8 +75,8 @@ use super::{
 /// Per-actor stack and managed heap limits.
 #[derive(Debug, Clone, Copy)]
 pub struct RuntimeLimits {
-    /// Maximum bytes of execution stack storage.
-    pub bytes: usize,
+    /// Maximum committed bytes for VM frames, value banks and cleanup storage.
+    pub max_stack_bytes: usize,
     /// Live managed object bytes, not Rust payload allocations or process RSS.
     pub max_heap_bytes: usize,
 }
@@ -84,7 +84,7 @@ pub struct RuntimeLimits {
 impl Default for RuntimeLimits {
     fn default() -> Self {
         Self {
-            bytes: 8 * 1024 * 1024,
+            max_stack_bytes: 8 * 1024 * 1024,
             max_heap_bytes: usize::MAX,
         }
     }
@@ -544,12 +544,12 @@ impl Vm {
     ) -> T {
         let mut loan;
         let scratch = if let Some(scratch) = &mut self.dedicated {
-            if !scratch.reusable() || !scratch.fits_entry(self.limits.bytes, banks) {
+            if !scratch.reusable() || !scratch.fits_entry(self.limits.max_stack_bytes, banks) {
                 **scratch = Scratch::default();
             }
             scratch
         } else {
-            loan = Loan::take(self.limits.bytes, banks);
+            loan = Loan::take(self.limits.max_stack_bytes, banks);
             loan.scratch()
         };
         let mut execution = Execution {

@@ -27,16 +27,17 @@ use kagari_exec::{
     declarations::collection::CollectionDemand,
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     native_import::NativeImport,
-    updates::limits::Budget,
 };
 
 use kagari_mir::program::construction::{
     function_construction,
     methods::{ConstructionModule, construction_methods},
 };
-use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::ty::{Ty, substitution::TypeTransformError};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    mem,
+};
 
 #[derive(Clone, Copy, Default)]
 struct ProductCursor {
@@ -136,14 +137,12 @@ pub(super) struct Discovery {
     foreign: HashSet<(usize, InterfaceTableApplication)>,
     bodies: Vec<ConstructionBody>,
     body_indices: HashMap<ConcreteFunctionIdentity, (usize, SummaryOrigin)>,
-    function_count: usize,
-    native_results: usize,
 }
 
 impl Discovery {
     pub fn scan(
         &mut self,
-        states: &[ScheduledModule<'_>],
+        states: &mut [ScheduledModule<'_>],
         compilation: &CheckedCompilation<'_>,
         requests: &mut RequestQueue,
         required: &mut Requirements,
@@ -156,16 +155,15 @@ impl Discovery {
         }
         self.cursors
             .resize_with(states.len(), ProductCursor::default);
-        let error = |error| lowering_error(root, error, options);
+        let error = |error| lowering_error(root, error);
         let boxing_error = |error| SourceProgramError::Update {
             stage: "discover nested boxing demands",
             error,
         };
-        let mut budget = Budget::new(Default::default(), &options.cancel).map_err(boxing_error)?;
         // Register the whole new output batch before routing uses. Otherwise a
         // generated adapter in a later module could be mistaken for a source root.
         for (index, (retained, source)) in states.iter().zip(sources).enumerate() {
-            if retained.usage.is_none() {
+            if !retained.state.is_ready() {
                 continue;
             }
             let products = retained.state.products();
@@ -242,11 +240,12 @@ impl Discovery {
             root,
             cancel: &options.cancel,
         };
-        for (index, (retained, source)) in states.iter().zip(sources).enumerate() {
-            if retained.usage.is_none() {
+        for (index, source) in sources.iter().take(states.len()).enumerate() {
+            if !states[index].state.is_ready() {
                 continue;
             }
-            let products = retained.state.products();
+            let mut foreign_calls = mem::take(&mut states[index].state.foreign_calls);
+            let products = states[index].state.products();
             let cursor = self.cursors[index];
             let caller = source.source().module_identity();
             if !cursor.activated {
@@ -255,7 +254,7 @@ impl Discovery {
                         .module_index(demand.provider())
                         .and_then(|i| states.get(i));
                     self.request_collection(demand, provider, requests, required, &options.cancel)
-                        .map_err(|cause| lowering_error(caller, cause, options))?;
+                        .map_err(|cause| lowering_error(caller, cause))?;
                 }
             }
             for (bridge, function_index, function) in products.functions[cursor.functions..]
@@ -273,10 +272,18 @@ impl Discovery {
                 crate::source::work_metrics::scanned_body();
                 let uses = function
                     .callable_uses(&options.cancel)
-                    .map_err(|cause| error(construction_error(cause, options)))?;
+                    .map_err(|cause| error(construction_error(cause)))?;
+                let mut call_origins = if bridge {
+                    None
+                } else {
+                    foreign_calls.remove(&function_index)
+                };
                 for instance in uses.functions {
                     if !self.materialized.contains(&instance) {
-                        requests.function(instance).map_err(error)?;
+                        let origin = call_origins
+                            .as_mut()
+                            .and_then(|origins| origins.remove(&instance));
+                        requests.function_from(instance, origin).map_err(error)?;
                     }
                 }
                 for instance in uses.interfaces {
@@ -285,7 +292,7 @@ impl Discovery {
                     }
                 }
                 let body = function_construction(function, products.functions, &options.cancel)
-                    .map_err(|cause| error(construction_error(cause, options)))?;
+                    .map_err(|cause| error(construction_error(cause)))?;
                 self.record_body(
                     body,
                     SummaryOrigin::Script {
@@ -294,7 +301,6 @@ impl Discovery {
                         function: function_index,
                     },
                 );
-                self.function_count += 1;
                 for (import_index, import) in uses.natives.into_iter().enumerate() {
                     self.record_native(
                         import,
@@ -347,11 +353,14 @@ impl Discovery {
             for proof in &products.boxing_proofs[cursor.boxing_proofs..] {
                 let mut apps = Vec::new();
                 for witness in &proof.witnesses {
-                    budget.visit().map_err(boxing_error)?;
+                    options
+                        .cancel
+                        .check()
+                        .map_err(|cause| boxing_error(cause.into()))?;
                     if let ConstructionSelection::Declared { constructions, .. } =
                         &witness.selection
                     {
-                        boxing_evidence::collect_apps(constructions, &mut apps, &mut budget)
+                        boxing_evidence::collect_apps(constructions, &mut apps, &options.cancel)
                             .map_err(boxing_error)?;
                     }
                 }
@@ -410,7 +419,6 @@ impl Discovery {
     }
 
     fn record_native(&mut self, import: &NativeImport, origin: SummaryOrigin) {
-        self.native_results += usize::from(import.result_adapter.is_some());
         if let Some(body) = native_construction(import) {
             self.record_body(body, origin);
         }
@@ -452,13 +460,10 @@ impl Discovery {
                 }
             })
             .collect::<Vec<_>>();
-        let error = |cause| lowering_error(root, construction_error(cause, options), options);
+        let error = |cause| lowering_error(root, construction_error(cause));
         let methods = construction_methods(&views, &options.cancel).map_err(error)?;
-        let limit = options
-            .max_generic_instances
-            .saturating_add(self.function_count + self.native_results);
         let constructions =
-            closed_constructions(&self.bodies, &methods, limit, &options.cancel).map_err(error)?;
+            closed_constructions(&self.bodies, &methods, &options.cancel).map_err(error)?;
         let mut changed = false;
         for instance in constructions {
             options
@@ -468,12 +473,11 @@ impl Discovery {
             if !self.interfaces.contains(&instance) {
                 let added = requests
                     .construction(instance.clone())
-                    .map_err(|cause| lowering_error(root, cause, options))?;
+                    .map_err(|cause| lowering_error(root, cause))?;
                 if !added {
                     return Err(lowering_error(
                         root,
                         MirLoweringError::MissingBinding("unmaterialized interface construction"),
-                        options,
                     ));
                 }
                 changed = true;
@@ -481,22 +485,17 @@ impl Discovery {
             if instance.key.authored().is_some() {
                 changed |= requests
                     .boxing(instance)
-                    .map_err(|cause| lowering_error(root, cause, options))?;
+                    .map_err(|cause| lowering_error(root, cause))?;
             }
         }
         Ok((!changed).then_some(methods))
     }
 }
 
-fn construction_error(error: TypeTransformError, options: &MirLoweringOptions) -> MirLoweringError {
+fn construction_error(error: TypeTransformError) -> MirLoweringError {
     match error {
         TypeTransformError::Cancelled => MirLoweringError::Cancelled,
-        TypeTransformError::LimitExceeded => {
-            MirLoweringError::diagnostic(Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
-                resource: "generic instances",
-                limit: options.max_generic_instances,
-            }))
-        }
+        TypeTransformError::LimitExceeded => DefinitionReferenceError::LimitExceeded.into(),
         TypeTransformError::InvalidContract => {
             MirLoweringError::MissingBinding("concrete construction contract")
         }

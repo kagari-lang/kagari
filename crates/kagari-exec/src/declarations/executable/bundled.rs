@@ -137,7 +137,7 @@ pub fn read<'a>(
         .map(|i| u8::from_str_radix(&data[i..i + 2], 16).map_err(|_| INVALID))
         .collect::<Result<Vec<_>, _>>()?;
     let input: Registrar = options().deserialize(&bytes).map_err(|_| INVALID)?;
-    let ids = input.ids.decode().map_err(|_| INVALID)?;
+    let ids = input.ids.decode(cancel).map_err(|_| INVALID)?;
     let mut allowed = owners.into_iter().collect::<BTreeSet<_>>();
     let mut result = Vec::new();
     for owner in input.owners {

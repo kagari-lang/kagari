@@ -10,13 +10,13 @@ use crate::source::{
     },
     source_package::build_source_manifest,
 };
-use kagari_base::identity::ModuleIdentity;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::evidence::Demands;
 use kagari_exec::{
     exports::ProgramExports,
-    updates::{DemandEnvelope, demands::check_coverage, limits::Budget},
+    updates::{DemandEnvelope, demands::check_coverage},
 };
-use kagari_mir::program::{VerifiedMirProgram, optimize_program, records::MirProgram, updates};
+use kagari_mir::program::{VerifiedMirProgram, compile_program, records::MirProgram, updates};
 use std::collections::HashSet;
 
 pub(super) struct CandidateInputs<'a> {
@@ -70,57 +70,42 @@ pub(super) fn build(
         .filter(|record| owners.contains(record.declaration.module()))
         .cloned()
         .collect();
-    let mut evidence = updates::build(
-        &modules,
-        updates::EvidenceInputs {
-            sources,
-            initializers,
-            selections: vec![],
-            classifications: classifications.into_iter().collect(),
-        },
-        &options.cancel,
-    )
-    .map_err(|error| SourceProgramError::Update {
-        stage: "capture preoptimization evidence",
-        error,
-    })?;
-    let boxing_error = |error| SourceProgramError::Update {
-        stage: "preserve checked boxing proofs",
-        error,
-    };
-    let mut budget = Budget::new(Default::default(), &options.cancel).map_err(boxing_error)?;
-    boxing_evidence::attach(&mut evidence, &boxing_proofs, &mut budget).map_err(boxing_error)?;
-    evidence.source_manifest = Some(manifest);
-    if let Some(notify) = before_optimization {
-        let cancelled = |_| SourceProgramError::Lowering {
-            module: Box::new(root.clone()),
-            error: MirLoweringError::Cancelled,
-        };
-        cancel.check().map_err(cancelled)?;
-        notify();
-        cancel.check().map_err(cancelled)?;
-    }
-    optimize_program(
+    compile_program(
         MirProgram {
             overflow: options.overflow,
             root: root.clone(),
             modules,
             interface_views,
             exports: inputs.exports.clone(),
-            update_evidence: evidence,
+            update_evidence: updates::EvidenceInputs {
+                sources,
+                initializers,
+                selections: vec![],
+                classifications: classifications.into_iter().collect(),
+            },
         },
         &options.optimization,
-        &options.cancel,
+        |evidence| {
+            boxing_evidence::attach(evidence, &boxing_proofs, cancel)?;
+            evidence.source_manifest = Some(manifest);
+            if let Some(notify) = before_optimization {
+                cancel.check()?;
+                notify();
+                cancel.check()?;
+            }
+            Ok(())
+        },
+        cancel,
     )
     .map_err(SourceProgramError::Verification)
 }
 
 pub(super) fn check_retained(
     candidate: &VerifiedMirProgram,
-    update_budget: &mut Budget<'_>,
+    cancel: &CancellationToken,
     inputs: &CandidateInputs<'_>,
 ) -> Result<(), SourceProgramError> {
-    check_coverage(inputs.retained, &candidate.update_coverage(), update_budget)
+    check_coverage(inputs.retained, &candidate.update_coverage(), cancel)
         .map(|_| ())
         .map_err(|error| SourceProgramError::Update {
             stage: "validate final retained coverage",

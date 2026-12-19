@@ -353,13 +353,13 @@ fn conditional_call_checks_storage_after_the_store_and_reports_the_failing_leaf(
     let nested = caller
         + size_of::<CallFrame>()
         + end.saturating_sub(outer.bank_extents[1]) * size_of::<u64>();
-    let full = RuntimeLimits::default().bytes;
+    let full = RuntimeLimits::default().max_stack_bytes;
 
     assert!(matches!(
         vm.run(calculate, &args(1, 1), &cancel),
         Ok(Value::Scalar(5))
     ));
-    vm.limits.bytes = caller;
+    vm.limits.max_stack_bytes = caller;
     assert!(matches!(
         vm.run(calculate, &args(0, 0), &cancel),
         Ok(Value::Scalar(u64::MAX))
@@ -376,7 +376,7 @@ fn conditional_call_checks_storage_after_the_store_and_reports_the_failing_leaf(
         (full, u64::MAX, divide, divide_pc, "x / y", 8),
     ] {
         // Observation reports only admitted frames, even on a failed call.
-        vm.limits.bytes = bytes;
+        vm.limits.max_stack_bytes = bytes;
         if x == 1 {
             vm.start_backend_observation();
         }
@@ -422,7 +422,7 @@ fn terminal_store_commits_only_after_admission_and_survives_a_later_fault() {
         Ok(Value::Scalar(8))
     ));
     assert_eq!(field(&mut vm, inspect, &target), 130);
-    vm.limits.bytes = entry_bytes(&vm.active, write);
+    vm.limits.max_stack_bytes = entry_bytes(&vm.active, write);
     vm.start_backend_observation();
     let Err(denied) = vm.run(write, &args(9), &cancel) else {
         panic!("the setter requires storage for another frame")

@@ -5,7 +5,7 @@ use crate::declarations::{
 };
 use crate::exec_types::identity::last_segment;
 use crate::{
-    decode_limits::{MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
+    decode_limits::MAX_NESTED_RECORDS,
     exec_types::{
         ConcreteFunctionIdentity, PublicItem,
         named::{NamedContract, NamedDeclaration},
@@ -29,23 +29,20 @@ use kagari_types::{
 };
 use std::collections::{BTreeMap, HashMap};
 
+/// Named contracts checked together against one module's ABI.
+pub type NamedDeclarationIndex<'a> = HashMap<&'a DefinitionId, &'a NamedDeclaration>;
+
 /// Check ownership, uniqueness, binder scopes, types and public declaration agreement.
 /// Source-template completeness is a compiler obligation; supplied declarations do
 /// not authenticate unavailable source. Public records cannot omit their inventory.
 /// Cancellation and malformed/oversized records fail before publication.
-pub fn validate(
-    records: &[NamedDeclaration],
+pub fn validate<'a>(
+    records: &'a [NamedDeclaration],
     public: &[PublicItem],
     module: &ModuleIdentity,
     cancel: &CancellationToken,
-) -> Result<(), LayoutValidationError> {
+) -> Result<NamedDeclarationIndex<'a>, LayoutValidationError> {
     let invalid = LayoutValidationError::Invalid;
-    if records.len() > MAX_TABLE_RECORDS {
-        return Err(LayoutValidationError::Limit {
-            resource: "named declarations",
-            limit: MAX_TABLE_RECORDS,
-        });
-    }
     let mut declarations = HashMap::new();
     for record in records {
         cancel
@@ -53,11 +50,7 @@ pub fn validate(
             .map_err(|_| LayoutValidationError::Cancelled)?;
         let view = &record.declaration;
         let part = last_segment(view).ok_or_else(|| invalid.clone())?;
-        if view.module() != module
-            || declarations
-                .insert(record.declaration.clone(), record)
-                .is_some()
-        {
+        if view.module() != module || declarations.insert(&record.declaration, record).is_some() {
             return Err(invalid);
         }
         let valid = match &record.contract {
@@ -237,7 +230,7 @@ pub fn validate(
             return Err(invalid);
         }
     }
-    Ok(())
+    Ok(declarations)
 }
 
 /// Check the applied declaration against the types of a MIR body.
@@ -245,23 +238,12 @@ pub fn validate(
 /// subtree only. The enclosing type and other operands must still match.
 /// Generated bodies without a named declaration are checked by their owner.
 pub fn signature_matches(
-    records: &[NamedDeclaration],
+    record: Option<&NamedDeclaration>,
     identity: &ConcreteFunctionIdentity,
     semantic: &impl FunctionTypeFacts,
     cancel: &CancellationToken,
 ) -> bool {
-    signature_matches_with_lookup(identity, semantic, cancel, &|id| {
-        records.iter().find(|record| record.declaration == id)
-    })
-}
-
-pub(super) fn signature_matches_with_lookup<'a>(
-    identity: &ConcreteFunctionIdentity,
-    semantic: &impl FunctionTypeFacts,
-    cancel: &CancellationToken,
-    lookup: &impl Fn(DefinitionId) -> Option<&'a NamedDeclaration>,
-) -> bool {
-    let Some(record) = lookup(identity.declaration.clone()) else {
+    let Some(record) = record else {
         return true;
     };
     let NamedContract::Function(function) = &record.contract else {

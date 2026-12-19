@@ -15,15 +15,18 @@ use kagari_base::{
     },
     span::Span,
 };
-use kagari_hir::{collections::HashSet, hir::item::Item};
+use kagari_hir::{
+    collections::{HashMap, HashSet},
+    hir::item::Item,
+};
 use kagari_sema::{resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation};
-use kagari_source::source::SourceFile;
+use kagari_source::{
+    identity::{FileId, Revision},
+    source::SourceFile,
+};
 use std::sync::Arc;
 
 pub mod update;
-
-const MAX_RECORDS: usize = 1_000_000;
-const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// One complete declaration, including its signature and body when present.
 #[derive(Debug, Clone)]
@@ -59,7 +62,7 @@ impl DefinitionReferences for AuthoredSourceIndex {
 /// Collect exact full syntax extents for selected owners in checked program order.
 ///
 /// Fails on source-less declarations, missing identities, invalid physical/UTF-8
-/// ranges, cancellation or the aggregate 64 MiB/one-million-record budget.
+/// ranges, cancellation or storage failure.
 /// This complete-source index never substitutes registration graph keys for text.
 /// No disk/editor lookup occurs.
 pub fn collect_authored_sources(
@@ -73,7 +76,7 @@ pub fn collect_authored_sources(
             declarations: Vec::new(),
         },
         seen: HashSet::default(),
-        bytes: 0,
+        documents: HashMap::default(),
     };
     for module in program.modules() {
         check_cancel(cancel)?;
@@ -85,9 +88,7 @@ pub fn collect_authored_sources(
             let typed = module
                 .environment()
                 .signatures()
-                .functions()
-                .iter()
-                .find(|typed| typed.id == function.id)
+                .function(function.id)
                 .ok_or(DefinitionReferenceError::InvalidContract)?;
             let kind = match typed.implementation {
                 FunctionImplementation::Native => SourceBodyKind::Native,
@@ -175,7 +176,7 @@ pub fn collect_authored_sources(
 struct Collector {
     index: AuthoredSourceIndex,
     seen: HashSet<DefinitionId>,
-    bytes: usize,
+    documents: HashMap<(FileId, Revision), usize>,
 }
 
 impl Collector {
@@ -205,11 +206,10 @@ impl Collector {
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
+        let limit = DefinitionReferenceError::LimitExceeded;
+        self.seen.try_reserve(1).map_err(|_| limit)?;
         if !self.seen.insert(declaration.clone()) {
             return Err(DefinitionReferenceError::InvalidContract);
-        }
-        if self.seen.len() > MAX_RECORDS {
-            return Err(DefinitionReferenceError::LimitExceeded);
         }
         let source = module.source();
         let physical = source
@@ -237,24 +237,19 @@ impl Collector {
         if physical_text != local_text {
             return Err(DefinitionReferenceError::InvalidContract);
         }
-        let document = match self.index.documents.iter().position(|source| {
-            source.origin_id() == physical.file && source.revision() == physical.revision
-        }) {
-            Some(index) => index,
+        let key = (physical.file, physical.revision);
+        let document = match self.documents.get(&key) {
+            Some(&index) => index,
             None => {
-                self.bytes = self
-                    .bytes
-                    .checked_add(origin.text().len())
-                    .and_then(|n| n.checked_add(origin.name().len()))
-                    .ok_or(DefinitionReferenceError::LimitExceeded)?;
-                if self.bytes > MAX_BYTES {
-                    return Err(DefinitionReferenceError::LimitExceeded);
-                }
                 let index = self.index.documents.len();
+                self.index.documents.try_reserve(1).map_err(|_| limit)?;
+                self.documents.try_reserve(1).map_err(|_| limit)?;
                 self.index.documents.push(Arc::new(origin.clone()));
+                self.documents.insert(key, index);
                 index
             }
         };
+        self.index.declarations.try_reserve(1).map_err(|_| limit)?;
         self.index.declarations.push(AuthoredSource {
             declaration,
             kind,

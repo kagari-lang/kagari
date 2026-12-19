@@ -1,7 +1,7 @@
 use crate::{
     error::PackageError,
     filesystem::FilesystemSources,
-    lock::{Lockfile, MAX_LOCK_BYTES, ResolutionOptions},
+    lock::{Lockfile, ResolutionOptions},
     manifest::LOCK_NAME,
     modules::SourceInput,
     path,
@@ -24,7 +24,7 @@ impl Lockfile {
     ) -> Result<Option<Self>, PackageError> {
         let name = path::join(directory, LOCK_NAME, directory)?;
         input
-            .read(&name, MAX_LOCK_BYTES, cancel)?
+            .read(&name, usize::MAX, cancel)?
             .map(|source| Self::parse(&source.origin, &source.text, cancel))
             .transpose()
     }
@@ -53,9 +53,6 @@ impl Lockfile {
             .ok_or_else(|| PackageError::input(directory, "workspace directory is unavailable"))?;
         let target = root.join(LOCK_NAME);
         let encoded = self.encode()?;
-        if encoded.len() > MAX_LOCK_BYTES {
-            return Err(PackageError::input(LOCK_NAME, "lock exceeds byte limit"));
-        }
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let mut temporary = None;
         for _ in 0..128 {

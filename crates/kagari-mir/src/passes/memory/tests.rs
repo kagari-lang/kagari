@@ -893,7 +893,12 @@ fn a_variant_fact_survives_a_different_payload_but_not_a_different_tag_on_a_back
         ];
         let mut raw = verify_mir(raw, &cancel).unwrap().into_unverified();
         let mut work = Work::checked(&cancel, true, 10_000);
-        constants::simplify(&mut raw, &mut PassStatistics::default(), &mut work).unwrap();
+        constants::simplify(
+            &mut raw.functions,
+            &mut PassStatistics::default(),
+            &mut work,
+        )
+        .unwrap();
         let module = verify_mir(raw, &cancel).unwrap();
         let blocks = &module.functions[0].blocks;
         assert!(matches!(blocks[2].instructions[0], I::MakeEnum { .. }));

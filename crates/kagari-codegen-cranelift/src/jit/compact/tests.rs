@@ -245,7 +245,7 @@ fn invoke_with_capacity(
 }
 
 fn instruction(pc: usize) -> usize {
-    PollSite::Instruction(pc).encode()
+    PollSite::Instruction(pc).encode().unwrap()
 }
 
 fn host_module() -> CodeMemory {
@@ -701,7 +701,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
         unexpected_effect,
     );
     assert_eq!(invoke_native(counted, &args, quiet), (JIT_STATUS_OK, 1));
-    let back = PollSite::ForLoopBackEdge(4).encode();
+    let back = PollSite::ForLoopBackEdge(4).encode().unwrap();
     let returned = instruction(6);
     let complete_trace = if EXECUTION_CANCELLATION {
         vec![back, back]
@@ -729,7 +729,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
         (JitTrap::Overflow.status(4).unwrap(), UNWRITTEN, vec![])
     );
     // With a negative step, reading the old aliased limit would take the back edge.
-    let alias_back = PollSite::ForLoopBackEdge(8).encode();
+    let alias_back = PollSite::ForLoopBackEdge(8).encode().unwrap();
     assert_eq!(
         invoke(aliased, &[0], Some(alias_back)),
         (JIT_STATUS_OK, u64::MAX, vec![])

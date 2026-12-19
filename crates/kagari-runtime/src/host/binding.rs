@@ -157,7 +157,7 @@ impl HostBindings {
         let schema = self.schema_for_declaration(id.owner())?;
         let field = supported_field(id, &schema.declaration)?;
         if schema.ty() != &request.owner
-            || request.binding != field.name
+            || request.binding.as_ref() != field.name
             || !field.visibility.allows(id.owner().module(), caller)
         {
             return Err(HostFault::InvalidField);

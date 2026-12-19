@@ -815,11 +815,15 @@ fn constant_missing_initializer_diagnostic_stays_with_its_owner() {
 }
 
 #[test]
-fn selected_environment_prepares_local_and_visible_constant_owners() {
+fn selected_environment_prepares_local_and_referenced_constant_owners() {
     let sources = authored_sources(
         &mut SourceDatabase::default(),
         [
-            ("pkg", "client", "const LOCAL: i32 = 1 / 0;"),
+            (
+                "pkg",
+                "client",
+                "const LOCAL: i32 = 1 / 0; fn required() -> i32 { pkg::values::FIRST + pkg::values::SECOND }",
+            ),
             (
                 "pkg",
                 "values",

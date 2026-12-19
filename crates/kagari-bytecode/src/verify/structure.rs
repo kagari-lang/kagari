@@ -8,9 +8,10 @@ mod ranges;
 
 use self::control::{Starts, scan, switch_tables};
 use super::{
-    Budget, ClosureEntry, KnownReceiver, ParkLiveness, Rule, SelfTailCall, VerifyError, flow,
-    liveness,
-    origins::Watches,
+    Budget, ClosureEntry, KnownReceiver, ParkLiveness, Rule, SelfTailCall, VerifyError, allocate,
+    flow,
+    liveness::{Analysis as ParkAnalysis, Demand, await_site},
+    origins::Diagnostics,
     product::Product,
     receiver::{self, Receivers},
     tail,
@@ -22,8 +23,9 @@ use crate::{
 };
 use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_types::{
+    callable::Signature,
     scalar::BuiltinType,
-    ty::{Ty, TyKind},
+    ty::{NominalTy, Ty, TyKind},
 };
 use std::collections::{HashMap, hash_map::Entry};
 
@@ -39,8 +41,9 @@ pub(super) struct VerifiedBody {
 }
 
 pub(super) fn verify_function<'a>(
-    product: &mut Product<'a>,
+    product: &Product<'a>,
     index: usize,
+    diagnostics: &mut Diagnostics,
     budget: &mut Budget<'_>,
 ) -> Result<VerifiedBody, VerifyError> {
     let function = &product.program().functions[index];
@@ -48,7 +51,7 @@ pub(super) fn verify_function<'a>(
     let layout = Layout { function };
     let (refs, scalars) = entry.map_or((0, 0), ClosureEntry::capture_counts);
     let params = layout.verify_banks([refs, scalars], budget)?;
-    let owner = product.module_index(function.identity.module())?;
+    let owner = product.graph().body_owner(index);
     let entry_pc = entry.map_or(0, ClosureEntry::entry_pc);
     let (decoded, starts) = scan(function, entry_pc, budget)?;
     if function.signature.params.iter().any(Ty::is_never) {
@@ -62,11 +65,20 @@ pub(super) fn verify_function<'a>(
     if function.interface_calls.len() > MAX_INTERFACE_CONTRACT as usize + 1 {
         return Err(VerifyError::Limit("interface call contracts"));
     }
+    let mut interface_calls = allocate(function.interface_calls.len(), "interface call contracts")?;
     for call in &function.interface_calls {
-        budget.work(1)?;
-        interface_catalog::method(product.graph(), owner, call)?;
+        budget.check()?;
+        let method = interface_catalog::method(product.graph(), owner, call)?;
+        interface_calls.push((&call.interface, &method.signature));
     }
-    let watches = Watches::new(function, &starts, budget)?;
+    let mut watch_budget = Budget::for_watches(budget.cancel);
+    let watches = diagnostics.admit_body(
+        product.program(),
+        function,
+        &starts,
+        &decoded,
+        &mut watch_budget,
+    )?;
     let mut checker = Checker {
         product,
         layout,
@@ -74,13 +86,14 @@ pub(super) fn verify_function<'a>(
         owner,
         types: HashMap::new(),
         starts: &starts,
+        interface_calls: &interface_calls,
     };
-    let mut steps = Vec::with_capacity(decoded.len());
+    let mut steps = allocate(decoded.len(), "verification steps")?;
     let mut parks = Vec::new();
     let mut inspect_receivers = false;
     let mut watch = 0;
     for (index, instruction) in decoded.iter().enumerate() {
-        budget.work(1)?;
+        budget.check()?;
         let next = decoded.get(index + 1).map(|op| op.opcode);
         let mut step = checker
             .instruction(instruction, next, budget)
@@ -91,13 +104,17 @@ pub(super) fn verify_function<'a>(
                 inspect_receivers = true;
             }
             Operands::CallClosure { .. } => inspect_receivers = true,
-            Operands::Await { .. } => parks.push(liveness::await_site(
-                instruction.start_pc as u32,
-                index as u32,
-                function.refs.len(),
-                &watches,
-                budget,
-            )?),
+            Operands::Await { .. } => {
+                parks
+                    .try_reserve(1)
+                    .map_err(|_| VerifyError::Limit("suspension sites"))?;
+                parks.push(await_site(
+                    instruction.start_pc as u32,
+                    index as u32,
+                    function.refs.len(),
+                    budget,
+                )?);
+            }
             _ => {}
         }
         if step.control.falls_through() {
@@ -113,9 +130,9 @@ pub(super) fn verify_function<'a>(
         steps.push(step);
     }
     let ref_count = function.refs.len();
-    let flow = flow::verify(
+    let (flow, watch_valid) = flow::verify(
         &steps,
-        &watches,
+        (!watches.is_empty()).then_some((&watches, &mut watch_budget)),
         ref_count + function.scalars.len(),
         usize::from(function.max_out_refs) + usize::from(function.max_out_scalars),
         (0..params[0])
@@ -123,22 +140,28 @@ pub(super) fn verify_function<'a>(
             .map(|slot| slot as u32),
         budget,
     )?;
-    if !function.debug.locals.is_empty() {
-        for (_, range, reachable) in flow.blocks() {
-            if !reachable {
-                for step in &steps[range] {
-                    budget.work(1)?;
-                    Rule::Metadata
-                        .require(
-                            watches.words(step.watch).is_empty(),
-                            "watch on unreachable instruction",
-                        )
-                        .map_err(|error| error.at_pc(step.pc as usize))?;
-                }
-            }
-        }
+    if !watch_valid {
+        diagnostics.reject_watches();
     }
-    liveness::derive(&mut parks, ref_count, &steps, &flow, &watches, budget)?;
+    let mut liveness = if parks.is_empty() {
+        None
+    } else {
+        let mut analysis = ParkAnalysis::new(&steps, &flow, ref_count, budget)?;
+        analysis.solve(&mut parks, Demand::Program, budget)?;
+        Some(analysis)
+    };
+    if *diagnostics == Diagnostics::Complete && !watches.is_empty() {
+        let watched = watches
+            .verify_reachability(&steps, &flow, &mut watch_budget)
+            .and_then(|()| match &mut liveness {
+                Some(analysis) => {
+                    analysis.solve(&mut parks, Demand::Debug(&watches), &mut watch_budget)
+                }
+                None => Ok(()),
+            });
+        diagnostics.optional(watched)?;
+    }
+    drop(liveness);
     let self_tail_calls = tail::collect(function, index, &decoded, &flow, budget)?;
     let Receivers {
         calls,
@@ -182,7 +205,7 @@ impl<'a> Layout<'a> {
     fn verify_banks(
         self,
         mut counts: [usize; 2],
-        budget: &mut Budget<'_>,
+        budget: &Budget<'_>,
     ) -> Result<[usize; 2], VerifyError> {
         for bank in [SlotBank::Ref, SlotBank::Scalar] {
             let (slots, window) = self.bank(bank);
@@ -190,7 +213,7 @@ impl<'a> Layout<'a> {
                 return Err(VerifyError::Limit("compact slot bank"));
             }
             for slot in slots {
-                budget.work(1)?;
+                budget.check()?;
                 Rule::Root.require(
                     slot.bank() == bank && !is_never(slot.semantic_type()),
                     "invalid exact slot bank type",
@@ -198,7 +221,7 @@ impl<'a> Layout<'a> {
             }
         }
         for ty in &self.function.signature.params {
-            budget.work(1)?;
+            budget.check()?;
             if ty.is_never() {
                 continue;
             }
@@ -270,12 +293,13 @@ impl<'a> Layout<'a> {
 }
 
 struct Checker<'a, 'b> {
-    product: &'b mut Product<'a>,
+    product: &'b Product<'a>,
     layout: Layout<'a>,
     id: usize,
     owner: usize,
     types: HashMap<SlotType, u32>,
     starts: &'b Starts,
+    interface_calls: &'b [(&'a NominalTy, &'a Signature)],
 }
 
 impl Checker<'_, '_> {
@@ -294,7 +318,7 @@ impl Checker<'_, '_> {
         bases: [u32; 2],
         budget: &mut Budget<'_>,
     ) -> Result<flow::WindowInputs, VerifyError> {
-        budget.operands(carriers.len())?;
+        budget.expanded::<(u32, u32)>(carriers.len())?;
         budget.work(carriers.len())?;
         let mut counts = [0; 2];
         for ty in carriers.clone() {
@@ -308,21 +332,20 @@ impl Checker<'_, '_> {
             self.layout.window(SlotBank::Ref, bases[0], counts[0])?,
             self.layout.window(SlotBank::Scalar, bases[1], counts[1])?,
         ];
-        let slots = carriers
-            .map(|ty| {
-                let slot = &mut slots[bank_index(ty.bank())];
-                let entry = (*slot, self.type_id(ty));
-                *slot += 1;
-                entry
-            })
-            .collect();
+        let mut inputs = allocate(carriers.len(), "window arguments")?;
+        inputs.extend(carriers.map(|ty| {
+            let slot = &mut slots[bank_index(ty.bank())];
+            let entry = (*slot, self.type_id(ty));
+            *slot += 1;
+            entry
+        }));
         // Each bank advances independently, even for interleaved arguments.
         // The checked absolute base and each bank count fit MAX_BANK.
         Ok(flow::WindowInputs {
             ancestor: 0,
             counts: counts.map(|n| n as u16),
             bases: bases.map(|base| base as u16),
-            slots,
+            slots: inputs.into_boxed_slice(),
         })
     }
 

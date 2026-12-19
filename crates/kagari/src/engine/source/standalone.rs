@@ -17,12 +17,13 @@ use crate::{
 use blake3::Hasher;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_compiler::source::COMPILER_FINGERPRINT;
-use kagari_exec::source::MAX_SOURCE_BYTES;
+
 use kagari_package::{
     error::PackageError, filesystem::FilesystemSources, modules::ModuleDiscovery,
 };
 use kagari_source::{
     identity::FileId,
+    source::MAX_SOURCE_DOCUMENT_BYTES,
     source_database::{CapturedSource, SourceSnapshot, normalize_source_name},
 };
 use kagari_types::arithmetic::OverflowPolicy;
@@ -350,7 +351,7 @@ fn single(path: &Path, name: Option<&str>, cancel: &CancellationToken) -> Compil
         Some(name) => named_root(origin, name)?,
         None => ModuleIdentity::single_file(&key),
     };
-    let bytes = read_bounded(&physical, MAX_SOURCE_BYTES, cancel).map_err(|error| {
+    let bytes = read_bounded(&physical, MAX_SOURCE_DOCUMENT_BYTES, cancel).map_err(|error| {
         if error.is_cancelled() {
             EmbeddingError::Cancelled
         } else {

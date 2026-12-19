@@ -11,14 +11,17 @@ use super::{
 use crate::{
     program::CompactProgram,
     wire::{
-        Error, MAX_FILE_BYTES, check_cancel,
-        decode::{self, Reader},
-        io::{Budget, Input},
+        Error, check_cancel,
+        decode::Reader,
+        io::{Budget, Input, reserve},
         relocation::Relocation,
         require,
     },
 };
-use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, PackageId},
+};
 use std::collections::{HashMap, HashSet};
 
 struct Supplier<'a> {
@@ -43,25 +46,16 @@ struct Sources<'a> {
     lists: Vec<Supplier<'a>>,
     lookup: Vec<usize>,
     owners: HashMap<&'a ModuleIdentity, usize>,
-    remaining: usize,
 }
 
 impl<'a> Sources<'a> {
     fn new(
         header: &'a Header,
         root: &'a Directory<'a>,
-        libraries: &'a [Directory<'a>],
+        libraries: &'a HashMap<PackageId, Directory<'a>>,
         catalog: &'a Catalog<'_>,
-        remaining: usize,
         cancel: &CancellationToken,
     ) -> Result<Self, Error> {
-        let mut imports = HashMap::new();
-        for input in libraries {
-            require(
-                input.role == Role::Library && imports.insert(&input.id, input).is_none(),
-                "unexpected or duplicate dependency package",
-            )?;
-        }
         let mut lists = vec![Supplier::new(root, None)];
         let mut lookup = vec![];
         let mut owners = HashMap::new();
@@ -78,13 +72,10 @@ impl<'a> Sources<'a> {
                     require(declared.contains(&p), "unused local package")?;
                     lookup.push(0);
                 }
-                Supply::Companion(key) => {
-                    let input = imports
-                        .remove(id)
+                Supply::Companion(_) => {
+                    let input = libraries
+                        .get(id)
                         .ok_or_else(|| Error::Dependency(format!("missing package {id}")))?;
-                    if input.key != key {
-                        return Err(Error::Dependency(format!("mismatched package {id}")));
-                    }
                     lookup.push(lists.len());
                     lists.push(Supplier::new(input, None));
                 }
@@ -100,14 +91,10 @@ impl<'a> Sources<'a> {
                 }
             }
         }
-        if !imports.is_empty() {
-            return Err(Error::Dependency("unreferenced dependency".into()));
-        }
         Ok(Self {
             lists,
             lookup,
             owners,
-            remaining,
         })
     }
 
@@ -129,23 +116,17 @@ impl<'a> Sources<'a> {
             .get(ordinal)
             .ok_or(Error::Invalid("record ordinal"))?;
         let bytes = directory.bytes(section);
-        if let Some(platform) = source.platform {
-            require(
-                platform.approved(ordinal, header, subject),
-                "platform owner or relocation differs from installed record",
-            )?;
-            self.remaining = self
-                .remaining
-                .checked_sub(section.expanded)
-                .ok_or(Error::Limit("referenced platform bytes"))?;
-        } else {
+        if source.platform.is_none() {
             require(
                 self.owners.get(header.owner(subject)) == Some(&location.supplier),
                 "record and package owner differ",
             )?;
         }
         require(source.used.insert(ordinal), "reused pool ordinal")?;
-        source.bytes += bytes.len();
+        source.bytes = source
+            .bytes
+            .checked_add(bytes.len())
+            .ok_or(Error::Limit("supplier record bytes"))?;
         Ok(bytes)
     }
 
@@ -187,39 +168,67 @@ pub(super) fn decode(
     bytes: &[u8],
     deps: &[&[u8]],
     catalog: &Catalog<'_>,
-    attachment: usize,
     cancel: &CancellationToken,
 ) -> Result<Linked, Error> {
     check_cancel(cancel)?;
-    let mut remaining = MAX_FILE_BYTES
-        .checked_sub(attachment)
-        .ok_or(Error::Limit("source bytes"))?;
-    let root = Directory::parse(bytes, cancel, &mut remaining)?;
-    require(root.role != Role::Library, "companion needs a root package")?;
-    if root.role != Role::Root && !deps.is_empty() {
-        return Err(Error::Dependency("unexpected dependencies".into()));
-    }
-    let mut libraries = vec![];
+    let root = Directory::parse(bytes, cancel, |role, _, _| {
+        require(role != Role::Library, "companion needs a root package")?;
+        if role != Role::Root && !deps.is_empty() {
+            return Err(Error::Dependency("unexpected dependencies".into()));
+        }
+        Ok(())
+    })?;
+    let expanded = manifest::unpack(root.graph, cancel)?;
+    let budget = Budget::new(expanded.len());
+    budget.credit(root.expanded_len());
+    let (header, extras) = Header::read(&expanded, &root, cancel, &budget)?;
+    let expected = header
+        .packages
+        .iter()
+        .filter_map(|package| match package.supply {
+            Supply::Companion(key) => Some((&package.id, key)),
+            _ => None,
+        })
+        .collect::<HashMap<_, _>>();
+    let mut libraries = HashMap::new();
     for dep in deps {
         check_cancel(cancel)?;
-        libraries.push(Directory::parse(dep, cancel, &mut remaining)?);
+        let directory = Directory::parse(dep, cancel, |role, id, key| {
+            require(
+                role == Role::Library && !libraries.contains_key(id),
+                "unexpected or duplicate dependency package",
+            )?;
+            let &expected = expected
+                .get(id)
+                .ok_or_else(|| Error::Dependency("unreferenced dependency".into()))?;
+            if key != expected {
+                return Err(Error::Dependency(format!("mismatched package {id}")));
+            }
+            Ok(())
+        })?;
+        budget.credit(directory.expanded_len());
+        libraries
+            .try_reserve(1)
+            .map_err(|_| Error::Limit("companion directory allocation"))?;
+        libraries.insert(directory.id.clone(), directory);
     }
-    let expanded = manifest::unpack(root.graph, remaining, cancel)?;
-    remaining -= expanded.len();
-    let budget = Budget::default();
-    let (header, extras) = Header::read(&expanded, &root, cancel, &budget)?;
-    let mut sources = Sources::new(&header, &root, &libraries, catalog, remaining, cancel)?;
+    drop(expected);
+    let mut sources = Sources::new(&header, &root, &libraries, catalog, cancel)?;
     let mut modules = vec![];
-    let mut operands = vec![];
     let mut functions = vec![];
-    let mut payloads = Vec::with_capacity(header.modules.len() + header.functions.len());
+    let has_platform = sources.lists.iter().any(|source| source.platform.is_some());
+    let mut payloads = Vec::new();
     let mut borrowed = HashMap::<usize, Vec<_>>::new();
     for (subject, location) in header.records() {
         check_cancel(cancel)?;
         let data = sources.record(&header, subject, location)?;
-        payloads.push(data);
+        if has_platform {
+            reserve(&mut payloads, 1)?;
+            payloads.push(data);
+        }
         let supplier = sources.lookup[location.supplier];
         if sources.lists[supplier].platform.is_some() {
+            budget.credit(data.len());
             borrowed
                 .entry(supplier)
                 .or_default()
@@ -232,7 +241,7 @@ pub(super) fn decode(
         );
         match subject {
             Subject::Module(i) => {
-                let (mut module, operands_pending) = reader.module(
+                let mut module = reader.module(
                     header.tables.modules[i].clone(),
                     header.modules[i].dependencies.clone(),
                 )?;
@@ -241,7 +250,6 @@ pub(super) fn decode(
                     module.realization_of = Some(package.clone());
                 }
                 modules.push(module);
-                operands.push(operands_pending);
             }
             Subject::Body(i) => {
                 let entry = &header.functions[i];
@@ -257,14 +265,13 @@ pub(super) fn decode(
                 .ok_or(Error::Invalid("platform supplier"))?;
             require(
                 records
-                    .rejected(platform, catalog, &roots, cancel)?
+                    .rejected(platform, catalog, &roots, true, cancel)?
                     .is_empty(),
                 "platform record dependency differs from installation",
             )?;
         }
     }
     let summary = sources.finish(bytes.len())?;
-    decode::resolve_layouts(&mut modules, operands, &budget, cancel)?;
     let mut program = CompactProgram {
         root: header.root,
         overflow: header.overflow,

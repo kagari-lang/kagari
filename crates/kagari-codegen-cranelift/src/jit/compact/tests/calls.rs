@@ -811,7 +811,7 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
 #[test]
 fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
     unsafe extern "C" fn back(_: *mut c_void, site: usize) -> i32 {
-        if site == PollSite::ForLoopBackEdge(10).encode() {
+        if site == PollSite::ForLoopBackEdge(10).encode().unwrap() {
             JIT_STATUS_OK
         } else {
             JIT_STATUS_ENGINE_FAULT

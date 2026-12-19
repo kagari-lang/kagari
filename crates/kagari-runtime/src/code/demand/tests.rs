@@ -16,7 +16,7 @@ use kagari_compiler::{
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::{
-    ids::FunctionRef, native_import::foundation::FoundationNative, updates::limits::UpdateError,
+    ids::FunctionRef, native_import::foundation::FoundationNative, updates::UpdateError,
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};

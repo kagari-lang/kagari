@@ -13,6 +13,15 @@ use std::{
 };
 use thiserror::Error;
 
+/// Maximum representable physical source length. Syntax stores 32-bit byte and
+/// token positions; one extra token represents the end of the document.
+/// A source buffer must also fit a single allocation on the current host.
+pub const MAX_SOURCE_DOCUMENT_BYTES: usize = if usize::BITS > 32 {
+    u32::MAX as usize - 1
+} else {
+    isize::MAX as usize
+};
+
 #[derive(Debug, Clone)]
 struct CopiedSource {
     local: Span,

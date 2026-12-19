@@ -1,5 +1,0 @@
-use pkg::model::Read;
-
-struct Holder {}
-
-impl Read for Holder {}

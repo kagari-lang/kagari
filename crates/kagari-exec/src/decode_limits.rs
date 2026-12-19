@@ -8,8 +8,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use std::collections::BTreeMap;
 
 pub const MAX_MODULES: usize = 1_024;
-pub const MAX_FUNCTIONS: usize = 65_536;
-pub const MAX_INSTRUCTIONS: usize = 1_000_000;
 pub const MAX_TABLE_RECORDS: usize = 1_000_000;
 pub const MAX_NESTED_RECORDS: usize = 4_096;
 
@@ -51,22 +49,6 @@ impl<'de> Deserialize<'de> for ReservedZero {
     }
 }
 
-pub fn functions<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    bounded_vec(deserializer, MAX_FUNCTIONS, "function")
-}
-
-pub fn instructions<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    bounded_vec(deserializer, MAX_INSTRUCTIONS, "instruction")
-}
-
 pub fn table<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -103,10 +85,6 @@ mod tests {
     fn declared_sequence_counts_preflight_before_elements() {
         #[derive(Debug, Deserialize)]
         struct Counts {
-            #[serde(deserialize_with = "functions")]
-            _functions: Vec<u8>,
-            #[serde(deserialize_with = "instructions")]
-            _instructions: Vec<u8>,
             #[serde(deserialize_with = "table")]
             _table: Vec<u8>,
             #[serde(deserialize_with = "nested")]
@@ -114,9 +92,7 @@ mod tests {
         }
 
         for (index, (count, expected)) in [
-            (65_537_u64, "function count limit exceeded"),
-            (1_000_001, "instruction count limit exceeded"),
-            (1_000_001, "artifact table count limit exceeded"),
+            (1_000_001_u64, "artifact table count limit exceeded"),
             (4_097, "nested declaration count limit exceeded"),
         ]
         .into_iter()

@@ -163,7 +163,7 @@ fn nested_failure_and_unwind_preserve_outer_roots_and_reuse_the_same_owners() {
 fn limits_and_synchronous_boundaries_fail_before_state_or_frame_reuse() {
     let cancel = CancellationToken::default();
     let limits = RuntimeLimits {
-        bytes: size_of::<CallFrame>() + size_of::<u64>(),
+        max_stack_bytes: size_of::<CallFrame>() + size_of::<u64>(),
         ..RuntimeLimits::default()
     };
     let (mut vm, main, _) = fixture(&cancel, limits);
@@ -186,7 +186,7 @@ fn limits_and_synchronous_boundaries_fail_before_state_or_frame_reuse() {
         assert_eq!(state(execution.heap, full), u64::MAX - 1);
     });
     vm.limits = RuntimeLimits {
-        bytes: limits.bytes + size_of::<GuardScope>(),
+        max_stack_bytes: limits.max_stack_bytes + size_of::<GuardScope>(),
         ..limits
     };
     let owner = vm.heap.alloc_leaf(0, &[0]).unwrap();

@@ -37,7 +37,7 @@ impl InstancePlanner<'_> {
                 declaration: contract.declaration.clone(),
                 arguments: Vec::new(),
             };
-            let id = InstanceId::new(self.instances.len());
+            let id = self.next_instance_id(span)?;
             self.keys.insert(key.clone(), id);
             self.instances.push(Instance {
                 classification: InstanceClassification::StaticInitializer(

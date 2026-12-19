@@ -12,10 +12,9 @@ use crate::diagnostic::BackendCompileError;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::representation::{SlotType, ValueType, builtin_representation},
-    decode_limits::MAX_INSTRUCTIONS,
     jit::{
-        BlockParams, DirectCall, EnumOp, Home, JitBody, JitInstruction as Op, JitSlot, JumpKind,
-        ScalarCondition, ScalarTerminator as Term,
+        BlockParams, DirectCall, EnumOp, Home, JitBody, JitInstruction as Op, JitSlot, JitTrap,
+        JumpKind, ScalarCondition, ScalarTerminator as Term,
     },
 };
 use std::result;
@@ -347,7 +346,7 @@ pub(super) fn verify(
             .filter_map(origin)
             .chain(terminal(&block.terminator))
         {
-            if pc >= MAX_INSTRUCTIONS && body.ssa.working.scope(pc).is_none() {
+            if pc >= JitTrap::PC_LIMIT && body.ssa.working.scope(pc).is_none() {
                 return Err(invalid(format!("invalid SSA word origin {pc}")));
             }
         }

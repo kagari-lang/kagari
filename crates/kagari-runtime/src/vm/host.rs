@@ -89,12 +89,12 @@ impl Vm {
         let banks = body.frame_extent(false);
         let mut loan;
         let scratch = if let Some(scratch) = &mut self.dedicated {
-            if !scratch.reusable() || !scratch.fits_entry(self.limits.bytes, banks) {
+            if !scratch.reusable() || !scratch.fits_entry(self.limits.max_stack_bytes, banks) {
                 **scratch = Scratch::default();
             }
             scratch
         } else {
-            loan = Loan::take(self.limits.bytes, banks);
+            loan = Loan::take(self.limits.max_stack_bytes, banks);
             loan.scratch()
         };
         let store = self

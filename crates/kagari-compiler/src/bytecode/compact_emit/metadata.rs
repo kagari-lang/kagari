@@ -16,7 +16,7 @@ use kagari_bytecode::{
     program::{
         CompactModule, CompactProgram, CompactTarget, CompactVTable, ModuleRef, Origin,
         TypedConstant,
-        contract::{BodyRole, HostField, Native, Row, Static},
+        contract::{BodyRole, HostField, Native, Row, Static, nominal},
         sections::{Diagnostics, Document},
     },
     word::EncodeError,
@@ -25,7 +25,6 @@ use kagari_exec::{
     declarations::{
         FieldDef, TypeDeclaration, callable::CallableImplementation, host::HostFieldRef,
     },
-    decode_limits::{MAX_FUNCTIONS, MAX_MODULES, MAX_TABLE_RECORDS},
     exec_types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication,
         bridges::InterfaceTableKey,
@@ -107,7 +106,11 @@ impl<'a> Links<'a> {
         mir: &'a VerifiedMirProgram,
         cancel: &CancellationToken,
     ) -> Result<Self, EmitError> {
-        check_limit(mir.modules().len(), MAX_MODULES, "compact modules")?;
+        check_limit(
+            mir.modules().len(),
+            u32::MAX as usize,
+            "compact module count",
+        )?;
         let mut scopes = Scopes::default();
         let mut modules = HashMap::new();
         let mut functions = Vec::new();
@@ -142,12 +145,14 @@ impl<'a> Links<'a> {
                     FunctionRef::new(next)
                 };
                 if id.index() == next {
-                    next += 1;
+                    next = next
+                        .checked_add(1)
+                        .ok_or_else(|| invalid(cancel, "compact function count"))?;
+                    check_limit(next, u32::MAX as usize, "compact function count")?;
                 }
                 local_functions.push(id);
             }
             functions.push(local_functions);
-            check_limit(next, MAX_FUNCTIONS, "compact global functions")?;
             let mut local = Layouts::default();
             for layout in &module.structures {
                 check_cancel(cancel)?;
@@ -257,32 +262,24 @@ impl<'a> Links<'a> {
         }
     }
 
-    pub(super) fn structure(
-        &self,
-        module: usize,
-        ty: &NominalTy,
-    ) -> Option<(usize, &'a StructLayout)> {
+    pub(super) fn structure(&self, module: usize, ty: &NominalTy) -> Option<&'a StructLayout> {
         if !ty.associated_types.is_empty() {
             return None;
         }
         let index = *self.layouts[module]
             .structures
             .get(&(&ty.declaration, ty.arguments.as_slice()))?;
-        Some((index, self.layouts[module].closed_structs[index]))
+        Some(self.layouts[module].closed_structs[index])
     }
 
-    pub(super) fn enumeration(
-        &self,
-        module: usize,
-        ty: &NominalTy,
-    ) -> Option<(usize, &'a EnumLayout)> {
+    pub(super) fn enumeration(&self, module: usize, ty: &NominalTy) -> Option<&'a EnumLayout> {
         if !ty.associated_types.is_empty() {
             return None;
         }
         let index = *self.layouts[module]
             .enumerations
             .get(&(&ty.declaration, ty.arguments.as_slice()))?;
-        Some((index, self.layouts[module].closed_enums[index]))
+        Some(self.layouts[module].closed_enums[index])
     }
 
     pub(super) fn native_import(&self, module: usize, import: &NativeImport) -> Option<usize> {
@@ -342,7 +339,7 @@ impl<'a> Links<'a> {
                 .ok_or_else(|| invalid(cancel, "unresolved Host field"))?;
             host_fields.push(HostField {
                 owner: Ty::host(reference.owner().clone()),
-                binding: field.name.clone(),
+                binding: field.name.as_str().into(),
                 ty: field.ty.clone(),
                 read: field.host_policy.is_some_and(|p| p.readable),
                 write: field.mutable,
@@ -372,16 +369,8 @@ impl<'a> Links<'a> {
             layouts: vec![],
             interfaces: vec![],
             exports: vec![],
-            structures: self.layouts[index]
-                .closed_structs
-                .iter()
-                .map(|s| definitions::structure((*s).clone(), &self.scopes))
-                .collect(),
-            enumerations: self.layouts[index]
-                .closed_enums
-                .iter()
-                .map(|e| definitions::enumeration((*e).clone()))
-                .collect(),
+            structures: tables.structures.values,
+            enumerations: tables.enumerations.values,
             constants: tables.constants.finish(),
             statics,
             vtables,
@@ -518,8 +507,7 @@ impl Links<'_> {
         for doc in &manifest.documents {
             documents.push(Document {
                 uri: doc.uri.clone(),
-                byte_length: u32::try_from(doc.byte_length)
-                    .map_err(|_| EmitError::UnsupportedMetadata("source byte length"))?,
+                byte_length: doc.byte_length,
                 fingerprint: doc.fingerprint,
             });
         }
@@ -641,6 +629,8 @@ pub(super) fn signature(function: &MirFunction) -> Signature {
 
 pub(super) struct ModuleTables<'a> {
     pub(super) constants: Constants,
+    structures: LayoutOperands<'a>,
+    enumerations: LayoutOperands<'a>,
     host_schemas: HashMap<&'a DefinitionId, &'a TypeDeclaration>,
     host_fields: Vec<HostFieldRef>,
     host_field_ids: HashMap<HostFieldRef, u32>,
@@ -658,10 +648,36 @@ impl<'a> ModuleTables<'a> {
         }
         Ok(Self {
             constants: Constants::default(),
+            structures: LayoutOperands::default(),
+            enumerations: LayoutOperands::default(),
             host_schemas,
             host_fields: vec![],
             host_field_ids: HashMap::new(),
         })
+    }
+
+    pub(super) fn intern_structure(
+        &mut self,
+        layout: &'a StructLayout,
+    ) -> Result<u32, EncodeError> {
+        self.structures.intern(
+            &layout.declaration,
+            &layout.arguments,
+            Ty::structure,
+            "compact module struct operands",
+        )
+    }
+
+    pub(super) fn intern_enumeration(
+        &mut self,
+        layout: &'a EnumLayout,
+    ) -> Result<u32, EncodeError> {
+        self.enumerations.intern(
+            &layout.declaration,
+            &layout.arguments,
+            Ty::enumeration,
+            "compact module enum operands",
+        )
     }
 
     pub(super) fn host_field(&self, reference: &HostFieldRef) -> Option<&'a FieldDef> {
@@ -685,6 +701,32 @@ impl<'a> ModuleTables<'a> {
     }
 }
 
+/// Only addressed shapes occupy a module's narrow instruction operand space.
+#[derive(Default)]
+struct LayoutOperands<'a> {
+    indices: LayoutIndices<'a>,
+    values: Vec<Ty>,
+}
+
+impl<'a> LayoutOperands<'a> {
+    fn intern(
+        &mut self,
+        declaration: &'a DefinitionId,
+        arguments: &'a [Ty],
+        construct: fn(NominalTy) -> Ty,
+        resource: &'static str,
+    ) -> Result<u32, EncodeError> {
+        if let Some(&index) = self.indices.get(&(declaration, arguments)) {
+            return Ok(index as u32);
+        }
+        let index = self.values.len();
+        check_limit(index + 1, u16::MAX as usize, resource)?;
+        self.values.push(construct(nominal(declaration, arguments)));
+        self.indices.insert((declaration, arguments), index);
+        Ok(index as u32)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Constants {
     values: Vec<TypedConstant>,
@@ -697,9 +739,9 @@ impl Constants {
             return Ok(id);
         }
         check_limit(
-            self.values.len() + 1,
-            MAX_TABLE_RECORDS,
-            "compact constants",
+            self.values.len(),
+            u32::MAX as usize - 1,
+            "compact constant count",
         )?;
         let id = self.values.len() as u32;
         self.ids.insert(value.clone(), id);
@@ -714,7 +756,7 @@ impl Constants {
 
 pub(super) struct Origins<'a> {
     manifest: Option<&'a SourceManifest>,
-    documents: HashMap<(&'a ModuleIdentity, &'a str), (u32, u64)>,
+    documents: HashMap<(&'a ModuleIdentity, &'a str), (u32, u32)>,
     anchors: HashMap<&'a DefinitionId, &'a AuthoredDeclaration>,
 }
 
@@ -764,7 +806,7 @@ impl<'a> Origins<'a> {
                 .unwrap_or_else(|| function.instance.declaration.module());
             self.documents
                 .get(&(owner, source.uri.as_str()))
-                .filter(|(_, len)| *len == source.byte_len as u64)
+                .filter(|(_, len)| *len as usize == source.byte_len)
                 .map(|(file, _)| *file)
                 .ok_or(FunctionError::SourceOrigin)?
         } else if let Some(anchor) = anchor {
@@ -784,7 +826,10 @@ impl<'a> Origins<'a> {
         if matches!(
             function.instance.generated.as_deref(),
             Some(GeneratedEntry::ProtocolHelper(_) | GeneratedEntry::BridgeWrapper(_))
-        ) && !document.modules.contains(function.instance.module())
+        ) && self
+            .documents
+            .get(&(function.instance.module(), document.uri.as_str()))
+            .is_none_or(|(owner_file, _)| *owner_file != file)
         {
             return Ok(FunctionOrigin::Synthetic);
         }

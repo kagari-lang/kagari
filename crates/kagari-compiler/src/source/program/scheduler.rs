@@ -1,32 +1,29 @@
-//! Compilation-owned module states, deterministic delivery and prefix accounting.
+//! Compilation-owned module states and deterministic delivery.
 
 use crate::source::{
     admission::CheckedCompilation,
     lower::{
         BoxingProofs, FinishedModule, MirLoweringError, ModuleLowering, ModuleLoweringInputs,
-        ModuleLoweringUsage, instances::MirLoweringOptions,
+        instances::MirLoweringOptions,
     },
     program::{
         SourceProgramError, demand_planning::DemandSummaries, discovery::Discovery,
         executable::Requirements, update_requests::RequestQueue,
     },
 };
+use kagari_base::cancellation::CancellationToken;
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::evidence::Demands;
 use kagari_exec::{
     call_contracts::construction::ConstructionMethod,
     exec_types::ConcreteFunctionIdentity,
-    updates::{
-        BodyClassification, DemandEnvelope, DemandRequests,
-        limits::{Budget, UpdateError},
-    },
+    updates::{BodyClassification, DemandEnvelope, DemandRequests, UpdateError},
 };
 use kagari_mir::{
     function::MirModule,
     program::{ProgramError, ProgramErrorKind, records::InterfaceView},
 };
 
-use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::ty::NominalTy;
 use std::collections::BTreeMap;
 
@@ -36,7 +33,6 @@ mod tests;
 pub(super) struct ScheduledModule<'a> {
     pub identity: &'a ModuleIdentity,
     pub state: ModuleLowering<'a>,
-    pub usage: Option<ModuleLoweringUsage>,
 }
 
 pub(super) struct FrozenProgram {
@@ -68,7 +64,7 @@ impl<'a> Scheduler<'a> {
         requirements: Requirements,
     ) -> Result<Self, SourceProgramError> {
         let inputs = ModuleLoweringInputs::new(compilation, &options.cancel)
-            .map_err(|error| lowering_error(root, error, options))?;
+            .map_err(|error| lowering_error(root, error))?;
         Ok(Self {
             compilation,
             root,
@@ -86,7 +82,7 @@ impl<'a> Scheduler<'a> {
         &mut self,
         published: Option<&Demands>,
         retained: &DemandEnvelope,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), SourceProgramError> {
         if let Some(published) = published {
             self.discovery.views.retained(published);
@@ -94,7 +90,7 @@ impl<'a> Scheduler<'a> {
         let mut summaries = DemandSummaries::default();
         loop {
             let methods = self.close()?;
-            let batch = summaries.expand(&self.states, &methods, retained, budget)?;
+            let batch = summaries.expand(&self.states, &methods, retained, cancel)?;
             if batch.is_empty() {
                 return Ok(());
             }
@@ -118,7 +114,7 @@ impl<'a> Scheduler<'a> {
             })?;
             let processed = self.process_pending()?;
             self.discovery.scan(
-                &self.states,
+                &mut self.states,
                 self.compilation,
                 &mut self.requests,
                 &mut self.requirements,
@@ -134,16 +130,15 @@ impl<'a> Scheduler<'a> {
                     &mut self.requirements,
                     &mut self.requests,
                 )
-                .map_err(|e| lowering_error(self.root, e, self.options))?;
+                .map_err(|e| lowering_error(self.root, e))?;
             let newly_required = self.states.iter().any(|module| {
-                module.usage.is_none() && !self.requirements.dormant(module.identity)
+                !module.state.is_ready() && !self.requirements.dormant(module.identity)
             });
             if newly_required || self.requests.has_pending() {
                 if !processed {
                     return Err(lowering_error(
                         self.root,
                         MirLoweringError::MissingBinding("requested output module"),
-                        self.options,
                     ));
                 }
                 continue;
@@ -161,22 +156,17 @@ impl<'a> Scheduler<'a> {
     }
 
     fn process_pending(&mut self) -> Result<bool, SourceProgramError> {
-        let mut available = self.options.clone();
         let mut processed = false;
         for (index, module) in self.compilation.modules().iter().enumerate() {
             let identity = module.source().module_identity();
             let delta = self
                 .requests
                 .take_pending(identity)
-                .map_err(|error| lowering_error(identity, error, self.options))?;
+                .map_err(|error| lowering_error(identity, error))?;
             if index == self.states.len() {
-                let state = ModuleLowering::initialize(module, &self.inputs, &available)
-                    .map_err(|error| lowering_error(identity, error, self.options))?;
-                self.states.push(ScheduledModule {
-                    identity,
-                    state,
-                    usage: None,
-                });
+                let state = ModuleLowering::initialize(module, &self.inputs, self.options)
+                    .map_err(|error| lowering_error(identity, error))?;
+                self.states.push(ScheduledModule { identity, state });
             }
             if !delta.is_empty() {
                 self.requirements.activate(identity);
@@ -185,27 +175,13 @@ impl<'a> Scheduler<'a> {
             if self.requirements.dormant(identity) {
                 continue;
             }
-            let usage = match retained.usage {
-                Some(usage) if delta.is_empty() => {
-                    retained
-                        .state
-                        .check_budget(&available)
-                        .map_err(|error| lowering_error(identity, error, self.options))?;
-                    usage
-                }
-                _ => {
-                    let usage = retained
-                        .state
-                        .process(&delta, &self.inputs, &available)
-                        .map_err(|error| {
-                            lowering_error(retained.state.failure_module(), error, self.options)
-                        })?;
-                    retained.usage = Some(usage);
-                    processed = true;
-                    usage
-                }
-            };
-            debit(&mut available, usage, identity, self.options)?;
+            if !retained.state.is_ready() || !delta.is_empty() {
+                retained
+                    .state
+                    .process(&delta, &self.inputs, self.options)
+                    .map_err(|error| lowering_error(retained.state.failure_module(), error))?;
+                processed = true;
+            }
         }
         Ok(processed)
     }
@@ -213,12 +189,11 @@ impl<'a> Scheduler<'a> {
     fn apply(&mut self, batch: DemandRequests) -> Result<bool, SourceProgramError> {
         self.requests
             .apply(batch, &self.options.cancel)
-            .map_err(|error| lowering_error(self.root, error, self.options))
+            .map_err(|error| lowering_error(self.root, error))
     }
 
     /// Consume discovery state and move closed products into one candidate.
     pub fn finish(mut self) -> Result<FrozenProgram, SourceProgramError> {
-        let mut available = self.options.clone();
         let mut frozen = FrozenProgram {
             interface_views: self.discovery.views.closed,
             modules: Vec::new(),
@@ -228,9 +203,9 @@ impl<'a> Scheduler<'a> {
         };
         for (source, retained) in self.compilation.modules().iter().zip(self.states) {
             let identity = source.source().module_identity();
-            let Some(usage) = retained.usage else {
+            if !retained.state.is_ready() {
                 continue;
-            };
+            }
             let FinishedModule {
                 mut module,
                 boxing_proofs,
@@ -238,59 +213,22 @@ impl<'a> Scheduler<'a> {
                 source_bodies,
             } = retained
                 .state
-                .finish(&self.inputs, &available)
-                .map_err(|error| lowering_error(identity, error, self.options))?;
+                .finish(&self.inputs, self.options)
+                .map_err(|error| lowering_error(identity, error))?;
             self.requirements.attach(&mut module);
             frozen.modules.push(module);
             frozen.boxing_proofs.extend(boxing_proofs);
             frozen.classifications.extend(classifications);
             frozen.source_bodies.extend(source_bodies);
-            debit(&mut available, usage, identity, self.options)?;
         }
         Ok(frozen)
     }
 }
 
-fn debit(
-    available: &mut MirLoweringOptions,
-    usage: ModuleLoweringUsage,
-    owner: &ModuleIdentity,
-    options: &MirLoweringOptions,
-) -> Result<(), SourceProgramError> {
-    available.max_generic_instances = available
-        .max_generic_instances
-        .checked_sub(usage.generic_products)
-        .ok_or_else(|| limit_error(owner, "generic instances", options.max_generic_instances))?;
-    available.max_instructions = available
-        .max_instructions
-        .checked_sub(usage.instructions)
-        .ok_or_else(|| limit_error(owner, "generated instructions", options.max_instructions))?;
-    Ok(())
-}
-
-fn limit_error(owner: &ModuleIdentity, resource: &'static str, limit: usize) -> SourceProgramError {
-    SourceProgramError::Lowering {
-        module: Box::new(owner.clone()),
-        error: MirLoweringError::diagnostic(Diagnostic::error(
-            DiagnosticKind::CompileLimitExceeded { resource, limit },
-        )),
-    }
-}
-
 pub(super) fn lowering_error(
     owner: &ModuleIdentity,
-    mut error: MirLoweringError,
-    options: &MirLoweringOptions,
+    error: MirLoweringError,
 ) -> SourceProgramError {
-    if let MirLoweringError::Diagnostic(diagnostic) = &mut error
-        && let DiagnosticKind::CompileLimitExceeded { resource, limit } = &mut diagnostic.kind
-    {
-        match *resource {
-            "generic instances" => *limit = options.max_generic_instances,
-            "generated instructions" => *limit = options.max_instructions,
-            _ => {}
-        }
-    }
     SourceProgramError::Lowering {
         module: Box::new(owner.clone()),
         error,

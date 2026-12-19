@@ -12,3 +12,4 @@ serde.workspace = true
 smallvec = { workspace = true, features = ["serde"] }
 thiserror.workspace = true
 bincode.workspace = true
+indexmap = "2"

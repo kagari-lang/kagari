@@ -5,36 +5,41 @@ use kagari_exec::abi::representation::ValueType;
 use crate::{
     analysis::{BlockAnalysis, FunctionAnalysis, PointAnalysis, SafepointKind, SlotSet},
     function::MirFunction,
+    ids::BlockId,
     instruction::Instruction,
     verify::{
-        Context, MirVerificationError,
-        flow::{self, Initialization},
+        Context, MirVerificationError, MirVerificationErrorKind,
+        flow::{self, ControlFlow, Initialization, Matrix},
     },
 };
 
-const MAX_ANALYSIS_BYTES: usize = 64 * 1024 * 1024;
+const MAX_RETAINED_WORD_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ANALYSIS_WORK: usize = 100_000_000;
 
-/// One budget for the entire verification request, including all program modules
-/// and their forward and backward fixed points.
-/// Account for retained facts and scratch matrices before allocating them.
+/// Per-function bounds on iterative analysis work and dense snapshot payloads.
+/// Block matrices are bounded by their own dimensions and never retained.
 #[derive(Default)]
 pub(super) struct Budget {
-    bytes: usize,
+    dense_bytes: usize,
     work: usize,
 }
 
 impl Budget {
-    pub(super) fn scratch(
-        &self,
-        bytes: usize,
+    fn retain(
+        &mut self,
+        words: &[u64],
         context: Context<'_>,
-    ) -> Result<(), MirVerificationError> {
+    ) -> Result<Box<[u64]>, MirVerificationError> {
+        let bytes = self.dense_bytes.saturating_add(size_of_val(words));
         context.limit(
-            self.bytes.saturating_add(bytes),
-            MAX_ANALYSIS_BYTES,
-            "MIR analysis state bytes",
-        )
+            bytes,
+            MAX_RETAINED_WORD_BYTES,
+            "MIR retained analysis word bytes",
+        )?;
+        let mut retained = try_capacity(words.len(), context)?;
+        retained.extend_from_slice(words);
+        self.dense_bytes = bytes;
+        Ok(retained.into_boxed_slice())
     }
 
     pub(super) fn work(
@@ -48,52 +53,34 @@ impl Budget {
     }
 }
 
-pub(super) fn reserve(
-    function: &MirFunction,
+pub(super) fn try_capacity<T>(
+    len: usize,
     context: Context<'_>,
-    budget: &mut Budget,
-) -> Result<(), MirVerificationError> {
-    let words = (function.temps.len() + function.locals.len()).div_ceil(64);
-    let points = function.blocks.iter().fold(0usize, |count, block| {
-        count
-            .saturating_add(block.instructions.len())
-            .saturating_add(1)
-    });
-    // Reserve the dense worst case regardless of the observed population.
-    let point_bytes = mem::size_of::<PointAnalysis>().saturating_add(words.saturating_mul(24));
-    let block_bytes = mem::size_of::<BlockAnalysis>()
-        .saturating_add(words.saturating_mul(24))
-        .saturating_add(256); // queues, reachability, predecessor capacity and vector headers
-    budget.bytes = budget
-        .bytes
-        .saturating_add(mem::size_of::<FunctionAnalysis>().saturating_mul(2))
-        .saturating_add(points.saturating_mul(point_bytes))
-        .saturating_add(function.blocks.len().saturating_mul(block_bytes))
-        .saturating_add(words.saturating_mul(48)); // function-wide scratch bitsets
-    context.limit(budget.bytes, MAX_ANALYSIS_BYTES, "MIR analysis state bytes")
+) -> Result<Vec<T>, MirVerificationError> {
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(len)
+        .map_err(|_| context.error(MirVerificationErrorKind::Allocation))?;
+    Ok(result)
 }
 
 pub(super) fn build(
     function: &MirFunction,
-    initialized: Initialization,
     context: Context<'_>,
     budget: &mut Budget,
 ) -> Result<FunctionAnalysis, MirVerificationError> {
-    let mut blocks = debug_points(function, &initialized, context, budget)?;
-    let mut logical_offset = 0;
-    for (index, _) in function.emission_order() {
-        for point in &mut blocks[index].points {
-            budget.work(1, context)?;
-            point.logical_offset = logical_offset;
-            logical_offset += 1;
-        }
-    }
-    let entries = live_entries(function, &initialized, context, budget)?;
-    record_liveness(function, &mut blocks, &entries, context, budget)?;
+    let initialized = flow::initialize(function, context, budget)?;
+    let mut blocks = build_points(function, &initialized, context, budget)?;
+    let (control, mut entries) = initialized.finish();
+    // Forward initialization will not be read again. Reuse its allocation for
+    // the backward liveness fixed point, which has the same row dimensions.
+    entries.clear();
+    live_entries(function, control, &mut entries, context, budget)?;
+    record_liveness(function, &mut blocks, entries, context, budget)?;
     Ok(FunctionAnalysis { blocks })
 }
 
-fn debug_points(
+fn build_points(
     function: &MirFunction,
     initialized: &Initialization,
     context: Context<'_>,
@@ -101,25 +88,47 @@ fn debug_points(
 ) -> Result<Vec<BlockAnalysis>, MirVerificationError> {
     let words = (function.temps.len() + function.locals.len()).div_ceil(64);
     let empty = SlotSet::empty(function.temps.len(), function.locals.len());
-    let mut visible = vec![0; words];
-    let mut blocks = Vec::with_capacity(function.blocks.len());
+    let mut state = vec![0; words];
+    let has_debug_locals = !function.debug.locals.is_empty();
+    let debug_words = if has_debug_locals { words } else { 0 };
+    let mut params = vec![0; debug_words];
+    for param in &function.params {
+        flow::insert(&mut params, function.temps.len() + param.local.index());
+    }
+    let mut visible = vec![0; debug_words];
+    let mut blocks = try_capacity(function.blocks.len(), context)?;
+    let entry = function.entry.index();
+    let mut logical_offset = function.blocks[entry].instructions.len() + 1;
     for (index, block) in function.blocks.iter().enumerate() {
-        let mut state = initialized.entries[index].clone();
-        let mut points = Vec::with_capacity(block.instructions.len() + 1);
+        let context = Context {
+            block: Some(BlockId::new(index)),
+            ..context
+        };
+        let reachable = initialized.control.reachable[index];
+        if reachable {
+            budget.work(initialized.entry_work(function, index), context)?;
+            initialized.entry(function, index, &mut state);
+        }
+        let start = if index == entry {
+            0
+        } else {
+            let start = logical_offset;
+            logical_offset += block.instructions.len() + 1;
+            start
+        };
+        let mut points = try_capacity(block.instructions.len() + 1, context)?;
         for (offset, &scope) in block
             .instruction_scopes
             .iter()
             .chain(block.terminator_scope.iter())
             .enumerate()
         {
-            budget.work(words + 1, context)?;
+            context.check_cancel()?;
+            let instruction = block.instructions.get(offset);
             let mut debug_available = empty.clone();
-            if initialized.reachable[index] {
-                visible.fill(0);
-                budget.work(function.params.len(), context)?;
-                for param in &function.params {
-                    flow::insert(&mut visible, function.temps.len() + param.local.index());
-                }
+            if reachable && has_debug_locals {
+                budget.work(words + 1, context)?;
+                visible.copy_from_slice(&params);
                 let mut cursor = Some(scope);
                 while let Some(index) = cursor {
                     budget.work(1, context)?;
@@ -132,56 +141,61 @@ fn debug_points(
                     }
                     cursor = scope.parent;
                 }
-                debug_available.save(&visible);
+                debug_available.save(&visible, |words| budget.retain(words, context))?;
             }
-            let safepoint =
-                block
-                    .instructions
-                    .get(offset)
-                    .map_or(SafepointKind::ControlFlow, |instruction| {
-                        let effects = instruction.effects();
-                        if effects.calls || effects.allocates || effects.touches_runtime {
-                            SafepointKind::Runtime
-                        } else {
-                            SafepointKind::Poll
-                        }
-                    });
+            if reachable {
+                if let Some(instruction) = instruction {
+                    let context = Context {
+                        instruction: Some(offset),
+                        span: Some(block.instruction_spans[offset]),
+                        ..context
+                    };
+                    flow::verify_instruction(function, instruction, &mut state, context)?;
+                } else {
+                    flow::verify_terminator(block, &state, context)?;
+                }
+            }
+            let safepoint = instruction.map_or(SafepointKind::ControlFlow, |instruction| {
+                let effects = instruction.effects();
+                if effects.calls || effects.allocates || effects.touches_runtime {
+                    SafepointKind::Runtime
+                } else {
+                    SafepointKind::Poll
+                }
+            });
             points.push(PointAnalysis {
-                logical_offset: 0,
-
+                logical_offset: start + offset,
                 live: empty.clone(),
                 roots: empty.clone(),
                 debug_available,
                 safepoint,
                 tuple_field: None,
             });
-            if let Some(instruction) = block.instructions.get(offset) {
-                flow::define(function, instruction, &mut state);
-            }
         }
-        blocks.push(BlockAnalysis {
-            reachable: initialized.reachable[index],
-            points,
-        });
+        blocks.push(BlockAnalysis { reachable, points });
     }
     Ok(blocks)
 }
 
 fn live_entries(
     function: &MirFunction,
-    initialized: &Initialization,
+    control: ControlFlow,
+    entries: &mut Matrix,
     context: Context<'_>,
     budget: &mut Budget,
-) -> Result<Vec<Vec<u64>>, MirVerificationError> {
+) -> Result<(), MirVerificationError> {
     let words = (function.temps.len() + function.locals.len()).div_ceil(64);
-    let mut entries = vec![vec![0; words]; function.blocks.len()];
-    let mut queue: VecDeque<_> = (0..function.blocks.len())
-        .filter(|&index| initialized.reachable[index])
+    let mut state = vec![0; words];
+    let mut queue: VecDeque<_> = control
+        .order
+        .into_iter()
+        .rev()
+        .map(|id| id.index())
         .collect();
-    let mut queued = initialized.reachable.clone();
+    let mut queued = control.reachable;
     while let Some(index) = queue.pop_front() {
         queued[index] = false;
-        let mut state = live_at_terminator(function, index, &entries, context, budget)?;
+        live_at_terminator(function, index, entries, &mut state, context, budget)?;
         for instruction in function.blocks[index].instructions.iter().rev() {
             transfer(function, instruction, &mut state, context, budget)?;
         }
@@ -191,28 +205,30 @@ fn live_entries(
         for parameter in parameters {
             remove(&mut state, parameter.temp.index());
         }
-        if state != entries[index] {
-            entries[index] = state;
-            for &predecessor in &initialized.predecessors[index] {
+        budget.work(words, context)?;
+        if entries.update(index, &state) {
+            for &predecessor in &control.predecessors[index] {
+                budget.work(1, context)?;
                 if !mem::replace(&mut queued[predecessor], true) {
                     queue.push_back(predecessor);
                 }
             }
         }
     }
-    Ok(entries)
+    Ok(())
 }
 
 fn record_liveness(
     function: &MirFunction,
     blocks: &mut [BlockAnalysis],
-    entries: &[Vec<u64>],
+    entries: Matrix,
     context: Context<'_>,
     budget: &mut Budget,
 ) -> Result<(), MirVerificationError> {
     let words = (function.temps.len() + function.locals.len()).div_ceil(64);
     let mut heap = vec![0; words];
     let mut roots = vec![0; words];
+    let mut state = vec![0; words];
     for (index, temp) in function.temps.iter().enumerate() {
         if temp.ty == ValueType::HeapObject {
             flow::insert(&mut heap, index);
@@ -223,17 +239,20 @@ fn record_liveness(
             flow::insert(&mut heap, function.temps.len() + index);
         }
     }
+    let heap = heap.iter().any(|&word| word != 0).then_some(&heap[..]);
     for (index, block) in blocks.iter_mut().enumerate() {
         if !block.reachable {
             continue;
         }
-        let mut state = live_at_terminator(function, index, entries, context, budget)?;
+        live_at_terminator(function, index, &entries, &mut state, context, budget)?;
         save(
             block.points.last_mut().expect("terminator"),
             &state,
-            &heap,
+            heap,
             &mut roots,
-        );
+            context,
+            budget,
+        )?;
         for (instruction, point) in function.blocks[index]
             .instructions
             .iter()
@@ -241,7 +260,7 @@ fn record_liveness(
             .rev()
         {
             transfer(function, instruction, &mut state, context, budget)?;
-            save(point, &state, &heap, &mut roots);
+            save(point, &state, heap, &mut roots, context, budget)?;
         }
     }
     Ok(())
@@ -250,35 +269,36 @@ fn record_liveness(
 fn live_at_terminator(
     function: &MirFunction,
     index: usize,
-    entries: &[Vec<u64>],
+    entries: &Matrix,
+    state: &mut [u64],
     context: Context<'_>,
     budget: &mut Budget,
-) -> Result<Vec<u64>, MirVerificationError> {
+) -> Result<(), MirVerificationError> {
     // Only executable uses propagate backwards. Compact derives any additional
     // watch retention independently from the ranges it actually emits.
-    let mut state = vec![0; entries[index].len()];
+    budget.work(state.len() + 1, context)?;
+    state.fill(0);
     let source = &function.blocks[index];
     let terminator = source.terminator.as_ref().expect("verified terminator");
-    budget.work(state.len().saturating_mul(3).saturating_add(1), context)?;
     for (successor, arguments) in terminator
         .successors()
         .into_iter()
         .zip(&source.edge_arguments)
     {
-        for (word, &incoming) in state.iter_mut().zip(&entries[successor.index()]) {
+        budget.work(state.len() + arguments.len(), context)?;
+        for (word, &incoming) in state.iter_mut().zip(entries.row(successor.index())) {
             *word |= incoming;
         }
         // Passing an argument uses it at the end of this block, even if its
         // parameter is unused or another edge goes to the same target.
-        budget.work(arguments.len(), context)?;
         for argument in arguments {
-            flow::insert(&mut state, argument.temp.index());
+            flow::insert(state, argument.temp.index());
         }
     }
     if let Some(value) = terminator.input() {
-        flow::insert(&mut state, value.temp.index());
+        flow::insert(state, value.temp.index());
     }
-    Ok(state)
+    Ok(())
 }
 
 fn transfer(
@@ -289,10 +309,7 @@ fn transfer(
     budget: &mut Budget,
 ) -> Result<(), MirVerificationError> {
     let inputs = instruction.inputs();
-    budget.work(
-        state.len().saturating_add(inputs.len()).saturating_add(1),
-        context,
-    )?;
+    budget.work(inputs.len() + 1, context)?;
     if let Some(output) = instruction.output() {
         remove(state, output.temp.index());
     }
@@ -313,12 +330,28 @@ fn remove(state: &mut [u64], index: usize) {
     state[index / 64] &= !(1 << (index % 64));
 }
 
-fn save(point: &mut PointAnalysis, state: &[u64], heap: &[u64], roots: &mut [u64]) {
-    point.live.save(state);
-    for ((root, &live), &heap) in roots.iter_mut().zip(state).zip(heap) {
-        *root = live & heap;
+fn save(
+    point: &mut PointAnalysis,
+    state: &[u64],
+    heap: Option<&[u64]>,
+    roots: &mut [u64],
+    context: Context<'_>,
+    budget: &mut Budget,
+) -> Result<(), MirVerificationError> {
+    budget.work(state.len(), context)?;
+    point
+        .live
+        .save(state, |words| budget.retain(words, context))?;
+    if let Some(heap) = heap {
+        budget.work(state.len() * 2, context)?;
+        for ((root, &live), &heap) in roots.iter_mut().zip(state).zip(heap) {
+            *root = live & heap;
+        }
+        point
+            .roots
+            .save(roots, |words| budget.retain(words, context))?;
     }
-    point.roots.save(roots);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -332,13 +365,24 @@ mod tests {
 
     #[test]
     fn snapshots_keep_temp_and_local_ids_distinct_across_word_boundaries() {
+        let cancel = CancellationToken::default();
+        let context = Context {
+            function: None,
+            block: None,
+            instruction: None,
+            span: None,
+            cancel: &cancel,
+        };
+        let mut budget = Budget::default();
         let mut slots = SlotSet::empty(65, 64);
         for (words, expected_temps, expected_locals) in [
             ([0, 1, 1], &[64][..], &[63][..]),
             ([3, 7, 1], &[0, 1, 64][..], &[0, 1, 63][..]),
             ([0, 0, 0], &[][..], &[][..]),
         ] {
-            slots.save(&words);
+            slots
+                .save(&words, |words| budget.retain(words, context))
+                .unwrap();
             assert_eq!(
                 slots.temps().map(TempId::index).collect::<Vec<_>>(),
                 expected_temps
@@ -361,9 +405,12 @@ mod tests {
         let mut wide = SlotSet::empty(65535, 2);
         let mut words = vec![0; 1025];
         words[1024] = 1;
-        wide.save(&words);
+        wide.save(&words, |words| budget.retain(words, context))
+            .unwrap();
         assert_eq!(wide.temps().next(), None);
         assert_eq!(wide.locals().collect::<Vec<_>>(), [LocalId::new(1)]);
+        // Only the second three-word snapshot requires storage beyond the inline set.
+        assert_eq!(budget.dense_bytes, 3 * size_of::<u64>());
     }
 
     #[test]

@@ -2,9 +2,8 @@
 use super::{Analysis, Budget, Polls, Values, check, check_cancel, invalid, origin};
 use crate::{compact::guards::Guards, diagnostic::BackendCompileError};
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::{
-    decode_limits::MAX_INSTRUCTIONS,
-    jit::{BlockParams, Home, JitBody, JitInstruction as Op, NativeEffect, ScalarTerminator},
+use kagari_exec::jit::{
+    BlockParams, Home, JitBody, JitInstruction as Op, JitTrap, NativeEffect, ScalarTerminator,
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -239,6 +238,7 @@ impl Analysis {
         {
             check::verify(body, input, index, &dominance, &values, budget, cancel)?;
         }
+        polls.validate(&body.ssa.working, cancel)?;
         let mut facts = Self {
             dominance,
             polls,
@@ -306,7 +306,7 @@ impl Analysis {
 
     pub(super) fn needs_frame(&self, body: &JitBody, index: usize, op: &Op) -> bool {
         self.guards.effect(op) == NativeEffect::Runtime
-            && origin(op).is_some_and(|key| key >= MAX_INSTRUCTIONS)
+            && origin(op).is_some_and(|key| key >= JitTrap::PC_LIMIT)
             && !matches!(op, Op::Direct(s) if s.target == index && !body.banked()
                 && body.ssa.working.scope(s.pc).is_some_and(|scope| scope.target == index))
     }

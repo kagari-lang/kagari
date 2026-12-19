@@ -3,8 +3,9 @@
 use crate::bytecode::symbols::Symbols;
 use crate::source::{
     admission::CheckedCompilation,
-    lower::{LoweringRequests, MirLoweringError},
+    lower::{LoweringRequests, MirLoweringError, recursion::ForeignCallOrigin},
 };
+use indexmap::IndexSet;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
@@ -20,10 +21,7 @@ use kagari_exec::{
 };
 
 use kagari_types::ty::{Ty, TyKind};
-use std::{
-    collections::{HashMap, HashSet},
-    mem,
-};
+use std::{collections::HashMap, mem};
 
 /// Ask the current source environment for concrete products. The installer
 /// supplies only published keys, never headers, witnesses or old selection
@@ -100,11 +98,12 @@ pub(super) struct RequestQueue {
 
 #[derive(Default)]
 struct ModuleRequests {
-    requests: DemandRequests,
-    boxes: Vec<InterfaceTableApplication>,
-    seen_boxes: HashSet<InterfaceTableApplication>,
-    delivered_boxes: usize,
-    native_witnesses: HashSet<NativeWitness>,
+    functions: IndexSet<ConcreteFunctionIdentity>,
+    function_origins: HashMap<usize, ForeignCallOrigin>,
+    native_witnesses: IndexSet<NativeWitness>,
+    constructions: IndexSet<InterfaceTableApplication>,
+    layouts: IndexSet<Ty>,
+    boxes: IndexSet<InterfaceTableApplication>,
     delivered: RequestCursor,
     imports: Vec<ConcreteFunctionIdentity>,
     dispatch: Vec<Dispatch>,
@@ -116,23 +115,26 @@ struct RequestCursor {
     native_witnesses: usize,
     constructions: usize,
     layouts: usize,
+    boxes: usize,
 }
 
 impl RequestCursor {
-    fn at(requests: &DemandRequests) -> Self {
+    fn at(requests: &ModuleRequests) -> Self {
         Self {
             functions: requests.functions.len(),
             native_witnesses: requests.native_witnesses.len(),
             constructions: requests.constructions.len(),
             layouts: requests.layouts.len(),
+            boxes: requests.boxes.len(),
         }
     }
 
-    fn has_pending(&self, requests: &DemandRequests) -> bool {
+    fn has_pending(&self, requests: &ModuleRequests) -> bool {
         self.functions < requests.functions.len()
             || self.native_witnesses < requests.native_witnesses.len()
             || self.constructions < requests.constructions.len()
             || self.layouts < requests.layouts.len()
+            || self.boxes < requests.boxes.len()
     }
 }
 
@@ -176,19 +178,33 @@ impl RequestQueue {
         owner: &ModuleIdentity,
     ) -> Result<LoweringRequests, MirLoweringError> {
         let module = self.module_mut(owner)?;
-        let requests = &module.requests;
-        let cursor = &mut module.delivered;
+        let cursor = &module.delivered;
         let delta = DemandRequests {
-            functions: requests.functions[cursor.functions..].to_vec(),
-            native_witnesses: requests.native_witnesses[cursor.native_witnesses..].to_vec(),
-            constructions: requests.constructions[cursor.constructions..].to_vec(),
-            layouts: requests.layouts[cursor.layouts..].to_vec(),
+            functions: module.functions.as_slice()[cursor.functions..]
+                .iter()
+                .cloned()
+                .collect(),
+            native_witnesses: module.native_witnesses.as_slice()[cursor.native_witnesses..]
+                .iter()
+                .cloned()
+                .collect(),
+            constructions: module.constructions.as_slice()[cursor.constructions..]
+                .iter()
+                .cloned()
+                .collect(),
+            layouts: module.layouts.as_slice()[cursor.layouts..]
+                .iter()
+                .cloned()
+                .collect(),
         };
-        *cursor = RequestCursor::at(requests);
-        let boxes = module.boxes[module.delivered_boxes..].to_vec();
-        module.delivered_boxes = module.boxes.len();
+        let boxes = module.boxes.as_slice()[cursor.boxes..]
+            .iter()
+            .cloned()
+            .collect();
+        module.delivered = RequestCursor::at(module);
         Ok(LoweringRequests {
             products: delta,
+            function_origins: mem::take(&mut module.function_origins),
             imports: mem::take(&mut module.imports),
             dispatch: mem::take(&mut module.dispatch),
             boxes,
@@ -199,8 +215,7 @@ impl RequestQueue {
         self.modules.values().any(|module| {
             !module.imports.is_empty()
                 || !module.dispatch.is_empty()
-                || module.delivered.has_pending(&module.requests)
-                || module.delivered_boxes < module.boxes.len()
+                || module.delivered.has_pending(module)
         })
     }
 
@@ -213,40 +228,50 @@ impl RequestQueue {
             .ok_or(MirLoweringError::MissingBinding("requested output module"))
     }
 
-    fn declaration_requests(
-        &mut self,
-        id: &DefinitionId,
-    ) -> Result<&mut DemandRequests, MirLoweringError> {
-        let owner = id.module();
-        Ok(&mut self.module_mut(owner)?.requests)
-    }
-
     pub fn function(
         &mut self,
         instance: ConcreteFunctionIdentity,
     ) -> Result<bool, MirLoweringError> {
-        let requests = &mut self.module_mut(instance.module())?.requests;
-        Ok(insert(&mut requests.functions, instance))
+        self.function_from(instance, None)
+    }
+
+    pub fn function_from(
+        &mut self,
+        instance: ConcreteFunctionIdentity,
+        origin: Option<ForeignCallOrigin>,
+    ) -> Result<bool, MirLoweringError> {
+        let module = self.module_mut(instance.module())?;
+        let (index, inserted) = module.functions.insert_full(instance);
+        if inserted && let Some(origin) = origin {
+            module
+                .function_origins
+                .try_reserve(1)
+                .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+            module
+                .function_origins
+                .insert(index - module.delivered.functions, origin);
+        }
+        Ok(inserted)
     }
 
     pub fn construction(
         &mut self,
         instance: InterfaceTableApplication,
     ) -> Result<bool, MirLoweringError> {
-        let requests = &mut self.module_mut(instance.key.module())?.requests;
-        Ok(insert(&mut requests.constructions, instance))
+        Ok(self
+            .module_mut(instance.key.module())?
+            .constructions
+            .insert(instance))
     }
 
     pub fn boxing(
         &mut self,
         instance: InterfaceTableApplication,
     ) -> Result<bool, MirLoweringError> {
-        let module = self.module_mut(instance.key.module())?;
-        if !module.seen_boxes.insert(instance.clone()) {
-            return Ok(false);
-        }
-        module.boxes.push(instance);
-        Ok(true)
+        Ok(self
+            .module_mut(instance.key.module())?
+            .boxes
+            .insert(instance))
     }
 
     pub fn layout(&mut self, ty: Ty) -> Result<bool, MirLoweringError> {
@@ -255,8 +280,10 @@ impl RequestQueue {
                 "retained aggregate layout",
             ));
         };
-        let requests = self.declaration_requests(&nominal.declaration)?;
-        Ok(insert(&mut requests.layouts, ty))
+        Ok(self
+            .module_mut(nominal.declaration.module())?
+            .layouts
+            .insert(ty))
     }
 
     pub fn apply(
@@ -272,10 +299,7 @@ impl RequestQueue {
         for witness in batch.native_witnesses {
             check_cancel(cancel)?;
             let module = self.module_mut(&witness.importer)?;
-            if module.native_witnesses.insert(witness.clone()) {
-                module.requests.native_witnesses.push(witness);
-                changed = true;
-            }
+            changed |= module.native_witnesses.insert(witness);
         }
         for instance in batch.constructions {
             check_cancel(cancel)?;
@@ -292,12 +316,3 @@ impl RequestQueue {
 
 #[cfg(test)]
 mod tests;
-
-fn insert<T: PartialEq>(values: &mut Vec<T>, value: T) -> bool {
-    if values.contains(&value) {
-        false
-    } else {
-        values.push(value);
-        true
-    }
-}

@@ -35,11 +35,26 @@ enum DefinitionNode {
         parent: DefinitionId,
         module: ModuleIdentity,
         kind: DefinitionKind,
-        name: Box<str>,
+        name: Arc<str>,
         occurrence: u32,
         depth: u8,
         hash: u64,
     },
+}
+
+#[derive(Clone)]
+pub(super) struct DefinitionName {
+    text: Arc<str>,
+    hash: u64,
+}
+
+impl DefinitionName {
+    pub(super) fn new(name: &str) -> Self {
+        Self {
+            text: Arc::from(name),
+            hash: hash_state().hash_one(name),
+        }
+    }
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -80,17 +95,27 @@ impl DefinitionId {
         name: &str,
         occurrence: u32,
     ) -> Result<Self, DefinitionIdError> {
+        self.child_with_name(kind, || DefinitionName::new(name), occurrence)
+    }
+
+    pub(super) fn child_with_name(
+        &self,
+        kind: DefinitionKind,
+        name: impl FnOnce() -> DefinitionName,
+        occurrence: u32,
+    ) -> Result<Self, DefinitionIdError> {
         let depth = self.depth() + 1;
         if depth > MAX_IDENTITY_PATH_SEGMENTS {
             return Err(DefinitionIdError::PathLimit);
         }
         let depth = u8::try_from(depth).map_err(|_| DefinitionIdError::PathLimit)?;
-        let hash = hash_state().hash_one((self.cached_hash(), kind, name, occurrence));
+        let name = name();
+        let hash = hash_state().hash_one((self.cached_hash(), kind, name.hash, occurrence));
         Ok(Self(Arc::new(DefinitionNode::Child {
             parent: self.clone(),
             module: self.module().clone(),
             kind,
-            name: name.into(),
+            name: name.text,
             occurrence,
             depth,
             hash,
@@ -208,10 +233,33 @@ impl DefinitionId {
                 .expect("deeper declaration has a parent")
                 .compare_segments(other)
                 .then(Ordering::Greater),
-            Ordering::Equal => match (self.parent(), other.parent()) {
-                (Some(left), Some(right)) => left
-                    .compare_segments(right)
-                    .then_with(|| self.last_segment().cmp(&other.last_segment())),
+            Ordering::Equal => match (&*self.0, &*other.0) {
+                (
+                    DefinitionNode::Child {
+                        parent: left_parent,
+                        kind: left_kind,
+                        name: left_name,
+                        occurrence: left_occurrence,
+                        ..
+                    },
+                    DefinitionNode::Child {
+                        parent: right_parent,
+                        kind: right_kind,
+                        name: right_name,
+                        occurrence: right_occurrence,
+                        ..
+                    },
+                ) => left_parent
+                    .compare_segments(right_parent)
+                    .then_with(|| left_kind.cmp(right_kind))
+                    .then_with(|| {
+                        if Arc::ptr_eq(left_name, right_name) {
+                            Ordering::Equal
+                        } else {
+                            left_name.cmp(right_name)
+                        }
+                    })
+                    .then_with(|| left_occurrence.cmp(right_occurrence)),
                 _ => Ordering::Equal,
             },
         }

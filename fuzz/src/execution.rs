@@ -19,7 +19,7 @@ use crate::compact;
 
 pub const TIMEOUT_MS: u64 = 500;
 const LIMITS: RuntimeLimits = RuntimeLimits {
-    bytes: 512 * 1024,
+    max_stack_bytes: 512 * 1024,
     max_heap_bytes: 8 * 1024 * 1024,
 };
 

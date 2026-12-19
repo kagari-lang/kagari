@@ -115,7 +115,7 @@ fn run(module: MirModule, sweep: bool) -> VerifiedMirModule {
     if !sweep {
         return verified;
     }
-    let removals = dead::find(&verified, &mut work).unwrap();
+    let removals = dead::find(&verified.functions, &mut work).unwrap();
     let mut raw = verified.into_unverified();
     compaction::apply(&mut raw.functions, &removals, &mut work).unwrap();
     verify_mir(raw, &cancel).unwrap()

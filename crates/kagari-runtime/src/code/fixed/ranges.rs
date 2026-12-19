@@ -13,7 +13,6 @@ use kagari_exec::{
     exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout},
-    updates::limits::Budget,
 };
 use kagari_types::{
     language::binding::{bound_declaration, option},
@@ -31,7 +30,7 @@ pub(in crate::code) fn admit(
     let Some(official) = official else {
         return Ok(HashMap::new());
     };
-    // Missing exact code or an exhausted comparison budget disables this optimization.
+    // Missing exact code disables this optimization.
     // Cancellation alone must abort publication.
     let result = compare(product, official, cancel);
     poll(cancel)?;
@@ -63,7 +62,6 @@ fn compare(
         cancel,
     };
     let candidate = Index { product, cancel };
-    let mut budget = Budget::new(Default::default(), cancel).ok()?;
     let methods = candidate.methods()?;
     let mut admitted = HashMap::new();
     for (identity, (official_open, official_pull)) in reference.roots()? {
@@ -75,7 +73,7 @@ fn compare(
                 &reference,
                 &candidate,
                 [(official_open, open), (official_pull, pull)],
-                &mut budget,
+                cancel,
             )
             .is_some()
         {
@@ -242,7 +240,7 @@ fn same_chain(
     reference: &Index<'_>,
     candidate: &Index<'_>,
     roots: [(FunctionRef, FunctionRef); 2],
-    budget: &mut Budget<'_>,
+    cancel: &CancellationToken,
 ) -> Option<()> {
     let mut pending = roots.to_vec();
     let mut seen = HashMap::new();
@@ -257,8 +255,8 @@ fn same_chain(
             continue;
         }
         if reference.product.function(left)?.identity != candidate.product.function(right)?.identity
-            || code::body(reference.product, left, budget).ok()?
-                != code::body(candidate.product, right, budget).ok()?
+            || code::body(reference.product, left, cancel).ok()?
+                != code::body(candidate.product, right, cancel).ok()?
         {
             return None;
         }
