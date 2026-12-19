@@ -60,12 +60,10 @@ pub fn check_module(lowered: &LoweredModule, names: &ResolvedNames) -> AnalysisR
     .unwrap();
     let mut signatures =
         check_signatures(lowered, &declarations, None, &Default::default()).unwrap();
-    let mut budget = names.catalog.remaining_declarations();
     definition_registration::implementation_members(
         lowered,
         &mut declarations,
         signatures.facts(),
-        &mut budget,
         &Default::default(),
     )
     .unwrap();

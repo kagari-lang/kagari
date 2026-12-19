@@ -261,8 +261,8 @@ fn platform_checks_never_cover_a_changed_realization_under_the_same_contract() {
     let supplier = || Catalog::new(&[("core", &image)]);
     let warm = supplier();
     let encode = |graph: &CompactProgram| {
-        let files = archive::encode(graph, Delivery::Package, &warm, 0, &cancel).unwrap();
-        framing::encode(&files[0].bytes, None, &cancel).unwrap()
+        let mut files = archive::encode(graph, Delivery::Package, &warm, &cancel).unwrap();
+        framing::encode(files.remove(0).bytes, None, &cancel).unwrap()
     };
     let original = encode(&program);
     CompactArtifact::load(&original, &[], &warm, &cancel).unwrap();
@@ -310,7 +310,7 @@ fn canonicality_does_not_depend_on_the_compressors_match_choices() {
     payload[manifest_length..start].copy_from_slice(&((literal.len() + 14) as u32).to_le_bytes());
     payload[start + 10..start + 14].copy_from_slice(&(literal.len() as u32).to_le_bytes());
     payload.splice(start + 14..start + size, literal);
-    let bytes = framing::encode(&payload, None, &cancel).unwrap();
+    let bytes = framing::encode(payload, None, &cancel).unwrap();
     let loaded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
     assert_eq!(
         loaded.executable_fingerprint(),
@@ -421,7 +421,7 @@ fn wrong_source_digest_or_extent_discards_only_the_attachment() {
     truncated.documents[0].text.pop();
     for candidate in [rewritten, truncated] {
         let expected = SourcePackageError::InvalidDocument;
-        let bytes = framing::encode(executable, Some(&candidate), &cancel).unwrap();
+        let bytes = framing::encode(executable.to_vec(), Some(&candidate), &cancel).unwrap();
         assert!(
             matches!(export(program.clone(), &cancel).with_source_package(candidate, &cancel),
             Err(CompactArtifactError::Source(error)) if error == expected)
@@ -504,8 +504,8 @@ fn load_keeps_wire_bounds_and_independent_verification() {
     outside[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(matches!(
         CompactArtifact::from_bytes(&outside, &cancel),
-        Err(CompactArtifactError::Codec(CompactCodecError::Limit(
-            "artifact bytes"
+        Err(CompactArtifactError::Codec(CompactCodecError::Invalid(
+            "truncated source section"
         )))
     ));
     let mut trailing = bytes;
@@ -535,7 +535,7 @@ fn load_keeps_wire_bounds_and_independent_verification() {
         .as_words()[0];
     let raw = encode_unverified(&program, &cancel).unwrap();
     let executable = framing::decode(&raw).unwrap().0;
-    let invalid = framing::encode(executable, Some(&package), &cancel).unwrap();
+    let invalid = framing::encode(executable.to_vec(), Some(&package), &cancel).unwrap();
     assert!(matches!(
         CompactArtifact::from_bytes(&invalid, &cancel),
         Err(CompactArtifactError::Verification(

@@ -2,18 +2,18 @@
 
 use super::{
     check, check_modules,
-    graph::{Graph, Work, valid_access},
+    graph::{Graph, valid_access},
     target,
 };
 use crate::{
     program::{
         CompactModule, CompactTarget,
-        contract::{BodyRole, Layout, Native, ServiceRole, Shape, nominal},
+        contract::{BodyRole, Layout, Native, ServiceRole, Shape},
     },
     verify::{Rule, VerifyError},
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
-use kagari_exec::{decode_limits::MAX_TABLE_RECORDS, native_import::foundation::FoundationNative};
+use kagari_exec::native_import::foundation::FoundationNative;
 use kagari_types::{
     language::binding,
     range::RangeKind,
@@ -40,9 +40,8 @@ pub(super) fn verify(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<()
         }
         Ok(())
     })?;
-    let mut work = Work::new(cancel);
     check_modules(graph.program, cancel, |owner, module| {
-        operands(graph, module, &mut work)?;
+        operands(module, cancel)?;
         for layout in &module.layouts {
             check(cancel)?;
             definition(graph, owner, layout, cancel)?;
@@ -77,10 +76,10 @@ pub(super) fn verify(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<()
                 "imported static contract",
             )?;
             if let Some(allowed) = &slot.permitted {
-                work.charge(allowed.len())?;
                 let mut permitted = HashSet::new();
                 let mut local = false;
                 for &body in allowed {
+                    check(cancel)?;
                     let target = graph
                         .program
                         .functions
@@ -153,11 +152,7 @@ pub(super) fn verify(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<()
     })
 }
 
-fn operands(
-    graph: &Graph<'_>,
-    module: &CompactModule,
-    work: &mut Work<'_>,
-) -> Result<(), VerifyError> {
+fn operands(module: &CompactModule, cancel: &CancellationToken) -> Result<(), VerifyError> {
     if [
         module.structures.len(),
         module.enumerations.len(),
@@ -168,30 +163,25 @@ fn operands(
     ]
     .into_iter()
     .any(|n| n > u16::MAX as usize)
-        || module.constants.len() > MAX_TABLE_RECORDS
     {
         return Err(VerifyError::Limit("module operand tables"));
     }
     for constant in &module.constants {
-        work.charge(1)?;
+        check(cancel)?;
         Rule::Type.require(constant.is_canonical(), "constant payload")?;
     }
     let mut seen = HashSet::new();
-    for item in &module.structures {
-        work.charge(1 + item.fields.len())?;
-        let ty = Ty::structure(nominal(&item.declaration, &item.arguments));
+    for ty in &module.structures {
+        check(cancel)?;
         Rule::Link.require(
-            matches!(graph.layouts.get(&ty).map(|def| &def.shape), Some(Shape::Structure(layout)) if layout == item)
-                && seen.insert(ty),
+            matches!(ty.kind(), TyKind::Struct(_)) && seen.insert(ty),
             "duplicate or inconsistent struct operand",
         )?;
     }
-    for item in &module.enumerations {
-        work.charge(1 + item.variants.len())?;
-        let ty = item.application();
+    for ty in &module.enumerations {
+        check(cancel)?;
         Rule::Link.require(
-            matches!(graph.layouts.get(&ty).map(|def| &def.shape), Some(Shape::Enumeration {layout, ..}) if layout == item)
-                && seen.insert(ty),
+            matches!(ty.kind(), TyKind::Enum(_)) && seen.insert(ty),
             "duplicate or inconsistent enum operand",
         )?;
     }
@@ -292,10 +282,9 @@ fn range_bound(
             && bound.single_argument() == Some(item),
         invalid,
     )?;
-    let Some(Shape::Enumeration { layout, .. }) = graph
-        .layouts
-        .get(&native.signature.result)
-        .map(|layout| &layout.shape)
+    let Some(layout) = graph
+        .layout(&native.signature.result)
+        .and_then(Layout::enumeration)
     else {
         return Err(Rule::Link.invalid(invalid));
     };

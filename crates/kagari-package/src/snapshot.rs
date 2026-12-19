@@ -148,7 +148,7 @@ impl ProgramInputs {
 
 impl ResolvedGraph {
     /// Captures only this root's closure; unrelated members' source bodies are not read.
-    /// Module and total-byte budgets apply across the complete Program, not per package.
+    /// Each physical document is read under the same selected byte limit.
     pub fn capture(
         &self,
         input: &impl SourceInput,
@@ -176,37 +176,21 @@ impl ResolvedGraph {
         let mut hash = Hasher::new_derive_key("kagari program source input v1");
         root.hash_into(&mut hash);
         let mut physical = BTreeMap::new();
-        let mut remaining = limits;
         for selection in closure {
             cancel.check()?;
             let package = &self.packages[&selection];
             let (discovery, directory, local) = match &package.source {
                 PackageSource::Local { directory } => (
-                    ModuleDiscovery::load(input, &package.manifest.root, remaining, cancel)?,
+                    ModuleDiscovery::load(input, &package.manifest.root, limits, cancel)?,
                     directory.as_str(),
                     true,
                 ),
                 PackageSource::Host(host) => (
-                    ModuleDiscovery::load(
-                        &host.sources,
-                        &package.manifest.root,
-                        remaining,
-                        cancel,
-                    )?,
+                    ModuleDiscovery::load(&host.sources, &package.manifest.root, limits, cancel)?,
                     "",
                     false,
                 ),
             };
-            remaining.max_modules = remaining
-                .max_modules
-                .saturating_sub(discovery.logical_module_count());
-            remaining.max_total_bytes = remaining.max_total_bytes.saturating_sub(
-                discovery
-                    .files()
-                    .values()
-                    .map(|source| source.text.len())
-                    .sum::<usize>(),
-            );
             let tree = discovery.clone().into_complete();
             discoveries.insert(selection.clone(), discovery);
             let Ok(tree) = tree else {

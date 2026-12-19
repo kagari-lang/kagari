@@ -15,7 +15,7 @@ use kagari_bytecode::{
     wire,
     word::{DecodedInstruction, Opcode, Operands, ResultSlot},
 };
-use kagari_exec::{ids::FunctionRef, updates::limits::Budget};
+use kagari_exec::ids::FunctionRef;
 use kagari_mir::passes::OptLevel;
 use kagari_runtime::compact::Engine;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -154,8 +154,7 @@ fn release_keeps_the_historical_construction_demand_without_a_construction_instr
             .any(|item| matches!(item, Demand::Dispatch(_)))
     );
     let implicit = VerifiedCompactProgram::new(product.clone(), &cancel).unwrap();
-    let mut budget = Budget::new(Default::default(), &cancel).unwrap();
-    let history = Demands::capture(&implicit, &mut budget).unwrap().unwrap();
+    let history = Demands::capture(&implicit, &cancel).unwrap().unwrap();
     let table = product.dispatch(row).unwrap();
     assert!(history.dispatch.iter().any(|(owner, item)| owner == table.0
         && item.receiver == table.1.receiver

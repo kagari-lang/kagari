@@ -1,5 +1,5 @@
 use super::{
-    Budget, ParkLiveness, VerifyError, charge,
+    Budget, ParkLiveness, VerifyError, allocate, charge,
     flow::{Cfg, Step},
     origins::Watches,
 };
@@ -7,15 +7,9 @@ use std::{collections::VecDeque, mem::size_of, ops::Range};
 
 const MAX_LIVE_STATE_BYTES: usize = 32 * 1024 * 1024;
 
-// Preserve the admission charge for a site and its two mask descriptors
-// when sharing their allocation. Mask contents are charged separately.
-const SITE_BYTES: usize = 5 * size_of::<usize>();
-const _: () = assert!(size_of::<ParkLiveness>() <= SITE_BYTES);
-
 #[derive(Default)]
 struct Block {
     predecessors: Vec<usize>,
-    // Program demand followed by Watch demand (the latter only if watches exist).
     live_out: Box<[u64]>,
     queued: bool,
 }
@@ -24,101 +18,168 @@ pub(super) fn await_site(
     pc: u32,
     ordinal: u32,
     ref_count: usize,
-    watches: &Watches,
     budget: &mut Budget<'_>,
 ) -> Result<ParkLiveness, VerifyError> {
     let width = ref_count.div_ceil(64);
-    let watch_width = if watches.is_empty() { 0 } else { width };
-    let words = width + watch_width;
-    budget.park_bytes(SITE_BYTES + words * size_of::<u64>())?;
-    budget.work(words)?;
+    budget.park_bytes(size_of::<ParkLiveness>() + width * size_of::<u64>())?;
+    budget.work(width)?;
     Ok(ParkLiveness {
         pc,
         ordinal,
-        ref_words: width,
-        masks: vec![0; words].into_boxed_slice(),
+        program: zero_mask(width)?,
+        watched: Box::default(),
     })
 }
 
-pub(super) fn derive(
-    mut parks: &mut [ParkLiveness],
+#[derive(Clone, Copy)]
+pub(super) enum Demand<'a> {
+    Program,
+    Debug(&'a Watches),
+}
+
+/// Short-lived CFG and scratch reused by independently solved program and debug demand.
+pub(super) struct Analysis<'a> {
+    steps: &'a [Step],
+    flow: &'a Cfg,
     ref_count: usize,
-    steps: &[Step],
-    flow: &Cfg,
-    watches: &Watches,
-    budget: &mut Budget<'_>,
-) -> Result<(), VerifyError> {
-    let Some(first) = parks.first() else {
-        return Ok(());
-    };
-    let state_words = first.masks.len();
-    let mut blocks: Vec<Block> = (0..flow.block_count()).map(|_| Block::default()).collect();
-    let state_bytes = state_words * size_of::<u64>();
-    let mut bytes_left = MAX_LIVE_STATE_BYTES - state_bytes;
-    let mut pending = VecDeque::new();
-    for (id, range) in flow.reachable() {
-        budget.work(1 + state_words)?;
-        charge(
-            &mut bytes_left,
-            state_bytes,
-            "park liveness state per function",
-        )?;
-        blocks[id].live_out = vec![0; state_words].into_boxed_slice();
-        blocks[id].queued = true;
-        pending.push_front(id);
-        for successor in steps[range.end - 1].control.successors(range.end) {
-            budget.work(1)?;
-            blocks[flow.block_index(successor)].predecessors.push(id);
-        }
-    }
-    let mut live = vec![0; state_words];
-    while let Some(id) = pending.pop_front() {
-        let block = &mut blocks[id];
-        block.queued = false;
-        budget.work(state_words)?;
-        live.copy_from_slice(&block.live_out);
-        let range = flow.range(id);
-        visit_block(steps, range, &mut [], &mut live, ref_count, watches, budget)?;
-        // Both demand sets grow independently at joins. Subtract program demand
-        // from Watch demand only when taking a snapshot, not during propagation.
-        for index in 0..blocks[id].predecessors.len() {
-            let predecessor = blocks[id].predecessors[index];
-            let block = &mut blocks[predecessor];
-            budget.work(state_words)?;
-            if union(&mut block.live_out, &live) && !block.queued {
-                block.queued = true;
-                pending.push_back(predecessor);
+    blocks: Vec<Block>,
+    live: Box<[u64]>,
+}
+
+impl<'a> Analysis<'a> {
+    pub(super) fn new(
+        steps: &'a [Step],
+        flow: &'a Cfg,
+        ref_count: usize,
+        budget: &mut Budget<'_>,
+    ) -> Result<Self, VerifyError> {
+        let mut blocks = allocate(flow.block_count(), "liveness blocks")?;
+        blocks.resize_with(flow.block_count(), Block::default);
+        let words = ref_count.div_ceil(64);
+        let state_bytes = words * size_of::<u64>();
+        let mut bytes_left = MAX_LIVE_STATE_BYTES - state_bytes;
+        for (id, range) in flow.reachable() {
+            budget.work(1 + words)?;
+            charge(
+                &mut bytes_left,
+                state_bytes,
+                "park liveness state per function",
+            )?;
+            blocks[id].live_out = zero_mask(words)?;
+            for successor in steps[range.end - 1].control.successors(range.end) {
+                budget.work(1)?;
+                blocks[flow.block_index(successor)].predecessors.push(id);
             }
         }
+        Ok(Self {
+            steps,
+            flow,
+            ref_count,
+            blocks,
+            live: zero_mask(words)?,
+        })
     }
-    // Sites and blocks are both in instruction order. Leave unreachable sites
-    // zeroed, and replay only the blocks containing a suspension point.
-    for (id, range, reachable) in flow.blocks() {
-        if parks.is_empty() {
-            break;
+
+    pub(super) fn solve(
+        &mut self,
+        parks: &mut [ParkLiveness],
+        demand: Demand<'_>,
+        budget: &mut Budget<'_>,
+    ) -> Result<(), VerifyError> {
+        let words = self.live.len();
+        let debug = matches!(demand, Demand::Debug(_));
+        if debug {
+            for park in &mut *parks {
+                budget.park_bytes(words * size_of::<u64>())?;
+                budget.work(words)?;
+                park.watched = zero_mask(words)?;
+            }
         }
-        budget.check()?;
-        let mut count = 0;
-        while parks
-            .get(count)
-            .is_some_and(|park| (park.ordinal as usize) < range.end)
-        {
-            budget.work(1)?;
-            count += 1;
+        let mut pending = VecDeque::new();
+        for (id, _) in self.flow.reachable() {
+            budget.check()?;
+            let block = &mut self.blocks[id];
+            if debug {
+                budget.work(words)?;
+                block.live_out.fill(0);
+            }
+            block.queued = true;
+            pending.push_front(id);
         }
-        if count == 0 {
-            continue;
+        while let Some(id) = pending.pop_front() {
+            let block = &mut self.blocks[id];
+            block.queued = false;
+            budget.work(words)?;
+            self.live.copy_from_slice(&block.live_out);
+            let range = self.flow.range(id);
+            visit_block(
+                self.steps,
+                range,
+                &mut [],
+                &mut self.live,
+                self.ref_count,
+                demand,
+                budget,
+            )?;
+            for index in 0..self.blocks[id].predecessors.len() {
+                let predecessor = self.blocks[id].predecessors[index];
+                let block = &mut self.blocks[predecessor];
+                budget.work(words)?;
+                if union(&mut block.live_out, &self.live) && !block.queued {
+                    block.queued = true;
+                    pending.push_back(predecessor);
+                }
+            }
         }
-        let (sites, rest) = parks.split_at_mut(count);
-        parks = rest;
-        if reachable {
-            budget.work(state_words)?;
-            live.copy_from_slice(&blocks[id].live_out);
-            visit_block(steps, range, sites, &mut live, ref_count, watches, budget)?;
-        }
+        self.record(parks, demand, budget)
     }
-    debug_assert!(parks.is_empty());
-    Ok(())
+
+    fn record(
+        &mut self,
+        mut parks: &mut [ParkLiveness],
+        demand: Demand<'_>,
+        budget: &mut Budget<'_>,
+    ) -> Result<(), VerifyError> {
+        // Sites and blocks are both in instruction order. Leave unreachable sites
+        // zeroed, and replay only the blocks containing a suspension point.
+        for (id, range, reachable) in self.flow.blocks() {
+            if parks.is_empty() {
+                break;
+            }
+            budget.check()?;
+            let mut count = 0;
+            while parks
+                .get(count)
+                .is_some_and(|park| (park.ordinal as usize) < range.end)
+            {
+                budget.check()?;
+                count += 1;
+            }
+            let (sites, rest) = parks.split_at_mut(count);
+            parks = rest;
+            if !sites.is_empty() && reachable {
+                budget.work(self.live.len())?;
+                self.live.copy_from_slice(&self.blocks[id].live_out);
+                visit_block(
+                    self.steps,
+                    range,
+                    sites,
+                    &mut self.live,
+                    self.ref_count,
+                    demand,
+                    budget,
+                )?;
+            }
+        }
+        debug_assert!(parks.is_empty());
+        Ok(())
+    }
+}
+
+fn zero_mask(words: usize) -> Result<Box<[u64]>, VerifyError> {
+    let mut mask = allocate(words, "liveness mask")?;
+    mask.resize(words, 0);
+    Ok(mask.into_boxed_slice())
 }
 
 fn visit_block(
@@ -127,68 +188,64 @@ fn visit_block(
     parks: &mut [ParkLiveness],
     live: &mut [u64],
     ref_count: usize,
-    watches: &Watches,
+    demand: Demand<'_>,
     budget: &mut Budget<'_>,
 ) -> Result<(), VerifyError> {
     let mut parks = parks.iter_mut().rev().peekable();
-    let (refs, watched_refs) = live.split_at_mut(ref_count.div_ceil(64));
     let full_words = ref_count / 64;
     let tail_mask = (1u64 << (ref_count % 64)) - 1;
     for ordinal in range.rev() {
         let step = &steps[ordinal];
-        let watched = watches.words(step.watch);
-        budget.work(1 + watched.len())?;
+        budget.work(1)?;
         let effect = &step.effect;
         for slot in [effect.write, effect.temporary_write]
             .into_iter()
             .flatten()
             .filter(|&slot| (slot as usize) < ref_count)
         {
-            set(refs, slot, false);
-            if !watched_refs.is_empty() {
-                set(watched_refs, slot, false);
+            set(live, slot, false);
+        }
+        if let Demand::Debug(watches) = demand {
+            // A future watch of a written slot needs the new value, but an
+            // active pre-instruction watch observes the old value.
+            let watched = watches.words(step.watch);
+            budget.work(watched.len())?;
+            for &(word, bits) in watched {
+                let Some(live_word) = live.get_mut(word) else {
+                    break;
+                };
+                *live_word |= if word < full_words {
+                    bits
+                } else {
+                    bits & tail_mask
+                };
             }
         }
-        // A future watch of a written slot needs the new value, but an active
-        // pre-instruction watch observes the old value even at a continuation.
-        for &(word, bits) in watched {
-            let Some(live_word) = watched_refs.get_mut(word) else {
-                break;
-            };
-            *live_word |= if word < full_words {
-                bits
-            } else {
-                bits & tail_mask
-            };
-        }
         if let Some(park) = parks.next_if(|park| park.ordinal as usize == ordinal) {
-            save(park, refs, watched_refs, budget)?;
+            budget.work(live.len())?;
+            match demand {
+                Demand::Program => park.program.copy_from_slice(live),
+                Demand::Debug(_) => {
+                    for ((mask, &watch), &program) in
+                        park.watched.iter_mut().zip(&*live).zip(&park.program)
+                    {
+                        *mask = watch & !program;
+                    }
+                }
+            }
         }
         // Earlier awaits need all inputs, including those of synchronous calls.
         // The current pending awaitable has its own root.
-        for slot in effect
-            .local_reads(budget)?
-            .filter(|&slot| (slot as usize) < ref_count)
-        {
-            set(refs, slot, true);
+        if matches!(demand, Demand::Program) {
+            for slot in effect
+                .local_reads(budget)?
+                .filter(|&slot| (slot as usize) < ref_count)
+            {
+                set(live, slot, true);
+            }
         }
     }
     debug_assert!(parks.next().is_none());
-    Ok(())
-}
-
-fn save(
-    park: &mut ParkLiveness,
-    refs: &[u64],
-    watched: &[u64],
-    budget: &mut Budget<'_>,
-) -> Result<(), VerifyError> {
-    budget.work(refs.len() + watched.len())?;
-    let (program, debug) = park.masks.split_at_mut(park.ref_words);
-    program.copy_from_slice(refs);
-    for ((out, &watch), &live) in debug.iter_mut().zip(watched).zip(refs) {
-        *out = watch & !live;
-    }
     Ok(())
 }
 

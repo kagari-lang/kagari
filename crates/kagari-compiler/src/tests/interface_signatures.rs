@@ -52,6 +52,7 @@ fn applied_interface_associated_signatures_survive_the_artifact_boundary() {
             &product.program().modules[product.program().root.index()]
                 .structures
                 .iter()
+                .filter_map(|ty| product.layout_definition(ty)?.structure())
                 .find(|record| record.name() == Some("Item"))
                 .unwrap()
                 .declaration

@@ -8,7 +8,7 @@ use super::{
 use crate::declarations::Declaration;
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::definition::DefinitionId,
+    identity::{ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
     range::RangeKind,
@@ -134,6 +134,12 @@ impl<T> Arena<T> {
             .then(|| self.get(member))
     }
 
+    fn in_module(&self, module: ModuleIdx) -> &[T] {
+        let start = self.all.partition_point(|entry| entry.module < module);
+        let len = self.all[start..].partition_point(|entry| entry.module == module);
+        &self.records[start..start + len]
+    }
+
     fn visible<'a, 'graph, F: Borrow<ActiveModuleFilter<'graph>>>(
         &'a self,
         filter: F,
@@ -146,9 +152,7 @@ impl<T> Arena<T> {
             .chain(restricted.into_iter().flatten().flat_map(move |module| {
                 // Full enumerations of a scoped catalog still visit only its
                 // selected modules, rather than scanning the workspace arena.
-                let start = self.all.partition_point(|entry| entry.module < module);
-                let len = self.all[start..].partition_point(|entry| entry.module == module);
-                self.records[start..start + len].iter()
+                self.in_module(module).iter()
             }))
     }
 }
@@ -363,6 +367,14 @@ impl<'a> CatalogView<'a> {
     /// All visible implementation declarations in canonical definition order.
     pub fn implementations(&self) -> impl Iterator<Item = &'a ImplementationSignature> {
         self.indexes.candidates.implementations(&self.filter)
+    }
+
+    /// Borrows the visible implementation declarations owned by one module.
+    pub fn implementations_in(&self, owner: &ModuleIdentity) -> &'a [ImplementationSignature] {
+        let Some(ordinal) = self.filter.visible_ordinal(owner) else {
+            return &[];
+        };
+        self.indexes.candidates.implementations.in_module(ordinal)
     }
 
     /// Enumerates visible declarations implementing this exact trait identity.

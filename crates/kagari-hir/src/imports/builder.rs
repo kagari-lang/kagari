@@ -3,7 +3,7 @@
 use crate::{
     collections::HashMap,
     hir::item::{Item, function::FunctionKind},
-    imports::declared::{DeclarationBudget, SourceDeclarations},
+    imports::declared::SourceDeclarations,
     imports::scope::NameTable,
     imports::{
         BindingCandidate, BindingOrigin, LocalName, ModuleGraph, ModuleImportFacts, ModuleNode,
@@ -126,7 +126,6 @@ fn index_modules<'a>(
     });
     let catalog = CatalogId::fresh();
     let mut declarations = HashMap::default();
-    let mut budget = DeclarationBudget::default();
     let mut modules = BTreeMap::<_, Vec<_>>::new();
     let mut members = BTreeMap::<_, Vec<_>>::new();
     for module in &sources {
@@ -141,14 +140,11 @@ fn index_modules<'a>(
                 .push(identity.clone());
         }
         units.push(unit);
-        declarations.insert(
-            unit,
-            Arc::new(SourceDeclarations::collect(module, &mut budget, cancel)?),
-        );
+        declarations.insert(unit, Arc::new(SourceDeclarations::collect(module, cancel)?));
     }
     Ok((
         IndexedModules { sources, members },
-        NamespaceCatalog::new(catalog, declarations, budget, modules, packages),
+        NamespaceCatalog::new(catalog, declarations, modules, packages),
     ))
 }
 
@@ -183,7 +179,7 @@ fn finish_graph(
             .expect("indexed source module");
         let mut facts = resolved.remove(&unit).expect("solved module");
         participation::add_references(module, &mut facts, &catalog, &members, cancel)?;
-        facts.method_traits = participation::method_traits(&facts, &catalog, cancel)?;
+        participation::add_scope_bindings(&mut facts, &catalog, cancel)?;
         // A package hub avoids a quadratic clique. Rootless packages use their
         // first logical module rather than requiring a physical root source.
         let identity = module.source.module_identity();
@@ -508,8 +504,8 @@ fn add_declarations(
                 .module
                 .headers
                 .functions
-                .iter()
-                .find(|f| f.id == method.function)
+                .get(method.function.index())
+                .filter(|function| function.id == method.function)
             else {
                 continue;
             };

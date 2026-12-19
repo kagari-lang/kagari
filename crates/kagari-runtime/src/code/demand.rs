@@ -7,7 +7,7 @@ mod tests;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{evidence::Demands, verify::VerifiedCompactProgram};
-use kagari_exec::updates::limits::{Budget, UpdateError};
+use kagari_exec::updates::UpdateError;
 use std::collections::HashSet;
 
 use super::{LinkError, statics::StaticReloadEvidence};
@@ -19,27 +19,15 @@ pub(super) fn error(error: UpdateError) -> LinkError {
     }
 }
 
-/// F6 and B3 use one budget for the whole reload contract. Never retain
-/// a partial set of obligations or mask cancellation or a staging failure.
+/// Stage complete F6 and B3 obligations before exposing any reload state.
 pub(super) fn capture(
     product: &VerifiedCompactProgram,
     base: Option<&Demands>,
     cancel: &CancellationToken,
 ) -> Result<(Demands, StaticReloadEvidence), LinkError> {
-    let mut budget = Budget::new(Default::default(), cancel).map_err(error)?;
-    let captured = collect(product, base, &mut budget).and_then(|demands| {
-        StaticReloadEvidence::capture(product, &mut budget).map(|cells| (demands, cells))
-    });
-    match captured {
-        Err(
-            LinkError::RetainedDemand(UpdateError::LimitExceeded)
-            | LinkError::InitializerEvidence(UpdateError::LimitExceeded),
-        ) if base.is_none() => {
-            budget.check().map_err(error)?;
-            Ok(Default::default())
-        }
-        result => result,
-    }
+    let demands = collect(product, base, cancel)?;
+    let cells = StaticReloadEvidence::capture(product, cancel)?;
+    Ok((demands, cells))
 }
 
 /// Body signatures and slots, layout contents, parent/target selection, binding
@@ -47,9 +35,9 @@ pub(super) fn capture(
 fn collect(
     product: &VerifiedCompactProgram,
     base: Option<&Demands>,
-    budget: &mut Budget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<Demands, LinkError> {
-    let Some(next) = Demands::capture(product, budget).map_err(error)? else {
+    let Some(next) = Demands::capture(product, cancel).map_err(error)? else {
         return if base.is_some() {
             Err(LinkError::MissingReloadContract)
         } else {
@@ -59,33 +47,33 @@ fn collect(
     if let Some(prior) = base {
         let mut native = HashSet::new();
         for item in &next.imports {
-            budget.visit().map_err(error)?;
+            cancel.check().map_err(|cause| error(cause.into()))?;
             native.insert(item);
         }
         let mut rows = HashSet::new();
         for (_, item) in &next.dispatch {
-            budget.visit().map_err(error)?;
+            cancel.check().map_err(|cause| error(cause.into()))?;
             rows.insert(item);
         }
         let mut types = HashSet::new();
         for ty in &next.layouts {
-            budget.visit().map_err(error)?;
+            cancel.check().map_err(|cause| error(cause.into()))?;
             types.insert(ty);
         }
         for import in &prior.imports {
-            budget.visit().map_err(error)?;
+            cancel.check().map_err(|cause| error(cause.into()))?;
             if !native.contains(import) {
                 return Err(error(UpdateError::MissingNative(import.instance.clone())));
             }
         }
         for (_, row) in &prior.dispatch {
-            budget.visit().map_err(error)?;
+            cancel.check().map_err(|cause| error(cause.into()))?;
             if !rows.contains(row) {
                 return Err(error(UpdateError::MissingCoverage));
             }
         }
         for ty in &prior.layouts {
-            budget.visit().map_err(error)?;
+            cancel.check().map_err(|cause| error(cause.into()))?;
             if !types.contains(ty) {
                 return Err(error(UpdateError::MissingCoverage));
             }

@@ -1,7 +1,7 @@
 //! Trace managed products under one exclusive lock. Unknown files are never
 //! enumerated as deletion candidates merely because they share a directory.
 use super::{
-    MANIFEST, OWNER, TAG, check, claim, decode, digest, epoch, failure,
+    MANIFEST, MAX_OWNER_RECORD, OWNER, TAG, check, claim, decode, digest, epoch, failure,
     manifest::{Generation, Owner},
     read, sessions, valid_digest,
 };
@@ -11,7 +11,7 @@ use crate::{
     storage::{Store, directory, file},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::wire::MAX_FILE_BYTES;
+use kagari_bytecode::artifact::MAX_ENVELOPE_BYTES;
 use std::{
     collections::BTreeSet,
     fs,
@@ -60,7 +60,7 @@ pub(super) fn remove(
             if !directory(&scope, false)? {
                 continue;
             }
-            let owner: Owner = decode(&scope.join(OWNER))?;
+            let owner: Owner = decode(&scope.join(OWNER), MAX_OWNER_RECORD)?;
             owner.validate(profile, key)?;
             let selected = owner.workspace == workspace
                 && selected.is_none_or(|set| set.contains(&owner.family));
@@ -72,7 +72,10 @@ pub(super) fn remove(
         check(cancel)?;
         if file(path)?
             && path.file_stem().and_then(|s| s.to_str())
-                == Some(&digest(&read(path, MAX_FILE_BYTES)?))
+                == Some(&digest(&read(
+                    path,
+                    MAX_ENVELOPE_BYTES.min(isize::MAX as u64) as usize,
+                )?))
         {
             objects.push(path.clone());
         }
@@ -137,7 +140,7 @@ impl Removal {
         }
         let path = scope.join(MANIFEST);
         if file(&path)? {
-            let generation: Generation = decode(&path)?;
+            let generation: Generation = decode(&path, isize::MAX as usize)?;
             generation.validate(owner)?;
             for entry in generation.entries() {
                 if !names.contains(entry.file()) {
@@ -158,7 +161,10 @@ impl Removal {
             }
             let export = owner.export(scope);
             if file(&export)? {
-                let hash = digest(&read(&export, MAX_FILE_BYTES)?);
+                let hash = digest(&read(
+                    &export,
+                    MAX_ENVELOPE_BYTES.min(isize::MAX as u64) as usize,
+                )?);
                 if names.contains(&format!("{hash}.{}", owner.kind)) {
                     self.exports.push(export);
                 }

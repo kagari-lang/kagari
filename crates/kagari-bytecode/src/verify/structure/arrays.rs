@@ -38,7 +38,6 @@ impl Checker<'_, '_> {
         )?;
         if bank == SlotBank::Ref && count != 0 && (base as usize) < self.layout.function.refs.len()
         {
-            budget.operands(count)?;
             budget.work(count)?;
             Rule::Word.require(!element.is_never(), "uninhabited array element")?;
             // Both base and count are decoded u16 operands.

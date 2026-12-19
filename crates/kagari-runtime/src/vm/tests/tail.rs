@@ -25,7 +25,7 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
     let with_ref = image.function_ref(&with_ref).unwrap();
     let returns_ref = image.function_ref(&returns_ref).unwrap();
     let limits = RuntimeLimits {
-        bytes: entry_bytes(&image.image, rotate),
+        max_stack_bytes: entry_bytes(&image.image, rotate),
         ..RuntimeLimits::default()
     };
     let mut vm = Vm::dedicated(image.image.clone(), limits);
@@ -56,7 +56,7 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
         "left - right"
     );
 
-    vm.limits.bytes = entry_bytes(&image.image, returns_ref);
+    vm.limits.max_stack_bytes = entry_bytes(&image.image, returns_ref);
     let Err(error) = vm.run(returns_ref, &[Argument::Scalar(4)], &cancel) else {
         panic!("ref return must not reuse the frame")
     };
@@ -68,7 +68,7 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
     else {
         panic!("expected label")
     };
-    vm.limits.bytes = entry_bytes(&image.image, with_ref);
+    vm.limits.max_stack_bytes = entry_bytes(&image.image, with_ref);
     let Err(error) = vm.run(
         with_ref,
         &[Argument::Scalar(1), Argument::Ref(&label)],
@@ -160,7 +160,7 @@ fn a_retained_body_calls_the_current_self_target_without_replacing_itself() {
             heap: &mut vm.heap,
             statics: &mut vm.statics,
             limits: RuntimeLimits {
-                bytes,
+                max_stack_bytes: bytes,
                 ..RuntimeLimits::default()
             },
             cancel: &cancel,

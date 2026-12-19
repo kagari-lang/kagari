@@ -27,7 +27,8 @@ use super::{
     analysis::SourceAnalysis,
     analysis_error,
     compilation::lower_mir,
-    exports::{artifact, compact_error},
+    exports::{artifact, compact_error, source_documents},
+    inputs,
     observer::{CompileObserver, CompileStage},
 };
 
@@ -118,8 +119,8 @@ impl<'a> Driver<'a> {
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-        let root =
-            session.set_source(source.name(), source.text().to_owned(), SourceLayer::Base)?;
+        let text = inputs::copy_source_text(source.text(), cancel)?;
+        let root = session.set_source(source.name(), text, SourceLayer::Base)?;
         let source = session.prepare_session_snapshot(cancel)?;
         session.analyze_snapshot(source, root, self, cancel)
     }
@@ -259,13 +260,18 @@ impl<'a> Lowered<'a> {
 
     /// Attach exact source text only when requested by the caller.
     pub fn into_artifact(self, retain_source: bool) -> CompileResult<CompactArtifact> {
+        let cancel = &self.options.cancel;
+        let sources = retain_source
+            .then(|| {
+                source_documents(
+                    &self.compilation,
+                    self.mir.update_evidence().source_manifest.as_ref(),
+                    cancel,
+                )
+            })
+            .transpose()?;
         let verified = emit(self.mir, self.options, self.driver, self.retained)?;
-        artifact(
-            &self.compilation,
-            verified,
-            retain_source,
-            &self.options.cancel,
-        )
+        artifact(verified, sources, cancel)
     }
 }
 

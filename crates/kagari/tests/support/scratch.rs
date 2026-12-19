@@ -4,7 +4,7 @@ use kagari_runtime::compact::RuntimeLimits;
 /// engine supplies its own bank high-water marks for the fixture.
 pub(super) fn limits(frames: usize, [refs, scalars]: [usize; 2]) -> RuntimeLimits {
     RuntimeLimits {
-        bytes: 24 * frames + refs * size_of::<usize>() + scalars * size_of::<u64>(),
+        max_stack_bytes: 24 * frames + refs * size_of::<usize>() + scalars * size_of::<u64>(),
         ..Default::default()
     }
 }

@@ -110,8 +110,8 @@ pub(in crate::source) struct SourceInitializer {
 
 /// Complete authored body inventory and static-only comparison roots.
 ///
-/// Compiler admission collects these records from each checked module under a
-/// shared budget. Update lowering validates them against the emitted inventory.
+/// Compiler admission collects these records from each checked module. Update
+/// lowering validates them against the emitted inventory.
 ///
 /// For `static val N: i32 = helper();`, the initializer records the call to
 /// `helper`, while the helper's own body remains outside the comparison roots.
@@ -152,36 +152,6 @@ impl DefinitionReferences for SourceEvidence {
     }
 }
 
-/// One bounded source collection, shared across a publication's modules.
-pub(in crate::source) struct SourceBudget<'a> {
-    cancel: &'a CancellationToken,
-    records: usize,
-    bytes: usize,
-}
-
-impl<'a> SourceBudget<'a> {
-    pub(in crate::source) fn new(cancel: &'a CancellationToken) -> Self {
-        Self {
-            cancel,
-            records: 1_000_000,
-            bytes: 64 * 1024 * 1024,
-        }
-    }
-
-    fn charge(&mut self, records: usize, bytes: usize) -> Result<(), DefinitionReferenceError> {
-        check_cancel(self.cancel)?;
-        self.records = self
-            .records
-            .checked_sub(records)
-            .ok_or(DefinitionReferenceError::LimitExceeded)?;
-        self.bytes = self
-            .bytes
-            .checked_sub(bytes)
-            .ok_or(DefinitionReferenceError::LimitExceeded)?;
-        Ok(())
-    }
-}
-
 struct BodyBuilder {
     owner: HirOwner,
     span: Span,
@@ -207,7 +177,7 @@ impl BodyBuilder {
         kind: FactKind,
         targets: Vec<DefinitionId>,
         types: Vec<Ty>,
-        budget: &mut SourceBudget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         if targets.len() > 4096
             || types.len() > 4096
@@ -215,7 +185,7 @@ impl BodyBuilder {
         {
             return Err(DefinitionReferenceError::LimitExceeded);
         }
-        budget.charge(1 + targets.len() + types.len(), 0)?;
+        check_cancel(cancel)?;
         self.body.facts.push(SourceFact {
             site: self.site(span),
             kind,
@@ -242,9 +212,9 @@ fn provenance(
     module: &CheckedAnalysis,
     name: ResolvedName,
     kind: SourceBodyKind,
-    budget: &mut SourceBudget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<SourceBody, DefinitionReferenceError> {
-    budget.charge(1, 0)?;
+    check_cancel(cancel)?;
     Ok(SourceBody {
         declaration: definition(module, name)?,
         kind,
@@ -261,7 +231,7 @@ fn builder(
     kind: SourceBodyKind,
     span: Span,
     retain_tokens: bool,
-    budget: &mut SourceBudget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<BodyBuilder, DefinitionReferenceError> {
     let text = module
         .lowered
@@ -269,10 +239,9 @@ fn builder(
         .text()
         .get(span.start..span.end)
         .ok_or(DefinitionReferenceError::InvalidContract)?;
-    // Bound lexer allocation as well as retained spelling before lexing.
-    budget.charge(1, text.len())?;
-    let lexed = lex_with_cancellation(text, budget.cancel)
-        .map_err(|_| DefinitionReferenceError::Cancelled)?;
+    check_cancel(cancel)?;
+    let lexed =
+        lex_with_cancellation(text, cancel).map_err(|_| DefinitionReferenceError::Cancelled)?;
     let mut tokens = Vec::new();
     let mut token_spans = Vec::new();
     for token in lexed {
@@ -285,7 +254,7 @@ fn builder(
         ) {
             continue;
         }
-        budget.charge(1, 0)?;
+        check_cancel(cancel)?;
         if retain_tokens {
             tokens.push(SourceToken {
                 kind: token.kind,
@@ -316,10 +285,10 @@ fn builder(
 }
 
 /// Collect authored identities and static expressions without following callees.
-/// Missing identities/ranges, cancellation and budget exhaustion fail atomically.
+/// Missing identities/ranges, cancellation and excessive fact shape fail atomically.
 pub(in crate::source) fn collect(
     module: &CheckedAnalysis,
-    budget: &mut SourceBudget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<SourceEvidence, DefinitionReferenceError> {
     let hir = &module.lowered.module;
     let mut result = SourceEvidence::default();
@@ -327,9 +296,7 @@ pub(in crate::source) fn collect(
         let typed = module
             .typed
             .signatures()
-            .functions()
-            .iter()
-            .find(|typed| typed.id == function.id)
+            .function(function.id)
             .ok_or(DefinitionReferenceError::InvalidContract)?;
         let kind = match &typed.implementation {
             FunctionImplementation::Native => SourceBodyKind::Native,
@@ -341,7 +308,7 @@ pub(in crate::source) fn collect(
             module,
             ResolvedName::Function(function.id),
             kind,
-            budget,
+            cancel,
         )?);
     }
     for item in &hir.headers.consts {
@@ -349,7 +316,7 @@ pub(in crate::source) fn collect(
             module,
             ResolvedName::Const(item.id),
             SourceBodyKind::Constant,
-            budget,
+            cancel,
         )?);
     }
     let mut builders = Vec::new();
@@ -364,9 +331,9 @@ pub(in crate::source) fn collect(
             SourceBodyKind::StaticInitializer,
             initializer,
             true,
-            budget,
+            cancel,
         )?;
-        budget.charge(1, 0)?;
+        check_cancel(cancel)?;
         result.initializers.push(SourceInitializer {
             declaration: body.body.declaration.clone(),
         });
@@ -378,11 +345,11 @@ pub(in crate::source) fn collect(
             .enumerate()
             .map(|(index, body)| (body.owner, index))
             .collect();
-        facts::collect(module, &owners, &mut builders, budget)?;
+        facts::collect(module, &owners, &mut builders, cancel)?;
     }
     result
         .bodies
         .extend(builders.into_iter().map(|body| body.body));
-    result.canonical_order(budget.cancel)?;
+    result.canonical_order(cancel)?;
     Ok(result)
 }

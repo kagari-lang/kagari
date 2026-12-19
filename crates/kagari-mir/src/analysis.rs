@@ -32,15 +32,19 @@ impl SlotSet {
     }
 
     /// Seal a dense scratch row. Only low-population rows fit inline.
-    pub(crate) fn save(&mut self, words: &[u64]) {
+    pub(crate) fn save<E>(
+        &mut self,
+        words: &[u64],
+        retain: impl FnOnce(&[u64]) -> Result<Box<[u64]>, E>,
+    ) -> Result<(), E> {
         let mut ids = [0; INLINE];
         let mut len = 0;
         for (index, &bits) in words.iter().enumerate() {
             let mut remaining = bits;
             while remaining != 0 {
                 if len == INLINE {
-                    self.slots = Slots::Dense(words.into());
-                    return;
+                    self.slots = Slots::Dense(retain(words)?);
+                    return Ok(());
                 }
                 ids[len] = (index * 64) as u32 + remaining.trailing_zeros();
                 len += 1;
@@ -51,6 +55,7 @@ impl SlotSet {
             ids,
             len: len as u8,
         };
+        Ok(())
     }
 
     pub fn contains_temp(&self, temp: TempId) -> bool {

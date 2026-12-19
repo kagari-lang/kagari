@@ -98,12 +98,11 @@ impl Layouts {
                 limits,
                 &planner.options.cancel,
             )?;
-            let mut structures: Vec<_> = catalog
-                .structures()
-                .filter(|s| s.id.module() == owner && s.generic_params.is_empty())
-                .collect();
-            structures.sort_by(|left, right| left.id.cmp(&right.id));
-            for structure in structures {
+            for structure in catalog
+                .structures_in(owner)
+                .filter(|item| item.generic_params.is_empty())
+            {
+                planner.check()?;
                 pending.push_back((
                     Ty::structure(NominalTy {
                         associated_types: Default::default(),
@@ -117,12 +116,8 @@ impl Layouts {
                         .map(|span| (owner.clone(), span)),
                 ));
             }
-            let mut enumerations: Vec<_> = catalog
-                .enumerations()
-                .filter(|item| item.id.module() == owner)
-                .collect();
-            enumerations.sort_by(|left, right| left.id.cmp(&right.id));
-            for enumeration in enumerations {
+            for enumeration in catalog.enumerations_in(owner) {
+                planner.check()?;
                 let nominal = NominalTy {
                     associated_types: Default::default(),
                     declaration: enumeration.id.clone(),
@@ -278,9 +273,6 @@ impl Layouts {
                             "struct layout type arguments",
                         ));
                     }
-                    if !nominal.arguments.is_empty() {
-                        planner.charge_layout_instance(span)?;
-                    }
                     let substitution: TypeSubstitution = template
                         .generic_params
                         .iter()
@@ -358,9 +350,6 @@ fn enum_layout(
         return Err(MirLoweringError::MissingBinding(
             "enum layout type arguments",
         ));
-    }
-    if !nominal.arguments.is_empty() {
-        planner.charge_layout_instance(span)?;
     }
     let substitution = template
         .generic_params

@@ -458,7 +458,7 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
     // Spare bank capacity may survive between calls. Even with no spare
     // capacity the final materialized child would be one byte too large.
     let mut common = scratch_for(&product, &["staged", "forward", "guarded", "add_eight"]);
-    common.bytes -= 1;
+    common.max_stack_bytes -= 1;
     let program = link_jit(product, &cancel);
     let staged = program.bind::<(u64, bool), i32>("staged").unwrap();
     let inspect = program.bind::<(), i32>("inspect").unwrap();

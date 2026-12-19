@@ -10,7 +10,6 @@ use kagari_exec::{
         ConstructionBody, ConstructionMethod, ConstructionStep, closed_constructions,
         native_construction,
     },
-    decode_limits::MAX_TABLE_RECORDS,
     exec_types::{InterfaceTable, InterfaceTableApplication, PublicItem},
     updates::demands::NativeClosure,
 };
@@ -155,7 +154,7 @@ pub(super) fn verify_closed_interfaces(
         }
     }
     let (bodies, methods) = collect(modules, &natives, cancel)?;
-    for demand in closed_constructions(&bodies, &methods, MAX_TABLE_RECORDS, cancel)? {
+    for demand in closed_constructions(&bodies, &methods, cancel)? {
         let Some((owner, _)) = modules.iter().find_map(|module| {
             module.abi.public_items.iter().find_map(|item| match item {
                 PublicItem::InterfaceTable(table) if table.key == demand.key => table

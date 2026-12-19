@@ -1,7 +1,7 @@
 pub(crate) mod projection;
 mod re02;
 
-use super::{LinkError, StagedProgram};
+use super::{BodyIndex, ClosureTarget, EXACT_BODY, LinkError, StagedProgram};
 use crate::vm::{Argument, Fault, RuntimeLimits, Value, Vm, publication::SharedProgram};
 use kagari_base::{
     cancellation::CancellationToken,
@@ -13,7 +13,6 @@ use kagari_bytecode::{
         CompactFunction, CompactModule, CompactProgram, CompactTarget, ConstantOperand, ModuleRef,
         Origin, PcOrigin, TypedConstant,
         contract::{BodyRole, Export, ExportTarget},
-        sections::Demand,
     },
     verify::VerifiedCompactProgram,
     wire,
@@ -27,10 +26,8 @@ use kagari_compiler::{
     },
 };
 use kagari_exec::{
-    abi::representation::SlotType,
-    exec_types::ConcreteFunctionIdentity,
-    ids::FunctionRef,
-    updates::limits::{MAX_RECORDS, UpdateError},
+    abi::representation::SlotType, exec_types::ConcreteFunctionIdentity, ids::FunctionRef,
+    updates::UpdateError,
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
@@ -834,32 +831,22 @@ fn a_published_view_preserves_slot_keys_before_its_first_table() {
 }
 
 #[test]
-fn reload_budget_exhaustion_preserves_first_execution_only() {
-    let cancel = CancellationToken::default();
-    let initial = calling_product(i32_constant(42), false);
-    let mut over = initial.clone();
-    over.reload.as_mut().unwrap().demands = vec![Demand::Body(FunctionRef::new(0)); MAX_RECORDS];
-    let product = verify(over.clone());
-    assert_eq!(
-        product.program().reload.as_ref().unwrap().demands.len(),
-        MAX_RECORDS
+fn closure_operands_check_the_tagged_address_boundary() {
+    let last = EXACT_BODY - 1;
+    for target in [
+        ClosureTarget::Exact(BodyIndex::new(last)),
+        ClosureTarget::Named(FunctionRef::new(last as usize)),
+    ] {
+        assert_eq!(ClosureTarget::decode(target.encode().unwrap()), target);
+    }
+    assert!(
+        ClosureTarget::Exact(BodyIndex::new(EXACT_BODY))
+            .encode()
+            .is_none()
     );
-    let first = StagedProgram::link(product, &cancel).unwrap();
-    let helper = first.bind_named(&initial.functions[1].identity).unwrap();
-    let mut vm = Vm::dedicated(first.image.clone(), RuntimeLimits::default());
-    assert_eq!(
-        first
-            .prepare_successor(&cancel, |_| Ok(initial.clone()))
-            .unwrap_err(),
-        LinkError::MissingReloadContract
-    );
-    assert!(matches!(
-        vm.run_named(&helper, &[], &cancel).unwrap(),
-        Value::Scalar(42)
-    ));
-    let base = StagedProgram::link(verify(initial), &cancel).unwrap();
-    assert_eq!(
-        base.prepare_successor(&cancel, |_| Ok(over)).unwrap_err(),
-        LinkError::RetainedDemand(UpdateError::LimitExceeded)
+    assert!(
+        ClosureTarget::Named(FunctionRef::new(EXACT_BODY as usize))
+            .encode()
+            .is_none()
     );
 }

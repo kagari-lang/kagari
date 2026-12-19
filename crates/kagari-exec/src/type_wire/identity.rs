@@ -2,13 +2,14 @@
 use crate::type_wire::WireType;
 use kagari_base::{
     cancellation::CancellationToken,
+    decode_limits::bounded_vec,
     identity::{
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
-        wire::{MAX_PORTABLE_IDENTITY_RECORDS, PortableDefinitionError, PortableDefinitionTable},
+        wire::{PortableDefinitionError, PortableDefinitionTable},
     },
 };
 use kagari_types::ty::{Ty, substitution::TypeTransformError};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::{collections::HashSet, error::Error, fmt};
 
 #[derive(Debug)]
@@ -43,6 +44,7 @@ impl From<TypeTransformError> for IdentityTransformError {
 pub(crate) fn wire_error(error: PortableDefinitionError) -> DefinitionReferenceError {
     match error {
         PortableDefinitionError::RecordLimit => DefinitionReferenceError::LimitExceeded,
+        PortableDefinitionError::Cancelled => DefinitionReferenceError::Cancelled,
         _ => DefinitionReferenceError::InvalidContract,
     }
 }
@@ -72,8 +74,12 @@ impl From<DefinitionReferenceError> for IdentityTransformError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PortableTypes {
     definitions: PortableDefinitionTable,
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(deserialize_with = "decode_types")]
     types: Vec<WireType>,
+}
+
+fn decode_types<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<WireType>, D::Error> {
+    bounded_vec(input, usize::MAX, "portable type")
 }
 
 impl PortableTypes {
@@ -82,9 +88,6 @@ impl PortableTypes {
         cancel: &CancellationToken,
     ) -> Result<Self, IdentityTransformError> {
         check_cancel(cancel)?;
-        if types.len() > MAX_PORTABLE_IDENTITY_RECORDS {
-            return Err(PortableDefinitionError::RecordLimit.into());
-        }
         let mut references = HashSet::new();
         for ty in types {
             ty.visit_definition_ids(
@@ -94,9 +97,6 @@ impl PortableTypes {
                 },
                 cancel,
             )?;
-            if references.len() > MAX_PORTABLE_IDENTITY_RECORDS {
-                return Err(PortableDefinitionError::RecordLimit.into());
-            }
         }
         let encoding = PortableDefinitionTable::encode(&references)?;
         let types = types
@@ -111,7 +111,7 @@ impl PortableTypes {
 
     pub fn decode(self, cancel: &CancellationToken) -> Result<Vec<Ty>, IdentityTransformError> {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        let decoding = self.definitions.decode()?;
+        let decoding = self.definitions.decode(cancel)?;
         self.types
             .into_iter()
             .map(|ty| ty.decode(&decoding, cancel))

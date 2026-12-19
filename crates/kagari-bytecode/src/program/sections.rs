@@ -8,6 +8,11 @@ use super::{
 use kagari_exec::ids::FunctionRef;
 use kagari_types::ty::Ty;
 
+pub(crate) struct CheckedSections {
+    pub(crate) reflection: bool,
+    pub(crate) reload: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Diagnostics {
     pub documents: Vec<Document>,

@@ -18,7 +18,7 @@ use crate::{
     report::product::Product,
     storage::{Store, directory, file},
 };
-use blake3::hash;
+use blake3::{Hasher, hash};
 use kagari::engine::source::driver::Profile;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::ArtifactKind;
@@ -39,7 +39,7 @@ use std::{
 
 const MANIFEST: &str = "current.build.json";
 const OWNER: &str = "owner.json";
-const MAX_RECORD: usize = 1024 * 1024;
+const MAX_OWNER_RECORD: usize = 1024 * 1024;
 const TAG: &[u8] =
     b"Signature: 8a477f597d28d172789f06886806bc55\n# Kagari managed build products\n";
 
@@ -260,7 +260,7 @@ impl Ticket<'_> {
 }
 
 fn check_owner(dir: &Path, owner: &Owner) -> Result<(), CliError> {
-    let recorded: Owner = decode(&dir.join(OWNER))?;
+    let recorded: Owner = decode(&dir.join(OWNER), MAX_OWNER_RECORD)?;
     if recorded != *owner {
         return Err(failure("generation owner mismatch"));
     }
@@ -281,17 +281,11 @@ fn revision(dir: &Path) -> Result<Option<String>, CliError> {
     if !file(&path)? {
         return Ok(None);
     }
-    // An oversized record can never be a committed candidate. Distinguish
-    // it from absence and every valid revision without reading its payload.
-    let length = File::open(&path)
-        .map_err(failure)?
-        .metadata()
-        .map_err(failure)?
-        .len();
-    if length > MAX_RECORD as u64 {
-        return Ok(Some(format!("invalid-{length}")));
-    }
-    Ok(Some(digest(&read(&path, MAX_RECORD)?)))
+    let mut hasher = Hasher::new();
+    hasher
+        .update_reader(File::open(&path).map_err(failure)?)
+        .map_err(failure)?;
+    Ok(Some(hasher.finalize().to_hex().to_string()))
 }
 
 fn epoch(store: &Store) -> Result<u64, CliError> {
@@ -332,15 +326,11 @@ fn check(cancel: &CancellationToken) -> Result<(), CliError> {
 }
 
 fn json<T: Serialize>(value: &T) -> Result<Vec<u8>, CliError> {
-    let bytes = to_vec(value).map_err(failure)?;
-    if bytes.len() > MAX_RECORD {
-        return Err(failure("generation record too large"));
-    }
-    Ok(bytes)
+    to_vec(value).map_err(failure)
 }
 
-fn decode<T: DeserializeOwned>(path: &Path) -> Result<T, CliError> {
-    from_slice(&read(path, MAX_RECORD)?)
+fn decode<T: DeserializeOwned>(path: &Path, max: usize) -> Result<T, CliError> {
+    from_slice(&read(path, max)?)
         .map_err(|error| failure(format!("invalid record {}: {error}", path.display())))
 }
 

@@ -2,7 +2,7 @@
 //! header remains the entry guard. A latch evaluates its guard on the incoming
 //! tuple, not on the previous iteration's header parameters.
 use crate::{
-    function::{BasicBlock, MirFunction, MirModule, MirTemp, dominance::BlockDominance},
+    function::{BasicBlock, MirFunction, MirTemp, dominance::BlockDominance},
     ids::{BlockId, TempId},
     instruction::{Instruction, MirValue, Terminator},
     passes::{Work, scalar::is_scalar},
@@ -19,16 +19,9 @@ const MAX_DUPLICATED: usize = 256;
 type Replacements = BTreeMap<usize, MirValue>;
 
 pub(super) fn apply(
-    module: &mut MirModule,
+    function: &mut MirFunction,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
-    for function in &mut module.functions {
-        rotate(function, work)?;
-    }
-    Ok(())
-}
-
-fn rotate(function: &mut MirFunction, work: &mut Work<'_>) -> Result<(), MirVerificationError> {
     if function.effects.may_suspend {
         return Ok(());
     }

@@ -336,6 +336,12 @@ watches additionally require an initialized, live local in the indicated
 bank and interval. Never expose stale or out-of-scope storage. A loop
 update and its taken poll have distinct fault coordinates. A transformer
 must relocate affected PCs or drop the corresponding diagnostic records.
+Validate origin and watch positions against the executable instruction
+boundaries already decoded for V-EDGE. A failed watch-state check or
+watch analysis that exhausts its own resources disables watches according
+to [F6](bytecode/encoding.md#optional-sections). Independently verified
+program roots remain authoritative, including when the watch roots are
+discarded.
 
 ### Reflection and publication
 
@@ -443,9 +449,14 @@ Bit 31 of the manifest root word selects wrapping. Decode removes that
 bit before validating the module index. The policy contributes to the
 executable fingerprint and installed record matching.
 
-`CompactModule` supplies dependencies, layouts, closed interface views,
-exports, constants, statics, dispatch tables, Native imports and Host
-fields. `CompactFunction` supplies identity, access, body role, signature,
+`CompactModule` supplies dependencies, owner layout definitions, ordered
+struct and enum operand type references, closed interface views, exports,
+constants, statics, dispatch tables, Native imports and Host fields. Each
+operand type resolves to its definition in the checked graph. For example,
+two modules can put the same imported enum in different local operand
+slots while sharing the same variant definitions. Editing a definition
+requires re-verifying all instructions against that definition.
+`CompactFunction` supplies identity, access, body role, signature,
 slot types, outgoing bank sizes, words, switches and interface call sites.
 Debug locations and watches are optional. Runtime prepares links and
 native witnesses from independently verified facts.

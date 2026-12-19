@@ -1,12 +1,9 @@
 //! Semantic correspondence of authored declaration headers across publications.
 pub mod normalization;
 
-use crate::{
-    decode_limits::MAX_TABLE_RECORDS,
-    exec_types::{
-        identity::{identity_error, wire_error},
-        named::{NamedContract, NamedDeclaration, wire::NamedDeclarationRecord},
-    },
+use crate::exec_types::{
+    identity::{identity_error, wire_error},
+    named::{NamedContract, NamedDeclaration, wire::NamedDeclarationRecord},
 };
 use bincode::{DefaultOptions, Options};
 use blake3::hash;
@@ -31,16 +28,44 @@ pub fn validate_inventory<'a>(
     let mut inventory = Vec::new();
     for record in records {
         check_cancel(cancel)?;
-        if inventory.len() >= MAX_TABLE_RECORDS {
-            return Err(DefinitionReferenceError::LimitExceeded);
-        }
-        inventory.push(record.clone());
+        inventory
+            .try_reserve(1)
+            .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+        inventory.push(record);
     }
-    let mapped =
-        DeclarationCorrespondence::new().import(&inventory, inventory.iter().cloned(), cancel)?;
+    // Plain inventories already have their final authored coordinates.
+    // Keep the original records when no implementation owner can be rebased.
+    let mapped = if inventory
+        .iter()
+        .any(|record| matches!(record.contract, NamedContract::Implementation(_)))
+    {
+        let owned = inventory
+            .iter()
+            .map(|&record| record.clone())
+            .collect::<Vec<_>>();
+        Some(DeclarationCorrespondence::new().import(&owned, owned.iter().cloned(), cancel)?)
+    } else {
+        for record in &inventory {
+            record.visit_definition_ids(
+                &mut |id| {
+                    let mut root = id;
+                    while root.depth() > 1 {
+                        root = root.parent().expect("non-root definition");
+                    }
+                    if root.kind() == Some(DefinitionKind::Impl) {
+                        return Err(DefinitionReferenceError::InvalidContract);
+                    }
+                    Ok(())
+                },
+                cancel,
+            )?;
+        }
+        None
+    };
     let mut seen = HashMap::new();
-    for record in &mapped {
+    for (index, record) in inventory.into_iter().enumerate() {
         check_cancel(cancel)?;
+        let record = mapped.as_ref().map_or(record, |rows| &rows[index]);
         if let Some(previous) = seen.insert(&record.declaration, record) {
             let equivalent_inherent = matches!((&previous.contract, &record.contract), (NamedContract::Implementation(a), NamedContract::Implementation(b)) if a.trait_type.is_none() && b.trait_type.is_none() && a == b);
             if !equivalent_inherent {
@@ -59,8 +84,6 @@ pub fn validate_inventory<'a>(
 pub struct DeclarationCorrespondence {
     headers: HashMap<(ModuleIdentity, Vec<u8>), DefinitionId>,
     next_impl: HashMap<ModuleIdentity, u32>,
-    remaining: usize,
-    remaining_bytes: u64,
 }
 
 impl DeclarationCorrespondence {
@@ -68,8 +91,6 @@ impl DeclarationCorrespondence {
         Self {
             headers: HashMap::new(),
             next_impl: HashMap::new(),
-            remaining: MAX_TABLE_RECORDS,
-            remaining_bytes: 64 * 1024 * 1024,
         }
     }
 
@@ -88,7 +109,6 @@ impl DeclarationCorrespondence {
             if !matches!(record.contract, NamedContract::Implementation(_)) {
                 continue;
             }
-            self.charge()?;
             let module = record.declaration.module().clone();
             let key = (module.clone(), self.impl_header(&record, cancel)?);
             let root = record
@@ -116,7 +136,6 @@ impl DeclarationCorrespondence {
         records.visit_definition_ids(
             &mut |id| {
                 check_cancel(cancel)?;
-                self.charge()?;
                 if !names.contains_key(id) {
                     let mut owner = id;
                     while owner.depth() > 1 {
@@ -179,7 +198,6 @@ impl DeclarationCorrespondence {
             .map_err(identity_error)?;
         let mut normalized = record.normalize_definitions(&mut DefinitionNormalization::new(
             &mut |id| {
-                self.charge()?;
                 if source.contains(id) {
                     replace_owner(id, &neutral)
                 } else if id
@@ -219,24 +237,9 @@ impl DeclarationCorrespondence {
         let codec = DefaultOptions::new()
             .with_fixint_encoding()
             .with_little_endian();
-        let size = codec
-            .serialized_size(&encoded)
-            .map_err(|_| DefinitionReferenceError::InvalidContract)?;
-        self.remaining_bytes = self
-            .remaining_bytes
-            .checked_sub(size)
-            .ok_or(DefinitionReferenceError::LimitExceeded)?;
         codec
             .serialize(&encoded)
             .map_err(|_| DefinitionReferenceError::InvalidContract)
-    }
-
-    fn charge(&mut self) -> Result<(), DefinitionReferenceError> {
-        self.remaining = self
-            .remaining
-            .checked_sub(1)
-            .ok_or(DefinitionReferenceError::LimitExceeded)?;
-        Ok(())
     }
 }
 

@@ -3,7 +3,7 @@
 
 use crate::wire::{
     Error, ISA_VERSION, MAGIC, check_cancel,
-    io::{Budget, Input, Output},
+    io::{Budget, Input, Output, reserve},
     limit, require,
 };
 use kagari_base::cancellation::CancellationToken;
@@ -13,8 +13,7 @@ const BLOCK: usize = 64 * 1024;
 const RAW: u32 = 1 << 31;
 
 pub(super) fn pack(bytes: &[u8], cancel: &CancellationToken) -> Result<Vec<u8>, Error> {
-    let budget = Budget::default();
-    let mut output = Output::new(cancel, &budget);
+    let mut output = Output::new(cancel);
     output.bytes(&MAGIC)?;
     output.bytes(&ISA_VERSION.to_le_bytes())?;
     pack_blocks(bytes, &mut output)?;
@@ -23,7 +22,7 @@ pub(super) fn pack(bytes: &[u8], cancel: &CancellationToken) -> Result<Vec<u8>, 
 
 pub(super) fn pack_blocks(rest: &[u8], output: &mut Output<'_>) -> Result<(), Error> {
     let cancel = output.cancel;
-    output.w(rest.len() as u32)?;
+    output.w(u32::try_from(rest.len()).map_err(|_| Error::Limit("expanded section length"))?)?;
     for block in rest.chunks(BLOCK) {
         check_cancel(cancel)?;
         let encoded = compress(block);
@@ -38,12 +37,8 @@ pub(super) fn pack_blocks(rest: &[u8], output: &mut Output<'_>) -> Result<(), Er
     Ok(())
 }
 
-pub(super) fn unpack(
-    bytes: &[u8],
-    max: usize,
-    cancel: &CancellationToken,
-) -> Result<Vec<u8>, Error> {
-    let budget = Budget::default();
+pub(super) fn unpack(bytes: &[u8], cancel: &CancellationToken) -> Result<Vec<u8>, Error> {
+    let budget = Budget::new(bytes.len());
     let mut input = Input::new(bytes, cancel, &budget);
     require(input.take(4)? == MAGIC, "manifest magic")?;
     let isa = u16::from_le_bytes(input.fixed()?);
@@ -52,26 +47,31 @@ pub(super) fn unpack(
     }
     // F7 counts the expanded Blocks payload. The graph prefix is framing.
     let mut out = Vec::new();
-    unpack_blocks(&mut input, max, &mut out)?;
+    unpack_blocks(&mut input, &mut out)?;
     Ok(out)
 }
 
-pub(super) fn unpack_blocks(
-    input: &mut Input<'_, '_>,
-    max: usize,
-    out: &mut Vec<u8>,
-) -> Result<(), Error> {
+pub(super) fn unpack_blocks(input: &mut Input<'_, '_>, out: &mut Vec<u8>) -> Result<(), Error> {
     let cancel = input.cancel;
     let total = input.w()? as usize;
-    limit(total, max, "manifest bytes")?;
-    let end = out.len() + total;
+    // Each block has a length field and at least one data byte.
+    require(
+        total.div_ceil(BLOCK) <= input.bytes.len() / 5,
+        "truncated compressed section",
+    )?;
+    let end = out
+        .len()
+        .checked_add(total)
+        .ok_or(Error::Limit("expanded section length"))?;
     while out.len() < end {
         check_cancel(cancel)?;
         let size = BLOCK.min(end - out.len());
         let field = input.w()?;
         if field & RAW != 0 {
             require((field & !RAW) as usize == size, "manifest block length")?;
-            out.extend_from_slice(input.take(size)?);
+            let data = input.take(size)?;
+            reserve(out, size)?;
+            out.extend_from_slice(data);
             continue;
         }
         let length = field as usize;
@@ -83,6 +83,7 @@ pub(super) fn unpack_blocks(
         )?;
         let data = input.take(length)?;
         let start = out.len();
+        reserve(out, size)?;
         out.resize(start + size, 0);
         let actual = decompress_into(data, &mut out[start..])
             .map_err(|_| Error::Invalid("compressed manifest block"))?;
@@ -97,7 +98,6 @@ pub(super) fn unpack_blocks(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::MAX_FILE_BYTES;
 
     const PREFIX: usize = 6;
 
@@ -115,11 +115,7 @@ mod tests {
                 raw.extend(block);
             }
             for bytes in [&raw, &packed] {
-                assert_eq!(unpack(bytes, size, &cancel).unwrap(), input);
-                assert!(matches!(
-                    unpack(bytes, size - 1, &cancel),
-                    Err(Error::Limit("manifest bytes"))
-                ));
+                assert_eq!(unpack(bytes, &cancel).unwrap(), input);
             }
         }
     }
@@ -129,16 +125,16 @@ mod tests {
         let cancel = CancellationToken::default();
         let raw = vec![0x42; BLOCK + 7];
         let mut encoded = pack(&raw, &cancel).unwrap();
-        assert_eq!(unpack(&encoded, MAX_FILE_BYTES, &cancel).unwrap(), raw);
+        assert_eq!(unpack(&encoded, &cancel).unwrap(), raw);
         encoded[PREFIX..PREFIX + 4].copy_from_slice(&((BLOCK + 8) as u32).to_le_bytes());
         assert!(matches!(
-            unpack(&encoded, MAX_FILE_BYTES, &cancel),
+            unpack(&encoded, &cancel),
             Err(Error::Invalid("manifest block length"))
         ));
         encoded[PREFIX..PREFIX + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(matches!(
-            unpack(&encoded, MAX_FILE_BYTES, &cancel),
-            Err(Error::Limit("manifest bytes"))
+            unpack(&encoded, &cancel),
+            Err(Error::Invalid("truncated compressed section"))
         ));
     }
 }

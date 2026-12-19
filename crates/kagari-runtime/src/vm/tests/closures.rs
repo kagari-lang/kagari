@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity,
-    updates::limits::UpdateError,
+    updates::UpdateError,
 };
 
 use crate::code::{LinkError, NamedEntry};

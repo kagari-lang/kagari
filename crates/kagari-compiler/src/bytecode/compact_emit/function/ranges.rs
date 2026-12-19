@@ -1,5 +1,5 @@
 use super::Lowering;
-use crate::bytecode::compact_emit::EmitError;
+use crate::bytecode::compact_emit::{EmitError, function_error};
 use kagari_base::span::Span;
 use kagari_bytecode::word::{Opcode, Operands};
 use kagari_exec::{
@@ -75,10 +75,14 @@ impl Lowering<'_, '_> {
             .native_import(self.module, native)
             .filter(|_| FoundationNative::import_allowed(native, &module.identity))
             .ok_or_else(|| self.unsupported(span, "local RangeBound native import"))?;
-        let (layout, _) = self
+        let layout = self
             .links
             .enumeration(self.module, bound)
             .ok_or_else(|| self.unsupported(span, "exact local Bound enum layout"))?;
+        let layout = self
+            .tables
+            .intern_enumeration(layout)
+            .map_err(|e| function_error(self.function, span, e))?;
         self.asm.op(
             Opcode::RangeBound,
             Operands::RangeBound {
@@ -86,7 +90,7 @@ impl Lowering<'_, '_> {
                 range: range.index,
                 upper: upper.index,
                 import: import as u32,
-                layout: layout as u32,
+                layout,
             },
             span,
         )

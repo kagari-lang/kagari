@@ -2,7 +2,7 @@
 //! loads, module reads and cell reads remain observable operations. Stores to
 //! locals remain explicit commits; no mutable referent is folded.
 use crate::{
-    function::{MirFunction, MirModule},
+    function::MirFunction,
     ids::TempId,
     instruction::{Constant, Instruction, MirValue},
     passes::{PassStatistics, Work, scalar::is_scalar},
@@ -41,17 +41,6 @@ impl ConstantKey {
 }
 
 pub(super) fn simplify(
-    module: &mut MirModule,
-    statistics: &mut PassStatistics,
-    work: &mut Work<'_>,
-) -> Result<(), MirVerificationError> {
-    for function in &mut module.functions {
-        simplify_function(function, statistics, work)?;
-    }
-    Ok(())
-}
-
-fn simplify_function(
     function: &mut MirFunction,
     statistics: &mut PassStatistics,
     work: &mut Work<'_>,

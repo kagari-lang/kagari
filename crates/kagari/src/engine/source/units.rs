@@ -20,7 +20,6 @@ use kagari_compiler::source::{
     unit::{self, Projection, UnitError},
 };
 use kagari_core_source::LIBRARY as FOUNDATION;
-use kagari_package::modules::ModuleLimits;
 use kagari_sema::db::ProjectView;
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
@@ -152,22 +151,13 @@ fn project(checked: &CheckedModule, cancel: &CancellationToken) -> CompileResult
 pub struct LibraryInputs {
     units: BTreeMap<PackageId, LibraryUnit>,
     direct: BTreeMap<String, Dependency>,
-    bytes: usize,
 }
-
-// Bound the complete explicit closure independently of per-file decoding.
-const MAX_UNITS: usize = 256;
-const MAX_INPUT_BYTES: usize = 128 * 1024 * 1024;
 
 impl LibraryInputs {
     /// Add a direct alias or supply a transitive unit with no root visibility.
-    /// Duplicate packages, duplicate or invalid names and oversized graphs fail
-    /// without changing the previous inventory.
+    /// Duplicate packages and duplicate or invalid names fail without changing
+    /// the previous inventory.
     pub fn insert(&mut self, alias: Option<&str>, unit: LibraryUnit) -> CompileResult<()> {
-        let total = self.bytes + unit.metadata.len() + unit.implementation.len();
-        if self.units.len() >= MAX_UNITS || total > MAX_INPUT_BYTES {
-            return Err(source_error("library input limit exceeded"));
-        }
         if self.units.contains_key(unit.package()) {
             return Err(source_error(format!(
                 "duplicate or conflicting library unit {}",
@@ -190,7 +180,6 @@ impl LibraryInputs {
                 },
             );
         }
-        self.bytes = total;
         self.units.insert(unit.owner.clone(), unit);
         Ok(())
     }
@@ -285,8 +274,6 @@ impl LibraryInputs {
             .ok_or_else(|| source_error("missing script scope"))?;
         bind(caller, &self.direct)?;
         let mut documents = Vec::new();
-        let limits = ModuleLimits::default();
-        let mut remaining = limits.max_total_bytes;
         let foundation = FOUNDATION.aliases();
         for (owner, unit) in &self.units {
             check(cancel)?;
@@ -319,7 +306,7 @@ impl LibraryInputs {
                     unit.name()
                 )));
             }
-            unit.documents(&mut documents, &mut remaining, limits.max_modules, cancel)?;
+            unit.documents(&mut documents, cancel)?;
         }
         let packages =
             PackageEnvironment::from_projection(scopes).map_err(|e| source_error(e.to_string()))?;

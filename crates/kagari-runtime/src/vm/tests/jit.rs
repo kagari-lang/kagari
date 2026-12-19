@@ -31,7 +31,6 @@ use kagari_exec::{
         representation::{SlotType, ValueType},
     },
     declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
-    decode_limits::MAX_INSTRUCTIONS,
     exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
     jit::{
@@ -523,7 +522,7 @@ fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
     let mut no_frames = Vm::dedicated(
         staged.image.clone(),
         RuntimeLimits {
-            bytes: super::entry_bytes(&staged.image, entry) - 1,
+            max_stack_bytes: super::entry_bytes(&staged.image, entry) - 1,
             ..RuntimeLimits::default()
         },
     );
@@ -802,7 +801,7 @@ fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
     let body = staged.image.body_index(entry).unwrap();
     let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
     let scoped_base = vm.heap.scoped_base();
-    let edge = PollSite::ForLoopBackEdge(pc).encode();
+    let edge = PollSite::ForLoopBackEdge(pc).encode().unwrap();
     let working = WorkingSet {
         scopes: vec![InlineScope {
             target: target.index(),
@@ -815,7 +814,7 @@ fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
         }],
         ..Default::default()
     };
-    let (_, nested) = PollSite::ForLoopBackEdge(MAX_INSTRUCTIONS + pc)
+    let (_, nested) = PollSite::ForLoopBackEdge(WorkingSet::base(1).unwrap() + pc)
         .in_frame(&working)
         .unwrap();
     for (entry, args, site, expected_span) in [

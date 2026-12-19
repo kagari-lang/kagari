@@ -222,15 +222,17 @@ pub(super) struct AliasValidation<'a> {
 impl AliasValidation<'_> {
     pub(super) fn uses(
         &self,
-        select: impl Fn(TypeRefId) -> bool,
+        references: impl Iterator<Item = TypeRefId>,
         bounds: &GenericBounds,
         diagnostics: &mut DiagnosticBuffer,
     ) {
-        for (reference, _) in self.lowered.module.nodes.type_ref_sites() {
-            if !select(reference) {
-                continue;
+        for reference in references {
+            if self.cancel.check().is_err() {
+                return;
             }
-            self.application(reference, bounds, diagnostics);
+            if let Some(alias) = self.application_alias(reference) {
+                self.application(alias, reference, bounds, diagnostics);
+            }
         }
     }
 
@@ -254,31 +256,36 @@ impl AliasValidation<'_> {
                 .push_children(&mut pending);
         }
         self.uses(
-            |reference| in_initializer(reference) || header.contains(&reference),
+            self.lowered
+                .module
+                .nodes
+                .type_ref_sites()
+                .filter_map(|(reference, _)| {
+                    (in_initializer(reference) || header.contains(&reference)).then_some(reference)
+                }),
             &GenericBounds::default(),
             diagnostics,
         );
     }
 
-    fn application(
-        &self,
-        reference: TypeRefId,
-        bounds: &GenericBounds,
-        diagnostics: &mut DiagnosticBuffer,
-    ) {
-        if self.cancel.check().is_err() {
-            return;
-        }
+    fn application_alias(&self, reference: TypeRefId) -> Option<&CanonicalAlias> {
         let Some(ResolvedTypeTarget::Source(id)) = self
             .table
             .type_ref(reference)
             .and_then(|reference| reference.target.as_ref())
         else {
-            return;
+            return None;
         };
-        let Some(alias) = self.declarations.imported_types().alias(id) else {
-            return;
-        };
+        self.declarations.imported_types().alias(id)
+    }
+
+    fn application(
+        &self,
+        alias: &CanonicalAlias,
+        reference: TypeRefId,
+        bounds: &GenericBounds,
+        diagnostics: &mut DiagnosticBuffer,
+    ) {
         let args = match &self.lowered.module.type_ref(reference).kind {
             TypeKind::Named(_) => Vec::new(),
             TypeKind::Generic { arguments, .. } => arguments
@@ -395,11 +402,14 @@ impl AliasValidation<'_> {
             if self.cancel.check().is_err() {
                 return;
             }
+            let Some(alias) = self.application_alias(reference) else {
+                continue;
+            };
             if let Some(&bounds) = function_bounds.get(&reference) {
-                self.application(reference, bounds, diagnostics);
+                self.application(alias, reference, bounds, diagnostics);
             } else {
                 let bounds = self.context_bounds(reference, signatures);
-                self.application(reference, &bounds, diagnostics);
+                self.application(alias, reference, &bounds, diagnostics);
             }
         }
     }
@@ -457,76 +467,55 @@ impl AliasValidation<'_> {
     }
 
     fn context_bounds(&self, reference: TypeRefId, signatures: &ModuleSignatures) -> GenericBounds {
-        let span = self.lowered.module.type_ref_span(reference);
-        let contains = |owner: Span| owner.start <= span.start && span.end <= owner.end;
-        for alias in &self.lowered.module.headers.type_aliases {
-            if contains(
-                self.lowered
-                    .module
-                    .item_site(Item::TypeAlias(alias.id))
-                    .full,
-            ) {
-                return self
-                    .declarations
-                    .definition(ResolvedName::TypeAlias(alias.id))
-                    .and_then(|id| self.declarations.imported_types().alias(id))
-                    .map(|alias| alias.bounds.clone())
-                    .unwrap_or_default();
-            }
-        }
-        for (origin, owner) in self
-            .lowered
-            .module
+        let module = &self.lowered.module;
+        let span = module.type_ref_span(reference);
+        // Top-level item sites follow the disjoint syntax items. Methods and
+        // associated members stay inside their trait or implementation site.
+        let before = module
             .headers
-            .structs
-            .iter()
-            .map(|item| {
-                (
-                    self.lowered.module.item_site(Item::Struct(item.id)).full,
-                    ResolvedName::Struct(item.id),
-                )
-            })
-            .chain(self.lowered.module.headers.enums.iter().map(|item| {
-                (
-                    self.lowered.module.item_site(Item::Enum(item.id)).full,
-                    ResolvedName::Enum(item.id),
-                )
-            }))
-        {
-            if contains(origin) {
-                return self
-                    .declarations
-                    .definition(owner)
-                    .and_then(|id| signatures.type_bounds(id))
-                    .cloned()
-                    .unwrap_or_default();
-            }
+            .items
+            .partition_point(|item| module.item_site(*item).full.start <= span.start);
+        let Some(&item) = module.headers.items[..before].last() else {
+            return GenericBounds::default();
+        };
+        if span.end > module.item_site(item).full.end {
+            return GenericBounds::default();
         }
-        for item in &self.lowered.module.headers.impls {
-            if contains(self.lowered.module.item_site(Item::Impl(item.id)).full) {
+        let type_bounds = |owner| {
+            self.declarations
+                .definition(owner)
+                .and_then(|id| signatures.type_bounds(id))
+                .cloned()
+                .unwrap_or_default()
+        };
+        match item {
+            Item::TypeAlias(alias) => self
+                .declarations
+                .definition(ResolvedName::TypeAlias(alias))
+                .and_then(|id| self.declarations.imported_types().alias(id))
+                .map(|alias| alias.bounds.clone())
+                .unwrap_or_default(),
+            Item::Struct(owner) => type_bounds(ResolvedName::Struct(owner)),
+            Item::Enum(owner) => type_bounds(ResolvedName::Enum(owner)),
+            Item::Impl(id) => {
+                let item = &module.headers.impls[id.index()];
                 let mut bounds = constraints::implementation_bounds(
-                    &self.lowered.module,
+                    module,
                     item,
                     self.declarations,
                     self.table.signature_facts(),
                 );
                 self.member_bounds(&item.associated_types, span, &mut bounds);
-                return bounds;
+                bounds
             }
-        }
-        for item in &self.lowered.module.headers.traits {
-            if contains(self.lowered.module.item_site(Item::Trait(item.id)).full) {
-                let mut bounds = self
-                    .declarations
-                    .definition(ResolvedName::Trait(item.id))
-                    .and_then(|id| signatures.type_bounds(id))
-                    .cloned()
-                    .unwrap_or_default();
+            Item::Trait(id) => {
+                let item = &module.headers.traits[id.index()];
+                let mut bounds = type_bounds(ResolvedName::Trait(id));
                 self.member_bounds(&item.associated_types, span, &mut bounds);
-                return bounds;
+                bounds
             }
+            _ => GenericBounds::default(),
         }
-        GenericBounds::default()
     }
 
     fn member_bounds(&self, members: &[AssociatedType], span: Span, bounds: &mut GenericBounds) {

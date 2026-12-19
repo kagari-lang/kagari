@@ -51,7 +51,7 @@ pub(super) fn run(checked: bool, args: &[String]) {
     );
     let function = program.bind::<(i32,), i32>(name).unwrap();
     let mut limits = RuntimeLimits {
-        bytes: 32 * 1024 * 1024,
+        max_stack_bytes: 32 * 1024 * 1024,
         ..Default::default()
     };
     if let Some(bytes) = env::var_os("KAGARI_CALL_HEAP_BYTES") {

@@ -1,12 +1,10 @@
 //! Ordered frame records keep function-sized inventories out of nested operands.
 
 use crate::function::{MirCarrier, MirFunction};
+use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::representation::ValueType,
-    updates::{
-        CanonicalInstruction, CanonicalOperand as Operand,
-        limits::{Budget, UpdateError},
-    },
+    updates::{CanonicalInstruction, CanonicalOperand as Operand, UpdateError},
 };
 use kagari_types::ty::Ty;
 use std::collections::BTreeMap;
@@ -22,20 +20,11 @@ const TEMPORARY_CELL: u32 = 8;
 pub(super) fn encode(
     function: &MirFunction,
     output: &mut Vec<CanonicalInstruction>,
-    budget: &mut Budget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<(), UpdateError> {
     let types = &function.semantic;
     let carriers = &function.carriers;
     let result = types.result.as_ref().ok_or(UpdateError::InvalidEvidence)?;
-    let records = 1usize
-        .checked_add(function.params.len())
-        .and_then(|count| count.checked_add(function.locals.len()))
-        .and_then(|count| count.checked_add(function.temps.len()))
-        .ok_or(UpdateError::FrameRecordLimit)?;
-    budget.records(records).map_err(|error| match error {
-        UpdateError::LimitExceeded => UpdateError::FrameRecordLimit,
-        error => error,
-    })?;
     output.push(CanonicalInstruction {
         opcode: HEADER,
         operands: vec![
@@ -48,7 +37,7 @@ pub(super) fn encode(
         return Err(UpdateError::InvalidEvidence);
     }
     for (position, parameter) in function.params.iter().enumerate() {
-        budget.visit()?;
+        cancel.check()?;
         let ty = types
             .params
             .get(&position)
@@ -69,7 +58,7 @@ pub(super) fn encode(
         &carriers.locals,
         (LOCAL, LOCAL_CELL),
         output,
-        budget,
+        cancel,
     )?;
     slots(
         function.temps.iter().map(|slot| slot.ty),
@@ -77,7 +66,7 @@ pub(super) fn encode(
         &carriers.registers,
         (TEMPORARY, TEMPORARY_CELL),
         output,
-        budget,
+        cancel,
     )
 }
 
@@ -87,7 +76,7 @@ fn slots(
     carriers: &BTreeMap<usize, MirCarrier>,
     (ordinary, cell): (u32, u32),
     output: &mut Vec<CanonicalInstruction>,
-    budget: &mut Budget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<(), UpdateError> {
     let len = representations.len();
     if types.last_key_value().is_some_and(|(&key, _)| key >= len)
@@ -98,7 +87,7 @@ fn slots(
         return Err(UpdateError::InvalidEvidence);
     }
     for (position, representation) in representations.enumerate() {
-        budget.visit()?;
+        cancel.check()?;
         let opcode = match carriers.get(&position) {
             None => ordinary,
             Some(MirCarrier::Cell) => cell,

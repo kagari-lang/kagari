@@ -11,7 +11,7 @@ use kagari_package::{
     graph::ResolvedPackage,
     identity::PackageSelection,
     manifest::DependencySource,
-    modules::{ModuleDiscovery, ModuleLimits, SourceInput, SourceText},
+    modules::{ModuleDiscovery, SourceInput, SourceText},
 };
 use kagari_source::{
     identity::FileId,
@@ -38,7 +38,6 @@ pub(super) struct PackageGraph<K> {
 
 pub(super) struct Node<K> {
     root: String,
-    logical_count: usize,
     pub(super) files: BTreeMap<K, ModuleIdentity>,
     pub(super) local: BTreeMap<String, PackageSelection>,
     pub(super) exported: BTreeMap<String, PackageId>,
@@ -115,7 +114,6 @@ struct CapturedText {
 /// Acquisition data shared by all selections whose manifests specify the same root.
 struct PhysicalTree {
     modules: BTreeMap<String, Vec<String>>,
-    logical_count: usize,
 }
 
 impl PhysicalTree {
@@ -124,11 +122,10 @@ impl PhysicalTree {
         root: &str,
         volume: &Path,
         documents: &mut BTreeMap<String, CapturedText>,
-        limits: &mut ModuleLimits,
         cancel: &CancellationToken,
     ) -> Result<Self, String> {
-        let discovery =
-            ModuleDiscovery::load(input, root, *limits, cancel).map_err(display_error)?;
+        let discovery = ModuleDiscovery::load(input, root, Default::default(), cancel)
+            .map_err(display_error)?;
         let mut modules = BTreeMap::new();
         for (path, module) in discovery.modules() {
             let Some(file) = discovery.files().get(&module.file) else {
@@ -143,7 +140,6 @@ impl PhysicalTree {
             }
             match documents.entry(file.key.clone()) {
                 Entry::Vacant(entry) => {
-                    limits.max_total_bytes = limits.max_total_bytes.saturating_sub(file.text.len());
                     entry.insert(CapturedText {
                         name,
                         text: file.text.clone(),
@@ -165,10 +161,7 @@ impl PhysicalTree {
         for error in discovery.errors() {
             eprintln!("kagari-analyzer: {error}");
         }
-        Ok(Self {
-            modules,
-            logical_count: discovery.logical_module_count().max(1),
-        })
+        Ok(Self { modules })
     }
 }
 
@@ -181,24 +174,17 @@ impl PackageGraph<String> {
     ) -> Result<(Self, BTreeMap<String, Arc<str>>), String> {
         let mut documents = BTreeMap::new();
         let mut roots = BTreeMap::new();
-        let mut limits = ModuleLimits::default();
         for package in packages.values() {
             let root = &package.manifest().root;
-            let tree = match roots.entry(root.clone()) {
-                Entry::Vacant(entry) => entry.insert(PhysicalTree::discover(
+            if let Entry::Vacant(entry) = roots.entry(root.clone()) {
+                entry.insert(PhysicalTree::discover(
                     input,
                     root,
                     volume,
                     &mut documents,
-                    &mut limits,
                     cancel,
-                )?),
-                Entry::Occupied(entry) => entry.into_mut(),
-            };
-            limits.max_modules = limits
-                .max_modules
-                .checked_sub(tree.logical_count)
-                .ok_or("project exceeds module binding limit")?;
+                )?);
+            }
         }
         let mut nodes = BTreeMap::new();
         let mut owners = BTreeMap::<_, Vec<_>>::new();
@@ -233,7 +219,6 @@ impl PackageGraph<String> {
                 selection,
                 Node {
                     root,
-                    logical_count: tree.logical_count,
                     files,
                     local: package.dependencies().clone(),
                     exported,
@@ -262,7 +247,6 @@ impl PackageGraph<String> {
                         selection,
                         Node {
                             root: node.root,
-                            logical_count: node.logical_count,
                             files: node
                                 .files
                                 .into_iter()
@@ -295,12 +279,6 @@ impl LocalGraph {
             .iter()
             .map(|selection| self.packages.nodes[selection].root.clone())
             .collect();
-        let mut limits = ModuleLimits::default();
-        for node in self.packages.nodes.values() {
-            if !affected_roots.contains(&node.root) {
-                limits.max_modules = limits.max_modules.saturating_sub(node.logical_count);
-            }
-        }
         let mut documents = BTreeMap::new();
         let mut trees = BTreeMap::new();
         {
@@ -319,23 +297,9 @@ impl LocalGraph {
                 read_error: RefCell::default(),
             };
             for root in &affected_roots {
-                let tree = PhysicalTree::discover(
-                    &effective,
-                    root,
-                    &self.volume,
-                    &mut documents,
-                    &mut limits,
-                    cancel,
-                )?;
+                let tree =
+                    PhysicalTree::discover(&effective, root, &self.volume, &mut documents, cancel)?;
                 trees.insert(root.clone(), tree);
-            }
-        }
-        for node in self.packages.nodes.values() {
-            if let Some(tree) = trees.get(&node.root) {
-                limits.max_modules = limits
-                    .max_modules
-                    .checked_sub(tree.logical_count)
-                    .ok_or("project exceeds module binding limit")?;
             }
         }
         let texts_by_name: BTreeMap<String, String> = documents
@@ -391,7 +355,6 @@ impl LocalGraph {
                     .or_default()
                     .push(selection.clone());
             }
-            node.logical_count = tree.logical_count;
             node.files = files;
         }
         Ok(())

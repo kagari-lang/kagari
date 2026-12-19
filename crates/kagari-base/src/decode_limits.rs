@@ -87,6 +87,7 @@ where
                         self.label
                     )));
                 }
+                elements.try_reserve(1).map_err(DecodeError::custom)?;
                 elements.push(element);
             }
             Ok(elements)

@@ -161,9 +161,9 @@ fn run(module: MirModule, limit: usize, rotate: bool) -> VerifiedMirModule {
     let mut raw = verify_mir(module, &cancel).unwrap().into_unverified();
     let mut work = Work::checked(&cancel, true, limit);
     if rotate {
-        rotation::apply(&mut raw, &mut work).unwrap();
+        rotation::apply(&mut raw.functions[0], &mut work).unwrap();
     }
-    apply(&mut raw, &mut work).unwrap();
+    apply(&mut raw.functions[0], &mut work).unwrap();
     verify_mir(raw, &cancel).unwrap()
 }
 
@@ -710,7 +710,7 @@ fn optional_planning_leaves_headroom_across_the_whole_module() {
     let cancel = CancellationToken::default();
     let mut raw = verify_mir(raw, &cancel).unwrap().into_unverified();
     let mut work = Work::checked(&cancel, true, 400);
-    apply(&mut raw, &mut work).unwrap();
+    apply(&mut raw.functions[0], &mut work).unwrap();
     assert!(work.used <= work.limit / 2, "{} visits", work.used);
     let result = verify_mir(raw, &cancel).unwrap();
     assert!(

@@ -7,7 +7,7 @@ use kagari_base::{cancellation::CancellationToken, identifier::is_package_alias}
 use kagari_package::project::ProjectDiscovery;
 use std::{
     fs::{self, File},
-    io::Read,
+    io::{Error as IoError, Read},
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -144,6 +144,7 @@ pub(super) fn read(
         if len > limit - bytes.len() {
             return Err(Error::Configuration(format!("input exceeds {limit} bytes")));
         }
+        bytes.try_reserve(len).map_err(IoError::other)?;
         bytes.extend_from_slice(&chunk[..len]);
     }
 }

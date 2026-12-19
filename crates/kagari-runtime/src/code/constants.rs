@@ -7,7 +7,7 @@ use crate::heap::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::{CompactModule, ConstantOperand};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 #[derive(Debug)]
 pub(super) struct Constants {
@@ -41,6 +41,7 @@ impl Constants {
         owner: u32,
         module: &CompactModule,
         literals: &mut StringLiteralPool,
+        inputs: &mut HashMap<*const u8, Literal>,
         cancel: &CancellationToken,
     ) -> Result<Arc<Self>, LinkError> {
         let mut leases = Vec::new();
@@ -49,7 +50,18 @@ impl Constants {
             poll(cancel)?;
             let constant = match &value.value {
                 ConstantOperand::Str(text) => {
-                    let literal = literals.intern(text)?;
+                    let key = text.as_ptr();
+                    let literal = match inputs.get(&key) {
+                        Some(literal) => literal.clone(),
+                        None => {
+                            let literal = literals.intern(text)?;
+                            inputs
+                                .try_reserve(1)
+                                .map_err(|_| LinkError::Allocation("literal index"))?;
+                            inputs.insert(key, literal.clone());
+                            literal
+                        }
+                    };
                     let slot = LiteralSlot(literal.slot());
                     leases.push(literal);
                     LinkedConstant::String(slot)

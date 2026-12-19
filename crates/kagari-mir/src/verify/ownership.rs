@@ -14,12 +14,9 @@ use kagari_base::{
 };
 use kagari_exec::{
     exec_types::identity::{AbiDeclarations, validate_membership},
-    updates::UpdateEvidence,
+    updates::{BodyRecord, SourceRecord, UpdateEvidence},
 };
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::collections::{HashMap, HashSet};
 
 pub(crate) fn reference_error(cause: DefinitionReferenceError) -> MirVerificationError {
     MirVerificationError {
@@ -48,9 +45,6 @@ fn declarations(
             return Err(DefinitionReferenceError::InvalidContract);
         }
         ids.insert(id.clone());
-        if ids.len() > MAX_PORTABLE_IDENTITY_RECORDS {
-            return Err(DefinitionReferenceError::LimitExceeded);
-        }
         Ok(())
     };
     // Locally declared bodies and the supplier's static slots contribute identities.
@@ -91,38 +85,11 @@ fn declarations(
     Ok(ids)
 }
 
-fn portable_nodes(
-    declared: &HashSet<DefinitionId>,
-    remaining: usize,
-    cancel: &CancellationToken,
-) -> Result<usize, DefinitionReferenceError> {
-    let extra = remaining
-        .checked_sub(declared.len())
-        .ok_or(DefinitionReferenceError::LimitExceeded)?;
-    let mut ancestors = HashSet::new();
-    for id in declared {
-        check_cancel(cancel)?;
-        let mut parent = id.parent();
-        while let Some(id) = parent {
-            // Count implicit wire ancestors without granting them membership.
-            if declared.contains(id) || !ancestors.insert(id) {
-                break;
-            }
-            if ancestors.len() > extra {
-                return Err(DefinitionReferenceError::LimitExceeded);
-            }
-            parent = id.parent();
-        }
-    }
-    Ok(declared.len() + ancestors.len())
-}
-
 pub(crate) fn validate_local(
     module: &MirModule,
     cancel: &CancellationToken,
 ) -> Result<(), DefinitionReferenceError> {
     let declared = declarations(module, cancel)?;
-    portable_nodes(&declared, MAX_PORTABLE_IDENTITY_RECORDS, cancel)?;
     if module.dependencies.is_empty() {
         return validate_membership(module, &declared, &HashSet::new(), cancel);
     }
@@ -146,6 +113,12 @@ pub(crate) struct ProgramDeclarations<'a> {
     declared: Vec<HashSet<DefinitionId>>,
 }
 
+#[derive(Default)]
+pub(crate) struct ScopedEvidence<'a> {
+    sources: Vec<&'a SourceRecord>,
+    bodies: Vec<&'a BodyRecord>,
+}
+
 impl<'a> ProgramDeclarations<'a> {
     pub(crate) fn collect<'m>(
         modules: &[&'m MirModule],
@@ -153,11 +126,8 @@ impl<'a> ProgramDeclarations<'a> {
         cancel: &CancellationToken,
     ) -> Result<Self, (&'m ModuleIdentity, DefinitionReferenceError)> {
         let mut declared = Vec::with_capacity(modules.len());
-        let mut remaining = MAX_PORTABLE_IDENTITY_RECORDS;
         for module in modules {
             let ids = declarations(module, cancel).map_err(|cause| (&module.identity, cause))?;
-            remaining -= portable_nodes(&ids, remaining, cancel)
-                .map_err(|cause| (&module.identity, cause))?;
             declared.push(ids);
         }
         Ok(Self { owners, declared })
@@ -166,72 +136,73 @@ impl<'a> ProgramDeclarations<'a> {
     pub(crate) fn validate_in_closure(
         &self,
         record: &impl DefinitionReferences,
-        index: usize,
         dependencies: &HashSet<usize>,
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
-        self.validate(
-            record,
-            |owner| owner == index || dependencies.contains(&owner),
-            cancel,
-        )
+        self.validate(record, |owner| dependencies.contains(&owner), cancel)
     }
 
-    /// Check references after aggregate evidence admission has bounded the walk
-    /// and reconciled authored sources and executable body placements.
-    pub(crate) fn validate_evidence<'e>(
+    /// Group checked placements by their reference scope without retaining dependency closures.
+    pub(crate) fn evidence_by_module<'e>(
         &self,
         evidence: &'e UpdateEvidence,
-        scopes: &[Arc<[usize]>],
-        root: &'e ModuleIdentity,
         cancel: &CancellationToken,
-    ) -> Result<(), (&'e ModuleIdentity, DefinitionReferenceError)> {
-        let publication_error = |cause| (root, cause);
-        check_cancel(cancel).map_err(publication_error)?;
-        if let Some(manifest) = &evidence.source_manifest {
-            self.validate(manifest, |_| true, cancel)
-                .map_err(publication_error)?;
-        }
+    ) -> Result<Vec<ScopedEvidence<'e>>, (&'e ModuleIdentity, DefinitionReferenceError)> {
+        let mut scopes: Vec<ScopedEvidence<'e>> = (0..self.declared.len())
+            .map(|_| Default::default())
+            .collect();
+        let owner = |module: &'e ModuleIdentity| {
+            check_cancel(cancel).map_err(|cause| (module, cause))?;
+            self.owners
+                .get(module)
+                .copied()
+                .ok_or((module, DefinitionReferenceError::InvalidContract))
+        };
         for source in &evidence.sources {
-            let module = source.declaration.module();
-            let error = |cause| (module, cause);
-            let scope = self.evidence_scope(module, scopes).map_err(error)?;
-            let visible = |owner| scope.binary_search(&owner).is_ok();
-            self.check_reference(&source.declaration, visible, cancel)
-                .map_err(error)?;
-            self.validate(&source.inputs, visible, cancel)
-                .map_err(error)?;
-            self.validate(&source.calls, visible, cancel)
-                .map_err(error)?;
-            // An authored default can be materialized under a foreign impl.
-            self.validate(&source.bodies, |_| true, cancel)
-                .map_err(error)?;
+            scopes[owner(source.declaration.module())?]
+                .sources
+                .push(source);
         }
         for body in &evidence.bodies {
-            let module = body.requirement.origin.declaration.module();
-            let error = |cause| (module, cause);
-            let scope = self.evidence_scope(module, scopes).map_err(error)?;
-            self.validate(body, |owner| scope.binary_search(&owner).is_ok(), cancel)
-                .map_err(error)?;
+            scopes[owner(body.requirement.origin.declaration.module())?]
+                .bodies
+                .push(body);
         }
-        self.validate(&evidence.initializers, |_| true, cancel)
-            .map_err(publication_error)?;
-        self.validate(&evidence.targets, |_| true, cancel)
-            .map_err(publication_error)?;
-        self.validate(&evidence.selections, |_| true, cancel)
-            .map_err(publication_error)
+        Ok(scopes)
     }
 
-    fn evidence_scope<'s>(
+    pub(crate) fn validate_scoped_evidence(
         &self,
-        module: &ModuleIdentity,
-        scopes: &'s [Arc<[usize]>],
-    ) -> Result<&'s [usize], DefinitionReferenceError> {
-        let index = *self
-            .owners
-            .get(module)
-            .ok_or(DefinitionReferenceError::InvalidContract)?;
-        Ok(&scopes[index])
+        evidence: ScopedEvidence<'_>,
+        dependencies: &HashSet<usize>,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        let visible = |owner| dependencies.contains(&owner);
+        for source in evidence.sources {
+            self.check_reference(&source.declaration, visible, cancel)?;
+            self.validate(&source.inputs, visible, cancel)?;
+            self.validate(&source.calls, visible, cancel)?;
+            // An authored default can be materialized under a foreign impl.
+            self.validate(&source.bodies, |_| true, cancel)?;
+        }
+        for body in evidence.bodies {
+            self.validate(body, visible, cancel)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_unscoped_evidence(
+        &self,
+        evidence: &UpdateEvidence,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        check_cancel(cancel)?;
+        if let Some(manifest) = &evidence.source_manifest {
+            self.validate(manifest, |_| true, cancel)?;
+        }
+        self.validate(&evidence.initializers, |_| true, cancel)?;
+        self.validate(&evidence.targets, |_| true, cancel)?;
+        self.validate(&evidence.selections, |_| true, cancel)
     }
 
     fn validate(
@@ -297,12 +268,7 @@ mod tests {
             declared: vec![[root].into()],
         };
         assert_eq!(
-            inventory.validate_in_closure(
-                &record,
-                0,
-                &HashSet::new(),
-                &CancellationToken::default(),
-            ),
+            inventory.validate_in_closure(&record, &[0].into(), &CancellationToken::default(),),
             Err(DefinitionReferenceError::Cancelled)
         );
     }

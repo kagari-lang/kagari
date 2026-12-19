@@ -1,11 +1,8 @@
 //! Address-free metadata for a baseline Windows x64 Compact native image.
 
-use crate::{
-    abi::{
-        native_call::EXECUTION_CANCELLATION,
-        version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
-    },
-    decode_limits,
+use crate::abi::{
+    native_call::EXECUTION_CANCELLATION,
+    version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
 };
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
@@ -13,8 +10,8 @@ pub const MAGIC: [u8; 4] = *b"KGAO";
 pub const FORMAT: u16 = 1;
 /// The fixed x86_64 Windows MSVC target uses baseline SSE2.
 pub const TARGET: &str = "x86_64-pc-windows-msvc";
-pub const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
-pub const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum mapped PE32+ x64 image size, including machine text.
+pub const MAX_PE_IMAGE_BYTES: u64 = 1 << 31;
 /// Deployment cap; Runtime also checks actual stack headroom on each call.
 pub const MAX_STACK_BYTES: u32 = 8 * 1024 * 1024;
 pub const MANIFEST_FILE: &str = "native.kgm";
@@ -64,7 +61,6 @@ pub struct NativeBundleManifest {
     pub updates: UpdateMode,
     pub bytecode_digest: [u8; 32],
     pub image_digest: [u8; 32],
-    #[serde(deserialize_with = "decode_limits::functions")]
     pub bodies: Vec<NativeBody>,
 }
 

@@ -13,7 +13,10 @@ use crate::diagnostic::BackendCompileError;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
-    jit::{JitBlock, JitBody, JitInstruction, JumpKind, PollSite, ScalarTerminator},
+    jit::{
+        JitBlock, JitBody, JitInstruction, JumpKind, PollSite, ScalarTerminator,
+        working::WorkingSet,
+    },
 };
 use std::{collections::BTreeMap, mem::size_of, sync::Arc};
 
@@ -126,6 +129,29 @@ pub struct Polls {
 }
 
 impl Polls {
+    fn validate(
+        &self,
+        working: &WorkingSet,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        if EXECUTION_CANCELLATION {
+            for site in self
+                .calls
+                .values()
+                .chain(self.edges.values())
+                .filter_map(|poll| poll.enabled())
+            {
+                check_cancel(cancel)?;
+                if site.in_frame(working).is_none() {
+                    return Err(BackendCompileError::unsupported(
+                        "native poll origin is out of range",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn collect(body: &JitBody) -> Self {
         let mut polls = Self::default();
         for (id, block) in body.blocks.iter().enumerate() {

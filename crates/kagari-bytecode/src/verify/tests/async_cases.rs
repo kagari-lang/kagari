@@ -6,13 +6,19 @@ use crate::{
         contract::{BodyRole, Key, Layout, ServiceRole, Shape},
     },
     verify::{
-        VerifyError,
+        VerifiedCompactProgram, VerifyError,
         operands::{Outgoing, Slot},
     },
     word::{Opcode, Operands, ResultSlot, encode},
 };
-use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_exec::abi::representation::{SlotBank, SlotType};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
+    ids::FunctionRef,
+};
 use kagari_types::{
     language::binding::future_declaration,
     scalar::BuiltinType::{Bool, I32, I64, Never, String, Unit},
@@ -462,23 +468,45 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
         slot: 6,
         pcs: loop_await..ret,
     });
-    assert_matches!(
-        check(&program),
-        Err(VerifyError::InvalidProduct {
-            reason: "watch of uninitialized local",
-            ..
-        })
+    let admit = |draft: &CompactProgram| {
+        let mut draft = draft.clone();
+        install_futures(&mut draft);
+        VerifiedCompactProgram::new(draft, &CancellationToken::default()).unwrap()
+    };
+    let invalid_watch = admit(&program);
+    assert!(invalid_watch.program().functions[0].debug.locals.is_empty());
+    assert_eq!(
+        invalid_watch.program().functions[0].debug.origins,
+        program.functions[0].debug.origins
     );
     program.functions[0].debug.locals.pop();
 
-    assert_matches!(
-        check(&program),
-        Err(VerifyError::InvalidProduct {
-            reason: "watch on unreachable instruction",
-            ..
-        })
-    );
+    let dead_watch = admit(&program);
+    assert!(dead_watch.program().functions[0].debug.locals.is_empty());
     program.functions[0].debug.locals.pop();
+
+    // A later body can invalidate watches after the earlier body has saved
+    // valid program and watch masks. Only the optional masks are discarded.
+    let mut with_late_failure = program.clone();
+    let mut late = fixture(&[], &[I32], Unit).functions.remove(0);
+    late.identity.declaration = DefinitionId::root(program.modules[0].identity.clone())
+        .unwrap()
+        .child(DefinitionKind::Function, "late_watch", 0)
+        .unwrap();
+    let pc = with_origin(&mut late, Opcode::ReturnUnit, Operands::None);
+    late.debug.locals.push(DebugLocal {
+        name: "uninitialized".into(),
+        bank: SlotBank::Scalar,
+        slot: 0,
+        pcs: pc..pc + 1,
+    });
+    with_late_failure.functions.push(late);
+    let late_watch = admit(&with_late_failure);
+    assert!(late_watch.program().functions[0].debug.locals.is_empty());
+    assert_eq!(
+        late_watch.program().functions[0].debug.origins,
+        program.functions[0].debug.origins
+    );
 
     let parks = check_body(&program, 0).unwrap().park_liveness;
     // The staged call argument crosses both awaits. The first awaitable is
@@ -496,6 +524,15 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
         assert_eq!(park.pc, pc);
         assert_eq!(park.ref_mask(), &refs, "program liveness at {pc}");
         assert_eq!(park.watch_mask(), &watches, "Watch liveness at {pc}");
+    }
+    for declined in [invalid_watch, dead_watch, late_watch] {
+        let parks = declined.park_liveness(FunctionRef::new(0)).unwrap();
+        assert_eq!(parks.len(), expected.len());
+        for (park, (pc, refs, _)) in parks.iter().zip(expected) {
+            assert_eq!(park.pc, pc);
+            assert_eq!(park.ref_mask(), &refs, "program liveness at {pc}");
+            assert!(park.watch_mask().is_empty());
+        }
     }
 }
 

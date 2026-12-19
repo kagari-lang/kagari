@@ -8,10 +8,13 @@ use crate::{
     ids::{InstanceId, ModuleSlotId},
     instruction::{CallTarget, Instruction, RuntimeHelper},
     program::updates::{
-        call, canonical::instruction::InstructionRecord, context::Context, edges::requirement,
+        CallDirectory,
+        canonical::instruction::InstructionRecord,
+        context::Context,
+        edges::{requirement, summarize_demands},
     },
 };
-use bincode::{serialize, serialized_size};
+use bincode::{ErrorKind, Options, options};
 use kagari_base::identity::{
     references::{DefinitionReferenceError, DefinitionReferences},
     wire::{PortableDefinitionError, PortableDefinitionTable},
@@ -20,25 +23,16 @@ use kagari_exec::{
     exec_types::GeneratedEntry,
     updates::{
         BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
-        CanonicalOperand,
-        limits::{Budget, UpdateError},
+        CanonicalOperand, UpdateError, admission::MAX_NESTED,
     },
 };
 use kagari_types::{callable::Signature, ty::Ty};
 use serde::Serialize;
 use std::collections::HashSet;
 
-fn reference_error(error: UpdateError) -> DefinitionReferenceError {
-    match error {
-        UpdateError::Cancelled => DefinitionReferenceError::Cancelled,
-        UpdateError::LimitExceeded => DefinitionReferenceError::LimitExceeded,
-        UpdateError::Identity(error) => error,
-        _ => DefinitionReferenceError::InvalidContract,
-    }
-}
-
 fn definition_table_error(error: PortableDefinitionError) -> DefinitionReferenceError {
     match error {
+        PortableDefinitionError::Cancelled => DefinitionReferenceError::Cancelled,
         PortableDefinitionError::RecordLimit | PortableDefinitionError::InvalidIdentity(_) => {
             DefinitionReferenceError::LimitExceeded
         }
@@ -55,10 +49,10 @@ pub(super) fn extract(
     module: &MirModule,
     function: &MirFunction,
     classification: BodyClassification,
-    previous: Option<&BodyRecord>,
-    budget: &mut Budget<'_>,
+    previous: Option<&[CallRequirement]>,
+    encode_actual: bool,
 ) -> Result<BodyRecord, UpdateError> {
-    budget.records(1)?;
+    let cancel = context.cancel;
     let signature = Signature {
         params: (0..function.params.len())
             .map(|index| {
@@ -76,11 +70,11 @@ pub(super) fn extract(
             .clone()
             .ok_or(UpdateError::InvalidEvidence)?,
     };
-    let captures = classification_contract(context, module, function, &classification, budget)?;
+    let captures = classification_contract(context, module, function, &classification)?;
     let mut body = BodyRecord {
         requirement: BodyRequirement {
             origin: function.instance.clone(),
-            calls: previous.map_or_else(Vec::new, |body| body.requirement.calls.clone()),
+            calls: vec![],
         },
         classification,
         signature,
@@ -89,26 +83,33 @@ pub(super) fn extract(
         actual_format: FORMAT,
         actual_instructions: vec![],
     };
-    frame::encode(function, &mut body.actual_instructions, budget)?;
+    let mut calls = CallDirectory::with_previous(previous.unwrap_or_default(), cancel)?;
+    if !encode_actual && !body.belongs_to_initializer() {
+        body.requirement.calls = summarize_demands(
+            &module.identity,
+            function,
+            &module.functions,
+            |body| context.is_named(body),
+            cancel,
+        )?
+        .calls;
+        return Ok(body);
+    }
+    frame::encode(function, &mut body.actual_instructions, cancel)?;
     for (block_index, block) in function.blocks.iter().enumerate() {
-        budget.visit()?;
-        let mut operands = vec![CanonicalOperand::Block(block_index as u32)];
+        cancel.check()?;
+        let mut operands = vec![CanonicalOperand::Block(
+            u32::try_from(block_index).map_err(|_| UpdateError::LimitExceeded)?,
+        )];
         if !block.parameters.is_empty() {
-            operands.push(bytes(&block.parameters, budget)?);
+            operands.push(bytes(&block.parameters)?);
         }
         body.actual_instructions.push(CanonicalInstruction {
             opcode: 1,
             operands,
         });
         for instruction in &block.instructions {
-            let record = canonical_instruction(
-                context,
-                module,
-                function,
-                instruction,
-                &mut body.requirement.calls,
-                budget,
-            )?;
+            let record = canonical_instruction(context, module, function, instruction, &mut calls)?;
             body.actual_instructions.push(record);
         }
         let mut operands = vec![bytes(
@@ -116,20 +117,20 @@ pub(super) fn extract(
                 .terminator
                 .as_ref()
                 .ok_or(UpdateError::InvalidEvidence)?,
-            budget,
         )?];
         if block
             .edge_arguments
             .iter()
             .any(|arguments| !arguments.is_empty())
         {
-            operands.push(bytes(&block.edge_arguments, budget)?);
+            operands.push(bytes(&block.edge_arguments)?);
         }
         body.actual_instructions.push(CanonicalInstruction {
             opcode: 3,
             operands,
         });
     }
+    body.requirement.calls = calls.into_calls();
     Ok(body)
 }
 
@@ -138,11 +139,10 @@ fn canonical_instruction(
     module: &MirModule,
     function: &MirFunction,
     instruction: &Instruction,
-    calls: &mut Vec<CallRequirement>,
-    budget: &mut Budget<'_>,
+    calls: &mut CallDirectory,
 ) -> Result<CanonicalInstruction, UpdateError> {
     let cancel = context.cancel;
-    budget.visit()?;
+    cancel.check()?;
     let mut operands = Vec::new();
     let required = requirement(
         &module.identity,
@@ -156,7 +156,7 @@ fn canonical_instruction(
         return Err(UpdateError::InvalidEvidence);
     }
     if let Some(required) = required {
-        operands.push(call(calls, required, budget)?);
+        operands.push(CanonicalOperand::Call(calls.insert(required)?));
     }
     // MakeInterface already has a typed Construction witness at the
     // call index. Encoding its target again in an opaque byte operand
@@ -170,7 +170,6 @@ fn canonical_instruction(
         normalize_operands(&mut normalized, module, &mut operands)?;
         normalized.visit_definition_ids(
             &mut |id| {
-                budget.visit().map_err(reference_error)?;
                 references.insert(id.clone());
                 Ok(())
             },
@@ -199,10 +198,9 @@ fn canonical_instruction(
             CanonicalOperand::Declaration(id),
         ]);
     }
-    operands.push(bytes(
-        &InstructionRecord::encode(record, &encoding, cancel)?,
-        budget,
-    )?);
+    operands.push(bytes(&InstructionRecord::encode(
+        record, &encoding, cancel,
+    )?)?);
     Ok(CanonicalInstruction {
         opcode: 2,
         operands,
@@ -251,8 +249,8 @@ fn classification_contract(
     module: &MirModule,
     function: &MirFunction,
     classification: &BodyClassification,
-    budget: &mut Budget<'_>,
 ) -> Result<Vec<Ty>, UpdateError> {
+    let cancel = context.cancel;
     if !classification.matches_key(&function.instance) {
         return Err(UpdateError::InvalidEvidence);
     }
@@ -271,7 +269,7 @@ fn classification_contract(
 
     // Creation instructions may be folded away, but their owner must still exist.
     if let Some(parent) = function.instance.enclosing() {
-        budget.visit()?;
+        cancel.check()?;
         if !context.bodies.contains(parent) {
             return Err(UpdateError::InvalidEvidence);
         }
@@ -301,7 +299,7 @@ fn classification_contract(
         .into_iter()
         .flatten()
     {
-        budget.visit()?;
+        cancel.check()?;
         if !function
             .instance
             .matches_creation(Some(&creation.parent), creation.future)
@@ -328,10 +326,14 @@ fn classification_contract(
     Ok(captures.unwrap_or_default())
 }
 
-fn bytes(value: &impl Serialize, budget: &mut Budget<'_>) -> Result<CanonicalOperand, UpdateError> {
-    let size = serialized_size(value).map_err(|_| UpdateError::InvalidEvidence)?;
-    budget.bytes(usize::try_from(size).map_err(|_| UpdateError::LimitExceeded)?)?;
-    Ok(CanonicalOperand::Bytes(
-        serialize(value).map_err(|_| UpdateError::InvalidEvidence)?,
-    ))
+fn bytes(value: &impl Serialize) -> Result<CanonicalOperand, UpdateError> {
+    options()
+        .with_fixint_encoding()
+        .with_limit(MAX_NESTED as u64)
+        .serialize(value)
+        .map(CanonicalOperand::Bytes)
+        .map_err(|error| match *error {
+            ErrorKind::SizeLimit => UpdateError::LimitExceeded,
+            _ => UpdateError::InvalidEvidence,
+        })
 }

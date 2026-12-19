@@ -15,7 +15,7 @@ use kagari_hir::{
 };
 use kagari_types::ty::{NominalTy, Ty, TyKind};
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 use {
     kagari_base::{
         cancellation::{CancellationToken, Cancelled},
@@ -62,7 +62,7 @@ pub struct ImportedTypes {
     nominal_types: HashMap<DefinitionId, ImportedType>,
     variants: HashMap<DefinitionId, Declaration>,
     /// Canonical templates, including this unit's aliases and dependency aliases.
-    pub(crate) aliases: HashMap<DefinitionId, aliases::CanonicalAlias>,
+    pub(crate) aliases: Arc<HashMap<DefinitionId, aliases::CanonicalAlias>>,
 }
 
 /// Complete type surfaces tied to the exact declaration-stage modules of one workspace.
@@ -75,13 +75,13 @@ struct TypeCatalogDraft<'a> {
 struct TypeSurfaceData<'a> {
     modules: HashMap<FileId, &'a DeclaredModule>,
     surfaces: HashMap<DefinitionId, ImportedType>,
-    aliases: HashMap<DefinitionId, aliases::CanonicalAlias>,
+    aliases: Arc<HashMap<DefinitionId, aliases::CanonicalAlias>>,
 }
 
 /// Refined import data independent of declaration/navigation records.
 #[derive(Debug, Default)]
 pub(crate) struct PureTypeSurfaces {
-    aliases: HashMap<DefinitionId, aliases::CanonicalAlias>,
+    aliases: Arc<HashMap<DefinitionId, aliases::CanonicalAlias>>,
     traits: HashMap<DefinitionId, TraitPredicates>,
 }
 
@@ -107,7 +107,7 @@ impl<'a> WorkspaceTypeSurfaces<'a> {
                     .map(|module| (module.lowered.source.id(), module))
                     .collect(),
                 surfaces: HashMap::default(),
-                aliases: HashMap::default(),
+                aliases: Arc::default(),
             },
         };
         let restored = match replay {
@@ -165,7 +165,7 @@ impl TypeSurfaceData<'_> {
             aliases: self.aliases.clone(),
             ..Default::default()
         };
-        for source in names.catalog.reachable_sources(&names.items, cancel)? {
+        for source in names.imports.foreign_sources() {
             cancel.check()?;
             if let Some(ty) = self.resolve(&source, cancel)?
                 && let DeclarationId::Definition(id) = &ty.declaration.id
@@ -193,12 +193,22 @@ impl TypeSurfaceData<'_> {
             .collect::<Vec<_>>();
         // Local projections must observe the same refined generation as imports,
         // including during alias preparation when the draft has only some aliases.
-        if let Some(unit) = names.items.source_unit() {
+        if let Some(unit) = names.items.source_unit()
+            && let Some(module) = self.modules.get(&unit.file)
+        {
             pending.extend(
-                self.surfaces
+                module
+                    .lowered
+                    .module
+                    .headers
+                    .traits
                     .iter()
-                    .filter(|(_, surface)| &surface.id.unit == unit)
-                    .map(|(id, _)| id.clone()),
+                    .filter_map(|trait_| {
+                        module
+                            .declarations
+                            .definition(ResolvedName::Trait(trait_.id))
+                            .cloned()
+                    }),
             );
         }
         while let Some(id) = pending.pop() {
@@ -470,6 +480,9 @@ impl TypeCatalogDraft<'_> {
             let mut next = self.data.surfaces.clone();
             for module in self.data.modules.values() {
                 cancel.check()?;
+                if module.lowered.module.headers.traits.is_empty() {
+                    continue;
+                }
                 let declarations = module
                     .declarations
                     .with_imported_types(self.data.bindings(module.names.facts(), cancel)?);
@@ -497,13 +510,13 @@ impl TypeCatalogDraft<'_> {
             }
             let unchanged = next == self.data.surfaces;
             self.data.surfaces = next;
-            self.data.aliases.clear();
+            self.data.aliases = Arc::default();
             self.prepare_aliases(cancel)?;
             if unchanged && self.data.aliases == previous_aliases {
                 return Ok(());
             }
         }
-        for alias in self.data.aliases.values_mut() {
+        for alias in Arc::make_mut(&mut self.data.aliases).values_mut() {
             alias.target = Ty::error();
             alias.error = Some(
                 "alias and supertrait dependencies did not converge within 64 refinement rounds"

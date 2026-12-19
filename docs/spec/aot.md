@@ -121,10 +121,15 @@ and [pre-load policy check](../../crates/kagari/src/aot/compact.rs).
 Each record names a program-wide function slot, owning module, entry word PC,
 reported machine stack bound and emitted text size. Export names are derived
 from the function slots (`kagari_compact_<function>`). The loader bounds reads
-and table sizes, checks both digests and verifies every body record against the
-independently verified bytecode, including native eligibility. Each loaded
-entry retains the local shadow root map derived during admission, if it
-has local reference slots. A suspended caller uses that map only after
+and preflights the fixed-width body count against the remaining manifest
+bytes before allocating. Body and module indexes use their encoded widths and
+must exist in the same independently verified bytecode. The manifest may
+name a high-index body even if the DLL exports only that body. Machine code
+and linking remain subject to the [PE32+ Windows x64 image
+constraints](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format).
+The loader checks both digests and verifies native eligibility for each
+listed body. A loaded entry with local reference slots retains the shadow
+root map derived during admission. A suspended caller uses that map only after
 argument transfer. Compact word PCs and the artifact's origin table
 remain authoritative for faults and polls.
 Reported stack bounds are also checked against thread headroom at invocation.

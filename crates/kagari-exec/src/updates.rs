@@ -1,12 +1,10 @@
-//! MIR-only capture and bounded planning for current and retained applications.
+//! MIR-only capture and planning for current and retained applications.
 //! Executable publication uses the closed Compact graph, never this inventory.
 
 use crate::native_import::callables::NativeCallableApplication;
 
-mod accounting;
 pub mod admission;
 pub mod demands;
-pub mod limits;
 mod references;
 mod shape;
 
@@ -22,10 +20,70 @@ use crate::{
     native_import::NativeImport,
     source::manifest::SourceManifest,
 };
-use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_types::{callable::Signature, ty::Ty};
+use kagari_base::{
+    cancellation::Cancelled,
+    identity::{
+        DefinitionKind, ModuleIdentity, definition::DefinitionId,
+        references::DefinitionReferenceError,
+    },
+};
+use kagari_types::{
+    callable::Signature,
+    ty::{Ty, substitution::TypeTransformError},
+};
 use serde::{Deserialize, Serialize};
-use std::iter;
+use std::{error::Error, fmt, iter};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateError {
+    Cancelled,
+    LimitExceeded,
+    InvalidEvidence,
+    Identity(DefinitionReferenceError),
+    MissingBody(ConcreteFunctionIdentity),
+    MissingTarget(ConcreteFunctionIdentity),
+    /// No exact registered/verified native application was supplied by the caller.
+    MissingNative(ConcreteFunctionIdentity),
+
+    MissingCoverage,
+    InitializerChange {
+        declaration: DefinitionId,
+    },
+}
+
+impl fmt::Display for UpdateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "update evidence: {self:?}")
+    }
+}
+
+impl Error for UpdateError {}
+
+impl From<DefinitionReferenceError> for UpdateError {
+    fn from(value: DefinitionReferenceError) -> Self {
+        match value {
+            DefinitionReferenceError::Cancelled => Self::Cancelled,
+            DefinitionReferenceError::LimitExceeded => Self::LimitExceeded,
+            other => Self::Identity(other),
+        }
+    }
+}
+
+impl From<TypeTransformError> for UpdateError {
+    fn from(value: TypeTransformError) -> Self {
+        match value {
+            TypeTransformError::Cancelled => Self::Cancelled,
+            TypeTransformError::LimitExceeded => Self::LimitExceeded,
+            TypeTransformError::InvalidContract => Self::InvalidEvidence,
+        }
+    }
+}
+
+impl From<Cancelled> for UpdateError {
+    fn from(_: Cancelled) -> Self {
+        Self::Cancelled
+    }
+}
 
 /// Executable inventory plus the optional publication contract. The verifier
 /// derives bodies and targets even for images that cannot be updated.
@@ -288,7 +346,7 @@ impl DemandEnvelope {
 
 /// Missing candidate products found by the same walker used for admission. These
 /// are requests, never proof or permission to execute. The compiler applies a batch
-/// using its existing planner, then expands/revalidates again with the same budget.
+/// using its existing planner, then checks the resulting products again.
 /// Import the envelope/candidate into one correspondence scope before expansion;
 /// these records support the existing importer for the return trip to compiler IDs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

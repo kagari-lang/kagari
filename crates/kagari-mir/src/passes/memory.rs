@@ -35,14 +35,14 @@ impl<'a> Layouts<'a> {
     ) -> Result<Self, MirVerificationError> {
         let mut layouts = Layouts::default();
         for layout in enumerations {
-            work.charge(1)?;
+            work.charge(0)?;
             layouts
                 .enums
                 .entry((&layout.declaration, &layout.arguments))
                 .or_insert(&layout.variants);
         }
         for (index, layout) in structures.iter().enumerate() {
-            work.charge(1)?;
+            work.charge(0)?;
             layouts
                 .structs
                 .entry((&layout.declaration, &layout.arguments))

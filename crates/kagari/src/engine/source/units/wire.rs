@@ -5,22 +5,18 @@ use super::{Digest, Header, LibraryUnit, check, syntax};
 use crate::{CompileResult, engine::source::inputs::source_error, error::EmbeddingError};
 use bincode::{DefaultOptions, Options, serialize, serialize_into};
 use blake3::Hasher;
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId},
-};
-use kagari_compiler::source::{
-    COMPILER_FINGERPRINT,
-    unit::{MAX_METADATA_BYTES, Projection},
-};
-use kagari_package::modules::ModuleLimits;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_compiler::source::{COMPILER_FINGERPRINT, unit::Projection};
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
-use serde::de::DeserializeOwned;
-use std::sync::Arc;
+use serde::{Serialize, de::DeserializeOwned};
+use std::{
+    borrow::Cow,
+    io::{self, ErrorKind, Write},
+    sync::Arc,
+};
 
 const META: &[u8] = b"KMET\x01";
 const IMPL: &[u8] = b"KIMP\x01";
-const MAX_HEADER: usize = 1024 * 1024;
 const PREFIX: usize = 5 + 32;
 
 impl Header {
@@ -51,12 +47,6 @@ impl Header {
 }
 
 impl LibraryUnit {
-    /// Maximum byte length of one complete metadata file.
-    pub const MAX_METADATA_BYTES: usize = MAX_METADATA_BYTES + MAX_HEADER + 128;
-
-    /// Maximum byte length of the matching implementation file.
-    pub const MAX_IMPLEMENTATION_BYTES: usize = 64 * 1024 * 1024;
-
     pub(super) fn encode(
         header: Header,
         source: &SourceSnapshot,
@@ -67,35 +57,27 @@ impl LibraryUnit {
         implementation.extend_from_slice(&[0; 32]);
         let mut files = source.files().collect::<Vec<_>>();
         files.sort_unstable_by(|a, b| a.module_identity().cmp(b.module_identity()));
-        let limits = ModuleLimits::default();
-        if files.len() > limits.max_modules {
-            return Err(invalid("document limit exceeded"));
-        }
-        let mut remaining = limits.max_total_bytes;
-        for (ordinal, file) in files.into_iter().enumerate() {
+        for file in files {
             check(cancel)?;
             let identity = serialize(file.module_identity()).map_err(invalid)?;
-            frame(
-                &mut implementation,
-                &identity,
-                Self::MAX_IMPLEMENTATION_BYTES,
-            )?;
-            let (tree, length) = syntax::encode(file, cancel)?;
-            document(
-                file.module_identity().package(),
-                ordinal,
-                length,
-                &mut remaining,
-            )?;
-            frame(&mut implementation, &tree, Self::MAX_IMPLEMENTATION_BYTES)?;
+            frame(&mut implementation, &identity)?;
+            let length_field = implementation.len();
+            implementation.try_reserve(4).map_err(invalid)?;
+            implementation.extend_from_slice(&[0; 4]);
+            syntax::encode(file, &mut implementation, cancel)?;
+            let length = (implementation.len() - length_field - 4) as u32;
+            implementation[length_field..length_field + 4].copy_from_slice(&length.to_le_bytes());
         }
         let mut metadata = META.to_vec();
         let encoded = serialize(&header).map_err(invalid)?;
-        frame(&mut metadata, &encoded, MAX_HEADER + 9)?;
+        frame(&mut metadata, &encoded)?;
         metadata.extend_from_slice(&digest(&implementation[PREFIX..], cancel)?);
         let interface = header.interface(projection.interface)?;
         metadata.extend_from_slice(&interface);
         let declarations = metadata.len();
+        metadata
+            .try_reserve(projection.metadata.len())
+            .map_err(invalid)?;
         metadata.extend_from_slice(&projection.metadata);
         let key = digest(&metadata, cancel)?;
         implementation[IMPL.len()..PREFIX].copy_from_slice(&key);
@@ -112,26 +94,23 @@ impl LibraryUnit {
     }
 
     /// Acquire a matching pair from memory. Rejects invalid framing, compiler
-    /// identity, noncanonical selections, size limits or cancellation. Tree
+    /// identity, noncanonical selections or cancellation. Tree
     /// validation and checked projection run when compiling with the unit.
-    pub fn from_bytes(
-        metadata: &[u8],
-        implementation: &[u8],
+    pub fn from_bytes<'a>(
+        metadata: impl Into<Cow<'a, [u8]>>,
+        implementation: impl Into<Cow<'a, [u8]>>,
         cancel: &CancellationToken,
     ) -> CompileResult<Self> {
         check(cancel)?;
-        if metadata.len() > Self::MAX_METADATA_BYTES
-            || implementation.len() > Self::MAX_IMPLEMENTATION_BYTES
-        {
-            return Err(invalid("file size limit exceeded"));
-        }
+        let metadata = metadata.into();
+        let implementation = implementation.into();
         let mut input = metadata
             .strip_prefix(META)
             .ok_or_else(|| invalid("expected compiler metadata"))?;
-        let raw = read_frame(&mut input, MAX_HEADER)?;
+        let raw = read_frame(&mut input)?;
         let header: Header = record(raw)?;
-        if header.compiler != COMPILER_FINGERPRINT || serialize(&header).map_err(invalid)? != raw {
-            return Err(invalid("incompatible compiler or noncanonical inventory"));
+        if header.compiler != COMPILER_FINGERPRINT {
+            return Err(invalid("incompatible compiler"));
         }
         let owner = header.selection.root()?.package().clone();
         let (body_hash, rest) = input
@@ -140,10 +119,10 @@ impl LibraryUnit {
         let (interface, bytes) = rest
             .split_first_chunk::<32>()
             .ok_or_else(|| invalid("missing interface digest"))?;
-        if bytes.is_empty() || bytes.len() > MAX_METADATA_BYTES {
+        if bytes.is_empty() {
             return Err(invalid("invalid declaration length"));
         }
-        let key = digest(metadata, cancel)?;
+        let key = digest(&metadata, cancel)?;
         let (expected, body) = implementation
             .strip_prefix(IMPL)
             .and_then(|s| s.split_first_chunk::<32>())
@@ -154,22 +133,22 @@ impl LibraryUnit {
                 header.selection.name
             )));
         }
+        let declarations = metadata.len() - bytes.len();
+        let interface = *interface;
         Ok(Self {
             owner,
             key,
             header,
-            metadata: metadata.to_vec(),
-            implementation: implementation.to_vec(),
-            declarations: metadata.len() - bytes.len(),
-            interface: *interface,
+            metadata: keep_bytes(metadata, cancel)?,
+            implementation: keep_bytes(implementation, cancel)?,
+            declarations,
+            interface,
         })
     }
 
     pub(super) fn documents(
         &self,
         documents: &mut Vec<Arc<SourceFile>>,
-        remaining: &mut usize,
-        max_files: usize,
         cancel: &CancellationToken,
     ) -> CompileResult<()> {
         let mut input = &self.implementation[PREFIX..];
@@ -178,22 +157,18 @@ impl LibraryUnit {
         let root = ModuleIdentity::root(self.package().clone());
         while !input.is_empty() {
             check(cancel)?;
-            if documents.len() >= max_files {
-                return Err(invalid("document limit exceeded"));
-            }
-            let raw = read_frame(&mut input, MAX_HEADER)?;
+            let raw = read_frame(&mut input)?;
             let owner: ModuleIdentity = record(raw)?;
             if owner.package() != self.package()
-                || serialize(&owner).map_err(invalid)? != raw
                 || (ordinal == 0 && owner != root)
                 || previous.as_ref().is_some_and(|prev| prev >= &owner)
             {
                 return Err(invalid("invalid, duplicate or unordered module owner"));
             }
-            let tree = read_frame(&mut input, Self::MAX_IMPLEMENTATION_BYTES)?;
-            let text = syntax::decode(tree, cancel)?;
-            let uri = document(self.package(), ordinal, text.len(), remaining)?;
-            let file = SourceFile::new_in_module(uri, text, owner.clone()).map_err(invalid)?;
+            let tree = read_frame(&mut input)?;
+            let uri = format!("unit://{}/{ordinal}.kgr", self.package());
+            let file = syntax::decode(tree, uri, owner.clone(), cancel)?;
+            documents.try_reserve(1).map_err(invalid)?;
             documents.push(Arc::new(file));
             previous = Some(owner);
             ordinal += 1;
@@ -205,17 +180,18 @@ impl LibraryUnit {
     }
 }
 
-fn document(
-    owner: &PackageId,
-    ordinal: usize,
-    length: usize,
-    remaining: &mut usize,
-) -> CompileResult<String> {
-    let uri = format!("unit://{}/{ordinal}.kgr", owner.as_str());
-    *remaining = remaining
-        .checked_sub(length + uri.len())
-        .ok_or_else(|| invalid("expanded document limit exceeded"))?;
-    Ok(uri)
+fn keep_bytes(bytes: Cow<'_, [u8]>, cancel: &CancellationToken) -> CompileResult<Vec<u8>> {
+    let bytes = match bytes {
+        Cow::Owned(bytes) => return Ok(bytes),
+        Cow::Borrowed(bytes) => bytes,
+    };
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(bytes.len()).map_err(invalid)?;
+    for chunk in bytes.chunks(64 * 1024) {
+        check(cancel)?;
+        copy.extend_from_slice(chunk);
+    }
+    Ok(copy)
 }
 
 fn invalid(error: impl ToString) -> EmbeddingError {
@@ -231,32 +207,52 @@ fn digest(bytes: &[u8], cancel: &CancellationToken) -> CompileResult<Digest> {
     Ok(*hash.finalize().as_bytes())
 }
 
-fn record<T: DeserializeOwned>(bytes: &[u8]) -> CompileResult<T> {
-    DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_limit(bytes.len() as u64)
-        .reject_trailing_bytes()
-        .deserialize(bytes)
-        .map_err(invalid)
+struct RecordComparison<'a>(&'a [u8]);
+
+impl Write for RecordComparison<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.strip_prefix(bytes).ok_or(ErrorKind::InvalidData)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
-fn frame(output: &mut Vec<u8>, value: &[u8], limit: usize) -> CompileResult<()> {
-    if output.len() + 4 + value.len() > limit {
-        return Err(invalid("record size limit exceeded"));
+fn record<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> CompileResult<T> {
+    // The slice reader checks each field against remaining bytes before copying.
+    let record = DefaultOptions::new()
+        .with_fixint_encoding()
+        .reject_trailing_bytes()
+        .deserialize(bytes)
+        .map_err(invalid)?;
+    let mut compare = RecordComparison(bytes);
+    // This also rejects repeated or reordered keys that deserialize into one map.
+    serialize_into(&mut compare, &record).map_err(invalid)?;
+    if !compare.0.is_empty() {
+        return Err(invalid("noncanonical record"));
     }
-    output.extend_from_slice(&(value.len() as u32).to_le_bytes());
+    Ok(record)
+}
+
+fn frame(output: &mut Vec<u8>, value: &[u8]) -> CompileResult<()> {
+    let length = u32::try_from(value.len()).map_err(invalid)?.to_le_bytes();
+    let additional = value
+        .len()
+        .checked_add(length.len())
+        .ok_or_else(|| invalid("frame size overflow"))?;
+    output.try_reserve(additional).map_err(invalid)?;
+    output.extend_from_slice(&length);
     output.extend_from_slice(value);
     Ok(())
 }
 
-fn read_frame<'a>(bytes: &mut &'a [u8], limit: usize) -> CompileResult<&'a [u8]> {
+fn read_frame<'a>(bytes: &mut &'a [u8]) -> CompileResult<&'a [u8]> {
     let (length, body) = bytes
         .split_first_chunk::<4>()
         .ok_or_else(|| invalid("missing record length"))?;
     let size = u32::from_le_bytes(*length) as usize;
-    if size > limit {
-        return Err(invalid("record size limit exceeded"));
-    }
     let (value, tail) = body
         .split_at_checked(size)
         .ok_or_else(|| invalid("truncated record"))?;
@@ -291,6 +287,13 @@ mod tests {
         let policy = OverflowPolicy::from_checks(true);
         let unit = capture("rules")?.compile_library(policy, &cancel)?;
         let (mut metadata, mut implementation) = unit.into_parts();
+        let mut forged = metadata.clone();
+        forged[META.len()..META.len() + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(
+            LibraryUnit::from_bytes(forged, implementation.as_slice(), &cancel),
+            Err(EmbeddingError::Source { message })
+                if message == "invalid library unit: truncated record"
+        ));
         let consume = |metadata: &[u8], implementation: &[u8]| {
             let unit = LibraryUnit::from_bytes(metadata, implementation, &cancel)?;
             let mut inputs = LibraryInputs::default();

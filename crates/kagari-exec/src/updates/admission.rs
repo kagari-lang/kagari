@@ -4,12 +4,10 @@ use crate::{
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::{
         BodyClassification, BodyRecord, CallRequirement, CanonicalOperand, CurrentTarget,
-        StaticInitializer, UpdateEvidence, accounting,
-        limits::{Budget, MAX_APPLICATIONS, MAX_NESTED, UpdateError},
-        shape::LeafShape,
+        StaticInitializer, UpdateError, UpdateEvidence, shape::LeafShape,
     },
 };
-use kagari_base::identity::definition::DefinitionId;
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::ty::TyKind;
 use std::collections::{HashMap, HashSet};
 
@@ -24,52 +22,54 @@ pub struct Inventory<'a> {
     pub constructions: &'a [&'a InterfaceTableApplication],
 }
 
-/// Reject omitted, duplicated and invented records, then bound the MIR inventory.
-pub fn validate_inventory(
-    evidence: &UpdateEvidence,
+/// Reject omitted, duplicated and invented records. Return the checked
+/// source owner of each authored body for provenance checks by the extractor.
+pub fn validate_inventory<'a>(
+    evidence: &'a UpdateEvidence,
     inventory: &Inventory<'_>,
-    budget: &mut Budget<'_>,
-) -> Result<(), UpdateError> {
-    validate_shape(evidence, budget)?;
-    let mut sources = HashSet::new();
-    for source in &evidence.sources {
-        budget.visit()?;
-        if !sources.insert(source.declaration.clone()) {
-            return Err(UpdateError::InvalidEvidence);
-        }
-    }
+    cancel: &CancellationToken,
+) -> Result<HashMap<&'a ConcreteFunctionIdentity, &'a DefinitionId>, UpdateError> {
+    let owners = validate_shape(evidence, cancel)?;
+    let mut sources = evidence
+        .sources
+        .iter()
+        .map(|source| &source.declaration)
+        .collect::<HashSet<_>>();
     if sources.len() != inventory.sources.len() {
         return Err(UpdateError::InvalidEvidence);
     }
     for source in inventory.sources {
-        budget.visit()?;
+        cancel.check()?;
         if !sources.remove(source) {
             return Err(UpdateError::InvalidEvidence);
         }
     }
-    let mut bodies = HashSet::new();
-    for body in &evidence.bodies {
-        budget.visit()?;
-        if !bodies.insert(&body.requirement.origin) {
-            return Err(UpdateError::InvalidEvidence);
-        }
-    }
-    for body in inventory.bodies {
-        budget.visit()?;
-        budget.key(body)?;
-        if !bodies.remove(body) {
-            return Err(UpdateError::MissingBody(body.clone()));
-        }
-    }
-    if !bodies.is_empty()
-        || evidence.bodies.len() != inventory.bodies.len()
-        || evidence.targets != inventory.targets
-        || evidence.initializers != inventory.initializers
+    if evidence.bodies.len() != inventory.bodies.len()
+        || inventory
+            .bodies
+            .iter()
+            .zip(&evidence.bodies)
+            .any(|(body, record)| *body != record.requirement.origin)
     {
+        let supplied = evidence
+            .bodies
+            .iter()
+            .map(|body| &body.requirement.origin)
+            .collect::<HashSet<_>>();
+        for body in inventory.bodies {
+            cancel.check()?;
+            if !supplied.contains(body) {
+                return Err(UpdateError::MissingBody(body.clone()));
+            }
+        }
         return Err(UpdateError::InvalidEvidence);
     }
-    validate_selections(&evidence.selections, inventory, budget)?;
-    charge_evidence(evidence, budget)
+    cancel.check()?;
+    if evidence.targets != inventory.targets || evidence.initializers != inventory.initializers {
+        return Err(UpdateError::InvalidEvidence);
+    }
+    validate_selections(&evidence.selections, inventory, cancel)?;
+    Ok(owners)
 }
 
 /// A candidate can carry an extra boxing demand independent of any surviving
@@ -77,20 +77,21 @@ pub fn validate_inventory(
 fn validate_selections(
     selections: &[CallRequirement],
     inventory: &Inventory<'_>,
-    budget: &mut Budget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<(), UpdateError> {
     if selections.is_empty() {
         return Ok(());
     }
     let mut supplied = HashSet::new();
     for &application in inventory.constructions {
-        budget.visit()?;
-        application.check_leaf(budget)?;
+        cancel.check()?;
+        application.check_leaf(cancel)?;
         supplied.insert(application);
     }
     let mut seen = HashSet::new();
     for call in selections {
-        budget.visit()?;
+        cancel.check()?;
+        call.check_leaf(cancel)?;
         if !seen.insert(call) {
             return Err(UpdateError::InvalidEvidence);
         }
@@ -104,12 +105,11 @@ fn validate_selections(
             }
             _ => return Err(UpdateError::InvalidEvidence),
         };
-        root.check_leaf(budget)?;
         if !matches!(root.selection, ConstructionSelection::Declared { .. }) {
             return Err(UpdateError::InvalidEvidence);
         }
         for witness in root.tree() {
-            budget.visit()?;
+            cancel.check()?;
             if let ConstructionSelection::Declared { implementation, .. } = &witness.selection
                 && !supplied.contains(implementation)
             {
@@ -127,7 +127,7 @@ fn validate_selections(
 pub fn validate_executable_edges(
     declared: &BodyRecord,
     actual: &BodyRecord,
-    budget: &mut Budget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<(), UpdateError> {
     if !declared.same_contract(actual)
         || declared.actual_instructions.len() != actual.actual_instructions.len()
@@ -137,18 +137,16 @@ pub fn validate_executable_edges(
     if declared.actual_format != actual.actual_format {
         return Err(UpdateError::InvalidEvidence);
     }
-    for (index, extracted) in actual.actual_instructions.iter().enumerate() {
-        budget.visit()?;
-        nested(extracted.operands.len())?;
-        {
-            let expected = &declared.actual_instructions[index];
-            nested(expected.operands.len())?;
-            if expected != extracted {
-                return Err(UpdateError::InvalidEvidence);
-            }
+    for (expected, extracted) in declared
+        .actual_instructions
+        .iter()
+        .zip(&actual.actual_instructions)
+    {
+        cancel.check()?;
+        if expected != extracted {
+            return Err(UpdateError::InvalidEvidence);
         }
         for operand in &extracted.operands {
-            budget.visit()?;
             if let CanonicalOperand::Call(index) = operand {
                 let index = *index as usize;
                 let expected = declared
@@ -162,28 +160,20 @@ pub fn validate_executable_edges(
             }
         }
     }
-    for call in &actual.requirement.calls {
-        let mut found = false;
-        for expected in &declared.requirement.calls {
-            budget.visit()?;
-            if call == expected {
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            return Err(UpdateError::InvalidEvidence);
-        }
-    }
     Ok(())
 }
 
-/// Bound a MIR inventory before any extraction or copy.
-pub fn charge_evidence(
-    evidence: &UpdateEvidence,
-    budget: &mut Budget<'_>,
-) -> Result<(), UpdateError> {
-    budget.measure(|b| accounting::measure(evidence, b))
+/// Local bound on individual operand records and independently encoded leaf facts.
+pub const MAX_NESTED: usize = 4_096;
+
+fn call_directory_len(length: usize) -> Result<(), UpdateError> {
+    if length
+        .checked_sub(1)
+        .is_some_and(|index| u32::try_from(index).is_err())
+    {
+        return Err(UpdateError::LimitExceeded);
+    }
+    Ok(())
 }
 
 pub(crate) fn nested(length: usize) -> Result<(), UpdateError> {
@@ -194,36 +184,34 @@ pub(crate) fn nested(length: usize) -> Result<(), UpdateError> {
     }
 }
 
-pub(crate) fn validate_shape(
-    evidence: &UpdateEvidence,
-    budget: &mut Budget<'_>,
-) -> Result<(), UpdateError> {
-    budget.check()?;
+pub(super) fn validate_shape<'a>(
+    evidence: &'a UpdateEvidence,
+    cancel: &CancellationToken,
+) -> Result<HashMap<&'a ConcreteFunctionIdentity, &'a DefinitionId>, UpdateError> {
+    cancel.check()?;
     if let Some(manifest) = &evidence.source_manifest {
-        manifest.validate(budget.cancel)?;
+        manifest.validate(cancel)?;
         let declarations = manifest
             .declarations
             .iter()
             .map(|record| record.declaration.clone())
             .collect::<HashSet<_>>();
         for source in &evidence.sources {
-            budget.visit()?;
+            cancel.check()?;
             if !declarations.contains(&source.declaration) {
                 return Err(UpdateError::InvalidEvidence);
             }
         }
     }
-    if evidence.bodies.len() > MAX_APPLICATIONS || evidence.targets.len() > MAX_APPLICATIONS {
-        return Err(UpdateError::LimitExceeded);
-    }
     for source in &evidence.sources {
-        budget.visit()?;
-        budget.records(source.inputs.len())?;
-        nested(source.calls.len())?;
-        nested(source.bodies.len())?;
+        cancel.check()?;
+        call_directory_len(source.calls.len())?;
+        for call in &source.calls {
+            call.check_leaf(cancel)?;
+        }
         for operand in &source.inputs {
-            budget.visit()?;
-            operand_valid(operand, source.calls.len())?;
+            cancel.check()?;
+            operand_valid(operand, source.calls.len(), cancel)?;
         }
     }
     let mut body_ids = HashMap::new();
@@ -231,14 +219,14 @@ pub(crate) fn validate_shape(
     // Compact obtains all of them from the executable instead.
     let mut preserved = None;
     for body in &evidence.bodies {
-        budget.visit()?;
-        budget.key(&body.requirement.origin)?;
+        cancel.check()?;
+        body.requirement.origin.check_leaf(cancel)?;
         match &body.classification {
             BodyClassification::Closure(key)
             | BodyClassification::Async(key)
             | BodyClassification::Resume(key)
             | BodyClassification::Adapter(key)
-            | BodyClassification::IntrinsicAdapter(key) => budget.key(key)?,
+            | BodyClassification::IntrinsicAdapter(key) => key.check_leaf(cancel)?,
             BodyClassification::Named(_) | BodyClassification::StaticInitializer(_) => {}
         }
         if !body.classification.matches_key(&body.requirement.origin)
@@ -247,8 +235,14 @@ pub(crate) fn validate_shape(
             return Err(UpdateError::InvalidEvidence);
         }
         nested(body.captures.len())?;
-        nested(body.requirement.calls.len())?;
-        nested(body.signature.params.len())?;
+        call_directory_len(body.requirement.calls.len())?;
+        for call in &body.requirement.calls {
+            call.check_leaf(cancel)?;
+        }
+        for capture in &body.captures {
+            capture.check_leaf(cancel)?;
+        }
+        body.signature.check_leaf(cancel)?;
         let owned = body.belongs_to_initializer();
         if owned
             && preserved
@@ -263,19 +257,19 @@ pub(crate) fn validate_shape(
             _ => return Err(UpdateError::InvalidEvidence),
         }
         for instruction in body.instruction_streams().flatten() {
-            budget.visit()?;
+            cancel.check()?;
             nested(instruction.operands.len())?;
             for operand in &instruction.operands {
-                operand_valid(operand, body.requirement.calls.len())?;
+                operand_valid(operand, body.requirement.calls.len(), cancel)?;
             }
         }
     }
     let mut targets = HashSet::new();
     let mut slots = HashSet::new();
     for target in &evidence.targets {
-        budget.visit()?;
-        budget.key(&target.application)?;
-        budget.key(&target.body)?;
+        cancel.check()?;
+        target.application.check_leaf(cancel)?;
+        target.body.check_leaf(cancel)?;
         if !targets.insert(&target.application) || !slots.insert((target.module, target.function)) {
             return Err(UpdateError::InvalidEvidence);
         }
@@ -298,19 +292,19 @@ pub(crate) fn validate_shape(
     let mut owners = HashMap::new();
     for source in &evidence.sources {
         for body in &source.bodies {
-            budget.visit()?;
-            budget.key(body)?;
+            cancel.check()?;
+            body.check_leaf(cancel)?;
             if !body_ids.contains_key(body) {
                 return Err(UpdateError::MissingBody(body.clone()));
             }
-            if owners.insert(body, source.declaration.clone()).is_some() {
+            if owners.insert(body, &source.declaration).is_some() {
                 return Err(UpdateError::InvalidEvidence);
             }
         }
     }
     let mut initializers = HashSet::new();
     for initializer in &evidence.initializers {
-        budget.visit()?;
+        cancel.check()?;
         if !initializers.insert(initializer.declaration.clone())
             || !source_ids.contains_key(&initializer.declaration)
         {
@@ -319,13 +313,13 @@ pub(crate) fn validate_shape(
     }
     let mut recipes = HashSet::new();
     for body in &evidence.bodies {
-        budget.visit()?;
+        cancel.check()?;
         if body.belongs_to_initializer() {
             let owner = owners
                 .get(&body.requirement.origin)
                 .ok_or(UpdateError::InvalidEvidence)?;
-            let source = source_ids.get(owner).ok_or(UpdateError::InvalidEvidence)?;
-            if !initializers.contains(owner)
+            let source = source_ids.get(*owner).ok_or(UpdateError::InvalidEvidence)?;
+            if !initializers.contains(*owner)
                 || (body.initializer_code.is_some() && source.tokens.is_empty())
                 || (source.tokens.is_empty()
                     && (!source.inputs.is_empty() || !source.calls.is_empty()))
@@ -336,7 +330,7 @@ pub(crate) fn validate_shape(
         match &body.classification {
             BodyClassification::StaticInitializer(declaration) => {
                 if !initializers.contains(declaration)
-                    || owners.get(&body.requirement.origin) != Some(declaration)
+                    || owners.get(&body.requirement.origin).copied() != Some(declaration)
                 {
                     return Err(UpdateError::InvalidEvidence);
                 }
@@ -361,16 +355,22 @@ pub(crate) fn validate_shape(
     if recipes != initializers {
         return Err(UpdateError::InvalidEvidence);
     }
-    Ok(())
+    Ok(owners)
 }
 
-fn operand_valid(operand: &CanonicalOperand, calls: usize) -> Result<(), UpdateError> {
+fn operand_valid(
+    operand: &CanonicalOperand,
+    calls: usize,
+    cancel: &CancellationToken,
+) -> Result<(), UpdateError> {
     match operand {
         CanonicalOperand::Call(index) if *index as usize >= calls => {
             Err(UpdateError::InvalidEvidence)
         }
-        CanonicalOperand::Type(ty) if !ty.within_wire_limits() => Err(UpdateError::LimitExceeded),
-        CanonicalOperand::Application(application) => nested(application.arguments.len()),
+        CanonicalOperand::Type(ty) => ty.check_leaf(cancel),
+        CanonicalOperand::Application(application) => application.check_leaf(cancel),
+        CanonicalOperand::Table(application) => application.check_leaf(cancel),
+        CanonicalOperand::Bytes(bytes) => nested(bytes.len()),
         _ => Ok(()),
     }
 }

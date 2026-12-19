@@ -94,7 +94,7 @@ impl<'a> FunctionCatalog<'a> {
         cancel: &CancellationToken,
     ) -> Result<ImportedFunctions, Cancelled> {
         let mut result = ImportedFunctions::default();
-        for source in names.catalog.reachable_sources(&names.items, cancel)? {
+        for source in names.imports.foreign_sources() {
             cancel.check()?;
             if let Some(function) = self.resolve(&source, cancel)? {
                 result
@@ -134,12 +134,13 @@ impl<'a> FunctionCatalog<'a> {
         if declaration.kind() == Some(DefinitionKind::Method) {
             return Ok(None);
         }
+        // Signature checking emits a row for every HIR function in header order.
         let Some(signature) = module
             .signatures
             .facts
             .functions
-            .iter()
-            .find(|f| f.id == function)
+            .get(function.index())
+            .filter(|signature| signature.id == function)
         else {
             return Ok(None);
         };

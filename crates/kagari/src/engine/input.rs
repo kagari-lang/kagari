@@ -2,9 +2,8 @@
 use crate::{Engine, Error, Program, Result};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    artifact::{ArtifactKind, CompactArtifact, CompactArtifactError, MAX_DEPENDENCIES},
+    artifact::{ArtifactKind, MAX_ENVELOPE_BYTES, verify_executable},
     verify::VerifiedCompactProgram,
-    wire::{CompactCodecError, MAX_FILE_BYTES},
 };
 use std::{
     borrow::Cow,
@@ -68,8 +67,8 @@ impl<'a> ArtifactInput<'a> {
         let bytes: Cow<'_, [u8]> = match self.root {
             Root::Bytes(bytes) => Cow::Borrowed(bytes),
             Root::File(path) => {
-                let budget = root_budget(self.dependencies)?;
-                let bytes = read_bounded(path, budget, cancel)?;
+                let max = MAX_ENVELOPE_BYTES.min(isize::MAX as u64) as usize;
+                let bytes = read_bounded(path, max, cancel)?;
                 let kind = ArtifactKind::detect(&bytes)?;
                 if path.extension().and_then(|s| s.to_str()) != Some(kind.extension()) {
                     return Err(Error::Configuration(format!(
@@ -81,9 +80,7 @@ impl<'a> ArtifactInput<'a> {
                 Cow::Owned(bytes)
             }
         };
-        let artifact =
-            CompactArtifact::from_bytes_with_dependencies(&bytes, self.dependencies, cancel)?;
-        Ok(artifact.into_parts().0)
+        Ok(verify_executable(&bytes, self.dependencies, cancel)?)
     }
 }
 
@@ -91,21 +88,6 @@ impl<'a, T: AsRef<[u8]> + ?Sized> From<&'a T> for ArtifactInput<'a> {
     fn from(bytes: &'a T) -> Self {
         Self::bytes(bytes.as_ref())
     }
-}
-
-fn root_budget(dependencies: &[&[u8]]) -> Result<usize> {
-    if dependencies.len() > MAX_DEPENDENCIES {
-        return Err(
-            CompactArtifactError::Codec(CompactCodecError::Limit("dependency count")).into(),
-        );
-    }
-    dependencies
-        .iter()
-        .try_fold(MAX_FILE_BYTES, |remaining, bytes| {
-            remaining.checked_sub(bytes.len()).ok_or_else(|| {
-                CompactArtifactError::Codec(CompactCodecError::Limit("artifact graph bytes")).into()
-            })
-        })
 }
 
 pub(super) fn read_bounded(path: &Path, max: usize, cancel: &CancellationToken) -> Result<Vec<u8>> {

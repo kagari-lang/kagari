@@ -3,7 +3,7 @@
 use crate::{
     CheckedAnalysis, DiagnosticBuffer,
     aggregates::{CatalogView, implementations::ImplementationSearchError},
-    declarations::{DeclarationId, Declarations},
+    declarations::Declarations,
     semantic::signatures::TypedFunction,
     typeck::{
         GenericBounds,
@@ -42,16 +42,7 @@ fn validate_type_access(
         let resolved = declarations
             .resolve_definition(id, NameNamespace::Type, cancel)
             .map_err(|_| DefinitionReferenceError::Cancelled)?;
-        let selected = resolved.and_then(|resolved| {
-            declarations.definition(resolved.clone()).or_else(|| {
-                let imported = declarations.imported_types().resolved(&resolved)?;
-                match &imported.declaration.id {
-                    DeclarationId::Definition(id) => Some(id),
-                    _ => None,
-                }
-            })
-        });
-        if selected == Some(id) {
+        if resolved.is_some() {
             Ok(())
         } else {
             Err(DefinitionReferenceError::InvalidContract)

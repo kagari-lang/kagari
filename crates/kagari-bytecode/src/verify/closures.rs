@@ -6,13 +6,12 @@ use crate::{
     word::{Opcode, Operands, decode_at},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::{abi::representation::SlotBank, decode_limits::MAX_INSTRUCTIONS};
+use kagari_exec::abi::representation::SlotBank;
 
 pub(crate) fn collect(
     program: &CompactProgram,
     cancel: &CancellationToken,
 ) -> Result<Vec<Option<ClosureEntry>>, VerifyError> {
-    let mut remaining = MAX_INSTRUCTIONS;
     program
         .functions
         .iter()
@@ -20,7 +19,7 @@ pub(crate) fn collect(
         .map(|(index, function)| {
             cancel.check().map_err(|_| VerifyError::Cancelled)?;
             if matches!(function.role, BodyRole::Captured | BodyRole::Resume) {
-                collect_entry(function, &mut remaining, cancel)
+                collect_entry(function, cancel)
                     .map(Some)
                     .map_err(|error| error.at(Record::Function(index)))
             } else {
@@ -32,7 +31,6 @@ pub(crate) fn collect(
 
 fn collect_entry(
     function: &CompactFunction,
-    remaining: &mut usize,
     cancel: &CancellationToken,
 ) -> Result<ClosureEntry, VerifyError> {
     let mut entry_pc = 0;
@@ -68,9 +66,9 @@ fn collect_entry(
                 "invalid closure capture carrier",
             )
             .map_err(|error| error.at_pc(entry_pc))?;
-        *remaining = remaining
-            .checked_sub(1)
-            .ok_or(VerifyError::Limit("total closure captures"))?;
+        captures
+            .try_reserve(1)
+            .map_err(|_| VerifyError::Limit("closure captures"))?;
         captures.push(slot.clone());
         *count += 1;
         entry_pc = instruction.next_pc;

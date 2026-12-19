@@ -1,7 +1,7 @@
 //! Close the finite type graph of the emitted program. Template expansion
 //! happens here, while the producer still has MIR and its checked selections.
 use super::{Links, Scopes, invalid};
-use crate::bytecode::compact_emit::{EmitError, check_cancel, check_limit};
+use crate::bytecode::compact_emit::{EmitError, check_cancel};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
@@ -16,7 +16,6 @@ use kagari_exec::{
         TypeDef, TypeDefKind,
         native::{NativeStorageLayout, is_buffer_declaration},
     },
-    decode_limits::MAX_TABLE_RECORDS,
     exec_types::{PublicItem, type_contract},
     exports::TypeExport,
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
@@ -61,6 +60,11 @@ pub(super) fn declaration(ty: &Ty) -> Option<(&DefinitionId, &[Ty])> {
 struct Types {
     pending: VecDeque<Ty>,
     seen: HashSet<Ty>,
+}
+
+enum ClosedLayout<'a> {
+    Structure(&'a StructLayout),
+    Enumeration(&'a EnumLayout),
 }
 
 impl Types {
@@ -180,17 +184,18 @@ impl Links<'_> {
         let mut dispatch = HashMap::new();
 
         for (owner, module) in program.modules.iter().enumerate() {
-            for item in &module.structures {
+            let local = &self.layouts[owner];
+            for &item in &local.closed_structs {
                 check_cancel(cancel)?;
-                exact
-                    .entry(Ty::structure(nominal(&item.declaration, &item.arguments)))
-                    .or_insert_with(|| Shape::Structure(item.clone()));
+                let ty = Ty::structure(nominal(&item.declaration, &item.arguments));
+                types.add(&ty);
+                exact.entry(ty).or_insert(ClosedLayout::Structure(item));
             }
-            for item in &module.enumerations {
+            for &item in &local.closed_enums {
                 check_cancel(cancel)?;
-                exact
-                    .entry(item.application())
-                    .or_insert_with(|| enum_shape(item.clone()));
+                let ty = item.application();
+                types.add(&ty);
+                exact.entry(ty).or_insert(ClosedLayout::Enumeration(item));
             }
             for (index, table) in module.vtables.iter().enumerate() {
                 check_cancel(cancel)?;
@@ -202,7 +207,6 @@ impl Links<'_> {
         }
         while let Some(ty) = types.pending.pop_front() {
             check_cancel(cancel)?;
-            check_limit(types.seen.len(), MAX_TABLE_RECORDS, "closed Compact types")?;
             if !ty.is_concrete() || !ty.within_wire_limits() {
                 return Err(invalid(cancel, "unresolved Compact type"));
             }
@@ -248,10 +252,14 @@ impl Links<'_> {
                     methods,
                 });
             } else {
-                let shape = if let Some(shape) = exact.remove(&ty) {
-                    shape
-                } else {
-                    self.shape(&ty, id, args, cancel)?
+                let shape = match exact.remove(&ty) {
+                    Some(ClosedLayout::Structure(layout)) => {
+                        Shape::Structure(structure(layout.clone(), &self.scopes))
+                    }
+                    Some(ClosedLayout::Enumeration(layout)) => {
+                        enum_shape(enumeration(layout.clone()))
+                    }
+                    None => self.shape(&ty, id, args, cancel)?,
                 };
                 match &shape {
                     Shape::Structure(layout) => {

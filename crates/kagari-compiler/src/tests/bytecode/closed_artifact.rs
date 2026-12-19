@@ -35,6 +35,7 @@ fn a_generic_enum_executes_only_its_closed_payload_layout() {
     let packet = root
         .enumerations
         .iter()
+        .filter_map(|ty| verified.layout_definition(ty)?.enumeration())
         .find(|layout| layout.declaration.name() == Some("Packet"))
         .unwrap();
     assert_eq!(packet.arguments.len(), 1);

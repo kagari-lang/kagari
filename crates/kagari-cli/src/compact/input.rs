@@ -2,8 +2,8 @@
 
 use crate::CliError;
 use kagari_bytecode::{
-    artifact::{ArtifactKind, CompactArtifactError, MAX_DEPENDENCIES},
-    wire::{CompactCodecError, MAX_FILE_BYTES},
+    artifact::{ArtifactKind, CompactArtifactError, MAX_ENVELOPE_BYTES},
+    wire::CompactCodecError,
 };
 use std::{
     ffi::OsStr,
@@ -20,14 +20,7 @@ pub(crate) struct Artifacts {
 
 impl Artifacts {
     pub(crate) fn read(path: &Path, dependencies: &[PathBuf]) -> Result<Self, CliError> {
-        if dependencies.len() > MAX_DEPENDENCIES {
-            return Err(CliError::message(
-                2,
-                format!("too many --dep inputs (maximum {MAX_DEPENDENCIES})"),
-            ));
-        }
-        let mut remaining = MAX_FILE_BYTES;
-        let (kind, root) = read_checked(path, &mut remaining)?;
+        let (kind, root) = read_checked(path)?;
         if kind == ArtifactKind::Application && !dependencies.is_empty() {
             return Err(CliError::message(
                 2,
@@ -36,7 +29,7 @@ impl Artifacts {
         }
         let mut packages = Vec::with_capacity(dependencies.len());
         for dependency in dependencies {
-            let (kind, bytes) = read_checked(dependency, &mut remaining)?;
+            let (kind, bytes) = read_checked(dependency)?;
             if kind != ArtifactKind::Package {
                 return Err(CliError::message(2, "--dep requires a .kbc package"));
             }
@@ -73,9 +66,8 @@ impl Artifacts {
     }
 }
 
-fn read_checked(path: &Path, remaining: &mut usize) -> Result<(ArtifactKind, Vec<u8>), CliError> {
-    let bytes = read_artifact(path, *remaining as u64)?;
-    *remaining -= bytes.len();
+fn read_checked(path: &Path) -> Result<(ArtifactKind, Vec<u8>), CliError> {
+    let bytes = read_artifact(path, MAX_ENVELOPE_BYTES.min(isize::MAX as u64))?;
     let label = || path.to_string_lossy().escape_default().to_string();
     let kind = ArtifactKind::detect(&bytes).map_err(|error| {
         CliError::message(
@@ -129,7 +121,7 @@ fn read_bounded(reader: impl Read, limit: u64) -> io::Result<Vec<u8>> {
     if bytes.len() as u64 > limit {
         return Err(Error::new(
             ErrorKind::InvalidData,
-            format!("artifact exceeds remaining byte limit ({limit} bytes)"),
+            format!("artifact exceeds represented byte limit ({limit} bytes)"),
         ));
     }
     Ok(bytes)

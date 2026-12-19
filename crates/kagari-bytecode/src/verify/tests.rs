@@ -5,8 +5,9 @@ mod park_cases;
 mod tail_cases;
 
 use super::{
-    Budget, VerifyError,
+    Budget, VerifiedCompactProgram, VerifyError,
     operands::Slot,
+    origins::Diagnostics as DiagnosticAdmission,
     product::Product,
     structure::{VerifiedBody, verify_function},
 };
@@ -19,6 +20,7 @@ use crate::{
         contract::{BodyRole, HostField, Key, Layout, ServiceRole, Shape},
         sections::{Diagnostics, Document},
     },
+    wire,
     word::{AggregateMember, CompactOp, DecodedInstruction, Opcode, Operands, ResultSlot, encode},
 };
 use kagari_base::{
@@ -28,7 +30,7 @@ use kagari_base::{
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     exec_types::ConcreteFunctionIdentity,
-    layout::{EnumLayout, EnumVariantLayout},
+    layout::{EnumLayout, EnumVariantLayout, StructLayout},
 };
 use kagari_types::{
     callable::Signature,
@@ -37,7 +39,7 @@ use kagari_types::{
     variant::VariantShape,
     visibility::Visibility,
 };
-use std::assert_matches;
+use std::{assert_matches, sync::Arc};
 
 fn fixture(params: &[BuiltinType], locals: &[BuiltinType], result: BuiltinType) -> CompactProgram {
     let identity = ModuleIdentity::single_file("fixture");
@@ -117,25 +119,28 @@ fn check(program: &CompactProgram) -> Result<Vec<DecodedInstruction>, VerifyErro
 
 fn check_body(program: &CompactProgram, index: usize) -> Result<VerifiedBody, VerifyError> {
     let cancel = CancellationToken::default();
-    let mut budget = Budget::new(&cancel);
     let mut draft = program.clone();
     async_cases::install_futures(&mut draft);
     let program = &draft;
+    let mut budget = Budget::for_body(&program.functions[index], &cancel);
     let closures = super::closures::collect(program, &cancel)?;
     let catalog = catalog::verify_product(program, &cancel)?;
-    let mut product = Product::new(catalog.graph, &closures, &catalog.vtables);
-    verify_function(&mut product, index, &mut budget)
+    let product = Product::new(catalog.graph, &closures, &catalog.vtables);
+    let mut diagnostics = DiagnosticAdmission::from_program(program, &cancel)?;
+    verify_function(&product, index, &mut diagnostics, &mut budget)
 }
 
 #[test]
 fn empty_construction_consumes_staged_inputs_and_enum_tag_has_exact_type() {
     let mut program = fixture(&[BuiltinType::I32], &[BuiltinType::U32], BuiltinType::U32);
-    let module = &mut program.modules[0];
-    let declaration = DefinitionId::root(module.identity.clone())
+    let mut provider = program.modules[0].clone();
+    provider.identity =
+        ModuleIdentity::new(provider.identity.package().as_str(), ["enums"]).unwrap();
+    let declaration = DefinitionId::root(provider.identity.clone())
         .unwrap()
         .child(DefinitionKind::Enum, "Either", 0)
         .unwrap();
-    module.enumerations.push(EnumLayout {
+    let layout = EnumLayout {
         declaration: declaration.clone(),
         arguments: vec![],
         variants: vec![
@@ -154,14 +159,19 @@ fn empty_construction_consumes_staged_inputs_and_enum_tag_has_exact_type() {
                 payload: vec![Ty::builtin(BuiltinType::I32)],
             },
         ],
-    });
-    module.layouts.push(Layout {
+    };
+    let application = layout.application();
+    provider.enumerations.push(application.clone());
+    provider.layouts.push(Layout {
         access: Visibility::Public,
         shape: Shape::Enumeration {
-            layout: module.enumerations[0].clone(),
+            layout,
             units: vec![true, false],
         },
     });
+    program.modules[0].enumerations.push(application);
+    program.modules[0].dependencies.push(ModuleRef::new(1));
+    program.modules.push(provider);
     let body = &mut program.functions[0];
     body.refs.push(SlotType::Value(Ty::enumeration(NominalTy {
         declaration,
@@ -222,6 +232,19 @@ fn empty_construction_consumes_staged_inputs_and_enum_tag_has_exact_type() {
     append(body);
     assert!(check(&program).is_ok());
 
+    let cancel = CancellationToken::default();
+    let bytes = wire::encode(&program, &cancel).unwrap();
+    for raw in [program.clone(), wire::decode(&bytes, &cancel).unwrap()] {
+        let root = raw.root;
+        let provider = raw.modules[root.index()].dependencies[0];
+        assert!(raw.modules[root.index()].layouts.is_empty());
+        let verified = VerifiedCompactProgram::new(raw, &cancel).unwrap();
+        assert!(Arc::ptr_eq(
+            &verified.layout(root).enums[0].variants,
+            &verified.layout(provider).enums[0].variants,
+        ));
+    }
+
     let body = &mut program.functions[0];
     body.scalars[1] = SlotType::Value(Ty::builtin(BuiltinType::I32));
     body.signature.result = Ty::builtin(BuiltinType::I32);
@@ -231,6 +254,39 @@ fn empty_construction_consumes_staged_inputs_and_enum_tag_has_exact_type() {
             reason: "local operand exact type",
             ..
         })
+    );
+}
+
+#[test]
+fn expanded_layout_keys_are_bounded_before_comparing_duplicate_definitions() {
+    let mut program = fixture(&[], &[], BuiltinType::Unit);
+    emit(
+        &mut program.functions[0],
+        Opcode::ReturnUnit,
+        Operands::None,
+    );
+    let module = &mut program.modules[0];
+    let declaration = DefinitionId::root(module.identity.clone())
+        .unwrap()
+        .child(DefinitionKind::Struct, "Expanded", 0)
+        .unwrap();
+    for _ in 0..2 {
+        let mut ty = Ty::builtin(BuiltinType::I32);
+        for _ in 0..12 {
+            ty = Ty::tuple(vec![ty.clone(), ty]);
+        }
+        module.layouts.push(Layout {
+            access: Visibility::Public,
+            shape: Shape::Structure(StructLayout {
+                declaration: declaration.clone(),
+                arguments: vec![ty],
+                fields: vec![],
+            }),
+        });
+    }
+    assert_eq!(
+        VerifiedCompactProgram::new(program, &CancellationToken::default()).unwrap_err(),
+        VerifyError::Limit("expanded type"),
     );
 }
 
@@ -248,8 +304,15 @@ fn a_local_initialized_on_only_one_branch_is_not_readable_at_the_join() {
     );
     emit(body, Opcode::LoadImmI, Operands::Imm { dst: 1, imm: 7 });
     let ret = with_origin(body, Opcode::ReturnScalar, Operands::A { a: 1 });
+    body.debug.locals.push(DebugLocal {
+        name: "joined".into(),
+        bank: SlotBank::Scalar,
+        slot: 1,
+        pcs: ret..ret + 1,
+    });
+    // Optional checks cannot mask an invalid executable read at that point.
     assert_matches!(
-        check(&program),
+        VerifiedCompactProgram::new(program.clone(), &CancellationToken::default()),
         Err(VerifyError::InvalidProduct {
             reason: "read of uninitialized local",
             ..
@@ -262,22 +325,8 @@ fn a_local_initialized_on_only_one_branch_is_not_readable_at_the_join() {
     body.words[ret as usize] = encode(Opcode::ReturnUnit, Operands::None)
         .unwrap()
         .as_words()[0];
-    body.debug.locals.push(DebugLocal {
-        name: "joined".into(),
-        bank: SlotBank::Scalar,
-        slot: 1,
-        pcs: ret..ret + 1,
-    });
-    assert_matches!(
-        check(&program),
-        Err(VerifyError::InvalidProduct {
-            reason: "watch of uninitialized local",
-            ..
-        })
-    );
-
     let admitted =
-        super::VerifiedCompactProgram::new(program.clone(), &CancellationToken::default()).unwrap();
+        VerifiedCompactProgram::new(program.clone(), &CancellationToken::default()).unwrap();
     assert!(admitted.program().functions[0].debug.locals.is_empty());
     assert_eq!(
         admitted.program().functions[0].debug.origins,
@@ -858,8 +907,8 @@ fn a_wide_loop_may_describe_its_taken_poll_at_the_non_executable_extension() {
     assert!(code.iter().all(|op| op.start_pc != ext as usize));
 
     let cancel = CancellationToken::default();
-    program.admit_sections(&cancel).unwrap();
-    assert_eq!(program.functions[0].debug.origins.len(), 3);
+    let admitted = VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
+    assert_eq!(admitted.program().functions[0].debug.origins.len(), 3);
     // Inserting an unmapped instruction moves the loop, its poll and the
     // end of the watch. Neither the capture nor the move has a location.
     let mut edited = program.clone();
@@ -889,15 +938,12 @@ fn a_wide_loop_may_describe_its_taken_poll_at_the_non_executable_extension() {
         vec![(op.opcode, op.operands)]
     })
     .unwrap();
-    missing.admit_sections(&cancel).unwrap();
-    assert_eq!(missing.functions[0].debug.origins.len(), 2);
+    let missing = VerifiedCompactProgram::new(missing, &cancel).unwrap();
+    assert_eq!(missing.program().functions[0].debug.origins.len(), 2);
     let mut primary = program.clone();
     primary.functions[0].debug.origins[1].pc = lp + 1;
-    primary
-        .admit_sections(&CancellationToken::default())
-        .unwrap();
-    assert!(primary.functions[0].debug.origins.is_empty());
-    check(&primary).unwrap();
+    let primary = VerifiedCompactProgram::new(primary, &cancel).unwrap();
+    assert!(primary.program().functions[0].debug.origins.is_empty());
 
     let mut duplicate = program;
     duplicate.functions[0].debug.origins.insert(
@@ -907,11 +953,48 @@ fn a_wide_loop_may_describe_its_taken_poll_at_the_non_executable_extension() {
             origin: Origin::Synthetic,
         },
     );
-    duplicate
-        .admit_sections(&CancellationToken::default())
-        .unwrap();
-    assert!(duplicate.functions[0].debug.origins.is_empty());
-    check(&duplicate).unwrap();
+    let duplicate = VerifiedCompactProgram::new(duplicate, &cancel).unwrap();
+    assert!(duplicate.program().functions[0].debug.origins.is_empty());
+}
+
+#[test]
+fn rewrite_crosses_the_short_branch_boundary_with_valid_targets() {
+    let mut program = fixture(&[BuiltinType::Bool], &[], BuiltinType::Unit);
+    let body = &mut program.functions[0];
+    for (opcode, offset) in [(Opcode::JumpIfFalse, 32_767), (Opcode::JumpIfTrue, 32_766)] {
+        emit(
+            body,
+            opcode,
+            Operands::Branch {
+                condition: 0,
+                offset,
+            },
+        );
+    }
+    let move_word = (Opcode::MoveScalar, Operands::Ab { a: 0, b: 0 });
+    for _ in 2..32_767 {
+        emit(body, move_word.0, move_word.1);
+    }
+    emit(body, Opcode::ReturnUnit, Operands::None);
+
+    let cancel = CancellationToken::default();
+    rewrite(body, &cancel, |op| {
+        let original = (op.opcode, op.operands);
+        if op.start_pc == 2 {
+            vec![move_word, original]
+        } else {
+            vec![original]
+        }
+    })
+    .unwrap();
+    let checked = check(&program).unwrap();
+    assert_eq!(checked[0].opcode, Opcode::JumpIfFalseLong);
+    assert_eq!(checked[1].opcode, Opcode::JumpIfTrueLong);
+    assert_eq!(checked[0].start_pc, 0);
+    assert_eq!(checked[1].start_pc, 2);
+    assert_matches!(checked[0].operands, Operands::Branch { offset: 32_770, .. });
+    assert_matches!(checked[1].operands, Operands::Branch { offset: 32_768, .. });
+    assert_eq!(checked.last().unwrap().start_pc, 32_770);
 }
 
 #[test]
@@ -928,11 +1011,8 @@ fn an_origin_on_another_instruction_extension_is_not_a_back_edge_origin() {
             origin: Origin::Synthetic,
         },
     );
-    program
-        .admit_sections(&CancellationToken::default())
-        .unwrap();
-    assert!(program.functions[0].debug.origins.is_empty());
-    check(&program).unwrap();
+    let admitted = VerifiedCompactProgram::new(program, &CancellationToken::default()).unwrap();
+    assert!(admitted.program().functions[0].debug.origins.is_empty());
 }
 
 #[test]
@@ -1108,13 +1188,12 @@ fn a_source_origin_is_bounded_by_its_document() {
         file: 0,
         span: 12..40,
     };
-    program.admit_sections(&cancel).unwrap();
-    assert_eq!(program.functions[0].debug.origins.len(), 1);
+    let admitted = VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
+    assert_eq!(admitted.program().functions[0].debug.origins.len(), 1);
     program.functions[0].debug.origins[0].origin = Origin::Source {
         file: 0,
         span: 12..41,
     };
-    program.admit_sections(&cancel).unwrap();
-    assert!(program.functions[0].debug.origins.is_empty());
-    check(&program).unwrap();
+    let admitted = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    assert!(admitted.program().functions[0].debug.origins.is_empty());
 }

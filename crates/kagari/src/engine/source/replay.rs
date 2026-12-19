@@ -2,7 +2,7 @@
 mod package;
 use super::{
     ArtifactOptions, CheckedModule, SourceSession, exports,
-    inputs::{CheckedInputs, SourceEdit, SourceTextBudget, copy_source_text, source_error},
+    inputs::{CheckedInputs, SourceEdit, copy_source_text, source_error},
 };
 use crate::{Engine, Error, Program, Result, engine::input::read_bounded, module};
 use kagari_base::cancellation::CancellationToken;
@@ -11,8 +11,7 @@ use kagari_bytecode::{
     artifact::{CompactArtifact, PackageBytes},
     verify::VerifiedCompactProgram,
 };
-use kagari_exec::source::MAX_SOURCE_BYTES;
-use kagari_source::source::SourceFile;
+use kagari_source::source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile};
 use kagari_types::arithmetic::OverflowPolicy;
 use package::Location;
 use std::{
@@ -121,7 +120,7 @@ impl Engine {
     ) -> Result<Program> {
         cancel.check()?;
         let path = path::absolute(path)?;
-        let text = String::from_utf8(read_bounded(&path, MAX_SOURCE_BYTES, cancel)?)
+        let text = String::from_utf8(read_bounded(&path, MAX_SOURCE_DOCUMENT_BYTES, cancel)?)
             .map_err(|e| Error::Configuration(e.to_string()))?;
         self.link_source(self.loose(package::utf8(&path)?, text, cancel)?, cancel)
     }
@@ -276,7 +275,6 @@ impl Replay {
         cancel: &CancellationToken,
     ) -> Result<Candidate> {
         let mut batch = Vec::new();
-        let mut budget = SourceTextBudget::default();
         let count = self.inputs.editable_count();
         for (path, text) in edits {
             cancel.check()?;
@@ -286,7 +284,6 @@ impl Replay {
                 );
             }
             let text = text.as_ref();
-            budget.add_document(text.len())?;
             let name = match &self.origin {
                 Origin::Loose(_) => path.as_ref().to_owned(),
                 Origin::Package(location) => location.directory.join(path),

@@ -59,8 +59,7 @@ pub(crate) fn recover_invalid_identity(
         &cancel,
     ));
     let declared = declare_analysis(lowered, Default::default(), Default::default(), &cancel)?;
-    let prepared =
-        declared.check_signatures(Default::default(), &mut Default::default(), None, &cancel)?;
+    let prepared = declared.check_signatures(Default::default(), None, &cancel)?;
     let mut builder = CatalogBuilder::default();
     builder
         .add_module(

@@ -14,6 +14,7 @@ use kagari_exec::source::{
     AuthoredDeclaration, AuthoredKind, checked_text_fingerprint,
     manifest::{SourceDocumentAnchor, SourceManifest},
 };
+use std::collections::HashSet;
 
 /// Capture complete anchors without copying source text.
 ///
@@ -31,11 +32,13 @@ pub(crate) fn build_source_manifest(
         anchors.push(SourceDocumentAnchor {
             modules: Vec::new(),
             uri: document.name().to_owned(),
-            byte_length: document.text().len() as u64,
+            byte_length: u32::try_from(document.text().len())
+                .map_err(|_| DefinitionReferenceError::LimitExceeded)?,
             fingerprint: checked_text_fingerprint(document.text(), cancel)?,
         });
     }
     let mut declarations = Vec::new();
+    let mut module_documents = HashSet::new();
     for record in &index.declarations {
         check_cancel(cancel)?;
         let kind = match record.kind {
@@ -49,7 +52,7 @@ pub(crate) fn build_source_manifest(
         };
         let module = record.declaration.module();
         let document = &mut anchors[record.document];
-        if !document.modules.contains(module) {
+        if module_documents.insert((record.document, module)) {
             document.modules.push(module.clone());
         }
         declarations.push(AuthoredDeclaration {
@@ -64,12 +67,10 @@ pub(crate) fn build_source_manifest(
             )?,
         });
     }
-    let manifest = SourceManifest {
+    Ok(SourceManifest {
         documents: anchors,
         declarations,
-    };
-    manifest.validate(cancel)?;
-    Ok(manifest)
+    })
 }
 
 #[cfg(test)]

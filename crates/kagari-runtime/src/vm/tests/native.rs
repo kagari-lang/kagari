@@ -25,7 +25,7 @@ use kagari_exec::{
     },
     exec_types::ConcreteFunctionIdentity,
     native_import::binding_id,
-    updates::limits::UpdateError,
+    updates::UpdateError,
 };
 use kagari_source::source::SourceFile;
 use kagari_types::{

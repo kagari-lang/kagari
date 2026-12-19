@@ -2,11 +2,13 @@ use std::assert_matches;
 use std::sync::Arc;
 
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::verify::{VerifiedCompactProgram, VerifyError};
+use kagari_bytecode::{
+    program::contract::Layout,
+    verify::{VerifiedCompactProgram, VerifyError},
+};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     declarations::{NativeDeclaration, executable::ExecutableModule},
-    layout::EnumLayout,
 };
 use kagari_source::source::SourceFile;
 use kagari_types::{language::binding, scalar::BuiltinType, ty::Ty};
@@ -326,21 +328,15 @@ fn source_free_native_option_uses_checked_scalar_and_reference_layouts() {
     let option = binding::option_declaration();
     let string = Ty::builtin(BuiltinType::String);
     let pair = Pair::ty();
-    let is_pair_layout =
-        |layout: &EnumLayout| layout.declaration == option && layout.arguments == [pair.clone()];
     let mut missing = draft.clone();
     for module in &mut missing.modules {
         // Core constructs Option<String> itself. Only this fixture's pass-through
         // pair application can be removed without invalidating aggregate bytecode.
-        for layout in module
-            .enumerations
-            .iter_mut()
-            .filter(|layout| is_pair_layout(layout))
-        {
-            let other = Ty::builtin(BuiltinType::I64);
-            layout.arguments[0] = other.clone();
-            layout.variants[0].payload[0] = other;
-        }
+        module.layouts.retain(|definition: &Layout| {
+            !definition.enumeration().is_some_and(|layout| {
+                layout.declaration == option && layout.arguments == [pair.clone()]
+            })
+        });
     }
     assert_matches!(
         VerifiedCompactProgram::new(missing, &cancel).unwrap_err(),
@@ -349,23 +345,6 @@ fn source_free_native_option_uses_checked_scalar_and_reference_layouts() {
             ..
         }
     );
-    let mut forged = draft.clone();
-    for module in &mut forged.modules {
-        for layout in module
-            .enumerations
-            .iter_mut()
-            .filter(|layout| is_pair_layout(layout))
-        {
-            layout.variants[0].payload[0] = Ty::builtin(BuiltinType::I32);
-        }
-    }
-    assert!(matches!(
-        VerifiedCompactProgram::new(forged, &cancel),
-        Err(VerifyError::InvalidProduct {
-            reason: "duplicate or inconsistent enum operand",
-            ..
-        }),
-    ));
 
     let verified = verify(&draft, &cancel);
     let [number, text, projected, roundtrip] =

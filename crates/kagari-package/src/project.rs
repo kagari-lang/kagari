@@ -22,7 +22,7 @@ pub struct ProjectOptions {
     pub hosts: BTreeMap<String, Arc<HostPackage>>,
     pub resolution: ResolutionOptions,
     pub graph_limits: GraphLimits,
-    /// Capture limits apply to each selected Program's complete closure.
+    /// Source acquisition limits apply to each physical document.
     pub module_limits: ModuleLimits,
 }
 

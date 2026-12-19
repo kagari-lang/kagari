@@ -4,12 +4,13 @@ use crate::source::{
         BoxingProofs, MirLoweringError, ModuleLoweringInputs, ScopedCatalog,
         instances::{lexical_sites::LexicalSites, state::InstanceState},
         layouts::LayoutRoot,
+        recursion::{CallAncestry, ForeignCallOrigins, MAX_RECURSIVE_APPLICATIONS},
         scope_module_catalog,
     },
 };
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, definition::DefinitionId},
+    identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
     span::Span,
 };
 use kagari_exec::{
@@ -86,10 +87,8 @@ pub struct MirLoweringOptions {
     pub overflow: OverflowPolicy,
     /// Bounded optimization of the normalized SSA product.
     pub optimization: PassOptions,
-    pub max_generic_instances: usize,
     pub max_type_nodes: usize,
     pub max_type_depth: usize,
-    pub max_instructions: usize,
     pub cancel: CancellationToken,
 }
 
@@ -143,10 +142,8 @@ impl Default for MirLoweringOptions {
                 level: OptLevel::None,
                 ..PassOptions::default()
             },
-            max_generic_instances: 1024,
             max_type_nodes: 8192,
             max_type_depth: 64,
-            max_instructions: 1_000_000,
             cancel: CancellationToken::default(),
         }
     }
@@ -261,19 +258,53 @@ pub(super) struct InstancePlanner<'a> {
     pub host_types: BTreeSet<DefinitionId>,
     pub interface_bridges: Vec<InterfaceBridgeRequest>,
     pub native_targets: Vec<NativeImport>,
+    native_indices: HashMap<ConcreteFunctionIdentity, usize>,
     pub interface_instances: Vec<InterfaceTableApplication>,
     pub(super) boxing_proofs: Vec<BoxingProofs>,
     keys: HashMap<InstanceKey, InstanceId>,
 
     lexical_sites: LexicalSites,
-    generic_count: usize,
     operation_depth: usize,
+    pub(super) ancestry: CallAncestry,
+    pub(super) pending_ancestry: HashMap<usize, CallAncestry>,
+    pub(super) foreign_calls: Option<ForeignCallOrigins>,
     interfaces: HashSet<(DefinitionId, Vec<Ty>)>,
-    instruction_count: usize,
-    failure: Option<Diagnostic>,
 }
 
 impl<'a> InstancePlanner<'a> {
+    fn next_specialization_id(
+        &mut self,
+        declaration: &DefinitionId,
+        span: Span,
+    ) -> Result<InstanceId, MirLoweringError> {
+        if !self.ancestry.admit(declaration) {
+            return Err(MirLoweringError::diagnostic(limit_diagnostic(
+                "recursive specialization applications",
+                MAX_RECURSIVE_APPLICATIONS,
+                span,
+            )));
+        }
+        self.next_instance_id(span)
+    }
+
+    fn next_instance_id(&mut self, span: Span) -> Result<InstanceId, MirLoweringError> {
+        let index = self.instances.len();
+        if index >= u32::MAX as usize {
+            return Err(MirLoweringError::diagnostic(limit_diagnostic(
+                "function instances",
+                u32::MAX as usize,
+                span,
+            )));
+        }
+        self.instances
+            .try_reserve(1)
+            .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+        self.keys
+            .try_reserve(1)
+            .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+        Ok(InstanceId::new(index))
+    }
+
     pub(super) fn mir_session(&self) -> Option<&'a DerivedQueries> {
         self.compilation.mir_session
     }
@@ -326,9 +357,8 @@ impl<'a> InstancePlanner<'a> {
         if let Some(id) = self.keys.get(&key) {
             return Ok(*id);
         }
-        self.charge_layout_instance(span)?;
         let mut resume = parent.clone();
-        resume.id = InstanceId::new(self.instances.len());
+        resume.id = self.next_instance_id(span)?;
         resume.key = key.clone();
         resume.classification = InstanceClassification::Resume(factory);
         self.keys.insert(key, resume.id);
@@ -359,19 +389,23 @@ impl<'a> InstancePlanner<'a> {
             interface_instances: state.interface_instances,
             boxing_proofs: state.boxing_proofs,
             native_targets: state.native_targets,
+            native_indices: state.native_indices,
             keys: state.keys,
 
             lexical_sites: state.lexical_sites,
-            generic_count: state.generic_count,
             operation_depth: 0,
+            ancestry: CallAncestry::default(),
+            pending_ancestry: HashMap::new(),
+            foreign_calls: None,
             interfaces: state.interfaces,
-            instruction_count: state.instruction_count,
-            failure: state.failure,
         }
     }
 
     pub fn into_state(self) -> InstanceState {
         debug_assert_eq!(self.operation_depth, 0);
+        debug_assert!(self.ancestry.is_empty());
+        debug_assert!(self.pending_ancestry.is_empty());
+        debug_assert!(self.foreign_calls.is_none());
         InstanceState {
             instances: self.instances,
             static_slots: self.static_slots,
@@ -381,13 +415,11 @@ impl<'a> InstancePlanner<'a> {
             interface_instances: self.interface_instances,
             boxing_proofs: self.boxing_proofs,
             native_targets: self.native_targets,
+            native_indices: self.native_indices,
             keys: self.keys,
 
             lexical_sites: self.lexical_sites,
-            generic_count: self.generic_count,
             interfaces: self.interfaces,
-            instruction_count: self.instruction_count,
-            failure: self.failure,
         }
     }
 
@@ -491,15 +523,7 @@ impl<'a> InstancePlanner<'a> {
         if let Some(id) = self.keys.get(&key) {
             return Ok(*id);
         }
-        if self.generic_count >= self.options.max_generic_instances {
-            return Err(MirLoweringError::diagnostic(limit_diagnostic(
-                "generic instances",
-                self.options.max_generic_instances,
-                span,
-            )));
-        }
-        self.generic_count += 1;
-        let id = InstanceId::new(self.instances.len());
+        let id = self.next_instance_id(span)?;
         self.keys.insert(key.clone(), id);
         self.instances.push(Instance {
             classification: InstanceClassification::IntrinsicAdapter,
@@ -528,12 +552,8 @@ impl<'a> InstancePlanner<'a> {
         module
             .environment()
             .signatures()
-            .functions()
-            .iter()
-            .find(|function| {
-                function.id == id
-                    && matches!(function.implementation, FunctionImplementation::Native)
-            })
+            .function(id)
+            .filter(|function| function.implementation == FunctionImplementation::Native)
     }
 
     pub fn enqueue_declaration(
@@ -634,10 +654,7 @@ impl<'a> InstancePlanner<'a> {
             ));
         };
         let origin = Some(origin.source().module_identity().clone());
-        if !key.arguments.is_empty() {
-            self.charge_layout_instance(span)?;
-        }
-        let id = InstanceId::new(self.instances.len());
+        let id = self.next_specialization_id(&method.id, span)?;
         self.keys.insert(key.clone(), id);
         self.instances.push(Instance {
             classification: InstanceClassification::Named(declaration.clone()),
@@ -657,11 +674,7 @@ impl<'a> InstancePlanner<'a> {
         self.options
             .cancel
             .check()
-            .map_err(|_| MirLoweringError::Cancelled)?;
-        if let Some(error) = &self.failure {
-            return Err(MirLoweringError::diagnostic(error.clone()));
-        }
-        Ok(())
+            .map_err(|_| MirLoweringError::Cancelled)
     }
 
     pub fn intrinsic_interface_bridge(
@@ -688,9 +701,6 @@ impl<'a> InstancePlanner<'a> {
                 "closed intrinsic bridge key",
             ));
         }
-        if is_bare_tuple_protocol(interface) && matches!(receiver.kind(), TyKind::Tuple(_)) {
-            self.charge_layout_instance(span)?;
-        }
         self.interface_bridges.push(InterfaceBridgeRequest {
             origin: self.span_origin.clone(),
             key: id.clone(),
@@ -703,33 +713,6 @@ impl<'a> InstancePlanner<'a> {
             arguments: vec![],
         });
         Ok(id)
-    }
-
-    pub fn charge_instruction(&mut self, span: Span) {
-        if self.instruction_count >= self.options.max_instructions {
-            self.failure.get_or_insert_with(|| {
-                limit_diagnostic(
-                    "generated instructions",
-                    self.options.max_instructions,
-                    span,
-                )
-            });
-        } else {
-            self.instruction_count += 1;
-        }
-    }
-
-    pub(super) fn charge_layout_instance(&mut self, span: Span) -> Result<(), MirLoweringError> {
-        self.check()?;
-        if self.generic_count >= self.options.max_generic_instances {
-            return Err(MirLoweringError::diagnostic(limit_diagnostic(
-                "generic instances",
-                self.options.max_generic_instances,
-                span,
-            )));
-        }
-        self.generic_count += 1;
-        Ok(())
     }
 
     pub(super) fn record_interface(
@@ -748,9 +731,6 @@ impl<'a> InstancePlanner<'a> {
             .interfaces
             .insert((declaration.clone(), arguments.to_vec()))
         {
-            if !arguments.is_empty() {
-                self.charge_layout_instance(span)?;
-            }
             self.interface_instances.push(InterfaceTableApplication {
                 key: declaration.clone().into(),
                 arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
@@ -891,9 +871,7 @@ impl<'a> InstancePlanner<'a> {
         let typed = module
             .environment()
             .signatures()
-            .functions()
-            .iter()
-            .find(|typed| typed.id == function)
+            .function(function)
             .ok_or(MirLoweringError::MissingTypedFunction(function))?;
         if typed.implementation != FunctionImplementation::Script {
             return Err(MirLoweringError::MissingBinding(
@@ -926,24 +904,7 @@ impl<'a> InstancePlanner<'a> {
         if let Some(id) = self.keys.get(&key) {
             return Ok(*id);
         }
-        if !typed.generic_params.is_empty() {
-            if self.generic_count >= self.options.max_generic_instances {
-                return Err(MirLoweringError::diagnostic(limit_diagnostic(
-                    "generic instances",
-                    self.options.max_generic_instances,
-                    span,
-                )));
-            }
-            self.generic_count += 1;
-        }
-        if self.instances.len() >= u32::MAX as usize {
-            return Err(MirLoweringError::diagnostic(limit_diagnostic(
-                "function instances",
-                u32::MAX as usize,
-                span,
-            )));
-        }
-        let id = InstanceId::new(self.instances.len());
+        let id = self.next_specialization_id(declaration, span)?;
         let substitution = typed
             .generic_params
             .iter()
@@ -986,14 +947,7 @@ impl<'a> InstancePlanner<'a> {
         if let Some(id) = self.keys.get(&key) {
             return Ok(*id);
         }
-        if self.instances.len() >= u32::MAX as usize {
-            return Err(MirLoweringError::diagnostic(limit_diagnostic(
-                "function instances",
-                u32::MAX as usize,
-                span,
-            )));
-        }
-        let id = InstanceId::new(self.instances.len());
+        let id = self.next_instance_id(span)?;
         self.keys.insert(key.clone(), id);
         let classification = match kind {
             ClosureKind::Sync => InstanceClassification::Closure(owner),
@@ -1088,16 +1042,7 @@ impl<'a> InstancePlanner<'a> {
     }
 }
 
-fn is_bare_tuple_protocol(interface: &NominalTy) -> bool {
-    interface.arguments.is_empty()
-        && interface.associated_types.is_empty()
-        && matches!(
-            Protocol::from_definition(&interface.declaration),
-            Some(Protocol::PartialEq | Protocol::Eq | Protocol::Hash)
-        )
-}
-
-fn limit_diagnostic(resource: &'static str, limit: usize, span: Span) -> Diagnostic {
+pub(super) fn limit_diagnostic(resource: &'static str, limit: usize, span: Span) -> Diagnostic {
     Diagnostic::error(DiagnosticKind::CompileLimitExceeded { resource, limit }).with_span(span)
 }
 

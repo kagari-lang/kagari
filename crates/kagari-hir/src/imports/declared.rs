@@ -43,26 +43,6 @@ struct DeclarationRecords {
     identities: HashMap<SourceDeclarationId, SourceKey>,
 }
 
-/// One declaration inventory budget per source query, shared with implicit placements.
-#[derive(Debug, Clone, Copy)]
-pub struct DeclarationBudget(usize);
-
-impl Default for DeclarationBudget {
-    fn default() -> Self {
-        Self(1_000_000)
-    }
-}
-
-impl DeclarationBudget {
-    pub fn reserve(&mut self) -> Result<(), DefinitionReferenceError> {
-        self.0 = self
-            .0
-            .checked_sub(1)
-            .ok_or(DefinitionReferenceError::LimitExceeded)?;
-        Ok(())
-    }
-}
-
 /// Source-owned declaration records, indexed by authored handles and member names.
 #[derive(Debug, Clone)]
 pub struct SourceDeclarations {
@@ -132,11 +112,9 @@ impl SourceDeclarations {
     /// Collects authored identities before import and signature resolution.
     pub(crate) fn collect(
         lowered: &LoweredModule,
-        budget: &mut DeclarationBudget,
         cancel: &CancellationToken,
     ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
-        budget.reserve()?;
         let source = &lowered.source;
         let root = DefinitionId::root(source.module_identity().clone())
             .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
@@ -144,7 +122,6 @@ impl SourceDeclarations {
             source,
             module: &lowered.module,
             cancel,
-            budget,
             result: Self {
                 root: root.clone(),
                 records: DeclarationRecords::default(),
@@ -562,7 +539,6 @@ struct Builder<'a> {
     source: &'a SourceFile,
     module: &'a Module,
     cancel: &'a CancellationToken,
-    budget: &'a mut DeclarationBudget,
     result: SourceDeclarations,
     occurrences: HashMap<(DefinitionId, DefinitionKind, String), u32>,
 }
@@ -607,7 +583,6 @@ impl Builder<'_> {
             .occurrences
             .entry((parent.clone(), kind, name.into()))
             .or_default();
-        self.budget.reserve()?;
         let id = self
             .result
             .members
@@ -672,6 +647,3 @@ impl DeclarationRecords {
         );
     }
 }
-
-#[cfg(test)]
-mod tests;

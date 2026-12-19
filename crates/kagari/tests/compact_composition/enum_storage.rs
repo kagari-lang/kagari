@@ -25,7 +25,7 @@ use kagari_stdlib::portable;
 use kagari_types::{
     language::binding,
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
 
 const SOURCE_NAME: &str = "memory://enum-layout-baseline.kgr";
@@ -682,7 +682,7 @@ fn retained_tuple_moves_after_a_newly_visible_enum_argument() {
             .unwrap()
     };
     // The old image just forwards Reading. External KBC may omit the
-    // unused application even when the source producer includes it.
+    // unused operand even when the source producer includes it.
     let old = compile(
         &SOURCE
             .replace(
@@ -699,7 +699,7 @@ fn retained_tuple_moves_after_a_newly_visible_enum_argument() {
     for module in &mut draft.modules {
         module
             .enumerations
-            .retain(|l| l.declaration.name() != Some("Reading"));
+            .retain(|ty| !matches!(ty.kind(), TyKind::Enum(layout) if layout.declaration.name() == Some("Reading")));
     }
     let old = CompactArtifact::from_verified(
         VerifiedCompactProgram::new(draft, &cancel).unwrap(),

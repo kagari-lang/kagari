@@ -5,7 +5,6 @@
 use super::{Catalog, Header, Platform, Subject, header::Supply};
 use crate::wire::{Error, check_cancel, require};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_exec::decode_limits::MAX_TABLE_RECORDS;
 use kagari_types::ty::{Ty, TyKind};
 use std::collections::{HashMap, HashSet};
 
@@ -47,28 +46,34 @@ impl<'a> Records<'a> {
         platform: &Platform<'_>,
         catalog: &Catalog<'_>,
         roots: &[(Subject, usize)],
+        require_direct_bindings: bool,
         cancel: &CancellationToken,
     ) -> Result<HashSet<Subject>, Error> {
         let expected = &platform.header;
         let mut pending = Vec::new();
+        let mut visited = HashSet::new();
         for &(subject, ordinal) in roots {
             let id = platform
                 .subjects
                 .get(ordinal)
                 .ok_or(Error::Invalid("platform record ordinal"))?;
-            pending.push((subject, *id));
+            if visited.insert((subject, *id)) {
+                pending.push(((subject, *id), require_direct_bindings));
+            }
         }
         let mut users = HashMap::<Pair, Vec<Pair>>::new();
-        let mut visited = HashSet::new();
         let mut failed = vec![];
-        let mut remaining = MAX_TABLE_RECORDS * 16;
-        while let Some(pair @ (item, approved)) = pending.pop() {
+        while let Some((pair @ (item, approved), direct)) = pending.pop() {
             check_cancel(cancel)?;
-            if !visited.insert(pair) {
-                continue;
+            let compatible = self.header.same_binding(item, expected, approved);
+            if direct {
+                require(
+                    compatible,
+                    "platform owner or relocation differs from installed record",
+                )?;
             }
             if self.header.overflow != expected.overflow
-                || !self.header.same_binding(item, expected, approved)
+                || !compatible
                 || self.bytes(item) != platform.payload(approved, catalog, cancel)?
             {
                 failed.push(pair);
@@ -79,7 +84,9 @@ impl<'a> Records<'a> {
             let right = &expected.location(approved).maps;
             let mut need = |dependency| {
                 users.entry(dependency).or_default().push(pair);
-                pending.push(dependency);
+                if visited.insert(dependency) {
+                    pending.push((dependency, false));
+                }
             };
             for (&a, &b) in left.functions.iter().zip(&right.functions) {
                 need((Subject::Body(a as usize), Subject::Body(b as usize)));
@@ -102,7 +109,7 @@ impl<'a> Records<'a> {
                 owners.insert(key.module().clone());
                 types.extend(key.arguments.iter().cloned());
             }
-            type_owners(types, &mut owners, &mut remaining, cancel)?;
+            type_owners(types, &mut owners, cancel)?;
             for id in owners {
                 if let (Some(&a), Some(&b)) = (self.owners.get(&id), platform.owners.get(&id)) {
                     need((Subject::Module(a), Subject::Module(b)));
@@ -128,15 +135,11 @@ impl<'a> Records<'a> {
 fn type_owners(
     mut pending: Vec<Ty>,
     owners: &mut HashSet<ModuleIdentity>,
-    remaining: &mut usize,
     cancel: &CancellationToken,
 ) -> Result<(), Error> {
     let mut seen = HashSet::new();
     while let Some(ty) = pending.pop() {
         check_cancel(cancel)?;
-        *remaining = remaining
-            .checked_sub(1)
-            .ok_or(Error::Limit("platform type dependencies"))?;
         if !seen.insert(ty.clone()) {
             continue;
         }

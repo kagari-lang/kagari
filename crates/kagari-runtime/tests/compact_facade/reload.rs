@@ -65,6 +65,14 @@ fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
         .unwrap();
     let caller_bytes =
         24 + (caller.scalars.len() + usize::from(caller.max_out_scalars)) * size_of::<u64>();
+    let mut small: Runtime = shared.runtime(RuntimeLimits {
+        max_stack_bytes: caller_bytes,
+        max_heap_bytes: 0,
+    });
+    assert!(matches!(
+        small.root_string("limited", &cancel),
+        Err(error) if error.code() == "KG_RUNTIME_RESOURCE_LIMIT_EXCEEDED"
+    ));
     let update = shared.prepare_update(next, &cancel).unwrap();
     shared.publish(update).unwrap();
     assert_eq!(
@@ -91,10 +99,6 @@ fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
     assert_eq!(frozen.call_with_cancel(wide, (2,), &cancel).unwrap(), 38);
     assert_eq!(sibling.call_with_cancel(wide, (2,), &cancel).unwrap(), 47);
     let current_wide = shared.bind::<(i32,), i32>("wide_caller").unwrap();
-    let mut small: Runtime = shared.runtime(RuntimeLimits {
-        bytes: caller_bytes,
-        ..RuntimeLimits::default()
-    });
     small.start_backend_observation();
     let denied = small
         .call_with_cancel(current_wide, (2,), &cancel)
@@ -105,4 +109,8 @@ fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
         Some("wide_caller")
     );
     assert_eq!(small.take_backend_observation().unwrap().interpreted, 1);
+    assert!(matches!(
+        small.root_string("limited", &cancel),
+        Err(error) if error.code() == "KG_RUNTIME_RESOURCE_LIMIT_EXCEEDED"
+    ));
 }

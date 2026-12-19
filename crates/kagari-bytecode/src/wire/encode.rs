@@ -5,7 +5,7 @@ mod sections;
 
 use super::{
     Error, SHORT, check_cancel,
-    io::{Budget, Output},
+    io::Output,
     limit, names,
     relocation::Relocation,
     require,
@@ -14,7 +14,7 @@ use super::{
 use crate::program::{
     CompactFunction, CompactModule, CompactTarget, CompactVTable, ConstantOperand, ModuleRef,
     TypedConstant,
-    contract::{BodyRole, ExportTarget, Key, Row, ServiceRole, Shape, nominal},
+    contract::{BodyRole, ExportTarget, Key, Row, ServiceRole, Shape},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -37,12 +37,11 @@ impl<'p, 'c> Writer<'p, 'c> {
         pool: &'p mut Pool,
         map: Relocation<'p>,
         cancel: &'c CancellationToken,
-        budget: &'c Budget,
     ) -> Self {
         Self {
             pool,
             map,
-            out: Output::new(cancel, budget),
+            out: Output::new(cancel),
         }
     }
 
@@ -139,7 +138,7 @@ impl<'p, 'c> Writer<'p, 'c> {
     fn constant(&mut self, item: &TypedConstant) -> Result<(), Error> {
         self.ty(&Ty::builtin(item.ty))?;
         if let (BuiltinType::String, ConstantOperand::Str(value)) = (item.ty, &item.value) {
-            return self.text(value);
+            return self.out.u(self.map.string(self.pool.literal(value)?)?);
         }
         let bits = item
             .scalar_bits()
@@ -178,12 +177,8 @@ impl<'p, 'c> Writer<'p, 'c> {
         self.slots(&body.scalars)?;
         self.out.u(body.max_out_refs.into())?;
         self.out.u(body.max_out_scalars.into())?;
-        self.out.word_count(body.words.len())?;
-        let mut words = body.words.clone();
-        self.map.words(&mut words, self.out.cancel)?;
-        for word in words {
-            self.out.w(word.0)?;
-        }
+        self.out.count(body.words.len())?;
+        self.map.write_words(&body.words, &mut self.out)?;
         self.out.count(body.switches.len())?;
         for table in &body.switches {
             self.out.count(table.cases.len())?;
@@ -209,15 +204,12 @@ impl<'p, 'c> Writer<'p, 'c> {
             self.constant(item)?;
         }
         self.out.count(module.structures.len())?;
-        for layout in &module.structures {
-            self.ty(&Ty::structure(nominal(
-                &layout.declaration,
-                &layout.arguments,
-            )))?;
+        for ty in &module.structures {
+            self.ty(ty)?;
         }
         self.out.count(module.enumerations.len())?;
-        for layout in &module.enumerations {
-            self.ty(&layout.application())?;
+        for ty in &module.enumerations {
+            self.ty(ty)?;
         }
         self.out.count(module.statics.len())?;
         for cell in &module.statics {
@@ -273,7 +265,8 @@ impl<'p, 'c> Writer<'p, 'c> {
         self.out.count(module.host_fields.len())?;
         for field in &module.host_fields {
             self.ty(&field.owner)?;
-            self.text(&field.binding)?;
+            self.out
+                .u(self.map.string(self.pool.literal(&field.binding)?)?)?;
             self.ty(&field.ty)?;
             self.out
                 .b(u8::from(field.read) | (u8::from(field.write) << 1))?;

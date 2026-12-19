@@ -10,7 +10,9 @@ use crate::{
     engine::source_providers::SourceProviders,
     error::{CompilationPhase, EmbeddingError},
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{
+    cancellation::CancellationToken, identity::references::DefinitionReferenceError,
+};
 use kagari_bytecode::evidence::Demands;
 use kagari_bytecode::source_package::{SourceDocument, SourcePackage};
 use kagari_bytecode::{
@@ -20,20 +22,24 @@ use kagari_bytecode::{
 };
 use kagari_compiler::source::{
     admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-    provenance::collect_authored_sources,
 };
-use kagari_exec::declarations::executable::ExecutableModule;
+use kagari_exec::{
+    declarations::executable::ExecutableModule,
+    source::{checked_text_fingerprint, manifest::SourceManifest},
+};
 use kagari_mir::passes::PassOptions;
 #[cfg(feature = "stdlib")]
 use kagari_runtime::compact::Engine;
 use kagari_runtime::compact::{LinkError, SharedProgram, Update};
-use kagari_source::{presentation::DiagnosticReport, source_database::SourceSnapshot};
+use kagari_source::{
+    presentation::DiagnosticReport, source::SourceFile, source_database::SourceSnapshot,
+};
 #[cfg(feature = "std-modules")]
 use kagari_stdlib::selection::StdModule;
 #[cfg(feature = "stdlib")]
 use kagari_stdlib::{io::OutputBindings, portable};
 use kagari_types::arithmetic::OverflowPolicy;
-use std::{collections::HashSet, fmt::Display, sync::Arc};
+use std::{fmt::Display, iter, sync::Arc};
 
 /// Compact export options. Executable anchors are retained even when text is stripped.
 /// The default script profile checks integer overflow independently of optimization.
@@ -228,17 +234,29 @@ pub fn export(checked: &CheckedModule, options: ArtifactOptions) -> CompileResul
 }
 
 pub(super) fn artifact(
-    compilation: &CheckedCompilation<'_>,
     verified: VerifiedCompactProgram,
-    retain_source: bool,
+    sources: Option<Vec<&SourceFile>>,
     cancel: &CancellationToken,
 ) -> CompileResult<CompactArtifact> {
     let artifact = CompactArtifact::from_verified(verified, cancel)
         .map_err(|error| compact_error("artifact construction", error, cancel))?;
-    if !retain_source {
+    let Some(sources) = sources else {
         return Ok(artifact);
+    };
+    let mut documents = Vec::new();
+    documents
+        .try_reserve_exact(sources.len())
+        .map_err(|_| SourcePackageError::Identity(DefinitionReferenceError::LimitExceeded))?;
+    for source in sources {
+        documents.push(SourceDocument {
+            uri: source.name().to_owned(),
+            text: copy_source_text(source.text(), cancel)?,
+        });
     }
-    let package = source_package(compilation, &artifact, cancel)?;
+    let package = SourcePackage {
+        executable_fingerprint: artifact.executable_fingerprint(),
+        documents,
+    };
     artifact
         .with_source_package(package, cancel)
         .map_err(|error| match error {
@@ -255,46 +273,49 @@ pub(super) fn prepare_retained(
     Lowered::new(candidate, lowering, Some(demands), Driver::default())?.into_program()
 }
 
-fn source_package(
-    compilation: &CheckedCompilation<'_>,
-    artifact: &CompactArtifact,
+/// Borrow each exact physical document using the existing admitted source anchors.
+pub(super) fn source_documents<'a>(
+    compilation: &'a CheckedCompilation<'_>,
+    manifest: Option<&SourceManifest>,
     cancel: &CancellationToken,
-) -> CompileResult<SourcePackage> {
-    let manifest = artifact
-        .program()
-        .program()
-        .source_manifest
-        .as_ref()
-        .ok_or(SourcePackageError::MissingManifest)?;
-    // The same collector ordered the physical documents when MIR captured these
-    // anchors. Do not reconstruct them by URI: different sources can share a name.
-    let owners: HashSet<_> = artifact
-        .program()
-        .program()
-        .modules
-        .iter()
-        .map(|module| &module.identity)
-        .collect();
-    let sources = collect_authored_sources(compilation, |id| owners.contains(id), cancel)
-        .map_err(SourcePackageError::from)?;
-    if sources.documents.len() != manifest.documents.len() {
-        return Err(SourcePackageError::InvalidDocument.into());
+) -> CompileResult<Vec<&'a SourceFile>> {
+    let manifest = manifest.ok_or(SourcePackageError::MissingManifest)?;
+    let invalid = SourcePackageError::InvalidDocument;
+    let mut documents = Vec::new();
+    documents
+        .try_reserve_exact(manifest.documents.len())
+        .map_err(|_| SourcePackageError::Identity(DefinitionReferenceError::LimitExceeded))?;
+    for anchor in &manifest.documents {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        let module = anchor.modules.first().ok_or_else(|| invalid.clone())?;
+        let source = compilation
+            .module(module)
+            .ok_or_else(|| invalid.clone())?
+            .source();
+        let mut copies = iter::once(source)
+            .chain(source.copied_sources())
+            .filter(|file| {
+                file.name() == anchor.uri && file.text().len() == anchor.byte_length as usize
+            });
+        let first = copies.next().ok_or_else(|| invalid.clone())?;
+        if let Some(second) = copies.next() {
+            // Same-name copies can have distinct content. The anchor commits
+            // to exact bytes, while the ordinary route selects a unique file.
+            let mut matching = None;
+            for file in [first, second].into_iter().chain(copies) {
+                let fingerprint = checked_text_fingerprint(file.text(), cancel)
+                    .map_err(SourcePackageError::Identity)?;
+                if fingerprint == anchor.fingerprint {
+                    matching = Some(file);
+                    break;
+                }
+            }
+            documents.push(matching.ok_or_else(|| invalid.clone())?);
+        } else {
+            documents.push(first);
+        }
     }
-    let documents = manifest
-        .documents
-        .iter()
-        .zip(sources.documents)
-        .map(|(_, source)| {
-            Ok(SourceDocument {
-                uri: source.name().to_owned(),
-                text: copy_source_text(source.text(), cancel)?,
-            })
-        })
-        .collect::<CompileResult<_>>()?;
-    Ok(SourcePackage {
-        executable_fingerprint: artifact.executable_fingerprint(),
-        documents,
-    })
+    Ok(documents)
 }
 
 pub(super) fn compact_error(

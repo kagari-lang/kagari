@@ -234,7 +234,7 @@ impl<'a> Function<'a> {
                 if let Some(site) = self.polls.call(pc) {
                     let n = self.fresh;
                     self.fresh += 1;
-                    self.poll(format_args!("op{n}"), site);
+                    self.poll(format_args!("op{n}"), site)?;
                 }
             }
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
@@ -255,7 +255,7 @@ impl<'a> Function<'a> {
             ScalarTerminator::Trap { pc } => self.trap(JitTrap::Trap, pc)?,
             ScalarTerminator::Jump { target, .. } => {
                 if let Some(site) = self.polls.edge(n) {
-                    self.poll(n, site);
+                    self.poll(n, site)?;
                 }
                 writeln!(self.ir, "  br label %e{n}_{target}").unwrap();
             }
@@ -323,7 +323,7 @@ impl<'a> Function<'a> {
                         "  br i1 %again{n}, label %poll{n}, label %e{n}_{exit}\npoll{n}:"
                     )
                     .unwrap();
-                    self.poll(n, site);
+                    self.poll(n, site)?;
                     writeln!(self.ir, "  br label %e{n}_{back}").unwrap();
                 } else {
                     writeln!(
@@ -351,7 +351,13 @@ impl<'a> Function<'a> {
         writeln!(self.ir, "e{n}_{to}:\n  br label %b{to}").unwrap();
     }
 
-    fn poll(&mut self, n: impl Display, site: PollSite) {
+    fn poll(&mut self, n: impl Display, site: PollSite) -> Result<(), BackendCompileError> {
+        let mut encoded = site.encode().ok_or_else(|| {
+            BackendCompileError::unsupported("native poll origin is out of range")
+        })?;
+        if self.placement.core.is_some() {
+            encoded |= PollSite::UNFRAMED;
+        }
         writeln!(
             self.ir,
             "  %signal{n} = load atomic i8, ptr %cancel_flag monotonic, align 1
@@ -360,13 +366,9 @@ impl<'a> Function<'a> {
 slow{n}:"
         )
         .unwrap();
-        let encoded = if self.placement.core.is_some() {
-            site.encode() | PollSite::UNFRAMED
-        } else {
-            site.encode()
-        };
         self.site_callback(&n, offset_of!(JitVmCtx, poll), encoded);
         writeln!(self.ir, "  br label %run{n}\nrun{n}:").unwrap();
+        Ok(())
     }
 
     fn effect(&mut self, pc: usize) {

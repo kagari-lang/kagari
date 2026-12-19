@@ -3,7 +3,7 @@
 
 use super::{
     check, check_modules,
-    graph::{Graph, Work, valid_access},
+    graph::{Graph, valid_access},
     target,
 };
 use crate::{
@@ -44,17 +44,13 @@ pub(crate) fn method<'a>(
         .ok_or(Rule::Link.invalid("compact interface method index"))
 }
 
-fn views(
-    graph: &mut Graph<'_>,
-    work: &mut Work<'_>,
-    cancel: &CancellationToken,
-) -> Result<(), VerifyError> {
+fn views(graph: &mut Graph<'_>, cancel: &CancellationToken) -> Result<(), VerifyError> {
     check_modules(graph.program, cancel, |owner, module| {
         for view in &module.interfaces {
             let root = &view.interface;
             let mut methods = HashSet::new();
             for method in &view.methods {
-                work.charge(1)?;
+                check(cancel)?;
                 Rule::Link.require(
                     !method.symbol.is_empty() && methods.insert(&method.symbol),
                     "duplicate or empty interface method symbol",
@@ -62,7 +58,7 @@ fn views(
             }
             let mut parents = HashSet::new();
             for parent in &view.parents {
-                work.charge(1)?;
+                check(cancel)?;
                 Rule::Link.require(
                     parents.insert(parent)
                         && graph.views.get(parent).is_some_and(|item| {
@@ -76,7 +72,7 @@ fn views(
             let mut order = Vec::new();
             let mut pending = vec![(root, false)];
             while let Some((current, exit)) = pending.pop() {
-                work.charge(1)?;
+                check(cancel)?;
                 if exit {
                     visiting.remove(current);
                     continue;
@@ -95,7 +91,7 @@ fn views(
                     .views
                     .get(current)
                     .ok_or(Rule::Link.invalid("missing parent view"))?;
-                work.charge(current.parents.len())?;
+                check(cancel)?;
                 pending.extend(current.parents.iter().rev().map(|parent| (parent, false)));
             }
             graph.ancestry.insert(root, order);
@@ -108,8 +104,7 @@ pub(super) fn resolve<'a>(
     graph: &mut Graph<'a>,
     cancel: &CancellationToken,
 ) -> Result<Vec<Vec<VerifiedVTableAbi>>, VerifyError> {
-    let mut work = Work::new(cancel);
-    views(graph, &mut work, cancel)?;
+    views(graph, cancel)?;
     let mut definitions = HashMap::new();
     check_modules(graph.program, cancel, |owner, module| {
         for (index, row) in module.vtables.iter().enumerate() {
@@ -136,7 +131,7 @@ pub(super) fn resolve<'a>(
                 "dispatch table visibility or arity",
             )?;
             for (&binding, method) in table.targets.iter().zip(&view.methods) {
-                work.charge(1 + method.signature.params.len())?;
+                check(cancel)?;
                 let signature = target(graph, owner, binding)?;
                 Rule::Link.require(
                     signature.params.iter().eq([&table.receiver]
@@ -147,7 +142,7 @@ pub(super) fn resolve<'a>(
                 )?;
             }
             for (&binding, parent) in table.parents.iter().zip(&view.parents) {
-                work.charge(1)?;
+                check(cancel)?;
                 let ancestor = graph.table(owner, binding)?;
                 Rule::Link.require(
                     ancestor.receiver == table.receiver && &ancestor.view == parent,
@@ -173,7 +168,7 @@ pub(super) fn resolve<'a>(
             // Every immediate parent is checked above, and a receiver/view has
             // only one definition. A diamond therefore has one destination.
             let ancestry = graph.ancestry(&table.view)?;
-            work.charge(ancestry.len())?;
+            check(cancel)?;
             let ancestors = ancestry
                 .iter()
                 .skip(1)

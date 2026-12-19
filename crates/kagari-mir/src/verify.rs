@@ -14,7 +14,10 @@ use kagari_exec::{
     abi::representation::ValueType,
     contracts::{self, ContractError},
     effects::EffectSet,
-    exec_types::{inherent::executable_signature_matches, named::verify::signature_matches},
+    exec_types::{
+        inherent::executable_signature_matches,
+        named::verify::{NamedDeclarationIndex, signature_matches},
+    },
 };
 use kagari_types::{
     scalar::BuiltinType as Builtin,
@@ -111,6 +114,7 @@ pub struct MirVerificationError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MirVerificationErrorKind {
     Cancelled,
+    Allocation,
     Limit {
         resource: &'static str,
         limit: usize,
@@ -156,6 +160,7 @@ impl MirVerificationError {
     pub fn code(&self) -> &'static str {
         match self.kind {
             MirVerificationErrorKind::Cancelled => "KG_IR_CANCELLED",
+            MirVerificationErrorKind::Allocation => "KG_IR_ALLOCATION",
             MirVerificationErrorKind::Limit { .. } => "KG_IR_LIMIT_EXCEEDED",
             MirVerificationErrorKind::InvalidInstance => "KG_IR_INVALID_INSTANCE",
             MirVerificationErrorKind::InvalidStructLayout => "KG_IR_INVALID_STRUCT_LAYOUT",
@@ -202,27 +207,14 @@ pub fn verify_mir(
     module: MirModule,
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirModule, MirVerificationError> {
-    verify_local_with_budget(module, cancel, &mut VerificationBudget::default())
-}
-
-pub(crate) fn verify_local_with_budget(
-    module: MirModule,
-    cancel: &CancellationToken,
-    budget: &mut VerificationBudget,
-) -> Result<VerifiedMirModule, MirVerificationError> {
-    let checked = verify_with_budget(module, cancel, budget)?;
+    let checked = verify_module(module, cancel)?;
     ownership::validate_local(&checked, cancel).map_err(ownership::reference_error)?;
     Ok(checked.seal())
 }
 
-/// Program verification shares this budget across every retained module seal.
-#[derive(Default)]
-pub(crate) struct VerificationBudget(Budget);
-
-pub(crate) fn verify_with_budget(
+pub(crate) fn verify_module(
     module: MirModule,
     cancel: &CancellationToken,
-    budget: &mut VerificationBudget,
 ) -> Result<ValidatedMirModule, MirVerificationError> {
     let context = Context {
         function: None,
@@ -232,12 +224,7 @@ pub(crate) fn verify_with_budget(
         cancel,
     };
     context.check_cancel()?;
-    layout::verify(&module, context)?;
-    context.limit(
-        module.interface_instances.len(),
-        4096,
-        "interface instances",
-    )?;
+    let named = layout::verify(&module, context)?;
     let mut interfaces = HashSet::new();
     for instance in &module.interface_instances {
         context.check_cancel()?;
@@ -248,7 +235,6 @@ pub(crate) fn verify_with_budget(
             return Err(context.error(MirVerificationErrorKind::InvalidInterfaceTable));
         }
     }
-    context.limit(module.native_targets.len(), 4096, "native targets")?;
     let mut native = HashSet::new();
     for target in &module.native_targets {
         context.check_cancel()?;
@@ -313,12 +299,12 @@ pub(crate) fn verify_with_budget(
         analyses.push(verify_function(
             &module,
             function,
+            &named,
             Context {
                 function: Some(function.id),
                 span: Some(function.debug.source_span),
                 ..context
             },
-            &mut budget.0,
         )?);
     }
     let valid_bridges = bridges::valid(&module, cancel)
@@ -424,15 +410,15 @@ impl Context<'_> {
 fn verify_function(
     module: &MirModule,
     function: &MirFunction,
+    named: &NamedDeclarationIndex<'_>,
     context: Context<'_>,
-    budget: &mut Budget,
 ) -> Result<FunctionAnalysis, MirVerificationError> {
     if !executable_signature_matches(
         &module.abi.public_items,
         &function.instance,
         &function.semantic,
     ) || !signature_matches(
-        &module.abi.named_declarations,
+        named.get(&function.instance.declaration).copied(),
         &function.instance,
         &function.semantic,
         context.cancel,
@@ -460,7 +446,8 @@ fn verify_function(
     }
     verify_frame(function, context)?;
     types::verify_frame(function, context)?;
-    let tuple_fields = verify_body(function, module, context, budget)?;
+    let mut budget = Budget::default();
+    let tuple_fields = verify_body(function, module, context, &mut budget)?;
     if function
         .params
         .iter()
@@ -473,12 +460,12 @@ fn verify_function(
             "uninhabited entry must be unreachable",
         ));
     }
-    let mut analysis = derive_analysis(function, context, budget)?;
+    let mut analysis = analysis::build(function, context, &mut budget)?;
     for (block, point, field) in tuple_fields {
         context.check_cancel()?;
         analysis.blocks[block.index()].points[point].tuple_field = Some(field);
     }
-    suspension::verify(function, &analysis, context, budget)?;
+    suspension::verify(function, &analysis, context, &mut budget)?;
     Ok(analysis)
 }
 
@@ -566,7 +553,7 @@ fn verify_body(
     context: Context<'_>,
     budget: &mut Budget,
 ) -> Result<TupleFields, MirVerificationError> {
-    let mut definitions = Definitions::new(function, context, budget)?;
+    let mut definitions = Definitions::new(function, context)?;
     let mut effects = EffectSet::default();
     let mut count = 0usize;
     for (index, block) in function.blocks.iter().enumerate() {
@@ -622,7 +609,7 @@ fn verify_body(
             let output = instruction.output();
             if let Some(dst) = output {
                 context.value(function, dst)?;
-                definitions.instruction(function, instruction, dst, context, budget)?;
+                definitions.instruction(function, instruction, dst, context)?;
             }
             operation::verify(module, function, instruction, context)?;
             if let Instruction::Call { dst, .. } | Instruction::Await { dst, .. } = instruction
@@ -685,15 +672,4 @@ fn verify_terminator(
         }
         _ => Ok(()),
     }
-}
-
-fn derive_analysis(
-    function: &MirFunction,
-    context: Context<'_>,
-    budget: &mut Budget,
-) -> Result<FunctionAnalysis, MirVerificationError> {
-    flow::check_size(function, context)?;
-    analysis::reserve(function, context, budget)?;
-    let initialized = flow::verify(function, context, budget)?;
-    analysis::build(function, initialized, context, budget)
 }

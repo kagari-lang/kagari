@@ -46,7 +46,6 @@ mod source {
         abi::representation::{SlotType, builtin_representation},
         ids::FunctionRef,
         operations::BinaryOp,
-        updates::limits::Budget,
     };
     use kagari_mir::{
         function::{BasicBlock, MirTemp, MirTy},
@@ -193,8 +192,17 @@ mod source {
         let program = emit(&mir, &cancel).unwrap();
         let verified = VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
         let root = program.root.index();
+        let module = &program.modules[root];
+        for name in ["SignatureRecord", "SignatureChoice"] {
+            assert!(module.layouts.iter().any(|layout| {
+                layout
+                    .declaration()
+                    .is_some_and(|id| id.name() == Some(name))
+            }));
+        }
+        assert_eq!(module.structures.len(), 2);
+        assert_eq!(module.enumerations.len(), 1);
         let mut relocated = program.clone();
-        assert_eq!(relocated.modules[root].structures.len(), 2);
         relocated.modules[root].structures.swap(0, 1);
         for (i, body) in relocated.functions.iter_mut().enumerate() {
             for op in verified.instructions(FunctionRef::new(i)).unwrap() {
@@ -234,7 +242,12 @@ mod source {
         let pair = program.modules[root]
             .structures
             .iter()
-            .position(|layout| layout.name() == Some("Pair"))
+            .position(|ty| {
+                verified
+                    .layout_definition(ty)
+                    .and_then(|def| def.structure())
+                    .is_some_and(|layout| layout.name() == Some("Pair"))
+            })
             .unwrap() as u32;
         let read = function_index(&program.functions, "read");
         let access = verified.instructions(FunctionRef::new(read)).unwrap().iter().find(|op| matches!(op.operands, Operands::AggregateRead { layout, member: AggregateMember::Field(0), .. } if layout == pair)).unwrap();
@@ -342,12 +355,7 @@ mod source {
 
     pub(super) fn snapshot(product: &VerifiedCompactProgram, id: FunctionRef) -> code::Body {
         let cancel = CancellationToken::default();
-        code::body(
-            product,
-            id,
-            &mut Budget::new(Default::default(), &cancel).unwrap(),
-        )
-        .unwrap()
+        code::body(product, id, &cancel).unwrap()
     }
 
     pub(super) fn function_index(bodies: &[CompactFunction], name: &str) -> usize {

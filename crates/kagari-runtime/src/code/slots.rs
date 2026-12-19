@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::{CompactProgram, contract::BodyRole};
-use kagari_exec::{decode_limits::MAX_FUNCTIONS, ids::FunctionRef};
+use kagari_exec::ids::FunctionRef;
 
 use super::{
     ActiveSlot, BodyIndex, ClosureTarget, LinkError, PreparedFunc, SlotPlan, StagedProgram, poll,
@@ -17,16 +17,25 @@ impl SlotPlan {
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let count = program.functions.len();
-        let mut by_identity = HashMap::with_capacity(count);
-        let mut wire_to_stable = vec![None; count];
+        let mut by_identity = HashMap::new();
+        let mut wire_to_stable = Vec::new();
+        wire_to_stable
+            .try_reserve_exact(count)
+            .map_err(|_| LinkError::Allocation("wire slots"))?;
+        wire_to_stable.resize(count, None);
         let inherited = previous.map_or(0, |base| base.image.code.active_funcs.len());
-        let mut stable_to_body = vec![None; inherited];
+        let mut stable_to_body = Vec::new();
+        stable_to_body
+            .try_reserve_exact(inherited)
+            .map_err(|_| LinkError::Allocation("stable slots"))?;
+        stable_to_body.resize(inherited, None);
         for (wire, body) in program.functions.iter().enumerate() {
             poll(cancel)?;
             if body.role != BodyRole::Ordinary {
                 continue;
             }
-            let linked_body = Some(BodyIndex::new(wire as u32));
+            let body_index = u32::try_from(wire).map_err(|_| LinkError::FunctionSlotLimit)?;
+            let linked_body = Some(BodyIndex::new(body_index));
             let slot = if let Some((base, slot)) =
                 previous.and_then(|base| base.function_ref(&body.identity).map(|slot| (base, slot)))
             {
@@ -37,13 +46,18 @@ impl SlotPlan {
                 stable_to_body[slot.index()] = linked_body;
                 slot
             } else {
-                if stable_to_body.len() == MAX_FUNCTIONS {
-                    return Err(LinkError::FunctionSlotLimit);
-                }
-                let slot = FunctionRef::new(stable_to_body.len());
+                let index = u32::try_from(stable_to_body.len())
+                    .map_err(|_| LinkError::FunctionSlotLimit)?;
+                stable_to_body
+                    .try_reserve(1)
+                    .map_err(|_| LinkError::Allocation("stable slots"))?;
+                let slot = FunctionRef::new(index as usize);
                 stable_to_body.push(linked_body);
                 slot
             };
+            by_identity
+                .try_reserve(1)
+                .map_err(|_| LinkError::Allocation("function identity index"))?;
             by_identity.insert(body.identity.clone(), slot);
             wire_to_stable[wire] = Some(slot);
         }

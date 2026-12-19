@@ -3,10 +3,9 @@ use crate::{
     catalog::check,
     program::{CompactFunction, FuncDebugInfo, PcOrigin, SwitchTable},
     verify::{Rule, VerifyError},
-    word::{DecodedInstruction, Opcode, Operands, decode_at, encode},
+    word::{DecodedInstruction, MAX_FUNCTION_WORDS, Opcode, Operands, decode_at, encode},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::decode_limits::{MAX_INSTRUCTIONS, MAX_TABLE_RECORDS};
 use std::collections::HashMap;
 
 const INVALID: VerifyError = Rule::Relocation.invalid("invalid instruction edit");
@@ -18,6 +17,12 @@ struct Item {
     opcode: Opcode,
     operands: Operands,
     width: usize,
+    poll_origin: Option<usize>,
+}
+
+struct Label {
+    item: usize,
+    pc: usize,
 }
 
 /// Replace each instruction with a sequence, visiting it once. Displacements
@@ -33,7 +38,8 @@ pub fn rewrite(
     mut replace: impl FnMut(DecodedInstruction) -> Vec<(Opcode, Operands)>,
 ) -> Result<(), VerifyError> {
     let mut items = Vec::new();
-    let mut anchors = Vec::new();
+    let mut labels = HashMap::new();
+    let mut end = 0usize;
     let mut pc = 0;
     let mut origins = HashMap::new();
     for entry in &body.debug.origins {
@@ -43,80 +49,72 @@ pub fn rewrite(
     while pc < body.words.len() {
         check(cancel)?;
         let op = decode_at(&body.words, pc).map_err(|_| INVALID)?;
-        anchors.push((pc, items.len(), op.for_loop_back_edge_origin_pc()));
-        if anchors.len() > MAX_INSTRUCTIONS {
-            return Err(LIMIT);
-        }
+        labels.try_reserve(1).map_err(|_| LIMIT)?;
+        labels.insert(
+            pc,
+            Label {
+                item: items.len(),
+                pc: end,
+            },
+        );
         for (opcode, operands) in replace(op) {
-            if items.len() >= MAX_INSTRUCTIONS {
-                return Err(LIMIT);
-            }
+            let opcode = opcode.select_width(operands);
             let encoded = encode(opcode, operands).map_err(|_| INVALID)?;
             let width = encoded.as_words().len();
-            let opcode = decode_at(encoded.as_words(), 0)
-                .map_err(|_| INVALID)?
-                .opcode;
+            items.try_reserve(1).map_err(|_| LIMIT)?;
             items.push(Item {
                 anchor: pc,
-                pc: 0,
+                pc: end,
                 opcode,
                 operands,
                 width,
+                poll_origin: op.for_loop_back_edge_origin_pc(),
             });
+            end = end
+                .checked_add(width)
+                .filter(|end| *end <= MAX_FUNCTION_WORDS)
+                .ok_or(LIMIT)?;
         }
         pc = op.next_pc;
     }
-    let mut labels = HashMap::new();
-    let mut work = MAX_INSTRUCTIONS * 32;
-    // Only widening is allowed during relaxation. Once long, a branch
-    // cannot shrink or change any other branch's direction.
-    let end = loop {
-        work = work.checked_sub(anchors.len() + items.len()).ok_or(LIMIT)?;
-        let mut next = 0;
-        for item in &mut items {
-            check(cancel)?;
-            item.pc = next;
-            next += item.width;
+    // Preserve compact branches when they still fit. If an edit crosses a
+    // short range, widen the remaining short branches together so their
+    // positions can be assigned once, without iterative relaxation.
+    for item in &items {
+        check(cancel)?;
+        if item.long_branch().is_some()
+            && item.opcode != item.opcode.select_width(item.relocated(&labels, end)?)
+        {
+            end = widen_branches(&mut items, &mut labels, cancel)?;
+            break;
         }
-        if next > MAX_INSTRUCTIONS {
-            return Err(LIMIT);
-        }
-        for &(anchor, index, _) in &anchors {
-            labels.insert(anchor, items.get(index).map_or(next, |item| item.pc));
-        }
-        let mut changed = false;
-        for item in &mut items {
-            check(cancel)?;
-            let args = item.relocated(&labels, next)?;
-            let width = encode(item.opcode, args)
-                .map_err(|_| INVALID)?
-                .as_words()
-                .len();
-            if width > item.width {
-                item.width = width;
-                changed = true;
-            }
-        }
-        if !changed {
-            break next;
-        }
-    };
-    let mut words = Vec::with_capacity(end);
+    }
+    let mut words = Vec::new();
+    words.try_reserve_exact(end).map_err(|_| LIMIT)?;
     let mut switches = Vec::new();
     let mut indices = HashMap::new();
-    let mut cases = MAX_TABLE_RECORDS;
+    // Reusing a switch in multiple positions can expand one incoming table.
+    // Account for copied cases against actual structured inputs and output rows.
+    let cases = body
+        .switches
+        .iter()
+        .try_fold(0usize, |n, table| n.checked_add(table.cases.len()))
+        .ok_or(LIMIT)?;
+    let mut expansion = cases
+        .checked_add(items.len())
+        .and_then(|n| n.checked_mul(32))
+        .ok_or(LIMIT)?;
     let mut debug = FuncDebugInfo::default();
     for item in items {
         check(cancel)?;
         let mut args = item.relocated(&labels, end)?;
         if let (Opcode::Switch, Operands::Index { index, .. }) = (item.opcode, &mut args) {
             let table = body.switches.get(*index as usize).ok_or(INVALID)?;
-            work = work.checked_sub(table.cases.len()).ok_or(LIMIT)?;
+            expansion = expansion.checked_sub(table.cases.len()).ok_or(LIMIT)?;
             let table = item.switch(table, &labels, end)?;
             if let Some(existing) = indices.get(&table) {
                 *index = *existing;
             } else {
-                cases = cases.checked_sub(table.cases.len()).ok_or(LIMIT)?;
                 if switches.len() >= u16::MAX as usize {
                     return Err(LIMIT);
                 }
@@ -141,26 +139,23 @@ pub fn rewrite(
                 origin: origin.clone(),
             });
         }
-        if matches!(args, Operands::ForLoop { .. }) {
-            let index = anchors
-                .binary_search_by_key(&item.anchor, |row| row.0)
-                .map_err(|_| INVALID)?;
-            if let Some(&poll) = anchors[index].2.and_then(|pc| origins.get(&pc)) {
-                debug.origins.push(PcOrigin {
-                    pc: (words.len() - 1) as u32,
-                    origin: poll.clone(),
-                });
-            }
+        if matches!(args, Operands::ForLoop { .. })
+            && let Some(&poll) = item.poll_origin.and_then(|pc| origins.get(&pc))
+        {
+            debug.origins.push(PcOrigin {
+                pc: (words.len() - 1) as u32,
+                origin: poll.clone(),
+            });
         }
     }
-    labels.insert(body.words.len(), end);
+    labels.insert(body.words.len(), Label { item: 0, pc: end });
     for local in &body.debug.locals {
         check(cancel)?;
         let mut local = local.clone();
         let map = |pc| {
             labels
                 .get(&(pc as usize))
-                .map(|value| *value as u32)
+                .map(|label| label.pc as u32)
                 .ok_or(INVALID)
         };
         local.pcs = map(local.pcs.start)?..map(local.pcs.end)?;
@@ -174,24 +169,60 @@ pub fn rewrite(
     Ok(())
 }
 
+fn widen_branches(
+    items: &mut [Item],
+    labels: &mut HashMap<usize, Label>,
+    cancel: &CancellationToken,
+) -> Result<usize, VerifyError> {
+    let mut end = 0usize;
+    for item in items.iter_mut() {
+        check(cancel)?;
+        if let Some(long) = item.long_branch() {
+            item.opcode = long;
+            item.width += 1;
+        }
+        item.pc = end;
+        end = end
+            .checked_add(item.width)
+            .filter(|end| *end <= MAX_FUNCTION_WORDS)
+            .ok_or(LIMIT)?;
+    }
+    for label in labels.values_mut() {
+        check(cancel)?;
+        label.pc = items.get(label.item).map_or(end, |item| item.pc);
+    }
+    Ok(end)
+}
+
 impl Item {
+    fn long_branch(&self) -> Option<Opcode> {
+        Some(match self.opcode {
+            Opcode::Jump => Opcode::JumpLong,
+            Opcode::JumpBack => Opcode::JumpBackLong,
+            Opcode::JumpIfTrue => Opcode::JumpIfTrueLong,
+            Opcode::JumpIfFalse => Opcode::JumpIfFalseLong,
+            _ => return None,
+        })
+    }
+
     fn offset(
         &self,
         offset: i64,
-        labels: &HashMap<usize, usize>,
+        labels: &HashMap<usize, Label>,
         end: usize,
     ) -> Result<i64, VerifyError> {
         let target = (self.anchor as i64).checked_add(offset).ok_or(INVALID)?;
         let target = labels
             .get(&usize::try_from(target).map_err(|_| INVALID)?)
-            .filter(|pc| **pc < end)
+            .map(|label| label.pc)
+            .filter(|pc| *pc < end)
             .ok_or(INVALID)?;
-        Ok(*target as i64 - self.pc as i64)
+        Ok(target as i64 - self.pc as i64)
     }
 
     fn relocated(
         &self,
-        labels: &HashMap<usize, usize>,
+        labels: &HashMap<usize, Label>,
         end: usize,
     ) -> Result<Operands, VerifyError> {
         let mut args = self.operands;
@@ -211,7 +242,7 @@ impl Item {
     fn switch(
         &self,
         table: &SwitchTable,
-        labels: &HashMap<usize, usize>,
+        labels: &HashMap<usize, Label>,
         end: usize,
     ) -> Result<SwitchTable, VerifyError> {
         let mut table = table.clone();

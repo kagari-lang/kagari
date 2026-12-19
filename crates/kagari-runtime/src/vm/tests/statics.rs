@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity,
-    ids::FunctionRef, updates::limits::UpdateError,
+    ids::FunctionRef, updates::UpdateError,
 };
 
 use crate::{
@@ -245,7 +245,7 @@ fn admission_failure_leaves_a_cold_cell_but_cancellation_inside_poisons_it() {
     let mut vm = Vm::dedicated(
         image.image.clone(),
         RuntimeLimits {
-            bytes: super::entry_bytes(&image.image, slot),
+            max_stack_bytes: super::entry_bytes(&image.image, slot),
             ..RuntimeLimits::default()
         },
     );

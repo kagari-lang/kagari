@@ -14,6 +14,16 @@ enum Packet {
     Empty
 }
 
+struct SignatureRecord {
+    val value: i32
+}
+
+enum SignatureChoice {
+    Record(SignatureRecord)
+}
+
+fn signature_only(record: SignatureRecord, choice: SignatureChoice) {}
+
 fn read(packet: Packet) -> i32 {
     match packet {
         Packet::Data(first, pair, last) => first + pair.first + pair.child.value + pair.last + last,

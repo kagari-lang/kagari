@@ -5,7 +5,7 @@
 use crate::source::{
     admission::{CheckedCompilation, CheckedModule},
     lower::{MirLoweringError, module_contract},
-    provenance::update::{SourceBodyKind, SourceBudget, SourceEvidence, library},
+    provenance::update::{SourceBodyKind, SourceEvidence, library},
 };
 use bincode::serialize_into;
 use blake3::Hasher;
@@ -33,9 +33,6 @@ use std::{
     collections::BTreeSet,
     io::{self, Error as IoError, Write},
 };
-
-/// Maximum serialized projection of one selected package.
-pub const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 
 /// Canonical compiler records and the subset digest used for semantic reuse.
 #[derive(Debug)]
@@ -76,6 +73,7 @@ impl From<PortableDefinitionError> for UnitError {
     fn from(error: PortableDefinitionError) -> Self {
         match error {
             PortableDefinitionError::RecordLimit => Self::Limit,
+            PortableDefinitionError::Cancelled => Self::Cancelled,
             _ => Self::Invalid,
         }
     }
@@ -110,12 +108,11 @@ pub fn project(
     modules.sort_unstable_by_key(|module| module.source().module_identity());
     let mut metadata = Output(Vec::new());
     let mut interface = Hasher::new_derive_key("kagari library checked interface");
-    let mut budget = SourceBudget::new(cancel);
     metadata.record(&modules.len())?;
     for module in modules {
         check_cancel(cancel)?;
         let owner = module.source().module_identity();
-        let (templates, mut ordinary) = library::collect(module.checked_analysis(), &mut budget)?;
+        let (templates, mut ordinary) = library::collect(module.checked_analysis(), cancel)?;
         let start = metadata.0.len();
         metadata.declarations(module, &templates, cancel)?;
         for chunk in metadata.0[start..].chunks(64 * 1024) {
@@ -262,9 +259,7 @@ struct Output(Vec<u8>);
 
 impl Write for Output {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > MAX_METADATA_BYTES - self.0.len() {
-            return Err(IoError::other("library metadata exceeds byte limit"));
-        }
+        self.0.try_reserve(bytes.len()).map_err(IoError::other)?;
         self.0.extend_from_slice(bytes);
         Ok(bytes.len())
     }

@@ -3,13 +3,15 @@ use crate::{
     exec_types::ConcreteFunctionIdentity,
     native_import::{NativeImport, foundation::FoundationNative},
     updates::{
-        NativeWitness,
+        NativeWitness, UpdateError,
         demands::{CoverageCheck, NativeClosure, requests::Request},
-        limits::{Budget, UpdateError},
         shape::LeafShape,
     },
 };
-use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, definition::DefinitionId},
+};
 use kagari_types::callable::Signature;
 use std::{collections::HashMap, mem};
 
@@ -26,16 +28,16 @@ struct Application {
 impl<'a> NativeIndex<'a> {
     pub(super) fn new(
         natives: &'a [NativeClosure<'_>],
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<Self, UpdateError> {
         let mut index = Self {
             exact: HashMap::new(),
             applications: HashMap::new(),
         };
         for (position, native) in natives.iter().enumerate() {
-            budget.visit()?;
+            cancel.check()?;
             let import = native.import.as_ref();
-            import.check_leaf(budget)?;
+            import.check_leaf(cancel)?;
             let exact = index
                 .exact
                 .entry(native.importer.as_ref())
@@ -46,7 +48,6 @@ impl<'a> NativeIndex<'a> {
             if !exact.is_empty() && native.callbacks.is_none() {
                 continue;
             }
-            budget.records(1)?;
             exact.push(position);
             index
                 .applications
@@ -66,9 +67,9 @@ impl CoverageCheck<'_> {
     pub(super) fn native_witness(
         &mut self,
         witness: &NativeWitness,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), UpdateError> {
-        witness.import.check_leaf(budget)?;
+        witness.import.check_leaf(cancel)?;
         let Some(matches) = self
             .natives
             .exact
@@ -85,11 +86,11 @@ impl CoverageCheck<'_> {
             }
             return self
                 .requests
-                .missing(Request::NativeWitness(Box::new(witness.clone())), budget);
+                .missing(Request::NativeWitness(Box::new(witness.clone())), cancel);
         };
         // Keep the key for repeated edges, but only traverse its closures once.
         for index in mem::take(matches) {
-            self.native(index, budget)?;
+            self.native(index, cancel)?;
         }
         Ok(())
     }
@@ -100,9 +101,9 @@ impl CoverageCheck<'_> {
         &mut self,
         instance: &ConcreteFunctionIdentity,
         contract: Option<(&DefinitionId, &Signature)>,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<bool, UpdateError> {
-        budget.key(instance)?;
+        cancel.check()?;
         let Some(application) = self.natives.applications.get_mut(instance) else {
             return Ok(false);
         };
@@ -113,7 +114,7 @@ impl CoverageCheck<'_> {
             return Err(UpdateError::InvalidEvidence);
         }
         for index in mem::take(&mut application.pending) {
-            budget.visit()?;
+            cancel.check()?;
             let import = &self.coverage.natives[index].import;
             if first.binding != import.binding
                 || first.signature != import.signature
@@ -122,15 +123,15 @@ impl CoverageCheck<'_> {
             {
                 return Err(UpdateError::InvalidEvidence);
             }
-            self.native(index, budget)?;
+            self.native(index, cancel)?;
         }
         Ok(true)
     }
 
-    fn native(&mut self, index: usize, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
+    fn native(&mut self, index: usize, cancel: &CancellationToken) -> Result<(), UpdateError> {
         let native = &self.coverage.natives[index];
         let import = native.import.as_ref();
-        budget.application(&import.instance)?;
+        cancel.check()?;
         if !self.native_seen.insert(index) {
             return Ok(());
         }
@@ -138,22 +139,22 @@ impl CoverageCheck<'_> {
         // imports admitted by the candidate verifier and provider linker.
         // Here the key is the exact checked import in its importing module.
         if !FoundationNative::import_allowed(import, &native.importer)
-            || !import.structurally_valid_with(budget.cancel)
+            || !import.structurally_valid_with(cancel)
         {
-            budget.check()?;
+            cancel.check()?;
             return Err(UpdateError::InvalidEvidence);
         }
         if let Some(callbacks) = native.callbacks {
             for callback in callbacks {
-                self.call(callback, budget)?;
+                self.call(callback, cancel)?;
             }
         }
         // None remains unknown. This traversal proves coverage, not sealed closure.
         for operation in &import.callables {
-            self.operation(operation, budget)?;
+            self.operation(operation, cancel)?;
         }
         if let Some(adapter) = &import.result_adapter {
-            self.construction(&adapter.implementation, budget)?;
+            self.construction(&adapter.implementation, cancel)?;
         }
         Ok(())
     }

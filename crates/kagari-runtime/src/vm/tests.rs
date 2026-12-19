@@ -233,7 +233,7 @@ fn selected_scalar_arm_keeps_the_other_arm_cold() {
     };
     // Only the caller fits. Observation and the branch inside the helper
     // must not change admission or the failing call's PC.
-    vm.limits.bytes = entry_bytes(&vm.active, caller);
+    vm.limits.max_stack_bytes = entry_bytes(&vm.active, caller);
     for (observe, take) in [(false, false), (false, true), (true, false)] {
         if observe {
             vm.start_backend_observation();
@@ -255,7 +255,7 @@ fn selected_scalar_arm_keeps_the_other_arm_cold() {
         assert_idle(vm.dedicated.as_ref().unwrap());
     }
     assert_eq!(vm.take_backend_observation().unwrap().interpreted, 1);
-    vm.limits.bytes = RuntimeLimits::default().bytes;
+    vm.limits.max_stack_bytes = RuntimeLimits::default().max_stack_bytes;
     // Both unused arms would overflow.
     for (a, take, expected) in [(2, false, i32::MAX - 2), (-1, true, -i32::MAX)] {
         assert!(
@@ -405,7 +405,7 @@ fn actor_entry_can_bypass_a_scratch_with_the_wrong_bank_capacity() {
     let mut vm = Vm::actor(
         Arc::new(SharedProgram::new(image)),
         RuntimeLimits {
-            bytes,
+            max_stack_bytes: bytes,
             ..RuntimeLimits::default()
         },
     );
@@ -787,14 +787,16 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
     for limits in [
         // Even all inherited capacity and both banks leave room for only the caller.
         RuntimeLimits {
-            bytes: 6 * size_of::<GcSlot>()
+            max_stack_bytes: 6 * size_of::<GcSlot>()
                 + execution.scratch.scalars.capacity() * size_of::<u64>()
                 + size_of::<CallFrame>(),
             ..RuntimeLimits::default()
         },
         // Fits both callee bank lengths and both frames, but not the inherited scalar capacity.
         RuntimeLimits {
-            bytes: 6 * size_of::<GcSlot>() + 5 * size_of::<u64>() + 2 * size_of::<CallFrame>(),
+            max_stack_bytes: 6 * size_of::<GcSlot>()
+                + 5 * size_of::<u64>()
+                + 2 * size_of::<CallFrame>(),
             ..RuntimeLimits::default()
         },
     ] {

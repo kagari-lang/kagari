@@ -21,20 +21,21 @@ mod tests;
 
 use self::{
     iteration::Iteration,
-    layout::ModuleLayout,
+    layout::{EnumStorage, ModuleLayout},
+    origins::Diagnostics,
     product::Product,
     structure::{VerifiedBody, verify_function},
 };
 use crate::{
     catalog,
-    program::contract::{Call, Native, Shape, Static, Table},
+    program::contract::{Call, Layout, Native, Row, Shape, Static, Table},
+    program::sections::CheckedSections,
     program::{CompactFunction, CompactProgram, CompactVTable, ModuleRef, Origin, SwitchTable},
     word::DecodedInstruction,
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     abi::representation::SlotType,
-    decode_limits::MAX_INSTRUCTIONS,
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout, logical::Applications, storage::PackedEnums},
 };
@@ -54,8 +55,8 @@ pub struct ParkLiveness {
     /// Original decoded operation in this function. Its input identifies
     /// the awaitable. Its write, if any, defines the successful resume value.
     pub ordinal: u32,
-    ref_words: usize,
-    masks: Box<[u64]>,
+    program: Box<[u64]>,
+    watched: Box<[u64]>,
 }
 
 impl ParkLiveness {
@@ -63,7 +64,7 @@ impl ParkLiveness {
     /// Excludes the overwritten result and the independently rooted awaitable
     /// unless the continuation itself needs that operand.
     pub fn ref_mask(&self) -> &[u64] {
-        &self.masks[..self.ref_words]
+        &self.program
     }
 
     /// Reference locals needed only by the debugger, with the same bit layout as
@@ -71,7 +72,7 @@ impl ParkLiveness {
     /// These bits are disjoint from `ref_mask` and are not required for execution.
     /// An empty mask means there are no watched reference locals in the body.
     pub fn watch_mask(&self) -> &[u64] {
-        &self.masks[self.ref_words..]
+        &self.watched
     }
 }
 
@@ -251,6 +252,8 @@ pub struct VerifiedCompactProgram {
     pub(crate) applications: Arc<Applications>,
     pub(crate) packed_enums: PackedEnums,
     layouts: Vec<ModuleLayout>,
+    layout_definitions: HashMap<Ty, Row>,
+    enum_storage: HashMap<Ty, EnumStorage>,
     decoded: Vec<Vec<DecodedInstruction>>,
     known_receivers: Vec<KnownReceiver>,
     length_bindings: Vec<(u32, u32)>,
@@ -278,6 +281,10 @@ pub struct VerifiedCompactParts {
     /// Admitted element domains, retained by the owning code lease.
     pub packed_enums: PackedEnums,
     pub layouts: Vec<ModuleLayout>,
+    /// Canonical definition row for each nominal layout in `program`.
+    pub layout_definitions: HashMap<Ty, Row>,
+    /// Physical enum carriers bound to the selected installation by `prepare_for_link`.
+    pub enum_storage: HashMap<Ty, EnumStorage>,
     /// Each entry is in word-PC order and indexed by program-wide `FunctionRef`.
     pub decoded: Vec<Vec<DecodedInstruction>>,
     /// Receiver sources in function and instruction order. No wire metadata.
@@ -332,9 +339,12 @@ impl<'a> Supplier<'a> {
 }
 
 struct Admission {
+    layout_definitions: HashMap<Ty, Row>,
     vtable_abis: Vec<Vec<VerifiedVTableAbi>>,
     closures: Vec<Option<ClosureEntry>>,
     bodies: Vec<VerifiedBody>,
+    diagnostics: Diagnostics,
+    sections: CheckedSections,
 }
 
 impl Admission {
@@ -344,20 +354,24 @@ impl Admission {
             vtables: vtable_abis,
         } = catalog::verify_product(program, cancel)?;
         let closures = closures::collect(program, cancel)?;
-        let mut budget = Budget::new(cancel);
-        let mut product = Product::new(graph, &closures, &vtable_abis);
-        let mut bodies = Vec::with_capacity(program.functions.len());
-        for index in 0..program.functions.len() {
-            budget.check()?;
+        let product = Product::new(graph, &closures, &vtable_abis);
+        let mut bodies = allocate(program.functions.len(), "verified bodies")?;
+        let mut diagnostics = Diagnostics::from_program(program, cancel)?;
+        for (index, body) in program.functions.iter().enumerate() {
+            cancel.check().map_err(|_| VerifyError::Cancelled)?;
+            let mut budget = Budget::for_body(body, cancel);
             bodies.push(
-                verify_function(&mut product, index, &mut budget)
+                verify_function(&product, index, &mut diagnostics, &mut budget)
                     .map_err(|error| error.at(Record::Function(index)))?,
             );
         }
         Ok(Self {
+            sections: program.check_sections(product.graph(), cancel)?,
+            layout_definitions: product.into_layouts(),
             vtable_abis,
             closures,
             bodies,
+            diagnostics,
         })
     }
 }
@@ -370,35 +384,21 @@ impl VerifiedCompactProgram {
         mut program: CompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Self, VerifyError> {
-        program.admit_sections(cancel)?;
-        // A structurally well-formed watch can still observe an uninitialized
-        // slot at a join or exceed the dataflow budget. Discard only watches
-        // and verify the full executable again, at most once, from fresh state.
         let Admission {
+            layout_definitions,
             vtable_abis,
             closures,
             bodies,
-        } = match Admission::collect(&program, cancel) {
-            Err(VerifyError::Cancelled) => return Err(VerifyError::Cancelled),
-            Err(
-                VerifyError::InvalidProduct {
-                    rule: Rule::Metadata,
-                    ..
-                }
-                | VerifyError::Limit(_),
-            ) if program
-                .functions
-                .iter()
-                .any(|body| !body.debug.locals.is_empty()) =>
-            {
-                for body in &mut program.functions {
-                    cancel.check().map_err(|_| VerifyError::Cancelled)?;
-                    body.debug.locals.clear();
-                }
-                Admission::collect(&program, cancel)?
-            }
-            result => result?,
-        };
+            diagnostics,
+            sections,
+        } = Admission::collect(&program, cancel)?;
+        diagnostics.strip(&mut program, cancel)?;
+        if !sections.reflection {
+            program.reflection = None;
+        }
+        if !sections.reload {
+            program.reload = None;
+        }
         let mut decoded = Vec::with_capacity(program.functions.len());
         let mut known_receivers = Vec::new();
         let mut length_bindings = Vec::new();
@@ -406,7 +406,7 @@ impl VerifiedCompactProgram {
         let mut owners = Vec::with_capacity(program.functions.len());
         let mut park_liveness = Vec::with_capacity(program.functions.len());
         let mut self_tail_calls = Vec::with_capacity(program.functions.len());
-        for (index, verified) in bodies.into_iter().enumerate() {
+        for (index, mut verified) in bodies.into_iter().enumerate() {
             cancel.check().map_err(|_| VerifyError::Cancelled)?;
             known_receivers.extend(verified.calls);
             length_bindings.extend(
@@ -418,6 +418,11 @@ impl VerifiedCompactProgram {
             flow.push(verified.flow);
             decoded.push(verified.decoded);
             owners.push(ModuleRef::new(verified.owner));
+            if diagnostics != Diagnostics::Complete {
+                for park in &mut verified.park_liveness {
+                    park.watched = Box::default();
+                }
+            }
             park_liveness.push(verified.park_liveness);
             self_tail_calls.push(verified.self_tail_calls);
         }
@@ -448,12 +453,14 @@ impl VerifiedCompactProgram {
         let packed_enums =
             PackedEnums::derive(enumerations, cancel).map_err(|_| VerifyError::Cancelled)?;
 
-        let layouts = program
-            .modules
-            .iter()
-            .map(|m| ModuleLayout::derive(m, &applications, &packed_enums, cancel))
-            .collect::<Result<_, _>>()
-            .map_err(|_| VerifyError::Cancelled)?;
+        let layouts = ModuleLayout::derive(
+            &program,
+            &layout_definitions,
+            &applications,
+            &packed_enums,
+            cancel,
+        )
+        .map_err(|_| VerifyError::Cancelled)?;
         cancel.check().map_err(|_| VerifyError::Cancelled)?;
         Ok(Self {
             iterations: HashMap::new(),
@@ -463,6 +470,8 @@ impl VerifiedCompactProgram {
             applications,
             packed_enums,
             layouts,
+            layout_definitions,
+            enum_storage: HashMap::new(),
             program,
             decoded,
             known_receivers,
@@ -536,13 +545,14 @@ impl VerifiedCompactProgram {
         cancel: &CancellationToken,
         prepare: impl FnOnce(&Self) -> Result<T, E>,
     ) -> Result<(VerifiedCompactParts, T), E> {
-        for module in &mut self.layouts {
-            cancel.check()?;
-            for plan in &mut module.enums {
-                cancel.check()?;
-                plan.bind(usize::BITS, has_buffer);
-            }
-        }
+        self.enum_storage = ModuleLayout::bind_enum_storage(
+            &mut self.layouts,
+            &self.program,
+            &self.layout_definitions,
+            &self.packed_enums,
+            has_buffer,
+            cancel,
+        )?;
         if !iterators.is_empty() {
             for (index, body) in self.program.functions.iter().enumerate() {
                 cancel.check()?;
@@ -576,6 +586,8 @@ impl VerifiedCompactProgram {
             frames: self.frames,
             packed_enums: self.packed_enums,
             layouts: self.layouts,
+            layout_definitions: self.layout_definitions,
+            enum_storage: self.enum_storage,
             decoded: self.decoded,
             known_receivers: self.known_receivers,
             owners: self.owners,
@@ -675,16 +687,26 @@ impl VerifiedCompactProgram {
     /// Both field reads and writes index `fields` in declaration order.
     pub fn struct_layout(&self, function: FunctionRef, layout: u32) -> Option<&StructLayout> {
         let owner = self.owner_module(function)?.index();
-        self.program.modules[owner].structures.get(layout as usize)
+        let ty = self.program.modules[owner]
+            .structures
+            .get(layout as usize)?;
+        self.layout_definition(ty)?.structure()
     }
 
     /// Resolve an enum layout index in the module owning `function`.
     /// Variant and payload indices address the returned layout's declaration order.
     pub fn enum_layout(&self, function: FunctionRef, layout: u32) -> Option<&EnumLayout> {
         let owner = self.owner_module(function)?.index();
-        self.program.modules[owner]
+        let ty = self.program.modules[owner]
             .enumerations
-            .get(layout as usize)
+            .get(layout as usize)?;
+        self.layout_definition(ty)?.enumeration()
+    }
+
+    /// Retrieve the unique admitted layout for this closed nominal type.
+    pub fn layout_definition(&self, ty: &Ty) -> Option<&Layout> {
+        self.program
+            .layout_definition(*self.layout_definitions.get(ty)?)
     }
 
     /// Resolve a static operand in the module owning `function`.
@@ -741,19 +763,39 @@ impl VerifiedCompactProgram {
 
 struct Budget<'a> {
     cancel: &'a CancellationToken,
-    words: usize,
     work: usize,
-    operands: usize,
+    expanded_bytes: usize,
     park_bytes: usize,
 }
 
 impl<'a> Budget<'a> {
-    fn new(cancel: &'a CancellationToken) -> Self {
+    // Keep amplified work proportional to this body's actual input. In
+    // particular, repeated joins, very wide windows and reused Switch case
+    // lists can otherwise cause much more work than a single stream scan.
+    fn for_body(body: &CompactFunction, cancel: &'a CancellationToken) -> Self {
+        let owned = body.switches.iter().fold(
+            body.words
+                .len()
+                .saturating_add(body.signature.params.len())
+                .saturating_add(body.refs.len())
+                .saturating_add(body.scalars.len())
+                .saturating_add(body.interface_calls.len())
+                .saturating_add(1),
+            |owned, table| owned.saturating_add(table.cases.len()).saturating_add(1),
+        );
         Self {
             cancel,
-            words: MAX_INSTRUCTIONS,
-            work: 32 * MAX_INSTRUCTIONS,
-            operands: 2 * MAX_INSTRUCTIONS,
+            work: 64_usize.saturating_mul(owned).saturating_add(32_768),
+            expanded_bytes: 16 * 1024 * 1024,
+            park_bytes: 64 * 1024 * 1024,
+        }
+    }
+
+    fn for_watches(cancel: &'a CancellationToken) -> Self {
+        Self {
+            cancel,
+            work: 32 * 1024 * 1024,
+            expanded_bytes: 0,
             park_bytes: 64 * 1024 * 1024,
         }
     }
@@ -762,26 +804,34 @@ impl<'a> Budget<'a> {
         self.cancel.check().map_err(|_| VerifyError::Cancelled)
     }
 
-    fn words(&mut self, count: usize) -> Result<(), VerifyError> {
-        charge(&mut self.words, count, "total function words")
-    }
-
     fn work(&mut self, count: usize) -> Result<(), VerifyError> {
         self.check()?;
         charge(&mut self.work, count, "instruction verification work")
     }
 
-    fn operands(&mut self, count: usize) -> Result<(), VerifyError> {
+    fn expanded<T>(&mut self, count: usize) -> Result<(), VerifyError> {
         charge(
-            &mut self.operands,
-            count,
-            "expanded window arguments and switch edges",
+            &mut self.expanded_bytes,
+            count.saturating_mul(size_of::<T>()),
+            "expanded window and switch bytes per function",
         )
     }
 
     fn park_bytes(&mut self, count: usize) -> Result<(), VerifyError> {
-        charge(&mut self.park_bytes, count, "total park liveness memory")
+        charge(
+            &mut self.park_bytes,
+            count,
+            "park liveness bytes per function",
+        )
     }
+}
+
+fn allocate<T>(count: usize, resource: &'static str) -> Result<Vec<T>, VerifyError> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(count)
+        .map_err(|_| VerifyError::Limit(resource))?;
+    Ok(values)
 }
 
 fn charge(remaining: &mut usize, count: usize, limit: &'static str) -> Result<(), VerifyError> {

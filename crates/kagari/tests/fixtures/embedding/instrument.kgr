@@ -14,7 +14,8 @@ fn pressure(index: i32) -> i32 {
         val scratch = [i; 256];
         sum += scratch[i];
     }
-    [sum][index]
+    val totals = [sum];
+    totals[index]
 }
 
 pub fn run(index: i32) -> i32 {

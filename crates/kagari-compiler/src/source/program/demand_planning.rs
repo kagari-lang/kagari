@@ -4,14 +4,14 @@ use crate::source::{
     lower::ModuleLoweringProducts,
     program::{SourceProgramError, scheduler::ScheduledModule},
 };
+use kagari_base::cancellation::CancellationToken;
 use kagari_base::identity::ModuleIdentity;
 use kagari_exec::{
     call_contracts::construction::ConstructionMethod,
     exec_types::ConcreteFunctionIdentity,
     updates::{
-        BodyClassification, CallRequirement, DemandEnvelope, DemandRequests,
+        BodyClassification, CallRequirement, DemandEnvelope, DemandRequests, UpdateError,
         demands::{Coverage, DemandBody, NativeClosure, Publication, expand_requests},
-        limits::{Budget, UpdateError},
     },
 };
 use kagari_mir::{function::MirFunction, program::updates::edges::summarize_demands};
@@ -35,7 +35,7 @@ impl DemandSummaries {
         states: &[ScheduledModule<'_>],
         methods: &[ConstructionMethod],
         retained: &DemandEnvelope,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<DemandRequests, SourceProgramError> {
         self.modules
             .resize_with(states.len(), ModuleDemands::default);
@@ -48,14 +48,14 @@ impl DemandSummaries {
             error,
         };
         for (state, demands) in states.iter().zip(&mut self.modules) {
-            budget.visit().map_err(error)?;
+            cancel.check().map_err(|cause| error(cause.into()))?;
             let products = state.state.products();
             demands
-                .extend(state.identity, &products, budget)
+                .extend(state.identity, &products, cancel)
                 .map_err(error)?;
             let mut seen_natives = HashSet::new();
             for import in products.native_targets {
-                budget.visit().map_err(error)?;
+                cancel.check().map_err(|cause| error(cause.into()))?;
                 if seen_natives.insert(import) {
                     natives.push(NativeClosure::borrowed(state.identity, import));
                 }
@@ -63,10 +63,10 @@ impl DemandSummaries {
             // Match final module order. Native requirements retain the full import,
             // so distinct witness environments are not merged by application ID.
             for body in demands.ordinary.iter().chain(&demands.bridges) {
-                budget.visit().map_err(error)?;
+                cancel.check().map_err(|cause| error(cause.into()))?;
                 bodies.push((&body.requirement, &body.classification));
                 for call in &body.requirement.calls {
-                    budget.visit().map_err(error)?;
+                    cancel.check().map_err(|cause| error(cause.into()))?;
                     if let CallRequirement::Native(witness) = call
                         && seen_natives.insert(&witness.import)
                     {
@@ -75,12 +75,12 @@ impl DemandSummaries {
                 }
             }
             for application in products.interface_instances {
-                budget.visit().map_err(error)?;
+                cancel.check().map_err(|cause| error(cause.into()))?;
                 if application.arguments.iter().all(Ty::is_concrete) {
                     constructions.push(application.clone());
                 }
             }
-            collect_layouts(&products, &mut layouts, budget).map_err(error)?;
+            collect_layouts(&products, &mut layouts, cancel).map_err(error)?;
         }
         expand_requests(
             retained,
@@ -95,7 +95,7 @@ impl DemandSummaries {
                 layouts: &layouts,
                 natives: &natives,
             },
-            budget,
+            cancel,
         )
         .map_err(|error| SourceProgramError::Update {
             stage: "expand retained requests",
@@ -109,7 +109,7 @@ impl ModuleDemands {
         &mut self,
         importer: &ModuleIdentity,
         products: &ModuleLoweringProducts<'_>,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), UpdateError> {
         if self.ordinary.len() == products.functions.len()
             && self.bridges.len() == products.bridge_functions.len()
@@ -118,7 +118,7 @@ impl ModuleDemands {
         }
         let mut classes = HashMap::new();
         for (origin, classification) in products.classifications {
-            budget.visit()?;
+            cancel.check()?;
             classes.insert(origin, classification);
         }
         for (bodies, functions) in [
@@ -131,7 +131,7 @@ impl ModuleDemands {
                     function,
                     products.functions,
                     &classes,
-                    budget,
+                    cancel,
                 )?);
             }
         }
@@ -144,7 +144,7 @@ fn summarize(
     function: &MirFunction,
     functions: &[MirFunction],
     classes: &HashMap<&ConcreteFunctionIdentity, &BodyClassification>,
-    budget: &mut Budget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<DemandBody, UpdateError> {
     let classification = classes
         .get(&function.instance)
@@ -156,7 +156,7 @@ fn summarize(
             function,
             functions,
             |body| matches!(classes.get(body), Some(BodyClassification::Named(_))),
-            budget,
+            cancel,
         )?,
     })
 }
@@ -164,10 +164,10 @@ fn summarize(
 fn collect_layouts(
     products: &ModuleLoweringProducts<'_>,
     layouts: &mut Vec<Ty>,
-    budget: &mut Budget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<(), UpdateError> {
     for layout in products.structures {
-        budget.visit()?;
+        cancel.check()?;
         if layout.arguments.iter().all(Ty::is_concrete) {
             layouts.push(Ty::structure(NominalTy {
                 declaration: layout.declaration.clone(),
@@ -177,7 +177,7 @@ fn collect_layouts(
         }
     }
     for layout in products.enumerations {
-        budget.visit()?;
+        cancel.check()?;
         if layout.arguments.iter().all(Ty::is_concrete) {
             layouts.push(Ty::enumeration(NominalTy {
                 declaration: layout.declaration.clone(),

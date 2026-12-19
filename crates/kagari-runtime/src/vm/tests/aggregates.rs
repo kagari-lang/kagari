@@ -3,7 +3,7 @@ use kagari_bytecode::{
     verify::VerifyError,
     word::{AggregateMember, DecodedInstruction, ResultSlot, decode_at, encode},
 };
-use kagari_exec::{abi::representation::SlotType, updates::limits::UpdateError};
+use kagari_exec::{abi::representation::SlotType, updates::UpdateError};
 use std::assert_matches;
 
 use crate::{

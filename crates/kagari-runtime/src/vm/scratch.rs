@@ -198,7 +198,7 @@ impl Scratch {
             && images <= u32::MAX as usize
             && self
                 .committed_bytes()
-                .is_some_and(|bytes| bytes <= limits.bytes)
+                .is_some_and(|bytes| bytes <= limits.max_stack_bytes)
     }
 
     #[inline]
@@ -252,7 +252,7 @@ impl Scratch {
         if self.has_capacity([refs, scalars], frames, images) {
             return Ok(());
         }
-        self.grow_chain([refs, scalars], frames, images, limits.bytes)
+        self.grow_chain([refs, scalars], frames, images, limits.max_stack_bytes)
     }
 
     #[cold]
@@ -495,7 +495,7 @@ mod tests {
         )
         .unwrap();
         let limits = RuntimeLimits {
-            bytes: committed,
+            max_stack_bytes: committed,
             ..RuntimeLimits::default()
         };
         scratch.reserve_chain([1, 1], 3, 2, limits).unwrap();
@@ -505,7 +505,7 @@ mod tests {
                 3,
                 2,
                 RuntimeLimits {
-                    bytes: committed - 1,
+                    max_stack_bytes: committed - 1,
                     ..limits
                 }
             ),
@@ -536,13 +536,13 @@ mod tests {
             .reserve(4, 8, false, RuntimeLimits::default())
             .unwrap();
         let tight = RuntimeLimits {
-            bytes: committed(&scratch),
+            max_stack_bytes: committed(&scratch),
             ..RuntimeLimits::default()
         };
         // The reserved capacity fits the new limit exactly.
-        assert!(scratch.fits_entry(tight.bytes, [1, 1]));
+        assert!(scratch.fits_entry(tight.max_stack_bytes, [1, 1]));
         scratch.reserve(1, 1, false, tight).unwrap();
-        assert_eq!(committed(&scratch), tight.bytes);
+        assert_eq!(committed(&scratch), tight.max_stack_bytes);
         let refs = scratch.refs.capacity();
         let scalars = scratch.scalars.capacity();
         let frames = scratch.frames.capacity();
@@ -558,7 +558,7 @@ mod tests {
                 1,
                 false,
                 RuntimeLimits {
-                    bytes: tight.bytes - 1,
+                    max_stack_bytes: tight.max_stack_bytes - 1,
                     ..tight
                 }
             ),
@@ -574,21 +574,21 @@ mod tests {
         ));
         // A cleanup reservation consumes space before the first guard is pushed.
         scratch
-            .reserve_guard(RuntimeLimits::default().bytes)
+            .reserve_guard(RuntimeLimits::default().max_stack_bytes)
             .unwrap();
-        assert!(!scratch.fits_entry(tight.bytes, [1, 1]));
+        assert!(!scratch.fits_entry(tight.max_stack_bytes, [1, 1]));
         assert!(matches!(
             scratch.reserve(1, 1, false, tight),
             Err(Fault::StackOverflow)
         ));
         let tight = RuntimeLimits {
-            bytes: committed(&scratch),
+            max_stack_bytes: committed(&scratch),
             ..tight
         };
-        assert!(scratch.fits_entry(tight.bytes, [1, 1]));
+        assert!(scratch.fits_entry(tight.max_stack_bytes, [1, 1]));
         // Even independently grown storage counts against the same limit.
         scratch.scalars.reserve_for_test(64);
-        assert!(!scratch.fits_entry(tight.bytes, [1, 1]));
+        assert!(!scratch.fits_entry(tight.max_stack_bytes, [1, 1]));
         assert!(matches!(
             scratch.reserve(1, 1, false, tight),
             Err(Fault::StackOverflow)
@@ -600,7 +600,7 @@ mod tests {
         let mut scratch = Scratch::default();
         scratch.scalars.reserve_for_test(16);
         let limits = RuntimeLimits {
-            bytes: 16 * size_of::<u64>(),
+            max_stack_bytes: 16 * size_of::<u64>(),
             ..RuntimeLimits::default()
         };
         scratch.fail_frame_growth = true;
@@ -631,10 +631,10 @@ mod tests {
         // keeping its spare ref capacity leaves no headroom for the chain.
         let banks = [3, 7];
         let limits = RuntimeLimits {
-            bytes: stack_bytes(3, 7, 3, 2, 0).unwrap(),
+            max_stack_bytes: stack_bytes(3, 7, 3, 2, 0).unwrap(),
             ..RuntimeLimits::default()
         };
-        let mut loan = Loan::take_chain(limits.bytes, banks, 3, 2);
+        let mut loan = Loan::take_chain(limits.max_stack_bytes, banks, 3, 2);
         let scratch = loan.scratch();
         assert_eq!(scratch.refs.capacity(), 0);
         assert!(matches!(

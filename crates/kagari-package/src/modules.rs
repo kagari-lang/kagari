@@ -5,7 +5,10 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentityError},
 };
-use kagari_source::{diagnostic::Diagnostic, source::SourceFile};
+use kagari_source::{
+    diagnostic::Diagnostic,
+    source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile},
+};
 use kagari_syntax::{
     ast::{borrow::Ast, item::ModuleDef, views::ItemView},
     parser::{ParseOptions, parse},
@@ -114,20 +117,17 @@ impl SourceInput for VirtualSources {
     }
 }
 
-/// Bounds for one package's declared module tree, including inline modules.
+/// Source acquisition options for each physical document.
 #[derive(Debug, Clone, Copy)]
 pub struct ModuleLimits {
-    pub max_modules: usize,
+    /// Host-selected byte limit, also subject to the syntax coordinate range.
     pub max_file_bytes: usize,
-    pub max_total_bytes: usize,
 }
 
 impl Default for ModuleLimits {
     fn default() -> Self {
         Self {
-            max_modules: 4096,
-            max_file_bytes: 4 * 1024 * 1024,
-            max_total_bytes: 64 * 1024 * 1024,
+            max_file_bytes: MAX_SOURCE_DOCUMENT_BYTES,
         }
     }
 }
@@ -231,7 +231,6 @@ impl ModuleDiscovery {
             },
             seen: BTreeSet::new(),
             physical: BTreeMap::new(),
-            total_bytes: 0,
         };
         let result = loader.read(&root).and_then(|source| {
             let source = source.ok_or_else(|| PackageError::input(&root, "missing root module"))?;
@@ -263,25 +262,25 @@ struct Loader<'a, T> {
     discovery: ModuleDiscovery,
     seen: BTreeSet<Vec<String>>,
     physical: BTreeMap<String, String>,
-    total_bytes: usize,
 }
 
 impl<T: SourceInput> Loader<'_, T> {
     fn read(&self, file: &str) -> Result<Option<SourceText>, PackageError> {
         self.cancel.check()?;
-        self.input.read(
-            file,
-            self.limits
-                .max_file_bytes
-                .min(self.limits.max_total_bytes.saturating_sub(self.total_bytes)),
-            self.cancel,
-        )
+        self.input.read(file, self.max_file_bytes(), self.cancel)
+    }
+
+    fn max_file_bytes(&self) -> usize {
+        self.limits.max_file_bytes.min(MAX_SOURCE_DOCUMENT_BYTES)
     }
 
     fn reserve(&mut self, module: &[String], file: &str) -> Result<(), PackageError> {
         self.cancel.check()?;
-        if module.len() > MAX_IDENTITY_PATH_SEGMENTS || self.seen.len() >= self.limits.max_modules {
-            return Err(PackageError::input(file, "module tree exceeds limit"));
+        if module.len() > MAX_IDENTITY_PATH_SEGMENTS {
+            return Err(PackageError::input(
+                file,
+                ModuleIdentityError::PathLimit.to_string(),
+            ));
         }
         if !self.seen.insert(module.to_vec()) {
             return Err(PackageError::input(
@@ -311,15 +310,12 @@ impl<T: SourceInput> Loader<'_, T> {
             ));
         }
         // Enforce the bounds even when a host provider violates its read contract.
-        if source.text.len() > self.limits.max_file_bytes
-            || source.text.len() > self.limits.max_total_bytes.saturating_sub(self.total_bytes)
-        {
+        if source.text.len() > self.max_file_bytes() {
             return Err(PackageError::input(
                 &source.origin,
                 "source exceeds byte limit",
             ));
         }
-        self.total_bytes += source.text.len();
         let captured = SourceFile::new(&source.origin, source.text.as_ref());
         self.discovery.tree.files.insert(file.into(), source);
         let parsed = parse(&captured, ParseOptions::default(), self.cancel)?;

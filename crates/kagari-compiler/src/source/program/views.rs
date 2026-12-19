@@ -6,7 +6,6 @@ use crate::source::{
     lower::{MirLoweringError, instances::MirLoweringOptions},
 };
 use kagari_bytecode::evidence::Demands;
-use kagari_exec::decode_limits::MAX_TABLE_RECORDS;
 use kagari_mir::program::records::InterfaceView;
 use kagari_sema::{
     aggregates::CatalogView,
@@ -73,7 +72,7 @@ impl Views {
                 .cancel
                 .check()
                 .map_err(|_| MirLoweringError::Cancelled)?;
-            if self.seen.len() > MAX_TABLE_RECORDS {
+            if !ty.within_wire_limits() {
                 return Err(MirLoweringError::ImplementationSearchLimitExceeded);
             }
             ty.for_each_child(|child| self.add(child));
@@ -133,6 +132,11 @@ impl Views {
                     return Err(MirLoweringError::MissingBinding(
                         "unresolved interface component",
                     ));
+                }
+                // Substitution can grow applications through interface slots.
+                // Bound each application before adding it to the worklist.
+                if !result.within_wire_limits() {
+                    return Err(MirLoweringError::ImplementationSearchLimitExceeded);
                 }
                 // A generic aggregate can hide a further view in a field
                 // even when the slot itself required no projection.

@@ -12,8 +12,9 @@ use crate::{
     source_package::{SourcePackage, SourcePackageError},
     verify::{VerifiedCompactProgram, VerifyError},
     wire::{
-        self, CompactCodecError, MAX_FILE_BYTES,
+        self, CompactCodecError,
         archive::{self, Catalog, Delivery},
+        io::reserve,
     },
 };
 use kagari_base::{
@@ -21,8 +22,8 @@ use kagari_base::{
 };
 use thiserror::Error;
 
-/// Maximum number of explicit project dependency inputs.
-pub const MAX_DEPENDENCIES: usize = 1024;
+/// Maximum file size representable by the two u32 envelope lengths.
+pub const MAX_ENVELOPE_BYTES: u64 = framing::HEADER_BYTES + 2 * u32::MAX as u64;
 
 /// Delivery contract carried by the bytes, independent of the filename.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,8 +69,40 @@ pub fn encode_unverified(
     program: &CompactProgram,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, CompactArtifactError> {
-    let files = archive::encode(program, Delivery::Package, archive::installed(), 0, cancel)?;
-    Ok(framing::encode(&files[0].bytes, None, cancel)?)
+    let mut files = archive::encode(program, Delivery::Package, archive::installed(), cancel)?;
+    Ok(framing::encode(files.remove(0).bytes, None, cancel)?)
+}
+
+/// Independently verify exactly this delivery and its explicit companions.
+/// Consumers of an executable alone do not materialize its source attachment
+/// or compute a delivery fingerprint.
+pub fn verify_executable(
+    bytes: &[u8],
+    deps: &[&[u8]],
+    cancel: &CancellationToken,
+) -> Result<VerifiedCompactProgram, CompactArtifactError> {
+    let (linked, _) = read_delivery(bytes, deps, archive::installed(), cancel)?;
+    Ok(VerifiedCompactProgram::new(linked.program, cancel)?)
+}
+
+fn read_delivery<'a>(
+    bytes: &'a [u8],
+    deps: &[&[u8]],
+    catalog: &Catalog<'_>,
+    cancel: &CancellationToken,
+) -> Result<(archive::Linked, Option<&'a [u8]>), CompactArtifactError> {
+    check_cancel(cancel)?;
+    let (executable, source) = framing::decode(bytes)?;
+    let mut payloads = Vec::new();
+    for dep in deps {
+        check_cancel(cancel)?;
+        reserve(&mut payloads, 1)?;
+        payloads.push(payload(dep)?);
+    }
+    Ok((
+        archive::decode(executable, &payloads, catalog, cancel)?,
+        source,
+    ))
 }
 
 /// Verified code and, only on explicit request, exact retained source records.
@@ -221,27 +254,14 @@ impl CompactArtifact {
         catalog: &Catalog<'_>,
         cancel: &CancellationToken,
     ) -> Result<Vec<PackageBytes>, CompactArtifactError> {
-        let mut remaining = MAX_FILE_BYTES;
-        let files = archive::encode(
-            self.program.program(),
-            delivery,
-            catalog,
-            self.source.as_ref().map_or(0, framing::source_size),
-            cancel,
-        )?;
-        if files.len() > MAX_DEPENDENCIES + 1 {
-            return Err(CompactCodecError::Limit("package count").into());
-        }
+        let files = archive::encode(self.program.program(), delivery, catalog, cancel)?;
         files
             .into_iter()
             .enumerate()
             .map(|(index, file)| {
                 let root = index == 0;
                 let source = if root { self.source.as_ref() } else { None };
-                let bytes = framing::encode(&file.bytes, source, cancel)?;
-                remaining = remaining
-                    .checked_sub(bytes.len())
-                    .ok_or(CompactCodecError::Limit("package graph bytes"))?;
+                let bytes = framing::encode(file.bytes, source, cancel)?;
                 Ok(PackageBytes {
                     id: file.id,
                     root,
@@ -274,27 +294,7 @@ impl CompactArtifact {
         catalog: &Catalog<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, CompactArtifactError> {
-        check_cancel(cancel)?;
-        if deps.len() > MAX_DEPENDENCIES {
-            return Err(CompactCodecError::Limit("package count").into());
-        }
-        let (executable, source) = framing::decode(bytes)?;
-        let mut remaining = MAX_FILE_BYTES - bytes.len();
-        let mut payloads = Vec::new();
-        for dep in deps {
-            check_cancel(cancel)?;
-            remaining = remaining
-                .checked_sub(dep.len())
-                .ok_or(CompactCodecError::Limit("package graph bytes"))?;
-            payloads.push(payload(dep)?);
-        }
-        let linked = archive::decode(
-            executable,
-            &payloads,
-            catalog,
-            source.map_or(0, <[u8]>::len),
-            cancel,
-        )?;
+        let (linked, source) = read_delivery(bytes, deps, catalog, cancel)?;
         let program = VerifiedCompactProgram::new(linked.program, cancel)?;
         let fingerprint = wire::fingerprint(program.program(), cancel)?;
         let mut artifact = Self {

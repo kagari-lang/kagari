@@ -99,6 +99,20 @@ must preserve the outcome for the same resolved graph and Host policy.
 | Codec and linker | Validate lengths against framing, remaining input and representable destinations. Bound decompression and reference expansion before materialization. Share definitions across packages. |
 | Runtime and backends | Check actual slot and operand ranges before narrowing. Keep actor and Native protections. Isolate optional compilation failure to its affected work. Reuse stable slots for replacements. |
 
+**Reusing validation results.** Identify the failure a check prevents,
+which owner already established the fact and what could have invalidated
+it. Reuse the result while the input, authority and relevant state remain
+unchanged. Recheck only the facts affected by a transformation, an
+independent input or a change to shared state.
+
+For example, an instruction's position stays fixed while the verifier
+checks control flow and debug ranges. Both consumers can share the
+position map while enforcing their own rules. By contrast, two valid
+updates can start from the same installation. Once one commits, the
+other must fail the [base comparison](../crates/kagari-runtime/src/vm/publication.rs)
+under the publication lock. Repeating bytecode verification could never
+detect that change.
+
 The [P2b-S scale plan](native-execution-architecture-design.md#large-project-acceptance)
 owns removal of artificial totals and cross-layer validation. Existing
 limits remain in effect until the specified cutover. Scale measurements
@@ -1827,13 +1841,10 @@ actors and their provider leases.
 
 ### User-facing resource settings
 
-**Target SDK.** Ordinary users can run with defaults or set just two
+Ordinary users can run with defaults or set just two
 per-actor limits on `RuntimeLimits`. Both fields are `usize` byte counts.
-The [current SDK](spec/embedding-api.md#synchronous-callbacks-and-typed-calls)
-still spells the stack field `bytes` until the
-[planned rename](native-execution-architecture-design.md#runtime-limits-api-migration).
 
-| Target field | Default | Scope |
+| Field | Default | Scope |
 | --- | --- | --- |
 | `max_stack_bytes` | 8 MiB | Committed VM execution storage, including frame records, value banks, code leases and cleanup records. Synchronous reentry shares it. |
 | `max_heap_bytes` | `usize::MAX` | Live GC-managed storage, including checked backing growth. The default imposes no additional heap quota. |

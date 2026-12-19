@@ -1,7 +1,11 @@
 //! Local checked static-expression facts, without transitive dependency protection.
 
-use super::{BodyBuilder, FactKind, SourceBudget, definition};
-use kagari_base::{identity::references::DefinitionReferenceError, span::Span};
+use super::{BodyBuilder, FactKind, definition};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::references::{DefinitionReferenceError, check_cancel},
+    span::Span,
+};
 use kagari_hir::{
     collections::HashMap,
     hir::{
@@ -26,7 +30,7 @@ impl BodyBuilder {
         module: &CheckedAnalysis,
         span: Span,
         name: ResolvedName,
-        budget: &mut SourceBudget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         let target = module.declarations.target(name.clone()).or_else(|| {
             if let ResolvedName::Definition(id) = &name {
@@ -56,7 +60,7 @@ impl BodyBuilder {
         if let Some(target) = target {
             match target.id {
                 DeclarationId::Definition(ref id) => {
-                    return self.fact(span, FactKind::Reference, vec![id.clone()], vec![], budget);
+                    return self.fact(span, FactKind::Reference, vec![id.clone()], vec![], cancel);
                 }
                 DeclarationId::GenericParameter {
                     ref owner,
@@ -73,7 +77,7 @@ impl BodyBuilder {
                             }
                             .as_type(),
                         ],
-                        budget,
+                        cancel,
                     );
                 }
                 DeclarationId::Binding(_) => {}
@@ -101,7 +105,7 @@ impl BodyBuilder {
             FactKind::Binding,
             vec![],
             ty.as_ref().cloned().into_iter().collect(),
-            budget,
+            cancel,
         )?;
         let related = self.site(binding);
         self.body
@@ -119,7 +123,7 @@ impl BodyBuilder {
         span: Span,
         call: &ResolvedCall,
         value: bool,
-        budget: &mut SourceBudget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         let mut types: Vec<_> = call.type_arguments.to_vec();
         let (kind, targets) = match &call.target {
@@ -153,7 +157,7 @@ impl BodyBuilder {
             CallTarget::Value => (FactKind::Call, vec![]),
             CallTarget::TerminatingCallee => return Ok(()),
         };
-        self.fact(span, kind, targets, types, budget)?;
+        self.fact(span, kind, targets, types, cancel)?;
         if let Some(signature) = &call.signature {
             self.fact(
                 span,
@@ -165,7 +169,7 @@ impl BodyBuilder {
                     .cloned()
                     .chain([signature.return_type.clone()])
                     .collect(),
-                budget,
+                cancel,
             )?;
         }
         Ok(())
@@ -176,15 +180,15 @@ impl BodyBuilder {
         module: &CheckedAnalysis,
         id: ExprId,
         kind: &ExprKind,
-        budget: &mut SourceBudget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         let table = module.typed.type_table();
         let span = module.lowered.module.expr_span(id);
         if let Some(ty) = table.expr_type(id) {
-            self.fact(span, FactKind::Type, vec![], vec![ty.clone()], budget)?;
+            self.fact(span, FactKind::Type, vec![], vec![ty.clone()], cancel)?;
         }
         if let Some(name) = module.names.expr_resolution(id) {
-            self.reference(module, span, name, budget)?;
+            self.reference(module, span, name, cancel)?;
         }
         if let Some(call) = table.call_resolution(id) {
             self.call(
@@ -192,7 +196,7 @@ impl BodyBuilder {
                 span,
                 &call,
                 matches!(kind, ExprKind::Name { .. }),
-                budget,
+                cancel,
             )?;
         }
         if let Some(receiver) = table.protocol_receiver(id) {
@@ -201,7 +205,7 @@ impl BodyBuilder {
                 FactKind::Protocol,
                 vec![],
                 vec![receiver.clone()],
-                budget,
+                cancel,
             )?;
         }
         if let Some(constant) = table.associated_const(id) {
@@ -217,11 +221,11 @@ impl BodyBuilder {
                             .map(|ty| Ty::interface((ty).clone())),
                     )
                     .collect(),
-                budget,
+                cancel,
             )?;
         }
         if let Some(field) = table.expr_field(id) {
-            self.fact(span, FactKind::Member, vec![field.clone()], vec![], budget)?;
+            self.fact(span, FactKind::Member, vec![field.clone()], vec![], cancel)?;
         }
         if let Some(init) = table.struct_init(id) {
             self.fact(
@@ -233,7 +237,7 @@ impl BodyBuilder {
                     .chain(init.base_fields.iter().cloned())
                     .collect(),
                 vec![],
-                budget,
+                cancel,
             )?;
         }
         if let Some(init) = table.enum_constructor(id) {
@@ -245,7 +249,7 @@ impl BodyBuilder {
                     .chain(init.variant.clone())
                     .collect(),
                 vec![],
-                budget,
+                cancel,
             )?;
         }
         if let Some(iteration) = table.iteration(id) {
@@ -259,19 +263,19 @@ impl BodyBuilder {
                     Ty::interface(iteration.next_interface.clone()),
                     iteration.item.clone(),
                 ],
-                budget,
+                cancel,
             )?;
         }
         if let Some(propagation) = table.propagation(id) {
             for call in propagation.calls() {
-                self.call(module, span, call, false, budget)?;
+                self.call(module, span, call, false, cancel)?;
             }
             self.fact(
                 span,
                 FactKind::Member,
                 vec![propagation.failure_variant, propagation.success_variant],
                 vec![propagation.return_type.clone()],
-                budget,
+                cancel,
             )?;
         }
         if let Some((receiver, interface)) = table.callable_coercion(id) {
@@ -280,7 +284,7 @@ impl BodyBuilder {
                 FactKind::Protocol,
                 vec![],
                 vec![receiver.clone(), Ty::interface(interface.clone())],
-                budget,
+                cancel,
             )?;
         }
         if let Some(coercion) = table.interface_coercion(id) {
@@ -309,7 +313,7 @@ impl BodyBuilder {
                 ResolvedInterfaceImplementation::Intrinsic => FactKind::IntrinsicCoercion,
                 ResolvedInterfaceImplementation::Upcast => FactKind::InterfaceUpcast,
             };
-            self.fact(span, kind, targets, types, budget)?;
+            self.fact(span, kind, targets, types, cancel)?;
         }
         match kind {
             ExprKind::Await { expr } => {
@@ -319,7 +323,7 @@ impl BodyBuilder {
                     .cloned()
                     .into_iter()
                     .collect();
-                self.fact(span, FactKind::Await, vec![], types, budget)?;
+                self.fact(span, FactKind::Await, vec![], types, cancel)?;
             }
             ExprKind::Closure { .. } | ExprKind::AsyncBlock { .. } => {
                 let creation = match kind {
@@ -327,9 +331,9 @@ impl BodyBuilder {
                     ExprKind::Closure { is_async: true, .. } => FactKind::AsyncClosure,
                     _ => FactKind::Closure,
                 };
-                self.fact(span, creation, vec![], vec![], budget)?;
+                self.fact(span, creation, vec![], vec![], cancel)?;
                 for capture in module.names.closure_captures(id) {
-                    self.reference(module, span, capture.clone(), budget)?;
+                    self.reference(module, span, capture.clone(), cancel)?;
                     self.body
                         .facts
                         .last_mut()
@@ -348,31 +352,31 @@ pub(super) fn collect(
     module: &CheckedAnalysis,
     owners: &HashMap<HirOwner, usize>,
     builders: &mut [BodyBuilder],
-    budget: &mut SourceBudget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<(), DefinitionReferenceError> {
     let hir = &module.lowered.module.nodes;
     let table = module.typed.type_table();
     for (id, expression) in hir.expressions() {
-        budget.charge(1, 0)?;
+        check_cancel(cancel)?;
         if let Some(index) = owners.get(&id.owner()) {
-            builders[*index].expression(module, id, &expression.kind, budget)?;
+            builders[*index].expression(module, id, &expression.kind, cancel)?;
         }
     }
     for (id, _) in hir.places() {
-        budget.charge(1, 0)?;
+        check_cancel(cancel)?;
         let Some(index) = owners.get(&id.owner()) else {
             continue;
         };
         let body = &mut builders[*index];
         let span = hir.place_span(id);
         if let Some(name) = module.names.place_resolution(id) {
-            body.reference(module, span, name, budget)?;
+            body.reference(module, span, name, cancel)?;
         }
         if let Some(ty) = table.place_type(id) {
-            body.fact(span, FactKind::Type, vec![], vec![ty.clone()], budget)?;
+            body.fact(span, FactKind::Type, vec![], vec![ty.clone()], cancel)?;
         }
         if let Some(field) = table.place_field(id) {
-            body.fact(span, FactKind::Member, vec![field.clone()], vec![], budget)?;
+            body.fact(span, FactKind::Member, vec![field.clone()], vec![], cancel)?;
         }
         if let Some(interface) = table.place_index(id) {
             body.fact(
@@ -380,7 +384,7 @@ pub(super) fn collect(
                 FactKind::Protocol,
                 vec![],
                 vec![Ty::interface(interface.clone())],
-                budget,
+                cancel,
             )?;
         }
         if let Some((interface, method)) = table.place_index_write(id) {
@@ -389,12 +393,12 @@ pub(super) fn collect(
                 FactKind::Protocol,
                 vec![method.clone()],
                 vec![Ty::interface(interface.clone())],
-                budget,
+                cancel,
             )?;
         }
     }
     for (id, span) in hir.type_ref_sites() {
-        budget.charge(1, 0)?;
+        check_cancel(cancel)?;
         let Some(body) = owners.get(&id.owner()) else {
             continue;
         };
@@ -414,7 +418,7 @@ pub(super) fn collect(
                 FactKind::Type,
                 target.into_iter().collect(),
                 vec![fact.ty.clone()],
-                budget,
+                cancel,
             )?;
         }
         if let Some(interface) = table.constraint(id) {
@@ -423,12 +427,12 @@ pub(super) fn collect(
                 FactKind::Protocol,
                 vec![],
                 vec![Ty::interface(interface.clone())],
-                budget,
+                cancel,
             )?;
         }
     }
     for (id, _) in hir.patterns() {
-        budget.charge(1, 0)?;
+        check_cancel(cancel)?;
         let Some(body) = owners.get(&id.owner()) else {
             continue;
         };
@@ -444,7 +448,7 @@ pub(super) fn collect(
             FactKind::Member,
             targets,
             vec![],
-            budget,
+            cancel,
         )?;
     }
     Ok(())

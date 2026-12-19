@@ -9,7 +9,7 @@ use kagari_bytecode::program::{
     CompactProgram,
     contract::{BodyRole, Layout, View},
 };
-use kagari_exec::{exec_types::ConcreteFunctionIdentity, updates::limits::UpdateError};
+use kagari_exec::{exec_types::ConcreteFunctionIdentity, updates::UpdateError};
 use kagari_types::{
     ty::{NominalTy, Ty},
     visibility::Visibility,

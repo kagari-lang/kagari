@@ -45,7 +45,7 @@ use kagari_exec::{
         FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
     },
     native_import::binding_id,
-    updates::limits::UpdateError,
+    updates::UpdateError,
 };
 #[cfg(feature = "stdlib")]
 use kagari_package::{modules::VirtualSources, project::ProjectInputs};

@@ -5,7 +5,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::references::{DefinitionReferenceError, check_cancel},
 };
-use kagari_exec::source::{MAX_SOURCE_BYTES, checked_text_fingerprint};
+use kagari_exec::source::checked_text_fingerprint;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SourcePackageError {
@@ -46,12 +46,8 @@ impl SourcePackage {
         if manifest.documents.len() != self.documents.len() {
             return Err(invalid);
         }
-        let mut remaining = MAX_SOURCE_BYTES;
         for (doc, anchor) in self.documents.iter().zip(&manifest.documents) {
             check_cancel(cancel)?;
-            remaining = remaining
-                .checked_sub(doc.text.len())
-                .ok_or(DefinitionReferenceError::LimitExceeded)?;
             if doc.uri != anchor.uri
                 || doc.text.len() != anchor.byte_length as usize
                 || checked_text_fingerprint(&doc.text, cancel)? != anchor.fingerprint

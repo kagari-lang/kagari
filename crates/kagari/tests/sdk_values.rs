@@ -687,7 +687,14 @@ fn wide_callbacks_preserve_banks_and_injected_parameters() -> kagari::Result<()>
 
 #[test]
 fn input_failure_prevents_entry_and_output_failure_preserves_one_write() -> kagari::Result<()> {
+    let defaults = RuntimeLimits::default();
+    assert_eq!(defaults.max_stack_bytes, 8 * 1024 * 1024);
+    assert_eq!(defaults.max_heap_bytes, usize::MAX);
     let engine = Engine::builder()
+        .with_runtime_limits(RuntimeLimits {
+            max_stack_bytes: 1,
+            ..defaults
+        })
         .with_conversion_limits(ConversionLimits {
             max_string_bytes: 4,
             ..ConversionLimits::default()
@@ -696,12 +703,14 @@ fn input_failure_prevents_entry_and_output_failure_preserves_one_write() -> kaga
     let program = engine.compile(include_str!("fixtures/sdk/values/effects.kgr"))?;
     let write = program.bind::<(String,), String>("write")?;
     let calls = program.bind::<(), i32>("calls")?;
-    let dedicated = program.actor();
+    let dedicated_default = program.actor();
+    let overrides = RuntimeLimits {
+        max_heap_bytes: 4096,
+        ..defaults
+    };
+    let dedicated = program.actor_with_limits(overrides);
     let shared = program.into_shared();
-    for mut actor in [
-        dedicated,
-        shared.actor_with_limits(RuntimeLimits::default()),
-    ] {
+    for mut actor in [dedicated, shared.actor_with_limits(overrides)] {
         let err = actor.call(write, ("12345".into(),)).unwrap_err();
         assert_eq!(
             err.conversion_stage(),
@@ -713,6 +722,12 @@ fn input_failure_prevents_entry_and_output_failure_preserves_one_write() -> kaga
         assert_eq!(err.conversion_stage(), Some(ConversionStage::Output));
         assert_eq!(err.kind(), RuntimeErrorKind::ResourceLimitExceeded);
         assert_eq!(actor.call(calls, ())?, 1);
+    }
+    for mut actor in [dedicated_default, shared.actor()] {
+        assert_eq!(
+            actor.call(calls, ()).unwrap_err().kind(),
+            RuntimeErrorKind::StackOverflow
+        );
     }
     Ok(())
 }

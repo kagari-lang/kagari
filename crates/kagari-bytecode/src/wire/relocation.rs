@@ -2,13 +2,12 @@
 //! Revisiting a previous index leaves it unchanged. A gap is always invalid.
 
 use super::{
-    Error, check_cancel,
-    io::{Input, Output},
+    COUNT, Error, check_cancel,
+    io::{Input, Output, reserve},
     require,
 };
 use crate::word::{self, CompactOp, MAX_INDEX24, Operands};
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::decode_limits::MAX_TABLE_RECORDS;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Default)]
@@ -23,7 +22,7 @@ impl Maps {
     pub(super) fn read(input: &mut Input<'_, '_>) -> Result<Self, Error> {
         fn entries(input: &mut Input<'_, '_>) -> Result<Vec<u32>, Error> {
             let mut seen = HashSet::new();
-            input.list(MAX_TABLE_RECORDS, |input| {
+            input.list(COUNT, |input| {
                 let id = input.u()?;
                 require(seen.insert(id), "duplicate relocation target")?;
                 Ok(id)
@@ -58,10 +57,18 @@ impl Dictionary<'_> {
     fn apply(&mut self, id: u32) -> Result<u32, Error> {
         match self {
             Self::Global => Ok(id),
-            Self::Local(ids, map) => Ok(*map.entry(id).or_insert_with(|| {
+            Self::Local(ids, map) => {
+                if let Some(&index) = map.get(&id) {
+                    return Ok(index);
+                }
+                let index =
+                    u32::try_from(ids.len()).map_err(|_| Error::Limit("relocation index"))?;
+                reserve(ids, 1)?;
+                map.try_reserve(1).map_err(|_| Error::Limit("allocation"))?;
                 ids.push(id);
-                (ids.len() - 1) as u32
-            })),
+                map.insert(id, index);
+                Ok(index)
+            }
             Self::Resolve(ids, used) => {
                 let index = id as usize;
                 require(index <= *used, "noncanonical relocation order")?;
@@ -135,6 +142,36 @@ impl<'a> Relocation<'a> {
         self.functions.apply(id)
     }
 
+    /// Write translated extensions in order without cloning the entire body.
+    pub(super) fn write_words(
+        &mut self,
+        words: &[CompactOp],
+        output: &mut Output<'_>,
+    ) -> Result<(), Error> {
+        let mut pc = 0;
+        while pc < words.len() {
+            check_cancel(output.cancel)?;
+            let Ok(op) = word::decode_at(words, pc) else {
+                break;
+            };
+            let last = op.next_pc - 1;
+            for word in &words[pc..last] {
+                output.w(word.0)?;
+            }
+            output.w(self.extension(op.operands, words[last])?.0)?;
+            pc = op.next_pc;
+        }
+        // An editable graph may still contain malformed code. Its independent
+        // verifier owns opcode rejection.
+        for chunk in words[pc..].chunks(4096) {
+            check_cancel(output.cancel)?;
+            for word in chunk {
+                output.w(word.0)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn words(
         &mut self,
         words: &mut [CompactOp],
@@ -143,22 +180,24 @@ impl<'a> Relocation<'a> {
         let mut pc = 0;
         while pc < words.len() {
             check_cancel(cancel)?;
-            // Invalid words are rejected by the instruction verifier. There is
-            // no safe way to locate further relocations after an unknown opcode.
             let Ok(op) = word::decode_at(words, pc) else {
                 break;
             };
             pc = op.next_pc;
-            if let Operands::CallDirect { target, .. }
-            | Operands::MakeClosure { target, .. }
-            | Operands::MakeFuture { target, .. } = op.operands
-            {
-                let id = self.function(target)?;
-                require(id <= MAX_INDEX24, "relocated function index")?;
-                let extension = &mut words[pc - 1].0;
-                *extension = (*extension & !MAX_INDEX24) | id;
-            }
+            words[pc - 1] = self.extension(op.operands, words[pc - 1])?;
         }
         Ok(())
+    }
+
+    fn extension(&mut self, operands: Operands, word: CompactOp) -> Result<CompactOp, Error> {
+        if let Operands::CallDirect { target, .. }
+        | Operands::MakeClosure { target, .. }
+        | Operands::MakeFuture { target, .. } = operands
+        {
+            let id = self.function(target)?;
+            require(id <= MAX_INDEX24, "relocated function index")?;
+            return Ok(CompactOp((word.0 & !MAX_INDEX24) | id));
+        }
+        Ok(word)
     }
 }

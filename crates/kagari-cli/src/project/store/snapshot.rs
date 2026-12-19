@@ -58,7 +58,7 @@ impl Ticket<'_> {
         input: &str,
         cancel: &CancellationToken,
     ) -> Result<Option<(Generation, Delivery)>, CliError> {
-        let generation: Generation = decode(&self.dir.join(MANIFEST))?;
+        let generation: Generation = decode(&self.dir.join(MANIFEST), isize::MAX as usize)?;
         generation.validate(&self.owner)?;
         if generation.input != input {
             return Ok(None);

@@ -389,7 +389,7 @@ fn run_case(
     if name == "tail_recursion" && options.micro_counts.is_none() {
         // Even the CallFrame records alone for 1000 calls would exceed
         // this storage. The ordinary route must reuse the tail frame.
-        limits.bytes = 1024;
+        limits.max_stack_bytes = 1024;
     }
     let mut runtime = program.runtime(limits);
     setup("runtime_init", name, n, start);

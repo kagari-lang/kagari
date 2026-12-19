@@ -3,14 +3,13 @@
 use crate::source::lower::{
     BoxingProofs, LoweringRequests, MirLoweringError, instances::InstancePlanner,
 };
-use kagari_base::span::Span;
+use kagari_base::{identity::references::DefinitionReferenceError, span::Span};
 use kagari_exec::{
     call_contracts::construction::evidence::{ConstructionRequirement, ConstructionSelection},
     exec_types::{
         ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication,
         bridges::{InterfaceTableKey, ProtocolHelper},
     },
-    updates::DemandRequests,
 };
 use kagari_sema::{
     resolver::resolved::ResolvedName, typeck::table::ResolvedInterfaceImplementation,
@@ -52,44 +51,30 @@ impl InstancePlanner<'_> {
 
     pub(in crate::source::lower) fn request_products(
         &mut self,
-        requests: &DemandRequests,
+        requests: &LoweringRequests,
     ) -> Result<(), MirLoweringError> {
-        let span = Span::default();
-        for request in &requests.functions {
+        for (index, request) in requests.products.functions.iter().enumerate() {
             self.check()?;
-            if self.request_protocol_helper(request, span)?
-                || self.request_bridge_wrapper(request, span)?
-            {
+            let Some(origin) = requests.function_origins.get(&index) else {
+                self.request_function(request, Span::default())?;
                 continue;
+            };
+            let start = self.instances.len();
+            self.ancestry = origin.ancestry.clone();
+            self.span_origin = Some(origin.module.clone());
+            self.request_function(request, origin.span)?;
+            let admitted = start..self.instances.len();
+            self.pending_ancestry
+                .try_reserve(admitted.len())
+                .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+            for index in admitted {
+                self.pending_ancestry.insert(index, self.ancestry.clone());
             }
-            if !self.owns(&request.declaration) {
-                return Err(MirLoweringError::MissingBinding("requested instance owner"));
-            }
-            if let Some(ResolvedName::Function(function)) = self
-                .module
-                .environment()
-                .declarations()
-                .definition_target(&request.declaration)
-            {
-                let typed = self
-                    .module
-                    .environment()
-                    .signatures()
-                    .function(function)
-                    .ok_or(MirLoweringError::MissingTypedFunction(function))?;
-                self.options.check_application(
-                    self.catalog,
-                    &typed.generic_params,
-                    &typed.bounds,
-                    &request.arguments,
-                )?;
-            }
-            let arguments = request.arguments.to_vec();
-            if !self.prepare_native_target(&request.declaration, &arguments, span)? {
-                self.enqueue_interface_method(&request.declaration, &arguments, span)?;
-            }
+            self.ancestry = Default::default();
+            self.span_origin = None;
         }
-        for ty in &requests.layouts {
+        let span = Span::default();
+        for ty in &requests.products.layouts {
             self.check()?;
             // A published type can outlive its last constructor. There is
             // no new caller whose type check would discharge these bounds.
@@ -111,13 +96,51 @@ impl InstancePlanner<'_> {
                 .check_application(self.catalog, parameters, bounds, arguments)?;
             self.layout_roots.push((ty.clone(), None));
         }
-        for witness in &requests.native_witnesses {
+        for witness in &requests.products.native_witnesses {
             self.prepare_native_witness(witness, span)?;
         }
-        for request in &requests.constructions {
+        for request in &requests.products.constructions {
             self.request_construction(request, span)?;
         }
 
+        Ok(())
+    }
+
+    fn request_function(
+        &mut self,
+        request: &ConcreteFunctionIdentity,
+        span: Span,
+    ) -> Result<(), MirLoweringError> {
+        if self.request_protocol_helper(request, span)?
+            || self.request_bridge_wrapper(request, span)?
+        {
+            return Ok(());
+        }
+        if !self.owns(&request.declaration) {
+            return Err(MirLoweringError::MissingBinding("requested instance owner"));
+        }
+        if let Some(ResolvedName::Function(function)) = self
+            .module
+            .environment()
+            .declarations()
+            .definition_target(&request.declaration)
+        {
+            let typed = self
+                .module
+                .environment()
+                .signatures()
+                .function(function)
+                .ok_or(MirLoweringError::MissingTypedFunction(function))?;
+            self.options.check_application(
+                self.catalog,
+                &typed.generic_params,
+                &typed.bounds,
+                &request.arguments,
+            )?;
+        }
+        if !self.prepare_native_target(&request.declaration, &request.arguments, span)? {
+            self.enqueue_interface_method(&request.declaration, &request.arguments, span)?;
+        }
         Ok(())
     }
 

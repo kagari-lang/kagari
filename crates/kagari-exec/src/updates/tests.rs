@@ -20,7 +20,7 @@ use crate::{
             Coverage, NativeClosure, Publication, check_coverage, expand_requests,
             publication_demands,
         },
-        limits::{Budget, Limits, UpdateError},
+        shape::LeafShape,
         *,
     },
 };
@@ -110,39 +110,6 @@ impl Fixture {
             selections: vec![],
         }
     }
-
-    fn preserve_initializer(body: &mut BodyRecord) {
-        body.initializer_code = Some(InitializerCode {
-            format: body.actual_format,
-            instructions: body.actual_instructions.clone(),
-        });
-    }
-
-    fn initializer_evidence(&self) -> UpdateEvidence {
-        let mut evidence = self.evidence();
-        let declaration = self.root.child(DefinitionKind::Static, "hash", 0).unwrap();
-        evidence.bodies[0].requirement.origin.declaration = declaration.clone();
-        evidence.sources[0].declaration = declaration.clone();
-        evidence.sources[0].bodies = vec![evidence.bodies[0].requirement.origin.clone()];
-        evidence.initializers.push(StaticInitializer {
-            declaration: declaration.clone(),
-        });
-        evidence.sources[0].tokens = vec![SourceToken {
-            kind: 1,
-            text: "helper".into(),
-        }];
-        evidence.sources[0].inputs = vec![CanonicalOperand::Declaration(
-            self.identity("helper").declaration,
-        )];
-        evidence.bodies[0].classification = BodyClassification::StaticInitializer(declaration);
-        Self::preserve_initializer(&mut evidence.bodies[0]);
-        evidence.targets.remove(0);
-        evidence
-    }
-
-    fn budget(&self) -> Budget<'_> {
-        Budget::new(Limits::default(), &self.cancel).unwrap()
-    }
 }
 
 fn coverage(evidence: &UpdateEvidence) -> Coverage<'_> {
@@ -171,7 +138,7 @@ fn retained_keys_are_bounded_before_application_and_coverage_hashes() {
     for site in 1..MAX_EXECUTABLE_NESTING {
         body = wrap(body, site as u32);
     }
-    f.budget().application(&body).unwrap();
+    body.check_leaf(&f.cancel).unwrap();
     let open = wrap(
         ConcreteFunctionIdentity {
             arguments: vec![
@@ -186,25 +153,12 @@ fn retained_keys_are_bounded_before_application_and_coverage_hashes() {
         1,
     );
     assert_eq!(
-        f.budget().application(&open),
+        open.check_leaf(&f.cancel),
         Err(UpdateError::InvalidEvidence)
     );
 
-    let mut short = Budget::new(
-        Limits {
-            records: MAX_EXECUTABLE_NESTING - 1,
-            ..Limits::default()
-        },
-        &f.cancel,
-    )
-    .unwrap();
-    assert_eq!(short.application(&body), Err(UpdateError::LimitExceeded));
-
     body = wrap(body, MAX_EXECUTABLE_NESTING as u32);
-    assert_eq!(
-        f.budget().application(&body),
-        Err(UpdateError::LimitExceeded)
-    );
+    assert_eq!(body.check_leaf(&f.cancel), Err(UpdateError::LimitExceeded));
 
     let envelope = DemandEnvelope {
         requirements: vec![CallRequirement::Direct(body.clone())],
@@ -220,13 +174,13 @@ fn retained_keys_are_bounded_before_application_and_coverage_hashes() {
     };
     let coverage = coverage(&empty);
     assert_eq!(
-        check_coverage(&envelope, &coverage, &mut f.budget()),
+        check_coverage(&envelope, &coverage, &f.cancel),
         Err(UpdateError::LimitExceeded)
     );
     let mut candidate = f.evidence();
     candidate.bodies[0].requirement.origin = body;
     assert_eq!(
-        publication_demands(&candidate, &mut f.budget()),
+        publication_demands(&candidate, &f.cancel),
         Err(UpdateError::LimitExceeded)
     );
 }
@@ -252,12 +206,12 @@ fn missing_unused_body_is_not_an_empty_certificate() {
         initializers: &old.initializers,
         constructions: &[],
     };
-    validate_inventory(&old, &inventory, &mut f.budget()).unwrap();
+    validate_inventory(&old, &inventory, &f.cancel).unwrap();
     let mut candidate = old.clone();
     let missing = candidate.bodies.pop().unwrap().requirement.origin;
     candidate.targets.pop();
     assert_eq!(
-        validate_inventory(&candidate, &inventory, &mut f.budget()),
+        validate_inventory(&candidate, &inventory, &f.cancel),
         Err(UpdateError::MissingBody(missing))
     );
 }
@@ -278,7 +232,7 @@ fn discarded_closure_keeps_its_outgoing_obligations_without_its_body() {
     };
     old.bodies[0].requirement.calls = vec![CallRequirement::RetainedBody(child.clone())];
     assert_eq!(
-        publication_demands(&old, &mut f.budget()),
+        publication_demands(&old, &f.cancel),
         Err(UpdateError::MissingBody(child.clone()))
     );
 
@@ -293,7 +247,7 @@ fn discarded_closure_keeps_its_outgoing_obligations_without_its_body() {
     closure.classification = BodyClassification::Closure(parent);
     closure.requirement.origin = child;
     old.bodies.push(closure);
-    let history = publication_demands(&old, &mut f.budget()).unwrap();
+    let history = publication_demands(&old, &f.cancel).unwrap();
 
     // Reordering or repeating checks in the closure does not change the set.
     let calls = &mut old.bodies.last_mut().unwrap().requirement.calls;
@@ -303,7 +257,7 @@ fn discarded_closure_keeps_its_outgoing_obligations_without_its_body() {
     let mut reordered = coverage(&old);
     reordered.layouts = &layouts;
     assert_eq!(
-        check_coverage(&history, &reordered, &mut f.budget()).unwrap(),
+        check_coverage(&history, &reordered, &f.cancel).unwrap(),
         history
     );
 
@@ -312,59 +266,24 @@ fn discarded_closure_keeps_its_outgoing_obligations_without_its_body() {
     candidate.bodies[0].requirement.calls.clear();
     candidate.bodies[2].requirement.calls.clear();
     assert_eq!(
-        expand_requests(&history, &coverage(&candidate), &mut f.budget())
+        expand_requests(&history, &coverage(&candidate), &f.cancel)
             .unwrap()
             .layouts,
         [layout]
     );
     assert_eq!(
-        check_coverage(&history, &coverage(&candidate), &mut f.budget()),
+        check_coverage(&history, &coverage(&candidate), &f.cancel),
         Err(UpdateError::MissingCoverage)
     );
     let mut available = coverage(&candidate);
     available.layouts = &layouts;
-    let union = check_coverage(&history, &available, &mut f.budget()).unwrap();
+    let union = check_coverage(&history, &available, &f.cancel).unwrap();
     assert_eq!(union, history);
     let missing = candidate.targets.remove(1).application;
     assert_eq!(
-        check_coverage(&union, &coverage(&candidate), &mut f.budget()),
+        check_coverage(&union, &coverage(&candidate), &f.cancel),
         Err(UpdateError::MissingTarget(missing))
     );
-}
-
-#[test]
-fn structural_costs_reject_partial_evidence() {
-    let f = Fixture::new();
-    let original = f.initializer_evidence();
-    let mut session = f.budget();
-    admission::charge_evidence(&original, &mut session).unwrap();
-    let remaining = session.remaining();
-    let exact = Limits {
-        bytes: Limits::default().bytes - remaining.bytes,
-        records: Limits::default().records - remaining.records,
-        visits: Limits::default().visits - remaining.visits,
-        applications: 0,
-    };
-    let account = |limits| {
-        admission::charge_evidence(&original, &mut Budget::new(limits, &f.cancel).unwrap())
-    };
-    account(exact).unwrap();
-    for short in [
-        Limits {
-            bytes: exact.bytes - 1,
-            ..exact
-        },
-        Limits {
-            records: exact.records - 1,
-            ..exact
-        },
-        Limits {
-            visits: exact.visits - 1,
-            ..exact
-        },
-    ] {
-        assert_eq!(account(short), Err(UpdateError::LimitExceeded));
-    }
 }
 
 #[test]
@@ -398,17 +317,17 @@ fn dynamic_coverage_includes_each_candidate_receiver_and_never_uses_old_bodies()
             arguments: vec![],
         },
     ];
-    let mut envelope = publication_demands(&candidate, &mut f.budget()).unwrap();
+    let mut envelope = publication_demands(&candidate, &f.cancel).unwrap();
     envelope.requirements.push(call);
     let mut available = coverage(&candidate);
     available.methods = &methods;
-    check_coverage(&envelope, &available, &mut f.budget()).unwrap();
+    check_coverage(&envelope, &available, &f.cancel).unwrap();
     let removed = candidate.bodies.pop().unwrap().requirement.origin;
     candidate.targets.pop();
     let mut available = coverage(&candidate);
     available.methods = &methods;
     assert_eq!(
-        check_coverage(&envelope, &available, &mut f.budget()),
+        check_coverage(&envelope, &available, &f.cancel),
         Err(UpdateError::MissingTarget(removed))
     );
 }
@@ -430,7 +349,7 @@ fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
         requirements: vec![],
         callables: vec![],
     };
-    let mut envelope = publication_demands(&candidate, &mut f.budget()).unwrap();
+    let mut envelope = publication_demands(&candidate, &f.cancel).unwrap();
     envelope
         .requirements
         .push(CallRequirement::Native(Box::new(NativeWitness::new(
@@ -440,7 +359,7 @@ fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
     let unproved = [NativeClosure::borrowed(f.root.module(), &native)];
     let mut available = coverage(&candidate);
     available.natives = &unproved;
-    check_coverage(&envelope, &available, &mut f.budget()).unwrap();
+    check_coverage(&envelope, &available, &f.cancel).unwrap();
 
     // Same import, no adapter to infer ownership from: the other module still
     // cannot cover the exact witness of this importer.
@@ -448,40 +367,30 @@ fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
     let misplaced = [NativeClosure::borrowed(&other, &native)];
     available.natives = &misplaced;
     assert_eq!(
-        check_coverage(&envelope, &available, &mut f.budget()),
+        check_coverage(&envelope, &available, &f.cancel),
         Err(UpdateError::InvalidEvidence)
     );
     assert_eq!(
-        expand_requests(&envelope, &available, &mut f.budget()).unwrap(),
+        expand_requests(&envelope, &available, &f.cancel).unwrap(),
         DemandRequests {
             native_witnesses: vec![NativeWitness::new(f.root.module(), native.clone())],
             ..Default::default()
         },
     );
 
-    // 1,500 call sites in one module used to revisit every equal import on
-    // each call. A fixed per-site allowance leaves no room for that cross product.
+    // Repeated exact requirements and provisional imports preserve the same coverage.
     const SITES: usize = 1_500;
     let repeated_imports = vec![unproved[0].clone(); SITES];
     let mut repeated = envelope.clone();
     repeated.requirements = vec![envelope.requirements.last().unwrap().clone(); SITES];
     available.natives = &repeated_imports;
-    let mut linear = Budget::new(
-        Limits {
-            visits: 32 * SITES,
-            records: 32 * SITES,
-            ..Limits::default()
-        },
-        &f.cancel,
-    )
-    .unwrap();
-    check_coverage(&repeated, &available, &mut linear).unwrap();
+    check_coverage(&repeated, &available, &f.cancel).unwrap();
     let sealed = [NativeClosure {
         callbacks: Some(&[]),
         ..NativeClosure::borrowed(f.root.module(), &native)
     }];
     available.natives = &sealed;
-    check_coverage(&envelope, &available, &mut f.budget()).unwrap();
+    check_coverage(&envelope, &available, &f.cancel).unwrap();
     let callbacks = [CallRequirement::Direct(f.identity("absent_callback"))];
     let trusted = [NativeClosure {
         callbacks: Some(&callbacks),
@@ -489,84 +398,23 @@ fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
     }];
     available.natives = &trusted;
     assert_eq!(
-        check_coverage(&envelope, &available, &mut f.budget()),
+        check_coverage(&envelope, &available, &f.cancel),
         Err(UpdateError::MissingTarget(f.identity("absent_callback")))
     );
 }
 
 #[test]
-fn limits_and_cancellation_fail_instead_of_truncating() {
+fn evidence_preserves_local_operand_bounds() {
     let f = Fixture::new();
-    let evidence = f.evidence();
-    let mut budget = Budget::new(
-        Limits {
-            visits: 1,
-            ..Limits::default()
-        },
-        &f.cancel,
-    )
-    .unwrap();
+    let mut evidence = f.evidence();
+    evidence.bodies[0].actual_instructions[0].operands =
+        vec![CanonicalOperand::Local(0); admission::MAX_NESTED];
+    admission::validate_shape(&evidence, &f.cancel).unwrap();
+    evidence.bodies[0].actual_instructions[0]
+        .operands
+        .push(CanonicalOperand::Local(0));
     assert_eq!(
-        admission::charge_evidence(&evidence, &mut budget),
+        admission::validate_shape(&evidence, &f.cancel),
         Err(UpdateError::LimitExceeded)
-    );
-    let mut budget = Budget::new(
-        Limits {
-            applications: 0,
-            ..Limits::default()
-        },
-        &f.cancel,
-    )
-    .unwrap();
-    assert_eq!(
-        publication_demands(&evidence, &mut budget),
-        Err(UpdateError::LimitExceeded)
-    );
-    let mut budget = Budget::new(
-        Limits {
-            bytes: 1,
-            ..Limits::default()
-        },
-        &f.cancel,
-    )
-    .unwrap();
-    assert!(matches!(
-        admission::charge_evidence(&evidence, &mut budget),
-        Err(UpdateError::LimitExceeded)
-    ));
-    let envelope = publication_demands(&evidence, &mut f.budget()).unwrap();
-    let mut budget = Budget::new(
-        Limits {
-            bytes: 1,
-            ..Limits::default()
-        },
-        &f.cancel,
-    )
-    .unwrap();
-    assert_eq!(
-        check_coverage(&envelope, &coverage(&evidence), &mut budget),
-        Err(UpdateError::LimitExceeded)
-    );
-    let mut too_wide = evidence.clone();
-    too_wide.bodies[0].actual_instructions[0].operands = vec![CanonicalOperand::Local(0); 4097];
-    assert!(matches!(
-        admission::charge_evidence(&too_wide, &mut f.budget()),
-        Err(UpdateError::LimitExceeded)
-    ));
-    let mut distinct = Budget::new(
-        Limits {
-            applications: 3,
-            ..Limits::default()
-        },
-        &f.cancel,
-    )
-    .unwrap();
-    publication_demands(&evidence, &mut distinct).unwrap();
-    publication_demands(&evidence, &mut distinct).unwrap();
-    let mut budget = f.budget();
-    f.cancel.cancel();
-    assert_eq!(
-        admission::charge_evidence(&evidence, &mut budget),
-        Err(UpdateError::Cancelled)
     );
 }

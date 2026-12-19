@@ -23,11 +23,9 @@ use kagari_exec::{
     updates::{
         CallRequirement, UpdateEvidence,
         demands::{Coverage, Publication, expand_requests},
-        limits::Budget,
     },
 };
 use kagari_sema::program::CheckedProgram;
-use kagari_source::diagnostic::DiagnosticKind;
 
 fn inventory(module: &CheckedProgram) -> Vec<NamedDeclaration> {
     let input = compilation(module);
@@ -138,9 +136,8 @@ fn contract_batches_materialize_each_concrete_demand_product() {
         ],
     };
     let cancel = CancellationToken::default();
-    let mut budget = Budget::new(Default::default(), &cancel).unwrap();
     let input = compilation(&checked);
-    let batch = expand_requests(&envelope, &coverage, &mut budget).unwrap();
+    let batch = expand_requests(&envelope, &coverage, &cancel).unwrap();
     assert_eq!(batch.functions, [function.clone(), read.clone()]);
 
     assert_eq!(
@@ -190,26 +187,6 @@ fn contract_batches_materialize_each_concrete_demand_product() {
         result.module.structures.iter().any(
             |item| item.declaration == layout.declaration && item.arguments == layout.arguments
         )
-    );
-    let limited = MirLoweringOptions {
-        max_generic_instances: 0,
-        ..Default::default()
-    };
-    let mut state = ModuleLowering::initialize(module, &inputs, &limited).unwrap();
-    let Err(MirLoweringError::Diagnostic(diagnostic)) = state.process(&delta, &inputs, &limited)
-    else {
-        panic!("expected the retained request to exceed the instance limit");
-    };
-    assert_eq!(
-        diagnostic.kind,
-        DiagnosticKind::CompileLimitExceeded {
-            resource: "generic instances",
-            limit: 0,
-        }
-    );
-    assert_eq!(
-        diagnostic.span, None,
-        "retained requests have no caller span"
     );
 }
 

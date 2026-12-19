@@ -1,7 +1,7 @@
 use crate::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope},
-    function::{BasicBlock, MirFunction, MirModule, MirTemp},
-    ids::{BlockId, InstanceId, TempId},
+    function::{BasicBlock, MirFunction, MirLocal, MirModule, MirTemp},
+    ids::{BlockId, InstanceId, LocalId, TempId},
     instruction::{
         AggregateFieldRef, CallTarget, Constant, Instruction, MirValue, OperationResult,
         StructFieldInit, Terminator,
@@ -514,6 +514,103 @@ fn an_edge_cannot_read_the_parameter_it_defines_at_the_target() {
     assert_eq!(error.block, Some(BlockId::new(0)));
     assert_eq!(error.instruction, None);
     assert_eq!(error.kind, Error::UninitializedTemp(value(3).temp));
+}
+
+#[test]
+fn liveness_of_entry_reachable_cycle_does_not_require_an_exit() {
+    let mut module = module();
+    let loop_id = BlockId::new(1);
+    let loop_body = &mut module.functions[0].blocks[loop_id.index()];
+    loop_body.terminator = Some(Terminator::Jump(loop_id));
+    loop_body.edge_arguments[0] = vec![value(3)];
+    let verified = verify_mir(module, &Default::default()).unwrap();
+    let facts = verified
+        .analysis(InstanceId::new(0))
+        .unwrap()
+        .block(loop_id)
+        .unwrap();
+    assert!(facts.reachable());
+    assert_eq!(
+        facts.terminator().live().temps().collect::<Vec<_>>(),
+        [value(3).temp]
+    );
+    assert_eq!(facts.terminator().roots().temps().next(), None);
+}
+
+#[test]
+fn sparse_points_do_not_allocate_dense_snapshots_for_a_wide_frame() {
+    const SPARSE_END: usize = 3000;
+    const DENSE_END: usize = 5000;
+    let mut module = module();
+    let function = &mut module.functions[0];
+    function.temps.resize(
+        u16::MAX as usize,
+        MirTemp {
+            ty: ValueType::Unit,
+        },
+    );
+    let unit = |index| MirValue {
+        temp: TempId::new(index),
+        ty: ValueType::Unit,
+    };
+    let load = |index| Instruction::LoadConst {
+        dst: unit(index),
+        constant: Constant::Unit,
+    };
+    for index in 4..SPARSE_END {
+        function
+            .semantic
+            .registers
+            .insert(index, Ty::builtin(BuiltinType::Unit));
+        append(function, load(index));
+    }
+    let sparse = verify_mir(module.clone(), &Default::default()).unwrap();
+    let facts = sparse
+        .analysis(InstanceId::new(0))
+        .unwrap()
+        .block(BlockId::new(0))
+        .unwrap();
+    assert_eq!(facts.terminator().logical_offset(), SPARSE_END - 1);
+    assert_eq!(
+        facts.terminator().live().temps().collect::<Vec<_>>(),
+        [value(0).temp, value(1).temp, value(2).temp]
+    );
+
+    // Defining and then reading thousands of values makes the same frame
+    // actually retain dense snapshots over thousands of points.
+    let function = &mut module.functions[0];
+    let sink = LocalId::new(0);
+    function.locals.push(MirLocal {
+        name: "sink".into(),
+        ty: ValueType::Unit,
+    });
+    function
+        .semantic
+        .locals
+        .insert(sink.index(), Ty::builtin(BuiltinType::Unit));
+    for index in SPARSE_END..DENSE_END {
+        function
+            .semantic
+            .registers
+            .insert(index, Ty::builtin(BuiltinType::Unit));
+        append(function, load(index));
+    }
+    for index in 4..DENSE_END {
+        append(
+            function,
+            Instruction::StoreLocal {
+                local: sink,
+                src: unit(index),
+            },
+        );
+    }
+    assert_eq!(
+        verify_mir(module, &Default::default()).unwrap_err().kind,
+        Error::Limit {
+            resource: "MIR retained analysis word bytes",
+            limit: 64 * 1024 * 1024,
+        }
+    );
 }
 
 #[test]

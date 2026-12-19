@@ -113,7 +113,7 @@ fn callee_metadata_is_rejected_with_both_digests_intact_before_opening_the_dll()
         *hash(&bytecode).as_bytes(),
         bodies,
     );
-    manifest.image_digest = image_digest(manifest.updates, NOT_DLL);
+    manifest.image_digest = image_digest(manifest.updates, NOT_DLL, &cancel).unwrap();
     fs::write(directory.0.join(BYTECODE_FILE), &bytecode).unwrap();
     fs::write(directory.0.join(IMAGE_FILE), NOT_DLL).unwrap();
     write_manifest(&directory.0, &manifest);

@@ -2,7 +2,7 @@
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
-use kagari_exec::updates::limits::UpdateError;
+use kagari_exec::updates::UpdateError;
 use kagari_runtime::compact::{LinkError, RuntimeLimits, SharedProgram, Update};
 use kagari_source::source::SourceFile;
 use rstest::rstest;

@@ -133,7 +133,7 @@ fn run(module: MirModule, release: bool) -> (MirModule, PassStatistics) {
     let mut module = verify_mir(module, &cancel).unwrap().into_unverified();
     let mut work = Work::checked(&cancel, release, 1_000);
     let mut statistics = PassStatistics::default();
-    simplify(&mut module, &mut statistics, &mut work).unwrap();
+    simplify(&mut module.functions, &mut statistics, &mut work).unwrap();
     (
         verify_mir(module, &cancel).unwrap().into_unverified(),
         statistics,
@@ -542,7 +542,7 @@ fn work_is_linear_along_a_parameter_chain_and_cancellation_is_checked() {
         .into_unverified();
     let mut statistics = PassStatistics::default();
     let mut work = Work::checked(&cancel, false, 16 * BLOCKS);
-    simplify(&mut module, &mut statistics, &mut work).unwrap();
+    simplify(&mut module.functions, &mut statistics, &mut work).unwrap();
     assert_eq!(statistics.constants_folded, 1);
     assert!(matches!(
         module.functions[0].blocks[BLOCKS - 1].instructions[0],
@@ -555,7 +555,7 @@ fn work_is_linear_along_a_parameter_chain_and_cancellation_is_checked() {
     work.used = 0;
     work.limit = 10 * BLOCKS;
     assert_eq!(
-        simplify(&mut module, &mut statistics, &mut work)
+        simplify(&mut module.functions, &mut statistics, &mut work)
             .unwrap_err()
             .kind,
         MirVerificationErrorKind::Limit {
@@ -565,7 +565,7 @@ fn work_is_linear_along_a_parameter_chain_and_cancellation_is_checked() {
     );
     cancel.cancel();
     assert_eq!(
-        simplify(&mut module, &mut statistics, &mut work)
+        simplify(&mut module.functions, &mut statistics, &mut work)
             .unwrap_err()
             .kind,
         MirVerificationErrorKind::Cancelled

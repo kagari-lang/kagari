@@ -229,17 +229,21 @@ impl InstancePlanner<'_> {
             if kind == CallableImplementation::Script && self.owns(target) {
                 self.enqueue_declaration(target, instance_arguments.clone(), span)?;
             }
+            let instance = ConcreteFunctionIdentity {
+                generated: None,
+                declaration: target.clone(),
+                arguments: instance_arguments
+                    .iter()
+                    .map(|ty| self.encode_type(ty))
+                    .collect(),
+            };
+            if kind == CallableImplementation::Script && !self.owns(target) {
+                self.record_foreign_origin(target, &instance.arguments, span)?;
+            }
             selected.push(NativeCallableApplication {
                 origin: NativeCallableOrigin::Implementation,
                 requirement: required,
-                instance: ConcreteFunctionIdentity {
-                    generated: None,
-                    declaration: target.clone(),
-                    arguments: instance_arguments
-                        .iter()
-                        .map(|ty| self.encode_type(ty))
-                        .collect(),
-                },
+                instance,
                 implementation: kind,
                 signature: applied,
                 effects: EffectSet::native_call(),

@@ -10,7 +10,7 @@ use crate::source::{
 };
 use kagari_base::identity::ModuleIdentity;
 use kagari_bytecode::evidence::Demands;
-use kagari_exec::updates::limits::{Budget, UpdateError};
+use kagari_exec::updates::UpdateError;
 use kagari_mir::program::{ProgramError, VerifiedMirProgram};
 
 #[cfg(test)]
@@ -101,16 +101,16 @@ pub fn lower_program_observed(
     if let Some(published) = published {
         requests
             .publication(published, &options.cancel)
-            .map_err(|error| scheduler::lowering_error(&root, error, options))?;
+            .map_err(|error| scheduler::lowering_error(&root, error))?;
     }
     for ty in layout_requests {
         options
             .cancel
             .check()
-            .map_err(|_| scheduler::lowering_error(&root, MirLoweringError::Cancelled, options))?;
+            .map_err(|_| scheduler::lowering_error(&root, MirLoweringError::Cancelled))?;
         requests
             .layout(ty)
-            .map_err(|error| scheduler::lowering_error(&root, error, options))?;
+            .map_err(|error| scheduler::lowering_error(&root, error))?;
     }
     let inputs = CandidateInputs {
         root: &root,
@@ -122,17 +122,11 @@ pub fn lower_program_observed(
         published,
     };
     let requirements = Requirements::new(&inputs)
-        .map_err(|error| scheduler::lowering_error(&root, error.into(), options))?;
+        .map_err(|error| scheduler::lowering_error(&root, error.into()))?;
     let mut scheduler = Scheduler::new(program, &root, options, requests, requirements)?;
-    let mut update_budget = Budget::new(Default::default(), &options.cancel).map_err(|error| {
-        SourceProgramError::Update {
-            stage: "initialize update budget",
-            error,
-        }
-    })?;
     #[cfg(test)]
     let collection_start = Instant::now();
-    scheduler.close_demands(published, &retained, &mut update_budget)?;
+    scheduler.close_demands(published, &retained, &options.cancel)?;
     #[cfg(test)]
     crate::source::work_metrics::collection_work(collection_start.elapsed());
     #[cfg(test)]
@@ -140,6 +134,6 @@ pub fn lower_program_observed(
     let candidate = candidate::build(scheduler.finish()?, &inputs, before_optimization)?;
     #[cfg(test)]
     crate::source::work_metrics::candidate_work(candidate_start.elapsed());
-    candidate::check_retained(&candidate, &mut update_budget, &inputs)?;
+    candidate::check_retained(&candidate, &options.cancel, &inputs)?;
     Ok(candidate)
 }

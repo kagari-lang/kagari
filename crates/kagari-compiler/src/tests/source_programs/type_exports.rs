@@ -1,10 +1,7 @@
-//! Export-only layout roots use the same source ownership and budgets as body roots.
+//! Export-only layout roots use the same source ownership as body roots.
 
 use super::{checked, insert, stripped};
-use crate::source::{
-    lower::{MirLoweringError, instances::MirLoweringOptions},
-    program::{SourceProgramError, lower_program_with_demands},
-};
+use crate::source::program::lower_program_with_demands;
 use crate::tests::common::compilation;
 use kagari_bytecode::program::contract::ExportTarget;
 use kagari_exec::{declarations::TypeDefKind, exports::TypeExport};
@@ -262,11 +259,8 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
         .check_program(root, &Default::default())
         .unwrap();
     // The three closed Cell applications each require a matching Inner layout.
-    let options = MirLoweringOptions {
-        max_generic_instances: 6,
-        ..Default::default()
-    };
-    let program = lower_program_with_demands(&compilation(&checked), &options, None).unwrap();
+    let program =
+        lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
     let owner = program
         .modules()
         .iter()
@@ -347,19 +341,4 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
                 .iter()
                 .all(|layout| layout.arguments.is_empty()))
     );
-
-    let error = lower_program_with_demands(
-        &compilation(&checked),
-        &MirLoweringOptions {
-            max_generic_instances: options.max_generic_instances - 1,
-            ..options
-        },
-        None,
-    )
-    .unwrap_err();
-    assert!(matches!(error, SourceProgramError::Lowering {
-        module, error: MirLoweringError::Diagnostic(diagnostic)
-    } if module.path_eq(&["types"]) && matches!(diagnostic.kind, DiagnosticKind::CompileLimitExceeded {
-        resource: "generic instances", limit: 5
-    })));
 }

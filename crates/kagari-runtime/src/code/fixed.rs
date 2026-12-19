@@ -7,12 +7,10 @@ use super::{LinkError, demand, poll};
 use crate::native::binding::NativeBindings;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    evidence::code::{self, Body},
+    evidence::code::{self, Body, Comparison},
     verify::VerifiedCompactProgram,
 };
-use kagari_exec::{
-    exec_types::ConcreteFunctionIdentity, ids::FunctionRef, updates::limits::Budget,
-};
+use kagari_exec::{exec_types::ConcreteFunctionIdentity, ids::FunctionRef};
 use std::collections::HashMap;
 
 #[derive(Debug, Default)]
@@ -45,8 +43,7 @@ impl FixedSelection {
                 roots.push(FunctionRef::new(i));
             }
         }
-        let mut budget = Budget::new(Default::default(), cancel).map_err(demand::error)?;
-        let records = code::lexical(product, roots, &mut budget).map_err(demand::error)?;
+        let records = code::lexical(product, roots, cancel).map_err(demand::error)?;
         let iterations = if optimize_iterations {
             ranges::admit(product, bindings.official_core, cancel)?
         } else {
@@ -61,9 +58,16 @@ impl FixedSelection {
             );
         }
         if let Some(old) = previous {
+            let mut comparison = Comparison::default();
             for (id, body) in &old.records {
                 poll(cancel)?;
-                if records.get(id) != Some(body) {
+                let Some(current) = records.get(id) else {
+                    return Err(LinkError::FixedImplementation(id.declaration.clone()));
+                };
+                if !comparison
+                    .body(body, current, cancel)
+                    .map_err(demand::error)?
+                {
                     return Err(LinkError::FixedImplementation(id.declaration.clone()));
                 }
             }

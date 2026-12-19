@@ -22,6 +22,7 @@ use kagari_hir::{
     imports::{ResolvedTarget, SourceItem},
 };
 use kagari_types::{names::NameNamespace, ty::Ty, visibility::Visibility};
+use std::sync::Arc;
 
 /// A transparent target template with canonical declaration-owned binders.
 ///
@@ -118,7 +119,7 @@ impl TypeCatalogDraft<'_> {
         }
         for (id, &(module, alias)) in &owners {
             if !admitted.contains(&id) {
-                self.data.aliases.insert(id.clone(), CanonicalAlias {
+                Arc::make_mut(&mut self.data.aliases).insert(id.clone(), CanonicalAlias {
                     parameters: module.declarations.parameters_of(id),
                     target: Ty::error(),
                     bounds: Default::default(),
@@ -198,7 +199,7 @@ impl TypeCatalogDraft<'_> {
             }
             active.remove(&id);
         }
-        self.data.aliases.insert(id, result);
+        Arc::make_mut(&mut self.data.aliases).insert(id, result);
         Ok(())
     }
 

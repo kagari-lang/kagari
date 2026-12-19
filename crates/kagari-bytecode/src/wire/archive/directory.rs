@@ -5,12 +5,11 @@ use super::{Digest, manifest};
 use crate::artifact::ArtifactKind;
 use crate::wire::{
     Error, check_cancel,
-    io::{Budget, Input, Output},
-    limit, require,
+    io::{Budget, Input, Output, reserve},
+    require,
 };
 use blake3::Hasher;
 use kagari_base::{cancellation::CancellationToken, identity::PackageId};
-use kagari_exec::decode_limits::{MAX_FUNCTIONS, MAX_MODULES};
 use std::{ops::Range, str::from_utf8};
 
 const PACKAGE: [u8; 4] = *b"KPKG";
@@ -77,7 +76,6 @@ pub(super) fn digest(bytes: &[u8], cancel: &CancellationToken) -> Result<Digest,
 /// meaningful only in the directory named by the supplier commitment.
 pub(super) struct Section {
     range: Range<usize>,
-    pub(super) expanded: usize,
 }
 
 pub(super) struct Directory<'a> {
@@ -94,13 +92,17 @@ impl<'a> Directory<'a> {
         &self.pool[section.range.clone()]
     }
 
+    pub(super) fn expanded_len(&self) -> usize {
+        self.pool.len()
+    }
+
     pub(super) fn parse(
         bytes: &'a [u8],
         cancel: &CancellationToken,
-        remaining: &mut usize,
+        admit: impl FnOnce(Role, &PackageId, Digest) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         let role = Role::read(bytes)?;
-        let budget = Budget::default();
+        let budget = Budget::new(bytes.len());
         let mut input = Input::new(&bytes[4..], cancel, &budget);
         let size = usize::try_from(input.q()?).map_err(|_| Error::Limit("package length"))?;
         let id = PackageId::new(
@@ -114,27 +116,21 @@ impl<'a> Directory<'a> {
         )?;
         let graph = input.take(graph_len)?;
         let key: Digest = input.fixed()?;
+        admit(role, &id, key)?;
         let mut pool = Vec::new();
-        manifest::unpack_blocks(&mut input, *remaining, &mut pool)?;
-        *remaining -= pool.len();
+        manifest::unpack_blocks(&mut input, &mut pool)?;
         require(digest(&pool, cancel)? == key, "archive section digest")?;
         let mut data = Input::new(&pool, cancel, &budget);
         let mut entries = Vec::new();
         while !data.bytes.is_empty() {
-            limit(
-                entries.len() + 1,
-                MAX_MODULES + MAX_FUNCTIONS,
-                "archive sections",
-            )?;
             check_cancel(cancel)?;
-            let remaining = data.bytes.len();
             let len = data.u()? as usize;
             let bytes = data.take(len)?;
             require(matches!(bytes.first(), Some(0 | 1)), "archive record tag")?;
             let end = pool.len() - data.bytes.len();
+            reserve(&mut entries, 1)?;
             entries.push(Section {
                 range: end - len..end,
-                expanded: remaining - data.bytes.len(),
             });
         }
         Ok(Self {
@@ -153,16 +149,16 @@ pub(super) fn write(
     id: &PackageId,
     graph: &[u8],
     pool: &[u8],
+    key: Digest,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, Error> {
-    let budget = Budget::default();
-    let mut out = Output::new(cancel, &budget);
+    let mut out = Output::new(cancel);
     out.bytes(&role.magic())?;
     out.q(id.as_str().len() as u64)?;
     out.bytes(id.as_str().as_bytes())?;
-    out.w(graph.len() as u32)?;
+    out.w(u32::try_from(graph.len()).map_err(|_| Error::Limit("stored manifest length"))?)?;
     out.bytes(graph)?;
-    out.bytes(&digest(pool, cancel)?)?;
+    out.bytes(&key)?;
     manifest::pack_blocks(pool, &mut out)?;
     Ok(out.bytes)
 }

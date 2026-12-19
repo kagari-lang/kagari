@@ -583,10 +583,10 @@ fn package_projection_resolves_rootless_imports_and_only_links_used_packages() {
     assert_eq!(resolved.target, ResolvedTarget::Source(*token));
     assert!(qualified.dependencies().contains(&api));
     assert!(
-        catalog
-            .reachable_sources(&qualified.imports.scope, &cancel)
-            .unwrap()
-            .contains(token)
+        qualified
+            .imports
+            .foreign_sources()
+            .any(|source| &source == token)
     );
     assert_eq!(
         catalog

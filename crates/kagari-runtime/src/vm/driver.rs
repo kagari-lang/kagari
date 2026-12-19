@@ -742,7 +742,7 @@ impl Task {
             Ok(requirements) => requirements,
             Err(fault) => return SliceOutcome::Terminal(Err(fault.into())),
         };
-        let mut loan = Loan::take_chain(vm.limits.bytes, banks, frames, images);
+        let mut loan = Loan::take_chain(vm.limits.max_stack_bytes, banks, frames, images);
         let mut execution = Execution {
             conversion_limits: vm.conversion_limits,
             image: &vm.active,

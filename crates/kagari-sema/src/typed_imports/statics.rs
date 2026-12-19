@@ -47,7 +47,7 @@ impl ImportedStatics {
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         let mut result = Self::default();
-        for source in names.catalog.reachable_sources(&names.items, cancel)? {
+        for source in names.imports.foreign_sources() {
             cancel.check()?;
             let SourceItem::Static(id) = source.item else {
                 continue;

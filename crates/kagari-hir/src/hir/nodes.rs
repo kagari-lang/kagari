@@ -539,6 +539,24 @@ impl HirNodes {
             })
     }
 
+    /// Visits type reference addresses and spans for the selected body only.
+    pub fn body_type_ref_sites(&self, owner: BodyOwner) -> impl Iterator<Item = (TypeRefId, Span)> {
+        self.entry(owner).into_iter().flat_map(move |entry| {
+            entry
+                .sources
+                .rows(BodySourceKind::Type)
+                .iter()
+                .copied()
+                .enumerate()
+                .map(move |(slot, span)| {
+                    (
+                        TypeRefId::new(self.arena, HirOwner::Body(owner), slot),
+                        span,
+                    )
+                })
+        })
+    }
+
     /// Decodes syntax in the matching declaration or body arena without allocating.
     /// Panics for a foreign or invalid ID.
     pub fn type_ref(&self, id: TypeRefId) -> TypeView<'_> {

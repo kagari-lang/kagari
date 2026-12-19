@@ -967,7 +967,12 @@ pub(super) fn invoke_poll_for_test(execution: &mut Execution<'_>, site: PollSite
         stopped: None,
     };
     // SAFETY: the test supplies a verified PC in its live admitted frame.
-    unsafe { native_poll(ptr::from_mut(&mut state).cast(), site.encode()) }
+    unsafe {
+        native_poll(
+            ptr::from_mut(&mut state).cast(),
+            site.encode().expect("verified test poll"),
+        )
+    }
 }
 
 /// # Safety

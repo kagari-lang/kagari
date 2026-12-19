@@ -49,20 +49,14 @@ impl Checker<'_, '_> {
         let module = self.product.module(self.owner);
         let native = range_bound_import(module, import)?;
         let result = &native.signature.result;
-        let ([range_ty, _], TyKind::Enum(bound)) =
-            (native.signature.params.as_slice(), result.kind())
+        let ([range_ty, _], TyKind::Enum(_)) = (native.signature.params.as_slice(), result.kind())
         else {
             return Err(Rule::Link.invalid("RangeBound signature"));
         };
         // Catalog admission authenticates Core's schema and the applied enum ABI,
         // including ordered variant IDs and payload types.
         Rule::Link.require(
-            module
-                .enumerations
-                .get(index as usize)
-                .is_some_and(|layout| {
-                    layout.declaration == bound.declaration && layout.arguments == bound.arguments
-                }),
+            module.enumerations.get(index as usize) == Some(result),
             "exact RangeBound result layout",
         )?;
         let layout = self.layout;

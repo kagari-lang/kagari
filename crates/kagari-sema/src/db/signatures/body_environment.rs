@@ -40,7 +40,7 @@ impl SignedModule {
         owners.insert(self.source().id());
         let names = &self.names.facts;
         // ImportedConstants still validates exact source units and checked values.
-        for source in names.catalog.reachable_sources(&names.items, cancel)? {
+        for source in names.imports.foreign_sources() {
             cancel.check()?;
             if matches!(source.item, SourceItem::Const(_)) {
                 owners.insert(source.unit.file);

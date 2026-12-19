@@ -1,18 +1,12 @@
 //! Declaration authority is independent of the supplied executable certificate.
-use crate::function::MirModule;
 use crate::program::updates::context::Context;
-use kagari_base::cancellation::CancellationToken;
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, named::NamedContract},
     ids::FunctionRef,
-    updates::{
-        BodyClassification, BodyRecord, CurrentTarget, StaticInitializer,
-        admission::Inventory,
-        limits::{Budget, UpdateError},
-    },
+    updates::{CurrentTarget, StaticInitializer, UpdateError, admission::Inventory},
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 pub(super) struct Index<'a> {
     pub sources: Vec<DefinitionId>,
@@ -34,12 +28,8 @@ impl Index<'_> {
     }
 }
 
-pub(super) fn collect<'a>(
-    modules: &[&'a MirModule],
-    bodies: &[BodyRecord],
-    cancel: &CancellationToken,
-    budget: &mut Budget<'_>,
-) -> Result<Index<'a>, UpdateError> {
+pub(super) fn collect<'a>(context: &Context<'a>) -> Result<Index<'a>, UpdateError> {
+    let cancel = context.cancel;
     let mut index = Index {
         sources: vec![],
         bodies: vec![],
@@ -47,22 +37,14 @@ pub(super) fn collect<'a>(
         initializers: vec![],
         constructions: vec![],
     };
-    let extraction = Context::new(modules, cancel, budget)?;
-    let mut body_index = HashMap::new();
-    for body in bodies {
-        budget.visit()?;
-        if body_index.insert(&body.requirement.origin, body).is_some() {
-            return Err(UpdateError::InvalidEvidence);
-        }
-    }
     let mut sources = HashSet::new();
-    for (module_index, module) in modules.iter().enumerate() {
+    for (module_index, module) in context.modules.iter().enumerate() {
         for application in &module.interface_instances {
-            budget.visit()?;
+            cancel.check()?;
             index.constructions.push(application);
         }
         for declaration in &module.abi.named_declarations {
-            budget.visit()?;
+            cancel.check()?;
             if !matches!(declaration.contract, NamedContract::Alias(_))
                 && sources.insert(&declaration.declaration)
             {
@@ -70,7 +52,7 @@ pub(super) fn collect<'a>(
             }
         }
         for slot in &module.module_slots {
-            budget.visit()?;
+            cancel.check()?;
             if slot.contract.supplier != module.identity {
                 continue;
             }
@@ -82,16 +64,9 @@ pub(super) fn collect<'a>(
             });
         }
         for function in &module.functions {
-            budget.visit()?;
+            cancel.check()?;
             index.bodies.push(function.instance.clone());
-            if let Some(application) = extraction.named_application(&function.instance) {
-                let body = body_index
-                    .get(&function.instance)
-                    .ok_or(UpdateError::InvalidEvidence)?;
-                if body.classification != BodyClassification::Named(application.declaration.clone())
-                {
-                    return Err(UpdateError::InvalidEvidence);
-                }
+            if let Some(application) = context.named_application(&function.instance) {
                 index.targets.push(CurrentTarget {
                     application,
                     body: function.instance.clone(),

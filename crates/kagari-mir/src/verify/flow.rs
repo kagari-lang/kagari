@@ -1,35 +1,124 @@
 use std::{collections::VecDeque, mem};
 
 use crate::{
-    function::MirFunction,
+    function::{BasicBlock, MirFunction, dominance::reverse_postorder},
     ids::BlockId,
     instruction::Instruction,
-    verify::{Context, MirVerificationError, MirVerificationErrorKind as Error, analysis::Budget},
+    verify::{
+        Context, MirVerificationError, MirVerificationErrorKind as Error,
+        analysis::{Budget, try_capacity},
+    },
 };
 
-pub(super) struct Initialization {
+pub(super) struct ControlFlow {
     pub reachable: Vec<bool>,
     pub predecessors: Vec<Vec<usize>>,
-    pub entries: Vec<Vec<u64>>,
+    pub order: Vec<BlockId>,
 }
 
 // Bound the verifier's quadratic block/value state rather than allocating an
 // unbounded matrix for malicious or accidentally enormous IR.
 const MAX_FLOW_BYTES: usize = 64 * 1024 * 1024;
 
-pub(super) fn verify(
+pub(super) struct Matrix {
+    values: Vec<u64>,
+    words: usize,
+}
+
+impl Matrix {
+    fn new(
+        blocks: usize,
+        words: usize,
+        context: Context<'_>,
+    ) -> Result<Self, MirVerificationError> {
+        let len = blocks.saturating_mul(words);
+        context.limit(
+            len.saturating_mul(size_of::<u64>()),
+            MAX_FLOW_BYTES,
+            "MIR dataflow matrix bytes",
+        )?;
+        let mut values = try_capacity(len, context)?;
+        values.resize(len, u64::MAX);
+        Ok(Self { values, words })
+    }
+
+    pub(super) fn row(&self, index: usize) -> &[u64] {
+        let offset = index * self.words;
+        &self.values[offset..offset + self.words]
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.values.fill(0);
+    }
+
+    pub(super) fn update(&mut self, index: usize, incoming: &[u64]) -> bool {
+        let offset = index * self.words;
+        let row = &mut self.values[offset..offset + self.words];
+        if row == incoming {
+            return false;
+        }
+        row.copy_from_slice(incoming);
+        true
+    }
+}
+
+pub(super) struct Initialization {
+    pub control: ControlFlow,
+    outputs: Matrix,
+}
+
+impl Initialization {
+    pub(super) fn finish(self) -> (ControlFlow, Matrix) {
+        (self.control, self.outputs)
+    }
+
+    pub(super) fn entry(&self, function: &MirFunction, index: usize, state: &mut [u64]) {
+        if index == function.entry.index() {
+            state.fill(0);
+            for param in &function.params {
+                insert(state, function.temps.len() + param.local.index());
+            }
+        } else {
+            state.fill(u64::MAX);
+            for &predecessor in &self.control.predecessors[index] {
+                for (word, out) in state.iter_mut().zip(self.outputs.row(predecessor)) {
+                    *word &= out;
+                }
+            }
+        }
+        for parameter in &function.blocks[index].parameters {
+            insert(state, parameter.temp.index());
+        }
+    }
+
+    pub(super) fn entry_work(&self, function: &MirFunction, index: usize) -> usize {
+        let block = &function.blocks[index];
+        if index == function.entry.index() {
+            self.outputs.words + block.parameters.len() + function.params.len()
+        } else {
+            self.outputs
+                .words
+                .saturating_mul(self.control.predecessors[index].len() + 1)
+                .saturating_add(block.parameters.len())
+        }
+    }
+}
+
+pub(super) fn initialize(
     function: &MirFunction,
     context: Context<'_>,
     budget: &mut Budget,
 ) -> Result<Initialization, MirVerificationError> {
+    let words = (function.temps.len() + function.locals.len()).div_ceil(64);
+    let outputs = Matrix::new(function.blocks.len(), words, context)?;
+    let order = reverse_postorder(function.entry, &function.blocks, &mut |_| {
+        context.check_cancel()
+    })?;
     let mut reachable = vec![false; function.blocks.len()];
-    let mut pending = vec![function.entry];
     let mut predecessors = vec![Vec::new(); function.blocks.len()];
-    while let Some(id) = pending.pop() {
-        budget.work(1, context)?;
-        if mem::replace(&mut reachable[id.index()], true) {
-            continue;
-        }
+    for &id in &order {
+        context.check_cancel()?;
+        reachable[id.index()] = true;
         for target in function.blocks[id.index()]
             .terminator
             .as_ref()
@@ -37,33 +126,34 @@ pub(super) fn verify(
             .successors()
         {
             predecessors[target.index()].push(id.index());
-            pending.push(target);
         }
     }
-    let words = (function.temps.len() + function.locals.len()).div_ceil(64);
-    let mut outputs = vec![vec![u64::MAX; words]; function.blocks.len()];
-    let mut queue: VecDeque<_> = (0..function.blocks.len())
-        .filter(|&i| reachable[i])
-        .collect();
+    let mut queue: VecDeque<_> = order.iter().map(|id| id.index()).collect();
     let mut queued = reachable.clone();
+    let mut initialized = Initialization {
+        control: ControlFlow {
+            reachable,
+            predecessors,
+            order,
+        },
+        outputs,
+    };
+    let mut state = vec![0; words];
     while let Some(index) = queue.pop_front() {
         queued[index] = false;
-        context.check_cancel()?;
         budget.work(
-            words
-                .saturating_mul(predecessors[index].len() + 1)
-                .saturating_add(function.params.len())
-                .saturating_add(function.blocks[index].parameters.len())
+            initialized
+                .entry_work(function, index)
+                .saturating_add(words)
                 .saturating_add(1),
             context,
         )?;
-        let mut state = incoming(function, index, words, &predecessors, &outputs);
+        initialized.entry(function, index, &mut state);
         for instruction in &function.blocks[index].instructions {
             budget.work(1, context)?;
             define(function, instruction, &mut state);
         }
-        if state != outputs[index] {
-            outputs[index] = state;
+        if initialized.outputs.update(index, &state) {
             for target in function.blocks[index]
                 .terminator
                 .as_ref()
@@ -76,97 +166,53 @@ pub(super) fn verify(
             }
         }
     }
-    let mut entries = vec![vec![0; words]; function.blocks.len()];
-    for (index, block) in function.blocks.iter().enumerate() {
-        if !reachable[index] {
-            continue;
-        }
-        let context = Context {
-            block: Some(BlockId::new(index)),
-            ..context
-        };
-        budget.work(
-            words
-                .saturating_mul(predecessors[index].len() + 1)
-                .saturating_add(function.params.len())
-                .saturating_add(block.parameters.len())
-                .saturating_add(1),
-            context,
-        )?;
-        let mut state = incoming(function, index, words, &predecessors, &outputs);
-        entries[index].clone_from(&state);
-        for (index, instruction) in block.instructions.iter().enumerate() {
-            let context = Context {
-                instruction: Some(index),
-                span: Some(block.instruction_spans[index]),
-                ..context
-            };
-            let inputs = instruction.inputs();
-            budget.work(inputs.len() + 1, context)?;
-            for value in inputs {
-                if !contains(&state, value.temp.index()) {
-                    return Err(context.error(Error::UninitializedTemp(value.temp)));
-                }
-            }
-            if let Instruction::LoadLocal { local, .. } = instruction
-                && !contains(&state, function.temps.len() + local.index())
-            {
-                return Err(context.error(Error::UninitializedLocal(*local)));
-            }
-            define(function, instruction, &mut state);
-        }
-        let context = Context {
-            span: block.terminator_span,
-            ..context
-        };
-        let terminator = block.terminator.as_ref().expect("checked terminator");
-        for value in terminator
-            .input()
-            .iter()
-            .chain(block.edge_arguments.iter().flatten())
-        {
-            budget.work(1, context)?;
-            if !contains(&state, value.temp.index()) {
-                return Err(context.error(Error::UninitializedTemp(value.temp)));
-            }
-        }
-    }
-    Ok(Initialization {
-        reachable,
-        predecessors,
-        entries,
-    })
+    Ok(initialized)
 }
 
-fn incoming(
+pub(super) fn verify_instruction(
     function: &MirFunction,
-    index: usize,
-    words: usize,
-    predecessors: &[Vec<usize>],
-    outputs: &[Vec<u64>],
-) -> Vec<u64> {
-    let mut state = if index == function.entry.index() {
-        let mut state = vec![0; words];
-        for param in &function.params {
-            insert(&mut state, function.temps.len() + param.local.index());
+    instruction: &Instruction,
+    state: &mut [u64],
+    context: Context<'_>,
+) -> Result<(), MirVerificationError> {
+    for value in instruction.inputs() {
+        if !contains(state, value.temp.index()) {
+            return Err(context.error(Error::UninitializedTemp(value.temp)));
         }
-        state
-    } else {
-        let mut state = vec![u64::MAX; words];
-        for &predecessor in &predecessors[index] {
-            for (word, out) in state.iter_mut().zip(&outputs[predecessor]) {
-                *word &= out;
-            }
-        }
-        state
-    };
-    for parameter in &function.blocks[index].parameters {
-        insert(&mut state, parameter.temp.index());
     }
-    state
+    if let Instruction::LoadLocal { local, .. } = instruction
+        && !contains(state, function.temps.len() + local.index())
+    {
+        return Err(context.error(Error::UninitializedLocal(*local)));
+    }
+    define(function, instruction, state);
+    Ok(())
 }
 
-pub(super) fn define(function: &MirFunction, instruction: &Instruction, state: &mut [u64]) {
+pub(super) fn verify_terminator(
+    block: &BasicBlock,
+    state: &[u64],
+    context: Context<'_>,
+) -> Result<(), MirVerificationError> {
+    let context = Context {
+        span: block.terminator_span,
+        ..context
+    };
+    let terminator = block.terminator.as_ref().expect("checked terminator");
+    for value in terminator
+        .input()
+        .iter()
+        .chain(block.edge_arguments.iter().flatten())
+    {
+        context.check_cancel()?;
+        if !contains(state, value.temp.index()) {
+            return Err(context.error(Error::UninitializedTemp(value.temp)));
+        }
+    }
+    Ok(())
+}
+
+fn define(function: &MirFunction, instruction: &Instruction, state: &mut [u64]) {
     if let Some(dst) = instruction.output() {
         insert(state, dst.temp.index());
     }
@@ -181,18 +227,4 @@ pub(super) fn insert(state: &mut [u64], index: usize) {
 
 pub(super) fn contains(state: &[u64], index: usize) -> bool {
     state[index / 64] & (1 << (index % 64)) != 0
-}
-
-pub(super) fn check_size(
-    function: &MirFunction,
-    context: Context<'_>,
-) -> Result<(), MirVerificationError> {
-    let words = (function.temps.len() + function.locals.len()).div_ceil(64);
-    let bytes = function
-        .blocks
-        .len()
-        .saturating_mul(words)
-        .saturating_mul(8);
-    context.limit(bytes, MAX_FLOW_BYTES, "definite-initialization state bytes")?;
-    Ok(())
 }

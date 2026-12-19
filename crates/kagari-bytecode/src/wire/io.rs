@@ -1,9 +1,7 @@
-//! F1 primitive fields. Each expanded executable shares one vector and word
-//! budget. Bounded optional sections start with their own independent budgets.
+//! F1 primitive fields and checked allocation of their framed records.
 
-use super::{Error, MAX_FILE_BYTES, check_cancel, limit, require};
+use super::{Error, check_cancel, limit, require};
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::decode_limits::{MAX_INSTRUCTIONS, MAX_TABLE_RECORDS};
 use std::{cell::Cell, str};
 
 /// Byte count of a minimally encoded vector length (F1).
@@ -11,38 +9,47 @@ pub(crate) fn length_bytes(n: usize) -> usize {
     (usize::BITS - n.leading_zeros()).max(1).div_ceil(7) as usize
 }
 
-#[derive(Default)]
+/// Allow ordinary data to grow with the independently framed input while
+/// bounding the amplification from short references to copied dictionary data.
 pub(crate) struct Budget {
-    elements: Cell<usize>,
-    words: Cell<usize>,
-    owned: Cell<usize>,
+    capacity: Cell<usize>,
+    remaining: Cell<usize>,
 }
 
 impl Budget {
-    fn charge(used: &Cell<usize>, n: usize, max: usize, what: &'static str) -> Result<(), Error> {
-        let total = used.get().saturating_add(n);
-        limit(total, max, what)?;
-        used.set(total);
-        Ok(())
+    const COPY_RATIO: usize = 256;
+
+    pub(crate) fn new(input: usize) -> Self {
+        let capacity = input.saturating_mul(Self::COPY_RATIO);
+        Self {
+            capacity: Cell::new(capacity),
+            remaining: Cell::new(capacity),
+        }
+    }
+
+    pub(crate) fn credit(&self, input: usize) {
+        let credit = input.saturating_mul(Self::COPY_RATIO);
+        self.capacity
+            .set(self.capacity.get().saturating_add(credit));
+        self.remaining
+            .set(self.remaining.get().saturating_add(credit));
+    }
+
+    pub(crate) fn independent(&self) -> Self {
+        Self {
+            capacity: self.capacity.clone(),
+            remaining: self.capacity.clone(),
+        }
     }
 
     pub(crate) fn owned(&self, bytes: usize) -> Result<(), Error> {
-        // A short table reference can otherwise clone large strings, signatures
-        // and layouts into every referring record.
-        Self::charge(
-            &self.owned,
-            bytes,
-            MAX_FILE_BYTES * 4,
-            "expanded record storage",
-        )
-    }
-
-    fn elements(&self, n: usize) -> Result<(), Error> {
-        Self::charge(&self.elements, n, MAX_TABLE_RECORDS, "vector elements")
-    }
-
-    fn words(&self, n: usize) -> Result<(), Error> {
-        Self::charge(&self.words, n, MAX_INSTRUCTIONS, "instruction words")
+        let remaining = self
+            .remaining
+            .get()
+            .checked_sub(bytes)
+            .ok_or(Error::Limit("dictionary reference expansion"))?;
+        self.remaining.set(remaining);
+        Ok(())
     }
 }
 
@@ -139,13 +146,11 @@ impl<'a, 'c> Input<'a, 'c> {
         let n = self.u()? as usize;
         limit(n, max, "vector length")?;
         require(n <= self.bytes.len(), "truncated vector")?;
-        self.budget.elements(n)?;
         Ok(n)
     }
 
     pub(crate) fn word_count(&mut self) -> Result<usize, Error> {
         let n = self.u()? as usize;
-        self.budget.words(n)?;
         require(n <= self.bytes.len() / 4, "truncated words")?;
         Ok(n)
     }
@@ -156,13 +161,15 @@ impl<'a, 'c> Input<'a, 'c> {
         mut read: impl FnMut(&mut Self) -> Result<T, Error>,
     ) -> Result<Vec<T>, Error> {
         let n = self.count(max)?;
-        self.budget.owned(n.saturating_mul(size_of::<T>()))?;
-        let mut items = Vec::with_capacity(n.min(4096));
+        let mut items = Vec::new();
+        reserve(&mut items, n.min(4096))?;
         for i in 0..n {
             if i % 256 == 0 {
                 check_cancel(self.cancel)?;
             }
-            items.push(read(self)?);
+            let item = read(self)?;
+            reserve(&mut items, 1)?;
+            items.push(item);
         }
         Ok(items)
     }
@@ -171,24 +178,18 @@ impl<'a, 'c> Input<'a, 'c> {
 pub(crate) struct Output<'c> {
     pub(crate) bytes: Vec<u8>,
     pub(crate) cancel: &'c CancellationToken,
-    budget: &'c Budget,
 }
 
 impl<'c> Output<'c> {
-    pub(crate) fn new(cancel: &'c CancellationToken, budget: &'c Budget) -> Self {
+    pub(crate) fn new(cancel: &'c CancellationToken) -> Self {
         Self {
             bytes: Vec::new(),
             cancel,
-            budget,
         }
     }
 
     pub(crate) fn bytes(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        limit(
-            self.bytes.len().saturating_add(bytes.len()),
-            MAX_FILE_BYTES,
-            "encoded bytes",
-        )?;
+        reserve(&mut self.bytes, bytes.len())?;
         for chunk in bytes.chunks(65536) {
             if chunk.len() >= 4096 {
                 check_cancel(self.cancel)?;
@@ -199,9 +200,7 @@ impl<'c> Output<'c> {
     }
 
     pub(crate) fn b(&mut self, b: u8) -> Result<(), Error> {
-        if self.bytes.len() >= MAX_FILE_BYTES {
-            return Err(Error::Limit("encoded bytes"));
-        }
+        reserve(&mut self.bytes, 1)?;
         self.bytes.push(b);
         Ok(())
     }
@@ -237,12 +236,13 @@ impl<'c> Output<'c> {
 
     pub(crate) fn count(&mut self, n: usize) -> Result<(), Error> {
         check_cancel(self.cancel)?;
-        self.budget.elements(n)?;
         self.index(n)
     }
+}
 
-    pub(crate) fn word_count(&mut self, n: usize) -> Result<(), Error> {
-        self.budget.words(n)?;
-        self.index(n)
-    }
+/// Reserve against the actual destination's address space before extending it.
+pub(crate) fn reserve<T>(items: &mut Vec<T>, additional: usize) -> Result<(), Error> {
+    items
+        .try_reserve(additional)
+        .map_err(|_| Error::Limit("allocation"))
 }

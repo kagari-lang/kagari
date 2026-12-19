@@ -4,7 +4,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     evidence::{
         Cell,
-        code::{self, Body},
+        code::{self, Body, Comparison},
     },
     program::{
         CompactProgram,
@@ -13,9 +13,7 @@ use kagari_bytecode::{
     verify::VerifiedCompactProgram,
 };
 use kagari_exec::{
-    exec_types::ConcreteFunctionIdentity,
-    statics::StaticDescriptor,
-    updates::limits::{Budget, UpdateError},
+    exec_types::ConcreteFunctionIdentity, statics::StaticDescriptor, updates::UpdateError,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -126,7 +124,7 @@ pub(super) struct StaticReloadEvidence {
 impl StaticReloadEvidence {
     pub(super) fn capture(
         product: &VerifiedCompactProgram,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let program = product.program();
         let Some(section) = &program.reload else {
@@ -135,22 +133,17 @@ impl StaticReloadEvidence {
         let mut roots = Vec::new();
         let mut recipes = HashMap::new();
         for item in &section.recipes {
-            budget.visit().map_err(static_evidence_error)?;
-            budget
-                .bytes(item.direct.len())
-                .map_err(static_evidence_error)?;
-            budget
-                .records(item.bindings.len() + 1)
-                .map_err(static_evidence_error)?;
+            cancel
+                .check()
+                .map_err(|cause| static_evidence_error(cause.into()))?;
             let slot = &program.modules[item.cell.owner.index()].statics[item.cell.index as usize];
             let initializer = program.functions[slot.initializer.index()].identity.clone();
             let permitted = if let Some(grants) = &slot.permitted {
-                budget
-                    .records(grants.len())
-                    .map_err(static_evidence_error)?;
                 let mut published = HashSet::new();
                 for id in grants {
-                    budget.visit().map_err(static_evidence_error)?;
+                    cancel
+                        .check()
+                        .map_err(|cause| static_evidence_error(cause.into()))?;
                     let body = &program.functions[id.index()];
                     if matches!(body.role, BodyRole::Ordinary | BodyRole::Initializer) {
                         published.insert(body.identity.clone());
@@ -173,7 +166,7 @@ impl StaticReloadEvidence {
                 },
             );
         }
-        let code = code::lexical(product, roots, budget).map_err(static_evidence_error)?;
+        let code = code::lexical(product, roots, cancel).map_err(static_evidence_error)?;
         Ok(Self {
             reloadable: true,
             recipes,
@@ -203,9 +196,16 @@ impl StaticReloadEvidence {
                 }));
             }
         }
+        let mut comparison = Comparison::default();
         for (key, body) in &previous.code {
             poll(cancel)?;
-            if self.code.get(key) != Some(body) {
+            let same = match self.code.get(key) {
+                Some(current) => comparison
+                    .body(body, current, cancel)
+                    .map_err(static_evidence_error)?,
+                None => false,
+            };
+            if !same {
                 let declaration = previous
                     .recipes
                     .iter()

@@ -188,14 +188,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
             instance
                 .body
                 .function()
-                .and_then(|id| {
-                    module
-                        .environment()
-                        .signatures()
-                        .functions()
-                        .iter()
-                        .find(|function| function.id == id)
-                })
+                .and_then(|id| module.environment().signatures().function(id))
                 .map_or(&signature.bounds, |function| &function.bounds)
         } else {
             &signature.bounds
@@ -288,10 +281,6 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
     }
 
     pub(crate) fn emit(&mut self, instruction: Instruction) {
-        self.planner.charge_instruction(
-            self.current_debug_span
-                .unwrap_or(self.function.debug.source_span),
-        );
         if self.planner.check().is_err() {
             return;
         }
@@ -309,10 +298,6 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
     }
 
     pub(crate) fn set_terminator(&mut self, terminator: Terminator) {
-        self.planner.charge_instruction(
-            self.current_debug_span
-                .unwrap_or(self.function.debug.source_span),
-        );
         if self.planner.check().is_err() {
             return;
         }
@@ -341,12 +326,6 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         if values.is_empty() {
             self.set_terminator(Terminator::Jump(target));
             return;
-        }
-        let span = self
-            .current_debug_span
-            .unwrap_or(self.function.debug.source_span);
-        for _ in values {
-            self.planner.charge_instruction(span);
         }
         self.set_terminator(Terminator::Jump(target));
         if self.planner.check().is_err() {

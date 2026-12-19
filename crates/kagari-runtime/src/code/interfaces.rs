@@ -14,7 +14,6 @@ use kagari_bytecode::{
 };
 use kagari_exec::{
     abi::representation::SlotType,
-    decode_limits::MAX_TABLE_RECORDS,
     jit::{JitBody, LeafExport},
 };
 use kagari_types::{
@@ -23,7 +22,7 @@ use kagari_types::{
     visibility::Visibility,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     mem,
 };
 
@@ -107,16 +106,23 @@ impl InterfaceTables {
         if projected.is_empty() {
             return Ok(());
         }
-        let mut rows = Vec::with_capacity(self.applications.len());
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(self.applications.len())
+            .map_err(|_| LinkError::Allocation("native dispatch rows"))?;
         let mut offset = self.applications.len();
         for app in &self.applications {
             poll(cancel)?;
-            let base = offset + app.ancestors.len();
+            let base = offset
+                .checked_add(app.ancestors.len())
+                .ok_or(LinkError::InterfaceSlotLimit)?;
             rows.push(base);
-            offset = base + app.targets.len();
+            offset = base
+                .checked_add(app.targets.len())
+                .ok_or(LinkError::InterfaceSlotLimit)?;
         }
-        rows.reserve_exact(offset - rows.len());
-        let mut next = active.len() as u32;
+        rows.try_reserve_exact(offset - rows.len())
+            .map_err(|_| LinkError::Allocation("native dispatch rows"))?;
+        let mut next = active.len();
         for app in &self.applications {
             poll(cancel)?;
             for &ancestor in app.ancestors.iter().rev() {
@@ -294,13 +300,10 @@ impl<'a> InterfaceLink<'a> {
         for view in module_facts.iter().flat_map(|m| &m.interfaces) {
             poll(cancel)?;
             let next = slots.views.len();
-            if next >= MAX_TABLE_RECORDS && !slots.views.contains_key(&view.interface) {
-                return Err(LinkError::InterfaceSlotLimit);
+            if let Entry::Vacant(entry) = slots.views.entry(view.interface.clone()) {
+                let id = u32::try_from(next).map_err(|_| LinkError::InterfaceSlotLimit)?;
+                entry.insert(ViewId(id));
             }
-            slots
-                .views
-                .entry(view.interface.clone())
-                .or_insert(ViewId(next as u32));
         }
         let mut physical = Vec::with_capacity(module_facts.len());
         for module in module_facts {
@@ -511,10 +514,10 @@ fn reserve_application(
         applications[slot as usize] = Some(application);
         Ok(slot)
     } else {
-        if applications.len() == MAX_TABLE_RECORDS {
-            return Err(LinkError::InterfaceSlotLimit);
-        }
-        let slot = applications.len() as u32;
+        let slot = u32::try_from(applications.len()).map_err(|_| LinkError::InterfaceSlotLimit)?;
+        applications
+            .try_reserve(1)
+            .map_err(|_| LinkError::Allocation("interface applications"))?;
         applications.push(Some(application));
         Ok(slot)
     }
@@ -524,7 +527,7 @@ fn binding(
     target: InterfaceTarget,
     active: &[ActiveSlot],
     projected: &mut [Option<JitBody>],
-    next: &mut u32,
+    next: &mut usize,
 ) -> usize {
     let missing = projected.len();
     let (wire, slot) = match target {
@@ -545,11 +548,19 @@ fn binding(
         Some(LeafExport::Slot(index)) => index as usize,
         Some(LeafExport::Closure { .. }) => missing,
         None => {
-            let slot = slot.unwrap_or_else(|| {
-                let index = *next;
-                *next += 1;
-                index
-            });
+            let slot = match slot {
+                Some(slot) => slot,
+                None => {
+                    let Ok(index) = u32::try_from(*next) else {
+                        return missing;
+                    };
+                    let Some(after) = next.checked_add(1) else {
+                        return missing;
+                    };
+                    *next = after;
+                    index
+                }
+            };
             body.export_leaf = Some(LeafExport::Slot(slot));
             slot as usize
         }

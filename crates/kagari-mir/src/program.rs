@@ -13,20 +13,20 @@ pub mod updates;
 mod views;
 
 use crate::{
-    function::{MirFunction, MirTy},
+    function::{MirFunction, MirModule, MirTy},
     ids::InstanceId,
     instruction::{
         CallTarget, ConstructionTarget as MirConstruction, Instruction, OperationResult,
     },
-    passes::{OptLevel, PassOptions, optimize_with_budget},
+    passes::{OptLevel, PassOptions, optimize},
     program::{
         construction::UpdateCoverage,
         records::{InterfaceView, MirProgram},
     },
     verify::{
-        MirVerificationError, VerificationBudget, VerifiedMirModule,
+        MirVerificationError, VerifiedMirModule,
         ownership::{self, ProgramDeclarations},
-        statics, verify_local_with_budget, verify_with_budget,
+        statics, verify_mir, verify_module,
     },
 };
 use kagari_base::{
@@ -38,7 +38,6 @@ use kagari_base::{
 };
 use kagari_exec::{
     abi::representation::semantic_representation,
-    exec_types as abi,
     exec_types::{
         ConcreteFunctionIdentity, PublicItem, materialization,
         named::{correspondence::validate_inventory, origins},
@@ -51,9 +50,8 @@ use kagari_exec::{
     host::external::bindings_match as external_bindings_match,
     layout::LayoutValidationError,
     updates::{
-        UpdateEvidence,
+        UpdateError, UpdateEvidence,
         demands::{Coverage, Publication},
-        limits::{MAX_APPLICATIONS, UpdateError},
     },
 };
 use kagari_types::{
@@ -166,7 +164,7 @@ pub fn verify_program(
     input: MirProgram,
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirProgram, ProgramError> {
-    link_program(input, None, cancel)
+    link_program(input, None, false, cancel)
 }
 
 /// Verify and optimize an editable candidate, then link its final module seals.
@@ -179,13 +177,62 @@ pub fn optimize_program(
     link_program(
         input,
         (options.level != OptLevel::None).then_some(options),
+        false,
         cancel,
     )
+}
+
+/// Compile source-owned MIR. Capture pre-optimization requirements from the
+/// same owned bodies that will be verified and optimized.
+pub fn compile_program(
+    input: MirProgram<updates::EvidenceInputs>,
+    options: &PassOptions,
+    complete: impl FnOnce(&mut UpdateEvidence) -> Result<(), UpdateError>,
+    cancel: &CancellationToken,
+) -> Result<VerifiedMirProgram, ProgramError> {
+    let MirProgram {
+        overflow,
+        root,
+        modules,
+        interface_views,
+        exports,
+        update_evidence,
+    } = input;
+    let evidence_error = |cause| ProgramError {
+        module: Box::new(root.clone()),
+        kind: update_error(cause),
+    };
+    let mut update_evidence =
+        updates::capture_before_optimization(&modules, update_evidence, cancel)
+            .map_err(evidence_error)?;
+    complete(&mut update_evidence).map_err(evidence_error)?;
+    link_program(
+        MirProgram {
+            overflow,
+            root,
+            modules,
+            interface_views,
+            exports,
+            update_evidence,
+        },
+        (options.level != OptLevel::None).then_some(options),
+        true,
+        cancel,
+    )
+}
+
+fn update_error(cause: UpdateError) -> ProgramErrorKind {
+    if cause == UpdateError::Cancelled {
+        ProgramErrorKind::Cancelled
+    } else {
+        ProgramErrorKind::Updates(cause)
+    }
 }
 
 fn link_program(
     input: MirProgram,
     optimization: Option<&PassOptions>,
+    captured: bool,
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirProgram, ProgramError> {
     let MirProgram {
@@ -206,8 +253,6 @@ fn link_program(
     let mut modules = Vec::with_capacity(inputs.len());
     let mut indices = HashMap::new();
     let mut bindings = HashMap::new();
-    let mut layouts = HashMap::new();
-    let mut enum_layouts = HashMap::new();
     for (index, module) in inputs.iter().enumerate() {
         cancel
             .check()
@@ -221,9 +266,8 @@ fn link_program(
     {
         return Err(error(&root, ProgramErrorKind::InvalidGraph));
     }
-    let mut input_budget = VerificationBudget::default();
-    let mut final_budget = VerificationBudget::default();
-    for (index, module) in inputs.into_iter().enumerate() {
+    let mut verified_inputs = Vec::with_capacity(inputs.len());
+    for module in inputs {
         cancel
             .check()
             .map_err(|_| error(&module.identity, ProgramErrorKind::Cancelled))?;
@@ -236,28 +280,44 @@ fn link_program(
         }
         let identity = module.identity.clone();
         let invalid = |cause| error(&identity, ProgramErrorKind::Verification(cause));
-        let module = if let Some(options) = optimization {
-            let input =
-                verify_local_with_budget(module, cancel, &mut input_budget).map_err(invalid)?;
-            optimize_with_budget(input, overflow, options, cancel, &mut final_budget)
-                .map_err(invalid)?
-                .module
+        let module = if optimization.is_some() {
+            verify_mir(module, cancel).map_err(invalid)?
         } else {
-            verify_with_budget(module, cancel, &mut final_budget)
-                .map_err(invalid)?
-                .seal()
+            verify_module(module, cancel).map_err(invalid)?.seal()
         };
+        verified_inputs.push(module);
+    }
+    if optimization.is_some() && !captured {
+        let input_refs = verified_inputs
+            .iter()
+            .map(|module| &**module)
+            .collect::<Vec<_>>();
+        updates::verify(&input_refs, &update_evidence, cancel)
+            .map_err(|cause| error(&root, update_error(cause)))?;
+    }
+    for mut module in verified_inputs {
+        let identity = module.identity.clone();
+        if let Some(options) = optimization {
+            module = optimize(module, overflow, options, cancel)
+                .map_err(|cause| error(&identity, ProgramErrorKind::Verification(cause)))?
+                .module;
+        }
+        modules.push(module);
+    }
+    let mut layouts = HashMap::new();
+    let mut enum_layouts = HashMap::new();
+    for (index, module) in modules.iter().enumerate() {
+        let identity = &module.identity;
         for layout in &module.structures {
             cancel
                 .check()
-                .map_err(|_| error(&identity, ProgramErrorKind::Cancelled))?;
-            if let Some(previous) = layouts.insert(
-                (layout.declaration.clone(), layout.arguments.clone()),
-                layout.clone(),
-            ) && previous != *layout
+                .map_err(|_| error(identity, ProgramErrorKind::Cancelled))?;
+            if let Some(previous) =
+                layouts.insert((&layout.declaration, layout.arguments.as_slice()), layout)
+                && previous != layout
             {
                 return Err(error(
-                    &identity,
+                    identity,
                     ProgramErrorKind::StructContract(layout.declaration.clone()),
                 ));
             }
@@ -265,19 +325,21 @@ fn link_program(
         for layout in &module.enumerations {
             cancel
                 .check()
-                .map_err(|_| error(&identity, ProgramErrorKind::Cancelled))?;
-            if let Some(previous) = enum_layouts.insert(
-                (layout.declaration.clone(), layout.arguments.clone()),
-                layout.clone(),
-            ) && previous != *layout
+                .map_err(|_| error(identity, ProgramErrorKind::Cancelled))?;
+            if let Some(previous) =
+                enum_layouts.insert((&layout.declaration, layout.arguments.as_slice()), layout)
+                && previous != layout
             {
                 return Err(error(
-                    &identity,
+                    identity,
                     ProgramErrorKind::EnumContract(layout.declaration.clone()),
                 ));
             }
         }
         for function in &module.functions {
+            cancel
+                .check()
+                .map_err(|_| error(identity, ProgramErrorKind::Cancelled))?;
             let instance = function.instance.clone();
             if bindings
                 .insert(
@@ -290,13 +352,14 @@ fn link_program(
                 .is_some()
             {
                 return Err(error(
-                    &identity,
+                    identity,
                     ProgramErrorKind::FunctionContract(instance.declaration.clone()),
                 ));
             }
         }
-        modules.push(module);
     }
+    drop(layouts);
+    drop(enum_layouts);
     let module_refs = modules.iter().map(|module| &**module).collect::<Vec<_>>();
     let inventory = ProgramDeclarations::collect(&module_refs, &indices, cancel).map_err(
         |(module, cause)| {
@@ -308,10 +371,6 @@ fn link_program(
     )?;
     if optimization.is_some() && !statics::valid(&module_refs, &exports, cancel) {
         return Err(error(&root, ProgramErrorKind::InvalidGraph));
-    }
-    if optimization.is_some() {
-        update_evidence = updates::refresh_borrowed(&module_refs, &update_evidence, cancel)
-            .map_err(|cause| error(&root, ProgramErrorKind::Updates(cause)))?;
     }
     validate_inventory(
         modules
@@ -328,17 +387,10 @@ fn link_program(
     let Some(root_index) = indices.get(&root).copied() else {
         return Err(error(&root, ProgramErrorKind::InvalidGraph));
     };
-    let mut reachable = HashSet::new();
-    let mut pending = vec![root_index];
-    while let Some(index) = pending.pop() {
-        cancel
-            .check()
-            .map_err(|_| error(&root, ProgramErrorKind::Cancelled))?;
-        if reachable.insert(index) {
-            pending.extend(modules[index].dependencies.iter().map(|id| indices[id]));
-        }
-    }
-    if reachable.len() != modules.len() {
+    let cancelled = |module| error(module, ProgramErrorKind::Cancelled);
+    let root_scope = dependency_closure(root_index, &module_refs, &indices, cancel)
+        .ok_or_else(|| cancelled(&root))?;
+    if root_scope.len() != modules.len() {
         return Err(error(&root, ProgramErrorKind::InvalidGraph));
     }
     let evidence_error = |module, cause: DefinitionReferenceError| {
@@ -351,61 +403,77 @@ fn link_program(
             },
         )
     };
-    if update_evidence.bodies.len() > MAX_APPLICATIONS
-        || update_evidence.targets.len() > MAX_APPLICATIONS
-    {
-        return Err(evidence_error(
-            &root,
-            DefinitionReferenceError::LimitExceeded,
-        ));
-    }
     views::validate(&interface_views, &module_refs, &indices, cancel)
         .map_err(|kind| error(&root, kind))?;
-    let mut evidence_scopes = Vec::with_capacity(modules.len());
-    // Calls may follow public facades, so their owner can be a transitive dependency.
-    for (index, module) in modules.iter().enumerate() {
-        let mut dependencies = HashSet::new();
-        let mut pending = module
-            .dependencies
-            .iter()
-            .map(|id| indices[id])
-            .collect::<Vec<_>>();
-        while let Some(dependency) = pending.pop() {
-            cancel
-                .check()
-                .map_err(|_| error(&module.identity, ProgramErrorKind::Cancelled))?;
-            if dependencies.insert(dependency) {
-                pending.extend(
-                    modules[dependency]
-                        .dependencies
-                        .iter()
-                        .map(|id| indices[id]),
-                );
+    if optimization.is_some() || captured {
+        update_evidence = updates::refresh_borrowed(&module_refs, update_evidence, cancel)
+            .map_err(|cause| error(&root, update_error(cause)))?;
+    } else {
+        updates::verify(&module_refs, &update_evidence, cancel)
+            .map_err(|cause| error(&root, update_error(cause)))?;
+    }
+    let scoped_evidence = inventory
+        .evidence_by_module(&update_evidence, cancel)
+        .map_err(|(owner, cause)| evidence_error(owner, cause))?;
+    let types = TypeExportValidator::new(
+        module_refs.iter().map(|module| TypeExportModule {
+            identity: &module.identity,
+            public_items: &module.abi.public_items,
+            private_types: &module.abi.private_types,
+            trait_contracts: &module.abi.trait_contracts,
+            structures: &module.structures,
+        }),
+        cancel,
+    )
+    .map_err(|cause| {
+        error(
+            &root,
+            match cause {
+                TypeTransformError::Cancelled => ProgramErrorKind::Cancelled,
+                _ => ProgramErrorKind::InvalidExports,
+            },
+        )
+    })?;
+    let mut named = HashMap::new();
+    if modules
+        .iter()
+        .any(|module| !module.abi.function_origins.is_empty())
+    {
+        for module in &modules {
+            for record in &module.abi.named_declarations {
+                cancel.check().map_err(|_| cancelled(&module.identity))?;
+                named.entry(&record.declaration).or_insert(record);
             }
         }
+    }
+    // Calls may follow public facades, so their owner can be a transitive dependency.
+    for (index, (module, evidence)) in modules.iter().zip(scoped_evidence).enumerate() {
+        let local;
+        let dependencies = if index == root_index || module.dependencies.contains(&root) {
+            &root_scope
+        } else {
+            local = dependency_closure(index, &module_refs, &indices, cancel)
+                .ok_or_else(|| cancelled(&module.identity))?;
+            &local
+        };
+        let visible_module = |id: &ModuleIdentity| {
+            let position = *indices.get(id)?;
+            dependencies
+                .contains(&position)
+                .then_some(module_refs[position])
+        };
+        let owner = |id: &DefinitionId| visible_module(id.module());
         inventory
-            .validate_in_closure(&**module, index, &dependencies, cancel)
+            .validate_in_closure(&**module, dependencies, cancel)
             .map_err(|cause| {
                 error(
                     &module.identity,
                     ProgramErrorKind::Verification(ownership::reference_error(cause)),
                 )
             })?;
-        let closure: Vec<_> = module_refs
-            .iter()
-            .copied()
-            .enumerate()
-            .filter_map(|(owner, module)| {
-                (owner == index || dependencies.contains(&owner)).then_some(module)
-            })
-            .collect();
         if !external_bindings_match(
             &module.external_types,
-            |id| {
-                closure.iter().find_map(|owner| {
-                    abi::type_contract(&owner.identity, &owner.abi.public_items, &id)
-                })
-            },
+            |id| owner(&id).and_then(|_| types.public_definition(&id)),
             cancel,
         )
         .map_err(|cause| {
@@ -419,34 +487,8 @@ fn link_program(
         })? {
             return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
         }
-        let visible = (0..modules.len())
-            .filter(|owner| *owner == index || dependencies.contains(owner))
-            .collect();
-        evidence_scopes.push(visible);
-        let owner = |id: &DefinitionId| {
-            let position = *indices.get(id.module())?;
-            (position == index || dependencies.contains(&position)).then(|| &modules[position])
-        };
-        let definition = |id: &DefinitionId| {
-            let owner = owner(id)?;
-            abi::type_contract(&owner.identity, &owner.abi.public_items, id).or_else(|| {
-                owner
-                    .abi
-                    .private_types
-                    .iter()
-                    .find(|record| &record.declaration == id)
-                    .map(|record| &record.definition)
-            })
-        };
-        let lookup = |id: &DefinitionId| {
-            let owner = owner(id)?;
-            abi::trait_contract(
-                &owner.identity,
-                &owner.abi.public_items,
-                &owner.abi.trait_contracts,
-                id,
-            )
-        };
+        let definition = |id: &DefinitionId| owner(id).and_then(|_| types.definition(id));
+        let lookup = |id: &DefinitionId| owner(id).and_then(|_| types.trait_definition(id));
         let accepts_parent = |source: &NominalTy, target: &NominalTy| {
             owner(&target.declaration).is_some()
                 && views::reaches(&interface_views, source, target, cancel)
@@ -466,20 +508,17 @@ fn link_program(
             )
         })?;
         for request in &module.interface_instances {
-            let valid = indices
-                .get(request.key.module())
-                .filter(|owner| **owner == index || dependencies.contains(owner))
-                .is_some_and(|owner| {
-                    modules[*owner].abi.public_items.iter().any(|item| {
-                        let PublicItem::InterfaceTable(table) = item else {
-                            return false;
-                        };
-                        table.key == request.key
-                            && table
-                                .instantiate(&request.arguments, &table.generic_params)
-                                .is_some()
-                    })
-                });
+            let valid = visible_module(request.key.module()).is_some_and(|owner| {
+                owner.abi.public_items.iter().any(|item| {
+                    let PublicItem::InterfaceTable(table) = item else {
+                        return false;
+                    };
+                    table.key == request.key
+                        && table
+                            .instantiate(&request.arguments, &table.generic_params)
+                            .is_some()
+                })
+            });
             if !valid {
                 return Err(error(
                     &module.identity,
@@ -491,11 +530,12 @@ fn link_program(
             }
         }
         for function in &module.functions {
-            if function.debug.source_module.as_ref().is_some_and(|origin| {
-                !indices
-                    .get(origin)
-                    .is_some_and(|owner| *owner == index || dependencies.contains(owner))
-            }) {
+            if function
+                .debug
+                .source_module
+                .as_ref()
+                .is_some_and(|origin| visible_module(origin).is_none())
+            {
                 return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
             }
         }
@@ -570,23 +610,14 @@ fn link_program(
                     },
             } = instruction
             {
-                let table = indices
-                    .get(implementation.module())
-                    .filter(|target| **target == index || dependencies.contains(target))
-                    .and_then(|target| {
-                        modules[*target]
-                            .abi
-                            .public_items
-                            .iter()
-                            .find_map(|item| match item {
-                                PublicItem::InterfaceTable(table)
-                                    if table.key == *implementation =>
-                                {
-                                    Some(table)
-                                }
-                                _ => None,
-                            })
-                    });
+                let table = visible_module(implementation.module()).and_then(|target| {
+                    target.abi.public_items.iter().find_map(|item| match item {
+                        PublicItem::InterfaceTable(table) if table.key == *implementation => {
+                            Some(table)
+                        }
+                        _ => None,
+                    })
+                });
                 let valid = table.is_some_and(|table| {
                     let (Some(MirTy::Value(view)), Some(MirTy::Value(receiver))) =
                         (caller.temp_type(dst.temp), caller.temp_type(value.temp))
@@ -666,12 +697,7 @@ fn link_program(
                 .functions
                 .iter()
                 .map(|function| (&function.instance, &function.semantic)),
-            |id| {
-                closure
-                    .iter()
-                    .flat_map(|module| &module.abi.named_declarations)
-                    .find(|record| record.declaration == id)
-            },
+            |id| owner(id).and_then(|_| named.get(id).copied()),
         )
         .map_err(|cause| {
             error(
@@ -682,7 +708,19 @@ fn link_program(
                 },
             )
         })?;
-        if !native::validate(module, &closure, cancel).map_err(|cause| {
+        if !native::validate(
+            module,
+            visible_module,
+            || dependencies.iter().map(|&index| module_refs[index]),
+            |instance| {
+                let target = bindings.get(instance)?;
+                dependencies
+                    .contains(&target.module)
+                    .then(|| &modules[target.module].functions[target.function.index()])
+            },
+            cancel,
+        )
+        .map_err(|cause| {
             error(
                 &module.identity,
                 match cause {
@@ -693,7 +731,11 @@ fn link_program(
         })? {
             return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
         }
+        inventory
+            .validate_scoped_evidence(evidence, dependencies, cancel)
+            .map_err(|cause| evidence_error(&module.identity, cause))?;
     }
+    drop(named);
     cancel
         .check()
         .map_err(|_| error(&root, ProgramErrorKind::Cancelled))?;
@@ -710,28 +752,11 @@ fn link_program(
             },
         )
     })?;
-    let types = TypeExportValidator::new(
-        modules.iter().map(|module| TypeExportModule {
-            identity: &module.identity,
-            public_items: &module.abi.public_items,
-            private_types: &module.abi.private_types,
-            trait_contracts: &module.abi.trait_contracts,
-            structures: &module.structures,
-        }),
-        cancel,
-    )
-    .map_err(|cause| {
-        error(
-            &root,
-            match cause {
-                TypeTransformError::Cancelled => ProgramErrorKind::Cancelled,
-                _ => ProgramErrorKind::InvalidExports,
-            },
-        )
-    })?;
     let mut generic_declarations = HashSet::new();
     let mut public_data = HashSet::new();
+    let mut public_functions = Vec::with_capacity(modules.len());
     for module in &modules {
+        let mut functions = HashMap::new();
         for item in &module.abi.public_items {
             cancel
                 .check()
@@ -739,6 +764,10 @@ fn link_program(
             let kind = match item {
                 PublicItem::Const(_) => DefinitionKind::Const,
                 PublicItem::Static(_) => DefinitionKind::Static,
+                PublicItem::Function(function) => {
+                    functions.insert(function.signature.name.as_str(), function);
+                    continue;
+                }
                 _ => continue,
             };
             public_data.insert((&module.identity, kind, item.name()));
@@ -747,10 +776,15 @@ fn link_program(
             cancel
                 .check()
                 .map_err(|_| error(&root, ProgramErrorKind::Cancelled))?;
-            if public_generic_function_matches(record, &module.identity, &module.abi.public_items) {
+            let public = record
+                .declaration
+                .name()
+                .and_then(|name| functions.get(name).copied());
+            if public_generic_function_matches(record, &module.identity, public) {
                 generic_declarations.insert(&record.declaration);
             }
         }
+        public_functions.push(functions);
     }
     exports
         .validate(
@@ -775,21 +809,19 @@ fn link_program(
                 };
                 let owner = &modules[binding.module];
                 let function = &owner.functions[binding.function.index()];
+                let public = id
+                    .name()
+                    .and_then(|name| public_functions[binding.module].get(name).copied());
                 if entry {
                     function.params.is_empty()
                         && entry_function_matches(
                             id,
-                            &owner.abi.public_items,
+                            public,
                             &owner.abi.native_declarations,
                             &function.semantic,
                         )
                 } else {
-                    public_function_matches(
-                        id,
-                        &owner.identity,
-                        &owner.abi.public_items,
-                        &function.semantic,
-                    )
+                    public_function_matches(id, &owner.identity, public, &function.semantic)
                 }
             },
             |export| types.validate(export).is_ok(),
@@ -805,25 +837,9 @@ fn link_program(
             )
         })?;
     drop(types);
-    updates::verify(
-        &modules.iter().map(|module| &**module).collect::<Vec<_>>(),
-        &update_evidence,
-        cancel,
-    )
-    .map_err(|cause| {
-        error(
-            &root,
-            if cause == UpdateError::Cancelled {
-                ProgramErrorKind::Cancelled
-            } else {
-                ProgramErrorKind::Updates(cause)
-            },
-        )
-    })?;
-    // Update admission has reconciled body placement and bounded the complete evidence.
     inventory
-        .validate_evidence(&update_evidence, &evidence_scopes, &root, cancel)
-        .map_err(|(owner, cause)| evidence_error(owner, cause))?;
+        .validate_unscoped_evidence(&update_evidence, cancel)
+        .map_err(|cause| evidence_error(&root, cause))?;
     materialization::script_bodies(
         modules
             .iter()
@@ -866,4 +882,25 @@ fn linked_result(caller: &MirFunction, dst: OperationResult, result: &Ty) -> boo
         && dst
             .value()
             .is_none_or(|value| caller.temp_type(value.temp) == Some(MirTy::Value(result)))
+}
+
+fn dependency_closure(
+    root: usize,
+    modules: &[&MirModule],
+    indices: &HashMap<ModuleIdentity, usize>,
+    cancel: &CancellationToken,
+) -> Option<HashSet<usize>> {
+    let mut visited = HashSet::from([root]);
+    let mut pending = vec![root];
+    while let Some(index) = pending.pop() {
+        cancel.check().ok()?;
+        for dependency in &modules[index].dependencies {
+            cancel.check().ok()?;
+            let dependency = indices[dependency];
+            if visited.insert(dependency) {
+                pending.push(dependency);
+            }
+        }
+    }
+    Some(visited)
 }

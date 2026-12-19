@@ -494,7 +494,7 @@ impl Lowering<'_, '_> {
             Constant::F32(value) => ConstantOperand::F32(value),
             Constant::F64(value) => ConstantOperand::F64(value),
             Constant::Char(value) => ConstantOperand::Char(value),
-            Constant::Str(ref value) => ConstantOperand::Str(value.clone()),
+            Constant::Str(ref value) => ConstantOperand::Str(value.as_str().into()),
         };
         let constant = TypedConstant { ty, value };
         if !constant.is_canonical() {
@@ -642,11 +642,14 @@ impl Lowering<'_, '_> {
         fields: &[StructFieldInit],
         span: Span,
     ) -> Result<(), EmitError> {
-        let (index, layout) = self
+        let layout = self
             .links
             .structure(self.module, nominal)
             .ok_or_else(|| self.unsupported(span, "exact local struct layout"))?;
-        let index = self.layout_index(index, "compact struct layout index", span)?;
+        let index = self
+            .tables
+            .intern_structure(layout)
+            .map_err(|e| function_error(self.function, span, e))?;
         // Expressions were already evaluated by MIR. Only the copies into the
         // two outgoing banks are reordered to follow the declaration.
         let mut ordered: Vec<_> = fields.iter().collect();
@@ -685,11 +688,14 @@ impl Lowering<'_, '_> {
         fields: &[MirValue],
         span: Span,
     ) -> Result<(), EmitError> {
-        let (index, layout) = self
+        let layout = self
             .links
             .enumeration(self.module, nominal)
             .ok_or_else(|| self.unsupported(span, "exact local enum layout"))?;
-        let index = self.layout_index(index, "compact enum layout index", span)?;
+        let index = self
+            .tables
+            .intern_enumeration(layout)
+            .map_err(|e| function_error(self.function, span, e))?;
         let target = layout
             .variants
             .get(variant)
@@ -724,7 +730,7 @@ impl Lowering<'_, '_> {
         field: &AggregateFieldRef,
         span: Span,
     ) -> Result<(), EmitError> {
-        let (index, layout) = self
+        let layout = self
             .links
             .structure(self.module, &field.owner)
             .ok_or_else(|| self.unsupported(span, "exact local struct layout"))?;
@@ -736,7 +742,10 @@ impl Lowering<'_, '_> {
         if write && !member.mutable {
             return Err(self.unsupported(span, "write to immutable struct field"));
         }
-        let layout = self.layout_index(index, "compact struct layout index", span)?;
+        let layout = self
+            .tables
+            .intern_structure(layout)
+            .map_err(|e| function_error(self.function, span, e))?;
         let field = self.layout_index(field.slot, "compact struct field index", span)?;
         let receiver = self.slots.value(base).index;
         let value = self.slots.value(value);
@@ -780,11 +789,14 @@ impl Lowering<'_, '_> {
         field: Option<usize>,
         span: Span,
     ) -> Result<(), EmitError> {
-        let (index, layout) = self
+        let layout = self
             .links
             .enumeration(self.module, nominal)
             .ok_or_else(|| self.unsupported(span, "exact local enum layout"))?;
-        let index = self.layout_index(index, "compact enum layout index", span)?;
+        let index = self
+            .tables
+            .intern_enumeration(layout)
+            .map_err(|e| function_error(self.function, span, e))?;
         let target = layout
             .variants
             .get(variant)

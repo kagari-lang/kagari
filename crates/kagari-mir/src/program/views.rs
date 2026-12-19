@@ -4,8 +4,7 @@ use super::{ProgramErrorKind, records::InterfaceView};
 use crate::function::MirModule;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_exec::{
-    call_contracts::interface::slot_template,
-    decode_limits::{MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
+    call_contracts::interface::slot_template, decode_limits::MAX_NESTED_RECORDS,
     exec_types::trait_contract,
 };
 use kagari_types::ty::{
@@ -22,9 +21,6 @@ pub(super) fn validate(
     indices: &HashMap<ModuleIdentity, usize>,
     cancel: &CancellationToken,
 ) -> Result<(), ProgramErrorKind> {
-    if views.len() > MAX_TABLE_RECORDS {
-        return Err(ProgramErrorKind::InvalidGraph);
-    }
     let mut incoming = HashMap::new();
     for (application, view) in views {
         cancel.check().map_err(|_| ProgramErrorKind::Cancelled)?;

@@ -308,6 +308,7 @@ impl FunctionLowerer<'_, '_> {
         )?;
         let encoding =
             PortableDefinitionTable::encode(&references).map_err(|error| match error {
+                PortableDefinitionError::Cancelled => DefinitionReferenceError::Cancelled,
                 PortableDefinitionError::RecordLimit
                 | PortableDefinitionError::InvalidIdentity(_) => {
                     DefinitionReferenceError::LimitExceeded

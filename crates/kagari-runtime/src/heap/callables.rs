@@ -1,6 +1,6 @@
 use std::{cell::Cell, sync::Arc};
 
-use kagari_exec::{decode_limits::MAX_FUNCTIONS, ids::FunctionRef};
+use kagari_exec::ids::FunctionRef;
 use rustc_hash::FxHashMap;
 
 use crate::code::{BodyIndex, CodeLease};
@@ -34,7 +34,9 @@ pub(super) unsafe fn read_named(slot: GcSlot) -> Option<FunctionRef> {
     let [slot] = (unsafe { ptr.scalars() }) else {
         return None;
     };
-    (*slot < MAX_FUNCTIONS as u64).then(|| FunctionRef::new(*slot as usize))
+    u32::try_from(*slot)
+        .ok()
+        .map(|slot| FunctionRef::new(slot as usize))
 }
 
 /// A verified receiver slot in the generated closure's own image.

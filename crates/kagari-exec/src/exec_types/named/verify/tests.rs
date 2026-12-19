@@ -170,12 +170,7 @@ fn signature_substitution_applies_receiver_and_method_parameters_in_order() {
             ..Default::default()
         };
         let matches = |semantic: &SemanticSlots| {
-            signature_matches(
-                slice::from_ref(&record),
-                &identity,
-                semantic,
-                &Default::default(),
-            )
+            signature_matches(Some(&record), &identity, semantic, &Default::default())
         };
         assert!(semantic.types_valid(Some(&identity), &Default::default()));
         assert!(matches(&semantic));
@@ -198,7 +193,7 @@ fn signature_substitution_applies_receiver_and_method_parameters_in_order() {
             .arguments
             .push(Ty::builtin(BuiltinType::Bool));
         assert!(!signature_matches(
-            slice::from_ref(&record),
+            Some(&record),
             &extra_identity_argument,
             &semantic,
             &Default::default()
@@ -206,7 +201,7 @@ fn signature_substitution_applies_receiver_and_method_parameters_in_order() {
         let mut reordered = identity.clone();
         reordered.arguments.swap(0, 1);
         assert!(!signature_matches(
-            slice::from_ref(&record),
+            Some(&record),
             &reordered,
             &semantic,
             &Default::default()
@@ -214,7 +209,7 @@ fn signature_substitution_applies_receiver_and_method_parameters_in_order() {
         let mut missing = identity;
         missing.arguments.pop();
         assert!(!signature_matches(
-            slice::from_ref(&record),
+            Some(&record),
             &missing,
             &semantic,
             &Default::default()

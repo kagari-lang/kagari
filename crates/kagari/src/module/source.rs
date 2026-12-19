@@ -6,12 +6,10 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
 };
-use kagari_exec::{
-    declarations::{NativeDeclaration, TypeDeclaration, TypeDefKind},
-    source::MAX_SOURCE_BYTES,
-};
+use kagari_exec::declarations::{NativeDeclaration, TypeDeclaration, TypeDefKind};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
+    source::MAX_SOURCE_DOCUMENT_BYTES,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
 use kagari_types::{
@@ -31,7 +29,7 @@ struct Document<'a> {
 }
 
 fn too_large() -> Error {
-    Error::Configuration("rendered provider declarations exceed source byte limit".into())
+    Error::Configuration("rendered provider document exceeds source coordinate range".into())
 }
 
 pub(super) fn render(
@@ -51,7 +49,6 @@ pub(super) fn render(
     }
     let mut scopes = BTreeMap::new();
     let mut documents = Vec::new();
-    let mut remaining = MAX_SOURCE_BYTES;
     for (owner, document) in tree {
         cancel.check()?;
         let scope = scopes
@@ -67,7 +64,6 @@ pub(super) fn render(
                 owner: &owner,
                 scope,
                 body: &mut body,
-                limit: remaining,
             };
             writer.declarations(spec, cancel)?;
         }
@@ -76,10 +72,9 @@ pub(super) fn render(
             owner.package(),
             owner.segments().collect::<Vec<_>>().join("/")
         );
-        remaining = remaining
-            .checked_sub(key.len())
-            .and_then(|n| n.checked_sub(body.len()))
-            .ok_or_else(too_large)?;
+        if body.len() > MAX_SOURCE_DOCUMENT_BYTES {
+            return Err(too_large());
+        }
         documents.push(CapturedSource {
             key: key.clone(),
             display_name: key,
@@ -107,7 +102,6 @@ struct Writer<'a> {
     owner: &'a ModuleIdentity,
     scope: &'a mut PackageScope,
     body: &'a mut String,
-    limit: usize,
 }
 
 impl Writer<'_> {
@@ -286,7 +280,7 @@ impl Writer<'_> {
     fn nominal(&mut self, id: &DefinitionId) -> Result<()> {
         // A small portable reference can expand to the same long qualified
         // name many times. Stop during expansion, before finishing the file.
-        if self.body.len() > self.limit {
+        if self.body.len() > MAX_SOURCE_DOCUMENT_BYTES {
             return Err(too_large());
         }
         let owner = id.module();

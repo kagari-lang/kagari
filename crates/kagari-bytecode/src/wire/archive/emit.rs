@@ -15,21 +15,17 @@ use super::{
 use crate::{
     program::CompactProgram,
     wire::{
-        Error, ISA_VERSION, MAGIC, MAX_FILE_BYTES, WRAPPING, check_cancel,
-        decode::Tables,
-        encode::Writer,
-        io::{Budget, Output, length_bytes},
-        limit, names,
-        relocation::Relocation,
-        require,
-        types::Pool,
+        COUNT, Error, ISA_VERSION, MAGIC, WRAPPING, check_cancel, decode::Tables, encode::Writer,
+        io::Output, limit, names, relocation::Relocation, require, types::Pool,
     },
 };
 use blake3::Hasher;
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::decode_limits::{MAX_FUNCTIONS, MAX_MODULES};
 use kagari_types::arithmetic::OverflowPolicy;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    mem,
+};
 
 struct Graph<'c> {
     header: Header,
@@ -39,7 +35,6 @@ struct Graph<'c> {
     function_keys: Vec<Vec<u8>>,
     extras: Vec<u8>,
     cancel: &'c CancellationToken,
-    budget: Budget,
 }
 
 impl<'c> Graph<'c> {
@@ -50,8 +45,8 @@ impl<'c> Graph<'c> {
         cancel: &'c CancellationToken,
     ) -> Result<Self, Error> {
         check_cancel(cancel)?;
-        limit(program.modules.len(), MAX_MODULES, "module count")?;
-        limit(program.functions.len(), MAX_FUNCTIONS, "function count")?;
+        limit(program.modules.len(), COUNT, "module count")?;
+        limit(program.functions.len(), COUNT, "function count")?;
         require(
             program.root.index() < program.modules.len(),
             "root module index",
@@ -59,7 +54,6 @@ impl<'c> Graph<'c> {
         let root = delivery.root_id(program);
         let mut pool = Pool::new(program)?;
         pool.string(root.as_str())?;
-        let budget = Budget::default();
         let mut packages = vec![Package {
             id: root.clone(),
             supply: Supply::Local,
@@ -95,7 +89,6 @@ impl<'c> Graph<'c> {
         let mut functions = vec![];
         let mut records = vec![];
         let mut function_keys = vec![];
-        let mut remaining = MAX_FILE_BYTES;
         for (i, module) in program.modules.iter().enumerate() {
             check_cancel(cancel)?;
             let package = package_ids.get(module.package()).copied().unwrap_or(0);
@@ -108,16 +101,8 @@ impl<'c> Graph<'c> {
                 )?;
             }
             let mut location = Location::default();
-            let bytes = Writer::new(
-                &mut pool,
-                Relocation::local(&mut location.maps),
-                cancel,
-                &budget,
-            )
-            .module(module)?;
-            remaining = remaining
-                .checked_sub(bytes.len())
-                .ok_or(Error::Limit("record bytes"))?;
+            let bytes = Writer::new(&mut pool, Relocation::local(&mut location.maps), cancel)
+                .module(module)?;
             modules.push(ModuleEntry {
                 package,
                 dependencies: module.dependencies.clone(),
@@ -127,20 +112,12 @@ impl<'c> Graph<'c> {
         }
         for (i, body) in program.functions.iter().enumerate() {
             check_cancel(cancel)?;
-            let mut key = Writer::new(&mut pool, Relocation::global(), cancel, &budget);
+            let mut key = Writer::new(&mut pool, Relocation::global(), cancel);
             key.entry(&body.identity, body.access)?;
             function_keys.push(key.out.bytes);
             let mut location = Location::default();
-            let bytes = Writer::new(
-                &mut pool,
-                Relocation::local(&mut location.maps),
-                cancel,
-                &budget,
-            )
-            .body(body)?;
-            remaining = remaining
-                .checked_sub(bytes.len())
-                .ok_or(Error::Limit("record bytes"))?;
+            let bytes =
+                Writer::new(&mut pool, Relocation::local(&mut location.maps), cancel).body(body)?;
             functions.push(FunctionEntry {
                 identity: body.identity.clone(),
                 access: body.access,
@@ -148,7 +125,7 @@ impl<'c> Graph<'c> {
             });
             records.push((Subject::Body(i), bytes));
         }
-        let mut sections = Writer::new(&mut pool, Relocation::global(), cancel, &budget);
+        let mut sections = Writer::new(&mut pool, Relocation::global(), cancel);
         if extras {
             sections.sections(program)?;
         } else {
@@ -185,7 +162,6 @@ impl<'c> Graph<'c> {
             function_keys,
             extras,
             cancel,
-            budget,
         })
     }
 
@@ -235,7 +211,7 @@ impl<'c> Graph<'c> {
                 .into_iter()
                 .filter_map(|id| Some((id, platform.candidate(&self.header, id)?)))
                 .collect::<Vec<_>>();
-            let rejected = records.rejected(platform, catalog, &roots, self.cancel)?;
+            let rejected = records.rejected(platform, catalog, &roots, false, self.cancel)?;
             for (id, ordinal) in roots {
                 if !rejected.contains(&id) {
                     selected.insert(id, (platform, ordinal));
@@ -254,18 +230,17 @@ impl<'c> Graph<'c> {
             .header
             .packages
             .iter()
-            .map(|_| Output::new(self.cancel, &self.budget))
+            .map(|_| Output::new(self.cancel))
             .collect();
         let mut ordinals = vec![0; outputs.len()];
         let mut sources = HashMap::new();
         let approved = self.approved(delivery, catalog)?;
-        let mut remaining = MAX_FILE_BYTES;
-        for (subject, data) in &self.records {
+        for (subject, data) in mem::take(&mut self.records) {
             check_cancel(self.cancel)?;
-            let owner = self.header.owner(*subject);
+            let owner = self.header.owner(subject);
             let index = self.pool.module(owner)? as usize;
             let package = self.header.modules[index].package;
-            if let Some(&(platform, ordinal)) = approved.get(subject) {
+            if let Some(&(platform, ordinal)) = approved.get(&subject) {
                 let group = platform.directory.id.as_str();
                 let supplier = *sources.entry(group.to_owned()).or_insert_with(|| {
                     let index = self.header.packages.len();
@@ -275,7 +250,7 @@ impl<'c> Graph<'c> {
                     });
                     index
                 });
-                let location = self.header.location_mut(*subject);
+                let location = self.header.location_mut(subject);
                 location.supplier = supplier;
                 location.ordinal = ordinal;
                 continue;
@@ -285,16 +260,12 @@ impl<'c> Graph<'c> {
             } else {
                 package
             };
-            let location = self.header.location_mut(*subject);
+            let location = self.header.location_mut(subject);
             location.supplier = package;
             location.ordinal = ordinals[physical];
             ordinals[physical] += 1;
             let out = &mut outputs[physical];
-            let start = out.bytes.len();
-            out.blob(data)?;
-            remaining = remaining
-                .checked_sub(out.bytes.len() - start)
-                .ok_or(Error::Limit("record pools"))?;
+            out.blob(&data)?;
         }
         for (package, out) in self.header.packages.iter_mut().zip(&outputs) {
             if let Supply::Companion(key) = &mut package.supply {
@@ -306,7 +277,7 @@ impl<'c> Graph<'c> {
 
     fn manifest(&mut self) -> Result<Vec<u8>, Error> {
         let header = &self.header;
-        let mut rows = Output::new(self.cancel, &self.budget);
+        let mut rows = Output::new(self.cancel);
         let declared: HashSet<_> = header.packages.iter().map(|p| p.id.as_str()).collect();
         rows.count(header.modules.len())?;
         for (i, (owner, entry)) in header
@@ -342,7 +313,7 @@ impl<'c> Graph<'c> {
             rows.index(entry.index())?;
         }
         rows.bytes(&self.extras)?;
-        let mut packages = Output::new(self.cancel, &self.budget);
+        let mut packages = Output::new(self.cancel);
         packages.count(header.packages.len())?;
         for package in &header.packages {
             packages.u(self.pool.string(package.id.as_str())?)?;
@@ -358,13 +329,16 @@ impl<'c> Graph<'c> {
                 }
             }
         }
-        let mut out = Output::new(self.cancel, &self.budget);
+        let mut out = Output::new(self.cancel);
         let policy = if header.overflow == OverflowPolicy::Wrapping {
             WRAPPING
         } else {
             0
         };
-        out.w(header.root.index() as u32 | policy)?;
+        let root =
+            u32::try_from(header.root.index()).map_err(|_| Error::Limit("root module index"))?;
+        limit(root as usize, (WRAPPING - 1) as usize, "root module index")?;
+        out.w(root | policy)?;
         out.count(self.pool.strings.len())?;
         for value in &self.pool.strings {
             out.blob(value.as_bytes())?;
@@ -401,15 +375,17 @@ pub(in crate::wire) fn fingerprint(
     hash.update(&MAGIC);
     hash.update(&ISA_VERSION.to_le_bytes());
     hash.update(&manifest);
-    let mut length = manifest.len();
+    let mut prefix = Output::new(cancel);
     for (_, bytes) in &graph.records {
         check_cancel(cancel)?;
-        let mut record = Output::new(cancel, &graph.budget);
-        record.blob(bytes)?;
-        length = length.saturating_add(record.bytes.len());
-        hash.update(&record.bytes);
+        prefix.bytes.clear();
+        prefix.index(bytes.len())?;
+        hash.update(&prefix.bytes);
+        for chunk in bytes.chunks(64 * 1024) {
+            check_cancel(cancel)?;
+            hash.update(chunk);
+        }
     }
-    limit(length, MAX_FILE_BYTES, "executable size")?;
     Ok(u64::from_le_bytes(
         hash.finalize().as_bytes()[..8].try_into().unwrap(),
     ))
@@ -419,7 +395,6 @@ pub(super) fn encode(
     program: &CompactProgram,
     delivery: Delivery<'_>,
     catalog: &Catalog<'_>,
-    attachment: usize,
     cancel: &CancellationToken,
 ) -> Result<Vec<OutputFile>, Error> {
     let role = match delivery {
@@ -433,16 +408,6 @@ pub(super) fn encode(
     let mut graph = Graph::build(program, delivery, true, cancel)?;
     let pools = graph.partition(delivery, catalog)?;
     let bytes = graph.manifest()?;
-    // F7 charges every referenced record, including a borrowed platform
-    // record and the length field preceding its tag.
-    let size = graph
-        .records
-        .iter()
-        .fold(bytes.len().saturating_add(attachment), |n, (_, data)| {
-            n.saturating_add(length_bytes(data.len()))
-                .saturating_add(data.len())
-        });
-    limit(size, MAX_FILE_BYTES, "expanded delivery")?;
     let manifest = manifest::pack(&bytes, cancel)?;
     let mut files = vec![];
     for (i, (package, pool)) in graph.header.packages.iter().zip(pools).enumerate() {
@@ -454,9 +419,13 @@ pub(super) fn encode(
         } else {
             (Role::Library, &[][..])
         };
+        let key = match package.supply {
+            Supply::Companion(key) => key,
+            _ => digest(&pool, cancel)?,
+        };
         files.push(OutputFile {
             id: package.id.as_str().to_owned(),
-            bytes: directory::write(kind, &package.id, graph, &pool, cancel)?,
+            bytes: directory::write(kind, &package.id, graph, &pool, key, cancel)?,
         });
     }
     Ok(files)

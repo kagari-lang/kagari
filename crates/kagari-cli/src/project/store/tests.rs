@@ -112,7 +112,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .write(true)
         .open(&manifest)
         .unwrap()
-        .set_len(super::MAX_RECORD as u64 + 1)
+        .set_len(1024 * 1024 + 1)
         .unwrap();
     let repaired = begin()
         .build(next.clone(), None, true, cancel, |sessions| {

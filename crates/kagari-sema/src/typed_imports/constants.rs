@@ -11,7 +11,11 @@ use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::definition::DefinitionId,
 };
-use kagari_hir::{collections::HashMap, imports::SourceItem, imports::scope::DeclarationNames};
+use kagari_hir::{
+    collections::{HashMap, HashSet},
+    imports::SourceItem,
+    imports::scope::DeclarationNames,
+};
 use kagari_source::identity::FileId;
 
 /// A checked scalar and its original declaration, shared by every import alias.
@@ -43,7 +47,11 @@ impl ImportedConstants {
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         let mut result = Self::default();
-        let mut sources = names.catalog.reachable_sources(&names.items, cancel)?;
+        let mut sources = names
+            .imports
+            .foreign_sources()
+            .filter(|source| matches!(source.item, SourceItem::Const(_)))
+            .collect::<HashSet<_>>();
         if let Some(importer) = names.items.source_unit() {
             for (_, member) in aggregates.inherent_consts() {
                 cancel.check()?;

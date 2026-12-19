@@ -17,7 +17,7 @@ use kagari_bytecode::{
         CompactProgram, CompactTarget, ModuleRef,
         contract::{ExportTarget, Native},
     },
-    word::{DecodedInstruction, MAX_INDEX24, Operands},
+    word::{DecodedInstruction, Operands},
 };
 use kagari_exec::{
     abi::representation::SlotBank, exec_types::ConcreteFunctionIdentity,
@@ -243,11 +243,9 @@ impl AdmittedNatives {
                         }
                         slot
                     } else {
-                        if slots.len > MAX_INDEX24 as usize {
-                            return Err(LinkError::NativeSlotLimit);
-                        }
-                        let slot = slots.len as u32;
-                        slots.len += 1;
+                        let slot =
+                            u32::try_from(slots.len).map_err(|_| LinkError::NativeSlotLimit)?;
+                        slots.len = slots.len.checked_add(1).ok_or(LinkError::NativeSlotLimit)?;
                         slot
                     };
                     if slots.by_import.insert(key, (slot, import.access)).is_some() {
@@ -259,6 +257,9 @@ impl AdmittedNatives {
             admissions.push(NativeAdmission::Ordinary(slot));
         }
         let mut dispatch = Vec::new();
+        dispatch
+            .try_reserve_exact(slots.len)
+            .map_err(|_| LinkError::Allocation("native slots"))?;
         dispatch.resize_with(slots.len, || None);
         for (((_, import), entry), &admission) in imports(program).zip(pending).zip(&admissions) {
             poll(cancel)?;

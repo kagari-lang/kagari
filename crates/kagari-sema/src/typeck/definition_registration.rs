@@ -7,7 +7,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::references::{DefinitionReferenceError, check_cancel},
 };
-use kagari_hir::{imports::declared::DeclarationBudget, lower::LoweredModule};
+use kagari_hir::lower::LoweredModule;
 
 /// Reserve the same member identity for explicit and omitted implementation methods.
 ///
@@ -19,7 +19,6 @@ pub(crate) fn implementation_members(
     lowered: &LoweredModule,
     declarations: &mut Declarations,
     signatures: &ModuleSignatures,
-    budget: &mut DeclarationBudget,
     cancel: &CancellationToken,
 ) -> Result<(), DefinitionReferenceError> {
     for (owner, interface, ..) in signatures.signature_facts().implementation_entries() {
@@ -59,7 +58,7 @@ pub(crate) fn implementation_members(
         }
         for method in methods {
             check_cancel(cancel)?;
-            declarations.register_implicit_method(owner, &method, budget)?;
+            declarations.register_implicit_method(owner, &method)?;
         }
     }
     cancel

@@ -3,7 +3,7 @@
 use crate::{
     collections::{HashMap, HashSet},
     hir::path::PathNames,
-    imports::declared::{DeclarationBudget, SourceDeclarations},
+    imports::declared::SourceDeclarations,
     imports::scope::NameTable,
     imports::{
         BindingCandidate, BindingOrigin, DirectiveId, InstalledPrefixId, LocalName, NamespaceId,
@@ -75,7 +75,6 @@ pub struct NamespaceTable {
 pub struct NamespaceCatalog {
     id: CatalogId,
     declarations: HashMap<SourceUnit, Arc<SourceDeclarations>>,
-    remaining_declarations: DeclarationBudget,
     /// All exact source units grouped by logical module identity; multiple entries remain ambiguous.
     pub(crate) modules: BTreeMap<ModuleIdentity, Vec<SourceUnit>>,
     prefixes: HashMap<ModuleIdentity, NamespaceId>,
@@ -204,11 +203,6 @@ impl<'a> LookupContext<'a> {
 }
 
 impl NamespaceCatalog {
-    /// Copies the unused authored inventory budget for semantic declaration placement.
-    pub fn remaining_declarations(&self) -> DeclarationBudget {
-        self.remaining_declarations
-    }
-
     /// Borrows a catalog-owned namespace's logical owner and unfiltered scope.
     pub fn namespace_scope(
         &self,
@@ -260,7 +254,6 @@ impl NamespaceCatalog {
     pub(super) fn new(
         id: CatalogId,
         declarations: HashMap<SourceUnit, Arc<SourceDeclarations>>,
-        remaining_declarations: DeclarationBudget,
         modules: BTreeMap<ModuleIdentity, Vec<SourceUnit>>,
         packages: &PackageEnvironment,
     ) -> Self {
@@ -271,7 +264,6 @@ impl NamespaceCatalog {
         Self {
             id,
             declarations,
-            remaining_declarations,
             modules,
             unit_owners: Arc::new(unit_owners),
             prefixes: HashMap::default(),
@@ -673,14 +665,16 @@ impl NamespaceCatalog {
         Ok(true)
     }
 
-    /// Collects foreign declarations reachable through scope bindings and accessible namespaces, guarding namespace cycles.
-    pub fn reachable_sources(
+    /// Checks a foreign type identity supplied without a written source path.
+    /// Re-exported bindings can expose a declaration whose defining module is private.
+    pub fn exposes_type_definition(
         &self,
         names: &NameTable,
+        definition: &DefinitionId,
         cancel: &CancellationToken,
-    ) -> Result<HashSet<SourceDeclRef>, Cancelled> {
+    ) -> Result<bool, Cancelled> {
         let Some(unit) = names.unit.as_ref().filter(|unit| self.valid(unit)) else {
-            return Ok(HashSet::default());
+            return Ok(false);
         };
         let ctx = LookupContext::new(unit);
         let mut pending = self
@@ -694,14 +688,15 @@ impl NamespaceCatalog {
             })
             .collect::<Vec<_>>();
         let mut seen = HashSet::default();
-        let mut sources = HashSet::default();
         self.add_package_namespaces(&ctx, &mut pending, cancel)?;
         while let Some(target) = pending.pop() {
             cancel.check()?;
             if let ResolvedTarget::Source(source) = &target
                 && source.unit != *unit
+                && source.item.namespace() == NameNamespace::Type
+                && self.source_definition(source) == Some(definition)
             {
-                sources.insert(*source);
+                return Ok(true);
             }
             let NamespaceResult::Found(ns) = self.namespace_of(&ctx, &target, cancel)? else {
                 continue;
@@ -722,7 +717,7 @@ impl NamespaceCatalog {
                 }
             }
         }
-        Ok(sources)
+        Ok(false)
     }
 
     /// Resolves a scope root and suffix, falling back to an absolute path only when the root is missing; returns only unique hits.
@@ -944,7 +939,12 @@ impl NamespaceCatalog {
         Some(tier)
     }
 
-    fn scope_hit(&self, names: &NameTable, name: &str, namespace: NameNamespace) -> LookupResult {
+    pub(super) fn scope_hit(
+        &self,
+        names: &NameTable,
+        name: &str,
+        namespace: NameNamespace,
+    ) -> LookupResult {
         self.implicit_alias_tier(names, name, namespace)
             .map_or_else(
                 || names.hit(name, namespace),
@@ -1022,7 +1022,6 @@ impl Default for NamespaceCatalog {
         Self::new(
             CatalogId::fresh(),
             HashMap::default(),
-            DeclarationBudget::default(),
             BTreeMap::new(),
             &PackageEnvironment::default(),
         )

@@ -30,7 +30,7 @@ use kagari_hir::{
     imports::{
         NamespaceId, SourceItem, SourceUnit,
         catalog::{LookupContext, LookupResult, NamespaceCatalog},
-        declared::{DeclarationBudget, SourceDeclarationId, SourceDeclarations, SourceKey},
+        declared::{SourceDeclarationId, SourceDeclarations, SourceKey},
         scope::{DeclarationNames, NameTable},
     },
     lower::LoweredModule,
@@ -356,7 +356,6 @@ impl Declarations {
         &mut self,
         owner: &DefinitionId,
         method: &DefinitionId,
-        budget: &mut DeclarationBudget,
     ) -> Result<(), DefinitionReferenceError> {
         let name = method
             .name()
@@ -376,7 +375,6 @@ impl Declarations {
             if placements.contains_key(method) {
                 return Ok(());
             }
-            budget.reserve()?;
             let placement = owner
                 .child(DefinitionKind::Method, name, occurrence)
                 .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
@@ -540,12 +538,13 @@ impl Declarations {
         }
         // Some nominal surfaces are retained only for transitive checking (e.g.
         // a supertrait). Only the normal, access-checked import projection counts.
-        let resolved = self
-            .imported_types()
-            .target(declaration)
-            .map(|_| ResolvedName::Definition(declaration.clone()));
-        cancel.check()?;
-        Ok(resolved)
+        if self.imported_types().target(declaration).is_some()
+            || catalog.named_definition(declaration).is_some()
+                && catalog.exposes_type_definition(&self.module.names, declaration, cancel)?
+        {
+            return Ok(Some(ResolvedName::Definition(declaration.clone())));
+        }
+        Ok(None)
     }
 
     pub(crate) fn resolved_variant(&self, name: &ResolvedName) -> Option<&Declaration> {
@@ -654,27 +653,22 @@ impl Declarations {
     /// Parameters declared by this owner, in declaration order. Inherited method
     /// binders keep their original owner and are not included here.
     pub fn parameters_of(&self, owner: &DefinitionId) -> Vec<NamedGenericParam> {
-        let mut params = self
-            .iter()
-            .filter_map(|declaration| {
-                let DeclarationId::GenericParameter {
-                    owner: declared_owner,
+        // HIR assigns consecutive owner-local positions to authored binders.
+        (0..)
+            .map_while(|position| {
+                let declaration = self.get(&DeclarationId::GenericParameter {
+                    owner: owner.clone(),
                     position,
-                } = &declaration.id
-                else {
-                    return None;
-                };
-                (declared_owner == owner).then(|| NamedGenericParam {
+                })?;
+                Some(NamedGenericParam {
                     identity: GenericParam {
-                        owner: declared_owner.into(),
-                        position: *position,
+                        owner: owner.into(),
+                        position,
                     },
                     name: declaration.name.clone(),
                 })
             })
-            .collect::<Vec<_>>();
-        params.sort_by_key(|parameter| parameter.position);
-        params
+            .collect()
     }
 
     /// Finds declaration metadata for a resolved name, including eligible local/imported variants.

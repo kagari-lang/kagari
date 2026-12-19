@@ -1,7 +1,10 @@
 //! Collect checked unit facts without changing the reload comparison roots.
 
-use super::{SourceBodyKind, SourceBudget, SourceEvidence, builder, facts};
-use kagari_base::identity::references::DefinitionReferenceError;
+use super::{SourceBodyKind, SourceEvidence, builder, facts};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::references::{DefinitionReferenceError, check_cancel},
+};
 use kagari_hir::{
     collections::HashMap,
     hir::{
@@ -18,11 +21,11 @@ use kagari_sema::{
 fn template(
     module: &CheckedAnalysis,
     mut id: FunctionId,
-    budget: &mut SourceBudget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<bool, DefinitionReferenceError> {
     let headers = &module.lowered.module.headers;
     loop {
-        budget.charge(1, 0)?;
+        check_cancel(cancel)?;
         match headers.functions[id.index()].kind {
             FunctionKind::Local { block } => {
                 let HirOwner::Body(BodyOwner::Function(parent)) = block.owner() else {
@@ -48,12 +51,12 @@ fn template(
 /// here, as ordinary bodies are supplied by the paired implementation records.
 pub(in crate::source) fn collect(
     module: &CheckedAnalysis,
-    budget: &mut SourceBudget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<(SourceEvidence, SourceEvidence), DefinitionReferenceError> {
     let hir = &module.lowered.module;
     let mut builders = Vec::new();
     for signature in module.typed.signatures().functions() {
-        budget.charge(1, 0)?;
+        check_cancel(cancel)?;
         if signature.implementation != FunctionImplementation::Script {
             continue;
         }
@@ -69,7 +72,7 @@ pub(in crate::source) fn collect(
         } else {
             SourceBodyKind::Function
         };
-        let retain_tokens = template(module, id, budget)?;
+        let retain_tokens = template(module, id, cancel)?;
         builders.push(builder(
             module,
             owner,
@@ -77,7 +80,7 @@ pub(in crate::source) fn collect(
             kind,
             span,
             retain_tokens,
-            budget,
+            cancel,
         )?);
     }
     let owners: HashMap<_, _> = builders
@@ -85,7 +88,7 @@ pub(in crate::source) fn collect(
         .enumerate()
         .map(|(i, builder)| (builder.owner, i))
         .collect();
-    facts::collect(module, &owners, &mut builders, budget)?;
+    facts::collect(module, &owners, &mut builders, cancel)?;
     let mut templates = SourceEvidence::default();
     let mut ordinary = SourceEvidence::default();
     for builder in builders {
@@ -95,7 +98,7 @@ pub(in crate::source) fn collect(
             templates.bodies.push(builder.body);
         }
     }
-    templates.canonical_order(budget.cancel)?;
-    ordinary.canonical_order(budget.cancel)?;
+    templates.canonical_order(cancel)?;
+    ordinary.canonical_order(cancel)?;
     Ok((templates, ordinary))
 }

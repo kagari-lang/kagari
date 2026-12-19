@@ -16,9 +16,15 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    sync::Arc,
+};
 
-use crate::program::CompactModule;
+use crate::program::{
+    CompactProgram,
+    contract::{Layout, Row},
+};
 
 /// Storage for nonempty variants of one exact nominal application. Empty
 /// variants always use the existing immediate on 64-bit targets. The sole
@@ -40,6 +46,23 @@ impl EnumStorage {
     /// Select a carrier from verified fields and declaration evidence.
     pub fn classify<'a>(variants: impl Iterator<Item = &'a [Ty]>, packed: &PackedEnums) -> Self {
         Self::candidate(variants, packed).0
+    }
+
+    /// Select an installed carrier when no instruction operand already carries a plan.
+    fn for_installation<'a>(
+        variants: impl Iterator<Item = &'a [Ty]>,
+        packed: &PackedEnums,
+        has_buffer: bool,
+    ) -> Self {
+        let (storage, buffer) = Self::candidate(variants, packed);
+        Self::bind(storage, buffer, usize::BITS, has_buffer)
+    }
+
+    fn bind(storage: Self, buffer: Option<u8>, root_bits: u32, has_buffer: bool) -> Self {
+        buffer
+            .filter(|_| has_buffer)
+            .map_or(storage, Self::Direct)
+            .for_root_bits(root_bits)
     }
 
     // A conditional payload must remain boxed until the linker proves
@@ -268,9 +291,9 @@ impl TailPlan {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct EnumPlan {
-    pub variants: Vec<TailPlan>,
+    pub variants: Arc<[TailPlan]>,
     pub storage: EnumStorage,
     buffer: Option<u8>,
 }
@@ -285,62 +308,129 @@ impl EnumPlan {
     /// Resolve once during relocation, after the Buffer provider and
     /// declaration have been matched. New applications use the same proof.
     pub(super) fn bind(&mut self, root_bits: u32, has_buffer: bool) {
-        if let Some(tag) = self.buffer.take()
-            && has_buffer
-        {
-            self.storage = EnumStorage::Direct(tag);
-        }
-        self.storage = self.storage.for_root_bits(root_bits);
+        self.storage = EnumStorage::bind(self.storage, self.buffer.take(), root_bits, has_buffer);
     }
 }
 
 #[derive(Debug)]
 pub struct ModuleLayout {
-    pub structures: Vec<TailPlan>,
+    pub structures: Vec<Arc<TailPlan>>,
     pub enums: Vec<EnumPlan>,
 }
 
 impl ModuleLayout {
+    pub(super) fn bind_enum_storage(
+        plans: &mut [Self],
+        program: &CompactProgram,
+        definitions: &HashMap<Ty, Row>,
+        packed: &PackedEnums,
+        has_buffer: bool,
+        cancel: &CancellationToken,
+    ) -> Result<HashMap<Ty, EnumStorage>, Cancelled> {
+        let mut storage = HashMap::new();
+        for (module, plan) in program.modules.iter().zip(plans) {
+            cancel.check()?;
+            for (ty, plan) in module.enumerations.iter().zip(&mut plan.enums) {
+                cancel.check()?;
+                if let Some(&bound) = storage.get(ty) {
+                    plan.buffer = None;
+                    plan.storage = bound;
+                } else {
+                    plan.bind(usize::BITS, has_buffer);
+                    storage.insert(ty.clone(), plan.storage);
+                }
+            }
+        }
+        for (ty, &row) in definitions {
+            cancel.check()?;
+            if let Some(layout) = program.layout_definition(row).and_then(Layout::enumeration) {
+                storage.entry(ty.clone()).or_insert_with(|| {
+                    EnumStorage::for_installation(
+                        layout
+                            .variants
+                            .iter()
+                            .map(|variant| variant.payload.as_slice()),
+                        packed,
+                        has_buffer,
+                    )
+                });
+            }
+        }
+        Ok(storage)
+    }
+
     pub(super) fn derive(
-        module: &CompactModule,
+        program: &CompactProgram,
+        definitions: &HashMap<Ty, Row>,
         applications: &Applications,
         packed: &PackedEnums,
         cancel: &CancellationToken,
-    ) -> Result<Self, Cancelled> {
-        cancel.check()?;
-        let mut structures = Vec::with_capacity(module.structures.len());
-        for layout in &module.structures {
+    ) -> Result<Vec<Self>, Cancelled> {
+        let mut struct_plans = HashMap::new();
+        let mut enum_plans = HashMap::new();
+        let mut modules = Vec::with_capacity(program.modules.len());
+        for module in &program.modules {
             cancel.check()?;
-            structures.push(TailPlan::structure(
-                layout.fields.iter().map(|field| &field.ty),
-                packed,
-                cancel,
-            )?);
-        }
-        let mut enums = Vec::with_capacity(module.enumerations.len());
-        for layout in &module.enumerations {
-            cancel.check()?;
-            let value = applications
-                .get(&layout.application())
-                .expect("verified application");
-            let mut variants = Vec::with_capacity(value.cases.len());
-            let payloads = value
-                .cases
-                .iter()
-                .map(|case| case.fields.iter().map(|field| &field.ty));
-            for fields in payloads.clone() {
+            let mut structures = Vec::with_capacity(module.structures.len());
+            for ty in &module.structures {
                 cancel.check()?;
-                variants.push(TailPlan::new(fields, cancel)?);
+                let row = definitions[ty];
+                let plan = match struct_plans.entry(row) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        let layout = program
+                            .layout_definition(row)
+                            .and_then(Layout::structure)
+                            .expect("verified structure application");
+                        let plan = TailPlan::structure(
+                            layout.fields.iter().map(|field| &field.ty),
+                            packed,
+                            cancel,
+                        )?;
+                        entry.insert(Arc::new(plan))
+                    }
+                };
+                structures.push(Arc::clone(plan));
             }
-            let (storage, buffer) = EnumStorage::candidate(payloads, packed);
-            enums.push(EnumPlan {
-                variants,
-                storage,
-                buffer,
-            });
+            let mut enums = Vec::with_capacity(module.enumerations.len());
+            for ty in &module.enumerations {
+                cancel.check()?;
+                let plan = match enum_plans.entry(definitions[ty]) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        entry.insert(enum_plan(ty, applications, packed, cancel)?)
+                    }
+                };
+                enums.push(plan.clone());
+            }
+            modules.push(Self { structures, enums });
         }
-        Ok(Self { structures, enums })
+        Ok(modules)
     }
+}
+
+fn enum_plan(
+    ty: &Ty,
+    applications: &Applications,
+    packed: &PackedEnums,
+    cancel: &CancellationToken,
+) -> Result<EnumPlan, Cancelled> {
+    let value = applications.get(ty).expect("verified enum application");
+    let payloads = value
+        .cases
+        .iter()
+        .map(|case| case.fields.iter().map(|field| &field.ty));
+    let mut variants = Vec::with_capacity(value.cases.len());
+    for fields in payloads.clone() {
+        cancel.check()?;
+        variants.push(TailPlan::new(fields, cancel)?);
+    }
+    let (storage, buffer) = EnumStorage::candidate(payloads, packed);
+    Ok(EnumPlan {
+        variants: variants.into(),
+        storage,
+        buffer,
+    })
 }
 
 #[cfg(test)]
@@ -371,7 +461,7 @@ mod tests {
             let (storage, buffer) = EnumStorage::candidate(payloads, &Default::default());
             assert_eq!(storage, EnumStorage::Boxed);
             let mut plan = EnumPlan {
-                variants: vec![],
+                variants: Default::default(),
                 storage,
                 buffer,
             };

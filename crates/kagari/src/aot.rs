@@ -43,29 +43,69 @@ struct LibraryOwner {
 impl NativeCodeOwner for LibraryOwner {}
 
 /// Bind the deployment assumption to the exact DLL before opening it.
-pub(crate) fn image_digest(updates: UpdateMode, image: &[u8]) -> [u8; 32] {
+pub(crate) fn image_digest(
+    updates: UpdateMode,
+    mut image: impl Read,
+    cancel: &CancellationToken,
+) -> Result<[u8; 32], AotError> {
     let mut digest = Hasher::new();
     digest.update(match updates {
         UpdateMode::Static => b"static\0",
         UpdateMode::Reloadable => b"reloadable\0",
     });
-    digest.update(image);
-    *digest.finalize().as_bytes()
+    let mut seen = false;
+    let mut buffer = [0; 32 * 1024];
+    loop {
+        check_cancel(cancel)?;
+        let read = image.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        seen = true;
+        digest.update(&buffer[..read]);
+    }
+    if !seen {
+        return Err(AotError(
+            "bundle image is empty or its digest differs".into(),
+        ));
+    }
+    Ok(*digest.finalize().as_bytes())
 }
 
 pub(crate) fn check_cancel(cancel: &CancellationToken) -> Result<(), AotError> {
     cancel.check().map_err(|_| AotError("cancelled".into()))
 }
 
-pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, AotError> {
-    let file = File::open(path)?;
-    if file.metadata()?.len() > limit {
+pub(crate) fn read_bounded(
+    path: &Path,
+    limit: u64,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, AotError> {
+    check_cancel(cancel)?;
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    if length > limit || length > isize::MAX as u64 {
         return Err(AotError("bundle file size limit exceeded".into()));
     }
+    let length = length as usize;
     let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Err(AotError("bundle file size limit exceeded".into()));
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| AotError("cannot allocate bundle file bytes".into()))?;
+    let mut buffer = [0; 32 * 1024];
+    loop {
+        check_cancel(cancel)?;
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        if count > length - bytes.len() {
+            return Err(AotError("bundle file size changed during read".into()));
+        }
+        bytes.extend_from_slice(&buffer[..count]);
+    }
+    if bytes.len() != length {
+        return Err(AotError("bundle file size changed during read".into()));
     }
     Ok(bytes)
 }

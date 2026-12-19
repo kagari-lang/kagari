@@ -14,16 +14,17 @@ use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
-    layout::{EnumLayout, StructLayout},
 };
 use kagari_types::{
-    arithmetic::OverflowPolicy, callable::Signature, scalar::BuiltinType, visibility::Visibility,
+    arithmetic::OverflowPolicy, callable::Signature, scalar::BuiltinType, ty::Ty,
+    visibility::Visibility,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     hash::{Hash, Hasher},
     mem,
     ops::Range,
+    sync::Arc,
 };
 
 /// A module index in one verified executable graph.
@@ -56,6 +57,16 @@ pub struct CompactProgram {
     pub reload: Option<Reload>,
 }
 
+impl CompactProgram {
+    /// Locate a raw definition row. The enclosing graph verifies its identity and access.
+    pub fn layout_definition(&self, row: Row) -> Option<&Layout> {
+        self.modules
+            .get(row.owner.index())?
+            .layouts
+            .get(row.index as usize)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CompactModule {
     pub identity: ModuleIdentity,
@@ -66,8 +77,10 @@ pub struct CompactModule {
     pub layouts: Vec<Layout>,
     pub interfaces: Vec<View>,
     pub exports: Vec<Export>,
-    pub structures: Vec<StructLayout>,
-    pub enumerations: Vec<EnumLayout>,
+    /// Struct and enum operand types in module-local instruction index order.
+    /// Each names its single definition in the graph's layout directory.
+    pub structures: Vec<Ty>,
+    pub enumerations: Vec<Ty>,
     pub constants: Vec<TypedConstant>,
     pub statics: Vec<Static>,
     pub vtables: Vec<CompactVTable>,
@@ -159,7 +172,7 @@ pub enum ConstantOperand {
     U64(u64),
     F32(f32),
     F64(f64),
-    Str(String),
+    Str(Arc<str>),
     Char(char),
 }
 

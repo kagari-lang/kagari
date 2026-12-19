@@ -390,7 +390,7 @@ fn constant(item: &ConstDef) -> Option<TypedConstant> {
         BuiltinType::Char => {
             ConstantOperand::Char(char::from_u32(u32::from_str_radix(text, 16).ok()?)?)
         }
-        BuiltinType::String => ConstantOperand::Str(text.split_once(':')?.1.to_owned()),
+        BuiltinType::String => ConstantOperand::Str(text.split_once(':')?.1.into()),
         BuiltinType::I8 | BuiltinType::I16 | BuiltinType::I32 => {
             ConstantOperand::I32(text.parse().ok()?)
         }

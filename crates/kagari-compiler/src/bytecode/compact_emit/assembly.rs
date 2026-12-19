@@ -12,7 +12,6 @@ use kagari_bytecode::{
         is_back_edge_offset, needs_long_jump, needs_wide_register, read::InstructionWords,
     },
 };
-use kagari_exec::decode_limits::MAX_TABLE_RECORDS;
 use kagari_mir::function::MirFunction;
 use kagari_types::scalar::BuiltinType;
 #[cfg(debug_assertions)]
@@ -121,7 +120,6 @@ pub(super) struct Assembly<'a> {
     points: Vec<Point>,
     labels: Vec<Option<usize>>,
     switch_count: usize,
-    switch_cases: usize,
 }
 
 pub(super) struct Assembled {
@@ -190,7 +188,6 @@ impl<'a> Assembly<'a> {
             points: vec![],
             labels: vec![],
             switch_count: 0,
-            switch_cases: 0,
         }
     }
 
@@ -272,13 +269,7 @@ impl<'a> Assembly<'a> {
             u16::MAX as usize,
             "compact switch tables",
         )
-        .and_then(|()| {
-            check_limit(
-                self.switch_cases + cases.len(),
-                MAX_TABLE_RECORDS,
-                "compact switch cases",
-            )
-        })
+        .and_then(|()| check_limit(cases.len(), u32::MAX as usize, "compact switch case count"))
         .map_err(|error| function_error(self.function, span, error))?;
         let words = encode(
             Opcode::Switch,
@@ -289,7 +280,6 @@ impl<'a> Assembly<'a> {
         )
         .map_err(|error| function_error(self.function, span, error))?;
         self.switch_count += 1;
-        self.switch_cases += cases.len();
         self.points.push(Point {
             instruction: Instruction::Switch {
                 words,

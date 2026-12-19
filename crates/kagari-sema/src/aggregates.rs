@@ -889,6 +889,16 @@ impl<'a> CatalogView<'a> {
         indexed_items(self.visible_modules(), |module| &module.enumerations)
     }
 
+    /// Visits the visible enum contracts owned by one module in definition order.
+    pub fn enumerations_in(
+        &self,
+        owner: &ModuleIdentity,
+    ) -> impl Iterator<Item = &'a EnumSignature> {
+        self.module_indexes(owner)
+            .into_iter()
+            .flat_map(|index| index.enumerations.values().map(Arc::as_ref))
+    }
+
     /// Borrows an enum contract, or `None` if the definition is not in this catalog.
     pub fn enumeration(&self, id: &DefinitionId) -> Option<&'a EnumSignature> {
         self.module_indexes(id.module())?
@@ -909,6 +919,16 @@ impl<'a> CatalogView<'a> {
     /// Visits struct contracts in definition-key order.
     pub fn structures(&self) -> impl Iterator<Item = &'a StructSignature> {
         indexed_items(self.visible_modules(), |module| &module.structures)
+    }
+
+    /// Visits the visible struct contracts owned by one module in definition order.
+    pub fn structures_in(
+        &self,
+        owner: &ModuleIdentity,
+    ) -> impl Iterator<Item = &'a StructSignature> {
+        self.module_indexes(owner)
+            .into_iter()
+            .flat_map(|index| index.structures.values().map(Arc::as_ref))
     }
 
     /// Borrows a struct contract, or `None` if the definition is not in this catalog.

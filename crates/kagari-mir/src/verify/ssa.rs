@@ -3,7 +3,8 @@ use crate::{
     ids::{BlockId, TempId},
     instruction::{Instruction, MirValue, Terminator},
     verify::{
-        Context, MirVerificationError, MirVerificationErrorKind as Error, analysis::Budget,
+        Context, MirVerificationError, MirVerificationErrorKind as Error,
+        analysis::{Budget, try_capacity},
         operation,
     },
 };
@@ -32,12 +33,11 @@ impl<'a> Definitions<'a> {
     pub(super) fn new(
         function: &MirFunction,
         context: Context<'_>,
-        budget: &mut Budget,
     ) -> Result<Self, MirVerificationError> {
-        budget.scratch(function.temps.len(), context)?;
-        budget.work(function.temps.len(), context)?;
+        let mut slots = try_capacity(function.temps.len(), context)?;
+        slots.resize(function.temps.len(), Definition::Missing);
         Ok(Self {
-            slots: vec![Definition::Missing; function.temps.len()],
+            slots,
             tuple_reads: Vec::new(),
         })
     }
@@ -62,7 +62,6 @@ impl<'a> Definitions<'a> {
         instruction: &Instruction,
         dst: MirValue,
         context: Context<'a>,
-        budget: &mut Budget,
     ) -> Result<(), MirVerificationError> {
         if let Instruction::Move { src, .. } = instruction {
             return self.record(dst, Definition::Alias(src.temp), context);
@@ -71,7 +70,9 @@ impl<'a> Definitions<'a> {
             Instruction::LoadConst { constant, .. } => constant.aggregate_index(),
             Instruction::ReadAggregateIndex { base, index, .. } if matches!(function.temp_type(base.temp), Some(MirTy::Value(ty)) if matches!(ty.kind(), TyKind::Tuple(_))) =>
             {
-                budget.scratch(self.tuple_reads.len() + 1, context)?;
+                self.tuple_reads
+                    .try_reserve(1)
+                    .map_err(|_| context.error(Error::Allocation))?;
                 self.tuple_reads.push((context, *base, *index, dst));
                 None
             }
@@ -90,13 +91,7 @@ impl<'a> Definitions<'a> {
         context: Context<'_>,
         budget: &mut Budget,
     ) -> Result<TupleFields, MirVerificationError> {
-        budget.scratch(
-            self.tuple_reads
-                .len()
-                .saturating_mul(size_of::<(BlockId, usize, usize)>()),
-            context,
-        )?;
-        let mut fields = Vec::with_capacity(self.tuple_reads.len());
+        let mut fields = try_capacity(self.tuple_reads.len(), context)?;
         for &(context, base, index, dst) in &self.tuple_reads {
             budget.work(1, context)?;
             let Some(MirTy::Value(base_ty)) = function.temp_type(base.temp) else {

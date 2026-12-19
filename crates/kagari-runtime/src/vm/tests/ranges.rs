@@ -2,6 +2,7 @@ use std::assert_matches;
 use std::sync::Arc;
 
 use kagari_bytecode::{
+    program::contract::Shape,
     verify::VerifyError,
     word::{DecodedInstruction, encode},
 };
@@ -263,21 +264,26 @@ fn range_verifier_rejects_wrong_shape_width_authority_and_layout() {
     );
 
     let mut reordered = program.program().clone();
-    // Operand copies must agree with the unique closed layout.
+    // The intrinsic's fixed tag ABI must agree with the canonical definition.
     let bound = bound_declaration();
-    for layout in reordered
+    for (layout, units) in reordered
         .modules
         .iter_mut()
-        .flat_map(|module| &mut module.enumerations)
+        .flat_map(|module| &mut module.layouts)
+        .filter_map(|definition| match &mut definition.shape {
+            Shape::Enumeration { layout, units } => Some((layout, units)),
+            _ => None,
+        })
     {
         if layout.declaration == bound {
-            layout.variants.swap(0, 1);
+            layout.variants.swap(0, 2);
+            units.swap(0, 2);
         }
     }
     assert!(matches!(
         VerifiedCompactProgram::new(reordered, &cancel).unwrap_err(),
         VerifyError::InvalidProduct {
-            reason: "duplicate or inconsistent enum operand",
+            reason: "RangeBound native contract",
             ..
         }
     ));

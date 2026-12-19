@@ -4,7 +4,11 @@ use crate::{
     function::{BasicBlock, MirFunction, MirParameter, MirTemp},
     ids::{BlockId, InstanceId, LocalId, TempId},
     instruction::{Constant, ConstructionTarget, Instruction, MirValue, Terminator},
-    program::{ProgramErrorKind, construction, native, records::MirProgram, verify_program},
+    passes::PassOptions,
+    program::{
+        ProgramErrorKind, construction, native, optimize_program, records::MirProgram,
+        verify_program,
+    },
 };
 use kagari_base::identity::{
     DefinitionKind, ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError,
@@ -24,7 +28,7 @@ use kagari_exec::{
     },
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
     slots::SemanticSlots,
-    updates::limits::MAX_APPLICATIONS,
+    updates::CanonicalOperand,
 };
 use kagari_types::{
     callable::Signature,
@@ -196,7 +200,16 @@ fn update_evidence_mir_is_mandatory_and_checks_the_complete_body() {
         unreachable!()
     };
     *constant = Constant::I32(43);
-    assert!(verify_program(changed.clone(), &Default::default()).is_err());
+    let cancel = CancellationToken::default();
+    for error in [
+        verify_program(changed.clone(), &cancel).unwrap_err(),
+        optimize_program(changed.clone(), &PassOptions::default(), &cancel).unwrap_err(),
+    ] {
+        assert!(matches!(
+            error.kind,
+            ProgramErrorKind::Updates(UpdateError::InvalidEvidence)
+        ));
+    }
     changed.update_evidence = refresh(
         &changed.modules,
         &program.update_evidence,
@@ -757,8 +770,7 @@ fn selected_construction_checks_operands_dependencies_and_callback_target() {
     }];
     let modules = [&*module];
     let cancel = CancellationToken::default();
-    let mut budget = Budget::new(Limits::default(), &cancel).unwrap();
-    let context = Context::new(&modules, &cancel, &mut budget).unwrap();
+    let context = Context::new(&modules, &cancel).unwrap();
     // Extraction retains the exact supplied selection and derives requirements
     // from operand types. Check the selected table and actual callback separately.
     let body = canonical::extract(
@@ -767,7 +779,7 @@ fn selected_construction_checks_operands_dependencies_and_callback_target() {
         &module.functions[0],
         BodyClassification::Named(module.functions[0].instance.declaration.clone()),
         None,
-        &mut budget,
+        true,
     )
     .unwrap();
     let calls = body
@@ -817,8 +829,9 @@ fn selected_construction_checks_operands_dependencies_and_callback_target() {
                 initializers: &[],
                 constructions: applications,
             },
-            &mut Budget::new(Limits::default(), &cancel).unwrap(),
+            &cancel,
         )
+        .map(|_| ())
     };
     let tables = [implementation, dependency];
     let retained = &body.requirement.calls[0];
@@ -857,7 +870,16 @@ fn selected_construction_checks_operands_dependencies_and_callback_target() {
         )
     };
     assert!(matches(witness));
-    assert_eq!(native::validate(module, &modules, &cancel), Ok(true));
+    let validate_native = |module: &MirModule| {
+        native::validate(
+            module,
+            |id| (&module.identity == id).then_some(module),
+            || [module].into_iter(),
+            |id| module.functions.iter().find(|body| &body.instance == id),
+            &cancel,
+        )
+    };
+    assert_eq!(validate_native(module), Ok(true));
     let stopped = CancellationToken::default();
     stopped.cancel();
     assert!(!witness.structurally_valid(&[], &stopped));
@@ -914,7 +936,7 @@ fn selected_construction_checks_operands_dependencies_and_callback_target() {
             wrong,
             BodyClassification::Named(wrong.instance.declaration.clone()),
             None,
-            &mut budget,
+            true,
         )
         .unwrap();
         let CallRequirement::Construction(witness) = &body.requirement.calls[0] else {
@@ -922,7 +944,7 @@ fn selected_construction_checks_operands_dependencies_and_callback_target() {
         };
         assert_eq!(matches(witness), change >= 2, "operands {change}");
         assert_eq!(
-            native::validate(&changed, &[&changed], &cancel),
+            validate_native(&changed),
             Ok(change < 4),
             "callback {change}"
         );
@@ -930,35 +952,9 @@ fn selected_construction_checks_operands_dependencies_and_callback_target() {
 }
 
 #[test]
-fn update_evidence_mir_bounds_inventory_before_scoped_references() {
+fn update_evidence_mir_rejects_duplicate_bodies_before_scoped_references() {
     let cancel = CancellationToken::default();
     let mut program = fixture();
-    let modules = [&program.modules[0]];
-    let extraction = Context::new(
-        &modules,
-        &cancel,
-        &mut Budget::new(Limits::default(), &cancel).unwrap(),
-    )
-    .unwrap();
-    let mut short = Budget::new(
-        Limits {
-            records: 2,
-            ..Limits::default()
-        },
-        &cancel,
-    )
-    .unwrap();
-    assert_eq!(
-        canonical::extract(
-            &extraction,
-            modules[0],
-            &modules[0].functions[0],
-            program.update_evidence.bodies[0].classification.clone(),
-            None,
-            &mut short,
-        ),
-        Err(UpdateError::FrameRecordLimit)
-    );
     let missing = DefinitionId::root(program.root.clone())
         .unwrap()
         .child(DefinitionKind::Function, "missing", 0)
@@ -974,15 +970,6 @@ fn update_evidence_mir_bounds_inventory_before_scoped_references() {
     assert!(matches!(
         verify_program(duplicate, &cancel).unwrap_err().kind,
         ProgramErrorKind::Updates(UpdateError::InvalidEvidence)
-    ));
-    let target = program.update_evidence.targets[0].clone();
-    program
-        .update_evidence
-        .targets
-        .resize(MAX_APPLICATIONS + 1, target);
-    assert!(matches!(
-        verify_program(program, &cancel).unwrap_err().kind,
-        ProgramErrorKind::Updates(UpdateError::LimitExceeded)
     ));
 }
 

@@ -276,15 +276,12 @@ impl NormalizeDefinitions for NominalTy {
             arguments: map_sequence(&self.arguments, |value| {
                 (value).normalize_definitions(mapper)
             })?,
-            associated_types: map_entries(
-                self.associated_types.len(),
-                self.associated_types.iter().map(|(key, value)| {
-                    Ok((
-                        mapper.reference(key)?,
-                        (value).normalize_definitions(mapper)?,
-                    ))
-                }),
-            )?,
+            associated_types: map_entries(self.associated_types.iter().map(|(key, value)| {
+                Ok((
+                    mapper.reference(key)?,
+                    (value).normalize_definitions(mapper)?,
+                ))
+            }))?,
         })
     }
 }

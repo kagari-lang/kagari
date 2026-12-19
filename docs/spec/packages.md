@@ -280,6 +280,8 @@ handoff also rejects provider identity and alias collisions.
 ## Graph resolution and locking
 
 The shared root `Kagari.lock` covers all workspace members and all their dependencies.
+Lock validity depends on the recorded selections and edges. The reader and writer
+do not impose separate package, edge or encoded byte totals on this graph.
 Package selection determines which captured closures are checked/built, not lock
 coverage. Invalid member configuration or unavailable dependencies can therefore
 block a selected-member build. Unrelated source bodies remain outside its analysis.
@@ -366,6 +368,11 @@ Package acquisition follows declared dependencies. Module discovery follows `mod
 declarations; unrelated directory files are not modules. Checking a participating
 module includes its uncalled function bodies.
 
+Ordinary workspace resolution has no aggregate package, dependency-edge,
+manifest or directory-count ceiling. An embedding host can set explicit
+acquisition limits. Discovery still checks path containment, traversal depth,
+input framing, conflicting selections and dependency cycles.
+
 **Impl participation follows resolved references.** A manifest entry makes a
 package available by name; it does not add its impls to method lookup or overlap
 checks. `use extension as _;` includes the provider without binding a local name.
@@ -422,6 +429,13 @@ pipeline. Unchanged sources
 can retain file IDs/revisions and query products under their ordinary validity
 contracts. Retained checked results and snapshots keep their original inputs;
 separate sessions can retain independent query state for different roots.
+
+Source capture validates each physical document against the selected per-file
+read limit and the parser's coordinate representation. Module depth and path
+width apply to each logical identity, including inline modules. The capture has
+no project-wide source-byte or module-count limit. For example, splitting a
+package into additional sibling modules adds independent documents and
+identities without changing the maximum size of any one document.
 
 The SDK's package input fingerprint combines:
 

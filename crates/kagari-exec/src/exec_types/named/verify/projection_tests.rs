@@ -14,7 +14,6 @@ use kagari_types::{
     ty::{GenericParam, NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
-use std::slice;
 
 #[test]
 fn applied_projection_preserves_the_other_tuple_fields() {
@@ -71,7 +70,7 @@ fn applied_projection_preserves_the_other_tuple_fields() {
             ])),
             ..Default::default()
         };
-        signature_matches(slice::from_ref(&record), &identity, &semantic, &cancel)
+        signature_matches(Some(&record), &identity, &semantic, &cancel)
     };
     assert!(matches(BuiltinType::Bool));
     assert!(!matches(BuiltinType::I32));

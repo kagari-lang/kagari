@@ -7,51 +7,52 @@ use crate::{
     },
     native_import::callables::NativeCallableApplication,
     updates::{
+        UpdateError,
         demands::{CoverageCheck, requests::Request},
-        limits::{Budget, UpdateError},
     },
 };
+use kagari_base::cancellation::CancellationToken;
 
 impl CoverageCheck<'_> {
     pub(super) fn operation(
         &mut self,
         value: &NativeCallableApplication,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), UpdateError> {
-        self.evidence(EvidenceRef::Operation(value), budget)
+        self.evidence(EvidenceRef::Operation(value), cancel)
     }
 
     pub(super) fn witness(
         &mut self,
         value: &ConstructionWitness,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), UpdateError> {
-        self.evidence(EvidenceRef::Construction(value), budget)
+        self.evidence(EvidenceRef::Construction(value), cancel)
     }
 
     fn evidence(
         &mut self,
         root: EvidenceRef<'_>,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<(), UpdateError> {
-        root.check_shape(budget.cancel)?;
+        root.check_shape(cancel)?;
         let mut pending = vec![root];
         while let Some(node) = pending.pop() {
-            budget.visit()?;
+            cancel.check()?;
             match node {
                 EvidenceRef::Operation(call) => {
                     let instance = &call.instance;
                     match call.implementation {
-                        CallableImplementation::Script => self.direct(instance, budget)?,
+                        CallableImplementation::Script => self.direct(instance, cancel)?,
                         CallableImplementation::Native(ref binding) => {
                             if !self.native_application(
                                 instance,
                                 Some((binding, &call.signature)),
-                                budget,
+                                cancel,
                             )? {
                                 self.requests.missing(
                                     Request::NativeApplication(instance.clone()),
-                                    budget,
+                                    cancel,
                                 )?;
                             }
                         }
@@ -60,13 +61,12 @@ impl CoverageCheck<'_> {
                 }
                 EvidenceRef::Construction(witness) => match &witness.selection {
                     ConstructionSelection::Declared { implementation, .. } => {
-                        self.construction(implementation, budget)?
+                        self.construction(implementation, cancel)?
                     }
                     ConstructionSelection::Interface => {}
                 },
             }
             let (operations, constructions) = node.children();
-            budget.records(operations.len() + constructions.len())?;
             pending.extend(operations.iter().map(EvidenceRef::Operation));
             pending.extend(constructions.iter().map(EvidenceRef::Construction));
         }

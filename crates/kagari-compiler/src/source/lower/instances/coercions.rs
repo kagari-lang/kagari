@@ -46,9 +46,8 @@ impl InstancePlanner<'_> {
         if let Some(id) = self.keys.get(&key) {
             return Ok(*id);
         }
-        self.charge_layout_instance(body.span)?;
         self.record_layout_root(&body.receiver, &Default::default(), body.span)?;
-        let id = InstanceId::new(self.instances.len());
+        let id = self.next_instance_id(body.span)?;
         self.keys.insert(key.clone(), id);
         self.instances.push(Instance {
             classification: InstanceClassification::Adapter(owner),

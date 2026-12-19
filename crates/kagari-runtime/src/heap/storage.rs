@@ -14,7 +14,6 @@ use crate::{
     host::HostHandle,
 };
 use kagari_exec::{
-    decode_limits::MAX_FUNCTIONS,
     heap::{self, ArrayKind, HAS_PAYLOAD, PAYLOAD_SHIFT, TAG_SHIFT},
     jit::AllocationLayout,
     layout::storage::PackedEnum,
@@ -171,7 +170,6 @@ pub(crate) enum NativeTail {
 
 // The native ABI passes one opaque request. The low byte selects a page
 // class. The high 24 bits hold an optional one-based exact body index.
-const _: () = assert!(MAX_FUNCTIONS <= (u32::MAX >> u8::BITS) as usize);
 const _: () = assert!(SLOT_SIZES.len() <= 1 << u8::BITS);
 
 struct Reservation {
@@ -180,9 +178,12 @@ struct Reservation {
 }
 
 impl Reservation {
-    fn encode(self) -> u32 {
-        let body = self.closure.map_or(0, |index| index.index() + 1);
-        (body << u8::BITS) | u32::from(self.class)
+    fn encode(self) -> Option<u32> {
+        let body = match self.closure {
+            Some(index) => index.index().checked_add(1)?,
+            None => 0,
+        };
+        (body <= u32::MAX >> u8::BITS).then_some((body << u8::BITS) | u32::from(self.class))
     }
 
     fn decode_closure(request: usize) -> Option<(usize, BodyIndex)> {
@@ -244,7 +245,7 @@ impl GcHeap {
             closure,
         };
         Some(AllocationLayout {
-            request: request.encode(),
+            request: request.encode()?,
             header: bits,
             bitmap: match closure {
                 Some(_) => None,

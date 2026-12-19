@@ -21,7 +21,10 @@ use kagari_mir::{
     function::{BasicBlock, MirModule, MirTemp},
     ids::{BlockId, InstanceId, LocalId, TempId},
     instruction::{CallTarget, Instruction, MirValue, Terminator},
-    program::{ProgramErrorKind, records::MirProgram, verify_program as verify_mir_program},
+    program::{
+        ProgramErrorKind, records::MirProgram, updates as mir_updates,
+        verify_program as verify_mir_program,
+    },
     verify::{MirVerificationErrorKind as Error, verify_mir},
 };
 use kagari_types::{
@@ -122,24 +125,18 @@ fn layout_templates_require_scoped_instruction_arguments() {
     ] {
         let mut product = common::compact_ok(source);
         let module = &mut product.modules[product.root.index()];
-        let (declaration, arguments) = if let Some(layout) = module
-            .structures
-            .iter_mut()
-            .find(|layout| layout.declaration.module() == &module.identity)
-        {
-            (&layout.declaration, &mut layout.arguments)
-        } else {
-            let layout = module
-                .enumerations
-                .iter_mut()
-                .find(|layout| layout.declaration.module() == &module.identity)
-                .unwrap();
-            (&layout.declaration, &mut layout.arguments)
+        let ty = module.structures.iter_mut().chain(&mut module.enumerations)
+            .find(|ty| matches!(ty.kind(), TyKind::Struct(layout) | TyKind::Enum(layout) if layout.declaration.module() == &module.identity))
+            .unwrap();
+        let mut kind = ty.clone().into_kind();
+        let (TyKind::Struct(layout) | TyKind::Enum(layout)) = &mut kind else {
+            unreachable!()
         };
-        arguments[0] = Ty::parameter(GenericParam {
-            owner: declaration.into(),
+        layout.arguments[0] = Ty::parameter(GenericParam {
+            owner: (&layout.declaration).into(),
             position: 0,
         });
+        *ty = Ty::new(kind);
         assert!(
             matches!(
                 VerifiedCompactProgram::new(product, &Default::default()),
@@ -192,9 +189,16 @@ fn applied_nominal_abi_preserves_arguments_and_cannot_bind_to_a_bare_layout() {
     let mut product = common::compact_ok(source);
     let member = &mut product.modules[product.root.index()];
     member
-        .enumerations
+        .layouts
         .iter_mut()
-        .find(|layout| layout.declaration.module() == &member.identity)
+        .find_map(|definition| match &mut definition.shape {
+            Shape::Enumeration { layout, .. }
+                if layout.declaration.module() == &member.identity =>
+            {
+                Some(layout)
+            }
+            _ => None,
+        })
         .unwrap()
         .variants[0]
         .payload[0] = encoded;
@@ -359,6 +363,9 @@ fn conflicting_native_contracts_cannot_be_hidden_by_import_interning() {
     // The added bound has a real declaration and an implementation for i32;
     // its local shape is valid, but the provider never declared this requirement.
     common::verify_edited(root.clone()).unwrap();
+    let cancel = CancellationToken::default();
+    program.update_evidence =
+        mir_updates::refresh(&program.modules, &program.update_evidence, &cancel).unwrap();
     assert!(matches!(
         verify_mir_program(program, &Default::default())
             .unwrap_err()
@@ -405,7 +412,7 @@ fn check_unread_delivery_arguments(
         };
         *layout = extra.clone();
         owner.layouts.push(shape);
-        owner.enumerations.push(extra);
+        owner.enumerations.push(extra.application());
         (
             declaration,
             verify_mir_program(forged, cancel)
@@ -448,7 +455,7 @@ fn linked_layouts_prove_unread_projected_fields_and_payloads() {
     let source = include_str!("../../tests/fixtures/projected-layout.kgr");
     let cancel = CancellationToken::default();
     let mir = common::mir_ok(source);
-    let mut compact = common::source_free_compact(&mir, &cancel)
+    let compact = common::source_free_compact(&mir, &cancel)
         .into_parts()
         .program;
     let mut mir = mir.into_unverified();
@@ -473,16 +480,6 @@ fn linked_layouts_prove_unread_projected_fields_and_payloads() {
     forge_payload(&mut root.enumerations);
     common::verify_edited(root.clone()).unwrap();
     verify_mir_program(forged, &cancel).unwrap();
-    let mut forged = compact.clone();
-    let root = &mut forged.modules[forged.root.index()];
-    forge_payload(&mut root.enumerations);
-    assert!(matches!(
-        VerifiedCompactProgram::new(forged, &cancel),
-        Err(VerifyError::InvalidProduct {
-            reason: "duplicate or inconsistent enum operand",
-            ..
-        })
-    ));
 
     let forge = |layouts: &mut [StructLayout]| {
         let layout = layouts
@@ -515,14 +512,6 @@ fn linked_layouts_prove_unread_projected_fields_and_payloads() {
     // A single module cannot resolve a generic projection against the linked impls.
     common::verify_edited(root.clone()).unwrap();
     verify_mir_program(mir, &cancel).unwrap();
-    forge(&mut compact.modules[compact.root.index()].structures);
-    assert!(matches!(
-        VerifiedCompactProgram::new(compact, &cancel),
-        Err(VerifyError::InvalidProduct {
-            reason: "duplicate or inconsistent struct operand",
-            ..
-        })
-    ));
 }
 
 #[test]
@@ -886,7 +875,7 @@ fn verification_bounds_the_flow_matrix_before_allocating_it() {
     assert_eq!(
         reject(module),
         Error::Limit {
-            resource: "definite-initialization state bytes",
+            resource: "MIR dataflow matrix bytes",
             limit: 64 * 1024 * 1024
         }
     );

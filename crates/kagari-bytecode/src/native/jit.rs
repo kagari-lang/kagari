@@ -34,12 +34,15 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    abi::representation::{SlotBank, ValueType, builtin_representation},
+    abi::{
+        native_call::EXECUTION_CANCELLATION,
+        representation::{SlotBank, ValueType, builtin_representation},
+    },
     ids::FunctionRef,
     jit::{
         BodyLayouts, CallArgs, CallSite, CallTarget, Constructor, ConstructorKind, EnumOp,
-        GroupResult, JitBlock, JitBody, JitInstruction, JitSlot, JumpKind, NativeSsa,
-        ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
+        GroupResult, JitBlock, JitBody, JitInstruction, JitSlot, JitTrap, JumpKind, NativeSsa,
+        PollSite, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
     },
     layout::transport::ScalarGroup,
     protocol_exec::hashing::ScalarHash,
@@ -108,7 +111,12 @@ pub fn project(
     check(cancel)?;
     let invalid = || ProjectionError::Function(id);
     let function = program.function(id).ok_or_else(invalid)?;
-    if function.role == BodyRole::Resume {
+    let pc_limit = if EXECUTION_CANCELLATION {
+        PollSite::PC_LIMIT
+    } else {
+        JitTrap::PC_LIMIT
+    };
+    if function.role == BodyRole::Resume || function.words.len() > pc_limit {
         return Ok(None);
     }
     let flow = program.flow(id);

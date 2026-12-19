@@ -204,7 +204,7 @@ fn scalar_dispatch() {
             invoke(&pair.library, wire, &[1, 7, 2], &mut probe),
             (JIT_STATUS_CANCELLED, UNTOUCHED, usize::MAX)
         );
-        assert_eq!(probe.site, Some(PollSite::Instruction(back).encode()));
+        assert_eq!(probe.site, PollSite::Instruction(back).encode());
         assert_eq!(probe.count, 1);
     }
     assert_eq!(pair.actor.jit_entries(), 0);

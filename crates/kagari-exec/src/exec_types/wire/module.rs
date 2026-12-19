@@ -576,7 +576,7 @@ mod tests {
     #[test]
     fn concrete_identity_round_trips_at_the_nesting_limit() {
         let (value, encoding) = identity_chain(MAX_EXECUTABLE_NESTING);
-        let decoding = encoding.table.decode().unwrap();
+        let decoding = encoding.table.decode(&Default::default()).unwrap();
         let cancel = CancellationToken::default();
         let codec = DefaultOptions::new().with_fixint_encoding();
         let record = ConcreteFunctionIdentityRecord::encode(&value, &encoding, &cancel).unwrap();
@@ -615,7 +615,7 @@ mod tests {
     #[test]
     fn concrete_identity_rejects_overdeep_chains_without_serde() {
         let (value, encoding) = identity_chain(MAX_EXECUTABLE_NESTING + 1);
-        let decoding = encoding.table.decode().unwrap();
+        let decoding = encoding.table.decode(&Default::default()).unwrap();
         let cancel = CancellationToken::default();
         assert!(matches!(
             ConcreteFunctionIdentityRecord::encode(&value, &encoding, &cancel),
@@ -657,7 +657,10 @@ mod tests {
         let decoded: ConcreteFunctionIdentityRecord = codec.deserialize(&bytes).unwrap();
         assert_eq!(
             decoded
-                .decode(&encoding.table.decode().unwrap(), &cancel)
+                .decode(
+                    &encoding.table.decode(&Default::default()).unwrap(),
+                    &cancel
+                )
                 .unwrap(),
             value
         );
@@ -672,7 +675,7 @@ mod tests {
     #[test]
     fn concrete_identity_rejects_noncanonical_parent_links() {
         let (value, encoding) = identity_chain(4);
-        let decoding = encoding.table.decode().unwrap();
+        let decoding = encoding.table.decode(&Default::default()).unwrap();
         let cancel = CancellationToken::default();
         let codec = DefaultOptions::new().with_fixint_encoding();
         let fresh_record =

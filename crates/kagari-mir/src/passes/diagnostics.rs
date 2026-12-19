@@ -1,15 +1,15 @@
-//! Opt-in compiler diagnostics only. Passes visit a whole module; charge and
-//! time belong to that module, not to any one of the selected functions.
+//! Opt-in compiler diagnostics for passes on selected function bodies.
 
 use super::{PassOptions, PassStatistics, Work};
 use crate::{
     analysis::{FunctionAnalysis, SlotSet},
-    function::{MirFunction, MirModule},
+    function::MirFunction,
     ids::InstanceId,
     instruction::{Instruction, Terminator},
     verify::VerifiedMirModule,
 };
 use std::{
+    collections::HashMap,
     env, fmt,
     io::{self, Write},
     mem::size_of_val,
@@ -21,10 +21,10 @@ impl Work<'_> {
         let Some(trace) = &self.trace else {
             return;
         };
-        if trace.selected.iter().any(|(id, _)| *id == function.id) {
+        if trace.selects(function.id) {
             let _ = writeln!(
                 io::stderr().lock(),
-                "[mir] function={:?} mir_id={} {detail} module_work={} module_limit={}",
+                "[mir] function={:?} mir_id={} {detail} function_work={} function_limit={}",
                 function.name,
                 function.id.index(),
                 self.used,
@@ -37,8 +37,9 @@ impl Work<'_> {
 pub(super) struct Trace {
     // Passes preserve function IDs. Compare Display text, not just counts:
     // rewriting a single operand can leave all instruction counts unchanged.
-    selected: Vec<(InstanceId, String)>,
+    selected: HashMap<InstanceId, String>,
     work: usize,
+    total: usize,
 }
 
 impl Trace {
@@ -47,7 +48,7 @@ impl Trace {
         if name.trim().is_empty() {
             return None;
         }
-        let selected: Vec<_> = module
+        let selected: HashMap<_, _> = module
             .functions
             .iter()
             .filter(|function| function.name == name)
@@ -56,16 +57,28 @@ impl Trace {
         if selected.is_empty() {
             return None;
         }
-        let trace = Self { selected, work: 0 };
+        let trace = Self {
+            selected,
+            work: 0,
+            total: 0,
+        };
         let mut out = io::stderr().lock();
         writeln!(
             out,
-            "[mir] source={:?} level={:?} module_work_limit={}",
+            "[mir] source={:?} level={:?} function_work_limit={}",
             module.source_name, options.level, options.max_work
         )
         .ok()?;
         trace.dump(&mut out, "before", module).ok()?;
         Some(trace)
+    }
+
+    pub(super) fn selects(&self, id: InstanceId) -> bool {
+        self.selected.contains_key(&id)
+    }
+
+    pub(super) fn begin_function(&mut self) {
+        self.work = 0;
     }
 
     pub(super) fn pass(
@@ -74,23 +87,22 @@ impl Trace {
         elapsed: Duration,
         work: usize,
         success: bool,
-        module: &MirModule,
+        function: &MirFunction,
     ) {
         let cost = work - self.work;
         self.work = work;
-        let mut changed = Vec::new();
+        self.total = self.total.saturating_add(cost);
+        let mut changed = false;
         if success {
-            for (id, previous) in &mut self.selected {
-                let current = module.functions[id.index()].to_string();
-                if *previous != current {
-                    changed.push(id.index());
-                    *previous = current;
-                }
-            }
+            let previous = self.selected.get_mut(&function.id).expect("traced body");
+            let current = function.to_string();
+            changed = *previous != current;
+            *previous = current;
         }
         let _ = writeln!(
             io::stderr().lock(),
-            "[mir] pass={name} module_work={cost} module_time_ns={} ok={success} changed_mir_ids={changed:?}",
+            "[mir] pass={name} mir_id={} function_work={cost} function_time_ns={} ok={success} changed={changed}",
+            function.id.index(),
             elapsed.as_nanos()
         );
     }
@@ -104,8 +116,8 @@ impl Trace {
         let mut out = io::stderr().lock();
         let _ = writeln!(
             out,
-            "[mir] module_work_total={} reverify_ns={} module_stats={statistics:?}",
-            self.work,
+            "[mir] selected_work_total={} reverify_ns={} module_stats={statistics:?}",
+            self.total,
             verification.as_nanos()
         );
         let _ = self.dump(&mut out, "after", module);
@@ -117,12 +129,15 @@ impl Trace {
         phase: &str,
         module: &VerifiedMirModule,
     ) -> io::Result<()> {
-        for (id, body) in &self.selected {
-            let function = &module.functions[id.index()];
-            let analysis = module.analysis(*id).expect("verified function analysis");
-            write!(out, "[mir] {phase} {body}")?;
-            write_cfg(out, function)?;
-            write_analysis(out, analysis)?;
+        for function in &module.functions {
+            if let Some(body) = self.selected.get(&function.id) {
+                let analysis = module
+                    .analysis(function.id)
+                    .expect("verified function analysis");
+                write!(out, "[mir] {phase} {body}")?;
+                write_cfg(out, function)?;
+                write_analysis(out, analysis)?;
+            }
         }
         Ok(())
     }

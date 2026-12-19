@@ -19,8 +19,7 @@ use kagari_exec::{
         named::{NamedContract, NamedDeclaration},
     },
     updates::{
-        CanonicalOperand, SourceRecord, SourceToken, StaticInitializer,
-        limits::{MAX_NESTED, MAX_RECORDS},
+        CanonicalOperand, SourceRecord, SourceToken, StaticInitializer, admission::MAX_NESTED,
     },
 };
 
@@ -41,36 +40,22 @@ pub(super) fn attach_bodies(
         if indices.insert(source.declaration.clone(), index).is_some() {
             return Err(DefinitionReferenceError::InvalidContract);
         }
-        if source.bodies.len() > MAX_NESTED {
-            return Err(DefinitionReferenceError::LimitExceeded);
-        }
         for body in &source.bodies {
             check_cancel(cancel)?;
-            if owners
-                .insert(body.clone(), source.declaration.clone())
-                .is_some_and(|old| old != source.declaration)
-            {
+            if owners.insert(body.clone(), index).is_some() {
                 return Err(DefinitionReferenceError::InvalidContract);
             }
         }
     }
     for (source, body) in bodies {
         check_cancel(cancel)?;
-        let index = indices
+        let &index = indices
             .get(&source)
             .ok_or(DefinitionReferenceError::InvalidContract)?;
-        if owners
-            .insert(body.clone(), source.clone())
-            .is_some_and(|old| old != source)
-        {
-            return Err(DefinitionReferenceError::InvalidContract);
-        }
-        let source = &mut sources[*index];
-        if !source.bodies.contains(&body) {
-            if source.bodies.len() >= MAX_NESTED {
-                return Err(DefinitionReferenceError::LimitExceeded);
-            }
-            source.bodies.push(body);
+        match owners.insert(body.clone(), index) {
+            None => sources[index].bodies.push(body),
+            Some(owner) if owner == index => {}
+            Some(_) => return Err(DefinitionReferenceError::InvalidContract),
         }
     }
     Ok(sources)
@@ -198,15 +183,8 @@ fn append_fact(
                 .and_then(|related| count.checked_add(related))
         })
         .ok_or(DefinitionReferenceError::LimitExceeded)?;
-    // One fact is a bounded nested value. The ordered stream covers the
-    // entire initializer and shares the artifact-wide record budget.
-    if added > MAX_NESTED
-        || record
-            .inputs
-            .len()
-            .checked_add(added)
-            .is_none_or(|length| length > MAX_RECORDS)
-    {
+    // A single fact is nested. The ordered stream spans the whole initializer.
+    if added > MAX_NESTED {
         return Err(DefinitionReferenceError::LimitExceeded);
     }
     record

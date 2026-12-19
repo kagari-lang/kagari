@@ -1,9 +1,13 @@
 use super::{ClosureEntry, Rule, VerifiedVTableAbi, VerifyError};
 use crate::{
     catalog::{callee, graph::Graph},
-    program::{CompactFunction, CompactModule, CompactProgram, contract::BodyRole},
+    program::{
+        CompactFunction, CompactModule, CompactProgram,
+        contract::{BodyRole, Row},
+    },
 };
-use kagari_base::identity::ModuleIdentity;
+use kagari_types::ty::Ty;
+use std::collections::HashMap;
 
 pub(super) struct Product<'a> {
     graph: Graph<'a>,
@@ -24,10 +28,6 @@ impl<'a> Product<'a> {
         }
     }
 
-    pub(super) fn module_index(&self, identity: &ModuleIdentity) -> Result<usize, VerifyError> {
-        self.graph.owner(identity)
-    }
-
     pub(super) fn module(&self, index: usize) -> &'a CompactModule {
         &self.graph.program.modules[index]
     }
@@ -45,6 +45,10 @@ impl<'a> Product<'a> {
 
     pub(super) fn graph(&self) -> &Graph<'a> {
         &self.graph
+    }
+
+    pub(super) fn into_layouts(self) -> HashMap<Ty, Row> {
+        self.graph.into_layouts()
     }
 
     pub(super) fn program(&self) -> &'a CompactProgram {

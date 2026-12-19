@@ -16,7 +16,7 @@ use kagari_bytecode::{verify::VerifiedCompactProgram, word::Operands};
 use kagari_exec::{
     exec_types::{ClosureKind, GeneratedEntry},
     ids::FunctionRef,
-    updates::{BodyClassification, CallRequirement, UpdateEvidence, limits::UpdateError},
+    updates::{BodyClassification, CallRequirement, UpdateError, UpdateEvidence},
 };
 use kagari_mir::{
     function::MirModule,

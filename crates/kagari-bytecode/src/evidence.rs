@@ -2,6 +2,7 @@
 //! declarations or instructions from a previous compilation in this model.
 pub mod code;
 
+use kagari_base::cancellation::CancellationToken;
 #[cfg(test)]
 mod tests;
 
@@ -12,10 +13,7 @@ use crate::program::{
 };
 use crate::verify::VerifiedCompactProgram;
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
-use kagari_exec::{
-    exec_types::ConcreteFunctionIdentity,
-    updates::limits::{Budget, MAX_APPLICATIONS, UpdateError},
-};
+use kagari_exec::{exec_types::ConcreteFunctionIdentity, updates::UpdateError};
 use kagari_types::ty::{NominalTy, Ty};
 use std::collections::HashSet;
 
@@ -76,7 +74,7 @@ impl Demands {
     /// The absence of section 03 leaves the graph executable but not reloadable.
     pub fn capture(
         product: &VerifiedCompactProgram,
-        budget: &mut Budget<'_>,
+        cancel: &CancellationToken,
     ) -> Result<Option<Self>, UpdateError> {
         let program = product.program();
         let Some(section) = &program.reload else {
@@ -86,37 +84,31 @@ impl Demands {
         let mut types = HashSet::new();
         let mut native = HashSet::new();
         for body in &program.functions {
-            budget.visit()?;
+            cancel.check()?;
             if body.role == BodyRole::Ordinary {
-                if next.bodies.len() == MAX_APPLICATIONS {
-                    return Err(UpdateError::LimitExceeded);
-                }
-                budget.records(1 + body.identity.arguments.len())?;
                 next.bodies.push(body.identity.clone());
             }
         }
         for module in &program.modules {
             for layout in &module.layouts {
-                budget.visit()?;
+                cancel.check()?;
                 let ty = layout.ty();
                 types.insert(ty.clone());
                 next.layouts.push(ty);
             }
             for view in &module.interfaces {
-                budget.visit()?;
+                cancel.check()?;
                 let ty = Ty::interface(view.interface.clone());
                 types.insert(ty.clone());
                 next.layouts.push(ty);
             }
             for table in module.vtables.iter().filter_map(|r| r.definition()) {
-                budget.visit()?;
-                budget.records(table.targets.len() + table.parents.len() + 1)?;
+                cancel.check()?;
                 let key = Dispatch::from(table);
                 next.dispatch.push((module.identity.clone(), key));
             }
             for item in &module.native_imports {
-                budget.visit()?;
-                budget.records(item.callbacks.len() + 1)?;
+                cancel.check()?;
                 let key = Import {
                     importer: module.identity.clone(),
                     instance: item.instance.clone(),
@@ -129,14 +121,13 @@ impl Demands {
         // All indexed obligations resolve into the directories above. A layout
         // demand may additionally name a structural type without a definition row.
         for d in &section.demands {
-            budget.visit()?;
+            cancel.check()?;
             if let Demand::Layout(ty) = d
                 && types.insert(ty.clone())
             {
                 next.layouts.push(ty.clone());
             }
         }
-        budget.records(next.layouts.len())?;
 
         Ok(Some(next))
     }

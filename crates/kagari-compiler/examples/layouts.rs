@@ -190,21 +190,24 @@ fn main() {
             function.identity.declaration.module()
         );
     }
-    let main = program
-        .functions
-        .iter()
-        .position(|function| function.identity.declaration.name() == Some("main"))
-        .unwrap();
+    let main = FunctionRef::new(
+        program
+            .functions
+            .iter()
+            .position(|function| function.identity.declaration.name() == Some("main"))
+            .unwrap(),
+    );
     let layout = verified
-        .instructions(FunctionRef::new(main))
+        .instructions(main)
         .unwrap()
         .iter()
         .find_map(|op| {
             if let Operands::Construct { layout, .. } = op.operands
                 && op.opcode == Opcode::MakeStruct
-                && bytecode.structures[layout as usize].name() == Some("Pair")
             {
-                Some(&bytecode.structures[layout as usize])
+                verified
+                    .struct_layout(main, layout)
+                    .filter(|definition| definition.name() == Some("Pair"))
             } else {
                 None
             }

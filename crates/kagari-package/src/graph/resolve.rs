@@ -11,7 +11,10 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use semver::Version;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub(super) fn resolve(
     input: &impl InputTree,
@@ -105,7 +108,7 @@ fn resolve_graph(
     let mut edge_count = 0usize;
     while let Some((selection, mut package)) = pending.pop_first() {
         cancel.check()?;
-        if packages.len() >= limits.max_packages.min(4096) {
+        if packages.len() >= limits.max_packages {
             return Err(PackageError::input(
                 selection.family.name(),
                 "package graph exceeds limit",
@@ -119,13 +122,13 @@ fn resolve_graph(
             None
         };
         for (alias, requirement) in &package.manifest.dependencies {
-            edge_count += 1;
-            if edge_count > limits.max_edges.min(16384) {
+            if edge_count == limits.max_edges {
                 return Err(PackageError::input(
                     &requirement.origin,
                     "dependency graph exceeds edge limit",
                 ));
             }
+            edge_count += 1;
             let Some(dependency) = resolver.dependency(importer.as_ref(), alias, requirement)?
             else {
                 continue;
@@ -149,8 +152,17 @@ fn resolve_graph(
         members,
     };
     graph.validate_cycles(cancel)?;
-    for root in graph.members.values() {
-        graph.closure(root, cancel)?;
+    // A closure can conflict only when two exact selections exist for a family.
+    let mut families = BTreeSet::new();
+    let mut competing = false;
+    for package in graph.packages.keys() {
+        cancel.check()?;
+        competing |= !families.insert(&package.family);
+    }
+    if competing {
+        for root in graph.members.values() {
+            graph.closure(root, cancel)?;
+        }
     }
     cancel.check()?;
     Ok(graph)

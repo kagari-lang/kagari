@@ -233,7 +233,7 @@ fn stripped_scalar_execution() {
                 assert_eq!(probe.count, 1);
                 assert_eq!(
                     probe.site,
-                    Some(PollSite::ForLoopBackEdge(edge.unwrap()).encode())
+                    PollSite::ForLoopBackEdge(edge.unwrap()).encode()
                 );
             }
         }
@@ -459,7 +459,7 @@ fn admitted_scalar_restarts() {
         assert_eq!(probe.calls.len(), 1);
         assert_eq!(
             (probe.count, probe.site),
-            (1, Some(PollSite::Instruction(pc).encode()))
+            (1, PollSite::Instruction(pc).encode())
         );
     }
 }

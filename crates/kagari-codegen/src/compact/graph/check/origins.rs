@@ -5,12 +5,12 @@ use crate::compact::graph::{
     Budget, Poll, check_cancel, inline::splice::relocate, origin, values::snapshot,
 };
 use kagari_base::cancellation::CancellationToken;
+use kagari_exec::abi::representation::ValueType;
 use kagari_exec::jit::{
     CallTarget, FieldShape, Home, JitBody, JitCapacity, JitSlot, Transfer,
     rename::{self, Rename},
     working::{InlineScope, WorkingSet},
 };
-use kagari_exec::{abi::representation::ValueType, decode_limits::MAX_INSTRUCTIONS};
 use std::{
     collections::{BTreeMap, HashSet},
     ptr,
@@ -239,7 +239,8 @@ pub(super) fn verify(
         }
     }
     for number in 0..=work.scopes.len() {
-        let base = number * MAX_INSTRUCTIONS;
+        let base =
+            WorkingSet::base(number).ok_or_else(|| invalid("invalid SSA scope key range"))?;
         let source = if number == 0 {
             source
         } else {

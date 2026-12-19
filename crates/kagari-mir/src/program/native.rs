@@ -1,9 +1,12 @@
 //! Link provider-qualified imports against carried declarations and witnesses.
 use crate::{
-    function::MirModule,
+    function::{MirFunction, MirModule},
     instruction::{CallTarget, Instruction},
 };
-use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity},
+};
 use kagari_exec::{
     abi::representation::ValueType,
     builtin_bridges::RuntimePrimitive,
@@ -17,9 +20,11 @@ use kagari_types::{
     ty::{TyKind, matching::matches_except_projections, substitution::TypeTransformError},
 };
 
-pub(super) fn validate(
+pub(super) fn validate<'a, I: Iterator<Item = &'a MirModule>>(
     caller: &MirModule,
-    closure: &[&MirModule],
+    owner: impl Fn(&ModuleIdentity) -> Option<&'a MirModule>,
+    visible_modules: impl Fn() -> I,
+    body: impl Fn(&ConcreteFunctionIdentity) -> Option<&'a MirFunction>,
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
     for function in &caller.functions {
@@ -93,10 +98,7 @@ pub(super) fn validate(
         if !FoundationNative::import_allowed(import, &caller.identity) {
             return Ok(false);
         }
-        let Some(owner) = closure
-            .iter()
-            .find(|owner| import.instance.declaration.module() == &owner.identity)
-        else {
+        let Some(owner) = owner(import.instance.declaration.module()) else {
             return Ok(false);
         };
         let Some(declaration) = owner
@@ -118,8 +120,7 @@ pub(super) fn validate(
     }
     for callable in caller.selected_callables() {
         if let CallableImplementation::Native(binding) = &callable.implementation
-            && !closure
-                .iter()
+            && !visible_modules()
                 .flat_map(|owner| &owner.native_targets)
                 .any(|target| {
                     target.instance == callable.instance
@@ -130,16 +131,7 @@ pub(super) fn validate(
             return Ok(false);
         }
         if callable.implementation == CallableImplementation::Script {
-            let Some(target) = closure
-                .iter()
-                .find(|owner| callable.instance.module() == &owner.identity)
-                .and_then(|owner| {
-                    owner
-                        .functions
-                        .iter()
-                        .find(|function| function.instance == callable.instance)
-                })
-            else {
+            let Some(target) = body(&callable.instance) else {
                 return Ok(false);
             };
             let marker_valid = match callable.origin {

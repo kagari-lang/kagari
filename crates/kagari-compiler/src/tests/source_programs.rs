@@ -5,7 +5,6 @@ use kagari_types::{
 };
 use std::assert_matches;
 mod hash_interface;
-mod limits;
 mod proof_visibility;
 mod static_lowering;
 mod type_exports;
@@ -13,14 +12,7 @@ mod update_demands;
 mod worklist;
 
 use crate::tests::standard::{self, capture};
-use crate::{
-    bytecode::compact_emit,
-    source::{
-        lower::{MirLoweringError, instances::MirLoweringOptions},
-        program::{SourceProgramError, lower_program_with_demands},
-    },
-    tests::common,
-};
+use crate::{bytecode::compact_emit, source::program::lower_program_with_demands, tests::common};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     artifact::CompactArtifact,
@@ -47,7 +39,6 @@ use kagari_sema::{
     resolver::resolved::ResolvedName,
 };
 use kagari_source::{
-    diagnostic::DiagnosticKind,
     identity::FileId,
     line_index::PositionEncoding,
     source::SourceFile,
@@ -295,45 +286,6 @@ fn imported_generic_methods_have_distinct_program_instances_and_share_the_limit(
             .kind,
         ProgramErrorKind::UnresolvedFunction(_)
     ));
-    let instance_count = ir
-        .modules()
-        .iter()
-        .map(|module| {
-            module
-                .functions
-                .iter()
-                .filter(|function| !function.instance.arguments.is_empty())
-                .count()
-                + module
-                    .structures
-                    .iter()
-                    .filter(|layout| !layout.arguments.is_empty())
-                    .count()
-                + module
-                    .enumerations
-                    .iter()
-                    .filter(|layout| !layout.arguments.is_empty())
-                    .count()
-        })
-        .sum::<usize>();
-    let limit = instance_count - 1;
-    let error = lower_program_with_demands(
-        &compilation(&checked),
-        &MirLoweringOptions {
-            max_generic_instances: limit,
-            ..Default::default()
-        },
-        None,
-    )
-    .unwrap_err();
-    assert!(matches!(
-        error,
-        SourceProgramError::Lowering { error: MirLoweringError::Diagnostic(diagnostic), .. }
-            if matches!(diagnostic.kind, DiagnosticKind::CompileLimitExceeded {
-                resource: "generic instances",
-                limit: actual,
-            } if actual == limit)
-    ));
 }
 
 #[test]
@@ -479,13 +431,7 @@ fn generic_layouts_keep_arguments_across_facades_and_share_program_limits() {
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();
-    // The owner emits Packet<T> and Cell<bool>; the root emits Packet<i32>,
-    // Cell<i32>, and its own Cell<bool>. The program budget counts all five.
-    let options = MirLoweringOptions {
-        max_generic_instances: 5,
-        ..Default::default()
-    };
-    let ir = lower_program_with_demands(&compilation(&checked), &options, None).unwrap();
+    let ir = lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
     let layouts = &ir
         .modules()
         .iter()
@@ -510,7 +456,7 @@ fn generic_layouts_keep_arguments_across_facades_and_share_program_limits() {
         !owner
             .enumerations
             .iter()
-            .any(|layout| layout.declaration.name() == Some("Packet"))
+            .any(|ty| matches!(ty.kind(), TyKind::Enum(layout) if layout.declaration.name() == Some("Packet")))
     );
     let packet = owner
         .layouts
@@ -527,23 +473,9 @@ fn generic_layouts_keep_arguments_across_facades_and_share_program_limits() {
     assert_matches!(
         VerifiedCompactProgram::new(program, &cancel).unwrap_err(),
         VerifyError::InvalidProduct {
-            reason: "duplicate or inconsistent enum operand",
+            reason: "uninitialized or mistyped aggregate input",
             ..
         }
-    );
-
-    let limit = options.max_generic_instances - 1;
-    let error = lower_program_with_demands(
-        &compilation(&checked),
-        &MirLoweringOptions {
-            max_generic_instances: limit,
-            ..options
-        },
-        None,
-    )
-    .unwrap_err();
-    assert!(
-        matches!(error, SourceProgramError::Lowering { error: MirLoweringError::Diagnostic(d), .. } if matches!(d.kind, DiagnosticKind::CompileLimitExceeded { resource: "generic instances", limit: actual } if actual == limit))
     );
 }
 

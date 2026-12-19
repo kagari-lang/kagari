@@ -10,7 +10,7 @@ use kagari_base::{
     identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_bytecode::{
-    program::CompactModule,
+    program::{CompactProgram, contract::Row},
     verify::layout::{EnumPlan, EnumStorage, ModuleLayout, StoredField, StructStorage, TailPlan},
     word::{AggregateMember, CompactOp, Opcode, Operands, read::PreparedInstruction},
 };
@@ -194,7 +194,7 @@ struct LayoutKey {
 
 #[derive(Debug, PartialEq, Eq)]
 enum LayoutContract {
-    Struct(Vec<StructFieldLayout>, Option<Arc<StructStorage>>),
+    Struct(Vec<StructFieldLayout>),
     Enum(EnumContract),
 }
 
@@ -210,43 +210,48 @@ pub(crate) struct EnumContract {
 pub(crate) struct AggregateContracts(HashMap<LayoutKey, LayoutContract>);
 
 impl AggregateContracts {
-    pub(super) fn module(
-        &mut self,
-        module: &CompactModule,
-        plans: ModuleLayout,
+    pub(super) fn link(
+        program: &CompactProgram,
+        definitions: &HashMap<Ty, Row>,
+        storage: &HashMap<Ty, EnumStorage>,
         cancel: &CancellationToken,
-    ) -> Result<ModuleAggregates, LinkError> {
-        let ModuleLayout { structures, enums } = plans;
-        for (layout, plan) in module.structures.iter().zip(&structures) {
+    ) -> Result<Self, LinkError> {
+        let mut records = HashMap::new();
+        for (ty, row) in definitions {
             poll(cancel)?;
-            self.insert(&layout.declaration, &layout.arguments, || {
-                LayoutContract::Struct(layout.fields.clone(), plan.storage.clone())
-            });
+            let definition = program
+                .layout_definition(*row)
+                .expect("verified layout definition");
+            let (declaration, arguments, contract) = if let Some(layout) = definition.structure() {
+                (
+                    &layout.declaration,
+                    &layout.arguments,
+                    LayoutContract::Struct(layout.fields.clone()),
+                )
+            } else if let Some(layout) = definition.enumeration() {
+                (
+                    &layout.declaration,
+                    &layout.arguments,
+                    LayoutContract::Enum(EnumContract {
+                        variants: layout.variants.clone(),
+                        storage: storage[ty],
+                    }),
+                )
+            } else {
+                continue;
+            };
+            records
+                .try_reserve(1)
+                .map_err(|_| LinkError::Allocation("aggregate contracts"))?;
+            records.insert(
+                LayoutKey {
+                    declaration: declaration.clone(),
+                    arguments: arguments.clone(),
+                },
+                contract,
+            );
         }
-        for (layout, plan) in module.enumerations.iter().zip(&enums) {
-            poll(cancel)?;
-            self.insert(&layout.declaration, &layout.arguments, || {
-                LayoutContract::Enum(EnumContract {
-                    variants: layout.variants.clone(),
-                    storage: plan.storage,
-                })
-            });
-        }
-        Ok(ModuleAggregates { structures, enums })
-    }
-
-    fn insert(
-        &mut self,
-        declaration: &DefinitionId,
-        arguments: &[Ty],
-        contract: impl FnOnce() -> LayoutContract,
-    ) -> &LayoutContract {
-        let key = LayoutKey {
-            declaration: declaration.clone(),
-            arguments: arguments.to_vec(),
-        };
-        // Independent compact verification already reconciles repeated layouts.
-        self.0.entry(key).or_insert_with(contract)
+        Ok(Self(records))
     }
 
     pub(crate) fn struct_fields(&self, application: &NominalTy) -> Option<&[StructFieldLayout]> {
@@ -257,7 +262,7 @@ impl AggregateContracts {
             declaration: application.declaration.clone(),
             arguments: application.arguments.clone(),
         })? {
-            LayoutContract::Struct(fields, _) => Some(fields),
+            LayoutContract::Struct(fields) => Some(fields),
             LayoutContract::Enum(_) => None,
         }
     }
@@ -442,8 +447,17 @@ impl AggregateContracts {
 
 /// Temporary plans indexed like the verified module, shared by all its sites.
 pub(super) struct ModuleAggregates {
-    structures: Vec<TailPlan>,
+    structures: Vec<Arc<TailPlan>>,
     enums: Vec<EnumPlan>,
+}
+
+impl From<ModuleLayout> for ModuleAggregates {
+    fn from(plan: ModuleLayout) -> Self {
+        Self {
+            structures: plan.structures,
+            enums: plan.enums,
+        }
+    }
 }
 
 impl ModuleAggregates {
