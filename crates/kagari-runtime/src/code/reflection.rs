@@ -138,7 +138,12 @@ impl StagedProgram {
         if !self.reload.facts.exports.exposes(ty) {
             return None;
         }
-        let fields = self.image.code.aggregates.struct_fields(application)?;
+        let fields = self
+            .image
+            .code
+            .descriptors
+            .aggregates
+            .struct_fields(application)?;
         Some(self.reflected_layout(ty.clone(), fields))
     }
 
@@ -148,7 +153,11 @@ impl StagedProgram {
             .iter()
             .filter_map(|field| {
                 // Hidden fields still occupy storage in the exact layout.
-                let storage = stored_field(&mut counts, &field.ty, &self.image.code.packed_enums);
+                let storage = stored_field(
+                    &mut counts,
+                    &field.ty,
+                    &self.image.code.descriptors.packed_enums,
+                );
                 (field.visibility == Visibility::Public).then(|| ReflectedField {
                     name: field.name.clone(),
                     ty: field.ty.clone(),
@@ -199,6 +208,7 @@ impl StagedProgram {
         let fields = self
             .image
             .code
+            .descriptors
             .aggregates
             .struct_fields(application)
             .ok_or(TypeMetadataError::MissingApplication)?;

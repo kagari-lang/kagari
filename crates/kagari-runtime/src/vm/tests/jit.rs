@@ -517,7 +517,7 @@ fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
     );
     let entry = staged.function_ref(&identity).unwrap();
     let body = staged.image.body_index(entry).unwrap();
-    assert!(staged.image.code.compiled.entry(body, u64::MAX).is_some());
+    assert!(staged.image.code.compiled().entry(body, u64::MAX).is_some());
     let abi_before = ABI_CALLS.with(Cell::get);
     let mut no_frames = Vm::dedicated(
         staged.image.clone(),

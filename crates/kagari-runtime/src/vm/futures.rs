@@ -142,7 +142,7 @@ impl Execution<'_> {
         target: BodyIndex,
     ) -> Result<(), Fault> {
         self.check_cancel()?;
-        let lease = self.frame_lease(frame).clone();
+        let lease = self.frame_lease(frame).select(target).clone();
         let body = lease.body(target).expect("linked Future body");
         let r = frame.ref_base as usize + bases[0] as usize;
         let s = frame.scalar_base as usize + bases[1] as usize;
@@ -234,7 +234,7 @@ impl Execution<'_> {
         let scalars = unsafe { self.heap.scalars(slot) }?;
         debug_assert_eq!([refs.len(), scalars.len()], future_input_counts(body));
         self.check_parkable(refs, false)?;
-        let retained = (!Arc::ptr_eq(&lease, &self.image.code)).then(|| lease.clone());
+        let retained = (lease.image_id() != self.image.image_id()).then(|| lease.clone());
         let handoff = match caller {
             Some(frame) => self.call_handoff(frame, [0, 0]),
             None => CallHandoff::entry(),
@@ -345,7 +345,7 @@ impl Execution<'_> {
         self.cancel.check().map_err(|_| Fault::Cancelled)?;
         self.heap.check_quarantine()?;
         let lease = pending
-            .lease()
+            .descriptors()
             .filter(|lease| {
                 lease.lineage_id() == self.image.code.lineage_id()
                     && lease.epoch() <= self.image.epoch()

@@ -23,9 +23,23 @@ pub(super) struct StaticCells {
     pub(super) fail_root_reserve: bool,
 }
 
-struct Recipe {
+#[derive(Clone)]
+pub(super) struct Recipe {
     lease: Arc<CodeLease>,
     body: BodyIndex,
+}
+
+impl Recipe {
+    pub(super) fn new(code: &Arc<CodeLease>, body: BodyIndex) -> Self {
+        Self {
+            lease: code.select(body).clone(),
+            body,
+        }
+    }
+
+    pub(super) fn epoch(&self) -> u64 {
+        self.lease.epoch()
+    }
 }
 
 enum Cell {
@@ -95,8 +109,9 @@ impl StaticCells {
         if self.len() == 0 {
             self.append(
                 0,
-                &image.code,
-                bindings.iter().map(|binding| binding.initializer),
+                bindings
+                    .iter()
+                    .map(|binding| Recipe::new(&image.code, binding.initializer)),
             );
         } else {
             assert_eq!(self.len(), bindings.len());
@@ -106,17 +121,11 @@ impl StaticCells {
     pub(super) fn append(
         &mut self,
         first: usize,
-        lease: &Arc<CodeLease>,
-        initializers: impl ExactSizeIterator<Item = BodyIndex>,
+        initializers: impl ExactSizeIterator<Item = Recipe>,
     ) {
         assert_eq!(self.len(), first, "subscriber's introduction history");
         assert!(initializers.len() <= self.cells.capacity() - first);
-        self.cells.extend(initializers.map(|body| {
-            Cell::Cold(Recipe {
-                lease: lease.clone(),
-                body,
-            })
-        }));
+        self.cells.extend(initializers.map(Cell::Cold));
     }
 
     pub(super) fn commit_roots(&self, heap: &mut GcHeap, count: usize) {

@@ -322,6 +322,43 @@ fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operand
 }
 
 #[test]
+fn retained_vm_call_keeps_only_the_exact_helper_and_reselects_self() {
+    let cancel = CancellationToken::default();
+    let staged = StagedProgram::link(checked_fixture(true), &cancel).unwrap();
+    let body = BodyIndex::new(CALLER as u32);
+    let caller = Arc::clone(staged.image.code.select(body));
+    let helper = Arc::downgrade(caller.select(BodyIndex::new(EXACT_HELPER as u32)));
+    let root = Arc::downgrade(&staged.image.code);
+    let shared = SharedProgram::new(staged);
+    let current = shared
+        .committed()
+        .prepare_verified_successor::<LinkError>(&cancel, |_| Ok(checked_fixture(false)))
+        .unwrap();
+    shared.publish(current).unwrap();
+    assert!(root.upgrade().is_none());
+    assert!(helper.upgrade().is_some());
+    let mut vm = Vm::dedicated(shared.snapshot(), RuntimeLimits::default());
+    let scoped_base = vm.heap.scoped_base();
+    vm.with_execution([0, 5], &cancel, |execution| {
+        execution
+            .enter_body(
+                body,
+                Some(caller),
+                None,
+                &[Argument::Scalar(MATCH_INPUT as u64)],
+            )
+            .unwrap();
+        // Only v1's helper followed by v2's select(0) can return true.
+        assert!(matches!(
+            execution.run_loop(&mut FaultOrigin::Instruction),
+            Ok(Value::Scalar(1))
+        ));
+    });
+    assert_vm_idle(&vm, scoped_base);
+    assert!(helper.upgrade().is_none());
+}
+
+#[test]
 fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admission() {
     let cancel = CancellationToken::default();
     // Three caller locals plus the helper's three slots, overlapping both

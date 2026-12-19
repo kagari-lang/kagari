@@ -90,6 +90,7 @@ mod frame;
 pub(super) mod hashing;
 mod host;
 pub(super) mod interfaces;
+mod lease;
 mod native;
 pub(super) mod numeric;
 pub(crate) mod reflection;
@@ -98,6 +99,7 @@ mod retained;
 mod slots;
 mod statics;
 pub(super) mod symbols;
+mod units;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -253,7 +255,7 @@ pub(super) struct NamedEntry {
 }
 
 /// Dense address in one exact epoch. Only that epoch's lease resolves it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct BodyIndex(u32);
 
 impl BodyIndex {
@@ -300,50 +302,48 @@ impl ClosureTarget {
     }
 }
 
+/// Layout provenance carried by actor values and pending DTO conversions.
+/// No executable owner is reachable from these records.
 #[derive(Debug)]
-pub(super) struct CodeLease {
+pub(super) struct Descriptors {
     image_id: u64,
     lineage_id: u64,
     epoch: u64,
-    bodies: Box<[PreparedFunc]>,
-    // A successful link must fill every inherited named slot; only staging has holes.
-    active_funcs: Box<[ActiveSlot]>,
     pub(super) aggregates: AggregateContracts,
     pub(super) packed_enums: PackedEnums,
     pub(super) dto_schemas: DtoSchemas,
     pub(super) collections: CollectionBindings,
-    pub(super) compiled: CompiledCode,
+}
+
+/// A running frame borrows a dispatch root. Escaping VM selections own
+/// only the exact unit reachable from that frame's lexical edge.
+#[derive(Debug)]
+pub(super) struct CodeLease {
+    pub(super) descriptors: Arc<Descriptors>,
+    storage: Storage,
+}
+
+#[derive(Debug)]
+enum Storage {
+    Root(Box<Dispatch>),
+    Unit(units::Unit),
+}
+
+#[derive(Debug)]
+struct Dispatch {
+    bodies: BodyTable,
+    active_funcs: Box<[ActiveSlot]>,
+    compiled: CompiledCode,
     closure_tags: Option<ClosureTags>,
     templates: Vec<Template>,
 }
 
-impl CodeLease {
-    pub(super) fn image_id(&self) -> u64 {
-        self.image_id
-    }
-
-    pub(super) fn lineage_id(&self) -> u64 {
-        self.lineage_id
-    }
-
-    pub(super) fn epoch(&self) -> u64 {
-        self.epoch
-    }
-
-    /// The physical contract expected by a direct call in this exact lease.
-    pub(super) fn function(&self, slot: FunctionRef) -> Option<&PreparedFunc> {
-        self.body(self.active_funcs.get(slot.index())?.body)
-    }
-
-    /// Resolve this lease's adopted slot. All ingress shares one body.
-    pub(super) fn direct_target(&self, slot: FunctionRef) -> Option<(BodyIndex, &PreparedFunc)> {
-        let index = self.active_funcs.get(slot.index())?.body;
-        Some((index, self.body(index)?))
-    }
-
-    pub(super) fn body(&self, index: BodyIndex) -> Option<&PreparedFunc> {
-        self.bodies.get(index.0 as usize)
-    }
+#[derive(Debug)]
+enum BodyTable {
+    Vm(Box<[Arc<CodeLease>]>),
+    // Native projection still resolves original call boundaries and trap
+    // PCs by image-wide ordinal until backend dependency migration (H5).
+    Native(Box<[PreparedFunc]>),
 }
 
 #[derive(Debug)]
@@ -393,7 +393,7 @@ impl ProgramImage {
     }
 
     pub(super) fn body_index(&self, slot: FunctionRef) -> Option<BodyIndex> {
-        Some(self.code.active_funcs.get(slot.index())?.body)
+        Some(self.code.dispatch().active_funcs.get(slot.index())?.body)
     }
 
     pub(super) fn function(&self, slot: FunctionRef) -> Option<&PreparedFunc> {
@@ -438,7 +438,7 @@ impl ProgramImage {
 
     #[cfg(test)]
     pub(super) fn named_slot_count(&self) -> usize {
-        self.code.active_funcs.len()
+        self.code.dispatch().active_funcs.len()
     }
 
     pub(super) fn entry(&self) -> Option<FunctionRef> {
@@ -546,7 +546,7 @@ impl StagedProgram {
         build: impl FnOnce(&Demands) -> Result<VerifiedCompactProgram, E>,
     ) -> Result<Self, E> {
         poll(cancel)?;
-        let code = match &self.image.code.compiled {
+        let code = match self.image.code.compiled() {
             CompiledCode::Aot(Some(mount)) if mount.updates == UpdateMode::Static => {
                 return Err(LinkError::StaticAotUpdate.into());
             }
@@ -613,7 +613,7 @@ impl StagedProgram {
             static_evidence.check_reload(&base.reload.static_evidence, cancel)?;
             facts.check(
                 &base.reload.facts,
-                &base.image.code.aggregates,
+                &base.image.code.descriptors.aggregates,
                 &product,
                 cancel,
             )?;
@@ -666,7 +666,7 @@ impl StagedProgram {
             .unwrap_or_default();
         let mut modules = link_modules(&program, layouts, &mut literals, &host, cancel)?;
         if let Some(base) = previous {
-            aggregates.check_reload(&base.image.code.aggregates, cancel)?;
+            aggregates.check_reload(&base.image.code.descriptors.aggregates, cancel)?;
         }
         let mut natives = AdmittedNatives::link(
             &program,
@@ -699,7 +699,18 @@ impl StagedProgram {
             epoch,
             documents,
         });
-        let mut bodies = Vec::with_capacity(program.functions.len());
+        let count = program.functions.len();
+        let mut edges = Vec::new();
+        if matches!(&code, CodePreparation::Jit(config) if !config.enabled()) {
+            edges
+                .try_reserve_exact(count)
+                .map_err(|_| LinkError::Allocation("lexical edges"))?;
+            edges.resize_with(count, Vec::new);
+        }
+        let mut bodies = Vec::new();
+        bodies
+            .try_reserve_exact(count)
+            .map_err(|_| LinkError::Allocation("prepared bodies"))?;
         for (i, ((body, owner), parks)) in program
             .functions
             .into_iter()
@@ -731,6 +742,7 @@ impl StagedProgram {
                     overflow,
                     symbols: &symbols,
                     slots: &slots,
+                    children: edges.get_mut(i),
                     named: &mut named,
                     statics: &static_slots,
                     module: &program.modules[owner],
@@ -782,24 +794,38 @@ impl StagedProgram {
             &interfaces,
             cancel,
         )?;
+        let descriptors = Arc::new(Descriptors {
+            image_id,
+            lineage_id,
+            epoch,
+            aggregates,
+            packed_enums,
+            dto_schemas,
+            collections,
+        });
+        let bodies = match compiled {
+            CompiledCode::Bytecode => BodyTable::Vm(units::link(
+                bodies,
+                edges,
+                Arc::clone(&descriptors),
+                cancel,
+            )?),
+            _ => BodyTable::Native(bodies.into_boxed_slice()),
+        };
         Ok(Self {
             base_image_id: previous.map(|base| base.image.image_id()),
             static_prefix: previous.map_or(0, |base| base.image.static_bindings().len()),
             image: Arc::new(ProgramImage {
                 overflow,
                 code: Arc::new(CodeLease {
-                    image_id,
-                    lineage_id,
-                    epoch,
-                    bodies: bodies.into_boxed_slice(),
-                    active_funcs,
-                    aggregates,
-                    packed_enums,
-                    dto_schemas,
-                    collections,
-                    compiled,
-                    closure_tags,
-                    templates,
+                    descriptors,
+                    storage: Storage::Root(Box::new(Dispatch {
+                        bodies,
+                        active_funcs,
+                        compiled,
+                        closure_tags,
+                        templates,
+                    })),
                 }),
                 retained,
                 literals,
@@ -869,6 +895,7 @@ struct BodyFacts<'a> {
 }
 
 struct BodyLink<'a, 'module> {
+    children: Option<&'a mut Vec<BodyIndex>>,
     overflow: OverflowPolicy,
     symbols: &'a Arc<ImageSymbols>,
     slots: &'a SlotPlan,
@@ -954,7 +981,7 @@ impl PreparedFunc {
     fn link(
         mut body: CompactFunction,
         mut facts: BodyFacts<'_>,
-        link: BodyLink<'_, '_>,
+        mut link: BodyLink<'_, '_>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let wire = facts.wire;
@@ -993,6 +1020,9 @@ impl PreparedFunc {
             // static accesses whose optional Wide precedes the primary.
             let last = &mut body.words[instruction.next_pc - 1];
             match instruction.operands {
+                Operands::CallDirect { target, .. } if instruction.opcode == Opcode::CallHelper => {
+                    link.child(BodyIndex::new(target))?;
+                }
                 Operands::CallDirect { target, .. } if instruction.opcode == Opcode::CallDirect => {
                     let target = link.slots.wire_to_stable[target as usize]
                         .expect("verified named direct target");
@@ -1010,18 +1040,16 @@ impl PreparedFunc {
                 }
 
                 Operands::MakeFuture { target, .. } => {
-                    // This opcode always names an exact body. Dense body order
-                    // currently matches wire order; no named-slot lookup applies.
-                    let target = BodyIndex::new(target);
-                    *last = Extension(*last)
-                        .replace_function_target(target.0)
-                        .ok_or(LinkError::FunctionSlotLimit)?;
+                    link.child(BodyIndex::new(target))?;
                 }
                 Operands::MakeClosure { target, .. } => {
                     let wire = FunctionRef::new(target as usize);
                     let target = link.slots.target(wire);
-                    if matches!(target, ClosureTarget::Named(_)) {
-                        link.named.insert(wire);
+                    match target {
+                        ClosureTarget::Named(_) => {
+                            link.named.insert(wire);
+                        }
+                        ClosureTarget::Exact(child) => link.child(child)?,
                     }
                     *last = Extension(*last)
                         .replace_function_target(

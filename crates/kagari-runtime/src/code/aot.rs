@@ -63,7 +63,7 @@ impl StagedProgram {
                 .entry()
                 .and_then(|slot| image.body_index(slot))
                 .filter(|index| image.code.body(*index).is_some_and(|body| !body.is_async))
-                .and_then(|index| image.code.compiled.entry(index, u64::MAX))
+                .and_then(|index| image.code.compiled().entry(index, u64::MAX))
                 .is_none()
         {
             return Err(AotAdmissionError::WrongEntry);

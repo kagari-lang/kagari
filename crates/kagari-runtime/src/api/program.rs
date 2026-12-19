@@ -146,12 +146,12 @@ impl Program {
 
     /// Size in bytes of compiled body text for this image, excluding allocation overhead.
     pub fn native_code_bytes(&self) -> usize {
-        self.linked.image.code.compiled.code_bytes()
+        self.linked.image.code.compiled().code_bytes()
     }
 
     /// Inspect this image's optional background compilation results.
     pub fn tiered_stats(&self) -> Option<TieredStats> {
-        self.linked.image.code.compiled.stats()
+        self.linked.image.code.compiled().stats()
     }
 
     /// Open the lineage for publication. Existing dedicated actors stay on their image.
@@ -261,7 +261,7 @@ impl SharedProgram {
 
     /// Inspect the current publication, independent of actor adoption.
     pub fn tiered_stats(&self) -> Option<TieredStats> {
-        self.publication.committed().image.code.compiled.stats()
+        self.publication.committed().image.code.compiled().stats()
     }
 
     /// Create an isolated actor that adopts this lineage's publications at execution boundaries.

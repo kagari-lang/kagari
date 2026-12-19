@@ -1,6 +1,6 @@
 # Incremental hot reload for a live installation
 
-**Active after P2b-S. H0 complete locally, H1 next.** No patch reader,
+**Active after P2b-S. H0–H1 complete locally, H2 next.** No patch reader,
 public API or wire change has shipped under this plan. The
 [activation contract](spec/module-activation.md) and
 [Runtime walkthrough](architecture/runtime/reload.md) describe today's
@@ -879,6 +879,69 @@ structure, formatting, workspace Clippy, example Clippy with
 `jit-entry-counts` and diff checks passed. H1 must distinguish shared
 children from their callers. Connecting every caller of one helper into
 an undirected unit would allow a single closure to retain unrelated code.
+
+### H1 ownership and validation
+
+For complete VM inputs, [dispatch](../crates/kagari-runtime/src/code/lease.rs)
+owns the indexed directory and immutable slot bindings. An escaping frame,
+queued entry, static introduction, generated closure or Future selects its
+unit before losing the root. The defining unit qualifies the wire index.
+Ordinary calls still consult the adopted root. DTO conversion and pending
+owned replies borrow or hold only the shared descriptors. A generated
+target is already a verified local body number. Remove the redundant
+MakeFuture rewrite and collect exact edges during the existing link pass.
+
+If callers A and B share helper C, retaining A keeps C, never B. A cycle
+inside C shares one allocation group. Use the directed component graph
+as in [rustc 1.90 SCC](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_data_structures/src/graph/scc/mod.rs).
+Here its edges own executable data. [Unit destruction](../crates/kagari-runtime/src/code/units.rs)
+detaches outgoing references using [Arc::into_inner](https://doc.rust-lang.org/std/sync/struct.Arc.html#method.into_inner)
+and reuses the rows as a stack. This avoids reference cycles and recursive
+drop on externally supplied chains. Traversal scratch ends at link.
+Native preparation skips this temporary VM edge table.
+
+Old and active roots may now have different pointers for the same
+generation. Use selected image identity for that distinction. VM object
+allocation takes its epoch from execution. H3 separates that selection
+from shared definitions across revisions and replaces static deliveries
+with the immutable prefix. H5 moves native callers, fast constructors,
+batches and tags off whole images. H6 must check retained module constants
+and the inherited literal pool against actual escaped literal lifetimes.
+Raw heap references still need backing storage.
+
+Independent review prompted a retained VM execution test in which the
+new ordinary entry occupies the old helper's index. Only an old helper
+and a current self-call produce true. The 4096-edge shared cycle and
+chain test checks nonrecursive release. Runtime tests cover ownership
+after skipped publication, object metadata, reflection, closure GC,
+static failure and retry, cold and parked Futures, cancellation, DTOs,
+native calls and publication. The first focused run had one stale source
+span in the join failure case after the index cast in 55ff83efe. Match
+the exact fixture expression including `as u64`. Both join cases passed
+on rerun.
+
+On the H0 machine, profile and inputs, repeat the allocator history
+sample (100k, VM, three complete publications, static Ready). Live
+requested bytes with neither owner were 213,810,723 and with both
+213,827,638. Resumption left 213,825,376. Dropping the actor left
+213,810,683 and dropping the program left 11,861,508. The incremental
+retention fell from 76,032,102 to 16,915 bytes. The steady directory
+cost rose by 6,401,336 bytes. This is a VM result only.
+
+Three uninstrumented fresh VM launches on the same warm flat KAPP
+had median launch 625.72 ms, verify 337.00 ms and link 261.02 ms,
+slower than H0. Peak rose to about 312 MiB. A complete link still
+builds the contiguous array for existing plan consumers and moves
+each body into a separately allocated unit afterwards. It also
+allocates one empty edge vector per leaf. Eliminate that overlap as
+H3 moves consumers onto shared pages. H7 must remeasure and separate
+the variable verification time from preparation.
+
+The tiered late-image and retained-loop integration cases passed with
+`jit-entry-counts`. Structural review covered the new code children,
+private execution accessors, imports and test scopes. Structure, workspace
+format and Clippy, links and diff passed. Full tests and exhaustive matrices
+remain for CI.
 
 ### Migration boundaries
 

@@ -35,9 +35,9 @@ impl Execution<'_> {
             ClosureTarget::Exact(index) => {
                 // The active image already outlives the allocation poll.
                 let lease = if frame.image == 0 {
-                    &self.image.code
+                    self.image.code.select(index)
                 } else {
-                    retained = Arc::clone(self.frame_lease(frame));
+                    retained = Arc::clone(self.frame_lease(frame).select(index));
                     &retained
                 };
                 let body = lease.body(index).ok_or(Fault::InvalidCallable)?;

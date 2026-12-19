@@ -470,14 +470,15 @@ impl Vm {
         &mut self,
         cancel: &CancellationToken,
     ) -> Result<(TaskHandle, Ty), ExecutionError> {
-        if self.active.code.compiled.requires_aot_entry() {
+        if self.active.code.compiled().requires_aot_entry() {
             cancel.check().map_err(|_| Fault::Cancelled)?;
             return Err(Fault::RequiredAotSchedulerEntry.into());
         }
         let function = self.select_entry(cancel)?;
+        let index = self.active.body_index(function).expect("linked entry slot");
         let entry = QueuedEntry {
-            lease: self.active.code.clone(),
-            body: self.active.body_index(function).expect("linked entry slot"),
+            lease: self.active.code.select(index).clone(),
+            body: index,
         };
         let body = entry.lease.body(entry.body).expect("linked entry body");
         let ty = body.signature.result.clone();
@@ -638,7 +639,7 @@ impl Vm {
         self.adopt()?;
         // Observation disables native execution for the whole drive, including
         // branches without a DebugDispatch and synchronous provider reentry.
-        let allow_jit = observer.is_none() && self.active.code.compiled.is_jit();
+        let allow_jit = observer.is_none() && self.active.code.compiled().is_jit();
         loop {
             if watch.is_some_and(Watch::expired) {
                 return Err(Fault::Cancelled);
@@ -819,7 +820,7 @@ impl Task {
     fn resume(&self, execution: &mut Execution<'_>, phase: &Phase) -> Result<(), Fault> {
         match phase {
             Phase::Entry(entry) => {
-                let retained = (!Arc::ptr_eq(&execution.image.code, &entry.lease))
+                let retained = (execution.image.image_id() != entry.lease.image_id())
                     .then(|| entry.lease.clone());
                 execution.enter_body(entry.body, retained, None, &[])
             }
@@ -996,7 +997,7 @@ impl ColdFuture {
         Ok((
             body.frame_extent(false),
             1,
-            usize::from(!Arc::ptr_eq(current, &lease)),
+            usize::from(current.image_id() != lease.image_id()),
         ))
     }
 }
@@ -1013,7 +1014,7 @@ impl Phase {
                 Ok((
                     body.frame_extent(false),
                     1,
-                    usize::from(!Arc::ptr_eq(current, &entry.lease)),
+                    usize::from(current.image_id() != entry.lease.image_id()),
                 ))
             }
             Self::Cold(future) => future.requirements(heap, current),

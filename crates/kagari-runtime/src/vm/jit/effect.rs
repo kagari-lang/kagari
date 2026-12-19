@@ -100,7 +100,7 @@ impl Execution<'_> {
                         let object = self.construct_tail(
                             frame,
                             bases,
-                            TailAllocation::Struct(body.epoch()),
+                            TailAllocation::Struct(lease.epoch()),
                             storage.counts,
                         )?;
                         self.publish_tail(frame, instruction.c(), object);

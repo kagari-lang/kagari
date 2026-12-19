@@ -641,7 +641,7 @@ fn join_closes_parked_siblings_before_terminal_publication(#[case] cancel_parent
             .span;
         assert_eq!(
             &ASYNC[span.start as usize..span.end as usize],
-            "values[index]"
+            "values[index as u64]"
         );
     }
     assert!(!complete_left.complete(Value::Scalar(3)).unwrap());
@@ -717,7 +717,7 @@ fn insufficient_resume_capacity_cannot_publish_the_await_result_or_replay_effect
 }
 
 #[test]
-fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease() {
+fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
     let cancel = CancellationToken::default();
     let product = compile(RELOAD_URI, RELOAD, OptLevel::None, &cancel);
     let fingerprint = product
@@ -730,13 +730,15 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
         .find(|document| document.uri.ends_with(RELOAD_URI))
         .unwrap()
         .fingerprint;
-    let expected_resume = product
-        .function(resume_of(&product, "delayed"))
-        .unwrap()
-        .identity
-        .clone();
+    let resume = resume_of(&product, "delayed");
+    let expected_resume = product.function(resume).unwrap().identity.clone();
     let (initial, [delayed, helper]) = link(product, ["delayed", "helper"], &cancel);
-    let old_lease = Arc::downgrade(&initial.image.code);
+    let resume_body = BodyIndex::new(u32::try_from(resume.index()).unwrap());
+    let old_lease = Arc::downgrade(initial.image.code.select(resume_body));
+    let helper_slot = initial.image.resolve_named(&helper).unwrap();
+    let helper_body = initial.image.body_index(helper_slot).unwrap();
+    let old_helper = Arc::downgrade(initial.image.code.select(helper_body));
+    let dispatch = Arc::downgrade(&initial.image.code);
     let old_view = Arc::downgrade(&initial.image);
     let old_id = initial.image.image_id();
     let first_epoch = initial.image.epoch();
@@ -765,7 +767,9 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
     assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     assert!(parked_task.outcome().is_none());
 
-    for (offset, (helper_delta, resume_delta)) in [(20, 200), (30, 300)].into_iter().enumerate() {
+    for (offset, (helper_delta, resume_delta)) in
+        [(20, 200), (25, 250), (30, 300)].into_iter().enumerate()
+    {
         let replacement = RELOAD
             .replace("value + 10", &format!("value + {helper_delta}"))
             .replace(
@@ -785,13 +789,15 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
         shared.publish(next).unwrap();
         assert_eq!(shared.snapshot().epoch(), first_epoch + offset as u64 + 1);
     }
-    // Adoption skips v2, without resuming the waiting task or claiming the cold one.
+    // Adoption skips two publications without resuming or claiming either Future.
     assert!(matches!(
         vm.run_named(&helper, &[Argument::Scalar(5)], &cancel)
             .unwrap(),
         Value::Scalar(35)
     ));
     assert!(old_view.upgrade().is_none());
+    assert!(dispatch.upgrade().is_none());
+    assert!(old_helper.upgrade().is_none());
     assert!(old_lease.upgrade().is_some());
 
     {
@@ -815,7 +821,7 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
         assert!(live(mask.ref_mask(), slot("ticket")));
     }
 
-    // Reads of the v1 homes after v3 adoption materialize watch
+    // Reads of the v1 homes after v4 adoption materialize watch
     // values. The Ticket itself must be the original object.
     let stamp = vm.watch_parked(&parked_task, 0, "stamp").unwrap();
     let ticket = vm.watch_parked(&parked_task, 0, "ticket").unwrap();
@@ -869,7 +875,7 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
     drop((stamp, ticket));
     assert!(resume_parked.complete(Value::Scalar(5)).unwrap());
     assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
-    assert_scalar_outcome(&parked_task, 135); // v3 helper (+30), v1 resume (+100).
+    assert_scalar_outcome(&parked_task, 135); // v4 helper (+30), v1 resume (+100).
     assert!(
         old_lease.upgrade().is_some(),
         "the never-admitted cold Future still owns v1"
@@ -902,7 +908,7 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
     assert_eq!(creation.callable.as_ref(), &expected_resume);
     let outcome = cold_task.outcome().expect("detached terminal outcome");
     let Err(error) = outcome.as_ref() else {
-        panic!("only v3's helper result overflows in the v1 checked body")
+        panic!("only v4's helper result overflows in the v1 checked body")
     };
     assert!(matches!(error.fault, Fault::Overflow));
     let location = error.location.as_ref().unwrap();

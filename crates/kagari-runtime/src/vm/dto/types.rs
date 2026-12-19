@@ -11,7 +11,7 @@ use kagari_types::{
 
 use crate::{
     api::value::NativeRoot,
-    code::{CodeLease, aggregate::FieldTag},
+    code::{Descriptors, aggregate::FieldTag},
     heap::{GcError, storage::native::NativePayload},
     native::{
         binding::{NativeFault, ReferenceType},
@@ -94,7 +94,7 @@ pub(crate) trait Decode<Route = ()>: Resolve<Route> {
 
 pub(crate) struct Conversion<'scope, 'vm> {
     pub(super) execution: &'scope mut Execution<'vm>,
-    pub(super) lease: Arc<CodeLease>,
+    pub(super) descriptors: Arc<Descriptors>,
     limits: ConversionLimits,
     nodes: usize,
     string_bytes: usize,
@@ -105,18 +105,18 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         execution: &'scope mut Execution<'vm>,
         limits: ConversionLimits,
     ) -> Self {
-        let lease = Arc::clone(execution.native_lease());
-        Self::with_lease(execution, limits, lease)
+        let descriptors = Arc::clone(&execution.native_lease().descriptors);
+        Self::with_descriptors(execution, limits, descriptors)
     }
 
-    fn with_lease(
+    fn with_descriptors(
         execution: &'scope mut Execution<'vm>,
         limits: ConversionLimits,
-        lease: Arc<CodeLease>,
+        descriptors: Arc<Descriptors>,
     ) -> Self {
         Self {
             execution,
-            lease,
+            descriptors,
             limits,
             nodes: 0,
             string_bytes: 0,
@@ -176,14 +176,14 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
             Ty::tuple(fields.to_vec()),
             FieldTag::Tuple,
             fields.into_iter(),
-            &self.lease.packed_enums,
+            &self.descriptors.packed_enums,
             self.execution.cancel,
         )
     }
 
     fn enum_layout(&self, ty: Ty, ordinal: u16) -> Result<DtoLayout, Fault> {
         let variants = self
-            .lease
+            .descriptors
             .aggregates
             .variants(&ty)
             .map_err(|_| Fault::InvalidAggregateLayout)?;
@@ -194,7 +194,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
             ty,
             FieldTag::Enum(ordinal),
             variant.payload.iter().cloned(),
-            &self.lease.packed_enums,
+            &self.descriptors.packed_enums,
             self.execution.cancel,
         )
     }
@@ -204,14 +204,14 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
             return Err(Fault::InvalidAggregateLayout);
         }
         let slot = self.execution.heap.root_slot(root.root())?;
-        let direct = enum_storage(&self.lease, ty)?.direct_tag();
+        let direct = enum_storage(&self.descriptors, ty)?.direct_tag();
         // SAFETY: the exact enum root resolves in this actor and remains owned.
         unsafe { enum_tag(self.execution.heap, slot, direct) }
     }
 
     pub(super) fn option_tags(&self, ty: &Ty) -> Result<(u16, u16), Fault> {
         let (layout, _) = self
-            .lease
+            .descriptors
             .aggregates
             .native_option(ty)
             .map_err(|_| Fault::InvalidAggregateLayout)?;
@@ -224,7 +224,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         values: &[DtoValue],
     ) -> Result<DtoValue, Fault> {
         self.execution
-            .dto_construct_in(&self.lease, layout, values)
+            .dto_construct_in(&self.descriptors, layout, values)
             .map(DtoValue::from_root)
     }
 
@@ -236,7 +236,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         let DtoValue::Ref(root, parent) = value else {
             return Err(Fault::InvalidAggregateLayout);
         };
-        let storage = layout.storage(&self.lease)?;
+        let storage = layout.storage(&self.descriptors)?;
         // A transparent enum aliases its payload. Check ancestry only when
         // visiting that child, after applying the logical enum's DTO limits.
         if storage.direct_tag().is_none() {
@@ -280,9 +280,9 @@ impl Execution<'_> {
     pub(in crate::vm) fn encode_pending<T: Write>(
         &mut self,
         value: T,
-        lease: Arc<CodeLease>,
+        descriptors: Arc<Descriptors>,
     ) -> Result<TypedRoot, Fault> {
-        let mut scope = Conversion::with_lease(self, self.conversion_limits, lease);
+        let mut scope = Conversion::with_descriptors(self, self.conversion_limits, descriptors);
         reference(value.write(&mut scope, 0)?)
     }
 
@@ -774,7 +774,7 @@ fn result_layout(scope: &Conversion<'_, '_>, ty: Ty, tag: u16) -> Result<DtoLayo
         return Err(Fault::InvalidAggregateLayout);
     };
     let variants = scope
-        .lease
+        .descriptors
         .aggregates
         .variants(&ty)
         .map_err(|_| Fault::InvalidAggregateLayout)?;

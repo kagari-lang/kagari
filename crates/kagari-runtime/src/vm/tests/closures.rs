@@ -9,26 +9,19 @@ use kagari_exec::{
     updates::UpdateError,
 };
 
-use crate::code::{LinkError, NamedEntry};
+use crate::code::{BodyIndex, LinkError, NamedEntry};
 
 use super::{
     Argument, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcHeap, Opcode,
     Operands, RuntimeLimits, Scratch, SharedProgram, StagedProgram, TypedRoot, Value,
-    VerifiedCompactProgram, Vm, assert_idle, compile_as, compile_draft,
+    VerifiedCompactProgram, Vm, assert_idle, compile_as, compile_draft, function,
 };
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-closures.kgr");
 const URI: &str = "compact-kernel-closures.kgr";
 
 fn identity(program: &VerifiedCompactProgram, name: &str) -> ConcreteFunctionIdentity {
-    program
-        .program()
-        .functions
-        .iter()
-        .find(|body| body.identity.declaration.name() == Some(name))
-        .unwrap()
-        .identity
-        .clone()
+    function(program, name).1
 }
 
 fn rooted(value: Value) -> TypedRoot {
@@ -48,31 +41,38 @@ fn invoke(vm: &mut Vm, entry: &NamedEntry, callable: &TypedRoot, delta: u64, exp
 fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_current_slots() {
     let cancel = CancellationToken::default();
     let program = compile_as(URI, SOURCE);
-    let functions = ["make", "make_named", "invoke", "helper"].map(|name| identity(&program, name));
-    let maker = program
-        .program()
-        .functions
-        .iter()
-        .position(|body| body.identity == functions[0])
-        .unwrap();
-    let generated = program
-        .instructions(FunctionRef::new(maker))
+    let [(maker, make_id), (named_maker, named_id)] =
+        ["make", "make_named"].map(|name| function(&program, name));
+    let [target, named_target] = [maker, named_maker].map(|maker| {
+        program
+            .instructions(maker)
+            .unwrap()
+            .iter()
+            .find_map(|op| match op.operands {
+                Operands::MakeClosure { target, .. } => Some(BodyIndex::new(target)),
+                _ => None,
+            })
+            .unwrap()
+    });
+    let retained = program
+        .function(FunctionRef::new(target.index() as usize))
         .unwrap()
-        .iter()
-        .find_map(|op| {
-            if let Operands::MakeClosure { target, .. } = op.operands {
-                Some(FunctionRef::new(target as usize))
-            } else {
-                None
-            }
-        })
-        .unwrap();
-    let retained = program.function(generated).unwrap().identity.clone();
+        .identity
+        .clone();
+    let invoke_id = identity(&program, "invoke");
+    let helper = identity(&program, "helper");
     let before = StagedProgram::link(program, &cancel).unwrap();
+    let old = Arc::downgrade(before.image.code.select(target));
+    let old_named = Arc::downgrade(before.image.code.select(named_target));
+    let helper_body = before
+        .image
+        .body_index(before.function_ref(&helper).unwrap())
+        .unwrap();
+    let old_helper = Arc::downgrade(before.image.code.select(helper_body));
     assert_eq!(before.function_ref(&retained), None);
     let named_slots = before.image.named_slot_count();
-    let helper = functions[3].declaration.clone();
-    let [make, make_named, call, _] = functions.map(|id| before.bind_named(&id).unwrap());
+    let [make, make_named, call] =
+        [make_id, named_id, invoke_id].map(|id| before.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(before.clone()));
     let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     let generated = rooted(
@@ -95,7 +95,7 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
     );
     assert!(
         matches!(shared.prepare(&cancel, |_| Ok(compile_draft(URI, &without_helper, &cancel))),
-        Err(LinkError::RetainedDemand(UpdateError::MissingTarget(id))) if id.declaration == helper)
+        Err(LinkError::RetainedDemand(UpdateError::MissingTarget(id))) if id.declaration == helper.declaration)
     );
     let replacement = prefix + &without_helper;
     let current = shared
@@ -103,7 +103,7 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
         .unwrap();
     assert_eq!(current.function_ref(&retained), None);
     assert_eq!(current.image.named_slot_count(), named_slots);
-    let old = Arc::downgrade(&before.image.code);
+    let dispatch = Arc::downgrade(&before.image.code);
     let view = Arc::downgrade(&before.image);
     let reload = before.reload_watch();
     shared.publish(current).unwrap();
@@ -112,19 +112,19 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
     invoke(&mut vm, &call, &generated, 5, 40); // 17 (old cell) + 20 (current helper) + 3 (old bias)
     invoke(&mut vm, &call, &named, 4, 204);
     assert!(old.upgrade().is_some());
+    assert!(old_helper.upgrade().is_none());
+    assert!(
+        old_named.upgrade().is_none(),
+        "a named value retains only its slot"
+    );
+    assert!(dispatch.upgrade().is_none());
     assert!(view.upgrade().is_none());
     assert!(reload.upgrade().is_none());
-    drop(generated);
-    // SAFETY: the VM is idle and the named callable is externally rooted.
-    unsafe { vm.heap.collect(&[]) }.unwrap();
-    assert!(
-        old.upgrade().is_none(),
-        "the named value must not keep the old image alive"
-    );
     // Reintroducing and removing the same creation site must not leave
     // holes or consume additional lineage dispatch indices.
+    let final_source = replacement.replacen("value + 20", "value + 30", 1);
     let mut retired = Vec::new();
-    for source in [SOURCE, &replacement, SOURCE, &replacement] {
+    for source in [SOURCE, &replacement, SOURCE, &final_source] {
         retired.push(Arc::downgrade(&shared.snapshot().code));
         let next = shared
             .prepare(&cancel, |_| Ok(compile_draft(URI, source, &cancel)))
@@ -137,6 +137,15 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
     assert!(retired[1..].iter().all(|lease| lease.upgrade().is_none()));
     invoke(&mut vm, &call, &named, 5, 205);
     assert!(retired[0].upgrade().is_none());
+    invoke(&mut vm, &call, &generated, 1, 51); // 18 + 30 + 3
+    assert!(old.upgrade().is_some());
+    drop(generated);
+    // SAFETY: the VM is idle and the named callable is externally rooted.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
+    assert!(
+        old.upgrade().is_none(),
+        "the named value must not keep the old generated unit alive"
+    );
 }
 
 #[test]

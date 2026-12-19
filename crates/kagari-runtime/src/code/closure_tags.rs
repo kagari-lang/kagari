@@ -25,7 +25,7 @@ impl ClosureTags {
         bodies: &mut [PreparedFunc],
         cancel: &CancellationToken,
     ) -> Result<Option<Self>, LinkError> {
-        let base = previous.and_then(|base| base.image.code.closure_tags.as_ref());
+        let base = previous.and_then(|base| base.image.code.dispatch().closure_tags.as_ref());
         if base.is_none() && projected.is_empty() {
             return Ok(None);
         }

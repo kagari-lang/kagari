@@ -278,7 +278,7 @@ impl Members {
     ) -> Result<(usize, CollectionCodec), Fault> {
         let index = self.index(name)?;
         let adapter = scope
-            .lease
+            .descriptors
             .collections
             .field(&self.owner, name)
             .ok_or(Fault::InvalidAggregateLayout)?;
@@ -293,7 +293,7 @@ impl Members {
             self.owner.clone(),
             self.tag,
             self.types.iter().cloned(),
-            &scope.lease.packed_enums,
+            &scope.descriptors.packed_enums,
             scope.execution.cancel,
         )
     }
@@ -338,8 +338,8 @@ fn named_schema<S: DtoSchema, T: DtoRecord>(schemas: &DtoSchemas) -> Result<(Ty,
 impl<S: DtoSchema, T: DtoRecord> Encode for NamedDto<S, T> {
     fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
         scope.node(depth)?;
-        let lease = scope.lease.clone();
-        let (ty, schema) = named_schema::<S, T>(&lease.dto_schemas)?;
+        let descriptors = scope.descriptors.clone();
+        let (ty, schema) = named_schema::<S, T>(&descriptors.dto_schemas)?;
         encode_record(self.0, scope, depth, ty, schema)
     }
 }
@@ -385,8 +385,8 @@ impl<S: DtoSchema, T: DtoRecord> Decode for NamedDto<S, T> {
         depth: usize,
     ) -> Result<Self, Fault> {
         scope.node(depth)?;
-        let lease = scope.lease.clone();
-        let (ty, schema) = named_schema::<S, T>(&lease.dto_schemas)?;
+        let descriptors = scope.descriptors.clone();
+        let (ty, schema) = named_schema::<S, T>(&descriptors.dto_schemas)?;
         decode_record(value, scope, depth, ty, schema).map(Self::new)
     }
 }
@@ -474,8 +474,8 @@ pub(crate) fn encode_registered<T: DtoDefinition>(
 where
     T::Codec: RegisteredCodec<T>,
 {
-    let lease = scope.lease.clone();
-    let (ty, schema) = registered::<T>(&lease.dto_schemas)?;
+    let descriptors = scope.descriptors.clone();
+    let (ty, schema) = registered::<T>(&descriptors.dto_schemas)?;
     <T::Codec as RegisteredCodec<T>>::encode(value, scope, depth, ty, schema)
 }
 
@@ -487,8 +487,8 @@ pub(crate) fn decode_registered<T: DtoDefinition>(
 where
     T::Codec: RegisteredCodec<T>,
 {
-    let lease = scope.lease.clone();
-    let (ty, schema) = registered::<T>(&lease.dto_schemas)?;
+    let descriptors = scope.descriptors.clone();
+    let (ty, schema) = registered::<T>(&descriptors.dto_schemas)?;
     <T::Codec as RegisteredCodec<T>>::decode(value, scope, depth, ty, schema)
 }
 

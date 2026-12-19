@@ -87,7 +87,7 @@ impl<'image> Execution<'image> {
         result: ResultSlot,
     ) -> Result<(), Fault> {
         let handoff = self.call_handoff(caller, bases);
-        let lease = Arc::clone(self.frame_lease(caller));
+        let lease = Arc::clone(self.frame_lease(caller).select(index));
         let body = lease.body(index).expect("verified exact helper target");
         self.admit_script_call(
             handoff,

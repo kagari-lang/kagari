@@ -16,11 +16,14 @@ use kagari_bytecode::program::CompactProgram;
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
 use crate::{
-    code::{BodyIndex, CodeLease, LinkError, NamedEntry, ProgramImage, StagedProgram},
+    code::{LinkError, NamedEntry, ProgramImage, StagedProgram},
     heap::GcHeap,
 };
 
-use super::{Fault, statics::StaticCells};
+use super::{
+    Fault,
+    statics::{Recipe, StaticCells},
+};
 
 /// Execution captures one committed view and never locks at call sites.
 pub(crate) struct SharedProgram {
@@ -36,8 +39,7 @@ struct Publication {
 
 struct Introduction {
     first_slot: usize,
-    lease: Arc<CodeLease>,
-    initializers: Box<[BodyIndex]>,
+    initializers: Box<[Recipe]>,
     #[cfg(test)]
     retirement_probe: Option<Weak<SharedProgram>>,
 }
@@ -114,10 +116,13 @@ impl SharedProgram {
             initializers
                 .try_reserve_exact(suffix.len())
                 .map_err(|_| Fault::AllocationFailure)?;
-            initializers.extend(suffix.iter().map(|binding| binding.initializer));
+            initializers.extend(
+                suffix
+                    .iter()
+                    .map(|binding| Recipe::new(&candidate.image.code, binding.initializer)),
+            );
             Some(Arc::new(Introduction {
                 first_slot,
-                lease: candidate.image.code.clone(),
                 initializers: initializers.into_boxed_slice(),
                 #[cfg(test)]
                 retirement_probe: None,
@@ -201,7 +206,7 @@ impl Subscription {
             .introduced
             .iter()
             .rev()
-            .take_while(|entry| entry.lease.epoch() > self.epoch)
+            .take_while(|entry| entry.initializers[0].epoch() > self.epoch)
         {
             introduced
                 .try_reserve(1)
@@ -233,11 +238,7 @@ impl Subscription {
         // reserve. Capacity is committed now; this actor cannot reenter here.
         cells.append_initial(active);
         for entry in captured.introduced.into_iter().rev() {
-            cells.append(
-                entry.first_slot,
-                &entry.lease,
-                entry.initializers.iter().copied(),
-            );
+            cells.append(entry.first_slot, entry.initializers.iter().cloned());
         }
         cells.commit_roots(heap, captured.image.static_bindings().len());
         drop(retired);
@@ -267,7 +268,7 @@ impl Publication {
         while self
             .introduced
             .front()
-            .is_some_and(|entry| oldest.is_none_or(|epoch| entry.lease.epoch() <= epoch))
+            .is_some_and(|entry| oldest.is_none_or(|epoch| entry.initializers[0].epoch() <= epoch))
         {
             retired.push(self.introduced.pop_front().expect("checked introduction"));
         }

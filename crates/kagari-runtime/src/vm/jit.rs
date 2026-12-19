@@ -90,7 +90,7 @@ impl ActorNative {
     /// Freeze visibility across all stack checks and entries in this
     /// activation. Retained leases use the same worker clock.
     pub(super) fn begin(&mut self, image: &ProgramImage) -> NativeActivation<'_> {
-        let (publication, exports) = match &image.code.compiled {
+        let (publication, exports) = match image.code.compiled() {
             CompiledCode::Tiered(tiered) => tiered.snapshot(),
             _ => (u64::MAX, None),
         };
@@ -156,7 +156,7 @@ impl Execution<'_> {
         let Some(state) = self.native_state() else {
             return false;
         };
-        let code = &self.image.code.compiled;
+        let code = self.image.code.compiled();
         if let CompiledCode::Tiered(tiered) = code
             && fresh
             && state.actor.exclusions.is_empty()
@@ -178,7 +178,7 @@ impl Execution<'_> {
         if state.publication == 0 {
             return None;
         }
-        let entry = lease.compiled.entry(index, state.publication)?;
+        let entry = lease.compiled().entry(index, state.publication)?;
         if entry.tier == NativeTier::Jit
             && !state.actor.exclusions.is_empty()
             && state
@@ -328,7 +328,7 @@ impl Execution<'_> {
             context.cancel_flag = state.execution.cancel.flag();
         }
         let bindings = if private {
-            match &state.execution.image.code.compiled {
+            match state.execution.image.code.compiled() {
                 CompiledCode::Jit(code) => Some(&code.exports),
                 CompiledCode::Tiered(_) => state
                     .execution

@@ -45,7 +45,7 @@ impl Conversion<'_, '_> {
         self.check_count(count as usize, depth + 1)?;
         // The conversion may belong to a retained call. Its declaration
         // determines the element layout even without a Script constructor.
-        let storage = self.lease.packed_enums.array(&item);
+        let storage = self.descriptors.packed_enums.array(&item);
         let mut next = |scope: &mut Self| -> Result<DtoValue, Fault> {
             scope.execution.check_cancel()?;
             let value = values.next().ok_or(Fault::InvalidAggregateLayout)?;
@@ -156,7 +156,7 @@ impl Conversion<'_, '_> {
         self.check_count(len, depth + 1)?;
         self.execution.check_parkable(&[slot], false)?;
         let mut output = reserve(len)?;
-        let storage = self.lease.packed_enums.array(&item);
+        let storage = self.descriptors.packed_enums.array(&item);
         if storage.physical() == ArrayKind::Ref {
             let parent = Arc::new(DtoAncestor { root, parent });
             let mut children = reserve(len)?;

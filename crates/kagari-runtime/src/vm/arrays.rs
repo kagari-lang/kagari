@@ -43,7 +43,7 @@ impl Vm {
         let value = match root.ty().kind() {
             TyKind::Array(element) => {
                 check_reflection_type(element, ty)?;
-                let storage = self.active.code.packed_enums.array(element);
+                let storage = self.active.code.descriptors.packed_enums.array(element);
                 if storage.physical() == ArrayKind::Wide {
                     return self.with_execution([0, 0], cancel, |execution| {
                         // SAFETY: the external receiver stays rooted across the
@@ -96,7 +96,7 @@ impl Vm {
             TyKind::Array(element) => {
                 check_reflection_type(element, ty)?;
                 let value = self.reflect_argument(ty, value)?;
-                let storage = self.active.code.packed_enums.array(element);
+                let storage = self.active.code.descriptors.packed_enums.array(element);
                 self.with_execution([0, 0], cancel, |execution| {
                     execution.check_reflected_store(value)?;
                     // SAFETY: checked operands stay rooted. Bounds and ordinary

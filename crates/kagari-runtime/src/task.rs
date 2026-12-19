@@ -22,7 +22,7 @@ use kagari_types::{
 };
 
 use crate::{
-    code::{CodeLease, ProgramImage},
+    code::{Descriptors, ProgramImage},
     host::HostError,
     vm::{Fault, Value, dto::element::Types, futures::reply::OwnedReply, valid_scalar},
 };
@@ -88,11 +88,11 @@ impl Drop for Registration {
     }
 }
 
-/// The receiving actor alone retains the code selected for result conversion.
+/// Only the receiving actor keeps the descriptors selected for result conversion.
 #[derive(Clone)]
 pub(super) struct PendingFuture {
     state: Arc<PendingState>,
-    lease: Option<Arc<CodeLease>>,
+    descriptors: Option<Arc<Descriptors>>,
 }
 
 /// Only a host holding the endpoint can attach independent string inputs.
@@ -178,7 +178,7 @@ impl PendingFuture {
         let pending = Self::allocate(
             ProducerOwner::Host,
             result,
-            Some(image.code.clone()),
+            Some(image.code.descriptors.clone()),
             None,
             None,
         );
@@ -189,14 +189,14 @@ impl PendingFuture {
     pub(super) fn cold(
         owner: ProducerOwner,
         result: Ty,
-        lease: Option<Arc<CodeLease>>,
+        descriptors: Option<Arc<Descriptors>>,
         cancellation: CancellationToken,
         start: impl FnOnce(Completion) -> Result<(), HostError> + Send + 'static,
     ) -> Self {
         Self::allocate(
             owner,
             result,
-            lease,
+            descriptors,
             Some(Box::new(start)),
             Some(cancellation),
         )
@@ -205,7 +205,7 @@ impl PendingFuture {
     fn allocate(
         owner: ProducerOwner,
         result: Ty,
-        lease: Option<Arc<CodeLease>>,
+        descriptors: Option<Arc<Descriptors>>,
         start: Option<Start>,
         cancellation: Option<CancellationToken>,
     ) -> Self {
@@ -217,20 +217,20 @@ impl PendingFuture {
                 producer: Mutex::new(ProducerState::Pending(start)),
                 cancellation,
             }),
-            lease,
+            descriptors,
         }
     }
 
     fn completion(&self) -> Completion {
-        Completion(if self.lease.is_some() {
+        Completion(if self.descriptors.is_some() {
             Endpoint::Owned(Arc::downgrade(&self.state))
         } else {
             Endpoint::Shared(self.state.clone())
         })
     }
 
-    pub(super) fn lease(&self) -> Option<&Arc<CodeLease>> {
-        self.lease.as_ref()
+    pub(super) fn descriptors(&self) -> Option<&Arc<Descriptors>> {
+        self.descriptors.as_ref()
     }
 
     pub(super) fn wait(&self) -> FutureWait {
@@ -377,7 +377,7 @@ impl Completion {
         }
         Ok(PendingFuture {
             state: state.clone(),
-            lease: None,
+            descriptors: None,
         })
     }
 
@@ -495,10 +495,12 @@ mod tests {
         let cancel = CancellationToken::default();
         let staged = StagedProgram::link(verify(empty_product("owned-reply")), &cancel).unwrap();
         let code = Arc::downgrade(&staged.image.code);
+        let descriptors = Arc::downgrade(&staged.image.code.descriptors);
         let result = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
         let (pending, completion) = PendingFuture::owned(result.clone(), &staged.image).unwrap();
         let (orphan, detached) = PendingFuture::owned(result, &staged.image).unwrap();
         drop(staged);
+        assert!(code.upgrade().is_none());
         drop(orphan);
         assert!(
             !detached
@@ -506,8 +508,8 @@ mod tests {
                 .unwrap()
         );
         assert!(Arc::ptr_eq(
-            pending.lease().unwrap(),
-            &code.upgrade().unwrap()
+            pending.descriptors().unwrap(),
+            &descriptors.upgrade().unwrap()
         ));
         assert!(matches!(
             completion.complete(Value::Unit),
@@ -535,7 +537,7 @@ mod tests {
                 .unwrap()
         );
         drop(pending);
-        assert!(code.upgrade().is_none());
+        assert!(descriptors.upgrade().is_none());
     }
 
     #[test]

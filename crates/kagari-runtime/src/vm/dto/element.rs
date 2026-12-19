@@ -30,7 +30,7 @@ pub(crate) enum Types<'a> {
 
 impl<'a> Types<'a> {
     pub(crate) fn image(image: &'a ProgramImage) -> Self {
-        Self::Linked(&image.code.dto_schemas, image.native_storage())
+        Self::Linked(&image.code.descriptors.dto_schemas, image.native_storage())
     }
 
     /// Only the installed immutable carrier may cross the actor boundary.
@@ -58,7 +58,7 @@ impl<'a> Types<'a> {
 
     fn scope(scope: &'a Conversion<'_, '_>) -> Self {
         Self::Linked(
-            &scope.lease.dto_schemas,
+            &scope.descriptors.dto_schemas,
             scope.execution.image.native_storage(),
         )
     }

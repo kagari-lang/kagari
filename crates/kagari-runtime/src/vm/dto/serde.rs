@@ -118,7 +118,7 @@ impl<T: Serialize + DeserializeOwned> RegisteredCodec<T> for SerdeDto<(), T> {
 fn require_schema<S: DtoSchema>(scope: &Conversion<'_, '_>) -> Result<Ty, Fault> {
     let id = S::declaration();
     scope
-        .lease
+        .descriptors
         .dto_schemas
         .definition::<S>(&id)
         .ok_or(Fault::InvalidAggregateLayout)?;
@@ -194,7 +194,7 @@ impl Shape {
             return Err(unsupported("struct"));
         };
         let definition = scope
-            .lease
+            .descriptors
             .dto_schemas
             .for_declaration(&nominal.declaration)
             .filter(|_| nominal.arguments.is_empty() && nominal.associated_types.is_empty())
@@ -229,7 +229,7 @@ impl Shape {
             scope.option_tags(expected)?;
         } else if nominal.declaration != result {
             let definition = scope
-                .lease
+                .descriptors
                 .dto_schemas
                 .for_declaration(&nominal.declaration)
                 .filter(|_| nominal.arguments.is_empty() && nominal.associated_types.is_empty())
@@ -247,7 +247,7 @@ impl Shape {
             return Err(unsupported("enum variant"));
         }
         let variants = scope
-            .lease
+            .descriptors
             .aggregates
             .variants(expected)
             .map_err(|_| unsupported("Core enum layout"))?;
@@ -286,7 +286,7 @@ impl Shape {
             ty.clone(),
             self.tag,
             self.fields.iter().cloned(),
-            &scope.lease.packed_enums,
+            &scope.descriptors.packed_enums,
             scope.execution.cancel,
         )?)
     }

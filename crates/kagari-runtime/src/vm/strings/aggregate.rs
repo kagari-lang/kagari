@@ -25,7 +25,7 @@ impl Execution<'_> {
     ) -> Result<(), Fault> {
         let ty = self.body(frame).debug_operand(source);
         let root = self.scratch.refs[frame.ref_base as usize + source as usize];
-        let contracts = &self.frame_lease(frame).aggregates;
+        let contracts = &self.frame_lease(frame).descriptors.aggregates;
         self.write_debug_value(output, contracts, ty, Returned::Ref(root), 0)
     }
 

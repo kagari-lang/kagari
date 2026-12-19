@@ -377,6 +377,7 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
     let cancel = CancellationToken::default();
     let product = compile_as(URI, SOURCE);
     let original_wire_zero = product.program().modules[0].vtables[0].clone();
+    let snapshot = function(&product, "snapshot").1;
     let entries = [
         "make",
         "counter",
@@ -437,7 +438,14 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
         })
         .unwrap();
     shared.publish(current).unwrap();
-    let old = Arc::downgrade(&before.image.code);
+    let dispatch = Arc::downgrade(&before.image.code);
+    let method = before.function_ref(&snapshot).unwrap();
+    let method_body = before.image.body_index(method).unwrap();
+    let old_method = Arc::downgrade(before.image.code.select(method_body));
+    let callable = vm.heap.root_slot(closure.root()).unwrap();
+    // SAFETY: the typed root keeps the generated callable from bind alive.
+    let target = unsafe { vm.heap.generated_target(callable, before.image.image_id()) }.unwrap();
+    let old = Arc::downgrade(before.image.code.select(target));
     drop(before);
     // SAFETY: the rooted box is live, so its receiver is allocated before marking.
     let receiver = unsafe {
@@ -473,12 +481,17 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
         Value::Scalar(428)
     ));
     assert!(old.upgrade().is_some());
+    assert!(dispatch.upgrade().is_none());
+    assert!(
+        old_method.upgrade().is_none(),
+        "the old box must not pin the replaced method"
+    );
     drop(closure);
     // SAFETY: still idle, and roots hold both boxes independently of the closure.
     unsafe { vm.heap.collect(&[]) }.unwrap();
     assert!(
         old.upgrade().is_none(),
-        "interface boxes must not pin an image"
+        "interface boxes must not pin the generated unit"
     );
 
     // Deliberately mislabel a live box at private ingress to reach the runtime

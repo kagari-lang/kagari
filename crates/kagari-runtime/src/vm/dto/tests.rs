@@ -44,7 +44,7 @@ fn fixture(cancel: &CancellationToken) -> (Vm, DtoLayout) {
         [BuiltinType::Char, BuiltinType::String, BuiltinType::U64]
             .map(Ty::builtin)
             .into_iter(),
-        &image.image.code.packed_enums,
+        &image.image.code.descriptors.packed_enums,
         cancel,
     )
     .unwrap();
@@ -245,7 +245,7 @@ fn recursive_dto_rejects_back_edges_without_rejecting_shared_children() {
     let image = StagedProgram::link(product, &cancel).unwrap().image;
     let mut vm = Vm::dedicated(image, RuntimeLimits::default());
     let option = binding::option(ty.clone());
-    let packed = &vm.active.code.packed_enums;
+    let packed = &vm.active.code.descriptors.packed_enums;
     let node = DtoLayout::new(
         ty.clone(),
         FieldTag::Struct,

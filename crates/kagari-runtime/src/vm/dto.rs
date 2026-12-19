@@ -14,7 +14,7 @@ use kagari_types::{
 };
 
 use crate::{
-    code::{CodeLease, aggregate::FieldTag},
+    code::{Descriptors, aggregate::FieldTag},
     heap::GcSlot,
     native::binding::NativeLinkFault,
     scalar::Scalar,
@@ -137,8 +137,8 @@ struct DtoField {
 /// Named DTOs may have an admitted closed schema without a linked application.
 /// Derive the same representation there so a later image cannot misread an
 /// existing root if it introduces a first projection of this declaration.
-fn enum_storage(lease: &CodeLease, ty: &Ty) -> Result<EnumStorage, Fault> {
-    match lease.aggregates.enumeration(ty) {
+fn enum_storage(descriptors: &Descriptors, ty: &Ty) -> Result<EnumStorage, Fault> {
+    match descriptors.aggregates.enumeration(ty) {
         Ok(layout) => Ok(layout.storage),
         Err(NativeLinkFault::Missing) => {
             let TyKind::Enum(nominal) = ty.kind() else {
@@ -147,13 +147,13 @@ fn enum_storage(lease: &CodeLease, ty: &Ty) -> Result<EnumStorage, Fault> {
             if !nominal.arguments.is_empty() || !nominal.associated_types.is_empty() {
                 return Err(Fault::InvalidAggregateLayout);
             }
-            let schema = lease
+            let schema = descriptors
                 .dto_schemas
                 .for_declaration(&nominal.declaration)
                 .ok_or(Fault::InvalidAggregateLayout)?;
             Ok(EnumStorage::classify(
                 schema.variants.iter().map(|v| v.payload.as_slice()),
-                &lease.packed_enums,
+                &descriptors.packed_enums,
             )
             .for_root_bits(usize::BITS))
         }
@@ -162,9 +162,9 @@ fn enum_storage(lease: &CodeLease, ty: &Ty) -> Result<EnumStorage, Fault> {
 }
 
 impl DtoLayout {
-    fn storage(&self, lease: &CodeLease) -> Result<EnumStorage, Fault> {
+    fn storage(&self, descriptors: &Descriptors) -> Result<EnumStorage, Fault> {
         if matches!(self.tag, FieldTag::Enum(_)) {
-            return enum_storage(lease, &self.ty);
+            return enum_storage(descriptors, &self.ty);
         }
         Ok(EnumStorage::Boxed)
     }
@@ -211,7 +211,11 @@ impl Vm {
         cancel: &CancellationToken,
     ) -> Result<Vec<DtoValue>, Fault> {
         self.with_execution([0, 0], cancel, |execution| {
-            execution.dto_snapshot(layout, receiver, layout.storage(execution.native_lease())?)
+            execution.dto_snapshot(
+                layout,
+                receiver,
+                layout.storage(&execution.native_lease().descriptors)?,
+            )
         })
     }
 
@@ -334,8 +338,8 @@ impl Execution<'_> {
         layout: &DtoLayout,
         values: &[DtoValue],
     ) -> Result<TypedRoot, Fault> {
-        let lease = Arc::clone(self.native_lease());
-        self.dto_construct_in(&lease, layout, values)
+        let descriptors = Arc::clone(&self.native_lease().descriptors);
+        self.dto_construct_in(&descriptors, layout, values)
     }
 
     /// Validate every child and reserve the complete aggregate before publishing
@@ -343,7 +347,7 @@ impl Execution<'_> {
     /// the allocation poll and are owned by the calling conversion scope.
     fn dto_construct_in(
         &mut self,
-        lease: &CodeLease,
+        descriptors: &Descriptors,
         layout: &DtoLayout,
         values: &[DtoValue],
     ) -> Result<TypedRoot, Fault> {
@@ -376,8 +380,9 @@ impl Execution<'_> {
                 _ => return Err(Fault::InvalidAggregateLayout),
             }
         }
-        let storage = layout.storage(lease)?;
-        let slot = self.allocate_aggregate(layout.tag, storage, lease.epoch(), &refs, &scalars)?;
+        let storage = layout.storage(descriptors)?;
+        let slot =
+            self.allocate_aggregate(layout.tag, storage, descriptors.epoch(), &refs, &scalars)?;
         Ok(TypedRoot {
             ty: layout.ty.clone(),
             // SAFETY: an existing edge is still protected by its input root.

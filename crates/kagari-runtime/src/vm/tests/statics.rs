@@ -69,7 +69,7 @@ fn observed(
 }
 
 #[test]
-fn skipped_initializer_uses_b_recipe_and_c_calls_releasing_b_on_ready_or_failed() {
+fn skipped_initializer_keeps_its_recipe_and_uses_current_calls_until_ready_or_failed() {
     let cancel = CancellationToken::default();
     let (initial, _) = RELOAD.split_once("// Introduced in B.").unwrap();
     let a = StagedProgram::link(compile_as(RELOAD_URI, initial), &cancel).unwrap();
@@ -95,36 +95,39 @@ fn skipped_initializer_uses_b_recipe_and_c_calls_releasing_b_on_ready_or_failed(
         let read = b.bind_named(&read_identity).unwrap();
         let b_id = b.image.image_id();
         let initializer = b.image.static_bindings()[0].initializer;
-        let old = Arc::downgrade(&b.image.code);
+        let old = Arc::downgrade(b.image.code.select(initializer));
+        let seed = b.function_ref(&seed_identity).unwrap();
+        let seed_body = b.image.body_index(seed).unwrap();
+        let old_seed = Arc::downgrade(b.image.code.select(seed_body));
+        let dispatch = Arc::downgrade(&b.image.code);
         let old_view = Arc::downgrade(&b.image);
         let old_reload = b.reload_watch();
         let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
         // In one case also exercise releasing the oldest subscriber by drop.
         let lagging = succeeds.then(|| Vm::actor(shared.clone(), RuntimeLimits::default()));
-        shared.publish(b.clone()).unwrap();
-        let source = RELOAD.replacen("    10", &format!("    {replacement}"), 1);
-        let c = shared
-            .prepare(&cancel, |_| Ok(compile_draft(RELOAD_URI, &source, &cancel)))
+        shared.publish(b).unwrap();
+        for value in ["15", "20", replacement] {
+            let source = RELOAD.replacen("    10", &format!("    {value}"), 1);
+            let next = shared
+                .prepare(&cancel, |_| Ok(compile_draft(RELOAD_URI, &source, &cancel)))
+                .unwrap();
+            shared.publish(next).unwrap();
+        }
+        let current = shared.snapshot();
+        let read_slot = current
+            .body_index(current.resolve_named(&read).unwrap())
             .unwrap();
-        let read_slot = c
-            .image
-            .body_index(c.function_ref(&read_identity).unwrap())
-            .unwrap();
-        let seed_slot = c
-            .image
-            .body_index(c.function_ref(&seed_identity).unwrap())
-            .unwrap();
-        let c_id = c.image.image_id();
-        shared.publish(c).unwrap();
-        drop(b);
+        let seed_slot = current.body_index(seed).unwrap();
         assert!(
             old.upgrade().is_some(),
             "a lagging subscriber needs B's introduction"
         );
         assert!(old_view.upgrade().is_none());
+        assert!(dispatch.upgrade().is_none());
+        assert!(old_seed.upgrade().is_none());
         assert!(old_reload.upgrade().is_none());
         vm.adopt().unwrap();
-        assert_eq!(vm.active.image_id(), c_id);
+        assert_eq!(vm.active.image_id(), current.image_id());
         drop(lagging);
         assert!(old.upgrade().is_some(), "the cold cell now owns B's recipe");
         let mut reads = 0;
@@ -132,7 +135,7 @@ fn skipped_initializer_uses_b_recipe_and_c_calls_releasing_b_on_ready_or_failed(
         let mut helpers = 0;
         let result = observed(&mut vm, &read, &cancel, |_heap, scratch, frame, op| {
             if frame.body == seed_slot && op == Opcode::ReturnScalar {
-                assert_eq!(frame.image, 0, "ordinary helper selects C");
+                assert_eq!(frame.image, 0, "ordinary helper selects the current body");
                 helpers += 1;
             }
             if frame.body == initializer && matches!(op, Opcode::AddI32 | Opcode::AddI32Imm) {
@@ -152,7 +155,7 @@ fn skipped_initializer_uses_b_recipe_and_c_calls_releasing_b_on_ready_or_failed(
             assert!(matches!(result, Ok(Value::Scalar(31))));
             assert!(
                 old.upgrade().is_none(),
-                "a Ready ref does not pin its recipe image"
+                "a Ready ref does not pin its recipe unit"
             );
             // SAFETY: the VM is idle; COUNT's reference is in the static root bank.
             unsafe { vm.heap.collect(&[]) }.unwrap();

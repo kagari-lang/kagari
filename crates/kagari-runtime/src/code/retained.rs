@@ -91,11 +91,11 @@ impl Retained {
             .chain([Arc::clone(&base.code)])
         {
             poll(cancel)?;
-            if source.templates.is_empty() {
+            if source.dispatch().templates.is_empty() {
                 continue;
             }
             result.sources.push(Arc::downgrade(&source));
-            for template in &source.templates {
+            for template in &source.dispatch().templates {
                 poll(cancel)?;
                 let targets = template
                     .slots

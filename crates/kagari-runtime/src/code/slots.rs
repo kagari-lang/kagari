@@ -23,7 +23,7 @@ impl SlotPlan {
             .try_reserve_exact(count)
             .map_err(|_| LinkError::Allocation("wire slots"))?;
         wire_to_stable.resize(count, None);
-        let inherited = previous.map_or(0, |base| base.image.code.active_funcs.len());
+        let inherited = previous.map_or(0, |base| base.image.code.dispatch().active_funcs.len());
         let mut stable_to_body = Vec::new();
         stable_to_body
             .try_reserve_exact(inherited)
@@ -83,7 +83,7 @@ impl SlotPlan {
                 named.insert(FunctionRef::new(body.index() as usize));
             }
         };
-        for (slot, active) in base.image.code.active_funcs.iter().enumerate() {
+        for (slot, active) in base.image.code.dispatch().active_funcs.iter().enumerate() {
             poll(cancel)?;
             if active.named_callable {
                 remember(slot);
@@ -119,7 +119,7 @@ impl SlotPlan {
                 })?;
                 let prior = previous.and_then(|base| {
                     let code = &base.image.code;
-                    Some((code.active_funcs.get(slot)?, code))
+                    Some((code.dispatch().active_funcs.get(slot)?, code))
                 });
                 // A retained caller may skip any number of publications.
                 // Once a slot changes transport, a slot-only lookup can no

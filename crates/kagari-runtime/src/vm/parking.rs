@@ -85,7 +85,7 @@ impl ParkedChain {
             )?;
             frames.push(ParkedFrame {
                 frame: CallFrame { image: 0, ..frame },
-                lease: lease.clone(),
+                lease: lease.select(frame.body).clone(),
             });
         }
         let mut scalars = Vec::new();
@@ -107,7 +107,7 @@ impl ParkedChain {
         let images = self
             .frames
             .iter()
-            .filter(|frame| !Arc::ptr_eq(current, &frame.lease))
+            .filter(|frame| current.image_id() != frame.lease.image_id())
             .count();
         (self.max_ends, self.frames.len(), images)
     }
@@ -129,7 +129,7 @@ impl ParkedChain {
         scratch.scalars[..self.scalars.len()].copy_from_slice(&self.scalars);
         for saved in &self.frames {
             let mut frame = saved.frame;
-            frame.image = if Arc::ptr_eq(current, &saved.lease) {
+            frame.image = if current.image_id() == saved.lease.image_id() {
                 0
             } else {
                 scratch.images.push(saved.lease.clone());

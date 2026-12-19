@@ -226,7 +226,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         start: impl FnOnce(Completion<T>, CancellationToken) -> Result<(), NativeFault> + Send + 'static,
     ) -> Result<PendingNative<T::Carrier>, NativeFault> {
         let types = Types::Linked(
-            &self.execution.native_lease().dto_schemas,
+            &self.execution.native_lease().descriptors.dto_schemas,
             self.execution.image.native_storage(),
         );
         let result = T::pending_type(types).ok_or(Fault::InvalidCompletion)?;
@@ -241,7 +241,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
                 other => HostError::new(other.to_string()),
             })
         };
-        let lease = T::NEEDS_LEASE.then(|| self.execution.native_lease().clone());
+        let lease = T::NEEDS_LEASE.then(|| self.execution.native_lease().descriptors.clone());
         let pending = PendingFuture::cold(owner, result, lease, cancellation, start);
         let heap = &mut self.execution.heap;
         let slot = heap.alloc_pending_future(pending)?;
