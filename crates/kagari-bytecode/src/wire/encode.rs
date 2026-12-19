@@ -1,6 +1,7 @@
 //! M1–M4 and L1–L4 ordered payloads. All graph references pass through
 //! the same relocation cursor, including function extensions in word order.
 
+mod patch;
 mod sections;
 
 use super::{
@@ -11,10 +12,14 @@ use super::{
     require,
     types::{Pool, signature},
 };
-use crate::program::{
-    CompactFunction, CompactModule, CompactTarget, CompactVTable, ConstantOperand, ModuleRef,
-    TypedConstant,
-    contract::{BodyRole, ExportTarget, Key, Row, ServiceRole, Shape},
+use crate::{
+    patch::Part,
+    program::{
+        CompactFunction, CompactModule, CompactTarget, CompactVTable, ConstantOperand, ModuleRef,
+        TypedConstant,
+        contract::{BodyRole, ExportTarget, Key, Row, ServiceRole, Shape},
+    },
+    word::DecodedInstruction,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -65,6 +70,7 @@ impl<'p, 'c> Writer<'p, 'c> {
     fn types(&mut self, types: &[Ty]) -> Result<(), Error> {
         self.out.count(types.len())?;
         for item in types {
+            check_cancel(self.out.cancel)?;
             self.ty(item)?;
         }
         Ok(())
@@ -109,9 +115,13 @@ impl<'p, 'c> Writer<'p, 'c> {
         id: &ConcreteFunctionIdentity,
         access: Visibility,
     ) -> Result<(), Error> {
-        require(id.generated.is_none(), "non-compact callable key")?;
-        self.definition(&id.declaration, DefinitionKind::Function, &id.arguments)?;
+        self.callable(id)?;
         self.access(access)
+    }
+
+    fn callable(&mut self, id: &ConcreteFunctionIdentity) -> Result<(), Error> {
+        require(id.generated.is_none(), "non-compact callable key")?;
+        self.definition(&id.declaration, DefinitionKind::Function, &id.arguments)
     }
 
     fn target(&mut self, value: CompactTarget) -> Result<(), Error> {
@@ -165,6 +175,15 @@ impl<'p, 'c> Writer<'p, 'c> {
 
     pub(super) fn body(mut self, body: &CompactFunction) -> Result<Vec<u8>, Error> {
         self.out.b(1)?;
+        self.payload(body, None)?;
+        Ok(self.out.bytes)
+    }
+
+    fn payload(
+        &mut self,
+        body: &CompactFunction,
+        decoded: Option<&[DecodedInstruction]>,
+    ) -> Result<(), Error> {
         self.ty(&signature(&body.signature))?;
         self.out.b(match body.role {
             BodyRole::Ordinary => 0,
@@ -178,7 +197,7 @@ impl<'p, 'c> Writer<'p, 'c> {
         self.out.u(body.max_out_refs.into())?;
         self.out.u(body.max_out_scalars.into())?;
         self.out.count(body.words.len())?;
-        self.map.write_words(&body.words, &mut self.out)?;
+        self.map.write_words(&body.words, decoded, &mut self.out)?;
         self.out.count(body.switches.len())?;
         for table in &body.switches {
             self.out.count(table.cases.len())?;
@@ -193,23 +212,35 @@ impl<'p, 'c> Writer<'p, 'c> {
             self.ty(&Ty::interface(call.interface.clone()))?;
             self.out.u(call.method_slot)?;
         }
-        Ok(self.out.bytes)
+        Ok(())
     }
 
     pub(super) fn module(mut self, module: &CompactModule) -> Result<Vec<u8>, Error> {
         self.out.b(0)?;
+        self.module_rows(module, None)?;
+        Ok(self.out.bytes)
+    }
+
+    fn module_rows(&mut self, module: &CompactModule, part: Option<&Part>) -> Result<(), Error> {
         self.out.count(module.constants.len())?;
         for item in &module.constants {
             check_cancel(self.out.cancel)?;
             self.constant(item)?;
         }
-        self.out.count(module.structures.len())?;
-        for ty in &module.structures {
-            self.ty(ty)?;
+        if let Some(part) = part {
+            self.out.count(part.public_constants.len())?;
+            for name in &part.public_constants {
+                check_cancel(self.out.cancel)?;
+                self.text(name)?;
+            }
         }
-        self.out.count(module.enumerations.len())?;
-        for ty in &module.enumerations {
-            self.ty(ty)?;
+        self.types(&module.structures)?;
+        self.types(&module.enumerations)?;
+        if let Some(part) = part {
+            self.out.count(part.cell_refs.len())?;
+            for key in &part.cell_refs {
+                self.key(key)?;
+            }
         }
         self.out.count(module.statics.len())?;
         for cell in &module.statics {
@@ -227,11 +258,21 @@ impl<'p, 'c> Writer<'p, 'c> {
                 }
             }
         }
+        if let Some(part) = part {
+            self.out.count(part.row_refs.len())?;
+            for (receiver, view) in &part.row_refs {
+                check_cancel(self.out.cancel)?;
+                self.ty(receiver)?;
+                self.ty(view)?;
+            }
+        }
         self.out.count(module.vtables.len())?;
         for row in &module.vtables {
             match row {
                 CompactVTable::Definition(table) => {
-                    self.out.b(0)?;
+                    if part.is_none() {
+                        self.out.b(0)?;
+                    }
                     self.access(table.access)?;
                     self.ty(&table.receiver)?;
                     self.ty(&Ty::interface(table.view.clone()))?;
@@ -242,9 +283,16 @@ impl<'p, 'c> Writer<'p, 'c> {
                     }
                 }
                 CompactVTable::Alias(row) => {
+                    require(part.is_none(), "alias in patch definitions")?;
                     self.out.b(1)?;
                     self.row(*row)?;
                 }
+            }
+        }
+        if let Some(part) = part {
+            self.out.count(part.import_refs.len())?;
+            for key in &part.import_refs {
+                self.callable(key)?;
             }
         }
         self.out.count(module.native_imports.len())?;
@@ -296,7 +344,7 @@ impl<'p, 'c> Writer<'p, 'c> {
                 self.ty(&signature(&method.signature))?;
             }
         }
-        Ok(self.out.bytes)
+        Ok(())
     }
 
     fn export(&mut self, target: &ExportTarget) -> Result<(), Error> {

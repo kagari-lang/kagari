@@ -4,7 +4,7 @@ use super::Checker;
 use crate::{
     program::CompactFunction,
     verify::{Budget, Rule, VerifyError, allocate},
-    word::{DecodedInstruction, MAX_FUNCTION_WORDS, decode_at, is_switch_type},
+    word::{DecodedInstruction, is_switch_type},
 };
 use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_types::ty::TyKind;
@@ -45,38 +45,21 @@ impl Starts {
 
 pub(super) fn scan(
     function: &CompactFunction,
+    decoded: &[DecodedInstruction],
     entry_pc: usize,
     budget: &Budget<'_>,
-) -> Result<(Vec<DecodedInstruction>, Starts), VerifyError> {
+) -> Result<Starts, VerifyError> {
     let words = &function.words;
-    if words.len() > MAX_FUNCTION_WORDS {
-        return Err(VerifyError::Limit("compact function words"));
-    }
-    let mut decoded = Vec::new();
     let mut starts = allocate(words.len(), "instruction starting positions")?;
     starts.resize(words.len(), NOT_START);
-    let mut pc = 0;
-    while pc < words.len() {
+    for (ordinal, instruction) in decoded.iter().enumerate() {
         budget.check()?;
-        let instruction = decode_at(words, pc).map_err(|_| {
-            Rule::Word
-                .invalid("invalid instruction word encoding")
-                .at_pc(pc)
-        })?;
-        starts[pc] = decoded.len() as u32;
-        pc = instruction.next_pc;
-        decoded
-            .try_reserve(1)
-            .map_err(|_| VerifyError::Limit("decoded body"))?;
-        decoded.push(instruction);
+        starts[instruction.start_pc] = ordinal as u32;
     }
-    Ok((
-        decoded,
-        Starts {
-            pcs: starts,
-            entry_pc,
-        },
-    ))
+    Ok(Starts {
+        pcs: starts,
+        entry_pc,
+    })
 }
 
 pub(super) fn switch_tables(

@@ -2,20 +2,25 @@
 
 use super::{call, call_fixture, check, emit, fixture, with_origin};
 use crate::{
+    patch::{Operands as PatchOperands, Reference},
     program::{
         CompactTarget, CompactVTable, ModuleRef,
         contract::{BodyRole, Export, ExportTarget, Row, Table, View, nominal},
+        sections::Reload,
     },
-    verify::{Rule, VerifyError},
+    verify::{Rule, VerifyError, decode_body, verify_patch},
     word::{Opcode, Operands},
 };
-use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     ids::FunctionRef,
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
-use std::assert_matches;
+use std::{assert_matches, collections::HashSet, sync::Arc};
 
 #[test]
 fn direct_call_checks_dependency_visibility_and_sync_body_kind() {
@@ -56,6 +61,7 @@ fn direct_call_checks_dependency_visibility_and_sync_body_kind() {
 
     program.functions[1].access = Visibility::Public;
     assert!(check(&program).is_ok());
+    let mut patch = program.clone();
     program.functions[1].role = BodyRole::Resume;
     program.functions[1].access = Visibility::Private;
     assert_matches!(
@@ -65,6 +71,45 @@ fn direct_call_checks_dependency_visibility_and_sync_body_kind() {
             ..
         })
     );
+
+    // P3 supplies just the caller. The root is absent and the importer
+    // must still have a direct edge to the installed ordinary contract.
+    patch.modules.pop();
+    patch.modules[0].dependencies.clear();
+    patch.reload = Some(Reload::default());
+    let installed = patch.functions.pop().unwrap();
+    let references = [Reference {
+        owner: ModuleRef::new(1),
+        identity: installed.identity,
+        access: installed.access,
+        signature: installed.signature,
+    }];
+    let cancel = CancellationToken::default();
+    let code = decode_body(&patch.functions[0], &cancel).unwrap();
+    let mut facts = PatchOperands {
+        imports_by_owner: vec![Arc::default(), Arc::default()],
+        ..Default::default()
+    };
+    let admit = |facts: &PatchOperands| {
+        verify_patch(
+            patch.clone(),
+            &references,
+            facts,
+            vec![code.clone()],
+            false,
+            &cancel,
+        )
+    };
+    assert_matches!(
+        admit(&facts),
+        Err(VerifyError::InvalidProduct {
+            rule: Rule::Link,
+            reason: "direct call target dependency",
+            ..
+        })
+    );
+    facts.imports_by_owner[0] = Arc::new(HashSet::from([patch.modules[1].identity.clone()]));
+    assert_eq!(admit(&facts).unwrap().parts.decoded, [code]);
 }
 
 #[test]

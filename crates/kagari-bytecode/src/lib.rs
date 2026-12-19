@@ -9,6 +9,7 @@ pub mod disassembly;
 pub mod edit;
 pub mod evidence;
 pub mod native;
+pub mod patch;
 pub mod program;
 pub mod source_package;
 pub mod verify;

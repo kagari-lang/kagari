@@ -163,9 +163,9 @@ impl Execution<'_> {
         // in the current execution image. Actor heaps cannot cross lineages.
         let image = self.image;
         let target = if matches!(mode, InterfaceMode::Batch { .. })
-            && let Some(body) = call.known(caller.pc, application)
+            && let Some(slot) = call.known(caller.pc, application)
         {
-            InterfaceTarget::Script(ClosureTarget::Exact(body))
+            InterfaceTarget::Script(ClosureTarget::Named(slot))
         } else {
             image
                 .interface_method(application, source, call)

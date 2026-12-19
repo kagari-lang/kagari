@@ -58,7 +58,7 @@ pub(super) unsafe fn publish(
         let (op, site) = from.native_site(caller.pc);
         let (index, bases, result) = match op.opcode() {
             Opcode::CallDirect => {
-                let target = FunctionRef::new(op.extension().function_target() as usize);
+                let target = FunctionRef::new(op.script_target() as usize);
                 (
                     owner.direct_target(target).map(|(index, _)| index),
                     [

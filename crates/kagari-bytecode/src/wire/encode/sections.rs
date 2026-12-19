@@ -1,47 +1,76 @@
 use super::Writer;
 use crate::{
     program::{
-        CompactProgram, Origin,
-        sections::{Demand, Diagnostics, Item, Reload, Subject},
+        CompactFunction, CompactProgram, Origin,
+        sections::{Demand, Diagnostics, Item, Recipe, Reload, Subject},
     },
     wire::{Error, check_cancel, relocation::Relocation},
 };
 use kagari_exec::abi::representation::SlotBank;
+use kagari_types::ty::Ty;
+use std::collections::HashMap;
 
 impl Writer<'_, '_> {
     pub(in crate::wire) fn sections(&mut self, program: &CompactProgram) -> Result<(), Error> {
-        let enabled = [
-            program.source_manifest.is_some(),
-            program.reflection.is_some(),
-            program.reload.is_some(),
-        ];
-        self.out
-            .count(enabled.into_iter().filter(|enabled| *enabled).count())?;
-        for (index, enabled) in enabled.into_iter().enumerate() {
-            if !enabled {
-                continue;
-            }
+        self.tools(
+            program.source_manifest.as_ref(),
+            program.functions.iter().enumerate(),
+            program.reflection.as_deref(),
+            program.reload.as_ref(),
+            None,
+        )
+    }
+
+    pub(super) fn tools<'a>(
+        &mut self,
+        debug: Option<&Diagnostics>,
+        functions: impl Iterator<Item = (usize, &'a CompactFunction)> + Clone,
+        reflection: Option<&[Item]>,
+        reload: Option<&Reload>,
+        core_types: Option<&HashMap<Ty, u32>>,
+    ) -> Result<(), Error> {
+        self.out.count(
+            usize::from(debug.is_some())
+                + usize::from(reflection.is_some())
+                + usize::from(reload.is_some()),
+        )?;
+        if let Some(debug) = debug {
             let mut writer = Writer::new(self.pool, Relocation::global(), self.out.cancel);
-            match index {
-                0 => writer.debug(program, program.source_manifest.as_ref().unwrap())?,
-                1 => writer.reflection(program.reflection.as_ref().unwrap())?,
-                2 => writer.reload(program.reload.as_ref().unwrap())?,
-                _ => unreachable!(),
-            }
-            self.out.b(index as u8 + 1)?;
+            writer.debug(functions, debug)?;
+            self.out.b(1)?;
             self.out.blob(&writer.out.bytes)?;
+        }
+        if let Some(items) = reflection {
+            let mut writer = Writer::new(self.pool, Relocation::global(), self.out.cancel);
+            writer.reflection(items, core_types)?;
+            self.out.b(2)?;
+            self.out.blob(&writer.out.bytes)?;
+        }
+        if let Some(reload) = reload {
+            self.publication(reload)?;
         }
         Ok(())
     }
 
-    fn debug(&mut self, program: &CompactProgram, debug: &Diagnostics) -> Result<(), Error> {
+    pub(in crate::wire) fn publication(&mut self, reload: &Reload) -> Result<(), Error> {
+        let mut writer = Writer::new(self.pool, Relocation::global(), self.out.cancel);
+        writer.reload(reload)?;
+        self.out.b(3)?;
+        self.out.blob(&writer.out.bytes)
+    }
+
+    fn debug<'a>(
+        &mut self,
+        functions: impl Iterator<Item = (usize, &'a CompactFunction)> + Clone,
+        debug: &Diagnostics,
+    ) -> Result<(), Error> {
         self.out.count(debug.documents.len())?;
         for document in &debug.documents {
             self.text(&document.uri)?;
             self.out.u(document.byte_length)?;
             self.out.bytes(&document.fingerprint)?;
         }
-        let maps = program.functions.iter().enumerate().filter(|(_, f)| {
+        let maps = functions.filter(|(_, f)| {
             !f.debug.locals.is_empty()
                 || f.debug
                     .origins
@@ -75,13 +104,25 @@ impl Writer<'_, '_> {
         Ok(())
     }
 
-    fn reflection(&mut self, items: &[Item]) -> Result<(), Error> {
+    fn reflection(
+        &mut self,
+        items: &[Item],
+        core_types: Option<&HashMap<Ty, u32>>,
+    ) -> Result<(), Error> {
+        // Tools may refer to a Core type but must never insert one.
+        let ty_id = |writer: &mut Self, ty: &Ty| match core_types {
+            Some(types) => writer
+                .out
+                .u(*types.get(ty).ok_or(Error::Invalid("unknown Core type"))?),
+            None => writer.ty(ty),
+        };
         self.out.count(items.len())?;
         for item in items {
+            check_cancel(self.out.cancel)?;
             match &item.subject {
                 Subject::Type(ty) => {
                     self.out.b(0)?;
-                    self.ty(ty)?;
+                    ty_id(self, ty)?;
                 }
                 Subject::Function(id) => {
                     self.out.b(1)?;
@@ -89,17 +130,17 @@ impl Writer<'_, '_> {
                 }
                 Subject::Field(ty, i) => {
                     self.out.b(2)?;
-                    self.ty(ty)?;
+                    ty_id(self, ty)?;
                     self.out.u(*i)?;
                 }
                 Subject::Variant(ty, i) => {
                     self.out.b(3)?;
-                    self.ty(ty)?;
+                    ty_id(self, ty)?;
                     self.out.u(*i)?;
                 }
                 Subject::Method(ty, i) => {
                     self.out.b(4)?;
-                    self.ty(ty)?;
+                    ty_id(self, ty)?;
                     self.out.u(*i)?;
                 }
                 Subject::Static(row) => {
@@ -126,9 +167,9 @@ impl Writer<'_, '_> {
         Ok(())
     }
 
-    fn reload(&mut self, reload: &Reload) -> Result<(), Error> {
-        self.out.count(reload.recipes.len())?;
-        for recipe in &reload.recipes {
+    pub(super) fn recipes(&mut self, recipes: &[Recipe]) -> Result<(), Error> {
+        self.out.count(recipes.len())?;
+        for recipe in recipes {
             self.row(recipe.cell)?;
             self.out.blob(&recipe.direct)?;
             self.out.count(recipe.bindings.len())?;
@@ -136,6 +177,11 @@ impl Writer<'_, '_> {
                 self.key(key)?;
             }
         }
+        Ok(())
+    }
+
+    fn reload(&mut self, reload: &Reload) -> Result<(), Error> {
+        self.recipes(&reload.recipes)?;
         self.out.count(reload.demands.len())?;
         for demand in &reload.demands {
             check_cancel(self.out.cancel)?;

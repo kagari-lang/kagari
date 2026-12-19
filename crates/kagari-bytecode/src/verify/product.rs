@@ -2,11 +2,11 @@ use super::{ClosureEntry, Rule, VerifiedVTableAbi, VerifyError};
 use crate::{
     catalog::{callee, graph::Graph},
     program::{
-        CompactFunction, CompactModule, CompactProgram,
+        CompactFunction, CompactModule, CompactProgram, ModuleRef,
         contract::{BodyRole, Row},
     },
 };
-use kagari_types::ty::Ty;
+use kagari_types::{callable::Signature, ty::Ty};
 use std::collections::HashMap;
 
 pub(super) struct Product<'a> {
@@ -37,6 +37,15 @@ impl<'a> Product<'a> {
         owner: usize,
         index: u32,
     ) -> Result<&VerifiedVTableAbi, VerifyError> {
+        // Appended physical suppliers have no operand index in P3.
+        if self.graph.patch.is_some_and(|facts| {
+            facts.tables.contains(&Row {
+                owner: ModuleRef::new(owner),
+                index,
+            })
+        }) {
+            return Err(Rule::Link.invalid("interface table index"));
+        }
         self.vtables
             .get(owner)
             .and_then(|tables| tables.get(index as usize))
@@ -63,8 +72,8 @@ impl<'a> Product<'a> {
         &self,
         owner: usize,
         target: u32,
-    ) -> Result<&'a CompactFunction, VerifyError> {
-        callee(&self.graph, owner, target)
+    ) -> Result<&'a Signature, VerifyError> {
+        Ok(callee(&self.graph, owner, target)?.signature)
     }
 
     pub(super) fn future_body(

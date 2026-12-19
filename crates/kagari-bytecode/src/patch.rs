@@ -1,0 +1,255 @@
+//! A change set uses local operand directories. Only verification against an
+//! eligible base resolves its ordinary references and installed contracts.
+
+mod directory;
+mod grants;
+mod resolve;
+mod scope;
+mod tables;
+
+#[cfg(test)]
+mod tests;
+
+use self::directory::{Owner, Records};
+use crate::{
+    program::{
+        CompactFunction, CompactModule, ModuleRef,
+        contract::{Key, Row},
+        sections::{Diagnostics, Item, Recipe},
+    },
+    verify::{Rule, VerifiedCompactParts, VerifiedCompactProgram, VerifyError},
+    wire::{CompactCodecError, patch as codec},
+};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_exec::{exec_types::ConcreteFunctionIdentity, ids::FunctionRef, roots::LocalRoots};
+use kagari_types::{
+    arithmetic::OverflowPolicy,
+    callable::Signature,
+    ty::{NominalTy, Ty},
+    visibility::Visibility,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+use thiserror::Error;
+
+#[derive(Debug, Default, Clone)]
+pub struct Patch {
+    pub modules: Vec<Part>,
+    pub functions: Vec<Function>,
+    pub grants: Vec<Grant>,
+    pub recipes: Vec<Recipe>,
+    pub extra_layouts: Vec<Ty>,
+    pub source_manifest: Option<Diagnostics>,
+    pub reflection: Option<Vec<Item>>,
+    pub source_text: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Part {
+    pub module: CompactModule,
+    pub public_constants: Vec<String>,
+    pub cell_refs: Vec<Key>,
+    pub row_refs: Vec<(Ty, Ty)>,
+    pub import_refs: Vec<ConcreteFunctionIdentity>,
+}
+
+impl Part {
+    pub fn new(identity: ModuleIdentity) -> Self {
+        Self {
+            module: CompactModule {
+                identity,
+                realization_of: None,
+                dependencies: Vec::new(),
+                layouts: Vec::new(),
+                interfaces: Vec::new(),
+                exports: Vec::new(),
+                structures: Vec::new(),
+                enumerations: Vec::new(),
+                constants: Vec::new(),
+                statics: Vec::new(),
+                vtables: Vec::new(),
+                native_imports: Vec::new(),
+                host_fields: Vec::new(),
+            },
+            public_constants: Vec::new(),
+            cell_refs: Vec::new(),
+            row_refs: Vec::new(),
+            import_refs: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Function {
+    Reference(ConcreteFunctionIdentity),
+    Replace(CompactFunction),
+    Add(CompactFunction),
+}
+
+impl Function {
+    pub fn identity(&self) -> &ConcreteFunctionIdentity {
+        match self {
+            Self::Reference(id) => id,
+            Self::Replace(body) | Self::Add(body) => &body.identity,
+        }
+    }
+
+    pub fn body(&self) -> Option<&CompactFunction> {
+        match self {
+            Self::Reference(_) => None,
+            Self::Replace(body) | Self::Add(body) => Some(body),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Grant {
+    pub cell: Row,
+    pub permitted: Vec<FunctionRef>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Reference {
+    pub(crate) identity: ConcreteFunctionIdentity,
+    pub(crate) signature: Signature,
+    pub(crate) access: Visibility,
+    pub(crate) owner: ModuleRef,
+}
+
+#[derive(Default)]
+pub(crate) struct Operands {
+    pub(crate) imports_by_owner: Vec<Arc<HashSet<ModuleIdentity>>>,
+    pub(crate) layouts: HashSet<Ty>,
+    pub(crate) views: HashSet<NominalTy>,
+    pub(crate) cells: HashSet<Row>,
+    pub(crate) imports: HashSet<Row>,
+    pub(crate) tables: HashSet<Row>,
+    pub(crate) constants: HashSet<Row>,
+    pub(crate) exposed: HashSet<ModuleRef>,
+}
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error(transparent)]
+    Codec(#[from] CompactCodecError),
+    #[error(transparent)]
+    Verify(#[from] VerifyError),
+}
+
+/// Stable contracts for one live installation. There is no path back to
+/// the initial byte stream or any implementation body.
+#[derive(Debug)]
+pub struct Directory {
+    predecessor: [u8; 32],
+    overflow: OverflowPolicy,
+    owners: HashMap<ModuleIdentity, Owner>,
+    installed: Records,
+}
+
+/// Installation permissions supplied independently of the change set.
+pub trait Authority {
+    fn writable(&self, owner: &ModuleIdentity) -> bool;
+
+    /// Independent evidence for an existing relationship, including exact
+    /// providers, parents and concrete target selections.
+    fn relationship(&self, patch: &Patch, definition: Row) -> bool;
+
+    /// Evidence for local applications without a unique stripped witness.
+    fn lexical(&self, patch: &Patch, cell: Row, permitted: &[FunctionRef]) -> bool;
+}
+
+/// The linker consumes the ordered supplied bodies and their resolved slots.
+/// References follow the bodies in the slot map and never acquire body rows.
+#[derive(Debug)]
+pub struct VerifiedPatch {
+    pub parts: VerifiedCompactParts,
+    pub local_roots: Vec<Option<Arc<LocalRoots>>>,
+    pub slots: Vec<Option<FunctionRef>>,
+    pub extension: Extension,
+    pub source_text: Option<Vec<String>>,
+}
+
+/// Only additions to the installed contracts, plus the successor identity.
+#[derive(Debug)]
+pub struct Extension {
+    base: [u8; 32],
+    next: [u8; 32],
+    records: Records,
+}
+
+impl Directory {
+    /// Capture once, after independent graph admission and F6 filtering.
+    pub fn new(
+        verified: &VerifiedCompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Self>, Error> {
+        let program = verified.program();
+        if program.reload.is_none() {
+            return Ok(None);
+        }
+        let predecessor = codec::base(program, cancel)?;
+        let owners = directory::owners(program, cancel)?;
+        let installed = Records::initial(program, cancel)?;
+        Ok(Some(Self {
+            predecessor,
+            overflow: program.overflow,
+            owners,
+            installed,
+        }))
+    }
+
+    pub fn predecessor(&self) -> [u8; 32] {
+        self.predecessor
+    }
+
+    pub fn slot(&self, identity: &ConcreteFunctionIdentity) -> Option<FunctionRef> {
+        Some(self.installed.functions.get(identity)?.slot)
+    }
+
+    pub fn verify_bytes(
+        &self,
+        bytes: &[u8],
+        authority: &impl Authority,
+        has_buffer: bool,
+        cancel: &CancellationToken,
+    ) -> Result<VerifiedPatch, Error> {
+        let (patch, next, decoded) = codec::decode(bytes, self.predecessor, cancel)?;
+        self.resolve(patch, next, decoded, authority, has_buffer, cancel)
+    }
+
+    pub fn verify(
+        &self,
+        patch: Patch,
+        authority: &impl Authority,
+        has_buffer: bool,
+        cancel: &CancellationToken,
+    ) -> Result<VerifiedPatch, Error> {
+        let (next, decoded) = codec::step(&patch, self.predecessor, cancel)?;
+        self.resolve(patch, next, decoded, authority, has_buffer, cancel)
+    }
+
+    /// Reserve before mutating any published key. The caller owns the live
+    /// installation check and serializes the entire publication.
+    pub fn commit(
+        &mut self,
+        extension: Extension,
+        cancel: &CancellationToken,
+    ) -> Result<(), Error> {
+        Rule::Update.require(self.predecessor == extension.base, "stale patch")?;
+        self.installed.append(extension.records, cancel)?;
+        self.predecessor = extension.next;
+        Ok(())
+    }
+}
+
+impl Patch {
+    pub fn encode(
+        &self,
+        predecessor: [u8; 32],
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>, CompactCodecError> {
+        codec::encode(self, predecessor, cancel)
+    }
+}

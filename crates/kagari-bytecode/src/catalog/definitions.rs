@@ -7,8 +7,8 @@ use super::{
 };
 use crate::{
     program::{
-        CompactModule, CompactTarget,
-        contract::{BodyRole, Layout, Native, ServiceRole, Shape},
+        CompactModule, CompactTarget, ModuleRef,
+        contract::{BodyRole, Layout, Native, Row, ServiceRole, Shape},
     },
     verify::{Rule, VerifyError},
 };
@@ -25,9 +25,13 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) fn verify(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<(), VerifyError> {
     let mut cells = HashMap::new();
-    check_modules(graph.program, cancel, |_, module| {
-        for cell in &module.statics {
+    check_modules(graph.program, cancel, |owner, module| {
+        for (index, cell) in module.statics.iter().enumerate() {
             check(cancel)?;
+            let row = Row::new(ModuleRef::new(owner), index);
+            if graph.patch.is_some_and(|patch| patch.cells.contains(&row)) {
+                continue;
+            }
             let spec = &cell.contract;
             if spec.supplier == module.identity {
                 Rule::Link.require(
@@ -44,13 +48,33 @@ pub(super) fn verify(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<()
         operands(module, cancel)?;
         for layout in &module.layouts {
             check(cancel)?;
-            definition(graph, owner, layout, cancel)?;
+            if !graph
+                .patch
+                .is_some_and(|patch| patch.layouts.contains(&layout.ty()))
+            {
+                definition(graph, owner, layout, cancel)?;
+            }
         }
         let mut seen = HashSet::new();
-        for slot in &module.statics {
+        for (index, slot) in module.statics.iter().enumerate() {
             check(cancel)?;
             let spec = &slot.contract;
             let key = (&spec.declaration, &slot.arguments);
+            let row = Row::new(ModuleRef::new(owner), index);
+            if graph.patch.is_some_and(|patch| patch.cells.contains(&row)) {
+                // P4 has checked any extension. The initializer and defining
+                // contract belong to the installation, outside this input.
+                Rule::Link.require(
+                    seen.insert(key)
+                        && if slot.permitted.is_some() {
+                            graph.visible(owner, graph.owner(&spec.supplier)?)
+                        } else {
+                            graph.access(owner, &spec.supplier, spec.visibility)
+                        },
+                    "installed static access",
+                )?;
+                continue;
+            }
             let init = graph
                 .program
                 .functions
@@ -76,6 +100,11 @@ pub(super) fn verify(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<()
                 "imported static contract",
             )?;
             if let Some(allowed) = &slot.permitted {
+                if graph.patch.is_some() {
+                    // P4 checked the sole supplied grant, including its
+                    // initializer. Alias rows are its importer-local subset.
+                    continue;
+                }
                 let mut permitted = HashSet::new();
                 let mut local = false;
                 for &body in allowed {
@@ -116,8 +145,15 @@ pub(super) fn verify(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<()
                 "Host field binding, layout or rights",
             )?;
         }
-        for import in &module.native_imports {
+        for (index, import) in module.native_imports.iter().enumerate() {
             check(cancel)?;
+            let row = Row::new(ModuleRef::new(owner), index);
+            if graph
+                .patch
+                .is_some_and(|patch| patch.imports.contains(&row))
+            {
+                continue;
+            }
             let id = &import.instance.declaration;
             Rule::Link.require(
                 import.instance.generated.is_none()

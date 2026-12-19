@@ -10,13 +10,13 @@ use kagari_bytecode::{
     },
 };
 use kagari_exec::{
-    heap::ArrayKind, layout::storage::ArrayStorage,
+    heap::ArrayKind, ids::FunctionRef, layout::storage::ArrayStorage,
     numeric_exec::payload::operation::ScalarOperation,
 };
 use std::{collections::BTreeMap, mem::offset_of};
 
 use super::{
-    ActiveSlot, BodyFacts, ClosureTarget, ExecPc, LinkError, PreparedFunc,
+    ActiveSlot, BodyFacts, BodyIndex, BodyLink, ClosureTarget, ExecPc, LinkError, PreparedFunc,
     aggregate::{AggregateSite, NESTED_PAYLOAD},
     frame::FrameLayout,
     interfaces::InterfaceTables,
@@ -238,9 +238,7 @@ pub(super) fn select_calls(
         match op.opcode() {
             Opcode::CallClosure => {
                 debug_assert_eq!(constructor.opcode(), Opcode::MakeClosure);
-                if let ClosureTarget::Exact(index) =
-                    ClosureTarget::decode(constructor.extension().function_target())
-                {
+                if let ClosureTarget::Exact(index) = ClosureTarget::decode(constructor) {
                     caller.closure_sites[op.a() as usize]
                         .as_mut()
                         .expect("checked closure slot")
@@ -301,6 +299,44 @@ fn project_iteration(record: &mut PreparedInstruction, action: Action, ordinal: 
     record.replace_action(dispatch, lanes, payload);
 }
 
+impl BodyLink<'_> {
+    // A patch can resolve a small local operand to a large body or stable
+    // slot. Only the decoded instruction names the resolved function.
+    fn bind_script(
+        &mut self,
+        op: &DecodedInstruction,
+        record: &mut PreparedInstruction,
+    ) -> Result<(), LinkError> {
+        match op.operands {
+            Operands::CallDirect { target, .. } if op.opcode == Opcode::CallDirect => {
+                let slot = self.slots.wire_to_stable[target as usize]
+                    .expect("verified named direct target");
+                record.relocate_script_target(slot.index() as u32);
+            }
+            Operands::CallDirect { target, .. } | Operands::MakeFuture { target, .. } => {
+                self.child(BodyIndex::new(target))?;
+                record.relocate_script_target(target);
+            }
+            Operands::MakeClosure { target, .. } => {
+                let wire = FunctionRef::new(target as usize);
+                let target = self.slots.target(wire);
+                match target {
+                    ClosureTarget::Named(_) => {
+                        self.named
+                            .try_reserve(1)
+                            .map_err(|_| LinkError::Allocation("named callable"))?;
+                        self.named.insert(wire);
+                    }
+                    ClosureTarget::Exact(child) => self.child(child)?,
+                }
+                target.bind(record);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 impl Projection {
     pub(super) fn record(&self, pc: ExecPc) -> PreparedInstruction {
         self.records[pc.0 as usize]
@@ -312,17 +348,19 @@ impl Projection {
         frame: &FrameLayout,
         aggregate_sites: &[AggregateSite],
         storage_sites: &[StorageSite],
-        numeric_sites: &mut Vec<ScalarOperation>,
+        link: &mut BodyLink<'_>,
         cancel: &CancellationToken,
-    ) -> Result<Self, LinkError> {
+    ) -> Result<(Self, Box<[ScalarOperation]>), LinkError> {
         let starts = Starts::link(facts.decoded, body.words.len(), cancel)?;
         let mut records = Vec::with_capacity(facts.decoded.len());
         let mut switches = Vec::new();
+        let mut numeric_sites = Vec::new();
         for (ordinal, op) in facts.decoded.iter().enumerate() {
             poll(cancel)?;
             let view = InstructionWords::at(&body.words, op.start_pc)
                 .expect("verified compact instruction framing");
             let mut record = view.resolve();
+            link.bind_script(op, &mut record)?;
             if let Some(action) = facts.iteration.and_then(|plan| plan.action(ordinal)) {
                 project_iteration(&mut record, action, ordinal);
                 records.push(record);
@@ -369,7 +407,7 @@ impl Projection {
             }
             if let Operands::Numeric { op, .. } | Operands::NumericImm { op, .. } = op.operands {
                 let operation = op.contract().expect("verified numeric contract").evaluation;
-                numeric::prepare(&mut record, operation, numeric_sites);
+                numeric::prepare(&mut record, operation, &mut numeric_sites);
             }
             records.push(record);
         }
@@ -381,12 +419,15 @@ impl Projection {
             poll(cancel)?;
             records[park.ordinal as usize].relocate_await(site as u32);
         }
-        Ok(Self {
-            starts,
-            records: records.into_boxed_slice(),
-            switches: switches.into_boxed_slice(),
-            parks: facts.parks,
-        })
+        Ok((
+            Self {
+                starts,
+                records: records.into_boxed_slice(),
+                switches: switches.into_boxed_slice(),
+                parks: facts.parks,
+            },
+            numeric_sites.into_boxed_slice(),
+        ))
     }
 
     pub(super) fn start(&self, word: usize) -> ExecPc {

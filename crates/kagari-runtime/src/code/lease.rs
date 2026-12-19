@@ -9,7 +9,7 @@ use super::{
     PreparedFunc, Storage,
 };
 
-impl BodyLink<'_, '_> {
+impl BodyLink<'_> {
     pub(super) fn child(&mut self, body: BodyIndex) -> Result<(), LinkError> {
         let Some(children) = &mut self.children else {
             return Ok(());

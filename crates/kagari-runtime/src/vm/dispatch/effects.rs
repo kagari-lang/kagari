@@ -114,7 +114,7 @@ impl Execution<'_> {
                     frame,
                     instruction.c(),
                     [instruction.a(), instruction.b()],
-                    ClosureTarget::decode(ext.function_target()),
+                    ClosureTarget::decode(*instruction),
                 )?;
             }
             Opcode::MakeFuture => {
@@ -122,7 +122,7 @@ impl Execution<'_> {
                     frame,
                     instruction.c(),
                     [instruction.a(), instruction.b()],
-                    BodyIndex::new(ext.function_target()),
+                    BodyIndex::new(instruction.script_target()),
                 )?;
             }
             Opcode::Await => {
@@ -169,7 +169,7 @@ impl Execution<'_> {
                 self.check_cancel()?;
                 self.call_helper(
                     frame,
-                    BodyIndex::new(ext.function_target()),
+                    BodyIndex::new(instruction.script_target()),
                     [instruction.a(), instruction.b()],
                     instruction.direct_result().expect("verified helper result"),
                 )?;

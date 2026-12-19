@@ -311,20 +311,20 @@ impl Checker<'_, '_> {
                     target,
                 },
             ) => {
-                let callee = if opcode == Opcode::CallHelper {
-                    helper(self.product.graph(), self.owner, target)?
+                let signature = if opcode == Opcode::CallHelper {
+                    &helper(self.product.graph(), self.owner, target)?.signature
                 } else {
-                    callee(self.product.graph(), self.owner, target)?
+                    callee(self.product.graph(), self.owner, target)?.signature
                 };
                 effect.write = layout.guarded_result_slot(
-                    &callee.signature.result,
+                    &signature.result,
                     result,
                     next,
                     "call result does not match signature",
                 )?;
                 effect.window = Window::Consume {
                     inputs: self.window_inputs(
-                        callee.signature.params.iter(),
+                        signature.params.iter(),
                         [ref_base, scalar_base],
                         budget,
                     )?,

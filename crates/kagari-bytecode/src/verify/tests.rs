@@ -123,11 +123,11 @@ fn check_body(program: &CompactProgram, index: usize) -> Result<VerifiedBody, Ve
     async_cases::install_futures(&mut draft);
     let program = &draft;
     let mut budget = Budget::for_body(&program.functions[index], &cancel);
-    let closures = super::closures::collect(program, &cancel)?;
-    let catalog = catalog::verify_product(program, &cancel)?;
+    let closures = super::closures::collect(program, None, &cancel)?;
+    let catalog = catalog::verify_product(program, None, &cancel)?;
     let product = Product::new(catalog.graph, &closures, &catalog.vtables);
     let mut diagnostics = DiagnosticAdmission::from_program(program, &cancel)?;
-    verify_function(&product, index, &mut diagnostics, &mut budget)
+    verify_function(&product, index, None, &mut diagnostics, &mut budget)
 }
 
 #[test]

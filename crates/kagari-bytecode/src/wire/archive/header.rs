@@ -103,12 +103,7 @@ impl Header {
         let root = input.w()?;
         let overflow = OverflowPolicy::from_checks(root & WRAPPING == 0);
         let root = ModuleRef::new((root & !WRAPPING) as usize);
-        let mut unique = HashSet::new();
-        let strings = input.list(COUNT, |input| {
-            let value = input.text()?;
-            require(unique.insert(value), "duplicate graph string")?;
-            Ok(Arc::<str>::from(value))
-        })?;
+        let strings = input.strings()?;
         let text = |id: u32| {
             strings
                 .get(id as usize)

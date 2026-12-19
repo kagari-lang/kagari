@@ -272,8 +272,9 @@ impl InstructionWords {
 /// are the register lanes after `Wide`. Original framing survives changes to
 /// the dispatch key. The payload holds a table index, a sign-extended
 /// immediate, an absolute target word PC for a relative branch, or the extension
-/// bits (zero if absent). The linker can add the
-/// self-tail certificate in reserved bits of a prepared direct-call payload.
+/// bits (zero if absent). Linked script targets use all 32 payload bits.
+/// Their dispatch already identifies the original opcode, leaving the low
+/// framing bits for the result kind, tail certificate or closure binding.
 ///
 /// ```
 /// use kagari_bytecode::word::{Opcode, Operands, encode, read::InstructionWords};
@@ -338,7 +339,10 @@ pub enum Dispatch {
 }
 
 const _: () = assert!(size_of::<Dispatch>() == 1);
-const PREPARED_SELF_TAIL: u32 = 1 << 31;
+const WIDE: u8 = 1 << 7;
+const RESULT_KIND: u8 = 3;
+const PREPARED_SELF_TAIL: u8 = 1 << 2;
+const EXACT_CLOSURE: u8 = 1;
 
 impl InstructionWords {
     /// Resolve this framing into a [`PreparedInstruction`].
@@ -358,9 +362,16 @@ impl InstructionWords {
             }
             _ => self.extension.bits(),
         };
+        let framing = match self.opcode {
+            Opcode::CallDirect | Opcode::CallHelper => {
+                self.extension.function_flags().min(RESULT_KIND)
+            }
+            Opcode::MakeClosure => 0,
+            op => op as u8,
+        };
         PreparedInstruction {
             dispatch: Dispatch::Word(self.opcode),
-            framing: self.opcode as u8 | (u8::from(self.wide) << 7),
+            framing: framing | if self.wide { WIDE } else { 0 },
             a: lanes.a() as u16,
             b: lanes.b() as u16,
             c: lanes.c() as u16,
@@ -372,7 +383,13 @@ impl InstructionWords {
 impl PreparedInstruction {
     /// The verified primary opcode at this word PC, before specialization.
     pub fn original_opcode(self) -> Opcode {
-        Opcode::read_tag(self.framing & 0x7f)
+        if let Dispatch::Word(
+            op @ (Opcode::CallDirect | Opcode::CallHelper | Opcode::MakeClosure),
+        ) = self.dispatch
+        {
+            return op;
+        }
+        Opcode::read_tag(self.framing & !WIDE)
             .expect("verified opcode")
             .0
     }
@@ -402,6 +419,11 @@ impl PreparedInstruction {
     /// word or ordinal. The caller must bind the lanes to the projected frame.
     pub fn replace_action(&mut self, dispatch: Dispatch, lanes: [u32; 3], payload: u32) {
         [self.a, self.b, self.c] = lanes.map(|i| u16::try_from(i).expect("verified frame lane"));
+        // A counted-range projection can displace a direct call. A native
+        // input shift keeps its dispatch and must retain the call flags.
+        if dispatch != self.dispatch {
+            self.framing = (self.framing & WIDE) | self.original_opcode() as u8;
+        }
         self.dispatch = dispatch;
         self.payload = payload;
     }
@@ -521,31 +543,64 @@ impl PreparedInstruction {
         self.payload as usize
     }
 
-    /// The prepared extension payload, including any link-only call flag.
+    /// The prepared payload. Linked script targets no longer use the wire
+    /// extension layout. Read them with [`Self::script_target`].
     #[inline]
     pub fn extension(self) -> Extension {
         Extension(CompactOp(self.payload))
     }
 
+    /// Bind a direct slot, exact helper or exact resume after resolving
+    /// the instruction's local function operand.
+    pub fn relocate_script_target(&mut self, target: u32) {
+        debug_assert!(matches!(
+            self.opcode(),
+            Opcode::CallDirect | Opcode::CallHelper | Opcode::MakeFuture
+        ));
+        self.payload = target;
+    }
+
+    /// Bind a named slot or exact captured body without tagging its address.
+    pub fn relocate_closure(&mut self, target: u32, exact: bool) {
+        debug_assert_eq!(self.opcode(), Opcode::MakeClosure);
+        self.framing = (self.framing & WIDE) | if exact { EXACT_CLOSURE } else { 0 };
+        self.payload = target;
+    }
+
+    /// Full address of a linked direct call, helper, closure or future.
+    #[inline]
+    pub fn script_target(self) -> u32 {
+        self.payload
+    }
+
+    /// Whether this linked closure captures an exact body from its lease.
+    #[inline]
+    pub fn is_exact_closure(self) -> bool {
+        debug_assert_eq!(self.opcode(), Opcode::MakeClosure);
+        self.framing & EXACT_CLOSURE != 0
+    }
+
     /// The result slot of a `Call`-form instruction.
     #[inline]
     pub fn direct_result(self) -> Option<ResultSlot> {
-        let extension = Extension(CompactOp(self.payload & !PREPARED_SELF_TAIL));
-        result_slot(extension.function_flags(), self.c())
+        let kind = match self.dispatch {
+            Dispatch::Word(Opcode::CallDirect | Opcode::CallHelper) => self.framing & RESULT_KIND,
+            _ => self.extension().function_flags(),
+        };
+        result_slot(kind, self.c())
     }
 
     /// Attach the verifier's self-tail certificate at link time.
-    /// This bit occupies reserved call payload space in the prepared record.
     pub fn certify_self_tail(&mut self) {
         debug_assert_eq!(self.opcode(), Opcode::CallDirect);
-        self.payload |= PREPARED_SELF_TAIL;
+        self.framing |= PREPARED_SELF_TAIL;
     }
 
     /// Whether the linker attached a self-tail certificate to this direct call.
     #[inline]
     pub fn is_self_tail(self) -> bool {
         debug_assert_eq!(self.opcode(), Opcode::CallDirect);
-        self.payload & PREPARED_SELF_TAIL != 0
+        self.framing & PREPARED_SELF_TAIL != 0
     }
 
     /// The result slot of an `Await`.
@@ -557,7 +612,7 @@ impl PreparedInstruction {
     /// The word PC of the next instruction start.
     #[inline]
     pub fn next_pc(self, pc: usize) -> usize {
-        let (_, extended) = Opcode::read_tag(self.framing & 0x7f).expect("verified opcode");
+        let extended = self.original_opcode().form().has_extension();
         pc + 1 + usize::from(self.framing >> 7) + usize::from(extended)
     }
 }

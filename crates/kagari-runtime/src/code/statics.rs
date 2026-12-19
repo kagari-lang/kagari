@@ -81,6 +81,50 @@ impl StaticSlots {
         Ok((Self(slots), installed))
     }
 
+    #[cfg(test)]
+    pub(super) fn patch(
+        program: &CompactProgram,
+        base: &StagedProgram,
+        cancel: &CancellationToken,
+    ) -> Result<(Self, Vec<StaticBinding>), LinkError> {
+        let inherited = &base.reload.static_slots.0;
+        let mut slots = HashMap::new();
+        let mut additions = Vec::new();
+        for module in &program.modules {
+            for cell in &module.statics {
+                poll(cancel)?;
+                let key = Cell::from(cell);
+                let slot = if let Some(&slot) = inherited.get(&key) {
+                    slot
+                } else if cell.contract.supplier == module.identity {
+                    let offset = base
+                        .image
+                        .static_bindings()
+                        .len()
+                        .checked_add(additions.len())
+                        .ok_or(LinkError::StaticSlotLimit)?;
+                    let slot = next_slot(offset)?;
+                    additions
+                        .try_reserve(1)
+                        .map_err(|_| LinkError::Allocation("static additions"))?;
+                    additions.push(StaticDescriptor {
+                        contract: cell.contract.clone(),
+                        initializer: BodyIndex::from_wire(cell.initializer),
+                    });
+                    slot
+                } else {
+                    // A forward alias uses the same key as its new supplier.
+                    continue;
+                };
+                slots
+                    .try_reserve(1)
+                    .map_err(|_| LinkError::Allocation("static operands"))?;
+                slots.insert(key, slot);
+            }
+        }
+        Ok((Self(slots), additions))
+    }
+
     pub(super) fn slot(&self, cell: &Static) -> u16 {
         self.0[&Cell::from(cell)]
     }

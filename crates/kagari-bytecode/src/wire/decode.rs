@@ -1,6 +1,7 @@
 //! Decode type references in read order. The executable catalog resolves
 //! aggregate operands after collecting their owner definitions.
 
+mod patch;
 mod sections;
 
 use super::{
@@ -11,6 +12,7 @@ use super::{
     require,
 };
 use crate::{
+    patch::Part,
     program::{
         CompactFunction, CompactModule, CompactTarget, CompactVTable, ConstantOperand, ModuleRef,
         SwitchCase, SwitchTable, TypedConstant,
@@ -179,15 +181,16 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
     }
 
     pub(super) fn entry(&mut self) -> Result<(ConcreteFunctionIdentity, Visibility), Error> {
+        Ok((self.callable()?, self.access()?))
+    }
+
+    fn callable(&mut self) -> Result<ConcreteFunctionIdentity, Error> {
         let (declaration, arguments) = self.declaration(DefinitionKind::Function)?;
-        Ok((
-            ConcreteFunctionIdentity {
-                declaration,
-                arguments,
-                generated: None,
-            },
-            self.access()?,
-        ))
+        Ok(ConcreteFunctionIdentity {
+            declaration,
+            arguments,
+            generated: None,
+        })
     }
 
     fn target(&mut self) -> Result<CompactTarget, Error> {
@@ -245,6 +248,16 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
         access: Visibility,
     ) -> Result<CompactFunction, Error> {
         require(self.input.b()? == 1, "expected body record")?;
+        let body = self.payload(identity, access)?;
+        self.finish()?;
+        Ok(body)
+    }
+
+    fn payload(
+        &mut self,
+        identity: ConcreteFunctionIdentity,
+        access: Visibility,
+    ) -> Result<CompactFunction, Error> {
         let signature = self.signature()?;
         let role = match self.input.b()? {
             0 => BodyRole::Ordinary,
@@ -285,7 +298,6 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
                 method_slot: r.input.u()?,
             })
         })?;
-        self.finish()?;
         Ok(CompactFunction {
             identity,
             access,
@@ -308,12 +320,32 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
         dependencies: Vec<ModuleRef>,
     ) -> Result<CompactModule, Error> {
         require(self.input.b()? == 0, "expected module record")?;
+        let module = self.module_rows(identity, dependencies, None)?;
+        self.finish()?;
+        Ok(module)
+    }
+
+    fn module_rows(
+        &mut self,
+        identity: ModuleIdentity,
+        dependencies: Vec<ModuleRef>,
+        mut part: Option<&mut Part>,
+    ) -> Result<CompactModule, Error> {
         let constants = self.list(COUNT, Self::constant)?;
+        if let Some(part) = part.as_deref_mut() {
+            part.public_constants = self.list(COUNT, Self::text)?;
+        }
         let structures = self.list(SHORT, Self::ty)?;
         let enumerations = self.list(SHORT, Self::ty)?;
+        if let Some(part) = part.as_deref_mut() {
+            part.cell_refs = self.list(SHORT, Self::key)?;
+        }
         let statics = self.list(SHORT, Self::cell)?;
+        if let Some(part) = part.as_deref_mut() {
+            part.row_refs = self.list(SHORT, |r| Ok((r.ty()?, r.ty()?)))?;
+        }
         let vtables = self.list(SHORT, |r| {
-            if r.input.flag()? {
+            if part.is_none() && r.input.flag()? {
                 Ok(CompactVTable::Alias(r.row()?))
             } else {
                 Ok(CompactVTable::Definition(Table {
@@ -325,6 +357,9 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
                 }))
             }
         })?;
+        if let Some(part) = part {
+            part.import_refs = self.list(SHORT, Self::callable)?;
+        }
         let native_imports = self.list(SHORT, |r| {
             let (instance, access) = r.entry()?;
             let signature = r.signature()?;
@@ -377,7 +412,6 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
                 })?,
             })
         })?;
-        self.finish()?;
         Ok(CompactModule {
             realization_of: None,
             identity,

@@ -19,20 +19,20 @@ impl Checker<'_, '_> {
         budget: &mut Budget<'_>,
     ) -> Result<Effect, VerifyError> {
         let entry = self.product.closure(target as usize);
-        let callee = if entry.is_some() {
+        let signature = if entry.is_some() {
             let callee = &self.product.program().functions[target as usize];
             Rule::Link.require(
                 callee.role == BodyRole::Captured
                     && callee.identity.module() == self.layout.function.identity.module(),
                 "MakeClosure target must be a local captured body",
             )?;
-            callee
+            &callee.signature
         } else {
             self.product.named_value(self.owner, target)?
         };
         let (dest, params, result) = self.layout.function_value(dst)?;
         Rule::Word.require(
-            params == callee.signature.params && result == &callee.signature.result,
+            params == signature.params && result == &signature.result,
             "MakeClosure destination function signature",
         )?;
         let captures = entry.map_or(&[][..], |entry| entry.captures());

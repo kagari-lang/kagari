@@ -3,13 +3,14 @@
 use super::{ClosureEntry, Record, Rule, VerifyError};
 use crate::{
     program::{CompactFunction, CompactProgram, contract::BodyRole},
-    word::{Opcode, Operands, decode_at},
+    word::{DecodedInstruction, Opcode, Operands, decode_at},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::abi::representation::SlotBank;
 
 pub(crate) fn collect(
     program: &CompactProgram,
+    decoded: Option<&[Vec<DecodedInstruction>]>,
     cancel: &CancellationToken,
 ) -> Result<Vec<Option<ClosureEntry>>, VerifyError> {
     program
@@ -19,7 +20,7 @@ pub(crate) fn collect(
         .map(|(index, function)| {
             cancel.check().map_err(|_| VerifyError::Cancelled)?;
             if matches!(function.role, BodyRole::Captured | BodyRole::Resume) {
-                collect_entry(function, cancel)
+                collect_entry(function, decoded.map(|all| all[index].as_slice()), cancel)
                     .map(Some)
                     .map_err(|error| error.at(Record::Function(index)))
             } else {
@@ -31,6 +32,7 @@ pub(crate) fn collect(
 
 fn collect_entry(
     function: &CompactFunction,
+    decoded: Option<&[DecodedInstruction]>,
     cancel: &CancellationToken,
 ) -> Result<ClosureEntry, VerifyError> {
     let mut entry_pc = 0;
@@ -39,11 +41,14 @@ fn collect_entry(
     let mut captures = Vec::new();
     while entry_pc < function.words.len() {
         cancel.check().map_err(|_| VerifyError::Cancelled)?;
-        let instruction = decode_at(&function.words, entry_pc).map_err(|_| {
-            Rule::Word
-                .invalid("invalid closure entry word")
-                .at_pc(entry_pc)
-        })?;
+        let instruction = match decoded {
+            Some(code) => code[captures.len()],
+            None => decode_at(&function.words, entry_pc).map_err(|_| {
+                Rule::Word
+                    .invalid("invalid closure entry word")
+                    .at_pc(entry_pc)
+            })?,
+        };
         let (bank, count, slots) = match instruction.opcode {
             Opcode::CaptureRef => (SlotBank::Ref, &mut refs, &function.refs),
             Opcode::CaptureScalar => (SlotBank::Scalar, &mut scalars, &function.scalars),

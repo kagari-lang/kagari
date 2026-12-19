@@ -2,10 +2,8 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    mem,
+    sync::{Arc, atomic::AtomicU64},
 };
 
 #[cfg(test)]
@@ -19,8 +17,8 @@ use kagari_bytecode::{
     evidence::Demands,
     program::{CompactFunction, CompactModule, CompactProgram, DebugLocal, contract::BodyRole},
     verify::{
-        ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactParts, VerifiedCompactProgram,
-        VerifyError, frame::Frame, groups::Groups, iteration::Iteration, layout::ModuleLayout,
+        ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactProgram, VerifyError,
+        frame::Frame, groups::Groups, iteration::Iteration, layout::ModuleLayout,
     },
     word::{
         CompactOp, DecodedInstruction, Opcode, Operands,
@@ -48,7 +46,7 @@ use self::{
     aggregate::{AggregateContracts, AggregateSite, ModuleAggregates, TupleSites},
     boundary::Boundary,
     closure_tags::ClosureTags,
-    compiled::{CodePreparation, CompiledCode, ProjectionFacts},
+    compiled::{CodePreparation, CompiledCode},
     constants::Constants,
     control::{Projection, StorageSite, StorageSites},
     entry::{CollectionBindings, EntryLink},
@@ -93,6 +91,9 @@ pub(super) mod interfaces;
 mod lease;
 mod native;
 pub(super) mod numeric;
+#[cfg(test)]
+pub(super) mod patch;
+mod preparation;
 pub(crate) mod reflection;
 mod reload;
 mod retained;
@@ -274,10 +275,6 @@ impl BodyIndex {
     }
 }
 
-/// The linker tags exact-epoch targets in its private copy of the 24-bit
-/// operand. Wire bytecode never uses this tag or addresses stable slots.
-const EXACT_BODY: u32 = 1 << 23;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ClosureTarget {
     Named(FunctionRef),
@@ -285,20 +282,19 @@ pub(super) enum ClosureTarget {
 }
 
 impl ClosureTarget {
-    pub(super) fn decode(operand: u32) -> Self {
-        if operand & EXACT_BODY == 0 {
-            Self::Named(FunctionRef::new(operand as usize))
+    pub(super) fn decode(record: PreparedInstruction) -> Self {
+        if record.is_exact_closure() {
+            Self::Exact(BodyIndex(record.script_target()))
         } else {
-            Self::Exact(BodyIndex(operand & !EXACT_BODY))
+            Self::Named(FunctionRef::new(record.script_target() as usize))
         }
     }
 
-    fn encode(self) -> Option<u32> {
-        let (index, tag) = match self {
-            Self::Named(slot) => (slot.index() as u32, 0),
-            Self::Exact(body) => (body.0, EXACT_BODY),
-        };
-        (index < EXACT_BODY).then_some(index | tag)
+    fn bind(self, record: &mut PreparedInstruction) {
+        match self {
+            Self::Named(slot) => record.relocate_closure(slot.index() as u32, false),
+            Self::Exact(body) => record.relocate_closure(body.index(), true),
+        }
     }
 }
 
@@ -311,8 +307,8 @@ pub(super) struct Descriptors {
     epoch: u64,
     pub(super) aggregates: AggregateContracts,
     pub(super) packed_enums: PackedEnums,
-    pub(super) dto_schemas: DtoSchemas,
-    pub(super) collections: CollectionBindings,
+    pub(super) dto_schemas: Arc<DtoSchemas>,
+    pub(super) collections: Arc<CollectionBindings>,
 }
 
 /// A running frame borrows a dispatch root. Escaping VM selections own
@@ -631,129 +627,75 @@ impl StagedProgram {
             wire_entry.map(|id| slots.wire_to_stable[id.index()].expect("verified entry role"));
         let providers = NativeProviders::link(program, native_bindings.as_deref(), cancel)?;
         let mut named = slots.inherited_named(previous, cancel)?;
-        let (
-            parts,
-            ProjectionFacts {
-                mut projected,
-                mut local_roots,
-            },
-        ) = code.bind(product, &providers, &fixed, &named, cancel)?;
-        let VerifiedCompactParts {
-            program,
-            iterations,
-            groups,
-            mut frames,
-            layouts,
-            layout_definitions,
-            enum_storage,
-            packed_enums,
-            decoded,
-            owners,
-            vtable_abis,
-            known_receivers,
-            closures,
-            park_liveness,
-            self_tail_calls,
-            ..
-        } = parts;
+        let (mut parts, projection) = code.bind(product, &providers, &fixed, &named, cancel)?;
         let fixed_bodies = fixed.finish();
-        let mut interface_link =
-            InterfaceLink::new(&program.modules, &vtable_abis, previous, &slots, cancel)?;
-        let aggregates =
-            AggregateContracts::link(&program, &layout_definitions, &enum_storage, cancel)?;
+        let mut interface_link = InterfaceLink::new(
+            &parts.program.modules,
+            &parts.vtable_abis,
+            previous,
+            &slots,
+            cancel,
+        )?;
+        let aggregates = AggregateContracts::link(
+            &parts.program,
+            &parts.layout_definitions,
+            &parts.enum_storage,
+            cancel,
+        )?;
         let mut literals = previous
             .map(|base| base.image.literals.clone())
             .unwrap_or_default();
-        let mut modules = link_modules(&program, layouts, &mut literals, &host, cancel)?;
+        let modules = link_modules(
+            &parts.program,
+            mem::take(&mut parts.layouts),
+            &mut literals,
+            &host,
+            cancel,
+        )?;
         if let Some(base) = previous {
             aggregates.check_reload(&base.image.code.descriptors.aggregates, cancel)?;
         }
         let mut natives = AdmittedNatives::link(
-            &program,
+            &parts.program,
             providers,
             previous.map(|base| &base.reload.native_slots),
             &NativeTargets::new(
-                &program,
+                &parts.program,
                 &slots,
                 &interface_link,
                 &aggregates,
-                &packed_enums,
+                &parts.packed_enums,
                 cancel,
             )?,
             cancel,
         )?;
-        natives.require_calls(&program, &owners, &decoded, cancel)?;
+        natives.require_calls(&parts.program, &parts.owners, &parts.decoded, cancel)?;
         let mut interfaces =
-            interface_link.resolve(&program.modules, &natives.imports, previous, cancel)?;
-        let documents = symbols::documents(
-            program
-                .source_manifest
-                .map_or_else(Vec::new, |manifest| manifest.documents),
+            interface_link.resolve(&parts.program.modules, &natives.imports, previous, cancel)?;
+
+        let prepared = preparation::Batch {
+            slots: &slots,
+            named: &mut named,
+            statics: &static_slots,
+            interfaces: &mut interface_link,
+            modules,
+            natives: &natives,
+            projection,
+        }
+        .prepare(
+            &mut parts,
+            epoch,
+            matches!(&code,CodePreparation::Jit(config) if !config.enabled()),
             cancel,
         )?;
-        let image_id = NEXT_IMAGE_ID
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .map_err(|_| LinkError::IdentityExhausted)?;
-        let symbols = Arc::new(ImageSymbols {
+        let preparation::Prepared {
             image_id,
-            epoch,
-            documents,
-        });
-        let count = program.functions.len();
-        let mut edges = Vec::new();
-        if matches!(&code, CodePreparation::Jit(config) if !config.enabled()) {
-            edges
-                .try_reserve_exact(count)
-                .map_err(|_| LinkError::Allocation("lexical edges"))?;
-            edges.resize_with(count, Vec::new);
-        }
-        let mut bodies = Vec::new();
-        bodies
-            .try_reserve_exact(count)
-            .map_err(|_| LinkError::Allocation("prepared bodies"))?;
-        for (i, ((body, owner), parks)) in program
-            .functions
-            .into_iter()
-            .zip(owners)
-            .zip(park_liveness)
-            .enumerate()
-        {
-            poll(cancel)?;
-            let owner = owner.index();
-            bodies.push(PreparedFunc::link(
-                body,
-                BodyFacts {
-                    wire: FunctionRef::new(i),
-                    iteration: iterations.get(&FunctionRef::new(i)),
-                    groups: groups.get(&FunctionRef::new(i)),
-                    values: frames.remove(&FunctionRef::new(i)),
-                    decoded: &decoded[i],
-                    closure: closures[i].as_ref(),
-                    parks,
-                    roots: local_roots[i].take(),
-                    native_roots: projected
-                        .get(i)
-                        .and_then(Option::as_ref)
-                        .and_then(|body| body.ssa.local_roots.as_ref())
-                        .map(|facts| facts.map.clone()),
-                    tail_calls: &self_tail_calls[i],
-                },
-                BodyLink {
-                    overflow,
-                    symbols: &symbols,
-                    slots: &slots,
-                    children: edges.get_mut(i),
-                    named: &mut named,
-                    statics: &static_slots,
-                    module: &program.modules[owner],
-                    linked: &mut modules[owner],
-                    packed_enums: &packed_enums,
-                    interfaces: &mut interface_link,
-                    natives: &natives.imports[owner],
-                },
-                cancel,
-            )?);
-        }
+            mut bodies,
+            edges,
+            mut projected,
+        } = prepared;
+        let packed_enums = parts.packed_enums;
+        let known_receivers = parts.known_receivers;
         let closure_tags = ClosureTags::link(previous, &projected, &mut bodies, cancel)?;
         let active_funcs = slots.active_slots(previous, image_id, &bodies, &named, cancel)?;
         code.specialize(
@@ -800,8 +742,8 @@ impl StagedProgram {
             epoch,
             aggregates,
             packed_enums,
-            dto_schemas,
-            collections,
+            dto_schemas: Arc::new(dto_schemas),
+            collections: Arc::new(collections),
         });
         let bodies = match compiled {
             CompiledCode::Bytecode => BodyTable::Vm(units::link(
@@ -894,7 +836,7 @@ struct BodyFacts<'a> {
     tail_calls: &'a [SelfTailCall],
 }
 
-struct BodyLink<'a, 'module> {
+struct BodyLink<'a> {
     children: Option<&'a mut Vec<BodyIndex>>,
     overflow: OverflowPolicy,
     symbols: &'a Arc<ImageSymbols>,
@@ -904,7 +846,8 @@ struct BodyLink<'a, 'module> {
     module: &'a CompactModule,
     linked: &'a mut LinkModule,
     packed_enums: &'a PackedEnums,
-    interfaces: &'a mut InterfaceLink<'module>,
+    owner: usize,
+    interfaces: &'a mut InterfaceLink,
     natives: &'a [NativeAdmission],
 }
 
@@ -981,7 +924,7 @@ impl PreparedFunc {
     fn link(
         mut body: CompactFunction,
         mut facts: BodyFacts<'_>,
-        mut link: BodyLink<'_, '_>,
+        mut link: BodyLink<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let wire = facts.wire;
@@ -989,7 +932,6 @@ impl PreparedFunc {
         let closure = facts.closure;
         let entry_pc = closure.map_or(0, |entry| entry.entry_pc());
         let mut aggregate_sites = Vec::new();
-        let mut numeric_sites = Vec::new();
         let mut hash_plans = Vec::new();
         let mut structural_debug = BTreeMap::new();
         let mut storage = StorageSites::default();
@@ -1016,20 +958,10 @@ impl PreparedFunc {
                     opcode: instruction.opcode,
                 });
             }
-            // A relocated field is always in the last word, including ABx
-            // static accesses whose optional Wide precedes the primary.
+            // Module operands use the last word, including ABx static
+            // accesses. Script addresses bind in the prepared record.
             let last = &mut body.words[instruction.next_pc - 1];
             match instruction.operands {
-                Operands::CallDirect { target, .. } if instruction.opcode == Opcode::CallHelper => {
-                    link.child(BodyIndex::new(target))?;
-                }
-                Operands::CallDirect { target, .. } if instruction.opcode == Opcode::CallDirect => {
-                    let target = link.slots.wire_to_stable[target as usize]
-                        .expect("verified named direct target");
-                    *last = Extension(*last)
-                        .replace_function_target(target.index() as u32)
-                        .ok_or(LinkError::FunctionSlotLimit)?;
-                }
                 Operands::CallNative { import, .. } => {
                     let NativeAdmission::Ordinary(slot) = link.natives[import as usize] else {
                         unreachable!("verified ordinary native operand and linked import");
@@ -1039,24 +971,6 @@ impl PreparedFunc {
                         .ok_or(LinkError::NativeSlotLimit)?;
                 }
 
-                Operands::MakeFuture { target, .. } => {
-                    link.child(BodyIndex::new(target))?;
-                }
-                Operands::MakeClosure { target, .. } => {
-                    let wire = FunctionRef::new(target as usize);
-                    let target = link.slots.target(wire);
-                    match target {
-                        ClosureTarget::Named(_) => {
-                            link.named.insert(wire);
-                        }
-                        ClosureTarget::Exact(child) => link.child(child)?,
-                    }
-                    *last = Extension(*last)
-                        .replace_function_target(
-                            target.encode().ok_or(LinkError::FunctionSlotLimit)?,
-                        )
-                        .ok_or(LinkError::FunctionSlotLimit)?;
-                }
                 Operands::Index { index, .. }
                     if matches!(
                         instruction.opcode,
@@ -1103,7 +1017,7 @@ impl PreparedFunc {
                     });
                 }
                 Operands::MakeInterface { table, .. } => {
-                    *last = CompactOp(link.interfaces.table(&link.module.identity, table));
+                    *last = CompactOp(link.interfaces.table(link.owner, table));
                 }
                 Operands::Ab { a, b } if instruction.opcode == Opcode::UpcastInterface => {
                     link.interfaces
@@ -1178,13 +1092,13 @@ impl PreparedFunc {
         let native_roots = facts.native_roots.take();
         let frame = FrameLayout::new(&body, &facts);
         let storage_sites = storage.finish();
-        let projection = Projection::link(
+        let (projection, numeric_sites) = Projection::link(
             &body,
             facts,
             &frame,
             &aggregate_sites,
             &storage_sites,
-            &mut numeric_sites,
+            &mut link,
             cancel,
         )?;
         let boundary = groups
@@ -1245,7 +1159,7 @@ impl PreparedFunc {
             overflow: link.overflow,
             projection,
             aggregate_sites: aggregate_sites.into_boxed_slice(),
-            numeric_sites: numeric_sites.into_boxed_slice(),
+            numeric_sites,
             hash_plans: hash_plans.into_boxed_slice(),
             structural_debug: structural_debug.into_iter().collect(),
             storage_sites,

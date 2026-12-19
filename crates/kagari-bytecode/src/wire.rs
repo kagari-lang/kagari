@@ -5,13 +5,14 @@ pub(crate) mod archive;
 mod decode;
 mod encode;
 pub(crate) mod io;
-mod names;
+pub(crate) mod names;
+pub(crate) mod patch;
 mod relocation;
 mod types;
 
 #[cfg(test)]
 #[path = "../tests/support/chapter_14.rs"]
-mod chapter_14;
+pub(crate) mod chapter_14;
 #[cfg(test)]
 mod tests;
 
@@ -40,6 +41,8 @@ pub enum CompactCodecError {
     TrailingBytes,
     #[error("compact codec cancelled")]
     Cancelled,
+    #[error("[V-UPDATE] patch predecessor does not match this publication")]
+    Predecessor,
     #[error("[F7] compact KBC limit exceeded: {0}")]
     Limit(&'static str),
     #[error("[V-FILE] invalid compact KBC record: {0}")]

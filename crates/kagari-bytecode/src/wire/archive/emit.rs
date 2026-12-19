@@ -13,7 +13,7 @@ use super::{
     manifest,
 };
 use crate::{
-    program::CompactProgram,
+    program::{CompactProgram, sections::Reload},
     wire::{
         COUNT, Error, ISA_VERSION, MAGIC, WRAPPING, check_cancel, decode::Tables, encode::Writer,
         io::Output, limit, names, relocation::Relocation, require, types::Pool,
@@ -26,6 +26,11 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     mem,
 };
+
+enum Extras<'a> {
+    All,
+    Digest(Option<&'a Reload>),
+}
 
 struct Graph<'c> {
     header: Header,
@@ -41,7 +46,7 @@ impl<'c> Graph<'c> {
     fn build(
         program: &CompactProgram,
         delivery: Delivery<'_>,
-        extras: bool,
+        extras: Extras<'_>,
         cancel: &'c CancellationToken,
     ) -> Result<Self, Error> {
         check_cancel(cancel)?;
@@ -52,7 +57,7 @@ impl<'c> Graph<'c> {
             "root module index",
         )?;
         let root = delivery.root_id(program);
-        let mut pool = Pool::new(program)?;
+        let mut pool = Pool::new(&program.modules, cancel)?;
         pool.string(root.as_str())?;
         let mut packages = vec![Package {
             id: root.clone(),
@@ -126,10 +131,13 @@ impl<'c> Graph<'c> {
             records.push((Subject::Body(i), bytes));
         }
         let mut sections = Writer::new(&mut pool, Relocation::global(), cancel);
-        if extras {
-            sections.sections(program)?;
-        } else {
-            sections.out.count(0)?;
+        match extras {
+            Extras::All => sections.sections(program)?,
+            Extras::Digest(Some(reload)) => {
+                sections.out.count(1)?;
+                sections.publication(reload)?;
+            }
+            Extras::Digest(None) => sections.out.count(0)?,
         }
         let extras = sections.out.bytes;
         let tables = Tables {
@@ -339,10 +347,7 @@ impl<'c> Graph<'c> {
             u32::try_from(header.root.index()).map_err(|_| Error::Limit("root module index"))?;
         limit(root as usize, (WRAPPING - 1) as usize, "root module index")?;
         out.w(root | policy)?;
-        out.count(self.pool.strings.len())?;
-        for value in &self.pool.strings {
-            out.blob(value.as_bytes())?;
-        }
+        out.strings(&self.pool.strings)?;
         out.bytes(&packages.bytes)?;
         self.pool.write_types(&mut out)?;
         out.bytes(&rows.bytes)?;
@@ -361,7 +366,23 @@ pub(in crate::wire) fn fingerprint(
     program: &CompactProgram,
     cancel: &CancellationToken,
 ) -> Result<u64, Error> {
-    let mut graph = Graph::build(program, Delivery::Application, false, cancel)?;
+    let hash = canonical(program, None, "kagari compact executable", cancel)?;
+    Ok(u64::from_le_bytes(hash[..8].try_into().unwrap()))
+}
+
+/// P2 and the executable fingerprint share the same local record ordering.
+pub(in crate::wire) fn canonical(
+    program: &CompactProgram,
+    publication: Option<&Reload>,
+    context: &str,
+    cancel: &CancellationToken,
+) -> Result<[u8; 32], Error> {
+    let mut graph = Graph::build(
+        program,
+        Delivery::Application,
+        Extras::Digest(publication),
+        cancel,
+    )?;
     for (ordinal, (subject, _)) in graph.records.iter().enumerate() {
         let owner = graph.header.owner(*subject);
         let index = graph.pool.module(owner)? as usize;
@@ -371,10 +392,13 @@ pub(in crate::wire) fn fingerprint(
         location.ordinal = ordinal;
     }
     let manifest = graph.manifest()?;
-    let mut hash = Hasher::new_derive_key("kagari compact executable");
+    let mut hash = Hasher::new_derive_key(context);
     hash.update(&MAGIC);
     hash.update(&ISA_VERSION.to_le_bytes());
-    hash.update(&manifest);
+    for chunk in manifest.chunks(64 * 1024) {
+        check_cancel(cancel)?;
+        hash.update(chunk);
+    }
     let mut prefix = Output::new(cancel);
     for (_, bytes) in &graph.records {
         check_cancel(cancel)?;
@@ -386,9 +410,7 @@ pub(in crate::wire) fn fingerprint(
             hash.update(chunk);
         }
     }
-    Ok(u64::from_le_bytes(
-        hash.finalize().as_bytes()[..8].try_into().unwrap(),
-    ))
+    Ok(hash.finalize().into())
 }
 
 pub(super) fn encode(
@@ -405,7 +427,7 @@ pub(super) fn encode(
         }
         Delivery::Platform(_) => Role::Platform,
     };
-    let mut graph = Graph::build(program, delivery, true, cancel)?;
+    let mut graph = Graph::build(program, delivery, Extras::All, cancel)?;
     let pools = graph.partition(delivery, catalog)?;
     let bytes = graph.manifest()?;
     let manifest = manifest::pack(&bytes, cancel)?;

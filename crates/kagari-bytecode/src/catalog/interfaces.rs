@@ -9,7 +9,7 @@ use super::{
 use crate::{
     program::{
         CompactVTable, ModuleRef,
-        contract::{Call, Method, View},
+        contract::{Call, Method, Row, View},
     },
     verify::{Rule, VerifiedVTableAbi, VerifyError},
 };
@@ -122,6 +122,13 @@ pub(super) fn resolve<'a>(
                     .is_none(),
                 "duplicate receiver and interface definition",
             )?;
+            let physical = Row::new(ModuleRef::new(owner), index);
+            if graph
+                .patch
+                .is_some_and(|patch| patch.tables.contains(&physical))
+            {
+                continue;
+            }
             Rule::Link.require(
                 valid_access(table.access)
                     && graph.access(owner, table.view.declaration.module(), view.access)

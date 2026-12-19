@@ -94,7 +94,7 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
     let resume = staged
         .image
         .code
-        .body(BodyIndex::new(make.extension().function_target()))
+        .body(BodyIndex::new(make.script_target()))
         .unwrap();
     assert!(resume.is_async);
     assert_ne!(*resume.symbols.version.function, factory);

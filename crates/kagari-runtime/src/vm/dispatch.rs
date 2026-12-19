@@ -455,8 +455,7 @@ impl Execution<'_> {
                     Word(CallDirect) => {
                         let caller = self.publish_site(pc, call);
                         poll!({});
-                        let slot =
-                            FunctionRef::new(instruction.extension().function_target() as usize);
+                        let slot = FunctionRef::new(instruction.script_target() as usize);
                         let target = ScriptCall::direct(image, slot).expect("linked direct target");
                         let bases = [instruction.a(), instruction.b()];
                         if instruction.is_self_tail()

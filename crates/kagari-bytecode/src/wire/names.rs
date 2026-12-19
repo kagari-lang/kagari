@@ -147,7 +147,7 @@ const KINDS: &[DefinitionKind] = &[
     DefinitionKind::TypeAlias,
 ];
 
-pub(super) fn symbol(id: &DefinitionId, default: DefinitionKind) -> Result<String, Error> {
+pub(crate) fn symbol(id: &DefinitionId, default: DefinitionKind) -> Result<String, Error> {
     let name = id.name().ok_or(Error::Invalid("missing symbol"))?;
     if id.depth() == 1 && id.kind() == Some(default) && id.occurrence() == Some(0) {
         require(!name.is_empty(), "empty local symbol")?;

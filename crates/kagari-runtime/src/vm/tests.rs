@@ -18,6 +18,7 @@ mod mutations;
 mod native;
 mod never;
 mod numeric;
+mod patch;
 #[cfg(not(debug_assertions))]
 mod probes;
 mod ranges;

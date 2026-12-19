@@ -7,7 +7,7 @@ mod directory;
 pub(super) mod emit;
 mod header;
 mod link;
-mod manifest;
+pub(super) mod manifest;
 
 use self::{
     directory::{Directory, Role},

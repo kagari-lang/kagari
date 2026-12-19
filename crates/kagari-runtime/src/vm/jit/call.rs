@@ -113,7 +113,7 @@ impl Execution<'_> {
         }
         self.check_cancel()?;
         let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;
-        let target = instruction.extension().function_target();
+        let target = instruction.script_target();
         let mut bases = [instruction.a(), instruction.b()];
         let mut inputs = &[][..];
         let mut grouped_result = false;

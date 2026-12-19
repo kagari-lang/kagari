@@ -3,11 +3,11 @@
 
 use super::{
     COUNT, Error, check_cancel,
-    io::{Budget, Input, Output},
+    io::{Budget, Input, Output, reserve},
     limit, names, require,
 };
 use crate::{
-    program::{CompactProgram, contract::nominal},
+    program::{CompactModule, contract::nominal},
     word::numeric::TYPES,
 };
 use kagari_base::{
@@ -39,9 +39,16 @@ pub(super) struct Pool {
 }
 
 impl Pool {
-    pub(super) fn new(program: &CompactProgram) -> Result<Self, Error> {
+    pub(super) fn new<'a>(
+        modules: impl IntoIterator<Item = &'a CompactModule>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Error> {
         let mut pool = Self::default();
-        for (i, module) in program.modules.iter().enumerate() {
+        for (i, module) in modules.into_iter().enumerate() {
+            check_cancel(cancel)?;
+            pool.modules
+                .try_reserve(1)
+                .map_err(|_| Error::Limit("allocation"))?;
             require(
                 pool.modules
                     .insert(
@@ -88,6 +95,10 @@ impl Pool {
 
     fn add_string(&mut self, value: Arc<str>) -> Result<u32, Error> {
         let id = u32::try_from(self.strings.len()).map_err(|_| Error::Limit("string index"))?;
+        reserve(&mut self.strings, 1)?;
+        self.string_ids
+            .try_reserve(1)
+            .map_err(|_| Error::Limit("allocation"))?;
         self.strings.push(value.clone());
         self.string_ids.insert(value, id);
         Ok(id)
@@ -113,6 +124,12 @@ impl Pool {
             }
             let record = self.record(value)?;
             let n = record.size(&self.sizes)?;
+            reserve(&mut self.sizes, 1)?;
+            reserve(&mut self.types, 1)?;
+            reserve(&mut self.values, 1)?;
+            self.type_ids
+                .try_reserve(1)
+                .map_err(|_| Error::Limit("allocation"))?;
             self.sizes.push(n);
             let id = u32::try_from(self.types.len()).map_err(|_| Error::Limit("type index"))?;
             self.type_ids.insert(value.clone(), id);
@@ -369,6 +386,7 @@ impl RawTypes {
         let records = input.list(COUNT, |input| {
             let record = Record::read(input)?;
             let size = record.size(&sizes)?;
+            reserve(&mut sizes, 1)?;
             sizes.push(size);
             Ok(record)
         })?;
@@ -383,7 +401,11 @@ impl RawTypes {
         cancel: &CancellationToken,
     ) -> Result<Vec<Ty>, Error> {
         let mut types = Vec::<Ty>::new();
+        reserve(&mut types, self.0.len())?;
         let mut distinct = HashSet::new();
+        distinct
+            .try_reserve(self.0.len())
+            .map_err(|_| Error::Limit("allocation"))?;
         let string = |idx: u32| {
             let name = strings
                 .get(idx as usize)

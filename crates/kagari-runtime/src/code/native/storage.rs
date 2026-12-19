@@ -36,7 +36,6 @@ pub(super) fn link(
 ) -> Result<ManagedStorage, LinkError> {
     poll(cancel)?;
     let mut linked = ManagedStorage::default();
-    let mut elements = BufferElements::default();
     for layout in program.modules.iter().flat_map(|m| &m.layouts) {
         poll(cancel)?;
         match &layout.shape {
@@ -73,30 +72,14 @@ pub(super) fn link(
                     return Err(fault());
                 }
             }
-            Shape::Structure(_) | Shape::Enumeration { .. }
-                if installed.is_some_and(ManagedStorage::has_buffer) =>
-            {
-                elements.definitions.insert(layout.ty(), layout);
-            }
             _ => {}
         }
     }
     if installed.is_some_and(ManagedStorage::has_buffer) {
+        let mut elements = BufferElements::default();
         for import in program.modules.iter().flat_map(|m| &m.native_imports) {
             poll(cancel)?;
-            if [
-                GuardOperation::Probe,
-                GuardOperation::Exclusive,
-                GuardOperation::Leave,
-            ]
-            .iter()
-            .any(|operation| operation.matches(import))
-            {
-                elements.check_guard(import)?;
-            }
-            if linked.has_buffer() && BufferMethod::for_id(&import.instance.declaration).is_some() {
-                elements.check_application(import, cancel)?;
-            }
+            elements.check_import(program, import, linked.has_buffer(), cancel)?;
         }
     }
     Ok(linked)
@@ -105,13 +88,58 @@ pub(super) fn link(
 /// Walk only physically stored components in the closed graph. A phantom
 /// type argument does not introduce a Host edge into the array.
 #[derive(Default)]
-struct BufferElements<'a> {
+pub(super) struct BufferElements<'a> {
     definitions: HashMap<Ty, &'a Layout>,
+    indexed: bool,
     pending: Vec<&'a Ty>,
     reached: HashSet<&'a Ty>,
 }
 
 impl<'a> BufferElements<'a> {
+    /// A patch can add a Buffer application but cannot register a new
+    /// storage type. Check only new imports against their resolved layouts.
+    pub(super) fn check_import(
+        &mut self,
+        program: &'a CompactProgram,
+        import: &'a Native,
+        buffer: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(), LinkError> {
+        let guard = [
+            GuardOperation::Probe,
+            GuardOperation::Exclusive,
+            GuardOperation::Leave,
+        ]
+        .iter()
+        .any(|operation| operation.matches(import));
+        let application = buffer && BufferMethod::for_id(&import.instance.declaration).is_some();
+        if !guard && !application {
+            return Ok(());
+        }
+        if !self.indexed {
+            for layout in program.modules.iter().flat_map(|m| &m.layouts) {
+                poll(cancel)?;
+                if matches!(
+                    layout.shape,
+                    Shape::Structure(_) | Shape::Enumeration { .. }
+                ) {
+                    self.definitions
+                        .try_reserve(1)
+                        .map_err(|_| LinkError::Allocation("native storage layouts"))?;
+                    self.definitions.insert(layout.ty(), layout);
+                }
+            }
+            self.indexed = true;
+        }
+        if guard {
+            self.check_guard(import)?;
+        }
+        if application {
+            self.check_application(import, cancel)?;
+        }
+        Ok(())
+    }
+
     /// The sealed adapter addresses scalar zero directly.
     fn check_guard(&self, import: &Native) -> Result<(), LinkError> {
         let receiver = &import.signature.params[0];

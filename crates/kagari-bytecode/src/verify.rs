@@ -28,16 +28,18 @@ use self::{
 };
 use crate::{
     catalog,
-    program::contract::{Call, Layout, Native, Row, Shape, Static, Table},
+    patch::{Operands, Reference},
+    program::contract::{BodyRole, Call, Layout, Native, Row, Shape, Static, Table},
     program::sections::CheckedSections,
     program::{CompactFunction, CompactProgram, CompactVTable, ModuleRef, Origin, SwitchTable},
-    word::DecodedInstruction,
+    word::{DecodedInstruction, MAX_FUNCTION_WORDS, decode_at},
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     abi::representation::SlotType,
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout, logical::Applications, storage::PackedEnums},
+    roots::LocalRoots,
 };
 use kagari_types::ty::Ty;
 use std::{
@@ -87,6 +89,7 @@ pub enum Rule {
     Root,
     Metadata,
     Relocation,
+    Update,
 }
 
 impl fmt::Display for Rule {
@@ -100,6 +103,7 @@ impl fmt::Display for Rule {
             Self::Root => "V-ROOT",
             Self::Metadata => "V-META",
             Self::Relocation => "F5",
+            Self::Update => "V-UPDATE",
         })
     }
 }
@@ -348,20 +352,27 @@ struct Admission {
 }
 
 impl Admission {
-    fn collect(program: &CompactProgram, cancel: &CancellationToken) -> Result<Self, VerifyError> {
+    fn collect(
+        catalog: catalog::AdmittedCatalog<'_>,
+        decoded: Option<Vec<Vec<DecodedInstruction>>>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, VerifyError> {
         let catalog::AdmittedCatalog {
             graph,
             vtables: vtable_abis,
-        } = catalog::verify_product(program, cancel)?;
-        let closures = closures::collect(program, cancel)?;
+        } = catalog;
+        let program = graph.program;
+        let closures = closures::collect(program, decoded.as_deref(), cancel)?;
+        let mut decoded = decoded.map(Vec::into_iter);
         let product = Product::new(graph, &closures, &vtable_abis);
         let mut bodies = allocate(program.functions.len(), "verified bodies")?;
         let mut diagnostics = Diagnostics::from_program(program, cancel)?;
         for (index, body) in program.functions.iter().enumerate() {
             cancel.check().map_err(|_| VerifyError::Cancelled)?;
             let mut budget = Budget::for_body(body, cancel);
+            let instructions = decoded.as_mut().and_then(Iterator::next);
             bodies.push(
-                verify_function(&product, index, &mut diagnostics, &mut budget)
+                verify_function(&product, index, instructions, &mut diagnostics, &mut budget)
                     .map_err(|error| error.at(Record::Function(index)))?,
             );
         }
@@ -376,12 +387,96 @@ impl Admission {
     }
 }
 
+/// Decode once before P3 operand relocation. The patch resolver preserves
+/// instruction boundaries, changing only the resolved function operands.
+pub(crate) fn decode_body(
+    function: &CompactFunction,
+    cancel: &CancellationToken,
+) -> Result<Vec<DecodedInstruction>, VerifyError> {
+    let words = &function.words;
+    if words.len() > MAX_FUNCTION_WORDS {
+        return Err(VerifyError::Limit("compact function words"));
+    }
+    let mut decoded = Vec::new();
+    let mut pc = 0;
+    while pc < words.len() {
+        cancel.check().map_err(|_| VerifyError::Cancelled)?;
+        let instruction = decode_at(words, pc).map_err(|_| {
+            Rule::Word
+                .invalid("invalid instruction word encoding")
+                .at_pc(pc)
+        })?;
+        pc = instruction.next_pc;
+        decoded
+            .try_reserve(1)
+            .map_err(|_| VerifyError::Limit("decoded body"))?;
+        decoded.push(instruction);
+    }
+    Ok(decoded)
+}
+
+#[derive(Debug)]
+pub(crate) struct CheckedBodies {
+    pub(crate) parts: VerifiedCompactParts,
+    pub(crate) local_roots: Vec<Option<Arc<LocalRoots>>>,
+}
+
+/// Verify only the supplied bodies against the resolved P3 operand directory.
+/// The directory is incomplete by design. Only linker parts may escape here,
+/// never a seal for an independently executable program.
+pub(crate) fn verify_patch(
+    program: CompactProgram,
+    references: &[Reference],
+    facts: &Operands,
+    decoded: Vec<Vec<DecodedInstruction>>,
+    has_buffer: bool,
+    cancel: &CancellationToken,
+) -> Result<CheckedBodies, VerifyError> {
+    let catalog = catalog::verify_product(&program, Some((references, facts)), cancel)?;
+    Rule::Word.require(
+        decoded.len() == program.functions.len(),
+        "patch body directory",
+    )?;
+    let admission = Admission::collect(catalog, Some(decoded), cancel)?;
+    Rule::Type.require(admission.sections.reload, "patch evidence")?;
+    let verified = VerifiedCompactProgram::assemble(program, admission, cancel)?;
+    let mut local_roots = allocate(verified.body_count(), "patch root maps")?;
+    let (parts, ()) = verified
+        .prepare_for_link(
+            has_buffer,
+            &HashMap::new(),
+            false,
+            &HashSet::new(),
+            cancel,
+            |input| {
+                for (index, body) in input.program().functions.iter().enumerate() {
+                    cancel.check()?;
+                    local_roots.push(if body.role == BodyRole::Resume {
+                        None
+                    } else {
+                        input.local_roots(FunctionRef::new(index), cancel)?
+                    });
+                }
+                Ok::<_, Cancelled>(())
+            },
+        )
+        .map_err(|_| VerifyError::Cancelled)?;
+    Ok(CheckedBodies { parts, local_roots })
+}
+
 impl VerifiedCompactProgram {
     /// Verify the complete product, its supported instructions, and its reload
     /// evidence. Returns an error for invalid or unsupported products, exhausted
     /// verification limits, or cancellation.
-    pub fn new(
+    pub fn new(program: CompactProgram, cancel: &CancellationToken) -> Result<Self, VerifyError> {
+        let catalog = catalog::verify_product(&program, None, cancel)?;
+        let admission = Admission::collect(catalog, None, cancel)?;
+        Self::assemble(program, admission, cancel)
+    }
+
+    fn assemble(
         mut program: CompactProgram,
+        admission: Admission,
         cancel: &CancellationToken,
     ) -> Result<Self, VerifyError> {
         let Admission {
@@ -391,7 +486,7 @@ impl VerifiedCompactProgram {
             bodies,
             diagnostics,
             sections,
-        } = Admission::collect(&program, cancel)?;
+        } = admission;
         diagnostics.strip(&mut program, cancel)?;
         if !sections.reflection {
             program.reflection = None;

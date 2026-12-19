@@ -3,8 +3,9 @@
 
 use super::{check, check_modules};
 use crate::{
+    patch::{Operands, Reference},
     program::{
-        CompactProgram, ModuleRef,
+        CompactProgram, CompactVTable, ModuleRef,
         contract::{BodyRole, Layout, Row, ServiceRole, Shape, Table, View, permits},
     },
     verify::{Record, Rule, VerifyError},
@@ -22,6 +23,9 @@ use std::collections::{HashMap, HashSet};
 
 pub(crate) struct Graph<'a> {
     pub(crate) program: &'a CompactProgram,
+    pub(crate) patch: Option<&'a Operands>,
+    /// Installed ordinary contracts follow the supplied body directory in P3.
+    pub(super) references: &'a [Reference],
     owners: HashMap<&'a ModuleIdentity, usize>,
     imports: Vec<HashSet<usize>>,
     body_owners: Vec<usize>,
@@ -33,18 +37,37 @@ pub(crate) struct Graph<'a> {
 impl<'a> Graph<'a> {
     pub(super) fn new(
         program: &'a CompactProgram,
+        patch: Option<(&'a [Reference], &'a Operands)>,
         cancel: &CancellationToken,
     ) -> Result<Self, VerifyError> {
         check(cancel)?;
         let count = program.modules.len();
-        if u32::try_from(count).is_err() || u32::try_from(program.functions.len()).is_err() {
+        let (references, patch) = match patch {
+            Some((references, facts)) => (references, Some(facts)),
+            None => (&[][..], None),
+        };
+        if u32::try_from(count).is_err()
+            || program
+                .functions
+                .len()
+                .checked_add(references.len())
+                .is_none_or(|n| u32::try_from(n).is_err())
+        {
             return Err(VerifyError::Limit("32-bit compact directories"));
         }
-        Rule::Type.require(program.root.index() < count, "root module index")?;
+        if patch.is_none() {
+            Rule::Type.require(program.root.index() < count, "root module index")?;
+        }
         let mut graph = Self {
             program,
+            patch,
+            references,
             owners: HashMap::new(),
-            imports: vec![HashSet::new(); count],
+            imports: if patch.is_none() {
+                vec![HashSet::new(); count]
+            } else {
+                Vec::new()
+            },
             body_owners: Vec::new(),
             layouts: HashMap::new(),
             views: HashMap::new(),
@@ -58,12 +81,14 @@ impl<'a> Graph<'a> {
                     && graph.owners.insert(&module.identity, index).is_none(),
                 "duplicate or invalid module identity",
             )?;
-            for dep in &module.dependencies {
-                check(cancel)?;
-                Rule::Link.require(
-                    dep.index() < count && graph.imports[index].insert(dep.index()),
-                    "duplicate or out-of-range module dependency",
-                )?;
+            if graph.patch.is_none() {
+                for dep in &module.dependencies {
+                    check(cancel)?;
+                    Rule::Link.require(
+                        dep.index() < count && graph.imports[index].insert(dep.index()),
+                        "duplicate or out-of-range module dependency",
+                    )?;
+                }
             }
             if module.layouts.len() > u32::MAX as usize {
                 return Err(VerifyError::Limit("module layout definition indices"));
@@ -100,21 +125,30 @@ impl<'a> Graph<'a> {
             }
             Ok(())
         })?;
+        // P3 cannot change the installed root or dependency graph. Its
+        // scoped operand directory may have several unrelated importers.
+        if graph.patch.is_none() {
+            graph.check_reachability(cancel)?;
+        }
+        graph.validate_types(&mut type_sizes, cancel)?;
+        Ok(graph)
+    }
+
+    fn check_reachability(&self, cancel: &CancellationToken) -> Result<(), VerifyError> {
         let mut seen = HashSet::new();
-        let mut pending = vec![program.root.index()];
+        let mut pending = vec![self.program.root.index()];
         while let Some(module) = pending.pop() {
             check(cancel)?;
             if seen.insert(module) {
-                pending.extend(&graph.imports[module]);
+                pending.extend(&self.imports[module]);
             }
         }
-        if let Some(index) = (0..count).find(|i| !seen.contains(i)) {
+        if let Some(index) = (0..self.imports.len()).find(|i| !seen.contains(i)) {
             return Err(Rule::Link
                 .invalid("unreachable compact module")
                 .at(Record::Module(index)));
         }
-        graph.validate_types(&mut type_sizes, cancel)?;
-        Ok(graph)
+        Ok(())
     }
 
     pub(crate) fn owner(&self, id: &ModuleIdentity) -> Result<usize, VerifyError> {
@@ -125,7 +159,18 @@ impl<'a> Graph<'a> {
     }
 
     pub(crate) fn visible(&self, caller: usize, owner: usize) -> bool {
-        caller == owner || self.imports[caller].contains(&owner)
+        if caller == owner {
+            return owner < self.program.modules.len();
+        }
+        if let Some(patch) = self.patch {
+            return self.program.modules.get(owner).is_some_and(|module| {
+                patch
+                    .imports_by_owner
+                    .get(caller)
+                    .is_some_and(|deps| deps.contains(&module.identity))
+            });
+        }
+        self.imports[caller].contains(&owner)
     }
 
     pub(crate) fn body_owner(&self, index: usize) -> usize {
@@ -188,6 +233,19 @@ impl<'a> Graph<'a> {
             .modules
             .get(row.owner.index())
             .ok_or(Rule::Link.invalid("table owner"))?;
+        // A P3 parent or adapter may refer to a local rowRef. Resolution
+        // has already made its target a single physical definition.
+        let (module, row) = match module.vtables.get(row.index as usize) {
+            Some(CompactVTable::Alias(target)) if self.patch.is_some() => {
+                let supplier = self
+                    .program
+                    .modules
+                    .get(target.owner.index())
+                    .ok_or(Rule::Link.invalid("table supplier"))?;
+                (supplier, *target)
+            }
+            _ => (module, row),
+        };
         let table = module
             .vtables
             .get(row.index as usize)

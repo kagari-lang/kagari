@@ -1,8 +1,8 @@
 //! F1 primitive fields and checked allocation of their framed records.
 
-use super::{Error, check_cancel, limit, require};
+use super::{COUNT, Error, check_cancel, limit, require};
 use kagari_base::cancellation::CancellationToken;
-use std::{cell::Cell, str};
+use std::{cell::Cell, collections::HashSet, str, sync::Arc};
 
 /// Byte count of a minimally encoded vector length (F1).
 pub(crate) fn length_bytes(n: usize) -> usize {
@@ -141,6 +141,18 @@ impl<'a, 'c> Input<'a, 'c> {
         str::from_utf8(self.blob()?).map_err(|_| Error::Invalid("invalid UTF-8"))
     }
 
+    pub(super) fn strings(&mut self) -> Result<Vec<Arc<str>>, Error> {
+        let mut unique = HashSet::new();
+        self.list(COUNT, |input| {
+            let value = input.text()?;
+            unique
+                .try_reserve(1)
+                .map_err(|_| Error::Limit("allocation"))?;
+            require(unique.insert(value), "duplicate graph string")?;
+            Ok(Arc::from(value))
+        })
+    }
+
     pub(crate) fn count(&mut self, max: usize) -> Result<usize, Error> {
         check_cancel(self.cancel)?;
         let n = self.u()? as usize;
@@ -232,6 +244,15 @@ impl<'c> Output<'c> {
     pub(crate) fn blob(&mut self, data: &[u8]) -> Result<(), Error> {
         self.index(data.len())?;
         self.bytes(data)
+    }
+
+    pub(super) fn strings(&mut self, values: &[Arc<str>]) -> Result<(), Error> {
+        self.count(values.len())?;
+        for value in values {
+            check_cancel(self.cancel)?;
+            self.blob(value.as_bytes())?;
+        }
+        Ok(())
     }
 
     pub(crate) fn count(&mut self, n: usize) -> Result<(), Error> {

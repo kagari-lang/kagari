@@ -97,8 +97,11 @@ impl CompactProgram {
         for (owner, module) in self.modules.iter().enumerate() {
             for (index, cell) in module.statics.iter().enumerate() {
                 check(cancel)?;
-                if cell.contract.supplier == module.identity {
-                    defining.insert(Row::new(ModuleRef::new(owner), index));
+                let row = Row::new(ModuleRef::new(owner), index);
+                if cell.contract.supplier == module.identity
+                    && !graph.patch.is_some_and(|patch| patch.cells.contains(&row))
+                {
+                    defining.insert(row);
                 }
             }
         }

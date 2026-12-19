@@ -1,5 +1,6 @@
 use super::Reader;
 use crate::{
+    patch::{Function, Patch},
     program::{
         CompactProgram, DebugLocal, FuncDebugInfo, Origin, PcOrigin,
         sections::{Demand, Diagnostics, Document, Item, Recipe, Reload, Subject},
@@ -9,8 +10,22 @@ use crate::{
 use kagari_exec::abi::representation::SlotBank;
 use std::collections::HashSet;
 
+enum Target<'a> {
+    Program(&'a mut CompactProgram),
+    Patch(&'a mut Patch),
+}
+
 impl Reader<'_, '_, '_> {
     pub(in crate::wire) fn sections(mut self, program: &mut CompactProgram) -> Result<(), Error> {
+        self.read_sections(Target::Program(program))?;
+        self.finish()
+    }
+
+    pub(super) fn tools(&mut self, patch: &mut Patch) -> Result<(), Error> {
+        self.read_sections(Target::Patch(patch))
+    }
+
+    fn read_sections(&mut self, mut target: Target<'_>) -> Result<(), Error> {
         let mut previous = 0;
         for _ in 0..self.input.count(u8::MAX as usize)? {
             let kind = self.input.b()?;
@@ -28,10 +43,12 @@ impl Reader<'_, '_, '_> {
             );
             // Parse into temporary rows. A failed section leaves only that
             // feature unavailable. Always propagate cancellation.
-            let section = match kind {
-                1 => reader.debug(program),
-                2 => reader.reflection(program),
-                3 => reader.reload(program),
+            let section = match (kind, &mut target) {
+                (1, _) => reader.debug(&mut target),
+                (2, Target::Program(p)) => reader.reflection(&mut p.reflection),
+                (2, Target::Patch(p)) => reader.reflection(&mut p.reflection),
+                (3, Target::Program(p)) => reader.reload(p),
+                (3, Target::Patch(_)) => return Err(Error::Invalid("reload section in patch")),
                 _ => Ok(()),
             };
             if let Err(Error::Cancelled) = section {
@@ -39,10 +56,10 @@ impl Reader<'_, '_, '_> {
             }
             check_cancel(self.input.cancel)?;
         }
-        self.finish()
+        Ok(())
     }
 
-    fn debug(mut self, program: &mut CompactProgram) -> Result<(), Error> {
+    fn debug(mut self, target: &mut Target<'_>) -> Result<(), Error> {
         let documents = self.list(COUNT, |r| {
             Ok(Document {
                 uri: r.text()?,
@@ -51,8 +68,14 @@ impl Reader<'_, '_, '_> {
             })
         })?;
         let mut seen = HashSet::new();
-        let maps = self.list(program.functions.len(), |reader| {
+        let maps = self.list(self.tables.functions, |reader| {
             let id = reader.f()?;
+            if let Target::Patch(patch) = target {
+                require(
+                    patch.functions[id.index()].body().is_some(),
+                    "debug map on reference",
+                )?;
+            }
             require(seen.insert(id), "duplicate debug map")?;
             let origins = reader.list(COUNT, |r| {
                 Ok(PcOrigin {
@@ -78,14 +101,28 @@ impl Reader<'_, '_, '_> {
             Ok((id, FuncDebugInfo { origins, locals }))
         })?;
         self.finish()?;
-        program.source_manifest = Some(Diagnostics { documents });
-        for (id, debug) in maps {
-            program.functions[id.index()].debug = debug;
+        let manifest = Some(Diagnostics { documents });
+        match target {
+            Target::Program(program) => {
+                program.source_manifest = manifest;
+                for (id, debug) in maps {
+                    program.functions[id.index()].debug = debug;
+                }
+            }
+            Target::Patch(patch) => {
+                patch.source_manifest = manifest;
+                for (id, debug) in maps {
+                    match &mut patch.functions[id.index()] {
+                        Function::Replace(body) | Function::Add(body) => body.debug = debug,
+                        Function::Reference(_) => unreachable!("checked debug subject"),
+                    }
+                }
+            }
         }
         Ok(())
     }
 
-    fn reflection(mut self, program: &mut CompactProgram) -> Result<(), Error> {
+    fn reflection(mut self, reflection: &mut Option<Vec<Item>>) -> Result<(), Error> {
         let items = self.list(COUNT, |reader| {
             let subject = match reader.input.b()? {
                 0 => Subject::Type(reader.ty()?),
@@ -107,18 +144,22 @@ impl Reader<'_, '_, '_> {
             })
         })?;
         self.finish()?;
-        program.reflection = Some(items);
+        *reflection = Some(items);
         Ok(())
     }
 
-    fn reload(mut self, program: &mut CompactProgram) -> Result<(), Error> {
-        let recipes = self.list(COUNT, |r| {
+    pub(super) fn recipes(&mut self) -> Result<Vec<Recipe>, Error> {
+        self.list(COUNT, |r| {
             Ok(Recipe {
                 cell: r.row()?,
                 direct: r.input.blob()?.to_owned(),
                 bindings: r.list(COUNT, Self::key)?,
             })
-        })?;
+        })
+    }
+
+    fn reload(mut self, program: &mut CompactProgram) -> Result<(), Error> {
+        let recipes = self.recipes()?;
         let demands = self.list(COUNT, |r| {
             Ok(match r.input.b()? {
                 0 => Demand::Body(r.f()?),

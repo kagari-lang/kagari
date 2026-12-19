@@ -111,7 +111,7 @@ impl Execution<'_> {
                             frame,
                             instruction.c(),
                             bases,
-                            ClosureTarget::decode(ext.function_target()),
+                            ClosureTarget::decode(instruction),
                         );
                     }
                     _ => return Err(Fault::InvalidEntry),

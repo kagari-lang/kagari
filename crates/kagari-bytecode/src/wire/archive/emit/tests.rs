@@ -56,7 +56,7 @@ fn borrow_entry(
     platform: &Platform<'_>,
     cancel: &CancellationToken,
 ) -> Vec<u8> {
-    let mut graph = Graph::build(program, Delivery::Package, true, cancel).unwrap();
+    let mut graph = Graph::build(program, Delivery::Package, Extras::All, cancel).unwrap();
     let (entry, _) = graph.records.remove(1);
     let pools = graph
         .partition(Delivery::Package, &Catalog::new(&[]))
@@ -145,7 +145,7 @@ fn package_access_uses_the_directory_even_for_qualified_local_names() {
     program.modules[0].dependencies.push(ModuleRef::new(1));
     program.modules.push(sibling);
     let catalog = Catalog::new(&[]);
-    let mut graph = Graph::build(&program, Delivery::Package, true, &cancel).unwrap();
+    let mut graph = Graph::build(&program, Delivery::Package, Extras::All, &cancel).unwrap();
     let pools = graph.partition(Delivery::Package, &catalog).unwrap();
     // Independent local spelling, without the Kagari writer's quotation.
     let mut manifest = graph.manifest().unwrap();

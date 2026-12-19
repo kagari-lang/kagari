@@ -6,7 +6,7 @@ use super::{
     io::{Input, Output, reserve},
     require,
 };
-use crate::word::{self, CompactOp, MAX_INDEX24, Operands};
+use crate::word::{self, CompactOp, DecodedInstruction, MAX_INDEX24, Operands};
 use kagari_base::cancellation::CancellationToken;
 use std::collections::{HashMap, HashSet};
 
@@ -19,20 +19,24 @@ pub(super) struct Maps {
 }
 
 impl Maps {
+    pub(super) fn entries(input: &mut Input<'_, '_>, bound: usize) -> Result<Vec<u32>, Error> {
+        let mut seen = HashSet::new();
+        input.list(COUNT, |input| {
+            let id = input.u()?;
+            require((id as usize) < bound, "relocation target index")?;
+            seen.try_reserve(1)
+                .map_err(|_| Error::Limit("allocation"))?;
+            require(seen.insert(id), "duplicate relocation target")?;
+            Ok(id)
+        })
+    }
+
     pub(super) fn read(input: &mut Input<'_, '_>) -> Result<Self, Error> {
-        fn entries(input: &mut Input<'_, '_>) -> Result<Vec<u32>, Error> {
-            let mut seen = HashSet::new();
-            input.list(COUNT, |input| {
-                let id = input.u()?;
-                require(seen.insert(id), "duplicate relocation target")?;
-                Ok(id)
-            })
-        }
         Ok(Self {
-            strings: entries(input)?,
-            modules: entries(input)?,
-            types: entries(input)?,
-            functions: entries(input)?,
+            strings: Self::entries(input, COUNT)?,
+            modules: Self::entries(input, COUNT)?,
+            types: Self::entries(input, COUNT)?,
+            functions: Self::entries(input, COUNT)?,
         })
     }
 
@@ -108,6 +112,33 @@ impl<'a> Relocation<'a> {
         }
     }
 
+    pub(super) fn edit(ids: &'a mut Vec<u32>) -> Self {
+        Self {
+            functions: Dictionary::Local(ids, HashMap::new()),
+            ..Self::global()
+        }
+    }
+
+    /// Only the Edit-local ordinal occupies the low 24 bits. The full Core F
+    /// lives in the decoded instruction and never passes through a word.
+    pub(super) fn resolve_edit(
+        ids: &'a [u32],
+        decoded: &mut [DecodedInstruction],
+        cancel: &CancellationToken,
+    ) -> Result<(), Error> {
+        let mut map = Self {
+            functions: Dictionary::Resolve(ids, 0),
+            ..Self::global()
+        };
+        for op in decoded {
+            check_cancel(cancel)?;
+            if let Some(target) = function_target(&mut op.operands) {
+                *target = map.function(*target)?;
+            }
+        }
+        map.finish()
+    }
+
     pub(super) fn resolve(maps: &'a Maps) -> Self {
         Self {
             strings: Dictionary::Resolve(&maps.strings, 0),
@@ -146,19 +177,23 @@ impl<'a> Relocation<'a> {
     pub(super) fn write_words(
         &mut self,
         words: &[CompactOp],
+        decoded: Option<&[DecodedInstruction]>,
         output: &mut Output<'_>,
     ) -> Result<(), Error> {
+        if let Some(decoded) = decoded {
+            for &op in decoded {
+                check_cancel(output.cancel)?;
+                self.write_instruction(op, words, output)?;
+            }
+            return Ok(());
+        }
         let mut pc = 0;
         while pc < words.len() {
             check_cancel(output.cancel)?;
             let Ok(op) = word::decode_at(words, pc) else {
                 break;
             };
-            let last = op.next_pc - 1;
-            for word in &words[pc..last] {
-                output.w(word.0)?;
-            }
-            output.w(self.extension(op.operands, words[last])?.0)?;
+            self.write_instruction(op, words, output)?;
             pc = op.next_pc;
         }
         // An editable graph may still contain malformed code. Its independent
@@ -172,11 +207,27 @@ impl<'a> Relocation<'a> {
         Ok(())
     }
 
+    fn write_instruction(
+        &mut self,
+        op: DecodedInstruction,
+        words: &[CompactOp],
+        output: &mut Output<'_>,
+    ) -> Result<(), Error> {
+        let last = op.next_pc - 1;
+        for word in &words[op.start_pc..last] {
+            output.w(word.0)?;
+        }
+        output.w(self.extension(op.operands, words[last])?.0)
+    }
+
     pub(super) fn words(
         &mut self,
         words: &mut [CompactOp],
         cancel: &CancellationToken,
     ) -> Result<(), Error> {
+        if matches!(self.functions, Dictionary::Global) {
+            return Ok(());
+        }
         let mut pc = 0;
         while pc < words.len() {
             check_cancel(cancel)?;
@@ -189,15 +240,21 @@ impl<'a> Relocation<'a> {
         Ok(())
     }
 
-    fn extension(&mut self, operands: Operands, word: CompactOp) -> Result<CompactOp, Error> {
-        if let Operands::CallDirect { target, .. }
-        | Operands::MakeClosure { target, .. }
-        | Operands::MakeFuture { target, .. } = operands
-        {
-            let id = self.function(target)?;
+    fn extension(&mut self, mut operands: Operands, word: CompactOp) -> Result<CompactOp, Error> {
+        if let Some(target) = function_target(&mut operands) {
+            let id = self.function(*target)?;
             require(id <= MAX_INDEX24, "relocated function index")?;
             return Ok(CompactOp((word.0 & !MAX_INDEX24) | id));
         }
         Ok(word)
+    }
+}
+
+fn function_target(operands: &mut Operands) -> Option<&mut u32> {
+    match operands {
+        Operands::CallDirect { target, .. }
+        | Operands::MakeClosure { target, .. }
+        | Operands::MakeFuture { target, .. } => Some(target),
+        _ => None,
     }
 }

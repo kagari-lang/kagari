@@ -1,6 +1,6 @@
 # Incremental hot reload for a live installation
 
-**Active after P2b-S. H0–H1 complete locally, H2 next.** No patch reader,
+**Active after P2b-S. H0–H2 complete locally, H3 next.** No patch reader,
 public API or wire change has shipped under this plan. The
 [activation contract](spec/module-activation.md) and
 [Runtime walkthrough](architecture/runtime/reload.md) describe today's
@@ -942,6 +942,80 @@ The tiered late-image and retained-loop integration cases passed with
 private execution accessors, imports and test scopes. Structure, workspace
 format and Clippy, links and diff passed. Full tests and exhaustive matrices
 remain for CI.
+
+### H2 verification and linking
+
+Two independent reviews traced the graph and linker. Keep the complete
+graph check at initial admission. Index the immutable installed contracts
+there. For a change, resolve supplied keys as a group and place changed
+bodies first in a local directory, followed by borrowed contract
+information for referenced ordinary calls. A call to installed f only
+needs f's signature, access, owner and slot. It cannot select an old
+helper. Reuse the body verifier, decoded instruction stream, diagnostics
+and frame planner on the supplied subset. Use the installed owner's
+direct dependency set for each access. Resolve only touched type,
+static, native and dispatch operands. Separate augmentation of the
+directory from preparation. H3 owns commit against the pinned base.
+The old complete-product route remains an oracle through H5.
+
+Review also identified two migration hazards. The prepared call operand
+must not narrow a stable slot to a wire extension. A current interface
+call must not retain the previous physical body after replacement. Check
+both before sharing bindings. Keep fixed realization authorization and
+the native importer's permission separate from byte validation.
+
+The [patch codec](../crates/kagari-bytecode/src/wire/patch.rs) hashes
+the canonical checked base once. On binary input the exact expanded
+Core determines the child identity. In-memory input uses the same
+grammar. Both paths decode one instruction stream per supplied body.
+Apply each first-use map to decoded operands. Keep local words intact
+so a Core F above 24 bits remains representable. The 12-byte runtime
+record now holds a full script slot or exact target, with result flags,
+binding kind and the tail certificate in framing. Native import width
+and portable opcodes are unchanged.
+
+The [directory](../crates/kagari-bytecode/src/patch.rs) indexes checked
+contracts independently of units. The delta contains only new records
+and named grant extensions. An ordinary slot's installation order is
+independent of local F. Replacements inherit access and preserve the
+signature. An installed operand uses the importer's binding, including
+fixed range operations. P4 checks every lexical root, including cycles.
+The provider decides new Native bindings. Standalone patches cannot
+supply missing independent implementation or lexical evidence, or edit
+a fixed library. H3 owns installation-supplied fixed realization and
+source-independent authorization. H4 supplies checked source evidence.
+
+Private [VM preparation](../crates/kagari-runtime/src/code/patch.rs)
+is enabled in the Runtime test build through this checkpoint. A stripped
+base supplies a callee returning 42. Add just its caller by key. The
+VM executes it against the original binding after preparing one unit.
+No Actor sees a draft. H3 must retain the staged binding set, literals,
+appended statics, applications, imports and tooling at commit and enable
+production preparation. H5 still owns backend projection. Only the
+complete-product route is externally installable during this migration.
+
+Review removed a pass over instructions for table operand bounds and
+the Native linker's extra copy of the interface directory. Use indexed
+per-module tables, keep known ordinary interface calls by stable slot,
+and move prepared grant sets on first insertion. Project relocated grants
+only into their own operand lists. The initial and patch linkers share
+[body preparation](../crates/kagari-runtime/src/code/preparation.rs).
+Preserve VM local-root maps before releasing verified flow. During
+integration the test build initially lacked parallel work in progress
+and Debug for the checked delta. A watch test expected a synthetic
+origin to survive encoding. The format omits such labels. The corrected
+test uses a real source span and checks that rejecting a watch before its
+first write preserves this span, V-WORD and the original input F and PC.
+The structure check identified two qualified paths, now explicit imports.
+
+H2 local checks passed. The 24-case Bytecode sample covered wire,
+patch and direct visibility. The 11-case rerun included the final watch
+and grant changes. The 24-case Runtime sample covered the private VM
+path, interface ancestry and current method selection, Native reuse and
+callbacks, full-width script targets, retained callers and skipped
+statics. Reviewed the new modules, test-only imports, macro paths and
+visibility. Structure, workspace format and Clippy, links and diff passed.
+Whole-workspace execution and backend/platform matrices remain CI-only.
 
 ### Migration boundaries
 

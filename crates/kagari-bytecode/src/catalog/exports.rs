@@ -51,6 +51,10 @@ pub(super) fn verify(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<()
     }
     let mut modules = HashSet::new();
     let mut constants = HashSet::new();
+    if let Some(patch) = graph.patch {
+        modules.extend(patch.exposed.iter().copied());
+        constants.extend(patch.constants.iter().copied());
+    }
     for (owner, module) in program.modules.iter().enumerate() {
         for export in &module.exports {
             check(cancel)?;
@@ -144,8 +148,8 @@ pub(super) fn verify(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<()
                     )?;
                     let (access, key) = match binding {
                         CompactTarget::Function(id) => {
-                            let body = &program.functions[id.index()];
-                            (body.access, &body.identity)
+                            let body = callee(graph, owner, id.index() as u32)?;
+                            (body.access, body.identity)
                         }
                         CompactTarget::Native(row) => {
                             let import = ordinary_native(graph, row.owner.index(), row.index)?;

@@ -10,9 +10,17 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_bytecode::program::{CompactProgram, CompactTarget, contract::Native};
-use kagari_exec::layout::storage::PackedEnums;
-use kagari_types::ty::{Ty, substitution::TypeSubstitution};
+use kagari_bytecode::{
+    evidence::Target,
+    program::{CompactProgram, CompactTarget, contract::Native},
+};
+use kagari_exec::{
+    exec_types::ConcreteFunctionIdentity, ids::FunctionRef, layout::storage::PackedEnums,
+};
+use kagari_types::{
+    callable::Signature,
+    ty::{Ty, substitution::TypeSubstitution},
+};
 
 impl NativeBindings {
     pub(crate) fn permits_member(
@@ -42,6 +50,7 @@ impl NativeBindings {
         import: &Native,
         storage: &ManagedStorage,
         packed_enums: &PackedEnums,
+        installed: impl Fn(FunctionRef, &ConcreteFunctionIdentity, &Signature) -> bool,
         cancel: &CancellationToken,
     ) -> Result<(NativeInvoker, ResultEncoding), NativeLinkFault> {
         let provider = bindings
@@ -80,13 +89,24 @@ impl NativeBindings {
             }
         }
         for ((key, abi), &target) in expected.iter().zip(&import.callbacks) {
-            let supplied = match target {
-                CompactTarget::Function(id) => &program.functions[id.index()].signature,
-                CompactTarget::Native(row) => {
-                    &program.modules[row.owner.index()].native_imports[row.index as usize].signature
+            let matches = match (key, target) {
+                (Target::Script(expected), CompactTarget::Function(id)) => {
+                    // A patch places references to installed slots after its bodies.
+                    match program.functions.get(id.index()) {
+                        Some(body) => expected == &body.identity && abi == &body.signature,
+                        None => installed(id, expected, abi),
+                    }
                 }
+                (Target::Native(expected), CompactTarget::Native(row)) => {
+                    let owner = &program.modules[row.owner.index()];
+                    let supplied = &owner.native_imports[row.index as usize];
+                    expected.importer == owner.identity
+                        && expected.instance == supplied.instance
+                        && abi == &supplied.signature
+                }
+                _ => false,
             };
-            if abi != supplied || program.target(target).as_ref() != Some(key) {
+            if !matches {
                 return Err(NativeLinkFault::Mismatch);
             }
         }

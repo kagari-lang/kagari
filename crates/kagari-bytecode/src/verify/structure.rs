@@ -9,6 +9,7 @@ mod ranges;
 use self::control::{Starts, scan, switch_tables};
 use super::{
     Budget, ClosureEntry, KnownReceiver, ParkLiveness, Rule, SelfTailCall, VerifyError, allocate,
+    decode_body,
     flow::{self, Inputs},
     liveness::{Analysis as ParkAnalysis, Demand, await_site},
     origins::Diagnostics,
@@ -43,6 +44,7 @@ pub(super) struct VerifiedBody {
 pub(super) fn verify_function<'a>(
     product: &Product<'a>,
     index: usize,
+    decoded: Option<Vec<DecodedInstruction>>,
     diagnostics: &mut Diagnostics,
     budget: &mut Budget<'_>,
 ) -> Result<VerifiedBody, VerifyError> {
@@ -53,7 +55,11 @@ pub(super) fn verify_function<'a>(
     let params = layout.verify_banks([refs, scalars], budget)?;
     let owner = product.graph().body_owner(index);
     let entry_pc = entry.map_or(0, ClosureEntry::entry_pc);
-    let (decoded, starts) = scan(function, entry_pc, budget)?;
+    let decoded = match decoded {
+        Some(decoded) => decoded,
+        None => decode_body(function, budget.cancel)?,
+    };
+    let starts = scan(function, &decoded, entry_pc, budget)?;
     if function.signature.params.iter().any(Ty::is_never) {
         let entry = decoded.partition_point(|instruction| instruction.start_pc < entry_pc);
         Rule::Type.require(

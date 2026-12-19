@@ -1,7 +1,7 @@
 pub(crate) mod projection;
 mod re02;
 
-use super::{BodyIndex, ClosureTarget, EXACT_BODY, LinkError, StagedProgram};
+use super::{BodyIndex, ClosureTarget, LinkError, StagedProgram};
 use crate::vm::{Argument, Fault, RuntimeLimits, Value, Vm, publication::SharedProgram};
 use kagari_base::{
     cancellation::CancellationToken,
@@ -16,7 +16,10 @@ use kagari_bytecode::{
     },
     verify::VerifiedCompactProgram,
     wire,
-    word::{Opcode, Operands, ResultSlot, encode},
+    word::{
+        Opcode, Operands, ResultSlot, decode_at, encode,
+        read::{Dispatch, InstructionWords},
+    },
 };
 use kagari_compiler::{
     bytecode::compact_emit,
@@ -230,7 +233,7 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
         let caller = image.function(entry).unwrap();
         let call = caller.instruction(0);
         assert_eq!(call.opcode(), Opcode::CallDirect);
-        assert_eq!(call.extension().function_target() as usize, slot.index());
+        assert_eq!(call.script_target() as usize, slot.index());
         assert_eq!(call.direct_result(), Some(ResultSlot::Scalar(0)));
         assert_eq!(call.next_pc(0), 2);
         assert!(caller.park(caller.entry_pc).is_none());
@@ -842,22 +845,50 @@ fn a_published_view_preserves_slot_keys_before_its_first_table() {
 }
 
 #[test]
-fn closure_operands_check_the_tagged_address_boundary() {
-    let last = EXACT_BODY - 1;
+fn full_script_addresses_preserve_binding_result_tail_and_origin() {
+    let last = u32::MAX;
+    let closure = encode(
+        Opcode::MakeClosure,
+        Operands::MakeClosure {
+            ref_base: 0,
+            scalar_base: 0,
+            dst: 256,
+            target: 0,
+        },
+    )
+    .unwrap();
+    let mut make = InstructionWords::at(closure.as_words(), 0)
+        .unwrap()
+        .resolve();
     for target in [
         ClosureTarget::Exact(BodyIndex::new(last)),
         ClosureTarget::Named(FunctionRef::new(last as usize)),
     ] {
-        assert_eq!(ClosureTarget::decode(target.encode().unwrap()), target);
+        target.bind(&mut make);
+        assert_eq!(ClosureTarget::decode(make), target);
+        assert_eq!(make.original_opcode(), Opcode::MakeClosure);
+        assert_eq!(make.next_pc(0), 3);
     }
-    assert!(
-        ClosureTarget::Exact(BodyIndex::new(EXACT_BODY))
-            .encode()
-            .is_none()
-    );
-    assert!(
-        ClosureTarget::Named(FunctionRef::new(EXACT_BODY as usize))
-            .encode()
-            .is_none()
-    );
+
+    let call = encode(
+        Opcode::CallDirect,
+        Operands::CallDirect {
+            ref_base: 0,
+            scalar_base: 0,
+            result: ResultSlot::Scalar(256),
+            target: 0,
+        },
+    )
+    .unwrap();
+    let mut record = InstructionWords::at(call.as_words(), 0).unwrap().resolve();
+    record.relocate_script_target(last);
+    assert!(!record.is_self_tail());
+    record.certify_self_tail();
+    record.shift_native_inputs(decode_at(call.as_words(), 0).unwrap(), 256, 257, 1);
+    assert!(record.is_self_tail());
+    assert_eq!(record.direct_result(), Some(ResultSlot::Scalar(257)));
+    assert_eq!(record.script_target(), last);
+    record.replace_action(Dispatch::Word(Opcode::JumpBack), [0; 3], 1);
+    assert_eq!(record.original_opcode(), Opcode::CallDirect);
+    assert_eq!(record.next_pc(0), 3);
 }

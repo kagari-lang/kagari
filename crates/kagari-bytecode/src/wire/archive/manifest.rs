@@ -20,7 +20,7 @@ pub(super) fn pack(bytes: &[u8], cancel: &CancellationToken) -> Result<Vec<u8>, 
     Ok(output.bytes)
 }
 
-pub(super) fn pack_blocks(rest: &[u8], output: &mut Output<'_>) -> Result<(), Error> {
+pub(in crate::wire) fn pack_blocks(rest: &[u8], output: &mut Output<'_>) -> Result<(), Error> {
     let cancel = output.cancel;
     output.w(u32::try_from(rest.len()).map_err(|_| Error::Limit("expanded section length"))?)?;
     for block in rest.chunks(BLOCK) {
@@ -40,18 +40,31 @@ pub(super) fn pack_blocks(rest: &[u8], output: &mut Output<'_>) -> Result<(), Er
 pub(super) fn unpack(bytes: &[u8], cancel: &CancellationToken) -> Result<Vec<u8>, Error> {
     let budget = Budget::new(bytes.len());
     let mut input = Input::new(bytes, cancel, &budget);
-    require(input.take(4)? == MAGIC, "manifest magic")?;
-    let isa = u16::from_le_bytes(input.fixed()?);
-    if isa != ISA_VERSION {
-        return Err(Error::UnsupportedIsa(isa));
-    }
+    prefix(&mut input)?;
     // F7 counts the expanded Blocks payload. The graph prefix is framing.
     let mut out = Vec::new();
     unpack_blocks(&mut input, &mut out)?;
     Ok(out)
 }
 
+pub(in crate::wire) fn prefix(input: &mut Input<'_, '_>) -> Result<(), Error> {
+    require(input.take(4)? == MAGIC, "manifest magic")?;
+    let isa = u16::from_le_bytes(input.fixed()?);
+    if isa != ISA_VERSION {
+        return Err(Error::UnsupportedIsa(isa));
+    }
+    Ok(())
+}
+
 pub(super) fn unpack_blocks(input: &mut Input<'_, '_>, out: &mut Vec<u8>) -> Result<(), Error> {
+    read_blocks(input, out)?;
+    input.finish()
+}
+
+pub(in crate::wire) fn read_blocks(
+    input: &mut Input<'_, '_>,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
     let cancel = input.cancel;
     let total = input.w()? as usize;
     // Each block has a length field and at least one data byte.
@@ -88,9 +101,6 @@ pub(super) fn unpack_blocks(input: &mut Input<'_, '_>, out: &mut Vec<u8>) -> Res
         let actual = decompress_into(data, &mut out[start..])
             .map_err(|_| Error::Invalid("compressed manifest block"))?;
         require(actual == size, "manifest block length")?;
-    }
-    if !input.bytes.is_empty() {
-        return Err(Error::TrailingBytes);
     }
     Ok(())
 }
