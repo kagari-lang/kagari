@@ -76,7 +76,7 @@ respective changes land.
 
 ## Large project scalability
 
-**P2b-S target, implementation pending.** An ordinary program can grow by
+An ordinary program can grow by
 adding independent definitions. Its size alone should never exhaust a
 fixed allowance shared by all unrelated functions. Apply hard bounds to
 the field or operation that requires them. Check actual representation,
@@ -85,10 +85,10 @@ Keep the same rules for direct compilation, independent bytecode, linked
 packages, applications and live additions.
 
 For example, 50,000 functions averaging 40 Compact words occupy 2,000,000
-words. The [current F7 rule](spec/bytecode/encoding.md#limits-and-invalidation)
-rejects this graph even if each function fits and its call targets are
-representable. The target accepts it when all execution, resource and
-binding checks pass. Verify each body and release its scratch. Retain
+words. [F7](spec/bytecode/encoding.md#limits-and-invalidation) imposes
+no graph-wide word quota. Each function and its call targets must fit
+their representations and pass execution, resource and binding checks.
+Verify each body and release its scratch. Retain
 only the facts required by later consumers. Changing the package split
 must preserve the outcome for the same resolved graph and Host policy.
 
@@ -114,9 +114,9 @@ under the publication lock. Repeating bytecode verification could never
 detect that change.
 
 The [P2b-S scale plan](native-execution-architecture-design.md#large-project-acceptance)
-owns removal of artificial totals and cross-layer validation. Existing
-limits remain in effect until the specified cutover. Scale measurements
-are acceptance evidence, never runtime quotas.
+owns cross-layer validation. Its [audit](native-execution-architecture-design.md#p2b-s-post-implementation-audit)
+tracks remaining cases where a single body exhausts a local allowance.
+Scale measurements are acceptance evidence, never runtime quotas.
 
 ## Compact verification boundary
 
@@ -792,21 +792,19 @@ may require another candidate; it resumes the same lowering state rather than
 regenerating bodies. Uncovered non-progressing demands fail. State is discarded
 on completion, cancellation or error, and incomplete candidates cannot publish.
 
-**Current compiler.** Compilation uses persistent module-local
-admission/instruction charges and emitted-product debits against deterministic
-module-prefix allowances. Earlier module growth rechecks later allowances. Closed
-generated bridge tables retain their post-module output debit and do not introduce
-new module-local layout roots; explicit layout demands still do. Type traversal
-and proof work retain their separate scopes. The current complete successor
-also uses a dedicated update budget.
-No output is charged again for a duplicate request or candidate copy.
+**Current compiler.** The scheduler deduplicates concrete requests in
+discovery order. Recursive descendants share a growth guard for the
+active declaration. Independent roots have separate scopes. Earlier
+modules consume no allowance from later modules. Closed generated
+bridge tables introduce no new module-local layout roots. Explicit
+layout demands still do.
 
-**P2b-S target.** [Large project scalability](#large-project-scalability)
-removes the fixed program totals and prefix debits. Keep deterministic
-ordering and the distinction between generated bridges and explicit
-layout demands. Eliminate evidence ceilings that would reimpose those
-totals. The [incremental cutover](#incremental-hot-reload-target) retires
-the remaining whole-successor machinery.
+Compilation still builds a complete successor. Its
+[MIR evidence](spec/module-activation.md#retained-demand-coverage-and-bounds)
+has no aggregate update budget. Local operand bounds still apply during
+canonical extraction and admission. The
+[incremental cutover](#incremental-hot-reload-target) retires the
+remaining whole-successor machinery.
 
 This follows the operation-owned root/use graph and visited-state principles of
 [Rust 1.90's mono collector](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_monomorphize/src/collector.rs),

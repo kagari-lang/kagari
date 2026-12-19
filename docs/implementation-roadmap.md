@@ -541,18 +541,18 @@ follow in execution order.
    installed provider authority and source-only diagnostics in P2b-S.
    Cross-installation linking remains deferred.
 5. **[P2b-S — Large project scalability](native-execution-architecture-design.md#na05-resource-limits-and-large-programs).**
-   Both [architecture reviews](native-execution-architecture-design.md#p2b-s-review-baseline)
-   are complete. [S1–S3](native-execution-architecture-design.md#p2b-s-implementation-sequence)
-   records the implementation and measured controls. The local large-project
-   acceptance cases passed, including VM and actual JIT entry. Windows AOT
-   and LLVM execution and the full workspace matrix remain in CI scope.
-   S1 removes repeated body and call searches before retiring the limits
-   they exhaust, then simplifies MIR visibility and evidence handling.
-   S2 shares layouts and instruction analysis across Compact consumers.
-   S3 completes installation, backend and [RuntimeLimits](#rust-embedding-sdk)
-   changes. H0 can use the verified
-   [scale cases](native-execution-architecture-design.md#large-project-acceptance)
-   and current whole-successor baseline.
+   [S1–S3](native-execution-architecture-design.md#p2b-s-implementation-sequence)
+   passed the local [scale cases](native-execution-architecture-design.md#large-project-acceptance),
+   including VM and actual JIT entry. The
+   [post-implementation audit](native-execution-architecture-design.md#p2b-s-post-implementation-audit)
+   remains open before H0. First address the Compact argument-window
+   regression, the MIR operand limit and the shared MIR optimization
+   allowance that aborts app builds. Pair these fixes with the
+   [optimization](native-execution-architecture-design.md#p2b-s-optimization)
+   and [evidence changes](native-execution-architecture-design.md#p2b-s-evidence-and-reload).
+   Apply the remaining verifier and frontend decisions, retain recursive
+   family guards and resolve module visibility on demand. Windows AOT and LLVM
+   execution and the full workspace matrix remain in CI scope.
 6. **[Incremental hot reload](simplified-hot-reload-design.md#implementation-plan).**
    H0–H7 are queued after P2b-S, before P2c. Settle the ownership and
    invalidation rules before further optimization. H0 specifies the
