@@ -9,10 +9,7 @@ use kagari_types::{
     declaration::{AssociatedTypeDef, FnSignatureCore, Param},
     language::{Protocol, conversion::ConversionAdapter},
     scalar::BuiltinType,
-    ty::{
-        GenericBound, GenericParam, Ty, TyKind,
-        matching::{ImplementationPattern, projection_output},
-    },
+    ty::{GenericParam, Ty, TyKind},
 };
 
 fn owner(module: &ModuleIdentity, kind: DefinitionKind, name: &str) -> DefinitionId {
@@ -40,7 +37,6 @@ fn closed_bridge_rejects_oversized_shared_receivers_before_comparison() {
             generic_params: vec![],
             bounds: vec![],
             method_origins: vec![],
-            associated_type_families: vec![],
             associated_consts: vec![],
             trait_type: Ty::interface(interface.clone()),
             for_type: receiver(layers),
@@ -297,7 +293,7 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
         declaration: owner(&module, DefinitionKind::Struct, "Player"),
         arguments: Vec::new(),
     });
-    let mut declared = FnDecl {
+    let declared = FnDecl {
         host_policy: None,
         method_policy: Default::default(),
         implementation: CallableImplementation::Required,
@@ -356,7 +352,6 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
     let make_table = || InterfaceTable {
         method_origins: Vec::new(),
         name: "Read".into(),
-        associated_type_families: Vec::new(),
         associated_consts: Vec::new(),
         key: impl_owner.clone().into(),
         for_type: for_type.clone(),
@@ -372,7 +367,6 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
         &make_table(),
         &cancel
     ));
-    let original_param = implemented.signature.params[0].ty.clone();
     implemented.signature.params[0].ty = Ty::array(Box::new(Ty::tuple(vec![
         for_type.clone(),
         Ty::builtin(BuiltinType::Bool),
@@ -384,232 +378,4 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
         &make_table(),
         &cancel
     ));
-    implemented.signature.params[0].ty = original_param;
-    declared.signature.bounds.push(GenericBound {
-        ty: Ty::parameter(GenericParam {
-            owner: (&trait_method).into(),
-            position: 0,
-        }),
-        constraints: vec![NominalTy {
-            declaration: owner(&module, DefinitionKind::Trait, "Key"),
-            arguments: vec![],
-            associated_types: Default::default(),
-        }],
-    });
-    implemented.signature.bounds.push(GenericBound {
-        ty: Ty::parameter(GenericParam {
-            owner: (&impl_method).into(),
-            position: 0,
-        }),
-        constraints: declared.signature.bounds[0].constraints.clone(),
-    });
-    assert!(same_method_contract(
-        &declared,
-        &implemented,
-        &trait_instance,
-        &make_table(),
-        &cancel
-    ));
-    implemented.signature.bounds[0].constraints.clear();
-    assert!(!same_method_contract(
-        &declared,
-        &implemented,
-        &trait_instance,
-        &make_table(),
-        &cancel
-    ));
-    let marker = owner(&module, DefinitionKind::Trait, "Marker");
-    let applied = |parameter_owner: DefinitionId| NominalTy {
-        associated_types: Default::default(),
-        declaration: marker.clone(),
-        arguments: vec![Ty::array(Box::new(Ty::parameter(GenericParam {
-            owner: parameter_owner.into(),
-            position: 0,
-        })))],
-    };
-    declared.signature.bounds[0].constraints = vec![applied(trait_method)];
-    implemented.signature.bounds[0].constraints = vec![applied(impl_method)];
-    assert!(same_method_contract(
-        &declared,
-        &implemented,
-        &trait_instance,
-        &make_table(),
-        &cancel
-    ));
-    let instance = &mut implemented.signature.bounds[0].constraints[0];
-    instance.arguments[0] = Ty::array(Box::new(Ty::builtin(BuiltinType::Bool)));
-    assert!(!same_method_contract(
-        &declared,
-        &implemented,
-        &trait_instance,
-        &make_table(),
-        &cancel
-    ));
-}
-
-#[test]
-fn dependency_projection_deferral_requires_a_successful_linked_comparison() {
-    let module = ModuleIdentity::single_file("caller.kgr");
-    let interface_id = owner(&module, DefinitionKind::Trait, "Read");
-    let dependency_id = owner(
-        &ModuleIdentity::single_file("dependency.kgr"),
-        DefinitionKind::Trait,
-        "Value",
-    );
-    let member = dependency_id
-        .child(DefinitionKind::AssociatedType, "Item", 0)
-        .unwrap();
-    let receiver = Ty::builtin(BuiltinType::I32);
-    let dependency_view = NominalTy {
-        declaration: dependency_id,
-        arguments: vec![],
-        associated_types: BTreeMap::new(),
-    };
-    let output = interface_id
-        .child(DefinitionKind::AssociatedType, "Output", 0)
-        .unwrap();
-    let view = NominalTy {
-        declaration: interface_id.clone(),
-        arguments: vec![],
-        associated_types: BTreeMap::new(),
-    };
-    let declared = FnDecl {
-        host_policy: None,
-        method_policy: Default::default(),
-        implementation: CallableImplementation::Required,
-        signature: FnSignatureCore {
-            name: "read".into(),
-            generic_params: vec![],
-            bounds: vec![],
-            params: vec![],
-            return_type: Ty::new(TyKind::Projection {
-                receiver: Box::new(Ty::self_type(interface_id)),
-                interface: Box::new(view.clone()),
-                member: output.clone(),
-                arguments: vec![],
-            }),
-        },
-    };
-    let implemented = FnDecl {
-        host_policy: None,
-        method_policy: Default::default(),
-        implementation: CallableImplementation::Script,
-        signature: FnSignatureCore {
-            return_type: Ty::builtin(BuiltinType::Bool),
-            ..declared.signature.clone()
-        },
-    };
-    // Read::Output is the dependency's Item, not a concrete type until linking.
-    let view = NominalTy {
-        associated_types: [(
-            output.clone(),
-            Ty::new(TyKind::Projection {
-                receiver: Box::new(receiver.clone()),
-                interface: Box::new(dependency_view.clone()),
-                member: member.clone(),
-                arguments: vec![],
-            }),
-        )]
-        .into(),
-        ..view
-    };
-    let table = InterfaceTable {
-        method_origins: Vec::new(),
-        name: "Read".into(),
-        key: owner(&module, DefinitionKind::Impl, "").into(),
-        generic_params: vec![],
-        bounds: vec![],
-        for_type: receiver.clone(),
-        trait_type: Ty::interface(view.clone()),
-        associated_consts: vec![],
-        associated_type_families: vec![],
-        methods: vec![],
-    };
-    let dependency = InterfaceTable {
-        method_origins: Vec::new(),
-        trait_type: Ty::interface(NominalTy {
-            associated_types: [(member, receiver.clone())].into(),
-            ..dependency_view
-        }),
-        ..table.clone()
-    };
-    let cancel = CancellationToken::default();
-    assert!(same_method_contract(
-        &declared,
-        &implemented,
-        &view,
-        &table,
-        &cancel
-    ));
-    let normalize = |ty: &Ty| {
-        normalize_projections(
-            ty,
-            &|interface, receiver, member, arguments| {
-                projection_output(
-                    ImplementationPattern {
-                        parameters: &dependency.generic_params,
-                        receiver: &dependency.for_type,
-                        interface: match dependency.trait_type.kind() {
-                            TyKind::Trait(interface) => interface,
-                            _ => unreachable!(),
-                        },
-                    },
-                    &dependency.associated_type_families,
-                    interface,
-                    receiver,
-                    member,
-                    arguments,
-                    &cancel,
-                )
-            },
-            &cancel,
-        )
-    };
-    let contract = TraitDef {
-        name: "Read".into(),
-        methods: vec![declared],
-        generic_params: vec![],
-        bounds: vec![],
-        supertraits: vec![],
-        associated_types: vec![AssociatedTypeDef {
-            declaration: output.clone(),
-            generic_params: vec![],
-            bounds: vec![],
-            parameter_bounds: vec![],
-        }],
-        associated_consts: vec![],
-        conversion_adapter: None,
-    };
-    let mut table = table;
-    table.methods.push(implemented);
-    let linked = |table: &InterfaceTable, contract: &TraitDef| {
-        interface_methods_match(table, contract, &normalize, &cancel)
-    };
-    assert!(!linked(&table, &contract));
-    // The declaration cannot make a bool method agree with an i32 output by
-    // claiming `Read<Output = bool>` in its own return projection.
-    let mut forged = contract.clone();
-    let TyKind::Projection {
-        mut interface,
-        receiver: projected,
-        member,
-        arguments,
-    } = forged.methods[0].signature.return_type.clone().into_kind()
-    else {
-        unreachable!()
-    };
-    interface
-        .associated_types
-        .insert(output, Ty::builtin(BuiltinType::Bool));
-    forged.methods[0].signature.return_type = Ty::new(TyKind::Projection {
-        interface,
-        receiver: projected,
-        member,
-        arguments,
-    });
-    assert!(!linked(&table, &forged));
-    table.methods[0].signature.return_type = receiver;
-    assert!(linked(&table, &contract));
-    cancel.cancel();
-    assert!(!linked(&table, &contract));
 }

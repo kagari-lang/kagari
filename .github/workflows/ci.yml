@@ -84,6 +84,19 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Verify independent Compact production and instrumentation
+        run: |
+          uv run --locked python -m unittest discover -s scripts/tests -p 'test_check_compact.py'
+          cargo test --locked -p kagari --no-default-features --features source,stdlib,jit-entry-counts --test compact_composition -- producer::
+
+      - name: Execute the Compact conformance package without source
+        run: cargo test --locked -p kagari --no-default-features --test artifact_features -- chapter_14_bytes_execute_without_a_reload_contract
+
+      - name: Verify language contracts and native execution
+        run: |
+          uv run --locked python -m unittest discover -s scripts/tests -p 'test_language_coverage.py'
+          uv run --locked python scripts/check_language_coverage.py --execute
+
       - name: Check benchmark tooling
         run: |
           uv run --locked python -m unittest discover -s scripts/tests -p 'test_*benchmark*.py'

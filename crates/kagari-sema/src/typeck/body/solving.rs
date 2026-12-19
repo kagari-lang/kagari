@@ -8,7 +8,6 @@ use crate::{
         BodyTypeEnv,
         body::{BodyChecker, CheckingMode},
         completion, generic_match,
-        ty::{TypeContext, display_type, resolve_type_in},
     },
     types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
 };
@@ -46,7 +45,9 @@ impl BodyChecker<'_> {
     /// Compatibility is diagnosed by the final checking pass, not this constraint pass.
     pub(super) fn constrain_types(&mut self, left: &Ty, right: &Ty) {
         if !self.is_direct() && !self.stop_requested() {
-            self.stopped = self.inference.equate(left, right, self.cancel).is_err();
+            let left = self.semantic_type(left);
+            let right = self.semantic_type(right);
+            self.stopped = self.inference.equate(&left, &right, self.cancel).is_err();
         }
     }
 
@@ -93,32 +94,7 @@ impl BodyChecker<'_> {
             .flat_map(CallTypeArgs::iter)
             .chain(path_args.into_iter().flat_map(TypeArguments::positional))
         {
-            self.prepare_annotation_holes(ty);
-            let resolved = resolve_type_in(
-                &self.lowered.module,
-                ty,
-                TypeContext {
-                    declarations: self.declarations,
-                    generics: &env.generics,
-                    self_type: None,
-                    implementation: None,
-                },
-                self.type_table,
-                self.cancel,
-            );
-            if !self.mode.is_solving() && resolved.is_unresolved() {
-                self.diagnostics.push(
-                    Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
-                        type_name: display_type(&self.lowered.module, ty),
-                    })
-                    .with_span(self.lowered.module.type_ref_span(ty)),
-                );
-            }
-            arguments.push(self.normalize_in_scope(
-                &resolved,
-                env,
-                self.lowered.module.type_ref_span(ty),
-            ));
+            arguments.push(self.annotation(ty));
         }
         self.explicit_arguments.insert(callee, arguments);
         self.used_explicit_arguments.remove(&callee);
@@ -195,24 +171,21 @@ impl BodyChecker<'_> {
         }
     }
 
-    pub(super) fn constrain_declared_bound(
-        &mut self,
-        actual: &Ty,
-        interface: &NominalTy,
-        env: &BodyTypeEnv,
-    ) {
+    pub(super) fn constrain_declared_bound(&mut self, actual: &Ty, interface: &NominalTy) {
         if !self.mode.is_solving() {
             return;
         }
         // A caller's checked bound supplies associated equalities even when its
         // receiver is generic and has no concrete implementation to inspect.
         let assumptions: Vec<_> = self
-            .trait_bounds_for(actual, env)
+            .trait_bounds_for(actual)
             .into_iter()
             .filter(|bound| {
                 bound.declaration == interface.declaration
-                    && !Ty::interface(bound.clone())
-                        .conflicts_with(&Ty::interface(interface.clone()))
+                    && !self.conflicts(
+                        &Ty::interface(bound.clone()),
+                        &Ty::interface(interface.clone()),
+                    )
             })
             .collect();
         if let [assumed] = assumptions.as_slice() {
@@ -280,9 +253,11 @@ impl BodyChecker<'_> {
                     .generic_params
                     .iter()
                     .all(|p| substitution.contains_key(p))
-                    && !receiver.conflicts_with(&actual)
-                    && !Ty::interface(declared.clone())
-                        .conflicts_with(&Ty::interface(interface.clone()))
+                    && !self.conflicts(&receiver, &actual)
+                    && !self.conflicts(
+                        &Ty::interface(declared.clone()),
+                        &Ty::interface(interface.clone()),
+                    )
                 {
                     candidates.push((implementation, substitution, declared));
                 }
@@ -299,7 +274,7 @@ impl BodyChecker<'_> {
                     let required = bound;
 
                     pending.push((
-                        self.normalize_header(&target.substitute(substitution)),
+                        self.semantic_type(&target.substitute(substitution)),
                         required.substitute(substitution),
                         depth + 1,
                     ));
@@ -310,22 +285,23 @@ impl BodyChecker<'_> {
 
     /// Check the body under its own bounds. Keep signature projections in
     /// exported metadata, but use their local equalities for every return
-    /// (including the implicit tail) and parameter reference.
+    /// (including the implicit tail) and parameter reference. Return a
+    /// mismatch for the caller to report only if control reaches the tail.
     pub(crate) fn solve_body(
         &mut self,
         block: BlockId,
         env: &mut BodyTypeEnv,
         function: &TypedFunction,
-    ) -> (Ty, Ty) {
-        let span = self.lowered.module.block_span(block);
+    ) -> Option<(Ty, Ty)> {
         for param in &function.params {
-            let ty = self.normalize_in_scope(&param.ty, env, span);
+            let ty = self.semantic_type(&param.ty);
             env.params.insert(param.id, ty);
         }
-        let expected = self.normalize_in_scope(&self.expected_return.clone(), env, span);
+        let expected = self.semantic_type(&self.expected_return.clone());
         self.expected_return = expected.clone();
         let actual = self.check_root(InferenceRoot::Block(block), env, Some(&expected));
-        (actual, expected)
+        self.conflicts(&actual, &expected)
+            .then_some((actual, expected))
     }
 
     /// Checks a runtime initializer with the same inference/finalization as a function body.
@@ -465,11 +441,9 @@ impl BodyChecker<'_> {
         });
         if completes {
             let variable = self.inference.variable(site, 0);
-            self.stopped =
-                self.stopped || self.inference.equate(&variable, &ty, self.cancel).is_err();
+            self.constrain_types(&variable, &ty);
             if let Some(expected) = expected {
-                self.stopped =
-                    self.stopped || self.inference.equate(expected, &ty, self.cancel).is_err();
+                self.constrain_types(expected, &ty);
             }
         }
         let resolved = self.inference.deep_resolve(&ty);

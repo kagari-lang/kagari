@@ -1,21 +1,17 @@
 //! Inventory reconciliation and local evidence validation, shared by extractors.
-mod semantic;
 use crate::{
     call_contracts::construction::evidence::ConstructionSelection,
-    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, proofs::ProofCatalog},
-    native_import::NativeImport,
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::{
         BodyClassification, BodyRecord, CallRequirement, CanonicalOperand, CurrentTarget,
-        StaticInitializer, UpdateEvidence,
+        StaticInitializer, UpdateEvidence, accounting,
         limits::{Budget, MAX_APPLICATIONS, MAX_NESTED, UpdateError},
-        wire::{UpdateEvidenceRecord, shape::LeafShape},
+        shape::LeafShape,
     },
 };
-use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
-use std::{
-    collections::{HashMap, HashSet},
-    io::Write,
-};
+use kagari_base::identity::definition::DefinitionId;
+use kagari_types::ty::TyKind;
+use std::collections::{HashMap, HashSet};
 
 /// Independent inventories obtained from checked declarations and actual executable
 /// placements. Never construct these lists by enumerating the certificate itself.
@@ -24,28 +20,15 @@ pub struct Inventory<'a> {
     pub bodies: &'a [ConcreteFunctionIdentity],
     pub targets: &'a [CurrentTarget],
     pub initializers: &'a [StaticInitializer],
-    /// Checked MIR applications or physical supplier tables in delivered code.
+    /// Concrete interface applications used by the MIR program.
     pub constructions: &'a [&'a InterfaceTableApplication],
 }
 
-/// Reject omitted, duplicated and invented records, then charge the complete wire
-/// representation. This does not authenticate source text or installed native code.
+/// Reject omitted, duplicated and invented records, then bound the MIR inventory.
 pub fn validate_inventory(
     evidence: &UpdateEvidence,
     inventory: &Inventory<'_>,
     budget: &mut Budget<'_>,
-) -> Result<(), UpdateError> {
-    validate_inventory_and_commit(evidence, inventory, budget, None)
-}
-
-/// The same inventory checks and charges as [`validate_inventory`]. A delivery
-/// reader can reconcile the independently projected instructions with the
-/// producer's commitment during the accounting walk.
-pub fn validate_inventory_and_commit(
-    evidence: &UpdateEvidence,
-    inventory: &Inventory<'_>,
-    budget: &mut Budget<'_>,
-    commitment: Option<&mut dyn Write>,
 ) -> Result<(), UpdateError> {
     validate_shape(evidence, budget)?;
     let mut sources = HashSet::new();
@@ -86,7 +69,7 @@ pub fn validate_inventory_and_commit(
         return Err(UpdateError::InvalidEvidence);
     }
     validate_selections(&evidence.selections, inventory, budget)?;
-    UpdateEvidenceRecord::account(evidence, budget, commitment)
+    charge_evidence(evidence, budget)
 }
 
 /// A candidate can carry an extra boxing demand independent of any surviving
@@ -108,11 +91,21 @@ fn validate_selections(
     let mut seen = HashSet::new();
     for call in selections {
         budget.visit()?;
-        let CallRequirement::Construction(root) = call else {
+        if !seen.insert(call) {
             return Err(UpdateError::InvalidEvidence);
+        }
+        let root = match call {
+            CallRequirement::Construction(root) => root,
+            CallRequirement::Direct(_) | CallRequirement::Native(_) => continue,
+            CallRequirement::Layout(ty)
+                if matches!(ty.kind(), TyKind::Struct(_) | TyKind::Enum(_)) =>
+            {
+                continue;
+            }
+            _ => return Err(UpdateError::InvalidEvidence),
         };
         root.check_leaf(budget)?;
-        if !matches!(root.selection, ConstructionSelection::Declared { .. }) || !seen.insert(root) {
+        if !matches!(root.selection, ConstructionSelection::Declared { .. }) {
             return Err(UpdateError::InvalidEvidence);
         }
         for witness in root.tree() {
@@ -125,31 +118,6 @@ fn validate_selections(
         }
     }
     Ok(())
-}
-
-/// Validate signature scopes and every executable semantic call/witness using the
-/// existing linked proof catalog. Source templates remain the checked collector's
-/// responsibility; independent inventory reconciliation is also mandatory.
-/// `direct_declarations` must come from checked named callable records and
-/// verified inherited method records, not from call edges or materialized targets.
-/// `native_imports` must enumerate the actual executable native-import inventory,
-/// paired with the module that installed each import, including applications used
-/// only through function values. Every variant is checked against its registered
-/// declaration; explicit native edges must retain an exact importer-owned import.
-pub fn validate_semantics<'a>(
-    evidence: &'a UpdateEvidence,
-    direct_declarations: &HashSet<DefinitionId>,
-    native_imports: impl IntoIterator<Item = (&'a ModuleIdentity, &'a NativeImport)>,
-    catalog: &ProofCatalog<'_>,
-    budget: &mut Budget<'_>,
-) -> Result<(), UpdateError> {
-    semantic::validate(
-        evidence,
-        direct_declarations,
-        native_imports,
-        catalog,
-        budget,
-    )
 }
 
 /// Compare independently extracted emitted instructions with the declared actual
@@ -166,43 +134,13 @@ pub fn validate_executable_edges(
     {
         return Err(UpdateError::InvalidEvidence);
     }
-    compare_edges(declared, actual, true, budget)
-}
-
-/// Validate the surviving calls and retained contract of a projected body.
-/// This does not establish equality of the projected signature, captures or
-/// instructions. Delivery must reconcile the producer's commitment over the
-/// complete canonical evidence before publishing any of these fields.
-pub fn validate_projected_edges(
-    declared: &BodyRecord,
-    actual: &BodyRecord,
-    budget: &mut Budget<'_>,
-) -> Result<(), UpdateError> {
-    if declared.requirement.origin != actual.requirement.origin
-        || declared.classification != actual.classification
-        || !declared.signature.params.is_empty()
-        || declared.signature.result != actual.signature.result
-        || !declared.captures.is_empty()
-        || !declared.actual_instructions.is_empty()
-    {
-        return Err(UpdateError::InvalidEvidence);
-    }
-    compare_edges(declared, actual, false, budget)
-}
-
-fn compare_edges(
-    declared: &BodyRecord,
-    actual: &BodyRecord,
-    compare_instructions: bool,
-    budget: &mut Budget<'_>,
-) -> Result<(), UpdateError> {
     if declared.actual_format != actual.actual_format {
         return Err(UpdateError::InvalidEvidence);
     }
     for (index, extracted) in actual.actual_instructions.iter().enumerate() {
         budget.visit()?;
         nested(extracted.operands.len())?;
-        if compare_instructions {
+        {
             let expected = &declared.actual_instructions[index];
             nested(expected.operands.len())?;
             if expected != extracted {
@@ -240,11 +178,12 @@ fn compare_edges(
     Ok(())
 }
 
-pub(crate) fn charge_evidence(
+/// Bound a MIR inventory before any extraction or copy.
+pub fn charge_evidence(
     evidence: &UpdateEvidence,
     budget: &mut Budget<'_>,
 ) -> Result<(), UpdateError> {
-    UpdateEvidenceRecord::account(evidence, budget, None)
+    budget.measure(|b| accounting::measure(evidence, b))
 }
 
 pub(crate) fn nested(length: usize) -> Result<(), UpdateError> {
@@ -288,6 +227,9 @@ pub(crate) fn validate_shape(
         }
     }
     let mut body_ids = HashMap::new();
+    // A compiler inventory preserves every lexical initializer body.
+    // Compact obtains all of them from the executable instead.
+    let mut preserved = None;
     for body in &evidence.bodies {
         budget.visit()?;
         budget.key(&body.requirement.origin)?;
@@ -308,9 +250,16 @@ pub(crate) fn validate_shape(
         nested(body.requirement.calls.len())?;
         nested(body.signature.params.len())?;
         let owned = body.belongs_to_initializer();
+        if owned
+            && preserved
+                .replace(body.initializer_code.is_some())
+                .is_some_and(|has_code| has_code != body.initializer_code.is_some())
+        {
+            return Err(UpdateError::InvalidEvidence);
+        }
         match &body.initializer_code {
             Some(recipe) if owned && !recipe.instructions.is_empty() => {}
-            None if !owned => {}
+            None => {}
             _ => return Err(UpdateError::InvalidEvidence),
         }
         for instruction in body.instruction_streams().flatten() {
@@ -363,9 +312,7 @@ pub(crate) fn validate_shape(
     for initializer in &evidence.initializers {
         budget.visit()?;
         if !initializers.insert(initializer.declaration.clone())
-            || source_ids
-                .get(&initializer.declaration)
-                .is_none_or(|source| source.tokens.is_empty())
+            || !source_ids.contains_key(&initializer.declaration)
         {
             return Err(UpdateError::InvalidEvidence);
         }
@@ -373,6 +320,19 @@ pub(crate) fn validate_shape(
     let mut recipes = HashSet::new();
     for body in &evidence.bodies {
         budget.visit()?;
+        if body.belongs_to_initializer() {
+            let owner = owners
+                .get(&body.requirement.origin)
+                .ok_or(UpdateError::InvalidEvidence)?;
+            let source = source_ids.get(owner).ok_or(UpdateError::InvalidEvidence)?;
+            if !initializers.contains(owner)
+                || (body.initializer_code.is_some() && source.tokens.is_empty())
+                || (source.tokens.is_empty()
+                    && (!source.inputs.is_empty() || !source.calls.is_empty()))
+            {
+                return Err(UpdateError::InvalidEvidence);
+            }
+        }
         match &body.classification {
             BodyClassification::StaticInitializer(declaration) => {
                 if !initializers.contains(declaration)

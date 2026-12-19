@@ -9,7 +9,7 @@ use crate::{
         program::lower_program_with_demands,
     },
 };
-use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{CompactProgram, Origin},
     verify::{VerifiedCompactProgram, VerifyError},
@@ -17,12 +17,7 @@ use kagari_bytecode::{
     word::{DecodedInstruction, Opcode, Operands, formatting::BuiltinFormat},
 };
 use kagari_core_source::include_foundation;
-use kagari_exec::{
-    abi::representation::SlotType,
-    exec_types::PublicItem,
-    ids::FunctionRef,
-    updates::{CallRequirement, CanonicalOperand, UnknownReason},
-};
+use kagari_exec::{abi::representation::SlotType, ids::FunctionRef};
 use kagari_mir::{
     instruction::{Constant, Instruction},
     passes::OptLevel,
@@ -34,9 +29,9 @@ use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{
     language::{Protocol, constructors::NativeTypeConstructor},
     scalar::BuiltinType,
-    ty::{Ty, TyKind},
+    ty::Ty,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{assert_matches, collections::HashMap, sync::Arc};
 
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-interpolation.kgr");
 
@@ -61,23 +56,11 @@ fn authored_mir_at_level(
 }
 
 #[test]
-fn release_keeps_the_historical_display_demand_without_a_display_instruction() {
+fn release_derives_display_demand_only_from_surviving_instructions() {
     let cancel = CancellationToken::default();
     let mir = authored_mir_at_level(SOURCE, OptLevel::Release, &cancel);
     let product = emit_with_level(&mir, OptLevel::Release, &cancel).unwrap();
     let body = FunctionRef::new(function_index(&product.functions, "dead_display"));
-    let record = product
-        .update_evidence
-        .bodies
-        .iter()
-        .find(|record| record.requirement.origin == product.functions[body.index()].identity)
-        .unwrap();
-    assert!(
-        record
-            .requirement
-            .calls
-            .contains(&CallRequirement::Unknown(UnknownReason::NativeReentry))
-    );
     let verified = roundtrip(&product, &cancel);
     assert!(
         !verified
@@ -173,47 +156,15 @@ fn authored_string_interpolation_preserves_rendering_order_and_phase_origins() {
         .iter()
         .find(|module| &module.identity == string.module())
         .unwrap();
-    // String also implements dispatchable ordering and iteration protocols.
-    // Default is static and must remain metadata-only.
-    let default = alloc.contract.public_items.iter().find_map(|item| match item {
-        PublicItem::InterfaceTable(table)
-            if matches!(table.trait_type.kind(), TyKind::Trait(interface) if interface.declaration.name() == Some("Default") && interface.declaration.module().path_eq(&["default"]))
-                && table.for_type == Ty::builtin(BuiltinType::String) => Some(&table.key),
-        _ => None,
-    }).expect("String Default contract");
+    // The static-only Default implementation requires no dispatch row.
     assert!(
         alloc
             .vtables
             .iter()
-            .all(|vtable| &vtable.application.key != default)
+            .filter_map(|row| row.definition())
+            .all(|row| row.view.declaration.name() != Some("Default"))
     );
-    let evidence = optimized
-        .update_evidence
-        .bodies
-        .iter()
-        .find(|body| body.requirement.origin == optimized.functions[render.index()].identity)
-        .unwrap();
-    let display = Protocol::Display
-        .definition()
-        .child(DefinitionKind::Method, "display", 0)
-        .unwrap();
-    for site in evidence
-        .actual_instructions
-        .iter()
-        .filter(|site| site.opcode == Opcode::DisplayString as u32)
-    {
-        assert_eq!(
-            site.operands.last(),
-            Some(&CanonicalOperand::Declaration(display.clone()))
-        );
-    }
-    assert!(
-        evidence
-            .requirement
-            .calls
-            .iter()
-            .all(|edge| !matches!(edge, CallRequirement::Native(_)))
-    );
+    assert!(code.iter().all(|op| op.opcode != Opcode::CallNative));
 
     let mut wrong_temp = optimized.clone();
     replace(
@@ -226,9 +177,12 @@ fn authored_string_interpolation_preserves_rendering_order_and_phase_origins() {
             count,
         },
     );
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(wrong_temp, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("array operand requires exact array value")
+        VerifyError::InvalidProduct {
+            reason: "array operand requires exact array value",
+            ..
+        }
     );
     // The first extra input in this run is the array temporary, not a String.
     assert_eq!(fused_base + count, temp);
@@ -243,9 +197,12 @@ fn authored_string_interpolation_preserves_rendering_order_and_phase_origins() {
             count: count + 1,
         },
     );
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(wrong_count, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("local operand exact type")
+        VerifyError::InvalidProduct {
+            reason: "local operand exact type",
+            ..
+        }
     );
     let mut missing_out = optimized;
     let body = &mut missing_out.functions[render.index()];
@@ -259,9 +216,12 @@ fn authored_string_interpolation_preserves_rendering_order_and_phase_origins() {
             count,
         },
     );
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(missing_out, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("outgoing window range")
+        VerifyError::InvalidProduct {
+            reason: "outgoing window range",
+            ..
+        }
     );
 }
 
@@ -288,13 +248,14 @@ fn builtin_interpolation_keeps_exact_format_modes() {
             unreachable!()
         };
         let mode = BuiltinFormat::decode(c).unwrap();
-        assert_eq!((mode.ty, mode.protocol()), (ty, protocol));
+        assert!(matches!(mode, BuiltinFormat::Builtin { ty: actual, .. } if actual == ty));
+        assert_eq!(mode.protocol(), protocol);
         assert_eq!(source(&verified, render, op.start_pc), text);
     }
     let Operands::Abc { a, b, .. } = display.operands else {
         unreachable!()
     };
-    let unsigned = BuiltinFormat {
+    let unsigned = BuiltinFormat::Builtin {
         ty: BuiltinType::U32,
         debug: false,
     }
@@ -310,11 +271,39 @@ fn builtin_interpolation_keeps_exact_format_modes() {
             display,
             Operands::Abc { a, b, c },
         );
-        assert_eq!(
+        assert_matches!(
             VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
-            VerifyError::InvalidProduct(reason)
+            VerifyError::InvalidProduct { reason: actual, .. } if actual == reason
         );
     }
+    // Both parameters occupy a reference slot. The second requires the
+    // explicit Debug implementation and cannot use the tuple operation.
+    let tuple = FunctionRef::new(function_index(&product.functions, "render_tuple"));
+    let op = instruction(verified.instructions(tuple).unwrap(), Opcode::FormatBuiltin);
+    let Operands::Abc { a, b, c } = op.operands else {
+        unreachable!()
+    };
+    let body = &product.functions[tuple.index()];
+    assert_eq!(
+        body.refs[b as usize],
+        SlotType::Value(body.signature.params[0].clone())
+    );
+    assert_eq!(
+        body.refs[1],
+        SlotType::Value(body.signature.params[1].clone())
+    );
+    assert!(matches!(
+        BuiltinFormat::decode(c),
+        Some(BuiltinFormat::StructuralDebug)
+    ));
+    let mut forged = product.clone();
+    replace(
+        &mut forged.functions[tuple.index()],
+        op,
+        Operands::Abc { a, b: 1, c },
+    );
+    // A transformation can explicitly request structural data formatting.
+    VerifiedCompactProgram::new(forged, &cancel).unwrap();
     let program = CompactProviders::core(&cancel)
         .unwrap()
         .into_engine()

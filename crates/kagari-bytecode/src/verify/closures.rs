@@ -1,16 +1,12 @@
 //! Incoming capture layout, derived from words and cold slot types before code admission.
 
-use super::{ClosureEntry, VerifyError, require};
+use super::{ClosureEntry, Record, Rule, VerifyError};
 use crate::{
-    program::{CompactFunction, CompactProgram},
+    program::{CompactFunction, CompactProgram, contract::BodyRole},
     word::{Opcode, Operands, decode_at},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::{
-    abi::representation::SlotBank,
-    decode_limits::{MAX_INSTRUCTIONS, MAX_NESTED_RECORDS},
-    exec_types::{ClosureKind, GeneratedEntry},
-};
+use kagari_exec::{abi::representation::SlotBank, decode_limits::MAX_INSTRUCTIONS};
 
 pub(crate) fn collect(
     program: &CompactProgram,
@@ -20,19 +16,13 @@ pub(crate) fn collect(
     program
         .functions
         .iter()
-        .map(|function| {
+        .enumerate()
+        .map(|(index, function)| {
             cancel.check().map_err(|_| VerifyError::Cancelled)?;
-            if matches!(
-                function.identity.generated.as_deref(),
-                Some(GeneratedEntry::Closure { .. })
-            ) || matches!(
-                function.identity.generated.as_deref(),
-                Some(GeneratedEntry::AsyncResume { factory }) if matches!(
-                    factory.generated.as_deref(),
-                    Some(GeneratedEntry::Closure { kind: ClosureKind::AsyncFactory, .. })
-                )
-            ) {
-                collect_entry(function, &mut remaining, cancel).map(Some)
+            if matches!(function.role, BodyRole::Captured | BodyRole::Resume) {
+                collect_entry(function, &mut remaining, cancel)
+                    .map(Some)
+                    .map_err(|error| error.at(Record::Function(index)))
             } else {
                 Ok(None)
             }
@@ -51,31 +41,33 @@ fn collect_entry(
     let mut captures = Vec::new();
     while entry_pc < function.words.len() {
         cancel.check().map_err(|_| VerifyError::Cancelled)?;
-        let instruction = decode_at(&function.words, entry_pc)
-            .map_err(|_| VerifyError::InvalidProduct("invalid closure entry word"))?;
+        let instruction = decode_at(&function.words, entry_pc).map_err(|_| {
+            Rule::Word
+                .invalid("invalid closure entry word")
+                .at_pc(entry_pc)
+        })?;
         let (bank, count, slots) = match instruction.opcode {
             Opcode::CaptureRef => (SlotBank::Ref, &mut refs, &function.refs),
             Opcode::CaptureScalar => (SlotBank::Scalar, &mut scalars, &function.scalars),
             _ => break,
         };
-        require(
-            matches!(instruction.operands, Operands::A { a } if a as usize == *count),
-            "closure capture must extend the incoming bank prefix",
+        Rule::Root
+            .require(
+                matches!(instruction.operands, Operands::A { a } if a as usize == *count),
+                "closure capture must extend the incoming bank prefix",
+            )
+            .map_err(|error| error.at_pc(entry_pc))?;
+        let slot = slots.get(*count).ok_or(
+            Rule::Word
+                .invalid("closure capture local index")
+                .at_pc(entry_pc),
         )?;
-        let slot = slots
-            .get(*count)
-            .ok_or(VerifyError::InvalidProduct("closure capture local index"))?;
-        require(
-            slot.bank() == bank && !slot.semantic_type().is_never(),
-            "invalid closure capture carrier",
-        )?;
-        if captures
-            .len()
-            .saturating_add(function.signature.params.len())
-            >= MAX_NESTED_RECORDS
-        {
-            return Err(VerifyError::Limit("closure entry parameters"));
-        }
+        Rule::Root
+            .require(
+                slot.bank() == bank && !slot.semantic_type().is_never(),
+                "invalid closure capture carrier",
+            )
+            .map_err(|error| error.at_pc(entry_pc))?;
         *remaining = remaining
             .checked_sub(1)
             .ok_or(VerifyError::Limit("total closure captures"))?;
@@ -83,7 +75,7 @@ fn collect_entry(
         *count += 1;
         entry_pc = instruction.next_pc;
     }
-    require(
+    Rule::Edge.require(
         entry_pc < function.words.len(),
         "closure body has no executable entry",
     )?;

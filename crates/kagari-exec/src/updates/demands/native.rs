@@ -6,7 +6,7 @@ use crate::{
         NativeWitness,
         demands::{CoverageCheck, NativeClosure, requests::Request},
         limits::{Budget, UpdateError},
-        wire::shape::LeafShape,
+        shape::LeafShape,
     },
 };
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
@@ -134,13 +134,13 @@ impl CoverageCheck<'_> {
         if !self.native_seen.insert(index) {
             return Ok(());
         }
-        let declaration = self
-            .catalog
-            .native_declaration(import.instance.declaration.clone())
-            .ok_or_else(|| UpdateError::MissingNative(import.instance.clone()))?;
+        // The planner supplies provisional imports. Final coverage uses only
+        // imports admitted by the candidate verifier and provider linker.
+        // Here the key is the exact checked import in its importing module.
         if !FoundationNative::import_allowed(import, &native.importer)
-            || !import.matches_declaration(declaration, self.catalog, budget.cancel)?
+            || !import.structurally_valid_with(budget.cancel)
         {
+            budget.check()?;
             return Err(UpdateError::InvalidEvidence);
         }
         if let Some(callbacks) = native.callbacks {

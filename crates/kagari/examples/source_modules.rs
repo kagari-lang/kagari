@@ -3,11 +3,9 @@
 use kagari_analyzer::AnalyzerQueries;
 use kagari_types::ty::TyKind;
 
-use kagari_exec::exec_types::PublicItem;
-
 use kagari::engine::source::{SourceSession, export};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::artifact::CompactArtifact;
+use kagari_bytecode::{artifact::CompactArtifact, program::contract::ExportTarget};
 use kagari_runtime::compact::Runtime;
 use kagari_stdlib::portable;
 
@@ -101,16 +99,17 @@ fn main() {
         println!("{:?} -> function @{index}", body.identity);
     }
     let root_bytecode = &decoded_program.modules[decoded_program.root.index()];
-    let PublicItem::Function(make) = root_bytecode
-        .contract
-        .public_items
+    let ExportTarget::Function(index) = root_bytecode
+        .exports
         .iter()
-        .find(|item| item.name() == "make")
+        .find(|item| item.name == "make")
         .unwrap()
+        .target
     else {
         panic!("public make signature")
     };
-    let TyKind::Struct(result) = make.signature.return_type.kind() else {
+    let make = &decoded_program.functions[index.index()];
+    let TyKind::Struct(result) = make.signature.result.kind() else {
         panic!("nominal return type")
     };
     let result_owner = result.declaration.module();

@@ -1,5 +1,6 @@
 use super::*;
 use crate::program::{SwitchCase, SwitchTable};
+use crate::{edit::rewrite, word::decode_at};
 use kagari_codegen::compact::guards::{ArrayBounds, Guards};
 use kagari_types::scalar::BuiltinType::Char;
 
@@ -67,7 +68,6 @@ fn jit_projection_preserves_dense_and_sparse_switch_carriers() {
         emit(body, Opcode::Trap, Operands::None);
         expected.push([(bits[0], 2), (bits[1], 1), (bits[2], 2)]);
     }
-    project_evidence(&mut program, &cancel).unwrap();
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
     for (id, expected) in expected.into_iter().enumerate() {
         let body = project(&program, FunctionRef::new(id), &cancel)
@@ -149,7 +149,6 @@ fn a_dense_selection_preserves_both_writes_and_a_shared_default_arm() {
             emit(body, opcode, operands);
         }
     }
-    project_evidence(&mut program, &cancel).unwrap();
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
     let body = project(&program, FunctionRef::new(0), &cancel)
         .unwrap()
@@ -237,19 +236,8 @@ fn jit_projection_merges_selected_and_unchanged_indices_at_the_same_join() {
     let cancel = CancellationToken::default();
     let mut program = program();
     add_body(&mut program, 0, "lookup", I32);
-    let NamedContract::Function(declaration) =
-        &mut program.modules[0].contract.named_declarations[0].contract
-    else {
-        panic!("function fixture");
-    };
-    declaration.signature.params.push(Param {
-        name: "key".into(),
-        ty: Ty::builtin(I32),
-        mutable: false,
-    });
     let body = &mut program.functions[0];
     body.signature.params.push(Ty::builtin(I32));
-    program.update_evidence.bodies[0].signature = body.signature.clone();
     body.refs = vec![SlotType::Value(Ty::array(Box::new(Ty::builtin(I32)))); 2];
     body.scalars = [I32, I32, I32, U64]
         .map(|ty| SlotType::Value(Ty::builtin(ty)))
@@ -290,7 +278,6 @@ fn jit_projection_merges_selected_and_unchanged_indices_at_the_same_join() {
     ] {
         emit(body, opcode, operands);
     }
-    project_evidence(&mut program, &cancel).unwrap();
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
     let body = project(&program, FunctionRef::new(0), &cancel)
         .unwrap()
@@ -328,4 +315,47 @@ fn jit_projection_merges_selected_and_unchanged_indices_at_the_same_join() {
         [select.dst[0], select.dst[1], first, second],
         [1, 2, 1, 2],
     );
+}
+
+#[test]
+fn editing_between_shared_switch_targets_splits_only_the_changed_offsets() {
+    let cancel = CancellationToken::default();
+    let mut program = program();
+    add_body(&mut program, 0, "switches", I32);
+    let body = program.functions.last_mut().unwrap();
+    body.switches.push(SwitchTable {
+        default: 2,
+        cases: vec![SwitchCase {
+            choice: TypedConstant {
+                ty: I32,
+                value: ConstantOperand::I32(1),
+            },
+            offset: 1,
+        }],
+    });
+    for _ in 0..2 {
+        emit(body, Opcode::Switch, Operands::Index { reg: 0, index: 0 });
+        emit(body, Opcode::Trap, Operands::None);
+    }
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
+    rewrite(body, &cancel, |op| {
+        let item = (op.opcode, op.operands);
+        if op.start_pc == 1 {
+            vec![item, item]
+        } else {
+            vec![item]
+        }
+    })
+    .unwrap();
+    assert_eq!(body.switches.len(), 2);
+    for (pc, index) in [(0, 0), (3, 1)] {
+        let op = decode_at(&body.words, pc).unwrap();
+        assert_eq!(op.opcode, Opcode::Switch);
+        assert_eq!(op.operands, Operands::Index { reg: 0, index });
+    }
+    assert_eq!(body.switches[0].default, 3);
+    assert_eq!(body.switches[1].default, 2);
+    for table in &body.switches {
+        assert_eq!(table.cases[0].offset, 1);
+    }
 }

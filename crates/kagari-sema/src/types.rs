@@ -124,6 +124,47 @@ impl TypeSubstitution {
     }
 }
 
+impl AssociatedTypeParameters {
+    /// Rename a trait member's binders to the implementation's input
+    /// parameters, including the applied outer trait and its Self.
+    pub(crate) fn instantiate(
+        &self,
+        interface: &NominalTy,
+        receiver: &Ty,
+        arguments: &[NamedGenericParam],
+    ) -> (TypeSubstitution, GenericBounds) {
+        let mut substitution = TypeSubstitution::default();
+        for (position, argument) in interface.arguments.iter().enumerate() {
+            substitution.insert(
+                GenericParam {
+                    owner: (&interface.declaration).into(),
+                    position,
+                },
+                argument.clone(),
+            );
+        }
+        substitution.insert_receiver(interface.declaration.clone(), receiver.clone());
+        substitution.extend(
+            self.parameters
+                .iter()
+                .map(NamedGenericParam::identity)
+                .zip(arguments.iter().map(NamedGenericParam::as_type)),
+        );
+        let mut required = GenericBounds::default();
+        for (subject, constraints) in &self.bounds {
+            required
+                .entry(subject.substitute(&substitution))
+                .or_default()
+                .extend(
+                    constraints
+                        .iter()
+                        .map(|bound| bound.substitute(&substitution)),
+                );
+        }
+        (substitution, required)
+    }
+}
+
 impl AssociatedTypeFamily {
     /// Applies outer and member substitutions; returns `None` on arity mismatch and does not itself validate bounds.
     pub fn apply(&self, outer: &TypeSubstitution, arguments: &[Ty]) -> Option<Ty> {
@@ -184,6 +225,7 @@ impl TyExt for Ty {
         associated::normalize(self, &|projected, receiver, member, arguments| {
             if !arguments.is_empty()
                 || projected.declaration != interface.declaration
+                || projected.arguments != interface.arguments
                 || receiver != owner
             {
                 return None;
@@ -359,31 +401,6 @@ impl TyExt for Ty {
                 (TyKind::Array(left), TyKind::Array(right)) => {
                     pending.push((left, right));
                 }
-
-                // Substituting a generic field can leave a weaker bound
-                // than the caller has. A refinement on a sibling output
-                // does not change the identity of this symbolic projection.
-                // Keep both sets of obligations for the proof owner.
-                (
-                    TyKind::Projection {
-                        receiver: a,
-                        interface: left,
-                        member,
-                        arguments,
-                    },
-                    TyKind::Projection {
-                        receiver: b,
-                        interface: right,
-                        member: other,
-                        arguments: inputs,
-                    },
-                ) if a == b
-                    && matches!(a.kind(), TyKind::Parameter(_) | TyKind::SelfType(_))
-                    && member == other
-                    && arguments == inputs
-                    && !left.associated_types.contains_key(member)
-                    && !right.associated_types.contains_key(member)
-                    && (left.satisfies(right) || right.satisfies(left)) => {}
 
                 (
                     TyKind::Function {

@@ -338,7 +338,7 @@ fn receiver<'a>(spec: &ProviderSpec, item: &'a NativeDeclaration) -> Result<&'a 
                 Some(HostPassingStyle::SharedBorrow | HostPassingStyle::UniqueBorrow)
             ) =>
         {
-            id
+            &id.declaration
         }
         _ => return Err(invalid("invalid receiver loan")),
     };

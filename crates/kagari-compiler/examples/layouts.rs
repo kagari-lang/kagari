@@ -19,7 +19,6 @@ use kagari_exec::{
         TypeDeclaration, TypeDef, TypeDefKind, executable::ExecutableModule,
         native::NativeStorageLayout,
     },
-    exec_types::PublicItem,
     ids::FunctionRef,
 };
 use kagari_mir::verify::{MirVerificationErrorKind, VerifiedMirModule, verify_mir};
@@ -34,7 +33,7 @@ use kagari_source::{
 use kagari_types::{
     declaration::TypeKind,
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
 
 fn i32_ty() -> Ty {
@@ -153,41 +152,33 @@ fn main() {
     let mut tables = bytecode
         .vtables
         .iter()
+        .filter_map(|table| table.definition())
         .filter(|table| !table.targets.is_empty());
     let plain = tables
         .clone()
-        .find(|table| table.application.arguments.is_empty())
+        .find(|table| matches!(table.receiver.kind(),TyKind::Struct(n) if n.arguments.is_empty()))
         .expect("boxed Number from Pair");
     let generic = tables
-        .find(|table| table.application.arguments == [i32_ty()])
+        .find(|table| matches!(table.receiver.kind(),TyKind::Struct(n) if n.arguments==[i32_ty()]))
         .expect("boxed Number from Deferred<i32>");
-    assert_ne!(plain.application.key, generic.application.key);
+    assert_ne!(plain.receiver, generic.receiver);
     for table in [plain, generic] {
-        let declaration = table.application.key.authored().unwrap();
-        assert_eq!(declaration.module(), &bytecode.identity);
-        assert_eq!(
-            declaration.segments().first().unwrap().kind,
-            DefinitionKind::Impl
-        );
         let interface = bytecode
-            .contract
-            .public_items
+            .interfaces
             .iter()
-            .find_map(|item| match item {
-                PublicItem::InterfaceTable(interface) if interface.key == table.application.key => {
-                    Some(interface)
-                }
-                _ => None,
-            })
-            .expect("checked interface declaration");
+            .find(|v| v.interface == table.view)
+            .expect("closed view");
         assert_eq!(interface.methods.len(), 1);
         let [CompactTarget::Function(function)] = table.targets.as_slice() else {
             panic!("one script implementation")
         };
         let function = verified.function(*function).unwrap();
         assert_eq!(function.identity.declaration.name(), Some("get"));
-        assert_eq!(function.identity.arguments, table.application.arguments);
-        println!("interface {} has one verified method slot", interface.name);
+        assert_eq!(function.signature.params[0], table.receiver);
+        println!(
+            "interface {} has one verified method slot",
+            interface.interface.declaration.name().unwrap()
+        );
     }
     for (index, function) in program.functions.iter().enumerate() {
         assert_eq!(

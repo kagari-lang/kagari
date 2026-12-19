@@ -127,12 +127,8 @@ fn assert_storage(
     let check_probe = |probe: &str| {
         let signature = program.function_metadata(probe).unwrap().signature;
         assert_eq!(signature.params.len(), 1, "{probe}");
-        assert_eq!(signature.params[0].ty, expected, "{probe}");
-        assert_eq!(
-            signature.return_type,
-            Ty::builtin(BuiltinType::U64),
-            "{probe}"
-        );
+        assert_eq!(signature.params[0], expected, "{probe}");
+        assert_eq!(signature.result, Ty::builtin(BuiltinType::U64), "{probe}");
     };
     check_probe(&format!("{name}_len"));
 

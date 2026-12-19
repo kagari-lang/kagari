@@ -1,7 +1,12 @@
 use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{program::CompactProgram, verify::VerifiedCompactProgram, wire};
+use kagari_bytecode::{
+    program::{CompactProgram, contract::BodyRole},
+    verify::VerifiedCompactProgram,
+    wire,
+    word::Operands,
+};
 use kagari_compiler::{
     bytecode::compact_emit,
     source::{
@@ -11,9 +16,7 @@ use kagari_compiler::{
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::{
-    exec_types::GeneratedEntry,
-    native_import::foundation::FoundationNative,
-    updates::{CallRequirement, limits::UpdateError},
+    ids::FunctionRef, native_import::foundation::FoundationNative, updates::limits::UpdateError,
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
@@ -31,31 +34,32 @@ fn successor_cannot_drop_a_foundation_application_reached_by_a_retained_closure(
     let cancel = CancellationToken::default();
     let first = compile(SOURCE, &cancel);
     let verified = verify(&first, &cancel);
+    let owner = &first.modules[first.root.index()];
     let required = first
-        .update_evidence
-        .bodies
+        .functions
         .iter()
-        .filter(|body| {
-            matches!(body.requirement.origin.generated.as_deref(),
-                Some(GeneratedEntry::Closure { owner, .. }) if owner.declaration.name() == Some("make"))
+        .enumerate()
+        .filter(|(_, body)| {
+            body.role == BodyRole::Captured && body.identity.module() == &owner.identity
         })
-        .flat_map(|body| &body.requirement.calls)
-        .find_map(|call| {
-            let CallRequirement::Native(witness) = call else {
+        .flat_map(|(index, _)| verified.instructions(FunctionRef::new(index)).unwrap())
+        .find_map(|op| {
+            let Operands::RangeBound { import, .. } = op.operands else {
                 return None;
             };
-            (FoundationNative::for_id(&witness.import.instance.declaration)
+            let import = &owner.native_imports[import as usize];
+            (FoundationNative::for_id(&import.instance.declaration)
                 == Some(FoundationNative::RangeBound(RangeKind::Exclusive)))
-            .then_some(witness.as_ref())
+            .then_some(import)
         })
-        .expect("the closure must carry the private range_bound application");
+        .expect("closure calls range_bound");
     let a = StagedProgram::link(verified, &cancel).unwrap();
     let [make, invoke] = ["make", "invoke"].map(|name| {
         let body = first
             .functions
             .iter()
             .find(|body| {
-                body.identity.generated.is_none() && body.identity.declaration.name() == Some(name)
+                body.role == BodyRole::Ordinary && body.identity.declaration.name() == Some(name)
             })
             .unwrap();
         a.bind_named(&body.identity).unwrap()
@@ -80,16 +84,11 @@ fn successor_cannot_drop_a_foundation_application_reached_by_a_retained_closure(
     );
     let mut next = compile(&source, &cancel);
 
-    assert!(!next.update_evidence.bodies.iter().any(|body| {
-        body.requirement.calls.iter().any(
-            |call| matches!(call, CallRequirement::Native(witness) if witness.as_ref() == required),
-        )
-    }));
     // B still uses Bound<i32>, but needs A's import only for the retained closure.
     let current = &mut next.modules[next.root.index()];
-    assert_eq!(current.identity, required.importer);
-    assert!(!current.native_imports.contains(&required.import));
-    current.native_imports.push(required.import.clone());
+    assert_eq!(current.identity, owner.identity);
+    assert!(!current.native_imports.contains(required));
+    current.native_imports.push(required.clone());
     let b = shared
         .prepare(&cancel, |_| Ok(roundtrip(&next, &cancel)))
         .unwrap();
@@ -116,14 +115,14 @@ fn successor_cannot_drop_a_foundation_application_reached_by_a_retained_closure(
             .native_imports
             .pop()
             .as_ref(),
-        Some(&required.import)
+        Some(required)
     );
     StagedProgram::link(verify(&next, &cancel), &cancel).unwrap();
     assert_eq!(
         shared
             .prepare(&cancel, |_| Ok(roundtrip(&next, &cancel)))
             .unwrap_err(),
-        LinkError::RetainedDemand(UpdateError::MissingNative(required.import.instance.clone())),
+        LinkError::RetainedDemand(UpdateError::MissingNative(required.instance.clone())),
     );
     assert!(Arc::ptr_eq(&shared.snapshot(), &published));
 }

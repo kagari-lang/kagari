@@ -1,6 +1,6 @@
 use alloc::string::String;
 
-use core::fmt::Display;
+use core::fmt::{Debug, Display};
 
 pub fn render(left: String, right: String) -> String {
     "«{left}|{right}|{left}»"
@@ -14,4 +14,16 @@ pub fn dead_display(value: String) {
     if false {
         value.display();
     }
+}
+
+pub struct Custom {}
+
+impl Debug for Custom {
+    fn debug(self) -> String {
+        "custom"
+    }
+}
+
+pub fn render_tuple(value: (i32,), other: Custom) -> String {
+    value.debug()
 }

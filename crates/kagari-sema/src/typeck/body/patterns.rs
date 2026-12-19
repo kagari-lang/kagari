@@ -6,7 +6,6 @@ use crate::{
     resolver::resolved::{ResolvedName, project_name},
     typeck::{BodyTypeEnv, body::BodyChecker, queries::SemaQueries, scalar::ScalarValue},
     typed_imports::types::aliases::{CanonicalAlias, resolved_alias},
-    types::TyExt,
 };
 use kagari_base::span::Span;
 use kagari_hir::{
@@ -37,10 +36,7 @@ impl<'a> BodyChecker<'a> {
 
     pub(super) fn alias_pattern_matches(&self, path: PathNames<'_>, expected: &Ty) -> bool {
         self.pattern_alias(path).is_none_or(|alias| {
-            alias.parameters.is_empty()
-                && !self
-                    .normalize_header(&alias.target)
-                    .conflicts_with(expected)
+            alias.parameters.is_empty() && !self.conflicts(&alias.target, expected)
         })
     }
 
@@ -80,7 +76,7 @@ impl<'a> BodyChecker<'a> {
         let span = self.lowered.module.pattern_span(pattern);
         let applied = expected
             .contains_projection()
-            .then(|| self.normalize_in_scope(expected, env, span));
+            .then(|| self.semantic_type(expected));
         let expected = applied.as_ref().unwrap_or(expected);
         self.type_table
             .insert_pattern_type(pattern, expected.clone());
@@ -131,7 +127,7 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     Ty::builtin(BuiltinType::I32)
                 };
-                if expected.conflicts_with(&domain) {
+                if self.conflicts(expected, &domain) {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
                             expected: self.declarations.display_type(expected),
@@ -182,7 +178,7 @@ impl<'a> BodyChecker<'a> {
                 literal.negative,
             ) {
                 Ok(value) => {
-                    if value.ty().conflicts_with(expected) {
+                    if self.conflicts(&value.ty(), expected) {
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
                                 expected: self.declarations.display_type(expected),
@@ -345,7 +341,7 @@ impl<'a> BodyChecker<'a> {
                 && let Some(alias) = self.pattern_alias(owner)
                 && alias.parameters.is_empty()
             {
-                return Some(self.normalize_header(&alias.target));
+                return Some(self.semantic_type(&alias.target));
             }
             let enumeration = self.queries().enum_signature(&variant.owner)?;
             return Some(Ty::enumeration(NominalTy {

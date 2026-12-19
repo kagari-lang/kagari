@@ -22,11 +22,10 @@ use kagari_mir::{
 use kagari_sema::{
     aggregates::CatalogView,
     compile_input::body::{BodyRoot, bindings::BindingId},
-    language::semantics::{ProtocolSemantics, callable_signature, ordering_type},
+    language::semantics::{ProtocolSemantics, callable_signature},
 };
 use kagari_types::{
-    language::{Protocol, operation::NativeCallableRequirement},
-    scalar::BuiltinType,
+    language::{Protocol, adapter::adapter_contract, operation::NativeCallableRequirement},
     ty::{Ty, TyKind},
 };
 use std::iter;
@@ -104,102 +103,57 @@ pub(crate) fn lower_protocol<'a>(
     planner: &mut InstancePlanner<'a>,
 ) -> Result<MirFunction, MirLoweringError> {
     let (protocol, receiver) = instance.protocol.clone().expect("protocol instance");
-    let arithmetic = matches!(
-        protocol,
-        Protocol::Neg
-            | Protocol::Add
-            | Protocol::Sub
-            | Protocol::Mul
-            | Protocol::Div
-            | Protocol::Rem
-    );
-    let binary = matches!(
-        protocol,
-        Protocol::PartialEq | Protocol::Ord | Protocol::PartialOrd | Protocol::Fn
-    ) || (arithmetic && protocol.binary_operator());
-    // Arithmetic markers must retain the selected application, including an
-    // omitted Output binding, rather than reconstruct a stronger intrinsic view.
+    // Keep the selected application, including omitted associated bindings.
     let interface = match instance.key.generated.as_deref() {
         Some(GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
             interface: Some(interface),
             ..
-        })) => (interface).clone(),
-        _ if arithmetic => {
+        })) => interface.clone(),
+        _ if ProtocolHelper::requires_application(protocol) => {
             return Err(MirLoweringError::MissingBinding(
-                "primitive arithmetic adapter interface",
+                "protocol adapter interface",
             ));
         }
         _ => protocol
             .nominal(planner.catalog)
-            .expect("registered protocol identity"),
+            .ok_or(MirLoweringError::MissingBinding(
+                "registered protocol identity",
+            ))?,
     };
-    let adapter_result = if matches!(protocol, Protocol::Iterator | Protocol::Fn) {
-        Some(planner.protocol_adapter_result(&interface, &receiver)?)
-    } else {
-        None
-    };
+    let contract =
+        planner
+            .catalog
+            .trait_(&interface.declaration)
+            .ok_or(MirLoweringError::MissingBinding(
+                "protocol adapter contract",
+            ))?;
+    let mut selected = None;
+    for method in &contract.methods {
+        planner.check()?;
+        let required = NativeCallableRequirement {
+            receiver: planner.encode_type(&receiver),
+            interface: planner.encode_nominal(&interface),
+            member: method.id.clone(),
+            arguments: vec![],
+        };
+        if let Some((kind, signature)) = adapter_contract(&required)
+            && kind == protocol
+            && selected.replace((required, signature)).is_some()
+        {
+            return Err(MirLoweringError::MissingBinding(
+                "ambiguous protocol adapter",
+            ));
+        }
+    }
+    let (required, signature) =
+        selected.ok_or(MirLoweringError::MissingBinding("closed protocol adapter"))?;
     let typed = LoweringSignature {
         bounds: Default::default(),
         name: String::new(),
         params: Default::default(),
-        return_type: match protocol {
-            Protocol::Iterator | Protocol::Fn => adapter_result.expect("protocol result"),
-            Protocol::Neg
-            | Protocol::Add
-            | Protocol::Sub
-            | Protocol::Mul
-            | Protocol::Div
-            | Protocol::Rem
-            | Protocol::From => receiver.clone(),
-            Protocol::PartialOrd => ordering_type(planner.catalog, true),
-            Protocol::Ord => ordering_type(planner.catalog, false),
-            _ => Ty::builtin(match protocol {
-                Protocol::PartialEq => BuiltinType::Bool,
-                Protocol::Hash => BuiltinType::I64,
-                Protocol::Debug | Protocol::Display => BuiltinType::String,
-                _ => return Err(MirLoweringError::MissingBinding("closed protocol adapter")),
-            }),
-        },
+        return_type: signature.result,
     };
-
     let mut lowerer = FunctionLowerer::new(module, catalog, &typed, None, instance, planner)?;
-    let member_name = match protocol {
-        Protocol::Iterator => "next",
-        Protocol::PartialEq => "eq",
-        Protocol::Ord => "cmp",
-        Protocol::PartialOrd => "partial_cmp",
-        Protocol::Fn => "call",
-        Protocol::From => "from",
-        Protocol::Neg => "neg",
-        Protocol::Add => "add",
-        Protocol::Sub => "sub",
-        Protocol::Mul => "mul",
-        Protocol::Div => "div",
-        Protocol::Rem => "rem",
-        Protocol::Hash => "hash",
-        Protocol::Debug => "debug",
-        Protocol::Display => "display",
-        _ => unreachable!("checked adapter kind"),
-    };
-    let member = lowerer
-        .planner
-        .catalog
-        .trait_(&interface.declaration)
-        .and_then(|signature| {
-            signature
-                .methods
-                .iter()
-                .find(|method| method.name == member_name)
-        })
-        .ok_or(MirLoweringError::MissingBinding("protocol member"))?
-        .id
-        .clone();
-    let required = NativeCallableRequirement {
-        receiver: lowerer.planner.encode_type(&receiver),
-        interface: lowerer.planner.encode_nominal(&interface),
-        member,
-        arguments: vec![],
-    };
     // Direct derived equality also works without an installed protocol contract.
     // Only a checked, declared implicit application can be selected by native code.
     if lowerer
@@ -213,15 +167,7 @@ pub(crate) fn lower_protocol<'a>(
         protocol.name(),
         lowerer.function.id.index()
     );
-    for index in 0..if binary { 2 } else { 1 } {
-        let parameter = if protocol == Protocol::From || (protocol == Protocol::Fn && index == 1) {
-            interface
-                .arguments
-                .first()
-                .ok_or(MirLoweringError::MissingBinding("callable argument tuple"))?
-        } else {
-            &receiver
-        };
+    for (index, parameter) in signature.params.iter().enumerate() {
         lowerer.add_parameter(
             format!("arg_{index}"),
             lowerer.semantic_type(parameter)?,
@@ -234,15 +180,7 @@ pub(crate) fn lower_protocol<'a>(
     }
     let args = lowerer.load_parameters()?;
     let value = match protocol {
-        Protocol::Neg
-        | Protocol::Add
-        | Protocol::Sub
-        | Protocol::Mul
-        | Protocol::Div
-        | Protocol::Rem
-        | Protocol::Iterator
-        | Protocol::Fn
-        | Protocol::From => {
+        kind if ProtocolHelper::requires_application(kind) => {
             let Normal(value) = lowerer.lower_applied_method(
                 interface,
                 receiver,

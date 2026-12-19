@@ -237,8 +237,8 @@ fn literal_array(other: &str) -> CompactProgram {
     emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
 
     let read = add_body(&mut program, "read_word", string.clone());
-    parameter(&mut program, read, "words", &array);
-    parameter(&mut program, read, "index", &index);
+    parameter(&mut program, read, &array);
+    parameter(&mut program, read, &index);
     let body = &mut program.functions[read];
     body.refs.push(SlotType::Value(string.clone()));
     emit(
@@ -249,9 +249,9 @@ fn literal_array(other: &str) -> CompactProgram {
     emit(body, Opcode::ReturnRef, Operands::A { a: 1 });
 
     let set = add_body(&mut program, "set_word", Ty::builtin(BuiltinType::Unit));
-    parameter(&mut program, set, "words", &array);
-    parameter(&mut program, set, "index", &index);
-    parameter(&mut program, set, "word", &string);
+    parameter(&mut program, set, &array);
+    parameter(&mut program, set, &index);
+    parameter(&mut program, set, &string);
     let body = &mut program.functions[set];
     emit(
         body,
@@ -282,8 +282,8 @@ fn verified_join_copies_large_utf8_parts_in_order_and_accepts_empty_arrays() {
         .collect();
 
     let join = add_body(&mut product, "join", string.clone());
-    parameter(&mut product, join, "parts", &array);
-    parameter(&mut product, join, "separator", &string);
+    parameter(&mut product, join, &array);
+    parameter(&mut product, join, &string);
     let body = &mut product.functions[join];
     emit(
         body,
@@ -341,12 +341,7 @@ fn verified_join_copies_large_utf8_parts_in_order_and_accepts_empty_arrays() {
     emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
 
     let singleton = add_body(&mut product, "singleton", array.clone());
-    parameter(
-        &mut product,
-        singleton,
-        "value",
-        &Ty::builtin(BuiltinType::String),
-    );
+    parameter(&mut product, singleton, &Ty::builtin(BuiltinType::String));
     let body = &mut product.functions[singleton];
     body.refs.push(SlotType::Value(array.clone()));
     body.max_out_refs = 1;

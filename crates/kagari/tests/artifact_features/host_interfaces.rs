@@ -9,23 +9,22 @@ mod reentry;
 use compact::{CLIENT, COUNTER, Counter, READER, Read, ReadWide, Trace};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::{CompactProgram, CompactTarget},
+    artifact::{CompactArtifact, PackageBytes},
+    program::{
+        CompactModule, CompactProgram, CompactTarget, CompactVTable, ModuleRef,
+        contract::{Row, Table},
+    },
     verify::{VerifiedCompactProgram, VerifyError},
 };
-use kagari_exec::{
-    declarations::executable::ExecutableModule,
-    exec_types::{InterfaceTable, PublicItem, bridges::InterfaceTableKey, named::NamedContract},
-};
+use kagari_exec::declarations::executable::ExecutableModule;
 use kagari_runtime::compact::{
     CompactProviders, HostDeclaration, HostRoot, LinkError, NativeLinkFault,
 };
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
-};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
+use std::assert_matches;
 
 fn exercise(
-    bytes: &[u8],
+    bytes: &[PackageBytes],
     provider: ExecutableModule,
     expected: &[i32],
     cancel: &CancellationToken,
@@ -62,15 +61,13 @@ fn host_associated_types_and_dynamic_interfaces_share_the_host_call_boundary() {
         .iter()
         .find(|module| module.identity == provider.identity)
         .unwrap();
-    let table = abi(&module.contract.public_items, "Reader");
-    let TyKind::Trait(applied) = table.trait_type.kind() else {
-        panic!("applied Host receiver interface");
-    };
+    let table = reader(module);
+    let applied = &table.view;
     assert_eq!(
         applied.associated_types.values().collect::<Vec<_>>(),
         [&Ty::builtin(BuiltinType::I32)]
     );
-    assert_eq!(table.for_type, Ty::host(Counter::declaration()));
+    assert_eq!(table.receiver, Ty::host(Counter::declaration()));
     exercise(&bytes, provider, &[0, 20, 0, 22], &cancel);
 }
 
@@ -104,23 +101,19 @@ fn imported_host_interfaces_preserve_generic_inputs_and_associated_outputs() {
     exercise(&bytes, provider, &[0, 42], &cancel);
 }
 
-fn abi<'a>(items: &'a [PublicItem], trait_name: &str) -> &'a InterfaceTable {
-    items
+fn reader(module: &CompactModule) -> &Table {
+    module
+        .vtables
         .iter()
-        .find_map(|item| {
-            let PublicItem::InterfaceTable(table) = item else {
-                return None;
-            };
-            matches!(table.trait_type.kind(), TyKind::Trait(ty) if ty.declaration.name() == Some(trait_name))
-                .then_some(table.as_ref())
-        })
+        .filter_map(CompactVTable::definition)
+        .find(|table| table.view.declaration.name() == Some("Reader"))
         .unwrap()
 }
 
 fn require_invalid(program: CompactProgram, reason: &'static str, cancel: &CancellationToken) {
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(program, cancel).unwrap_err(),
-        VerifyError::InvalidProduct(reason)
+        VerifyError::InvalidProduct { reason: actual, .. } if actual == reason
     );
 }
 
@@ -136,70 +129,25 @@ fn invalid_host_associated_schemas_and_dispatch_targets_are_rejected() {
         .iter()
         .position(|module| module.identity == provider.identity)
         .unwrap();
-    let table = abi(&original.modules[owner].contract.public_items, "Reader");
-    let implementation = table.key.authored().unwrap();
-    let original_trait = table.trait_type.clone();
-
-    for value in [None, Some(BuiltinType::F32), Some(BuiltinType::I64)] {
-        let mut changed = original.clone();
-        let contract = &mut changed.modules[owner].contract;
-        let TyKind::Trait(mut applied) = original_trait.kind().clone() else {
-            panic!("applied Host receiver interface");
-        };
-        if let Some(ty) = value {
-            *applied.associated_types.values_mut().next().unwrap() = Ty::builtin(ty);
-        } else {
-            applied.associated_types.clear();
-        }
-        let replacement = Ty::interface(applied);
-        for item in &mut contract.public_items {
-            if let PublicItem::InterfaceTable(table) = item
-                && table.key.authored() == Some(implementation)
-            {
-                table.trait_type = replacement.clone();
-            }
-        }
-        for item in &mut contract.named_declarations {
-            if &item.declaration == implementation {
-                let NamedContract::Implementation(header) = &mut item.contract else {
-                    panic!("implementation header");
-                };
-                header.trait_type = Some(replacement.clone());
-            }
-        }
-        require_invalid(changed, "interface implementation ABI", &cancel);
-    }
-
-    let mut changed = original.clone();
-    let module = &mut changed.modules[owner];
-    for item in &mut module.contract.public_items {
-        if let PublicItem::InterfaceTable(table) = item
-            && table.key.authored() == Some(implementation)
-        {
-            let TyKind::Trait(applied) = table.trait_type.kind() else {
-                panic!("applied Host receiver interface");
-            };
-            table.key = InterfaceTableKey::intrinsic(
-                module.identity.clone(),
-                table.for_type.clone(),
-                applied.clone(),
-            );
-        }
-    }
-    require_invalid(
-        changed,
-        "invalid or unsupported compact intrinsic interface bridge",
-        &cancel,
-    );
-
-    let mut changed = original.clone();
-    let table = changed.modules[owner]
+    let index = original.modules[owner]
         .vtables
-        .iter_mut()
-        .find(|table| table.application.key.authored() == Some(implementation))
+        .iter()
+        .position(|row| row.definition() == Some(reader(&original.modules[owner])))
         .unwrap();
-    table.targets.clear();
-    require_invalid(changed, "compact interface method table arity", &cancel);
+    let amend = |program: &mut CompactProgram, change: &dyn Fn(&mut Table)| {
+        let CompactVTable::Definition(table) = &mut program.modules[owner].vtables[index] else {
+            panic!("supplier row")
+        };
+        change(table);
+    };
+    let mut changed = original.clone();
+    amend(&mut changed, &|table| {
+        table.view.associated_types.clear();
+    });
+    require_invalid(changed, "missing closed interface view", &cancel);
+    let mut changed = original.clone();
+    amend(&mut changed, &|table| table.targets.clear());
+    require_invalid(changed, "dispatch table visibility or arity", &cancel);
 
     let record = original
         .modules
@@ -217,21 +165,28 @@ fn invalid_host_associated_schemas_and_dispatch_targets_are_rejected() {
             module.native_imports.push(record.clone());
             module.native_imports.len() - 1
         });
-    let table = module
-        .vtables
-        .iter_mut()
-        .find(|table| table.application.key.authored() == Some(implementation))
+    // The register shape and receiver must match, but an installed free
+    // function can replace a same-signature method in a rewritten table.
+    let slot = Row::new(ModuleRef::new(owner), import);
+    amend(&mut changed, &|table| {
+        table.targets[0] = CompactTarget::Native(slot)
+    });
+    let mut invalid = changed.clone();
+    invalid.modules[owner].native_imports[import]
+        .signature
+        .params
+        .swap(0, 1);
+    require_invalid(invalid, "interface implementation signature", &cancel);
+    let verified = VerifiedCompactProgram::new(changed, &cancel).unwrap();
+    let bytes = CompactArtifact::from_verified(verified, &cancel)
+        .unwrap()
+        .to_packages(&cancel)
         .unwrap();
-    table.targets[0] = CompactTarget::Native(import.try_into().unwrap());
-    require_invalid(
-        changed,
-        "compact interface native target identity or role",
-        &cancel,
-    );
+    exercise(&bytes, provider, &[0, 20, 0, 22], &cancel);
 }
 
 #[test]
-fn host_associated_outputs_are_checked_against_trait_bounds_without_calls() {
+fn host_associated_bounds_without_calls_supply_no_executable_authority() {
     let cancel = CancellationToken::default();
     let provider = compact::bound_evidence();
     let bytes = compact::emit(
@@ -243,28 +198,19 @@ fn host_associated_outputs_are_checked_against_trait_bounds_without_calls() {
         &cancel,
     );
     let verified = compact::decode(&bytes, &cancel);
-    let mut changed = verified.program().clone();
-    let module = changed
+    let module = verified
+        .program()
         .modules
-        .iter_mut()
+        .iter()
         .find(|module| module.identity == provider.identity)
         .unwrap();
-    let proof = abi(&module.contract.public_items, "Describe")
-        .key
-        .authored()
-        .unwrap()
-        .clone();
-    module.contract.public_items.retain(|item| {
-        !matches!(item, PublicItem::InterfaceTable(table) if table.key.authored() == Some(&proof))
-    });
-    module.contract.named_declarations.retain(|record| {
-        record.declaration != proof && record.declaration.parent() != Some(&proof)
-    });
-    module
-        .contract
-        .native_declarations
-        .retain(|record| record.declaration.parent() != Some(&proof));
-    require_invalid(changed, "associated implementation output bounds", &cancel);
+    assert!(
+        module
+            .vtables
+            .iter()
+            .filter_map(CompactVTable::definition)
+            .all(|row| row.view.declaration.name() != Some("Describe"))
+    );
 }
 
 #[test]

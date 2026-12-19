@@ -10,7 +10,6 @@ use kagari::engine::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::CompactArtifact,
-    evidence::project_evidence,
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, encode},
 };
@@ -549,7 +548,6 @@ fn stripped_recursive_cutoffs_ignore_encoding_but_preserve_entry_effects() {
         }
         prefix.extend_from_slice(branch.as_words());
         body.words.splice(..first.next_pc, prefix);
-        project_evidence(&mut draft, &cancel).unwrap();
         let product = VerifiedCompactProgram::new(draft, &cancel).unwrap();
         let bytes = CompactArtifact::from_verified(product, &cancel)
             .unwrap()

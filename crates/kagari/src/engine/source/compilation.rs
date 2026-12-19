@@ -7,22 +7,20 @@ use crate::{
     },
     error::{CompilationPhase, EmbeddingError},
 };
+use kagari_bytecode::evidence::Demands;
 use kagari_compiler::source::{
     admission::CheckedCompilation,
     lower::instances::MirLoweringOptions,
     program::{SourceProgramError, lower_program_observed},
 };
-use kagari_exec::{
-    exec_types::named::NamedDeclaration,
-    updates::{DemandEnvelope, limits::UpdateError},
-};
+use kagari_exec::updates::limits::UpdateError;
 use kagari_mir::program::{ProgramErrorKind, VerifiedMirProgram};
 
 pub(super) fn lower_mir(
     checked: &CheckedModule,
     compilation: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
-    retained: Option<(&DemandEnvelope, &[NamedDeclaration])>,
+    retained: Option<&Demands>,
     observer: Option<&dyn CompileObserver>,
 ) -> CompileResult<VerifiedMirProgram> {
     if let Some(libraries) = &checked.inputs().libraries {

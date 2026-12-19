@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
-use kagari_exec::{exec_types::GeneratedEntry, ids::FunctionRef};
 use kagari_mir::passes::OptLevel;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -22,12 +21,9 @@ const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-asy
 fn compact_debugger_steps_across_roots_and_observes_an_old_await_after_reload() {
     let cancel = CancellationToken::default();
     let product = compile(URI, SOURCE, OptLevel::None, &cancel);
-    let snapshot = product.program();
-    let resume = snapshot.functions.iter().position(|body| {
-        matches!(body.identity.generated.as_deref(), Some(GeneratedEntry::AsyncResume { factory })
-            if factory.declaration.name() == Some("delayed"))
-    }).unwrap();
-    let wire = product.instructions(FunctionRef::new(resume)).unwrap();
+    let wire = product
+        .instructions(super::resume_of(&product, "delayed"))
+        .unwrap();
     let await_ = wire.iter().find(|op| op.opcode == Opcode::Await).unwrap();
     let (await_pc, next_pc) = (await_.start_pc, await_.next_pc);
     let (initial, [delayed]) = link(product, ["delayed"], &cancel);

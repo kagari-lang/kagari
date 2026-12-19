@@ -261,7 +261,7 @@ fn type_valid_with<'a>(
                     return false;
                 }
             }
-            TyKind::Builtin(_) | TyKind::Host(_) => {}
+            TyKind::Builtin(_) => {}
             TyKind::Tuple(types) => pending.extend(types),
             TyKind::Function { params, result } => {
                 pending.extend(params);
@@ -283,7 +283,8 @@ fn type_valid_with<'a>(
                 }
             }
             TyKind::Array(ty) => pending.push(ty),
-            TyKind::Struct(nominal)
+            TyKind::Host(nominal)
+            | TyKind::Struct(nominal)
             | TyKind::NativeObject(nominal)
             | TyKind::Enum(nominal)
             | TyKind::Trait(nominal) => {

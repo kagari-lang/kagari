@@ -7,7 +7,7 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::CompactProgram,
+    program::{CompactProgram, contract::BodyRole},
     verify::VerifiedCompactProgram,
     wire,
     word::{DecodedInstruction, Opcode, Operands, ResultSlot},
@@ -15,9 +15,7 @@ use kagari_bytecode::{
 use kagari_core_source::include_foundation;
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
-    exec_types::{ClosureKind, GeneratedEntry},
     ids::FunctionRef,
-    updates::{BodyClassification, CallRequirement},
 };
 use kagari_mir::{passes::OptLevel, program::VerifiedMirProgram};
 use kagari_sema::db::SemanticDb;
@@ -77,11 +75,8 @@ fn named_async_factories_preserve_dual_banks_and_resume_watches() {
         };
         let resume_id = FunctionRef::new(target as usize);
         let resume = verified.function(resume_id).unwrap();
-        assert!(!factory.is_async);
-        assert!(resume.is_async);
-        assert!(
-            matches!(resume.identity.generated.as_deref(), Some(GeneratedEntry::AsyncResume { factory: owner }) if owner.as_ref() == &factory.identity)
-        );
+        assert_eq!(factory.role, BodyRole::Ordinary);
+        assert_eq!(resume.role, BodyRole::Resume);
         assert_eq!(
             factory.refs[dst as usize],
             SlotType::Value(factory.signature.result.clone())
@@ -119,23 +114,6 @@ fn named_async_factories_preserve_dual_banks_and_resume_watches() {
                 (Opcode::MoveToOutScalar, scalar_base + 1),
             ]
         );
-        assert!(
-            program
-                .update_evidence
-                .bodies
-                .iter()
-                .any(|record| record.requirement.origin == resume.identity
-                    && record.classification
-                        == BodyClassification::Resume(factory.identity.clone()))
-        );
-        assert!(
-            !program
-                .update_evidence
-                .targets
-                .iter()
-                .any(|target| target.function == resume_id)
-        );
-
         let code = verified.instructions(resume_id).unwrap();
         let step = named(program, "step");
         assert!(code.iter().any(|op| matches!(op.operands, Operands::CallDirect { target, result: ResultSlot::Ref(_), .. } if target as usize == step.index())));
@@ -182,9 +160,17 @@ fn named_async_factories_preserve_dual_banks_and_resume_watches() {
         assert_eq!(resume.refs[usize::from(count.slot)], cell);
         assert!(at_await("before").is_some());
         assert!(at_await("after").is_none());
-        assert!(resume.debug.locals.iter().any(|local| local.name == "after"
-            && local.bank == SlotBank::Scalar
-            && local.pcs.start as usize >= await_op.next_pc));
+        let after = resume
+            .debug
+            .locals
+            .iter()
+            .find(|local| local.name == "after");
+        if let Some(local) = after {
+            assert_eq!(local.bank, SlotBank::Scalar);
+            assert!(local.pcs.start as usize >= await_op.next_pc);
+        } else {
+            assert!(!inspectable);
+        }
         assert_eq!(
             resume
                 .debug
@@ -248,7 +234,7 @@ fn named_async_factories_preserve_dual_banks_and_resume_watches() {
 }
 
 #[test]
-fn generated_async_constructions_keep_exact_owners_and_retained_evidence() {
+fn nested_async_constructions_preserve_roles_and_captures() {
     let cancel = CancellationToken::default();
     let mir = authored_mir(GENERATED_ASYNC, OptLevel::None, &cancel);
     let draft = emit(&mir, &cancel).unwrap();
@@ -277,65 +263,23 @@ fn generated_async_constructions_keep_exact_owners_and_retained_evidence() {
     let factory_id = FunctionRef::new(target as usize);
     let resume_id = make_future(factory_id);
     let block_id = make_future(resume_id);
-    let outer_resume = verified.function(outer_resume).unwrap();
-    let factory = verified.function(factory_id).unwrap();
-    let resume = verified.function(resume_id).unwrap();
-    let block = verified.function(block_id).unwrap();
-    assert!(matches!(factory.identity.generated.as_deref(),
-        Some(GeneratedEntry::Closure { owner, kind: ClosureKind::AsyncFactory, .. })
-        if owner.as_ref() == &outer_resume.identity));
-    assert!(matches!(resume.identity.generated.as_deref(),
-        Some(GeneratedEntry::AsyncResume { factory: owner }) if owner.as_ref() == &factory.identity));
-    assert!(matches!(block.identity.generated.as_deref(),
-        Some(GeneratedEntry::Closure { owner, kind: ClosureKind::AsyncBlock, .. })
-        if owner.as_ref() == &resume.identity));
-
-    let capture = Ty::builtin(BuiltinType::I32);
-    for (id, creator, classification) in [
-        (
-            factory_id,
-            outer_resume,
-            BodyClassification::Async(outer_resume.identity.clone()),
-        ),
-        (
-            resume_id,
-            factory,
-            BodyClassification::Resume(factory.identity.clone()),
-        ),
-        (
-            block_id,
-            resume,
-            BodyClassification::Async(resume.identity.clone()),
-        ),
+    assert_eq!(
+        verified.function(outer_resume).unwrap().role,
+        BodyRole::Resume
+    );
+    for (id, role) in [
+        (factory_id, BodyRole::Captured),
+        (resume_id, BodyRole::Resume),
+        (block_id, BodyRole::Resume),
     ] {
         let body = verified.function(id).unwrap();
+        assert_eq!(body.role, role);
         let entry = verified.closure_entry(id).unwrap();
-        assert_eq!(entry.captures(), &[SlotType::Value(capture.clone())]);
+        assert_eq!(
+            entry.captures(),
+            &[SlotType::Value(Ty::builtin(BuiltinType::I32))]
+        );
         assert!(body.signature.params.is_empty());
-        assert!(
-            !program
-                .update_evidence
-                .targets
-                .iter()
-                .any(|target| target.function == id)
-        );
-        let evidence = &program.update_evidence.bodies;
-        let record = evidence
-            .iter()
-            .find(|record| record.requirement.origin == body.identity)
-            .unwrap();
-        assert_eq!(record.classification, classification);
-        assert_eq!(record.captures, slice::from_ref(&capture));
-        let creation = evidence
-            .iter()
-            .find(|record| record.requirement.origin == creator.identity)
-            .unwrap();
-        assert!(
-            creation
-                .requirement
-                .calls
-                .contains(&CallRequirement::RetainedBody(body.identity.clone()))
-        );
     }
 }
 
@@ -345,7 +289,7 @@ fn named(program: &CompactProgram, name: &str) -> FunctionRef {
             .functions
             .iter()
             .position(|body| {
-                body.identity.generated.is_none() && body.identity.declaration.name() == Some(name)
+                body.role == BodyRole::Ordinary && body.identity.declaration.name() == Some(name)
             })
             .unwrap(),
     )

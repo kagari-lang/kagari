@@ -60,6 +60,20 @@ impl Requirements {
         }
         requirements.evidence(root, inputs.exports, cancel)?;
         requirements.evidence(root, inputs.retained, cancel)?;
+        if let Some(published) = inputs.published {
+            for ty in &published.layouts {
+                requirements.evidence(root, ty, cancel)?;
+            }
+            for import in &published.imports {
+                requirements.edge(root, &import.importer);
+                requirements.evidence(root, &import.instance, cancel)?;
+            }
+            for (module, dispatch) in &published.dispatch {
+                requirements.edge(root, module);
+                requirements.evidence(root, &dispatch.receiver, cancel)?;
+                requirements.evidence(root, &dispatch.view, cancel)?;
+            }
+        }
         for source in &inputs.sources.sources {
             // Ordinary provenance has no executable edges. Static expressions
             // preserve resolutions even when their instructions disappear.

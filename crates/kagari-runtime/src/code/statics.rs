@@ -1,54 +1,39 @@
-use std::{
-    collections::{HashMap, HashSet},
-    mem,
-};
-
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{
-        definition::DefinitionId,
-        references::{DefinitionReferenceError, DefinitionReferences},
+//! Stable storage and per-cell publication compatibility. Index assignment is
+//! independent of the ordering of descriptors in a new package.
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{
+    evidence::{
+        Cell,
+        code::{self, Body},
     },
+    program::{
+        CompactProgram,
+        contract::{BodyRole, Key, Static},
+    },
+    verify::VerifiedCompactProgram,
 };
-use kagari_bytecode::program::CompactProgram;
 use kagari_exec::{
+    exec_types::ConcreteFunctionIdentity,
     statics::StaticDescriptor,
-    updates::{
-        BodyRecord, SourceRecord, StaticInitializer, UpdateEvidence,
-        initializers::compare_initializers,
-        limits::{Budget, UpdateError},
-    },
+    updates::limits::{Budget, UpdateError},
 };
+use std::collections::{HashMap, HashSet};
 
-use super::{
-    BodyIndex, LinkError, StagedProgram, StaticBinding, poll,
-    reload::{Projection, ReloadPlan},
-};
+use super::{BodyIndex, LinkError, StagedProgram, StaticBinding, poll};
 
-/// Cold name index for the append-only supplier slots. Imports use the same slots.
 #[derive(Debug)]
-pub(super) struct StaticSlots(HashMap<DefinitionId, u16>);
+pub(super) struct StaticSlots(HashMap<Cell, u16>);
 
 impl StaticSlots {
     pub(super) fn link(
         program: &CompactProgram,
         previous: Option<&StagedProgram>,
-        plan: Option<&ReloadPlan>,
         cancel: &CancellationToken,
     ) -> Result<(Self, Box<[StaticBinding]>), LinkError> {
         let mut slots = HashMap::new();
-        let mut inherited = HashMap::new();
         let mut bindings = Vec::new();
-        if let Some((base, plan)) = previous.zip(plan) {
-            let old = base.image.static_bindings();
-            bindings.resize_with(old.len(), || None);
-            for (declaration, &slot) in &base.reload.static_slots.0 {
-                poll(cancel)?;
-                let key = plan.previous.normalize(declaration, cancel)?;
-                if inherited.insert(key, usize::from(slot)).is_some() {
-                    return Err(DefinitionReferenceError::InvalidContract.into());
-                }
-            }
+        if let Some(base) = previous {
+            bindings.resize_with(base.image.static_bindings().len(), || None);
         }
         for module in &program.modules {
             for descriptor in &module.statics {
@@ -57,27 +42,27 @@ impl StaticSlots {
                 if contract.supplier != module.identity {
                     continue;
                 }
-                let declaration = &contract.declaration;
+                let key = Cell::from(descriptor);
                 let binding = StaticDescriptor {
                     contract: contract.clone(),
                     initializer: BodyIndex::from_wire(descriptor.initializer),
                 };
-                let slot = if let Some((base, plan)) = previous.zip(plan) {
-                    let key = plan.candidate.normalize(declaration, cancel)?;
-                    if let Some(&slot) = inherited.get(&key) {
-                        let old = &base.image.static_bindings()[slot].contract;
-                        if bindings[slot].is_some() || !plan.equivalent(old, contract, cancel)? {
-                            return Err(LinkError::IncompatibleStatic(declaration.clone()));
-                        }
-                        bindings[slot] = Some(binding);
-                        slot as u16
-                    } else {
-                        append(&mut bindings, binding)?
+                let slot = if let Some((old, slot)) = previous.and_then(|base| {
+                    base.reload
+                        .static_slots
+                        .0
+                        .get(&key)
+                        .map(|slot| (base, *slot))
+                }) {
+                    if &old.image.static_bindings()[slot as usize].contract != contract {
+                        return Err(LinkError::IncompatibleStatic(contract.declaration.clone()));
                     }
+                    bindings[slot as usize] = Some(binding);
+                    slot
                 } else {
                     append(&mut bindings, binding)?
                 };
-                slots.insert(declaration.clone(), slot);
+                slots.insert(key, slot);
             }
         }
         let installed = bindings
@@ -98,8 +83,8 @@ impl StaticSlots {
         Ok((Self(slots), installed))
     }
 
-    pub(super) fn slot(&self, declaration: &DefinitionId) -> u16 {
-        self.0[declaration]
+    pub(super) fn slot(&self, cell: &Static) -> u16 {
+        self.0[&Cell::from(cell)]
     }
 }
 
@@ -116,115 +101,125 @@ fn next_slot(count: usize) -> Result<u16, LinkError> {
     u16::try_from(count).map_err(|_| LinkError::StaticSlotLimit)
 }
 
-/// Only the checked initializer inventory, source facts, and lexically owned
-/// bodies are kept. Ordinary callees, demands, and source attachments are not
-/// part of a recipe; their original evidence was already independently verified.
+#[derive(Debug, PartialEq, Eq)]
+struct Commitment {
+    initializer: ConcreteFunctionIdentity,
+    direct: Vec<u8>,
+    bindings: Vec<Key>,
+}
+
+#[derive(Debug)]
+struct PublishedCell {
+    recipe: Commitment,
+    // None is module scope. Image-local children are checked by M4 on
+    // their own image and can be replaced with the enclosing body.
+    permitted: Option<HashSet<ConcreteFunctionIdentity>>,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct StaticReloadEvidence {
-    initializers: Vec<StaticInitializer>,
-    sources: Vec<SourceRecord>,
-    bodies: Vec<BodyRecord>,
+    reloadable: bool,
+    recipes: HashMap<Cell, PublishedCell>,
+    code: HashMap<ConcreteFunctionIdentity, Body>,
 }
 
 impl StaticReloadEvidence {
-    pub(super) fn take(
-        evidence: &mut UpdateEvidence,
-        cancel: &CancellationToken,
+    pub(super) fn capture(
+        product: &VerifiedCompactProgram,
+        budget: &mut Budget<'_>,
     ) -> Result<Self, LinkError> {
-        let source = mem::replace(evidence, source_free_empty());
-        if source.initializers.is_empty() {
+        let program = product.program();
+        let Some(section) = &program.reload else {
             return Ok(Self::default());
+        };
+        let mut roots = Vec::new();
+        let mut recipes = HashMap::new();
+        for item in &section.recipes {
+            budget.visit().map_err(static_evidence_error)?;
+            budget
+                .bytes(item.direct.len())
+                .map_err(static_evidence_error)?;
+            budget
+                .records(item.bindings.len() + 1)
+                .map_err(static_evidence_error)?;
+            let slot = &program.modules[item.cell.owner.index()].statics[item.cell.index as usize];
+            let initializer = program.functions[slot.initializer.index()].identity.clone();
+            let permitted = if let Some(grants) = &slot.permitted {
+                budget
+                    .records(grants.len())
+                    .map_err(static_evidence_error)?;
+                let mut published = HashSet::new();
+                for id in grants {
+                    budget.visit().map_err(static_evidence_error)?;
+                    let body = &program.functions[id.index()];
+                    if matches!(body.role, BodyRole::Ordinary | BodyRole::Initializer) {
+                        published.insert(body.identity.clone());
+                    }
+                }
+                Some(published)
+            } else {
+                None
+            };
+            roots.push(slot.initializer);
+            recipes.insert(
+                Cell::from(slot),
+                PublishedCell {
+                    recipe: Commitment {
+                        initializer,
+                        direct: item.direct.clone(),
+                        bindings: item.bindings.clone(),
+                    },
+                    permitted,
+                },
+            );
         }
-        let mut recipes = Self::default();
-        let mut declarations = HashSet::with_capacity(source.initializers.len());
-        for initializer in &source.initializers {
-            poll(cancel)?;
-            declarations.insert(&initializer.declaration);
-        }
-        for record in source.sources {
-            poll(cancel)?;
-            if declarations.contains(&record.declaration) {
-                recipes.sources.push(record);
-            }
-        }
-        let mut owned = HashSet::new();
-        for record in &recipes.sources {
-            for body in &record.bodies {
-                poll(cancel)?;
-                owned.insert(body);
-            }
-        }
-        for body in source.bodies {
-            poll(cancel)?;
-            if owned.contains(&body.requirement.origin) {
-                recipes.bodies.push(body);
-            }
-        }
-        recipes.initializers = source.initializers;
-        Ok(recipes)
+        let code = code::lexical(product, roots, budget).map_err(static_evidence_error)?;
+        Ok(Self {
+            reloadable: true,
+            recipes,
+            code,
+        })
     }
 
     pub(super) fn check_reload(
         &self,
         previous: &Self,
-        plan: &ReloadPlan,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
-        if previous.initializers.is_empty() {
-            return Ok(());
+        if !self.reloadable || !previous.reloadable {
+            return Err(LinkError::MissingReloadContract);
         }
-        let old = previous.project(&plan.previous, cancel)?;
-        let new = self.project(&plan.candidate, cancel)?;
-        let mut budget = Budget::new(Default::default(), cancel).map_err(static_evidence_error)?;
-        compare_initializers(&old, &new, &mut budget).map_err(|error| {
-            if let UpdateError::InitializerChange { declaration } = &error
-                && let Some(index) = old
-                    .initializers
-                    .iter()
-                    .position(|recipe| &recipe.declaration == declaration)
-            {
-                return static_evidence_error(UpdateError::InitializerChange {
-                    declaration: previous.initializers[index].declaration.clone(),
-                });
+        for (key, prior) in &previous.recipes {
+            poll(cancel)?;
+            let Some(current) = self.recipes.get(key) else {
+                return Err(LinkError::IncompatibleStatic(key.declaration.clone()));
+            };
+            if current.permitted != prior.permitted {
+                return Err(LinkError::IncompatibleStatic(key.declaration.clone()));
             }
-            static_evidence_error(error)
-        })
-    }
-
-    fn project(
-        &self,
-        projection: &Projection,
-        cancel: &CancellationToken,
-    ) -> Result<UpdateEvidence, LinkError> {
-        Ok(UpdateEvidence {
-            initializers: projection.normalize(&self.initializers, cancel)?,
-            sources: projection.normalize(&self.sources, cancel)?,
-            bodies: projection.normalize(&self.bodies, cancel)?,
-            ..source_free_empty()
-        })
-    }
-}
-
-impl DefinitionReferences for StaticReloadEvidence {
-    fn visit_definition_ids(
-        &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
-        cancel: &CancellationToken,
-    ) -> Result<(), DefinitionReferenceError> {
-        self.initializers.visit_definition_ids(visit, cancel)?;
-        self.sources.visit_definition_ids(visit, cancel)?;
-        self.bodies.visit_definition_ids(visit, cancel)
-    }
-}
-
-fn source_free_empty() -> UpdateEvidence {
-    UpdateEvidence {
-        source_manifest: None,
-        sources: Vec::new(),
-        bodies: Vec::new(),
-        initializers: Vec::new(),
-        targets: Vec::new(),
-        selections: Vec::new(),
+            if current.recipe != prior.recipe {
+                return Err(static_evidence_error(UpdateError::InitializerChange {
+                    declaration: key.declaration.clone(),
+                }));
+            }
+        }
+        for (key, body) in &previous.code {
+            poll(cancel)?;
+            if self.code.get(key) != Some(body) {
+                let declaration = previous
+                    .recipes
+                    .iter()
+                    .find(|(_, x)| x.recipe.initializer == *key)
+                    .map_or_else(
+                        || key.declaration.clone(),
+                        |(cell, _)| cell.declaration.clone(),
+                    );
+                return Err(static_evidence_error(UpdateError::InitializerChange {
+                    declaration,
+                }));
+            }
+        }
+        Ok(())
     }
 }
 

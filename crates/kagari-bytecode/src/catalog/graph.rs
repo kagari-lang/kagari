@@ -1,688 +1,276 @@
+//! Closed directories and per-module access. A transitive dependency provides
+//! reachability only. Each operand needs an edge from its own module.
+
+use super::{check, check_modules};
 use crate::{
-    catalog::{check, layout_error, local_script_arity, reference_error, require},
-    program::CompactProgram,
-    verify::VerifyError,
-    word::MAX_INTERFACE_CONTRACT,
-};
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        definition::DefinitionId,
-        references::{DefinitionReferenceError, DefinitionReferences},
-        wire::MAX_PORTABLE_IDENTITY_RECORDS,
+    program::{
+        CompactProgram,
+        contract::{BodyRole, Layout, Row, ServiceRole, Shape, Table, View, permits},
     },
+    verify::{Record, Rule, VerifyError},
 };
-use kagari_exec::{
-    declarations::{FnDecl, TraitDef, TypeDef},
-    decode_limits::{MAX_FUNCTIONS, MAX_MODULES, MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
-    exec_types::{
-        ConcreteFunctionIdentity, InterfaceTable, PublicItem,
-        bridges::InterfaceTableKey,
-        identity::AbiDeclarations,
-        named::{NamedContract, NamedDeclaration},
-        verify,
-    },
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_exec::decode_limits::{MAX_FUNCTIONS, MAX_INSTRUCTIONS, MAX_MODULES, MAX_TABLE_RECORDS};
+use kagari_types::{
+    range::RangeKind,
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty, TyKind},
+    visibility::Visibility,
 };
-use kagari_types::{ty::TyKind, visibility::Visibility};
-use std::collections::{HashMap, HashSet, btree_set::BTreeSet};
+use std::collections::{HashMap, HashSet};
 
 pub(crate) struct Graph<'a> {
     pub(crate) program: &'a CompactProgram,
     owners: HashMap<&'a ModuleIdentity, usize>,
-    scopes: Vec<BTreeSet<usize>>,
-    declarations: Vec<HashSet<DefinitionId>>,
-    named: HashMap<&'a DefinitionId, &'a NamedDeclaration>,
-    public_types: HashMap<DefinitionId, &'a PublicItem>,
-    private_types: HashMap<&'a DefinitionId, &'a TypeDef>,
-    traits: HashMap<DefinitionId, TraitBinding<'a>>,
-    methods: HashMap<DefinitionId, MethodBinding<'a>>,
-    interface_abis: HashMap<&'a InterfaceTableKey, InterfaceBinding<'a>>,
-    inherited: HashMap<&'a DefinitionId, InheritedMethod<'a>>,
-}
-
-pub(crate) struct InheritedMethod<'a> {
-    pub(crate) authored: &'a DefinitionId,
-    pub(crate) table: &'a InterfaceTable,
-}
-
-struct InterfaceBinding<'a> {
-    owner: usize,
-    item_index: usize,
-    abi: &'a InterfaceTable,
-}
-
-struct MethodBinding<'a> {
-    member: &'a FnDecl,
-    interface: Option<&'a DefinitionId>,
-}
-
-struct TraitBinding<'a> {
-    owner: usize,
-    abi: &'a TraitDef,
-    public: bool,
+    imports: Vec<HashSet<usize>>,
+    pub(super) layouts: HashMap<Ty, &'a Layout>,
+    pub(super) views: HashMap<&'a NominalTy, &'a View>,
+    pub(super) ancestry: HashMap<&'a NominalTy, Vec<&'a NominalTy>>,
 }
 
 impl<'a> Graph<'a> {
-    pub(crate) fn new(
+    pub(super) fn new(
         program: &'a CompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Self, VerifyError> {
         check(cancel)?;
-        if program.modules.len() > MAX_MODULES || program.functions.len() > MAX_FUNCTIONS {
-            return Err(VerifyError::Limit("compact modules or functions"));
+        let count = program.modules.len();
+        if count > MAX_MODULES || program.functions.len() > MAX_FUNCTIONS {
+            return Err(VerifyError::Limit("compact directories"));
         }
-        require(program.root.index() < program.modules.len(), "root module")?;
-        let mut owners = HashMap::new();
-        let mut declarations = Vec::new();
-        let mut named = HashMap::new();
-        let mut public_types = HashMap::new();
-        let mut private_types = HashMap::new();
-        let mut traits = HashMap::new();
-        let mut methods = HashMap::new();
-        let mut interface_abis = HashMap::new();
-        let mut inherited = HashMap::new();
-        let mut work = Work::new(cancel);
-        let mut remaining = MAX_PORTABLE_IDENTITY_RECORDS;
-        for (index, module) in program.modules.iter().enumerate() {
-            check(cancel)?;
-            require(
-                module.identity.within_path_limit()
-                    && !module.identity.package().as_str().is_empty()
-                    && module.identity.segments().all(|name| !name.is_empty())
-                    && owners.insert(&module.identity, index).is_none(),
-                "module identity",
-            )?;
-            work.charge(module.dependencies.len())?;
-            let mut seen = HashSet::new();
-            for dependency in &module.dependencies {
-                check(cancel)?;
-                require(
-                    dependency.index() < program.modules.len()
-                        && dependency.index() != index
-                        && seen.insert(*dependency),
-                    "module dependency",
-                )?;
-            }
-            let contract = &module.contract;
-            if [
-                module.structures.len(),
-                module.enumerations.len(),
-                module.statics.len(),
-                module.vtables.len(),
-                module.native_imports.len(),
-                module.host_fields.len(),
-            ]
-            .into_iter()
-            .any(|count| count > usize::from(u16::MAX))
-            {
-                return Err(VerifyError::Limit("compact module short-indexed tables"));
-            }
-            for count in [
-                contract.named_declarations.len(),
-                contract.function_origins.len(),
-                contract.private_types.len(),
-                contract.native_declarations.len(),
-                contract.public_items.len(),
-                contract.trait_references.len(),
-                contract.trait_contracts.len(),
-                module.statics.len(),
-                module.external_types.len(),
-                module.structures.len(),
-                module.enumerations.len(),
-                module.constants.len(),
-                module.host_fields.len(),
-                module.native_imports.len(),
-                module.vtables.len(),
-            ] {
-                work.charge(count)?;
-            }
-            let mut inventory = AbiDeclarations::from(contract)
-                .collect(&module.identity, cancel)
-                .map_err(reference_error)?;
-            for record in &contract.named_declarations {
-                check(cancel)?;
-                require(
-                    named.insert(&record.declaration, record).is_none(),
-                    "duplicate named declaration",
-                )?;
-            }
-            let root = DefinitionId::root(module.identity.clone())
-                .map_err(|_| VerifyError::InvalidProduct("module identity"))?;
-            let mut public_names = HashSet::new();
-            for (item_index, item) in contract.public_items.iter().enumerate() {
-                check(cancel)?;
-                if !matches!(
-                    item,
-                    PublicItem::InterfaceTable(_) | PublicItem::InherentTable(_)
-                ) {
-                    require(
-                        public_names.insert((item.category(), item.name())),
-                        "duplicate public ABI record",
-                    )?;
-                }
-                match item {
-                    PublicItem::Type(definition) => {
-                        let id = root
-                            .child(definition.kind.definition_kind(), &definition.name, 0)
-                            .map_err(|_| VerifyError::InvalidProduct("public type identity"))?;
-                        public_types.insert(id, item);
-                    }
-                    PublicItem::Trait(abi) => {
-                        let id = root
-                            .child(DefinitionKind::Trait, &abi.name, 0)
-                            .map_err(|_| VerifyError::InvalidProduct("trait identity"))?;
-                        traits.insert(
-                            id,
-                            TraitBinding {
-                                owner: index,
-                                abi,
-                                public: true,
-                            },
-                        );
-                    }
-                    PublicItem::InterfaceTable(table) => {
-                        require(
-                            interface_abis
-                                .insert(
-                                    &table.key,
-                                    InterfaceBinding {
-                                        owner: index,
-                                        item_index,
-                                        abi: table,
-                                    },
-                                )
-                                .is_none(),
-                            "duplicate interface ABI",
-                        )?;
-                        if let (Some(implementation), TyKind::Trait(interface)) =
-                            (table.key.authored(), table.trait_type.kind())
-                        {
-                            for origin in &table.method_origins {
-                                work.charge(1)?;
-                                require(
-                                    inherited
-                                        .insert(
-                                            &origin.placement,
-                                            InheritedMethod {
-                                                authored: &origin.authored,
-                                                table,
-                                            },
-                                        )
-                                        .is_none(),
-                                    "duplicate compact inherited method placement",
-                                )?;
-                            }
-                            add_methods(
-                                &mut methods,
-                                implementation,
-                                &table.methods,
-                                Some(&interface.declaration),
-                                &mut work,
-                            )?;
-                        }
-                    }
-                    PublicItem::InherentTable(table) => {
-                        add_methods(
-                            &mut methods,
-                            &table.declaration,
-                            &table.methods,
-                            None,
-                            &mut work,
-                        )?;
-                    }
-                    _ => {}
-                }
-            }
-            for record in &contract.trait_contracts {
-                check(cancel)?;
-                require(
-                    traits
-                        .insert(
-                            record.declaration.clone(),
-                            TraitBinding {
-                                owner: index,
-                                abi: &record.abi,
-                                public: false,
-                            },
-                        )
-                        .is_none(),
-                    "duplicate trait declaration",
-                )?;
-            }
-            for declaration in &contract.private_types {
-                check(cancel)?;
-                require(
-                    private_types
-                        .insert(&declaration.declaration, &declaration.definition)
-                        .is_none(),
-                    "duplicate private type identity",
-                )?;
-            }
-            // Only supplier-owned, structurally valid static descriptors can declare a
-            // private storage name. Storage admission separately proves every binding.
-            for slot in &module.statics {
-                check(cancel)?;
-                if slot.contract.supplier == module.identity {
-                    require(slot.contract.valid(cancel), "static declaration")?;
-                    inventory.insert(slot.contract.declaration.clone());
-                }
-            }
-            remaining = remaining
-                .checked_sub(inventory.len())
-                .ok_or(VerifyError::Limit("declaration inventory"))?;
-            declarations.push(inventory);
-        }
-        for function in &program.functions {
-            check(cancel)?;
-            if function.signature.params.len() > MAX_NESTED_RECORDS
-                || function.refs.len() > usize::from(u16::MAX)
-                || function.scalars.len() > usize::from(u16::MAX)
-            {
-                return Err(VerifyError::Limit("compact body header"));
-            }
-            if function.interface_calls.len() > MAX_INTERFACE_CONTRACT as usize + 1 {
-                return Err(VerifyError::Limit("interface call contracts"));
-            }
-            work.charge(
-                function.signature.params.len()
-                    + function.refs.len()
-                    + function.scalars.len()
-                    + function.interface_calls.len(),
-            )?;
-        }
-        let scopes = (0..program.modules.len())
-            .map(|index| closure(program, index, &mut work))
-            .collect::<Result<Vec<_>, _>>()?;
-        require(
-            scopes[program.root.index()].len() == program.modules.len(),
-            "unreachable compact module",
-        )?;
-
-        Ok(Self {
+        Rule::Type.require(program.root.index() < count, "root module index")?;
+        let mut graph = Self {
             program,
-            owners,
-            scopes,
-            declarations,
-            named,
-            public_types,
-            private_types,
-            traits,
-            methods,
-            interface_abis,
-            inherited,
-        })
+            owners: HashMap::new(),
+            imports: vec![HashSet::new(); count],
+            layouts: HashMap::new(),
+            views: HashMap::new(),
+            ancestry: HashMap::new(),
+        };
+        check_modules(program, cancel, |index, module| {
+            Rule::Type.require(
+                !module.identity.package().as_str().is_empty()
+                    && !module.identity.segments().any(str::is_empty)
+                    && graph.owners.insert(&module.identity, index).is_none(),
+                "duplicate or invalid module identity",
+            )?;
+            for dep in &module.dependencies {
+                check(cancel)?;
+                Rule::Link.require(
+                    dep.index() < count && graph.imports[index].insert(dep.index()),
+                    "duplicate or out-of-range module dependency",
+                )?;
+            }
+            for layout in &module.layouts {
+                check(cancel)?;
+                Rule::Link.require(
+                    layout
+                        .declaration()
+                        .is_some_and(|id| id.module() == &module.identity)
+                        && valid_access(layout.access)
+                        && graph.layouts.insert(layout.ty(), layout).is_none(),
+                    "duplicate or misplaced layout definition",
+                )?;
+            }
+            for view in &module.interfaces {
+                check(cancel)?;
+                Rule::Link.require(
+                    view.interface.declaration.module() == &module.identity
+                        && valid_access(view.access)
+                        && graph.views.insert(&view.interface, view).is_none(),
+                    "duplicate or misplaced interface definition",
+                )?;
+            }
+            Ok(())
+        })?;
+        let mut seen = HashSet::new();
+        let mut pending = vec![program.root.index()];
+        while let Some(module) = pending.pop() {
+            check(cancel)?;
+            if seen.insert(module) {
+                pending.extend(&graph.imports[module]);
+            }
+        }
+        if let Some(index) = (0..count).find(|i| !seen.contains(i)) {
+            return Err(Rule::Link
+                .invalid("unreachable compact module")
+                .at(Record::Module(index)));
+        }
+        graph.validate_types(cancel)?;
+        Ok(graph)
     }
 
     pub(crate) fn owner(&self, id: &ModuleIdentity) -> Result<usize, VerifyError> {
         self.owners
             .get(id)
             .copied()
-            .ok_or(VerifyError::InvalidProduct("unknown module owner"))
+            .ok_or(Rule::Link.invalid("unknown module owner"))
     }
 
-    pub(crate) fn scope(&self, index: usize) -> &BTreeSet<usize> {
-        &self.scopes[index]
+    pub(crate) fn visible(&self, caller: usize, owner: usize) -> bool {
+        caller == owner || self.imports[caller].contains(&owner)
     }
 
-    pub(crate) fn named(&self, id: &DefinitionId) -> Option<&'a NamedDeclaration> {
-        self.named.get(id).copied()
-    }
-
-    pub(crate) fn interface_abi(
-        &self,
-        owner: usize,
-        implementation: &InterfaceTableKey,
-    ) -> Option<(usize, &'a InterfaceTable)> {
-        let binding = self.interface_abis.get(implementation)?;
-        (binding.owner == owner).then_some((binding.item_index, binding.abi))
-    }
-
-    pub(super) fn callable_trait(&self, id: &DefinitionId, owner: usize) -> Option<&'a TraitDef> {
-        self.scoped_trait(id, owner)
-            .filter(|record| record.public || record.owner == owner)
-            .map(|record| record.abi)
-    }
-
-    pub(super) fn ancestry_trait(&self, id: &DefinitionId, owner: usize) -> Option<&'a TraitDef> {
-        self.scoped_trait(id, owner).map(|record| record.abi)
-    }
-
-    pub(super) fn method_member(&self, id: &DefinitionId) -> Option<&'a FnDecl> {
-        self.methods.get(id).map(|binding| binding.member)
-    }
-
-    pub(crate) fn inherited_method(&self, id: &DefinitionId) -> Option<&InheritedMethod<'a>> {
-        self.inherited.get(id)
-    }
-
-    pub(crate) fn authored_source<'b>(
-        &self,
-        identity: &'b ConcreteFunctionIdentity,
-    ) -> Option<&'b DefinitionId>
-    where
-        'a: 'b,
-    {
-        let placement = identity.enclosing_declaration()?;
-        Some(
-            self.inherited_method(placement)
-                .map_or(placement, |method| method.authored),
-        )
-    }
-
-    pub(crate) fn inherited_arity(&self, id: &DefinitionId) -> Option<usize> {
-        let inherited = self.inherited_method(id)?;
-        let member = self.method_member(id)?;
-        Some(inherited.table.generic_params.len() + member.signature.generic_params.len())
-    }
-
-    /// Direct and relocated locals share the lexical scope of the authored
-    /// parent. A receiving module only authorizes its own body placements.
-    pub(crate) fn local_access(
-        &self,
-        local: &DefinitionId,
-        caller: &ConcreteFunctionIdentity,
-        supplier: &ModuleIdentity,
-    ) -> bool {
-        caller.module() == supplier
-            && local
-                .parent()
-                .zip(self.authored_source(caller))
-                .is_some_and(|(owner, source)| owner.contains(source))
-    }
-
-    pub(crate) fn named_value_access(
-        &self,
-        caller: &ConcreteFunctionIdentity,
-        target: &ConcreteFunctionIdentity,
-    ) -> bool {
-        if let Some(local) = target.relocated_local() {
-            return self.local_access(local, caller, target.module());
-        }
-        target.generated.is_none()
-            && self.named(&target.declaration).and_then(local_script_arity)
-                == Some(target.arguments.len())
-            && self.local_access(&target.declaration, caller, target.module())
-    }
-
-    fn inherited_access(&self, id: &DefinitionId, accessor: usize) -> bool {
-        self.inherited_method(id).is_some_and(|method| {
-            method.authored.parent().is_some_and(|interface| {
-                self.owner(id.module())
-                    .is_ok_and(|supplier| self.scope(accessor).contains(&supplier))
-                    && self.trait_member_access(id, interface, accessor)
-            })
+    pub(crate) fn access(&self, caller: usize, owner: &ModuleIdentity, access: Visibility) -> bool {
+        self.owners.get(owner).is_some_and(|&index| {
+            self.visible(caller, index)
+                && permits(
+                    access,
+                    &self.program.modules[index],
+                    &self.program.modules[caller],
+                )
         })
     }
 
-    /// Static dispatch targets the impl placement. For a materialized default's
-    /// outgoing calls, ordinary names instead use the trait body's lexical scope;
-    /// the default can also select a checked member of its own concrete impl.
-    pub(crate) fn script_access(
-        &self,
-        target: &ConcreteFunctionIdentity,
-        owner: usize,
-        caller: Option<&ConcreteFunctionIdentity>,
-    ) -> bool {
-        let id = &target.declaration;
-        let access = |accessor| {
-            if let Some(record) = self.named(id) {
-                return self.callable_access(record, accessor);
-            }
-            self.inherited_access(id, accessor)
-        };
-        let Some(mut caller) = caller else {
-            return access(owner);
-        };
-        if let Some(local) = target.relocated_local() {
-            return self.local_access(local, caller, target.module());
-        }
-        if let Some(source) = caller
-            .enclosing_declaration()
-            .filter(|source| source.module() != caller.module())
-        {
-            return self.owner(source.module()).is_ok_and(access);
-        }
-        let Some(source) = caller
-            .enclosing_declaration()
-            .and_then(|placement| self.inherited_method(placement))
-        else {
-            return access(owner);
-        };
-        let Ok(lexical) = self.owner(source.authored.module()) else {
-            return false;
-        };
-        if access(lexical) {
-            return true;
-        }
-        if id.parent() != source.table.key.authored() || !access(owner) {
-            return false;
-        }
-        // A method selected on the substituted Self may use its placement's
-        // authority, but not a different application of the same impl header.
-        while let Some(parent) = caller.enclosing() {
-            caller = parent;
-        }
-        let arity = source.table.generic_params.len();
-        caller
-            .arguments
-            .get(..arity)
-            .is_some_and(|args| target.arguments.get(..arity) == Some(args))
-    }
-
-    /// Trait implementations use the checked trait's access, not the synthetic
-    /// private visibility of the implementation's member declaration.
-    pub(crate) fn callable_access(&self, record: &NamedDeclaration, accessor: usize) -> bool {
-        let id = &record.declaration;
-        let Ok(owner) = self.owner(id.module()) else {
-            return false;
-        };
-        if !self.scope(accessor).contains(&owner) {
-            return false;
-        }
-        let visible = record
-            .visibility
-            .allows(id.module(), &self.program.modules[accessor].identity);
-        if id.kind() != Some(DefinitionKind::Method) {
-            return visible;
-        }
-        let Some(NamedContract::Implementation(header)) = id
-            .parent()
-            .and_then(|parent| self.named(parent))
-            .map(|parent| &parent.contract)
-        else {
-            return false;
-        };
-        let member = self.methods.get(id);
-        if let Some(TyKind::Trait(interface)) = header.trait_type.as_ref().map(|ty| ty.kind()) {
-            return self.trait_member_access(id, &interface.declaration, accessor);
-        }
-        visible
-            && (record.visibility != Visibility::Public
-                || member.is_some_and(|member| member.interface.is_none()))
-    }
-
-    fn trait_member_access(
-        &self,
-        id: &DefinitionId,
-        interface: &DefinitionId,
-        accessor: usize,
-    ) -> bool {
-        self.methods
-            .get(id)
-            .is_some_and(|member| member.interface == Some(interface))
-            && self.callable_trait(interface, accessor).is_some()
-    }
-
-    pub(super) fn public_trait(&self, id: &DefinitionId, accessor: usize) -> Option<&'a TraitDef> {
-        self.scoped_trait(id, accessor)
-            .filter(|binding| binding.public)
-            .map(|binding| binding.abi)
-    }
-
-    // The admitted catalog already owns the canonical IDs of both
-    // public and private declarations, including unused constructors.
-    pub(crate) fn definitions(&self) -> impl Iterator<Item = (&DefinitionId, &TypeDef)> {
-        let public = self
-            .public_types
-            .iter()
-            .filter_map(|(id, item)| match item {
-                PublicItem::Type(definition) => Some((id, definition)),
-                _ => None,
-            });
-        public.chain(self.private_types.iter().map(|(&id, &def)| (id, def)))
-    }
-
-    pub(crate) fn public_type(&self, id: &DefinitionId, accessor: usize) -> Option<&'a PublicItem> {
-        let item = self.public_types.get(id).copied()?;
-        self.scope(accessor)
-            .contains(&self.owner(id.module()).ok()?)
-            .then_some(item)
-    }
-
-    pub(super) fn nominal(&self, id: &DefinitionId, accessor: usize) -> Option<&'a TypeDef> {
-        if let Some(PublicItem::Type(definition)) = self.public_type(id, accessor) {
-            return Some(definition);
-        }
-        self.scope(accessor)
-            .contains(&self.owner(id.module()).ok()?)
-            .then(|| self.private_types.get(id).copied())
-            .flatten()
-    }
-
-    /// Admit foreign references by shape, dependency scope and exact owner ABI.
-    pub(super) fn bind_trait_references(
-        &self,
-        accessor: usize,
-        cancel: &CancellationToken,
-    ) -> Result<VisibleTraits<'_, 'a>, VerifyError> {
-        let module = &self.program.modules[accessor];
-        let references = &module.contract.trait_references;
-        verify::validate_trait_references(references, &module.identity, cancel)
-            .map_err(layout_error)?;
-        let mut imported = HashSet::new();
-        for reference in references {
-            check(cancel)?;
-            require(
-                self.scoped_trait(&reference.declaration, accessor)
-                    .is_some_and(|binding| binding.abi == &reference.abi),
-                "external trait differs from its owner",
-            )?;
-            imported.insert(&reference.declaration);
-        }
-        Ok(VisibleTraits {
-            graph: self,
-            accessor,
-            imported,
-        })
-    }
-
-    fn scoped_trait(&self, id: &DefinitionId, accessor: usize) -> Option<&TraitBinding<'a>> {
-        let binding = self.traits.get(id)?;
-        self.scope(accessor)
-            .contains(&binding.owner)
-            .then_some(binding)
-    }
-
-    pub(crate) fn declaration(
-        &self,
-        id: &DefinitionId,
-        accessor: usize,
-    ) -> Result<(), VerifyError> {
-        let owner = self.owner(id.module())?;
-        require(
-            self.scope(accessor).contains(&owner) && self.declarations[owner].contains(id),
-            "definition outside declaration scope",
+    pub(crate) fn service(&self, ty: &Ty, role: ServiceRole) -> bool {
+        self.layouts.get(ty).is_some_and(
+            |def| matches!(&def.shape, Shape::Service { role: actual, .. } if *actual == role),
         )
     }
 
-    pub(crate) fn references(
-        &self,
-        record: &impl DefinitionReferences,
-        accessor: usize,
-        cancel: &CancellationToken,
-    ) -> Result<(), VerifyError> {
-        record
-            .visit_definition_ids(
-                &mut |id| {
-                    cancel
-                        .check()
-                        .map_err(|_| DefinitionReferenceError::Cancelled)?;
-                    let owner = *self
-                        .owners
-                        .get(id.module())
-                        .ok_or(DefinitionReferenceError::InvalidContract)?;
-                    if self.scope(accessor).contains(&owner)
-                        && self.declarations[owner].contains(id)
-                    {
-                        Ok(())
-                    } else {
-                        Err(DefinitionReferenceError::InvalidContract)
-                    }
-                },
-                cancel,
-            )
-            .map_err(reference_error)
+    pub(crate) fn layout_access(&self, ty: &Ty, caller: usize) -> bool {
+        self.layouts.get(ty).is_some_and(|def| {
+            def.declaration()
+                .is_some_and(|id| self.access(caller, id.module(), def.access))
+        })
     }
-}
 
-/// A module's declaration lookup, including foreign private traits only after
-/// their carried reference has matched the reachable owner ABI.
-pub(super) struct VisibleTraits<'g, 'a> {
-    graph: &'g Graph<'a>,
-    accessor: usize,
-    imported: HashSet<&'a DefinitionId>,
-}
-
-impl<'a> VisibleTraits<'_, 'a> {
-    pub(super) fn get(&self, id: &DefinitionId) -> Option<&'a TraitDef> {
-        let binding = self.graph.scoped_trait(id, self.accessor)?;
-        (binding.public || binding.owner == self.accessor || self.imported.contains(id))
-            .then_some(binding.abi)
-    }
-}
-
-fn add_methods<'a>(
-    index: &mut HashMap<DefinitionId, MethodBinding<'a>>,
-    implementation: &DefinitionId,
-    methods: &'a [FnDecl],
-    interface: Option<&'a DefinitionId>,
-    work: &mut Work<'_>,
-) -> Result<(), VerifyError> {
-    for member in methods {
-        work.charge(1)?;
-        let id = implementation
-            .child(DefinitionKind::Method, &member.signature.name, 0)
-            .map_err(|_| VerifyError::InvalidProduct("script method table identity"))?;
-        require(
-            index
-                .insert(id, MethodBinding { member, interface })
-                .is_none(),
-            "duplicate script method table member",
+    pub(super) fn table(&self, caller: usize, row: Row) -> Result<&'a Table, VerifyError> {
+        let module = self
+            .program
+            .modules
+            .get(row.owner.index())
+            .ok_or(Rule::Link.invalid("table owner"))?;
+        let table = module
+            .vtables
+            .get(row.index as usize)
+            .and_then(|entry| entry.definition())
+            .ok_or(Rule::Link.invalid("expected dispatch definition"))?;
+        Rule::Link.require(
+            self.access(caller, &module.identity, table.access),
+            "dispatch definition access",
         )?;
+        Ok(table)
     }
-    Ok(())
-}
 
-fn closure(
-    program: &CompactProgram,
-    index: usize,
-    work: &mut Work<'_>,
-) -> Result<BTreeSet<usize>, VerifyError> {
-    let mut seen = BTreeSet::from([index]);
-    let mut pending = vec![index];
-    while let Some(index) = pending.pop() {
-        let module = &program.modules[index];
-        work.charge(1 + module.dependencies.len())?;
-        for next in &module.dependencies {
-            if seen.insert(next.index()) {
-                pending.push(next.index());
+    pub(crate) fn ancestry(&self, view: &NominalTy) -> Result<&[&'a NominalTy], VerifyError> {
+        self.ancestry
+            .get(view)
+            .map(Vec::as_slice)
+            .ok_or(Rule::Link.invalid("unknown interface"))
+    }
+
+    fn validate_types(&self, cancel: &CancellationToken) -> Result<(), VerifyError> {
+        let mut work = Work::new(cancel);
+        let mut seen = vec![HashSet::new(); self.program.modules.len()];
+        let mut pending = Vec::new();
+        let mut validate = |caller: usize, pending: &mut Vec<Ty>| {
+            while let Some(ty) = pending.pop() {
+                work.charge(1)?;
+                if seen[caller].insert(ty.clone()) {
+                    self.validate_type(&ty, caller)?;
+                    ty.for_each_child(|item| pending.push(item.clone()));
+                }
             }
+            Ok::<_, VerifyError>(())
+        };
+        let mut identities = HashSet::new();
+        let mut words = MAX_INSTRUCTIONS;
+        for (index, body) in self.program.functions.iter().enumerate() {
+            check(cancel)?;
+            let at = |error: VerifyError| error.at(Record::Function(index));
+            let owner = self.owner(body.identity.module()).map_err(at)?;
+            let name = &body.identity.declaration;
+            Rule::Type
+                .require(
+                    body.identity.generated.is_none()
+                        && name.name().is_some_and(|s| !s.is_empty())
+                        && identities.insert(&body.identity),
+                    "duplicate or invalid concrete body key",
+                )
+                .map_err(at)?;
+            Rule::Type
+                .require(
+                    valid_access(body.access)
+                        && (body.role == BodyRole::Ordinary || body.access == Visibility::Private),
+                    "nonordinary body visibility",
+                )
+                .map_err(at)?;
+            words = words
+                .checked_sub(body.words.len())
+                .ok_or(VerifyError::Limit("instruction words"))?;
+            Rule::Type
+                .require(!body.words.is_empty(), "empty compact body")
+                .map_err(at)?;
+            for slot in body.refs.iter().chain(&body.scalars) {
+                check(cancel)?;
+                Rule::Root
+                    .require(
+                        !slot.semantic_type().is_never(),
+                        "Never has no materialized local",
+                    )
+                    .map_err(at)?;
+            }
+            body.visit_types(&mut |ty| pending.push(ty.clone()));
+            validate(owner, &mut pending).map_err(at)?;
         }
+        check_modules(self.program, cancel, |owner, module| {
+            module.visit_types(&mut |ty| pending.push(ty.clone()));
+            validate(owner, &mut pending)
+        })
     }
-    Ok(seen)
+
+    pub(crate) fn validate_type(&self, ty: &Ty, caller: usize) -> Result<(), VerifyError> {
+        Rule::Type.require(ty.is_concrete(), "open compact type")?;
+        let id = match ty.kind() {
+            TyKind::Builtin(_) | TyKind::Tuple(_) | TyKind::Array(_) | TyKind::Function { .. } => {
+                return Ok(());
+            }
+            TyKind::Range(item, kind) => {
+                return Rule::Type.require(
+                    match kind {
+                        RangeKind::Full => {
+                            matches!(item.kind(), TyKind::Builtin(BuiltinType::Unit))
+                        }
+                        _ => {
+                            matches!(item.kind(), TyKind::Builtin(b) if b.integer_layout().is_some())
+                        }
+                    },
+                    "compact range element",
+                );
+            }
+            TyKind::Trait(item) => {
+                Rule::Type.require(
+                    self.views.contains_key(item),
+                    "missing closed interface view",
+                )?;
+                &item.declaration
+            }
+            TyKind::Host(item)
+            | TyKind::Enum(item)
+            | TyKind::Struct(item)
+            | TyKind::NativeObject(item) => {
+                Rule::Type.require(
+                    item.associated_types.is_empty() && self.layouts.contains_key(ty),
+                    "missing closed layout",
+                )?;
+                &item.declaration
+            }
+            _ => return Err(Rule::Type.invalid("non-executable type")),
+        };
+        Rule::Type.require(
+            id.name().is_some_and(|name| !name.is_empty())
+                && self.visible(caller, self.owner(id.module())?),
+            "undeclared type dependency",
+        )
+    }
 }
 
+pub(super) fn valid_access(access: Visibility) -> bool {
+    access != Visibility::PublicSuper
+}
+
+/// Bound total work on shared dependency edges independently of their depth.
 pub(super) struct Work<'a> {
     cancel: &'a CancellationToken,
     remaining: usize,
@@ -692,7 +280,7 @@ impl<'a> Work<'a> {
     pub(super) fn new(cancel: &'a CancellationToken) -> Self {
         Self {
             cancel,
-            remaining: MAX_TABLE_RECORDS,
+            remaining: MAX_TABLE_RECORDS * 16,
         }
     }
 
@@ -701,7 +289,7 @@ impl<'a> Work<'a> {
         self.remaining = self
             .remaining
             .checked_sub(count)
-            .ok_or(VerifyError::Limit("compact catalog work"))?;
+            .ok_or(VerifyError::Limit("compact graph work"))?;
         Ok(())
     }
 }

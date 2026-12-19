@@ -2,10 +2,10 @@
 
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
-    artifact::{CompactArtifact, CompactArtifactError, provider},
+    artifact::{CompactArtifact, CompactArtifactError},
     wire::CompactCodecError,
 };
-use kagari_exec::declarations::executable::ExecutableModule;
+use kagari_exec::declarations::executable::{ExecutableModule, bundled};
 use kagari_image_data::CORE;
 use std::{
     ptr,
@@ -94,7 +94,8 @@ fn load_evidence() -> Result<Vec<ExecutableModule>, String> {
         .iter()
         .map(|module| &module.identity)
         .filter(|owner| owns(owner));
-    provider::project(product, owners, &cancel).map_err(|error| error.to_string())
+    bundled::read(PAIR.1, artifact.executable_fingerprint(), owners, &cancel)
+        .map_err(|error| error.to_string())
 }
 
 /// Whether this module belongs to one of the two bundled foundation packages.

@@ -223,7 +223,6 @@ fn provider(owner: ModuleIdentity) -> ExecutableModule {
             .unwrap()
             .child(DefinitionKind::Method, name, 0)
             .unwrap();
-        import.binding = import.instance.declaration.clone();
         let mut params = vec![param("self", nominal("Counter"))];
         params.extend(tail);
         let mut declaration = declaration(import, params);

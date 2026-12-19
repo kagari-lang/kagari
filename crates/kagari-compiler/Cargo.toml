@@ -7,7 +7,7 @@ license.workspace = true
 [features]
 default = ["source"]
 cancellation = ["kagari-exec/cancellation"]
-source = ["dep:kagari-source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-core-image", "dep:blake3", "dep:serde"]
+source = ["dep:kagari-source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-core-image", "dep:serde"]
 
 [dependencies]
 kagari-types.workspace = true
@@ -23,7 +23,7 @@ kagari-hir = { workspace = true, optional = true }
 kagari-sema = { workspace = true, optional = true }
 kagari-syntax = { workspace = true, optional = true }
 bincode.workspace = true
-blake3 = { version = "1", optional = true }
+blake3 = "1"
 serde = { workspace = true, optional = true }
 
 [[example]]

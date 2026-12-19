@@ -3,6 +3,7 @@ use super::{
 };
 use crate::word::numeric::{NumericBinaryOp, NumericOp};
 use kagari_exec::numeric_exec::NumericConversion;
+use std::assert_matches;
 
 #[test]
 fn numeric_escape_verifies_exact_types_and_shift_reads_before_publishing_result() {
@@ -31,7 +32,7 @@ fn numeric_escape_verifies_exact_types_and_shift_reads_before_publishing_result(
         let mut changed = product.clone();
         changed.functions[0].words[pc..pc + 2]
             .copy_from_slice(encode(Opcode::NumericBinary, operands).unwrap().as_words());
-        assert_eq!(check(&changed), Err(VerifyError::InvalidProduct(reason)));
+        assert_matches!(check(&changed), Err(VerifyError::InvalidProduct { reason: actual, .. }) if actual == reason);
     }
     // Masking happens at execution. A negative immediate still cannot
     // represent an unsigned operand.
@@ -55,26 +56,23 @@ fn numeric_escape_verifies_exact_types_and_shift_reads_before_publishing_result(
         if valid {
             assert!(check(&changed).is_ok());
         } else {
-            assert_eq!(
+            assert_matches!(
                 check(&changed),
-                Err(VerifyError::InvalidProduct("numeric immediate contract"))
+                Err(VerifyError::InvalidProduct {
+                    reason: "numeric immediate contract",
+                    ..
+                })
             );
         }
     }
     let mut malformed = product.clone();
     malformed.functions[0].words[pc + 1] = CompactOp::from_le_bytes([0xff, 1, 6, 0]);
-    assert_eq!(
+    assert_matches!(
         check(&malformed),
-        Err(VerifyError::InvalidProduct(
-            "invalid instruction word encoding"
-        ))
-    );
-    product.functions[0].debug.origins.remove(0);
-    assert_eq!(
-        check(&product),
-        Err(VerifyError::InvalidProduct(
-            "missing required instruction origin"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "invalid instruction word encoding",
+            ..
+        })
     );
 }
 
@@ -104,6 +102,6 @@ fn numeric_conversion_rejects_invalid_domains_and_exact_destination_mismatch() {
                 .unwrap()
                 .as_words(),
         );
-        assert_eq!(check(&product), Err(VerifyError::InvalidProduct(reason)));
+        assert_matches!(check(&product), Err(VerifyError::InvalidProduct { reason: actual, .. }) if actual == reason);
     }
 }

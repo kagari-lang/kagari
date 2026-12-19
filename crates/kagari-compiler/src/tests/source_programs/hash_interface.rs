@@ -2,17 +2,11 @@ use super::{checked, compilation, insert, stripped};
 use crate::source::program::lower_program_with_demands;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::CompactTarget,
+    program::{CompactTarget, CompactVTable, contract::BodyRole},
     verify::{VerifiedCompactProgram, VerifyError},
     word::Opcode,
 };
-use kagari_exec::{
-    exec_types::{
-        GeneratedEntry,
-        bridges::{InterfaceTableKey, ProtocolHelper},
-    },
-    ids::FunctionRef,
-};
+use kagari_exec::ids::FunctionRef;
 use kagari_source::source_database::SourceDatabase;
 use kagari_stdlib::portable;
 use kagari_types::{
@@ -20,6 +14,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
+use std::assert_matches;
 
 #[test]
 fn concrete_composed_tuple_hash_executes_through_verified_boxes() {
@@ -56,12 +51,10 @@ fn concrete_composed_tuple_hash_executes_through_verified_boxes() {
                 .iter()
                 .enumerate()
                 .find_map(|(table, entry)| {
-                    let InterfaceTableKey::Intrinsic(key) = &entry.application.key else {
-                        return None;
-                    };
-                    (key.interface.declaration == Protocol::Hash.definition()
-                        && matches!(key.receiver.kind(), TyKind::Tuple(_)))
-                    .then_some((module, table, key))
+                    let row = entry.definition()?;
+                    (row.view.declaration == Protocol::Hash.definition()
+                        && matches!(row.receiver.kind(), TyKind::Tuple(_)))
+                    .then_some((module, table, row))
                 })
         })
         .expect("concrete tuple Hash bridge");
@@ -69,32 +62,35 @@ fn concrete_composed_tuple_hash_executes_through_verified_boxes() {
         .functions
         .iter()
         .position(|body| {
-            body.identity.module() == &key.module
-                && matches!(body.identity.generated.as_deref(),
-                Some(GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
-                    protocol: Protocol::Hash, receiver, ..
-                })) if receiver == &key.receiver)
+            body.role == BodyRole::Helper && body.signature.params.first() == Some(&key.receiver)
         })
         .expect("selected concrete tuple Hash helper");
     let helper = FunctionRef::new(helper);
     let mut wrong_role = program.clone();
     // The helper has the same signature as the wrapper. Its executable role
-    // still cannot substitute for the exact table/member identity.
-    wrong_role.modules[module].vtables[table].targets[0] = CompactTarget::Function(helper);
+    // still precludes dynamic method dispatch.
+    let CompactVTable::Definition(row) = &mut wrong_role.modules[module].vtables[table] else {
+        unreachable!()
+    };
+    row.targets[0] = CompactTarget::Function(helper);
     assert!(matches!(
         VerifiedCompactProgram::new(wrong_role, &cancel),
-        Err(VerifyError::InvalidProduct(
-            "compact intrinsic bridge target identity or role"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "direct call requires an ordinary body",
+            ..
+        })
     ));
     let mut wrong_signature = program.clone();
-    wrong_signature.functions[helper.index()].signature.params[0] = Ty::builtin(BuiltinType::I32);
-    assert!(matches!(
-        VerifiedCompactProgram::new(wrong_signature, &cancel),
-        Err(VerifyError::InvalidProduct(
-            "compact protocol helper exact signature or proof"
-        ))
-    ));
+    // String and the tuple share the reference bank. The declared type must still match.
+    wrong_signature.functions[helper.index()].signature.params[0] =
+        Ty::builtin(BuiltinType::String);
+    assert_matches!(
+        VerifiedCompactProgram::new(wrong_signature, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct {
+            reason: "parameter slot prefix type",
+            ..
+        }
+    );
     let result = portable::installation(Default::default(), &cancel)
         .unwrap()
         .into_engine()

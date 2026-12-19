@@ -27,7 +27,10 @@ use kagari_sema::{
     aggregates::implementations::ImplementationSearchError, program::CheckedProgram,
 };
 use kagari_source::diagnostic::DiagnosticKind;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 const STANDARD_VEC_EFFECTS: &str = include_str!("../../tests/fixtures/standard-vec-effects.kgr");
 
@@ -88,7 +91,10 @@ fn generic_interface_instances_share_the_instantiation_budget() {
         bytecode.modules[bytecode.root.index()]
             .vtables
             .iter()
-            .filter(|table| !table.application.arguments.is_empty())
+            .filter_map(|table| table.definition())
+            .filter(
+                |table| matches!(table.receiver.kind(),TyKind::Struct(n) if !n.arguments.is_empty())
+            )
             .count(),
         1
     );

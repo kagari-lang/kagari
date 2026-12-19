@@ -1,7 +1,4 @@
-use crate::{
-    source::program::lower_program_with_demands,
-    tests::common::{bare_compilation as compilation, bare_program as checked},
-};
+use crate::tests::common::{bare_compilation as compilation, bare_program as checked};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
@@ -96,6 +93,7 @@ fn contract_batches_materialize_each_concrete_demand_product() {
         arguments: vec![i32_ty.clone()],
     };
     let evidence = UpdateEvidence {
+        reloadable: true,
         source_manifest: None,
         sources: vec![],
         bodies: vec![],
@@ -123,12 +121,7 @@ fn contract_batches_materialize_each_concrete_demand_product() {
             CallRequirement::Direct(function.clone()),
             CallRequirement::Interface(Box::new(InterfaceCallContract {
                 interface: interface.clone(),
-                receiver: None,
                 method_slot: 0,
-                arguments: vec![],
-                operations: vec![],
-                constructions: vec![],
-                normalizations: vec![],
             })),
             CallRequirement::Construction(Box::new(ConstructionWitness {
                 requirement: ConstructionRequirement {
@@ -147,19 +140,7 @@ fn contract_batches_materialize_each_concrete_demand_product() {
     let cancel = CancellationToken::default();
     let mut budget = Budget::new(Default::default(), &cancel).unwrap();
     let input = compilation(&checked);
-    let initial = lower_program_with_demands(&input, &Default::default(), None).unwrap();
-    let proofs = proof_catalog(
-        initial.modules().iter().map(|module| {
-            (
-                &module.identity,
-                &module.abi,
-                module.enumerations.as_slice(),
-            )
-        }),
-        &cancel,
-    )
-    .unwrap();
-    let batch = expand_requests(&envelope, &coverage, &proofs, &mut budget).unwrap();
+    let batch = expand_requests(&envelope, &coverage, &mut budget).unwrap();
     assert_eq!(batch.functions, [function.clone(), read.clone()]);
 
     assert_eq!(
@@ -303,7 +284,7 @@ fn retained_methods_specialize_receiver_and_method_binders_independently() {
     let mut state = ModuleLowering::initialize(module, &inputs, &options).unwrap();
     let delta = LoweringRequests {
         products: requests,
-        boxes: vec![],
+        ..Default::default()
     };
     state.process(&delta, &inputs, &options).unwrap();
     let lowered = state.finish(&inputs, &options).unwrap();
@@ -339,31 +320,27 @@ fn retained_impl_members_follow_semantic_headers_after_reordering() {
     let old = named(&before, "keep");
     let new = named(&after, "keep");
     assert_ne!(old.clone(), new.clone());
-    let history = DemandEnvelope {
-        requirements: vec![CallRequirement::Direct(ConcreteFunctionIdentity {
+    let cancel = CancellationToken::default();
+    let symbols = Symbols::new(inventory(&before).iter(), &cancel).unwrap();
+    let history = Demands {
+        bodies: vec![ConcreteFunctionIdentity {
             generated: None,
-            declaration: old,
+            declaration: symbols.definition(&old).unwrap(),
             arguments: vec![Ty::builtin(BuiltinType::I32)],
-        })],
+        }],
+        ..Default::default()
     };
-    let imported = import_retained(
-        &history,
-        &inventory(&before),
-        &inventory(&after),
-        &Default::default(),
-    )
-    .unwrap();
+    let imported = import_retained(&history, &inventory(&after), &cancel).unwrap();
     assert!(
         matches!(&imported.requirements[0], CallRequirement::Direct(target) if target.declaration == new)
     );
     let changed = checked("struct A {} struct B {} impl B { fn keep<T>(x: T) -> T { x } }");
+    // A missing key cannot be rebound to an unrelated impl. The runtime
+    // reports any unsatisfied concrete demand at publication.
     assert!(
-        import_retained(
-            &history,
-            &inventory(&before),
-            &inventory(&changed),
-            &Default::default()
-        )
-        .is_err()
+        import_retained(&history, &inventory(&changed), &cancel)
+            .unwrap()
+            .requirements
+            .is_empty()
     );
 }

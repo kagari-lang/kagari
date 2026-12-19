@@ -209,23 +209,7 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
             binding::result(argument, projection("Error")?),
         ),
         _ if role.is_some_and(Protocol::operator) => {
-            let (selector, operand) = match role? {
-                Protocol::Add => ("add", Some("rhs")),
-                Protocol::Sub => ("sub", Some("rhs")),
-                Protocol::Mul => ("mul", Some("rhs")),
-                Protocol::Div => ("div", Some("divisor")),
-                Protocol::Rem => ("rem", Some("divisor")),
-                Protocol::BitAnd => ("bitand", Some("rhs")),
-                Protocol::BitOr => ("bitor", Some("rhs")),
-                Protocol::BitXor => ("bitxor", Some("rhs")),
-                Protocol::Shl => ("shl", Some("count")),
-                Protocol::Shr => ("shr", Some("count")),
-                Protocol::Neg => ("neg", None),
-                Protocol::Not => ("not", None),
-                Protocol::Index => ("index", Some("key")),
-                Protocol::Fn => ("call", Some("args")),
-                _ => return None,
-            };
+            let (selector, operand) = role?.operator_method()?;
             let result = projection("Output")?;
             let mut params = vec![("self", this)];
             if let Some(operand) = operand {

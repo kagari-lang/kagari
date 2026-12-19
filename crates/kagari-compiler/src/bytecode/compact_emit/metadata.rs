@@ -1,25 +1,39 @@
+mod definitions;
+mod dependencies;
+mod exports;
 mod interfaces;
+mod publication;
+
+use crate::bytecode::symbols::Symbols;
 
 use crate::bytecode::compact_emit::{EmitError, FunctionError, check_cancel, check_limit};
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, definition::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
 use kagari_bytecode::{
-    program::ModuleRef,
-    program::{CompactModule, CompactVTable, Origin, TypedConstant},
+    program::{
+        CompactModule, CompactProgram, CompactTarget, CompactVTable, ModuleRef, Origin,
+        TypedConstant,
+        contract::{BodyRole, HostField, Native, Row, Static},
+        sections::{Diagnostics, Document},
+    },
     word::EncodeError,
 };
 use kagari_exec::{
-    declarations::{FieldDef, TypeDeclaration, host::HostFieldRef},
+    declarations::{
+        FieldDef, TypeDeclaration, callable::CallableImplementation, host::HostFieldRef,
+    },
     decode_limits::{MAX_FUNCTIONS, MAX_MODULES, MAX_TABLE_RECORDS},
-    exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry},
+    exec_types::{
+        ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication,
+        bridges::InterfaceTableKey,
+    },
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout},
     native_import::NativeImport,
     source::{AuthoredDeclaration, manifest::SourceManifest},
-    statics::StaticDescriptor,
     updates::CallRequirement,
 };
 use kagari_mir::{
@@ -32,8 +46,9 @@ use kagari_mir::{
 use kagari_types::{
     callable::Signature,
     ty::{NominalTy, Ty},
+    visibility::Visibility,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 type LayoutIndices<'a> = HashMap<(&'a DefinitionId, &'a [Ty]), usize>;
 
@@ -41,6 +56,7 @@ type LayoutIndices<'a> = HashMap<(&'a DefinitionId, &'a [Ty]), usize>;
 struct Layouts<'a> {
     structures: LayoutIndices<'a>,
     enumerations: LayoutIndices<'a>,
+    closed_structs: Vec<&'a StructLayout>,
     closed_enums: Vec<&'a EnumLayout>,
 }
 
@@ -73,12 +89,16 @@ impl<'a> NativeImports<'a> {
 pub(super) struct Links<'a> {
     pub(super) mir: &'a VerifiedMirProgram,
     modules: HashMap<&'a ModuleIdentity, usize>,
-    starts: Vec<usize>,
+    functions: Vec<Vec<FunctionRef>>,
     layouts: Vec<Layouts<'a>>,
     captures: Vec<Vec<Option<usize>>>,
     natives: Vec<NativeImports<'a>>,
 
-    vtables: Vec<Vec<CompactVTable>>,
+    vtables: Vec<Vec<interfaces::ApplicationTable>>,
+    suppliers: HashMap<InterfaceTableApplication, Row>,
+    scopes: Scopes,
+    symbols: Symbols,
+    access: HashMap<DefinitionId, Visibility>,
     default_sources: HashMap<&'a DefinitionId, &'a DefinitionId>,
 }
 
@@ -88,24 +108,56 @@ impl<'a> Links<'a> {
         cancel: &CancellationToken,
     ) -> Result<Self, EmitError> {
         check_limit(mir.modules().len(), MAX_MODULES, "compact modules")?;
+        let mut scopes = Scopes::default();
         let mut modules = HashMap::new();
-        let mut starts = Vec::new();
+        let mut functions = Vec::new();
+        let mut wrappers = HashMap::new();
         let mut layouts = Vec::new();
         let mut captures = Vec::new();
         let mut natives = Vec::new();
         let mut next = 0;
         for (index, module) in mir.modules().iter().enumerate() {
             check_cancel(cancel)?;
+            let mut parent = module.identity.parent();
+            while let Some(id) = parent {
+                if !scopes.parents.insert(id.clone()) {
+                    break;
+                }
+                parent = id.parent();
+            }
             modules.insert(&module.identity, index);
-            starts.push(next);
-            next += module.functions.len();
+            let mut local_functions = Vec::with_capacity(module.functions.len());
+            for body in &module.functions {
+                check_cancel(cancel)?;
+                // Intrinsic wrappers implement the same language operation
+                // independent of their requesting MIR module. Share the slot
+                // as well as the dispatch row, including direct references.
+                let id = if let Some(GeneratedEntry::BridgeWrapper(wrapper)) =
+                    body.instance.generated.as_deref()
+                    && let InterfaceTableKey::Intrinsic(key) = &wrapper.table
+                {
+                    let identity = (&key.receiver, &key.interface, &wrapper.member);
+                    *wrappers.entry(identity).or_insert(FunctionRef::new(next))
+                } else {
+                    FunctionRef::new(next)
+                };
+                if id.index() == next {
+                    next += 1;
+                }
+                local_functions.push(id);
+            }
+            functions.push(local_functions);
             check_limit(next, MAX_FUNCTIONS, "compact global functions")?;
             let mut local = Layouts::default();
-            for (index, layout) in module.structures.iter().enumerate() {
+            for layout in &module.structures {
                 check_cancel(cancel)?;
-                local
-                    .structures
-                    .insert((&layout.declaration, &layout.arguments), index);
+                if layout.arguments.iter().all(Ty::is_concrete) {
+                    local.structures.insert(
+                        (&layout.declaration, &layout.arguments),
+                        local.closed_structs.len(),
+                    );
+                    local.closed_structs.push(layout);
+                }
             }
             for layout in &module.enumerations {
                 check_cancel(cancel)?;
@@ -147,12 +199,20 @@ impl<'a> Links<'a> {
         let mut links = Self {
             mir,
             modules,
-            starts,
+            functions,
             layouts,
             captures,
             natives,
 
+            suppliers: HashMap::new(),
             vtables: Vec::with_capacity(mir.modules().len()),
+            symbols: Symbols::new(
+                mir.modules().iter().flat_map(|m| &m.abi.named_declarations),
+                cancel,
+            )
+            .map_err(|_| invalid(cancel, "unstable application owner"))?,
+            access: exports::access(mir, &scopes, cancel)?,
+            scopes,
             default_sources: interfaces::default_sources(mir, cancel)?,
         };
         links.vtables = links.project_vtables(cancel)?;
@@ -164,7 +224,7 @@ impl<'a> Links<'a> {
     }
 
     pub(super) fn function_ref(&self, module: usize, function: InstanceId) -> FunctionRef {
-        FunctionRef::new(self.starts[module] + function.index())
+        self.functions[module][function.index()]
     }
 
     pub(super) fn capture_count(&self, module: usize, body: &MirFunction) -> Option<usize> {
@@ -190,10 +250,9 @@ impl<'a> Links<'a> {
                 kind: ClosureKind::AsyncBlock,
                 ..
             }) if body.effects.may_suspend => Some(body.params.len()),
-            Some(GeneratedEntry::Closure {
-                kind: ClosureKind::Sync | ClosureKind::AsyncFactory,
-                ..
-            }) if !body.effects.may_suspend => self.captures[module][body.id.index()],
+            Some(entry) if entry.is_lexical_callable() && !body.effects.may_suspend => {
+                self.captures[module][body.id.index()]
+            }
             _ => None,
         }
     }
@@ -209,7 +268,7 @@ impl<'a> Links<'a> {
         let index = *self.layouts[module]
             .structures
             .get(&(&ty.declaration, ty.arguments.as_slice()))?;
-        Some((index, &self.mir.modules()[module].structures[index]))
+        Some((index, self.layouts[module].closed_structs[index]))
     }
 
     pub(super) fn enumeration(
@@ -241,14 +300,68 @@ impl<'a> Links<'a> {
         let mut statics = Vec::new();
         for slot in &module.module_slots {
             check_cancel(cancel)?;
-            statics.push(StaticDescriptor {
-                contract: slot.contract.clone(),
-                initializer: self
-                    .function_ref(self.modules[&slot.contract.supplier], slot.initializer),
+            let mut contract = slot.contract.clone();
+            let initializer = self.function_ref(self.modules[&contract.supplier], slot.initializer);
+            let permitted = if let Some(owner) = contract.local_owner() {
+                let mut permitted = vec![initializer];
+                for (at, supplier) in self.mir.modules().iter().enumerate() {
+                    for body in &supplier.functions {
+                        check_cancel(cancel)?;
+                        let id = self.function_ref(at, body.id);
+                        if id != initializer
+                            && self
+                                .authored_source(&body.instance)
+                                .is_some_and(|authored| owner.contains(authored))
+                        {
+                            permitted.push(id);
+                        }
+                    }
+                }
+                Some(permitted)
+            } else {
+                contract.visibility = self.scopes.resolve(&contract.supplier, contract.visibility);
+                None
+            };
+            contract.declaration = self
+                .symbols
+                .definition(&contract.declaration)
+                .map_err(|_| invalid(cancel, "static name"))?;
+            statics.push(Static {
+                contract,
+                initializer,
+                permitted,
+                arguments: vec![],
             });
         }
         let index = self.modules[&module.identity];
+        let mut host_fields = Vec::with_capacity(tables.host_fields.len());
+        for reference in &tables.host_fields {
+            check_cancel(cancel)?;
+            let field = tables
+                .host_field(reference)
+                .ok_or_else(|| invalid(cancel, "unresolved Host field"))?;
+            host_fields.push(HostField {
+                owner: Ty::host(reference.owner().clone()),
+                binding: field.name.clone(),
+                ty: field.ty.clone(),
+                read: field.host_policy.is_some_and(|p| p.readable),
+                write: field.mutable,
+            });
+        }
+        let vtables = self.vtables[index]
+            .iter()
+            .map(|table| match &table.definition {
+                Some(def) => Ok(CompactVTable::Definition(def.clone())),
+                None => self.table(&table.application).map(CompactVTable::Alias),
+            })
+            .collect::<Result<_, _>>()?;
+        let native_imports = self.natives[index]
+            .values
+            .iter()
+            .map(|import| self.native(index, import, cancel))
+            .collect::<Result<_, _>>()?;
         Ok(CompactModule {
+            realization_of: None,
             identity: module.identity.clone(),
             dependencies: module
                 .dependencies
@@ -256,20 +369,174 @@ impl<'a> Links<'a> {
                 .filter(|id| *id != &module.identity)
                 .map(|id| self.module_ref(id))
                 .collect(),
-            contract: module.abi.clone(),
-            external_types: module.external_types.clone(),
-            structures: module.structures.clone(),
+            layouts: vec![],
+            interfaces: vec![],
+            exports: vec![],
+            structures: self.layouts[index]
+                .closed_structs
+                .iter()
+                .map(|s| definitions::structure((*s).clone(), &self.scopes))
+                .collect(),
             enumerations: self.layouts[index]
                 .closed_enums
                 .iter()
-                .map(|layout| (*layout).clone())
+                .map(|e| definitions::enumeration((*e).clone()))
                 .collect(),
             constants: tables.constants.finish(),
             statics,
-            vtables: self.vtables[index].clone(),
-            native_imports: self.natives[index].values.clone(),
-            host_fields: tables.host_fields,
+            vtables,
+            native_imports,
+            host_fields,
         })
+    }
+}
+
+fn invalid(cancel: &CancellationToken, name: &'static str) -> EmitError {
+    check_cancel(cancel)
+        .err()
+        .unwrap_or(EmitError::UnsupportedMetadata(name))
+}
+
+// An ordinary source-private name can be used in descendants. A Compact
+// owner-only grant is reserved for lexical bodies and function-local cells.
+/// Source permits access from descendants. The portable access lattice
+/// has just owner, package and public. Leaf-private items stay owner-only.
+#[derive(Default)]
+struct Scopes {
+    parents: HashSet<ModuleIdentity>,
+}
+
+impl Scopes {
+    fn resolve(&self, owner: &ModuleIdentity, visibility: Visibility) -> Visibility {
+        match visibility {
+            Visibility::Private if !self.parents.contains(owner) => Visibility::Private,
+            Visibility::Public => Visibility::Public,
+            _ => Visibility::PublicCrate,
+        }
+    }
+}
+
+impl Links<'_> {
+    pub(super) fn symbol(
+        &self,
+        id: &ConcreteFunctionIdentity,
+        cancel: &CancellationToken,
+    ) -> Result<ConcreteFunctionIdentity, EmitError> {
+        self.symbols
+            .function(id, cancel)
+            .map_err(|_| invalid(cancel, "application symbol"))
+    }
+
+    pub(super) fn role(&self, id: &ConcreteFunctionIdentity) -> BodyRole {
+        match id.generated.as_deref() {
+            Some(entry) if entry.is_future_body() => BodyRole::Resume,
+            Some(entry) if entry.is_lexical_callable() => BodyRole::Captured,
+            Some(GeneratedEntry::ProtocolHelper(_)) => BodyRole::Helper,
+            None if id.declaration.kind() == Some(DefinitionKind::Static) => BodyRole::Initializer,
+            _ => BodyRole::Ordinary,
+        }
+    }
+
+    pub(super) fn body_access(&self, id: &ConcreteFunctionIdentity) -> Visibility {
+        if self.role(id) != BodyRole::Ordinary {
+            return Visibility::Private;
+        }
+        if id.generated.is_some() {
+            return Visibility::Public;
+        }
+        self.access
+            .get(&id.declaration)
+            .copied()
+            .unwrap_or(Visibility::PublicCrate)
+    }
+
+    fn table(&self, app: &InterfaceTableApplication) -> Result<Row, EmitError> {
+        if let Some(&row) = self.suppliers.get(app) {
+            return Ok(row);
+        }
+        let owner = self.module_ref(app.key.module());
+        self.vtable_index(owner.index(), app)
+            .map(|index| Row::new(owner, index))
+            .ok_or(EmitError::UnsupportedMetadata("missing dispatch table"))
+    }
+
+    fn native(
+        &self,
+        module: usize,
+        import: &NativeImport,
+        cancel: &CancellationToken,
+    ) -> Result<Native, EmitError> {
+        let mut callbacks = Vec::with_capacity(import.callables.len());
+        for callback in &import.callables {
+            check_cancel(cancel)?;
+            let key = &callback.instance;
+            let target = match &callback.implementation {
+                CallableImplementation::Script => self
+                    .mir
+                    .function(key)
+                    .map(|f| CompactTarget::Function(self.function_ref(f.module, f.function))),
+                CallableImplementation::Native(binding) => [module, self.modules[key.module()]]
+                    .into_iter()
+                    .find_map(|owner| {
+                        let local = &self.natives[owner];
+                        let index = *local.indices.get(key)?;
+                        (local.values[index].binding == *binding)
+                            .then(|| CompactTarget::Native(Row::new(ModuleRef::new(owner), index)))
+                    }),
+                CallableImplementation::Required => None,
+            }
+            .ok_or_else(|| invalid(cancel, "missing concrete Native callback"))?;
+            callbacks.push(target);
+        }
+        Ok(Native {
+            instance: ConcreteFunctionIdentity {
+                declaration: import.binding.clone(),
+                arguments: import.instance.arguments.clone(),
+                generated: None,
+            },
+            access: self
+                .access
+                .get(&import.instance.declaration)
+                .copied()
+                .unwrap_or(Visibility::PublicCrate),
+            signature: import.signature.clone(),
+            receiver_access: import.receiver_access,
+            callbacks,
+            result_adapter: import
+                .result_adapter
+                .as_ref()
+                .map(|a| self.table(&a.implementation))
+                .transpose()?,
+        })
+    }
+
+    pub(super) fn diagnostics(&self) -> Result<Option<Diagnostics>, EmitError> {
+        let Some(manifest) = &self.mir.update_evidence().source_manifest else {
+            return Ok(None);
+        };
+        let mut documents = Vec::new();
+        for doc in &manifest.documents {
+            documents.push(Document {
+                uri: doc.uri.clone(),
+                byte_length: u32::try_from(doc.byte_length)
+                    .map_err(|_| EmitError::UnsupportedMetadata("source byte length"))?,
+                fingerprint: doc.fingerprint,
+            });
+        }
+        Ok(Some(Diagnostics { documents }))
+    }
+
+    pub(super) fn close(
+        &self,
+        program: &mut CompactProgram,
+        roots: &[Ty],
+        cancel: &CancellationToken,
+    ) -> Result<(), EmitError> {
+        self.publish(program, cancel)?;
+        self.members(program, cancel)?;
+        self.definitions(program, roots, cancel)?;
+        self.exports(program, cancel)?;
+        self.dependencies(program, cancel)
     }
 }
 

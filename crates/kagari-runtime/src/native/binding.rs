@@ -2,6 +2,7 @@
 
 mod callback;
 pub(crate) mod host;
+mod link;
 mod scalar;
 pub(crate) mod storage;
 
@@ -9,7 +10,9 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::verify::VerifiedCompactProgram;
+use kagari_bytecode::{
+    evidence::Target, program::contract::Native, verify::VerifiedCompactProgram,
+};
 use kagari_exec::{
     abi::representation::SlotBank,
     declarations::{
@@ -21,7 +24,6 @@ use kagari_exec::{
     },
     heap::ArrayKind,
     layout::storage::PackedEnums,
-    native_import::NativeImport,
     numeric_exec::payload::operation::FloatType,
 };
 use kagari_types::{
@@ -258,6 +260,7 @@ fn typed_with<N: NativeFn>(invoker: fn(NativeThunk) -> NativeInvoker) -> Operati
         receiver_access: None,
         invoker: invoker(invoke::<N>),
         encoding: ResultEncoding::typed::<N::Output>(),
+        callbacks: Box::default(),
         storage: typed_storage::<N::Args, N::Output>().into_boxed_slice(),
     })
 }
@@ -292,12 +295,24 @@ impl IntoOperation<()> for ArrayOperation {
 }
 
 impl Operation {
+    /// Reentrant providers pin their own ordered targets, independently of
+    /// the product being installed. Only the test provider supports reentry.
+    #[cfg(test)]
+    pub(crate) fn with_callbacks(mut self, contracts: Vec<(Target, Signature)>) -> Self {
+        let Adapter::Exact { callbacks, .. } = &mut self.0 else {
+            panic!("callbacks require a typed thunk")
+        };
+        *callbacks = contracts.into_boxed_slice();
+        self
+    }
+
     fn exact(signature: Signature, invoker: NativeInvoker, encoding: ResultEncoding) -> Self {
         Self(Adapter::Exact {
             signature,
             receiver_access: None,
             invoker,
             encoding,
+            callbacks: Box::default(),
             storage: Box::default(),
         })
     }
@@ -609,6 +624,7 @@ enum Adapter {
         invoker: NativeInvoker,
         encoding: ResultEncoding,
         storage: Box<[StorageUse]>,
+        callbacks: Box<[(Target, Signature)]>,
     },
     Array(ArrayOperation),
     Buffer(BufferMethod),
@@ -619,15 +635,12 @@ enum Adapter {
 impl Adapter {
     fn prepare(
         &self,
-        import: &NativeImport,
+        import: &Native,
+        provider_result: &Ty,
         has_host_policy: bool,
         storage: &ManagedStorage,
         packed_enums: &PackedEnums,
     ) -> Result<(NativeInvoker, ResultEncoding), NativeLinkFault> {
-        let provider_result = import
-            .result_adapter
-            .as_ref()
-            .map_or(&import.signature.result, |adapter| &adapter.receiver);
         match self {
             Self::Exact {
                 signature,
@@ -635,6 +648,7 @@ impl Adapter {
                 invoker,
                 encoding,
                 storage: uses,
+                ..
             } if *receiver_access == import.receiver_access
                 && uses.iter().all(|usage| storage.admits(usage))
                 && signature.params == import.signature.params
@@ -651,7 +665,7 @@ impl Adapter {
                     .prepare(
                         &import.signature.params,
                         provider_result,
-                        &import.callables,
+                        &import.callbacks,
                         packed_enums,
                     )
                     .ok_or(NativeLinkFault::Mismatch)?;
@@ -675,7 +689,7 @@ impl Adapter {
                 if storage.has_buffer()
                     && !has_host_policy
                     && import.receiver_access.is_none()
-                    && import.callables.is_empty()
+                    && import.callbacks.is_empty()
                     && import.result_adapter.is_none() =>
             {
                 let prepared = PreparedBuffer::new(*operation, import, packed_enums)
@@ -691,7 +705,7 @@ impl Adapter {
                 if !has_host_policy
                     && import.receiver_access.is_none()
                     && import.result_adapter.is_none()
-                    && import.callables.is_empty()
+                    && import.callbacks.is_empty()
                     && operation.matches(import) =>
             {
                 Ok((NativeInvoker::Guard(*operation), ResultEncoding::Direct))
@@ -700,7 +714,7 @@ impl Adapter {
                 if !has_host_policy
                     && import.receiver_access.is_none()
                     && import.result_adapter.is_none()
-                    && import.callables.is_empty() =>
+                    && import.callbacks.is_empty() =>
             {
                 Ok((
                     NativeInvoker::Task(
@@ -802,6 +816,7 @@ impl NativeBindings {
                 receiver_access: Some(<N::Receiver as ReceiverLoan>::ACCESS),
                 invoker: NativeInvoker::Plain(invoke_loan::<N>),
                 encoding: ResultEncoding::typed::<N::Output>(),
+                callbacks: Box::default(),
                 storage: storage.into_boxed_slice(),
             },
         )
@@ -853,6 +868,7 @@ impl NativeBindings {
                 receiver_access: None,
                 invoker: NativeInvoker::HostText(Arc::new(sink)),
                 encoding: ResultEncoding::Direct,
+                callbacks: Box::default(),
                 storage: Box::default(),
             },
         )
@@ -873,11 +889,11 @@ impl NativeBindings {
         authorized: NativeDeclaration,
         adapter: Adapter,
     ) -> Result<(), NativeLinkFault> {
-        if !matches!(
-            authorized.function.implementation,
-            CallableImplementation::Native(_)
-        ) {
+        let CallableImplementation::Native(binding) = &authorized.function.implementation else {
             return Err(NativeLinkFault::Unsupported);
+        };
+        if callbacks(&adapter).len() != authorized.callable_requirements.len() {
+            return Err(NativeLinkFault::Mismatch);
         }
         if let Adapter::Exact { signature, .. } = &adapter {
             // A selector identifies a declaration, not a Rust signature. Compare
@@ -898,7 +914,7 @@ impl NativeBindings {
                 return Err(NativeLinkFault::Mismatch);
             }
         }
-        match self.providers.entry(authorized.declaration.clone()) {
+        match self.providers.entry(binding.clone()) {
             Entry::Occupied(entry) if entry.get().authorized != authorized => {
                 Err(NativeLinkFault::Mismatch)
             }
@@ -912,30 +928,12 @@ impl NativeBindings {
             }
         }
     }
+}
 
-    pub(crate) fn link(
-        bindings: Option<&Self>,
-        import: &NativeImport,
-        authored: &NativeDeclaration,
-        storage: &ManagedStorage,
-        packed_enums: &PackedEnums,
-    ) -> Result<(NativeInvoker, ResultEncoding), NativeLinkFault> {
-        let provider = bindings
-            .and_then(|bindings| bindings.providers.get(&authored.declaration))
-            .ok_or(NativeLinkFault::Missing)?;
-        // Verification proves the artifact's selections, not that the host
-        // installed the same declaration, including ordered callable identities.
-        if provider.authorized != *authored
-            || !matches!(&authored.function.implementation, CallableImplementation::Native(binding) if binding == &import.binding)
-        {
-            return Err(NativeLinkFault::Mismatch);
-        }
-        provider.adapter.prepare(
-            import,
-            authored.function.host_policy.is_some(),
-            storage,
-            packed_enums,
-        )
+fn callbacks(adapter: &Adapter) -> &[(Target, Signature)] {
+    match adapter {
+        Adapter::Exact { callbacks, .. } => callbacks,
+        _ => &[],
     }
 }
 

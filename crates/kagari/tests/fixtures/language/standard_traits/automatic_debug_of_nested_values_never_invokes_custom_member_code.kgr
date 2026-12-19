@@ -16,6 +16,23 @@ fn format<T: Debug>(x: T) -> String {
 
 fn main() -> i32 {
     val c = Callback::Run(|| 42);
+    val nested: Option<Option<i32>> = Some(Some(42));
+    val missing: Option<String> = None;
+    val present = Some("ok");
+    val empty_view: Debug = missing;
+    val nested_view: Debug = nested;
+    val array_view: Debug = [42];
+    val custom_view: Debug = c;
+    if empty_view.debug() != "Option::None" ||
+        nested_view.debug() != "Option::Some(Option::Some(42))" ||
+        array_view.debug() != "[..]" ||
+        custom_view.debug() != "custom" {
+        return 2;
+    }
+    if (nested, missing, present).debug() !=
+        "(Option::Some(Option::Some(42)), Option::None, Option::Some(\"ok\"))" {
+        return 1;
+    }
     if c.debug() == "custom" && format(c) == "(Callback::Run(<function>),)" {
         42
     } else {

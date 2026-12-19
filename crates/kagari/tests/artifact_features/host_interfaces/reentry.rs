@@ -2,6 +2,7 @@ use super::compact::{self, Counter, READER};
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
 use kagari::engine::with_jit;
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::artifact::PackageBytes;
 use kagari_runtime::{
     compact::{
         CompactProviders, Engine, HostCtx, HostDeclaration, HostFn, HostPackage, HostRoot,
@@ -126,7 +127,13 @@ fn rooted_host_interfaces_keep_live_loans_across_reentry_reload_and_trap_cleanup
     exercise(&with_jit(engine).unwrap(), &schema, &first, &second, true);
 }
 
-fn exercise(engine: &Engine, schema: &Arc<HostSchema>, first: &[u8], second: &[u8], jit: bool) {
+fn exercise(
+    engine: &Engine,
+    schema: &Arc<HostSchema>,
+    first: &[PackageBytes],
+    second: &[PackageBytes],
+    jit: bool,
+) {
     let cancel = CancellationToken::default();
     let program = engine
         .link(compact::decode(first, &cancel), &cancel)
@@ -147,7 +154,7 @@ fn exercise(engine: &Engine, schema: &Arc<HostSchema>, first: &[u8], second: &[u
     });
     let retained = RetainedRoot::default();
     let update = program
-        .prepare_update_with(&cancel, |_, _| {
+        .prepare_update_with(&cancel, |_| {
             Ok::<_, LinkError>(compact::decode(second, &cancel))
         })
         .unwrap();

@@ -1,4 +1,4 @@
-use core::{option::Option, result::Result};
+use core::{iter::Iterable, option::Option, result::Result};
 
 static val SEED: i64 = 3;
 
@@ -73,4 +73,9 @@ fn sibling(flag: bool) -> Option<i32> {
 
 fn propagated(value: Result<i32, i32>) -> Result<i32, i32> {
     Result::Ok(value?)
+}
+
+fn projected<C: Iterable<Iter = core::array::ArrayCursor<i64>>>(value: C::Item) -> i64 {
+    val callback: fn(i64) -> i64 = |x: C::Item| x;
+    apply(|x| callback(x), value)
 }

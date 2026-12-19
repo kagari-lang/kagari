@@ -19,6 +19,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
 };
+use kagari_bytecode::evidence::Demands;
 use kagari_core_image as core_image;
 use kagari_core_source::{CORE_PACKAGE_ID, packaged_modules};
 use kagari_exec::{
@@ -150,18 +151,19 @@ fn removed_closed_calls_retain_native_witnesses_in_the_original_importer() {
         lower_program_with_demands(&input, &options, retained).unwrap()
     };
     let live = lower(ACTIVE, IDLE, None);
-    let headers = live
-        .modules()
-        .iter()
-        .flat_map(|module| module.abi.named_declarations.iter().cloned())
-        .collect::<Vec<_>>();
-    let live = source_free_compact(&live, cancel);
-    let retained = publication_demands(
-        &live.program().update_evidence,
+    let proof = publication_demands(
+        live.update_evidence(),
         &mut Budget::new(Default::default(), cancel).unwrap(),
     )
     .unwrap();
-    let required = retained
+    let loaded = source_free_compact(&live, cancel);
+    let retained = Demands::capture(
+        &loaded,
+        &mut Budget::new(Default::default(), cancel).unwrap(),
+    )
+    .unwrap()
+    .unwrap();
+    let required = proof
         .requirements
         .iter()
         .filter_map(|edge| match edge {
@@ -191,7 +193,7 @@ fn removed_closed_calls_retain_native_witnesses_in_the_original_importer() {
         let candidate = lower(
             IDLE,
             if peer_calls { ACTIVE } else { IDLE },
-            Some((&retained, &headers)),
+            Some(&retained),
         );
         let importer = candidate
             .modules()

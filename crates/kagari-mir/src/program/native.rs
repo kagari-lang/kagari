@@ -1,24 +1,25 @@
 //! Link provider-qualified imports against carried declarations and witnesses.
 use crate::{
     function::MirModule,
-    instruction::{CallTarget, ConstructionTarget as MirConstruction, Instruction},
+    instruction::{CallTarget, Instruction},
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_exec::{
+    abi::representation::ValueType,
     builtin_bridges::RuntimePrimitive,
     declarations::callable::CallableImplementation,
-    exec_types::{
-        ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, proofs::ProofCatalog,
-    },
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem},
     native_import::{callables::NativeCallableOrigin, foundation::FoundationNative},
     operations::BinaryOp,
 };
-use kagari_types::{callable::Signature, language::Protocol, ty::substitution::TypeTransformError};
+use kagari_types::{
+    language::Protocol,
+    ty::{TyKind, matching::matches_except_projections, substitution::TypeTransformError},
+};
 
 pub(super) fn validate(
     caller: &MirModule,
     closure: &[&MirModule],
-    catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
     for function in &caller.functions {
@@ -57,79 +58,37 @@ pub(super) fn validate(
                         )
                     })
                     .collect::<Vec<_>>();
-                if !catalog.primitive_comparison_valid(protocol, &facts, cancel)? {
+                let count = if protocol == Protocol::PartialEq {
+                    2
+                } else {
+                    1
+                };
+                if facts.len() != count || facts.iter().any(|fact| fact != &facts[0]) {
                     return Ok(false);
                 }
-            }
-            if let Instruction::MakeInterface {
-                target:
-                    MirConstruction::Declared {
-                        implementation,
-                        arguments,
-                        ..
-                    },
-                ..
-            } = instruction
-            {
-                let Some(table) = closure
-                    .iter()
-                    .filter(|owner| implementation.module() == &owner.identity)
-                    .flat_map(|owner| &owner.abi.public_items)
-                    .find_map(|item| match item {
-                        PublicItem::InterfaceTable(table) if table.key == *implementation => {
-                            table.instantiate(arguments, &[])
-                        }
-                        _ => None,
-                    })
-                else {
-                    return Ok(false);
-                };
-                for bound in &table.bounds {
-                    if !catalog.constraints_hold(&bound.ty, &bound.constraints, &[], cancel)? {
-                        return Ok(false);
-                    }
-                }
-            }
-            if let Instruction::Call {
-                callee: CallTarget::InterfaceMethod(call),
-                ..
-            } = instruction
-            {
-                let Some(contract) = catalog.trait_contract(&call.interface.declaration) else {
-                    return Ok(false);
-                };
-                if !call.operations.is_empty()
-                    || !call.constructions.is_empty()
-                    || call
-                        .checked_dynamic_signature(contract, catalog, cancel)?
-                        .is_none()
-                {
-                    return Ok(false);
+                match facts[0] {
+                    (
+                        ValueType::Unit
+                        | ValueType::Bool
+                        | ValueType::I32
+                        | ValueType::I64
+                        | ValueType::U64
+                        | ValueType::Str
+                        | ValueType::Char,
+                        _,
+                    ) => {}
+                    (ValueType::F32 | ValueType::F64, _) if protocol == Protocol::PartialEq => {}
+                    (ValueType::HeapObject, Some(ty))
+                        if ty.is_concrete()
+                            && matches!(ty.kind(), TyKind::Tuple(_) | TyKind::Enum(_)) => {}
+                    _ => return Ok(false),
                 }
             }
         }
-
-        if let Some(required) = &function.semantic.protocol_adapter
-            && catalog
-                .implicit_callable_signature(required, &[], cancel)?
-                .is_none()
-        {
-            return Ok(false);
-        }
     }
-    if !native_slots_valid(caller, catalog, cancel)? {
+    if !native_slots_valid(caller, cancel)? {
         return Ok(false);
     }
-    if caller
-        .abi
-        .native_declarations
-        .iter()
-        .flat_map(|declaration| &declaration.callable_requirements)
-        .any(|required| !catalog.callable_requirement_valid(required))
-    {
-        return Ok(false);
-    }
-
     for import in caller.native_applications() {
         if !FoundationNative::import_allowed(import, &caller.identity) {
             return Ok(false);
@@ -148,7 +107,7 @@ pub(super) fn validate(
         else {
             return Ok(false);
         };
-        if !import.matches_declaration(declaration, catalog, cancel)? {
+        if !import.matches_application(declaration, cancel)? {
             return Ok(false);
         }
         if let Some(entry) = FoundationNative::for_id(&import.binding)
@@ -209,7 +168,6 @@ pub(super) fn validate(
 
 fn native_slots_valid(
     module: &MirModule,
-    catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
     let base = module
@@ -255,15 +213,6 @@ fn native_slots_valid(
                 .ok_or(TypeTransformError::InvalidContract)?
                 .child(DefinitionKind::Method, &method.signature.name, 0)
                 .map_err(|_| TypeTransformError::InvalidContract)?;
-            let signature = Signature {
-                params: method
-                    .signature
-                    .params
-                    .iter()
-                    .map(|param| catalog.normalize(&param.ty, cancel))
-                    .collect::<Result<_, _>>()?,
-                result: catalog.normalize(&method.signature.return_type, cancel)?,
-            };
             let (target_instance, binding) = match &method.implementation {
                 CallableImplementation::Native(binding) => (
                     ConcreteFunctionIdentity {
@@ -275,12 +224,26 @@ fn native_slots_valid(
                 ),
                 _ => continue,
             };
-            if !module.native_targets.iter().any(|target| {
-                target.instance == target_instance
-                    && target.binding == binding
-                    && target.signature == signature
-            }) {
+            let Some(target) = module
+                .native_targets
+                .iter()
+                .find(|target| target.instance == target_instance && target.binding == binding)
+            else {
                 return Ok(false);
+            };
+            if target.signature.params.len() != method.signature.params.len()
+                || !matches_except_projections(
+                    &method.signature.return_type,
+                    &target.signature.result,
+                    cancel,
+                )?
+            {
+                return Ok(false);
+            }
+            for (declared, actual) in method.signature.params.iter().zip(&target.signature.params) {
+                if !matches_except_projections(&declared.ty, actual, cancel)? {
+                    return Ok(false);
+                }
             }
         }
     }

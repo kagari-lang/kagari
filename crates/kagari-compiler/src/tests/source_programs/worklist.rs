@@ -138,11 +138,9 @@ fn measure(mut fixture: Fixture, retained: bool, options: MirLoweringOptions) ->
     work_metrics::reset();
     let start = Instant::now();
     let program = match prior {
-        Some((demands, headers)) => lower_program_with_demands(
-            &bare_compilation(&source),
-            &options,
-            Some((&demands, &headers)),
-        ),
+        Some(demands) => {
+            lower_program_with_demands(&bare_compilation(&source), &options, Some(&demands))
+        }
         None => lower_program_with_demands(&bare_compilation(&source), &options, None),
     }
     .unwrap();
@@ -266,7 +264,7 @@ fn late_bridge_candidate() -> (VerifiedMirProgram, Snapshot) {
     )
     .unwrap();
     assert!(has_late_body(&original));
-    let (demands, headers) = history(&original);
+    let demands = history(&original);
 
     // Introduce the tuple bridge only in the candidate. Historical tuple bridge
     // correspondence is a separate update defect, not this scheduling contract.
@@ -294,12 +292,9 @@ fn late_bridge_candidate() -> (VerifiedMirProgram, Snapshot) {
     // missing generic body in that same output module. The resumed planner must
     // neither regenerate the wrapper nor confuse its output slot with a body.
     work_metrics::reset();
-    let candidate = lower_program_with_demands(
-        &compilation(&source),
-        &Default::default(),
-        Some((&demands, &headers)),
-    )
-    .unwrap();
+    let candidate =
+        lower_program_with_demands(&compilation(&source), &Default::default(), Some(&demands))
+            .unwrap();
     let counts = work_metrics::snapshot();
     assert!(has_late_body(&candidate));
     assert_eq!(wrapper_count(&candidate, "provider"), wrappers);
@@ -369,7 +364,7 @@ fn late_layout_candidate() -> (VerifiedMirProgram, Snapshot) {
     let input = CheckedCompilation::from_core_image_source(&source, &[], &cancel).unwrap();
     let original = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     assert!(has_late_body(&original));
-    let (demands, headers) = history(&original);
+    let demands = history(&original);
     insert(
         &mut sources,
         "root",
@@ -383,8 +378,7 @@ fn late_layout_candidate() -> (VerifiedMirProgram, Snapshot) {
     stripped(&without_history, &Default::default());
     work_metrics::reset();
     let candidate =
-        lower_program_with_demands(&input, &Default::default(), Some((&demands, &headers)))
-            .unwrap();
+        lower_program_with_demands(&input, &Default::default(), Some(&demands)).unwrap();
     let counts = work_metrics::snapshot();
     assert_fixed_slot_box_layout(&candidate);
     assert!(has_late_body(&candidate));

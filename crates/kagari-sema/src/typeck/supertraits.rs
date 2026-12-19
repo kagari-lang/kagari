@@ -10,6 +10,7 @@ use crate::{
     typeck::{
         applications,
         state::TypeCheckState,
+        trait_solver::BoundScope,
         ty::{self, TypeContext},
     },
 };
@@ -82,16 +83,22 @@ pub(crate) fn validate(
             .entry(receiver.clone())
             .or_default()
             .push(applied.clone());
-        if let Ok(assumptions) = catalog.expanded_bounds(&assumptions, cancel) {
+        if let Some(scope) = BoundScope::prepare(
+            catalog,
+            &assumptions,
+            cancel,
+            contract.declaration.diagnostic_span(),
+            diagnostics,
+        )? {
             for parent in &contract.supertraits {
-                applications::validate(
+                applications::validate_in_scope(
                     applications::ApplicationContext {
                         declarations: Some(declarations),
                         catalog,
                         receiver: None,
                     },
                     &Ty::interface(parent.clone()),
-                    &assumptions,
+                    &scope,
                     contract.declaration.diagnostic_span(),
                     diagnostics,
                     cancel,
@@ -116,6 +123,14 @@ pub(crate) fn validate(
         .implementations()
         .filter(|item| item.id.module() == identity)
     {
+        let span = lowered
+            .module
+            .headers
+            .impls
+            .iter()
+            .find(|item| declarations.impl_identity(item.id) == Some(&implementation.id))
+            .map(|item| lowered.module.item_site(Item::Impl(item.id)).full)
+            .unwrap_or_default();
         if let Some(reason) = catalog.standard_override_error(implementation, cancel)? {
             diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidTraitImpl {
@@ -128,18 +143,7 @@ pub(crate) fn validate(
                     type_name: declarations.display_type(&implementation.for_type),
                     reason: reason.into(),
                 })
-                .with_span(
-                    lowered
-                        .module
-                        .headers
-                        .impls
-                        .iter()
-                        .find(|item| {
-                            declarations.impl_identity(item.id) == Some(&implementation.id)
-                        })
-                        .map(|item| lowered.module.item_site(Item::Impl(item.id)).full)
-                        .unwrap_or_default(),
-                ),
+                .with_span(span),
             );
         }
         let Ok(parents) =
@@ -147,11 +151,13 @@ pub(crate) fn validate(
         else {
             continue;
         };
-        let Ok(bounds) = catalog.expanded_bounds(&implementation.bounds, cancel) else {
+        let Some(scope) =
+            BoundScope::prepare(catalog, &implementation.bounds, cancel, span, diagnostics)?
+        else {
             continue;
         };
         let search = ImplementationSearchContext {
-            assumptions: &bounds,
+            assumptions: scope.assumptions(),
             limits: ImplementationSearchLimits {
                 max_checks: 100_000,
                 max_depth: 64,
@@ -179,18 +185,7 @@ pub(crate) fn validate(
                             declarations.display_type(&Ty::interface(parent))
                         ),
                     })
-                    .with_span(
-                        lowered
-                            .module
-                            .headers
-                            .impls
-                            .iter()
-                            .find(|item| {
-                                declarations.impl_identity(item.id) == Some(&implementation.id)
-                            })
-                            .map(|item| lowered.module.item_site(Item::Impl(item.id)).full)
-                            .unwrap_or_default(),
-                    ),
+                    .with_span(span),
                 );
             }
         }

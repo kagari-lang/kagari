@@ -4,6 +4,15 @@ mod hidden {
         pub val ready: bool,
         val secret: i32,
     }
+    pub struct Twin<T> {
+        pub var value: T,
+        pub val ready: bool,
+        val secret: i32,
+    }
+    pub const LIMIT: i32 = 42;
+    pub const OTHER: i32 = 43;
+    pub static val LEFT: i32 = 7;
+    pub static val RIGHT: i32 = 7;
     pub fn first(value: i32) -> i32 {
         value + 1
     }
@@ -19,8 +28,12 @@ pub mod api {
     pub use crate::hidden::Cell as Cell;
     pub use crate::hidden::first as selected;
     pub use crate::hidden::identity;
+    pub use crate::hidden::{LIMIT as MAX, LEFT as START};
     pub use crate as again;
     pub type IntCell = crate::hidden::Cell<i32>;
+    pub type Original = crate::hidden::Cell<i32>;
+    pub type UnsignedCell = crate::hidden::Cell<u32>;
+    pub type OtherCell = crate::hidden::Twin<i32>;
     pub type Open<T> = crate::hidden::Cell<T>;
     pub type Count = i32;
 }
@@ -29,4 +42,6 @@ pub use crate::api as mirror;
 
 pub use crate::hidden::{first, second};
 
-fn main() {}
+fn main() {
+    val _ = api::identity(1);
+}

@@ -1,7 +1,10 @@
 use super::{call_fixture, check, check_body, emit, fixture, with_origin};
 use crate::{
-    program::ModuleRef,
     program::{CompactFunction, CompactProgram, DebugLocal, Origin, PcOrigin},
+    program::{
+        ModuleRef,
+        contract::{BodyRole, Key, Layout, ServiceRole, Shape},
+    },
     verify::{
         VerifyError,
         operands::{Outgoing, Slot},
@@ -9,18 +12,28 @@ use crate::{
     word::{Opcode, Operands, ResultSlot, encode},
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_exec::{
-    abi::representation::{SlotBank, SlotType},
-    declarations::{TypeDef, TypeDefKind, native::NativeStorageLayout},
-    exec_types::{
-        ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, PublicItem, named::NamedContract,
-    },
-};
+use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_types::{
     language::binding::future_declaration,
     scalar::BuiltinType::{Bool, I32, I64, Never, String, Unit},
-    ty::{GenericParam, NominalTy, Ty, TyKind},
+    ty::{NominalTy, Ty, TyKind},
+    visibility::Visibility,
 };
+use std::assert_matches;
+
+#[test]
+fn capture_bank_is_independent_of_signature_expansion() {
+    let mut program = fixture(&[I32], &[], I32);
+    let body = &mut program.functions[0];
+    body.role = BodyRole::Captured;
+    body.scalars.resize(4097, SlotType::Value(Ty::builtin(I32)));
+    for a in 0..4096 {
+        emit(body, Opcode::CaptureScalar, Operands::A { a });
+    }
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 4096 });
+    let decoded = check(&program).unwrap();
+    assert_eq!(decoded.last().unwrap().opcode, Opcode::ReturnScalar);
+}
 
 fn future(payload: Ty) -> Ty {
     Ty::native_object(NominalTy {
@@ -30,22 +43,47 @@ fn future(payload: Ty) -> Ty {
     })
 }
 
-fn resume_identity(factory: ConcreteFunctionIdentity) -> ConcreteFunctionIdentity {
-    ConcreteFunctionIdentity {
-        declaration: factory.declaration.parent().unwrap().clone(),
-        generated: Some(
-            GeneratedEntry::AsyncResume {
-                factory: factory.into(),
+pub(super) fn install_futures(program: &mut CompactProgram) {
+    let id = future_declaration();
+    let mut services = Vec::new();
+    for body in &program.functions {
+        for slot in &body.refs {
+            let ty = slot.semantic_type();
+            if let TyKind::NativeObject(item) = ty.kind()
+                && item.declaration == id
+                && !services.iter().any(|layout: &Layout| layout.ty() == *ty)
+            {
+                services.push(Layout {
+                    access: Visibility::Public,
+                    shape: Shape::Service {
+                        ty: ty.clone(),
+                        binding: Key {
+                            owner: id.module().clone(),
+                            symbol: "Future".into(),
+                            arguments: item.arguments.clone(),
+                        },
+                        role: ServiceRole::Future,
+                    },
+                });
             }
-            .into(),
-        ),
-        arguments: vec![],
+        }
+    }
+    if !services.is_empty() {
+        let mut owner = fixture(&[], &[], Unit).modules.remove(0);
+        owner.identity = id.module().clone();
+        owner.layouts = services;
+        let index = ModuleRef::new(program.modules.len());
+        program.modules[0].dependencies.push(index);
+        program.modules.push(owner);
     }
 }
 
 fn mark_resume(body: &mut CompactFunction) {
-    body.identity = resume_identity(body.identity.clone());
-    body.is_async = true;
+    body.role = BodyRole::Resume;
+    body.identity.declaration = DefinitionId::root(body.identity.module().clone())
+        .unwrap()
+        .child(DefinitionKind::Function, "resume", 0)
+        .unwrap();
 }
 
 fn await_(body: &mut CompactFunction, future: u32, result: ResultSlot) -> u32 {
@@ -70,27 +108,30 @@ fn never_await_requires_no_destination_and_a_trap_continuation() {
         body.scalars.push(SlotType::Value(Ty::builtin(I32)));
         await_(body, 0, result);
         with_origin(body, continuation, Operands::None);
-        assert_eq!(check(&program).map(|_| ()), expected);
+        match expected {
+            None => {
+                check(&program).unwrap();
+            }
+            Some(expected) => {
+                assert_matches!(check(&program), Err(VerifyError::InvalidProduct { reason, .. }) if reason == expected)
+            }
+        }
     };
-    check_await(ResultSlot::Unit, Opcode::Trap, Ok(()));
+    check_await(ResultSlot::Unit, Opcode::Trap, None);
     check_await(
         ResultSlot::Unit,
         Opcode::ReturnUnit,
-        Err(VerifyError::InvalidProduct(
-            "Never operation lacks its trap continuation",
-        )),
+        Some("Never operation lacks its trap continuation"),
     );
     check_await(
         ResultSlot::Scalar(0),
         Opcode::Trap,
-        Err(VerifyError::InvalidProduct(
-            "Never operation has a destination",
-        )),
+        Some("Never operation has a destination"),
     );
 }
 
 #[test]
-fn await_requires_exact_resume_identity_and_result_bank() {
+fn await_requires_resume_role_and_result_bank() {
     let mut program = await_fixture(Ty::builtin(I32));
     let body = &mut program.functions[0];
     body.scalars = vec![SlotType::Value(Ty::builtin(I32))];
@@ -102,18 +143,13 @@ fn await_requires_exact_resume_identity_and_result_bank() {
     assert_eq!(parks[0].ref_mask(), &[0]);
 
     let mut named = program.clone();
-    let body = &mut named.functions[0];
-    body.identity.generated = None;
-    assert_eq!(
+    named.functions[0].role = BodyRole::Ordinary;
+    assert_matches!(
         check(&named),
-        Err(VerifyError::InvalidProduct(
-            "compact suspension role must match Future body identity"
-        ))
-    );
-    named.functions[0].is_async = false;
-    assert_eq!(
-        check(&named),
-        Err(VerifyError::InvalidProduct("Await outside a Future body"))
+        Err(VerifyError::InvalidProduct {
+            reason: "Await outside a Future body",
+            ..
+        })
     );
 
     let task = |module| {
@@ -133,53 +169,44 @@ fn await_requires_exact_resume_identity_and_result_bank() {
     };
     let mut provider = program.modules[0].clone();
     provider.identity = module;
-    let mut task_storage = TypeDef {
-        name: "Task".into(),
-        kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
-        generic_params: vec![GenericParam {
-            owner: (&nominal.declaration).into(),
-            position: 0,
-        }],
-        bounds: vec![],
-        variants: vec![],
-        fields: vec![],
-    };
-    provider
-        .contract
-        .public_items
-        .push(PublicItem::Type(task_storage.clone()));
+    provider.layouts.push(Layout {
+        access: Visibility::Public,
+        shape: Shape::Service {
+            ty: operand.clone(),
+            binding: Key {
+                owner: nominal.declaration.module().clone(),
+                symbol: "Task".into(),
+                arguments: nominal.arguments.clone(),
+            },
+            role: ServiceRole::Traced,
+        },
+    });
     program.modules.push(provider);
     program.modules[0].dependencies.push(ModuleRef::new(1));
     let body = &mut program.functions[0];
     body.signature.params[0] = operand.clone();
     body.refs[0] = SlotType::Value(operand);
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct(
-            "Await operand must be exact Future or Task"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "Await operand must be exact Future or Task",
+            ..
+        })
     );
-    task_storage.kind = TypeDefKind::NativeStorage(NativeStorageLayout::Task);
-    program.modules[1].contract.public_items[0] = PublicItem::Type(task_storage);
+    let Shape::Service { role, .. } = &mut program.modules[1].layouts[0].shape else {
+        unreachable!()
+    };
+    *role = ServiceRole::Task;
     assert!(check_body(&program, 0).is_ok());
-
-    let mut other = program.clone();
-    let body = &mut other.functions[0];
-    let fake = task(body.identity.module().clone());
-    body.signature.params[0] = fake.clone();
-    body.refs[0] = SlotType::Value(fake);
-    assert_eq!(
-        check(&other),
-        Err(VerifyError::InvalidProduct(
-            "Await operand must be exact Future or Task"
-        ))
-    );
 
     let body = &mut program.functions[0];
     body.scalars[0] = SlotType::Value(Ty::builtin(I64));
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("local operand exact type"))
+        Err(VerifyError::InvalidProduct {
+            reason: "local operand exact type",
+            ..
+        })
     );
     program.functions[0].words[pc as usize] = encode(
         Opcode::Await,
@@ -190,11 +217,12 @@ fn await_requires_exact_resume_identity_and_result_bank() {
     )
     .unwrap()
     .as_words()[0];
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct(
-            "Await result does not match awaitable payload"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "Await result does not match awaitable payload",
+            ..
+        })
     );
 }
 
@@ -221,22 +249,24 @@ fn await_rejects_a_join_with_partial_or_conflicting_window_writes() {
     let other_edge = emit(body, Opcode::MoveScalar, Operands::Ab { a: 2, b: 2 });
     await_(body, 0, ResultSlot::Unit);
     with_origin(body, Opcode::ReturnUnit, Operands::None);
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct(
-            "dirty outgoing window at Await"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "dirty outgoing window at Await",
+            ..
+        })
     );
 
     program.functions[0].words[other_edge as usize] =
         encode(Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 2 })
             .unwrap()
             .as_words()[0];
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct(
-            "dirty outgoing window at Await"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "dirty outgoing window at Await",
+            ..
+        })
     );
 }
 
@@ -270,11 +300,12 @@ fn async_back_edge_requires_a_clean_outgoing_window() {
         } else {
             with_origin(body, opcode, Operands::Jump { offset: -2 });
         }
-        assert_eq!(
+        assert_matches!(
             check(&program),
-            Err(VerifyError::InvalidProduct(
-                "dirty outgoing window at back edge"
-            )),
+            Err(VerifyError::InvalidProduct {
+                reason: "dirty outgoing window at back edge",
+                ..
+            }),
             "{opcode:?}"
         );
 
@@ -305,9 +336,12 @@ fn await_cfg_requires_an_initialized_operand_and_valid_boundaries() {
     let pc = await_(body, 256, ResultSlot::Unit);
     with_origin(body, Opcode::ReturnUnit, Operands::None);
     assert_eq!(pc, 3);
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("read of uninitialized local"))
+        Err(VerifyError::InvalidProduct {
+            reason: "read of uninitialized local",
+            ..
+        })
     );
 
     for (offset, expected) in [
@@ -324,7 +358,7 @@ fn await_cfg_requires_an_initialized_operand_and_valid_boundaries() {
         .unwrap()
         .as_words()[0];
         if let Some(reason) = expected {
-            assert_eq!(check(&program), Err(VerifyError::InvalidProduct(reason)));
+            assert_matches!(check(&program), Err(VerifyError::InvalidProduct { reason: actual, .. }) if actual == reason);
         } else {
             let parks = check_body(&program, 0).unwrap().park_liveness;
             assert_eq!(parks.len(), 1);
@@ -332,11 +366,12 @@ fn await_cfg_requires_an_initialized_operand_and_valid_boundaries() {
         }
     }
     program.functions[0].words.pop();
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct(
-            "function falls through its end"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "function falls through its end",
+            ..
+        })
     );
 }
 
@@ -352,14 +387,6 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
     callee.words.clear();
     callee.debug.origins.clear();
     with_origin(callee, Opcode::ReturnRef, Operands::A { a: 0 });
-    let NamedContract::Function(declaration) =
-        &mut program.modules[0].contract.named_declarations[0].contract
-    else {
-        panic!("call fixture declaration");
-    };
-    declaration.signature.params[0].ty = text.clone();
-    declaration.signature.return_type = text.clone();
-
     let body = &mut program.functions[0];
     mark_resume(body);
     let refs = [
@@ -435,9 +462,21 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
         slot: 6,
         pcs: loop_await..ret,
     });
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("watch of uninitialized local"))
+        Err(VerifyError::InvalidProduct {
+            reason: "watch of uninitialized local",
+            ..
+        })
+    );
+    program.functions[0].debug.locals.pop();
+
+    assert_matches!(
+        check(&program),
+        Err(VerifyError::InvalidProduct {
+            reason: "watch on unreachable instruction",
+            ..
+        })
     );
     program.functions[0].debug.locals.pop();
 
@@ -490,25 +529,32 @@ fn local_array_inputs_are_exact_initialized_roots_across_await() {
     body.max_out_refs = 1;
     emit(body, Opcode::MoveToOutRef, Operands::Ab { a: 4, b: 1 });
     finish(body);
-    assert_eq!(
+    assert_matches!(
         check(&dirty),
-        Err(VerifyError::InvalidProduct(
-            "dirty window at local array construction"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "dirty window at local array construction",
+            ..
+        })
     );
 
     finish(&mut program.functions[0]);
     let parks = check_body(&program, 0).unwrap().park_liveness;
     assert_eq!(parks[0].ref_mask(), &[(1 << 1) | (1 << 2)]);
     program.functions[0].signature.params.pop();
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("read of uninitialized local"))
+        Err(VerifyError::InvalidProduct {
+            reason: "read of uninitialized local",
+            ..
+        })
     );
     program.functions[0].refs[2] = program.functions[0].refs[0].clone();
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("local operand exact type"))
+        Err(VerifyError::InvalidProduct {
+            reason: "local operand exact type",
+            ..
+        })
     );
 }
 
@@ -584,19 +630,10 @@ fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
 }
 
 #[test]
-fn generated_future_requires_exact_cell_and_resume_prefix_order() {
+fn generated_future_requires_exact_cell_and_banked_resume_prefix() {
     let mut program = fixture(&[], &[], Unit);
     let factory = &mut program.functions[0];
-    let owner = factory.identity.clone();
-    factory.identity.declaration = owner.declaration.parent().unwrap().clone();
-    factory.identity.generated = Some(
-        GeneratedEntry::Closure {
-            owner: owner.into(),
-            site: 0,
-            kind: ClosureKind::AsyncFactory,
-        }
-        .into(),
-    );
+    factory.role = BodyRole::Captured;
     let output = Ty::builtin(Unit);
     let cell = SlotType::Cell(Ty::builtin(String));
     let value = SlotType::Value(Ty::builtin(String));
@@ -631,15 +668,7 @@ fn generated_future_requires_exact_cell_and_resume_prefix_order() {
     with_origin(factory, Opcode::ReturnRef, Operands::A { a: 2 });
 
     let mut body = factory.clone();
-    body.identity.generated = Some(
-        GeneratedEntry::Closure {
-            owner: factory.identity.clone().into(),
-            site: 1,
-            kind: ClosureKind::AsyncBlock,
-        }
-        .into(),
-    );
-    body.is_async = true;
+    mark_resume(&mut body);
     body.signature.params.clear();
     body.signature.result = output;
     body.words.truncate(2);
@@ -655,35 +684,21 @@ fn generated_future_requires_exact_cell_and_resume_prefix_order() {
         encode(Opcode::MoveToOutRef, Operands::Ab { a: 3, b: 1 })
             .unwrap()
             .as_words()[0];
-    assert_eq!(
+    assert_matches!(
         check(&value_capture),
-        Err(VerifyError::InvalidProduct(
-            "uninitialized or mistyped Future input"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "uninitialized or mistyped Future input",
+            ..
+        })
     );
 
-    // Reordering captures across banks does not change window coordinates, but
-    // a closure resume must still have the same lexical order as its factory.
-    let factory = &program.functions[0];
-    let mut resume = program.functions[1].clone();
-    resume.identity.generated = Some(
-        GeneratedEntry::AsyncResume {
-            factory: factory.identity.clone().into(),
-        }
-        .into(),
-    );
-    resume.words.swap(0, 1);
-    program.functions[1] = resume;
-    assert_eq!(
-        check(&program),
-        Err(VerifyError::InvalidProduct(
-            "MakeFuture resume capture prefix differs from its factory"
-        ))
-    );
+    // The constructor uses the target's own banked prefix, including interleaving.
+    program.functions[1].words.swap(0, 1);
+    check(&program).unwrap();
 }
 
 #[test]
-fn make_future_checks_exact_creator_and_consumes_both_capture_windows() {
+fn make_future_checks_resume_target_and_consumes_both_capture_windows() {
     let mut program = fixture(&[I32, I64], &[], Unit);
     let unit_future = future(Ty::builtin(Unit));
     let factory = &mut program.functions[0];
@@ -725,25 +740,24 @@ fn make_future_checks_exact_creator_and_consumes_both_capture_windows() {
     };
     assert_eq!(operands.window(id).1, [Slot::Scalar(0), Slot::Root(0)]);
 
-    let mut other_creator = program.clone();
-    other_creator.functions[0]
-        .identity
-        .arguments
-        .push(Ty::builtin(I32));
-    assert_eq!(
-        check(&other_creator),
-        Err(VerifyError::InvalidProduct(
-            "MakeFuture target is not this creator's Future body"
-        ))
+    let mut wrong_role = program.clone();
+    wrong_role.functions[1].role = BodyRole::Ordinary;
+    assert_matches!(
+        check(&wrong_role),
+        Err(VerifyError::InvalidProduct {
+            reason: "MakeFuture target must be a local resume body",
+            ..
+        })
     );
 
     let mut wrong_result = program.clone();
     wrong_result.functions[0].refs[1] = SlotType::Value(future(Ty::builtin(I32)));
-    assert_eq!(
+    assert_matches!(
         check(&wrong_result),
-        Err(VerifyError::InvalidProduct(
-            "MakeFuture destination must be exact Future of body result"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "MakeFuture destination must be exact Future of body result",
+            ..
+        })
     );
 
     let mut wrong_capture = program.clone();
@@ -751,11 +765,12 @@ fn make_future_checks_exact_creator_and_consumes_both_capture_windows() {
         encode(Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 1 })
             .unwrap()
             .as_words()[0];
-    assert_eq!(
+    assert_matches!(
         check(&wrong_capture),
-        Err(VerifyError::InvalidProduct(
-            "uninitialized or mistyped Future input"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "uninitialized or mistyped Future input",
+            ..
+        })
     );
 
     let factory = &mut program.functions[0];
@@ -763,10 +778,11 @@ fn make_future_checks_exact_creator_and_consumes_both_capture_windows() {
     factory.debug.origins.pop();
     with_origin(factory, Opcode::MakeFuture, make);
     with_origin(factory, Opcode::ReturnRef, Operands::A { a: 1 });
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct(
-            "uninitialized or mistyped Future input"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "uninitialized or mistyped Future input",
+            ..
+        })
     );
 }

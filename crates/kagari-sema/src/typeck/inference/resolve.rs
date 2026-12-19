@@ -17,7 +17,7 @@ impl InferenceTable {
         if let Some(id) = InferVar::of(ty) {
             match &self.slots[self.root(id).index()] {
                 VarSlot::Unbound(state) => return state.ty.clone(),
-                VarSlot::Resolved(value) if !value.has_infer() => return value.clone(),
+                VarSlot::Resolved { value, .. } if !value.has_infer() => return value.clone(),
                 _ => {}
             }
         }
@@ -45,10 +45,10 @@ impl InferenceTable {
                             VarSlot::Unbound(state) => {
                                 output.push((id != root).then(|| state.ty.clone()));
                             }
-                            VarSlot::Resolved(value) if !value.has_infer() => {
+                            VarSlot::Resolved { value, .. } if !value.has_infer() => {
                                 output.push(Some(value.clone()));
                             }
-                            VarSlot::Resolved(value) => {
+                            VarSlot::Resolved { value, .. } => {
                                 if let Some(value) = expanded.get(&root) {
                                     output.push(Some(value.clone()));
                                 } else {
@@ -116,7 +116,7 @@ impl InferenceTable {
                 if root == needle {
                     return Ok(true);
                 }
-                if let VarSlot::Resolved(value) = &self.slots[root.index()]
+                if let VarSlot::Resolved { value, .. } = &self.slots[root.index()]
                     && value.has_infer()
                     && seen.insert(root)
                 {

@@ -6,9 +6,9 @@ use kagari::engine::with_jit;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::CompactArtifact,
-    evidence::project_evidence,
+    edit::rewrite,
     verify::VerifiedCompactProgram,
-    word::{DecodedInstruction, Operands, encode},
+    word::{DecodedInstruction, Operands},
 };
 use kagari_runtime::compact::{Engine, LinkError, SharedProgram, Update};
 use kagari_source::source::SourceFile;
@@ -41,11 +41,10 @@ pub(super) fn update(
     bytes: &[u8],
     cancel: &CancellationToken,
 ) -> Result<Update, LinkError> {
-    program.prepare_update_with(cancel, |_, _| Ok(load(bytes, cancel)))
+    program.prepare_update_with(cancel, |_| Ok(load(bytes, cancel)))
 }
 
-// Refresh evidence and the stripped package, keeping the same declarations
-// and source anchors. Verification must accept the new executable itself.
+// Rebuild the stripped package directly from the edited instructions.
 pub(super) fn change_instruction(
     original: &VerifiedCompactProgram,
     index: usize,
@@ -54,9 +53,17 @@ pub(super) fn change_instruction(
     cancel: &CancellationToken,
 ) -> Vec<u8> {
     let mut draft = original.program().clone();
-    let revised = encode(op.opcode, operands).unwrap();
-    draft.functions[index].words[op.start_pc..op.next_pc].copy_from_slice(revised.as_words());
-    project_evidence(&mut draft, cancel).unwrap();
+    rewrite(&mut draft.functions[index], cancel, |item| {
+        vec![(
+            item.opcode,
+            if item.start_pc == op.start_pc {
+                operands
+            } else {
+                item.operands
+            },
+        )]
+    })
+    .unwrap();
     let candidate = VerifiedCompactProgram::new(draft, cancel).unwrap();
     CompactArtifact::from_verified(candidate, cancel)
         .unwrap()

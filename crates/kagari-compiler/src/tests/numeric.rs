@@ -8,8 +8,8 @@ use kagari_bytecode::{
         numeric::{NumericBinaryOp, NumericOp},
     },
 };
-use kagari_exec::exec_types::{PublicItem, proofs::ProofCatalog};
 use kagari_exec::ids::FunctionRef;
+use kagari_exec::slots::protocol_adapter_valid;
 use kagari_mir::instruction::Instruction;
 use kagari_types::{
     integer::IntegerOp,
@@ -127,7 +127,7 @@ fn generic_associated_family_is_normalized_in_both_concrete_mir_bodies() {
 }
 
 #[test]
-fn fixed_slot_arithmetic_preserves_source_width_and_checks_callable_evidence() {
+fn fixed_slot_arithmetic_preserves_source_width_and_checks_the_selected_adapter() {
     for (protocol, operator, operation) in [
         (Protocol::Neg, "-", IntegerOp::Sub),
         (Protocol::Add, "+", IntegerOp::Add),
@@ -192,38 +192,20 @@ fn fixed_slot_arithmetic_preserves_source_width_and_checks_callable_evidence() {
                 ))
         );
         let required = adapter.semantic.protocol_adapter.as_ref().unwrap();
-        let contract = program
-            .modules()
-            .iter()
-            .filter(|module| module.identity == protocol.module())
-            .flat_map(|module| &module.abi.public_items)
-            .find_map(|item| match item {
-                PublicItem::Trait(contract) if contract.name == protocol.name() => Some(contract),
-                _ => None,
-            })
-            .unwrap();
-        let proof = ProofCatalog::new(
-            vec![],
-            [],
-            [(required.interface.declaration.clone(), contract)],
-            [],
-            &Default::default(),
-        )
-        .unwrap();
-        let expected = adapter_contract(required).unwrap().1;
-        assert_eq!(
-            proof
-                .implicit_callable_signature(required, &[], &Default::default())
-                .unwrap(),
-            Some(expected.clone()),
-        );
+        let valid = |application: &_| {
+            protocol_adapter_valid(
+                Some(application),
+                &adapter.semantic.params,
+                adapter.semantic.result.as_ref(),
+                Some(&adapter.instance),
+            )
+        };
+        assert!(valid(required));
         let mut inferred_output = required.clone();
         inferred_output.interface.associated_types.clear();
         assert_eq!(
-            proof
-                .implicit_callable_signature(&inferred_output, &[], &Default::default())
-                .unwrap(),
-            Some(expected),
+            adapter_contract(&inferred_output),
+            adapter_contract(required)
         );
         for mutation in 0..8 {
             let mut forged = required.clone();
@@ -270,8 +252,8 @@ fn fixed_slot_arithmetic_preserves_source_width_and_checks_callable_evidence() {
                         .unwrap();
                 }
                 7 => {
-                    // Keep the signature shape consistent: only the existing
-                    // primitive proof can reject this nonnumeric receiver.
+                    // A shape-compatible boolean signature cannot match the
+                    // selected i8 implementation and its actual parameter types.
                     forged.receiver = Ty::builtin(BuiltinType::Bool);
                     forged.interface.arguments.fill(forged.receiver.clone());
                     for output in forged.interface.associated_types.values_mut() {
@@ -282,10 +264,7 @@ fn fixed_slot_arithmetic_preserves_source_width_and_checks_callable_evidence() {
                 _ => unreachable!(),
             }
             assert!(
-                proof
-                    .implicit_callable_signature(&forged, &[], &Default::default())
-                    .unwrap()
-                    .is_none(),
+                !valid(&forged),
                 "{protocol:?}: forged requirement {mutation}",
             );
         }

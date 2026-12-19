@@ -1,9 +1,11 @@
-//! Source-independent public paths and the separate root entry capability.
+//! Public paths in checked MIR and the separate root entry capability.
 
 pub mod path;
 mod references;
 pub mod type_validation;
-pub mod wire;
+
+#[cfg(test)]
+mod tests;
 
 use crate::{
     declarations::{NativeDeclaration, callable::CallableImplementation},
@@ -33,13 +35,15 @@ use std::collections::{BTreeMap, HashSet};
 
 pub const MAX_EXPORT_RECORDS: usize = 65_536;
 
-/// Public module aliases, type exports and script free-function declarations.
+/// Public module aliases, type exports, constants, statics and script functions.
 /// Generic function leaves grant declaration lookup, not executable instance authority.
 /// Types and modules share a namespace; functions occupy an independent namespace.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExportNamespace {
     pub modules: BTreeMap<String, ModuleIdentity>,
     pub functions: BTreeMap<String, DefinitionId>,
+    /// Constants and statics share the value namespace with functions.
+    pub data: BTreeMap<String, DefinitionId>,
     pub types: BTreeMap<String, TypeExport>,
 }
 
@@ -60,11 +64,11 @@ pub enum TypeExport {
     OpenAlias { arity: u32 },
 }
 
-/// Editable export facts, owned and verified together with an executable Program.
+/// Checked source export facts used by MIR and closed during Compact emission.
 ///
 /// For `pub use internal::calculate as damage`, the root's `damage` leaf contains
 /// `calculate`'s canonical declaration ID. Module aliases retain graph edges, including
-/// cycles. `entry` is a separate zero-argument root `main`, possibly private.
+/// cycles. `entry` is a separate zero-argument root script, possibly private.
 /// These facts grant no authority until the enclosing executable verifier checks them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProgramExports {
@@ -85,9 +89,9 @@ impl ProgramExports {
         }
     }
 
-    /// Check graph bounds, reachability and structural function/type leaf validity.
-    /// The function callback must prove concrete public script bodies or checked public
-    /// generic declarations, and the separate zero-argument executable entry.
+    /// Check graph bounds, reachability and structural leaf validity.
+    /// The value callback must check public data, script bodies or checked generic
+    /// declarations, and the separate zero-argument executable entry.
     /// The type callback must prove retained public declaration,
     /// application/bound and executable layout authority, not merely ID membership.
     /// It receives every structurally valid type leaf, including rejection-only aliases.
@@ -98,7 +102,7 @@ impl ProgramExports {
         &self,
         root: &ModuleIdentity,
         cancel: &CancellationToken,
-        mut executable: impl FnMut(&DefinitionId, bool) -> bool,
+        mut value: impl FnMut(&DefinitionId, bool) -> bool,
         mut type_export: impl FnMut(&TypeExport) -> bool,
     ) -> Result<(), DefinitionReferenceError> {
         self.check_shape(cancel)?;
@@ -118,7 +122,20 @@ impl ProgramExports {
             for id in namespace.functions.values() {
                 check_cancel(cancel)?;
                 free_function(id)?;
-                if !executable(id, false) {
+                if !value(id, false) {
+                    return Err(invalid);
+                }
+            }
+            for id in namespace.data.values() {
+                check_cancel(cancel)?;
+                if id.depth() != 1
+                    || id.occurrence() != Some(0)
+                    || !matches!(
+                        id.kind(),
+                        Some(DefinitionKind::Const | DefinitionKind::Static)
+                    )
+                    || !value(id, false)
+                {
                     return Err(invalid);
                 }
             }
@@ -162,7 +179,7 @@ impl ProgramExports {
         }
         if let Some(entry) = &self.entry {
             let path = free_function(entry)?;
-            if path.module() != root || path.name() != Some("main") || !executable(entry, true) {
+            if path.module() != root || !value(entry, true) {
                 return Err(invalid);
             }
         }
@@ -183,6 +200,7 @@ impl ProgramExports {
             count = count
                 .checked_add(namespace.modules.len())
                 .and_then(|count| count.checked_add(namespace.functions.len()))
+                .and_then(|count| count.checked_add(namespace.data.len()))
                 .and_then(|count| count.checked_add(namespace.types.len()))
                 .filter(|count| *count <= MAX_EXPORT_RECORDS)
                 .ok_or(DefinitionReferenceError::LimitExceeded)?;
@@ -193,8 +211,13 @@ impl ProgramExports {
                     .modules
                     .keys()
                     .chain(namespace.functions.keys())
+                    .chain(namespace.data.keys())
                     .chain(namespace.types.keys())
                     .any(|name| !valid_name(name))
+                || namespace
+                    .data
+                    .keys()
+                    .any(|name| namespace.functions.contains_key(name))
                 || namespace
                     .types
                     .keys()
@@ -294,7 +317,7 @@ fn free_function(id: &DefinitionId) -> Result<&DefinitionId, DefinitionReference
 }
 
 /// Check the semantic contract of the separate root entry's script body.
-/// The graph validator checks its canonical root `main` identity; the executable
+/// The graph validator checks its canonical root script identity; the executable
 /// owner checks its physical parameter count. Native declarations never grant this entry.
 pub fn entry_function_matches(
     id: &DefinitionId,

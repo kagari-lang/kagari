@@ -19,7 +19,8 @@ impl CatalogView<'_> {
     /// Collect implementation owners for one checked application in this scope.
     /// The caller visits nested values separately. A structural argument (e.g.
     /// an array) may need a proof with no named reference in the applied type.
-    /// Linked admission independently discharges all obligations.
+    /// This walk collects dependencies of already checked code. Late retained
+    /// applications must pass source validation before entering the layout queue.
     ///
     /// # Errors
     /// Returns cancellation or exhaustion of a bounded proof or substitution.

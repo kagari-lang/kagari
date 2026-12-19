@@ -47,7 +47,6 @@ impl InstancePlanner<'_> {
             .map_err(|_| invalid())?
             .ok_or_else(invalid)?;
         self.record_interface(&implementation, &arguments, span)?;
-        self.require_parent_interfaces(&receiver, interface, &assumptions, span)?;
         self.record_layout_root(&receiver, &Default::default(), span)?;
         Ok(Some(NativeResultAdapter {
             receiver: self.encode_type(&receiver),

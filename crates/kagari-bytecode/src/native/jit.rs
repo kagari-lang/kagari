@@ -15,6 +15,7 @@ use super::{
     scalar::{ProjectionError, constant},
     ssa::definitions::Definitions,
 };
+use crate::program::contract::BodyRole;
 use crate::{
     program::{CompactFunction, SwitchTable, TypedConstant},
     verify::{
@@ -31,10 +32,9 @@ use crate::{
         numeric::{RightOperand, scalar_operation},
     },
 };
-use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::representation::{SlotBank, ValueType, builtin_representation},
-    exec_types::GeneratedEntry,
     ids::FunctionRef,
     jit::{
         BodyLayouts, CallArgs, CallSite, CallTarget, Constructor, ConstructorKind, EnumOp,
@@ -67,7 +67,7 @@ pub fn project_image(
     let mut targets = Targets::default();
     for (id, f) in functions.iter().enumerate() {
         check(cancel)?;
-        if !f.is_async && program.closure_entry(FunctionRef::new(id)).is_some() {
+        if f.role != BodyRole::Resume && program.closure_entry(FunctionRef::new(id)).is_some() {
             let signature = (f.signature.params.as_slice(), &f.signature.result);
             let group = targets.closures.entry(signature).or_default();
             if group.len() <= DISPATCH_LIMIT {
@@ -108,7 +108,7 @@ pub fn project(
     check(cancel)?;
     let invalid = || ProjectionError::Function(id);
     let function = program.function(id).ok_or_else(invalid)?;
-    if function.is_async {
+    if function.role == BodyRole::Resume {
         return Ok(None);
     }
     let flow = program.flow(id);
@@ -903,16 +903,10 @@ fn project_numeric(instruction: DecodedInstruction) -> Option<JitInstruction> {
     })
 }
 
-// Stable across publication, including when a new application first
-// takes the address of an existing method. The verifier requires an
-// authored impl method or an intrinsic bridge at each script ordinal.
+// An ordinary target can become a dispatch target without changing its
+// executable signature. Its first materialized parameter fixes the receiver bank.
 fn scalar_receiver(function: &CompactFunction) -> bool {
-    let id = &function.identity;
-    let method = match id.generated.as_deref() {
-        None => id.declaration.kind() == Some(DefinitionKind::Method),
-        Some(entry) => matches!(entry, GeneratedEntry::BridgeWrapper(_)),
-    };
-    method
+    function.role == BodyRole::Ordinary
         && function
             .signature
             .params

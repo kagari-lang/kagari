@@ -31,9 +31,6 @@ impl NormalizeDefinitions for ModuleContract {
             private_types: self.private_types.normalize_definitions(mapper)?,
             named_declarations: self.named_declarations.normalize_definitions(mapper)?,
             function_origins: self.function_origins.normalize_definitions(mapper)?,
-            trait_references: map_sequence(&self.trait_references, |value| {
-                (value).normalize_definitions(mapper)
-            })?,
             trait_contracts: map_sequence(&self.trait_contracts, |value| {
                 (value).normalize_definitions(mapper)
             })?,
@@ -58,9 +55,6 @@ impl DefinitionReferences for ModuleContract {
         self.named_declarations
             .visit_definition_ids(visit, cancel)?;
         self.function_origins.visit_definition_ids(visit, cancel)?;
-        for value0 in &self.trait_references {
-            (value0).visit_definition_ids(visit, cancel)?;
-        }
         for value0 in &self.trait_contracts {
             (value0).visit_definition_ids(visit, cancel)?;
         }
@@ -128,9 +122,6 @@ impl NormalizeDefinitions for InterfaceTable {
         mapper.check()?;
         Ok(InterfaceTable {
             method_origins: self.method_origins.normalize_definitions(mapper)?,
-            associated_type_families: map_sequence(&self.associated_type_families, |value| {
-                (value).normalize_definitions(mapper)
-            })?,
             associated_consts: map_sequence(&self.associated_consts, |value| {
                 (value).normalize_definitions(mapper)
             })?,
@@ -155,9 +146,6 @@ impl DefinitionReferences for InterfaceTable {
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
         self.method_origins.visit_definition_ids(visit, cancel)?;
-        for value0 in &self.associated_type_families {
-            (value0).visit_definition_ids(visit, cancel)?;
-        }
         for value0 in &self.associated_consts {
             (value0).visit_definition_ids(visit, cancel)?;
         }

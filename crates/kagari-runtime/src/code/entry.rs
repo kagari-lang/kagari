@@ -3,6 +3,7 @@
 use std::{collections::BTreeMap, slice};
 
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_bytecode::evidence::Target;
 use kagari_exec::{
     declarations::collection::CollectionDemand, exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
@@ -54,8 +55,11 @@ impl StagedProgram {
         let declaration = self
             .reload
             .facts
-            .exports()
-            .function(&self.reload.root, path)?;
+            .exports
+            .function(&self.reload.root, path, &[])
+            .ok()?
+            .declaration
+            .clone();
         self.bind_named(&ConcreteFunctionIdentity {
             declaration,
             arguments: Vec::new(),
@@ -127,19 +131,29 @@ impl EntryLink<'_> {
         demand: &CollectionDemand,
         cancel: &CancellationToken,
     ) -> Result<CollectionCodec, &'static str> {
-        let contract = self
-            .facts
-            .module_contract(demand.provider())
-            .ok_or(CollectionDemand::CONSTRUCTOR)?;
-        let [constructor, exporter] = demand.resolve(&contract.public_items, cancel)?;
+        let target = |name, has_receiver| {
+            let export = self.facts.exports.member(&demand.collection, name, &[])?;
+            let Target::Script(key) = &export.target else {
+                return None;
+            };
+            (export.has_receiver == has_receiver && key.module() == demand.provider())
+                .then_some(key)
+        };
+        if cancel.check().is_err() {
+            return Err(CollectionDemand::CONSTRUCTOR);
+        }
+        let constructor =
+            target(CollectionDemand::CONSTRUCTOR, false).ok_or(CollectionDemand::CONSTRUCTOR)?;
+        let exporter =
+            target(CollectionDemand::EXPORTER, true).ok_or(CollectionDemand::EXPORTER)?;
         let collection = &demand.collection;
         let entries = &demand.entries;
         Ok(CollectionCodec {
             from_entries: self
-                .operation(&constructor, entries, collection)
+                .operation(constructor, entries, collection)
                 .ok_or(CollectionDemand::CONSTRUCTOR)?,
             to_entries: self
-                .operation(&exporter, collection, entries)
+                .operation(exporter, collection, entries)
                 .ok_or(CollectionDemand::EXPORTER)?,
             collection: collection.clone(),
             entries: entries.clone(),

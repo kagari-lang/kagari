@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::evidence::Demands;
 use kagari_bytecode::{
     artifact::CompactArtifact, program::CompactProgram, verify::VerifiedCompactProgram,
 };
@@ -11,10 +12,7 @@ use kagari_compiler::{
     source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_core_source::include_foundation;
-use kagari_exec::{
-    declarations::executable::ExecutableModule, exec_types::named::NamedDeclaration,
-    updates::DemandEnvelope,
-};
+use kagari_exec::declarations::executable::ExecutableModule;
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 
@@ -31,7 +29,7 @@ pub(crate) fn compile_fixture_with_demands(
     file: SourceFile,
     provider: Option<&ExecutableModule>,
     extra_core: &[&str],
-    retained: Option<(&DemandEnvelope, &[NamedDeclaration])>,
+    retained: Option<&Demands>,
     cancel: &CancellationToken,
 ) -> CompactProgram {
     let file = Arc::new(file);

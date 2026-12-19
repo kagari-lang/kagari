@@ -121,10 +121,17 @@ fn associated_outputs_expand_nested_projections_but_preserve_unrelated_owners() 
     let item = associated(&outer, "Item");
     let interface = NominalTy {
         declaration: outer,
-        arguments: vec![],
+        arguments: vec![Ty::builtin(BuiltinType::U8)],
         associated_types: BTreeMap::new(),
     };
     let projected = projection(&interface, &item);
+    let other_input = projection(
+        &NominalTy {
+            arguments: vec![Ty::builtin(BuiltinType::Bool)],
+            ..interface.clone()
+        },
+        &item,
+    );
     let other = NominalTy {
         declaration: owner("Other"),
         arguments: vec![],
@@ -153,7 +160,12 @@ fn associated_outputs_expand_nested_projections_but_preserve_unrelated_owners() 
             position: 0,
         })),
     });
-    let input = Ty::tuple(vec![projected, unrelated.clone(), other_receiver.clone()]);
+    let input = Ty::tuple(vec![
+        projected,
+        unrelated.clone(),
+        other_receiver.clone(),
+        other_input.clone(),
+    ]);
     assert_eq!(
         resolve_associated_outputs(
             &input,
@@ -165,7 +177,8 @@ fn associated_outputs_expand_nested_projections_but_preserve_unrelated_owners() 
         Ty::tuple(vec![
             Ty::builtin(BuiltinType::I32),
             unrelated,
-            other_receiver
+            other_receiver,
+            other_input
         ])
     );
 }

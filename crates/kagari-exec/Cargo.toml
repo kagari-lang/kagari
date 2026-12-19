@@ -10,6 +10,7 @@ cancellation = []
 jit-entry-counts = []
 
 [dependencies]
+blake3 = "1"
 kagari-types.workspace = true
 bincode.workspace = true
 kagari-base.workspace = true

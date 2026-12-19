@@ -17,6 +17,7 @@ use kagari_mir::{
     passes::OptLevel,
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
+use std::assert_matches;
 
 #[test]
 fn release_reuses_local_homes_without_losing_snapshots_or_reversing_edge_values() {
@@ -178,8 +179,11 @@ fn release_reuses_local_homes_without_losing_snapshots_or_reversing_edge_values(
     let mut mistyped = wire::decode(&bytes, &cancel).unwrap();
     mistyped.functions[id.index()].scalars[snapshot] =
         SlotType::Value(Ty::builtin(BuiltinType::Bool));
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(mistyped, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("move source and destination exact type")
+        VerifyError::InvalidProduct {
+            reason: "move source and destination exact type",
+            ..
+        }
     );
 }

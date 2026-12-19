@@ -24,10 +24,6 @@ use kagari_compiler::{
     },
 };
 use kagari_core_source::include_foundation;
-use kagari_exec::{
-    exec_types::{ClosureKind, GeneratedEntry},
-    ids::FunctionRef,
-};
 use kagari_mir::passes::OptLevel;
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
@@ -48,7 +44,7 @@ use crate::{
     },
 };
 
-use super::{function, link_core_fixture};
+use super::{function, link_core_fixture, resume_of};
 
 const ASYNC: &str = include_str!("../../../tests/fixtures/compact-kernel-async.kgr");
 const CONTROL: &str = include_str!("../../../tests/fixtures/compact-kernel-async-control.kgr");
@@ -96,6 +92,11 @@ fn generated_futures_keep_both_capture_banks_and_share_cells_across_parking() {
     let cancel = CancellationToken::default();
     for level in [OptLevel::None, OptLevel::Release] {
         let product = compile("compact-kernel-async.kgr", ASYNC, level, &cancel);
+        let expected = product
+            .function(resume_of(&product, "generated_future"))
+            .unwrap()
+            .identity
+            .clone();
         let (image, [make_box, read_box, create]) = link(
             product,
             ["make_box", "read_box", "generated_future"],
@@ -121,11 +122,7 @@ fn generated_futures_keep_both_capture_banks_and_share_cells_across_parking() {
         unsafe { vm.heap.collect(&[]) }.unwrap();
 
         let task = vm.start_task(&future).unwrap();
-        assert!(
-            matches!(task.admission_origin().callable.generated.as_deref(),
-            Some(GeneratedEntry::Closure { kind: ClosureKind::AsyncBlock, owner, .. })
-            if owner.declaration.name() == Some("generated_future"))
-        );
+        assert_eq!(task.admission_origin().callable.as_ref(), &expected);
         drop(future);
         assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
         assert!(task.outcome().is_none());
@@ -232,18 +229,8 @@ fn async_resume_keeps_script_refs_across_await_and_partial_mutation() {
     let cancel = CancellationToken::default();
     for level in [OptLevel::None, OptLevel::Release] {
         let product = compile("compact-kernel-async-refs.kgr", REFS, level, &cancel);
-        let (_, factory) = function(&product, "assemble");
-        let (resume, _) = product
-            .program()
-            .functions
-            .iter()
-            .enumerate()
-            .find(|(_, body)| {
-                matches!(body.identity.generated.as_deref(),
-                Some(GeneratedEntry::AsyncResume { factory: owner }) if owner.as_ref() == &factory)
-            })
-            .unwrap();
-        let code = product.instructions(FunctionRef::new(resume)).unwrap();
+        let resume = resume_of(&product, "assemble");
+        let code = product.instructions(resume).unwrap();
         let fused = level == OptLevel::Release;
         for opcode in [
             Opcode::Await,
@@ -326,16 +313,7 @@ fn async_resume_keeps_script_refs_across_await_and_partial_mutation() {
 fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
     let cancel = CancellationToken::default();
     let product = compile_parking(OptLevel::Release, &cancel);
-    let (_, factory) = function(&product, "wide_caller");
-    let resume = product
-        .program()
-        .functions
-        .iter()
-        .position(|body| {
-            matches!(body.identity.generated.as_deref(),
-            Some(GeneratedEntry::AsyncResume { factory: owner }) if owner.as_ref() == &factory)
-        })
-        .unwrap();
+    let resume = resume_of(&product, "wide_caller").index();
     let entry = BodyIndex::new(u32::try_from(resume).unwrap());
     let image = link_core_fixture(product, &cancel);
     let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
@@ -742,6 +720,11 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
         .find(|document| document.uri.ends_with(RELOAD_URI))
         .unwrap()
         .fingerprint;
+    let expected_resume = product
+        .function(resume_of(&product, "delayed"))
+        .unwrap()
+        .identity
+        .clone();
     let (initial, [delayed, helper]) = link(product, ["delayed", "helper"], &cancel);
     let old_lease = Arc::downgrade(&initial.image.code);
     let old_view = Arc::downgrade(&initial.image);
@@ -906,11 +889,7 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
     );
     let creation = cold_task.admission_origin();
     assert_eq!((creation.image_id, creation.epoch), (old_id, first_epoch));
-    let Some(GeneratedEntry::AsyncResume { factory }) = creation.callable.generated.as_deref()
-    else {
-        panic!("admission diagnostics identify the selected resume body");
-    };
-    assert_eq!(factory.declaration.name(), Some("delayed"));
+    assert_eq!(creation.callable.as_ref(), &expected_resume);
     let outcome = cold_task.outcome().expect("detached terminal outcome");
     let Err(error) = outcome.as_ref() else {
         panic!("only v3's helper result overflows in the v1 checked body")

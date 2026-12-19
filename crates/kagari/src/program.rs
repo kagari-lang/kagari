@@ -115,8 +115,15 @@ pub trait Executable: sealed::Sealed {
         args: &[Ty],
     ) -> Result<TypedFunc<A, R>>;
 
-    /// Inspect a public declaration, including generic declarations.
+    /// Inspect a public function with no type arguments.
     fn function_metadata(&self, path: &str) -> RustResult<FunctionMetadata, PublicPathError>;
+
+    /// Inspect a function exported for this exact set of type arguments.
+    fn function_metadata_with_types(
+        &self,
+        path: &str,
+        args: &[Ty],
+    ) -> RustResult<FunctionMetadata, PublicPathError>;
 
     /// Inspect a linked public type.
     fn public_type(&self, path: &str, args: &[Ty]) -> RustResult<TypeMetadata, TypeMetadataError>;
@@ -207,6 +214,14 @@ macro_rules! executable {
                 path: &str,
             ) -> RustResult<FunctionMetadata, PublicPathError> {
                 self.inner.function_metadata(path)
+            }
+
+            fn function_metadata_with_types(
+                &self,
+                path: &str,
+                args: &[Ty],
+            ) -> RustResult<FunctionMetadata, PublicPathError> {
+                self.inner.function_metadata_with_types(path, args)
             }
 
             fn public_type(

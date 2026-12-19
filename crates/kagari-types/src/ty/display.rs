@@ -58,7 +58,6 @@ impl Ty {
                     // Keep the known structure readable without spelling a
                     // recovery hole as a nested type, e.g. Vec<<error>>.
                     TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => output.push('_'),
-                    TyKind::Host(id) => output.push_str(name(id)),
                     TyKind::Builtin(ty) => output.push_str(
                         standard_surface::builtin_type_spec(*ty)
                             .map_or("<builtin>", |spec| spec.name),
@@ -76,7 +75,8 @@ impl Ty {
                         pending.push(Part::Text("["));
                     }
 
-                    TyKind::NativeObject(nominal)
+                    TyKind::Host(nominal)
+                    | TyKind::NativeObject(nominal)
                     | TyKind::Struct(nominal)
                     | TyKind::Enum(nominal)
                     | TyKind::Trait(nominal) => {

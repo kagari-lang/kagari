@@ -9,36 +9,21 @@ use std::{
 
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity, definition::DefinitionId,
-        references::DefinitionReferenceError,
-    },
+    identity::{DefinitionKind, ModuleIdentity, references::DefinitionReferenceError},
 };
 use kagari_bytecode::{
-    program::CompactProgram,
-    program::ModuleRef,
+    evidence::Import,
+    program::{
+        CompactProgram, CompactTarget, ModuleRef,
+        contract::{ExportTarget, Native},
+    },
     word::{DecodedInstruction, MAX_INDEX24, Operands},
 };
 use kagari_exec::{
-    abi::representation::SlotBank,
-    declarations::{
-        NativeDeclaration, callable::CallableImplementation, schema::future_shape_valid,
-    },
-    exec_types::{
-        ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, named::NamedContract,
-    },
-    ids::FunctionRef,
-    layout::storage::PackedEnums,
-    native_import::{
-        NativeImport,
-        callables::{NativeCallableApplication, NativeCallableOrigin},
-        foundation::FoundationNative,
-    },
-    updates::NativeWitness,
+    abi::representation::SlotBank, exec_types::ConcreteFunctionIdentity,
+    layout::storage::PackedEnums, native_import::foundation::FoundationNative,
 };
-use kagari_types::{
-    language::binding::future_declaration, range::RangeKind, scalar::BuiltinType, ty::TyKind,
-};
+use kagari_types::{range::RangeKind, scalar::BuiltinType, ty::TyKind, visibility::Visibility};
 
 use crate::{
     native::{
@@ -52,35 +37,30 @@ use crate::{
 };
 
 use super::{
-    BodyIndex, ClosureTarget, LinkError, NativeMemberEntry, ProgramImage, SlotPlan,
+    ClosureTarget, LinkError, NativeMemberEntry, ProgramImage, SlotPlan,
     aggregate::AggregateContracts,
     interfaces::{InterfaceLink, InterfaceTarget},
     poll,
-    reload::{Projection, ReloadPlan},
 };
 
 #[derive(Debug, Default)]
 pub(super) struct NativeSlots {
-    by_witness: HashMap<NativeWitness, u32>,
+    by_import: HashMap<Import, (u32, Visibility)>,
     retained_members: HashSet<u32>,
     len: usize,
 }
 
 impl NativeSlots {
-    pub(super) fn witnesses(&self) -> impl Iterator<Item = &NativeWitness> {
-        self.by_witness.keys()
-    }
-
     pub(in crate::code) fn retained_member(
         &self,
         importer: &ModuleIdentity,
         instance: &ConcreteFunctionIdentity,
     ) -> Option<u32> {
-        let mut matches = self.by_witness.iter().filter_map(|(witness, &slot)| {
-            (witness.importer == *importer && witness.import.instance == *instance).then_some(slot)
-        });
-        let slot = matches.next()?;
-        (matches.next().is_none() && self.retained_members.contains(&slot)).then_some(slot)
+        let (slot, _) = self.by_import.get(&Import {
+            importer: importer.clone(),
+            instance: instance.clone(),
+        })?;
+        self.retained_members.contains(slot).then_some(*slot)
     }
 }
 
@@ -88,7 +68,6 @@ impl NativeSlots {
 pub(super) enum NativeAdmission {
     Ordinary(u32),
     RangeBound(RangeKind),
-    Unavailable(NativeLinkFault),
 }
 
 #[derive(Debug)]
@@ -146,9 +125,7 @@ impl<'a> NativeProviders<'a> {
 }
 
 impl AdmittedNatives {
-    /// A verified module may carry metadata-only applications. Only linked
-    /// ones contribute coverage, and every executable site must resolve before
-    /// a body is relocated (whether reachable or not).
+    /// Only direct method sites also expose a retained member handle.
     pub(super) fn require_calls(
         &mut self,
         program: &CompactProgram,
@@ -167,12 +144,6 @@ impl AdmittedNatives {
                     .instance
                     .declaration;
                 match self.imports[owner][import as usize] {
-                    NativeAdmission::Unavailable(source) => {
-                        return Err(LinkError::NativeImport {
-                            declaration: id.clone(),
-                            source,
-                        });
-                    }
                     NativeAdmission::Ordinary(slot)
                         if id.kind() == Some(DefinitionKind::Method) =>
                     {
@@ -191,7 +162,6 @@ impl AdmittedNatives {
         program: &CompactProgram,
         providers: NativeProviders<'_>,
         previous: Option<&NativeSlots>,
-        plan: &ReloadPlan,
         targets: &NativeTargets<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
@@ -199,10 +169,38 @@ impl AdmittedNatives {
         let mut pending = Vec::new();
         for (_, import) in imports(program) {
             poll(cancel)?;
-            pending.push(targets.prepare(bindings, &storage, import, cancel)?);
+            let call = targets.prepare(bindings, &storage, import, cancel);
+            poll(cancel)?;
+            pending.push(call.map_err(|source| LinkError::NativeImport {
+                declaration: import.instance.declaration.clone(),
+                source,
+            })?);
         }
-        reject_unavailable(&mut pending, cancel)?;
-        Self::relocate(program, pending, storage, previous, plan, cancel)
+        // M1 validated each target and its argument suffix. B2 also needs
+        // the selected provider's interpretation of that same signature.
+        for module in &program.modules {
+            for export in &module.exports {
+                poll(cancel)?;
+                let ExportTarget::Member {
+                    arguments,
+                    has_receiver,
+                    target: CompactTarget::Native(row),
+                    ..
+                } = &export.target
+                else {
+                    continue;
+                };
+                let import = &program.modules[row.owner.index()].native_imports[row.index as usize];
+                let id = &import.instance.declaration;
+                if !bindings.is_some_and(|b| b.permits_member(id, arguments.len(), *has_receiver)) {
+                    return Err(LinkError::NativeImport {
+                        declaration: id.clone(),
+                        source: NativeLinkFault::Mismatch,
+                    });
+                }
+            }
+        }
+        Self::relocate(program, pending, storage, previous, cancel)
     }
 
     fn relocate(
@@ -210,29 +208,15 @@ impl AdmittedNatives {
         pending: Vec<PendingImport>,
         storage: ManagedStorage,
         previous: Option<&NativeSlots>,
-        plan: &ReloadPlan,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        let mut inherited = HashMap::new();
         let mut slots = NativeSlots::default();
         if let Some(previous) = previous {
             slots.len = previous.len;
             slots
                 .retained_members
                 .clone_from(&previous.retained_members);
-            for (witness, &slot) in &previous.by_witness {
-                poll(cancel)?;
-                if inherited
-                    .insert(normalize(witness, &plan.previous, cancel)?, slot)
-                    .is_some()
-                {
-                    return Err(DefinitionReferenceError::InvalidContract.into());
-                }
-            }
         }
-        // A rejected import neither allocates a new slot nor contributes a
-        // witness. Retained-demand admission rejects reachable inherited holes.
-        let mut seen = HashSet::new();
         let mut admissions = Vec::with_capacity(pending.len());
         for ((importer, import), entry) in imports(program).zip(&pending) {
             poll(cancel)?;
@@ -242,9 +226,21 @@ impl AdmittedNatives {
                     continue;
                 }
                 PendingImport::Ordinary(_) => {
-                    let witness = NativeWitness::new(importer, import.clone());
-                    let key = normalize(&witness, &plan.candidate, cancel)?;
-                    let slot = if let Some(&slot) = inherited.get(&key) {
+                    let key = Import {
+                        importer: importer.clone(),
+                        instance: import.instance.clone(),
+                    };
+                    // The installation is immutable for the whole lineage.
+                    // It fixes each binding's ABI, loan, callbacks and adapter.
+                    let slot = if let Some(&(slot, access)) =
+                        previous.and_then(|old| old.by_import.get(&key))
+                    {
+                        if access != import.access {
+                            return Err(LinkError::NativeImport {
+                                declaration: key.instance.declaration,
+                                source: NativeLinkFault::Mismatch,
+                            });
+                        }
                         slot
                     } else {
                         if slots.len > MAX_INDEX24 as usize {
@@ -254,10 +250,9 @@ impl AdmittedNatives {
                         slots.len += 1;
                         slot
                     };
-                    if !seen.insert(key) {
+                    if slots.by_import.insert(key, (slot, import.access)).is_some() {
                         return Err(DefinitionReferenceError::InvalidContract.into());
                     }
-                    slots.by_witness.insert(witness, slot);
                     slot
                 }
             };
@@ -295,7 +290,7 @@ impl AdmittedNatives {
     }
 }
 
-fn imports(program: &CompactProgram) -> impl Iterator<Item = (&ModuleIdentity, &NativeImport)> {
+fn imports(program: &CompactProgram) -> impl Iterator<Item = (&ModuleIdentity, &Native)> {
     program.modules.iter().flat_map(|module| {
         module
             .native_imports
@@ -304,32 +299,13 @@ fn imports(program: &CompactProgram) -> impl Iterator<Item = (&ModuleIdentity, &
     })
 }
 
-type OwnerImports<'a> = HashMap<&'a ConcreteFunctionIdentity, (usize, &'a NativeImport)>;
-
-fn owner_imports<'a>(
-    records: impl Iterator<Item = (&'a ModuleIdentity, &'a NativeImport)>,
-    cancel: &CancellationToken,
-) -> Result<OwnerImports<'a>, LinkError> {
-    let mut owned = HashMap::new();
-    for (index, (owner, import)) in records.enumerate() {
-        poll(cancel)?;
-        if import.instance.module() == owner
-            && owned.insert(&import.instance, (index, import)).is_some()
-        {
-            return Err(DefinitionReferenceError::InvalidContract.into());
-        }
-    }
-    Ok(owned)
-}
-
 pub(super) struct NativeTargets<'a> {
+    program: &'a CompactProgram,
     functions: &'a SlotPlan,
     aggregates: &'a AggregateContracts,
     packed_enums: &'a PackedEnums,
-    declarations: HashMap<&'a DefinitionId, &'a NativeDeclaration>,
-    exact: HashMap<&'a ConcreteFunctionIdentity, BodyIndex>,
-    tables: HashMap<&'a InterfaceTableApplication, u32>,
-    native: OwnerImports<'a>,
+    tables: Vec<Vec<u32>>,
+    bases: Vec<usize>,
     task_storage: bool,
 }
 
@@ -342,92 +318,32 @@ impl<'a> NativeTargets<'a> {
         packed_enums: &'a PackedEnums,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        let mut sources = HashMap::new();
-        let mut authored = HashMap::new();
-        let mut tables = HashMap::new();
+        let mut tables = Vec::new();
+        let mut bases = Vec::new();
+        let mut base = 0;
         let mut task_storage = false;
-        let mut future_storage = false;
-        let future = future_declaration();
         for module in &program.modules {
             poll(cancel)?;
+            bases.push(base);
+            base += module.native_imports.len();
             if module.identity == *TASK_MODULE {
                 task_storage = valid_task_storage(module);
-            } else if &module.identity == future.module() {
-                for item in &module.contract.public_items {
-                    poll(cancel)?;
-                    if matches!(item, PublicItem::Type(ty) if future_shape_valid(&future, ty)) {
-                        future_storage = true;
-                        break;
-                    }
-                }
             }
-            for record in &module.contract.named_declarations {
+            let mut local = Vec::new();
+            for index in 0..module.vtables.len() {
                 poll(cancel)?;
-                if let NamedContract::Function(function) = &record.contract
-                    && matches!(function.implementation, CallableImplementation::Native(_))
-                {
-                    sources.insert(&record.declaration, &record.declaration);
-                }
+                local.push(interfaces.table(&module.identity, index as u32));
             }
-            // Verified default origins connect an exact placement to its
-            // authored declaration. The installation still authenticates that
-            // declaration; a placement or binding ID alone grants no authority.
-            for item in &module.contract.public_items {
-                poll(cancel)?;
-                if let PublicItem::InterfaceTable(table) = item {
-                    for origin in &table.method_origins {
-                        poll(cancel)?;
-                        if sources
-                            .insert(&origin.placement, &origin.authored)
-                            .is_some()
-                        {
-                            return Err(DefinitionReferenceError::InvalidContract.into());
-                        }
-                    }
-                }
-            }
-            for native in &module.contract.native_declarations {
-                poll(cancel)?;
-                if native.declaration.module() == &module.identity
-                    && authored.insert(&native.declaration, native).is_some()
-                {
-                    return Err(DefinitionReferenceError::InvalidContract.into());
-                }
-            }
-            for (index, table) in module.vtables.iter().enumerate() {
-                poll(cancel)?;
-                tables.insert(
-                    &table.application,
-                    interfaces.table(&module.identity, index as u32),
-                );
-            }
-        }
-        let mut declarations = HashMap::new();
-        for (placement, source) in sources {
-            poll(cancel)?;
-            if let Some(&declaration) = authored.get(source) {
-                declarations.insert(placement, declaration);
-            }
-        }
-        let mut exact = HashMap::new();
-        for (index, body) in program.functions.iter().enumerate() {
-            poll(cancel)?;
-            if body.identity.generated.is_some() {
-                exact.insert(
-                    &body.identity,
-                    BodyIndex::from_wire(FunctionRef::new(index)),
-                );
-            }
+            tables.push(local);
         }
         Ok(Self {
+            program,
             functions,
             aggregates,
             packed_enums,
-            declarations,
-            exact,
             tables,
-            native: owner_imports(imports(program), cancel)?,
-            task_storage: task_storage && future_storage,
+            bases,
+            task_storage,
         })
     }
 
@@ -435,26 +351,24 @@ impl<'a> NativeTargets<'a> {
         &self,
         bindings: Option<&NativeBindings>,
         storage: &ManagedStorage,
-        import: &NativeImport,
+        import: &Native,
         cancel: &CancellationToken,
-    ) -> Result<PendingImport, LinkError> {
+    ) -> Result<PendingImport, NativeLinkFault> {
         if let Some(FoundationNative::RangeBound(kind)) =
             FoundationNative::for_id(&import.instance.declaration)
         {
             return Ok(PendingImport::Fixed(NativeAdmission::RangeBound(kind)));
         }
-        // Bare provider metadata supplies no route. The checked declaration
-        // describes the call; only the matching installation supplies a carrier.
-        let Some(&authored) = self.declarations.get(&import.instance.declaration) else {
-            return Ok(PendingImport::unavailable(NativeLinkFault::Unsupported));
-        };
-        let (invoker, encoding) =
-            match NativeBindings::link(bindings, import, authored, storage, self.packed_enums) {
-                Ok(linked) => linked,
-                Err(error) => return Ok(PendingImport::unavailable(error)),
-            };
+        let (invoker, encoding) = NativeBindings::link(
+            bindings,
+            self.program,
+            import,
+            storage,
+            self.packed_enums,
+            cancel,
+        )?;
         if matches!(invoker, NativeInvoker::Task(_)) && !self.task_storage {
-            return Ok(PendingImport::unavailable(NativeLinkFault::Mismatch));
+            return Err(NativeLinkFault::Mismatch);
         }
         if !matches!(invoker, NativeInvoker::HostHandles(_))
             && import
@@ -464,25 +378,24 @@ impl<'a> NativeTargets<'a> {
                 .chain(iter::once(&import.signature.result))
                 .any(|ty| matches!(ty.kind(), TyKind::Host(_)))
         {
-            return Ok(PendingImport::unavailable(NativeLinkFault::Mismatch));
+            return Err(NativeLinkFault::Mismatch);
         }
-        let result = match self.prepare_result(import, encoding) {
-            Ok(result) => result,
-            Err(error) => return Ok(PendingImport::unavailable(error)),
-        };
+        let result = self.prepare_result(import, encoding)?;
         if matches!(invoker, NativeInvoker::Scalar(_))
             && !matches!(result, PreparedNativeResult::Scalar)
         {
-            return Ok(PendingImport::unavailable(NativeLinkFault::Mismatch));
+            return Err(NativeLinkFault::Mismatch);
         }
-        let mut selected = Vec::with_capacity(import.callables.len());
-        for callback in &import.callables {
-            poll(cancel)?;
-            match self.callback(callback) {
-                Ok(target) => selected.push(target),
-                Err(error) => return Ok(PendingImport::unavailable(error)),
-            }
-        }
+        let selected = import
+            .callbacks
+            .iter()
+            .map(|&callback| match callback {
+                CompactTarget::Function(id) => PendingCallback::Script(self.functions.target(id)),
+                CompactTarget::Native(row) => {
+                    PendingCallback::Native(self.bases[row.owner.index()] + row.index as usize)
+                }
+            })
+            .collect();
         let payload_tags = if matches!(invoker, NativeInvoker::Plain(_) | NativeInvoker::Bound(_)) {
             storage.payload_tags(&import.signature.params)
         } else {
@@ -498,7 +411,7 @@ impl<'a> NativeTargets<'a> {
 
     fn prepare_result(
         &self,
-        import: &NativeImport,
+        import: &Native,
         encoding: ResultEncoding,
     ) -> Result<PreparedNativeResult, NativeLinkFault> {
         let result = &import.signature.result;
@@ -509,13 +422,12 @@ impl<'a> NativeTargets<'a> {
                 Err(NativeLinkFault::Mismatch)
             };
         }
-        let (provider_result, vtable) = if let Some(adapter) = &import.result_adapter {
-            let table = self
-                .tables
-                .get(&adapter.implementation)
-                .copied()
-                .ok_or(NativeLinkFault::Missing)?;
-            (&adapter.receiver, Some(table))
+        let (provider_result, vtable) = if let Some(row) = import.result_adapter {
+            let (_, table) = self.program.dispatch(row).ok_or(NativeLinkFault::Missing)?;
+            (
+                &table.receiver,
+                Some(self.tables[row.owner.index()][row.index as usize]),
+            )
         } else {
             (result, None)
         };
@@ -568,49 +480,6 @@ impl<'a> NativeTargets<'a> {
             Ok(PreparedNativeResult::Scalar)
         }
     }
-
-    fn callback(
-        &self,
-        callback: &NativeCallableApplication,
-    ) -> Result<PendingCallback, NativeLinkFault> {
-        match &callback.implementation {
-            CallableImplementation::Script => {
-                let target = match callback.origin {
-                    NativeCallableOrigin::Implementation => self
-                        .functions
-                        .by_identity
-                        .get(&callback.instance)
-                        .copied()
-                        .map(ClosureTarget::Named),
-                    NativeCallableOrigin::ProtocolAdapter => self
-                        .exact
-                        .get(&callback.instance)
-                        .copied()
-                        .map(ClosureTarget::Exact),
-                };
-                target
-                    .map(PendingCallback::Script)
-                    .ok_or(NativeLinkFault::Missing)
-            }
-            CallableImplementation::Native(binding) => {
-                if callback.origin != NativeCallableOrigin::Implementation
-                    || FoundationNative::for_id(&callback.instance.declaration).is_some()
-                    || FoundationNative::for_id(binding).is_some()
-                {
-                    return Err(NativeLinkFault::Unsupported);
-                }
-                let &(index, target) = self
-                    .native
-                    .get(&callback.instance)
-                    .ok_or(NativeLinkFault::Missing)?;
-                if target.binding != *binding || target.signature != callback.signature {
-                    return Err(NativeLinkFault::Mismatch);
-                }
-                Ok(PendingCallback::Native(index))
-            }
-            CallableImplementation::Required => Err(NativeLinkFault::Unsupported),
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -630,7 +499,7 @@ struct PendingCall {
 impl PendingCall {
     fn relocate(
         self,
-        import: &NativeImport,
+        import: &Native,
         admissions: &[NativeAdmission],
         cancel: &CancellationToken,
     ) -> Result<PreparedNativeCall, LinkError> {
@@ -676,101 +545,27 @@ enum PendingImport {
     Fixed(NativeAdmission),
 }
 
-impl PendingImport {
-    fn unavailable(error: NativeLinkFault) -> Self {
-        Self::Fixed(NativeAdmission::Unavailable(error))
-    }
-}
-
-fn reject_unavailable(
-    pending: &mut [PendingImport],
-    cancel: &CancellationToken,
-) -> Result<(), LinkError> {
-    let mut dependents = vec![Vec::new(); pending.len()];
-    let mut rejected = Vec::new();
-    for (index, entry) in pending.iter().enumerate() {
-        poll(cancel)?;
-        match entry {
-            PendingImport::Fixed(NativeAdmission::Unavailable(source)) => {
-                rejected.push((index, *source))
-            }
-            PendingImport::Fixed(_) => {}
-            PendingImport::Ordinary(call) => {
-                for &callback in &call.selected {
-                    poll(cancel)?;
-                    if let PendingCallback::Native(target) = callback {
-                        dependents[target].push(index);
-                    }
-                }
-            }
-        }
-    }
-    // Walk reverse edges from direct failures. Healthy cycles need no special
-    // ordering, and every newly rejected adapter is queued only once.
-    while let Some((target, source)) = rejected.pop() {
-        for &caller in &dependents[target] {
-            poll(cancel)?;
-            if matches!(pending[caller], PendingImport::Ordinary(_)) {
-                pending[caller] = PendingImport::unavailable(source);
-                rejected.push((caller, source));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn normalize(
-    witness: &NativeWitness,
-    projection: &Projection,
-    cancel: &CancellationToken,
-) -> Result<NativeWitness, LinkError> {
-    // An importer is a module identity, not an authored declaration occurrence.
-    Ok(NativeWitness::new(
-        &witness.importer,
-        projection.normalize(&witness.import, cancel)?,
-    ))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        InterfaceTarget, NativeAdmission, NativeTargets, PendingCall, PendingCallback,
-        PendingImport, owner_imports, reject_unavailable,
-    };
+    use super::{InterfaceTarget, NativeAdmission, PendingCall, PendingCallback, PendingImport};
     use crate::{
-        code::{SlotPlan, aggregate::AggregateContracts},
-        native::binding::{
-            NativeFault, NativeInvoker, NativeLinkFault, NativeOutput, PreparedNativeResult,
-        },
+        native::binding::{NativeFault, NativeInvoker, NativeOutput, PreparedNativeResult},
         vm::native::NativeCtx,
     };
-    use kagari_base::identity::DefinitionKind;
     use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-    use kagari_exec::{
-        declarations::callable::CallableImplementation,
-        effects::EffectSet,
-        exec_types::ConcreteFunctionIdentity,
-        native_import::{
-            NativeImport, binding_id,
-            callables::{NativeCallableApplication, NativeCallableOrigin},
-        },
-    };
-    use kagari_types::{
-        callable::Signature,
-        language::{Protocol, operation::NativeCallableRequirement},
-        scalar::BuiltinType,
-        ty::{NominalTy, Ty},
-    };
+    use kagari_bytecode::program::contract::Native;
+    use kagari_exec::{exec_types::ConcreteFunctionIdentity, native_import::binding_id};
+    use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
-    fn import(owner: &ModuleIdentity) -> NativeImport {
+    fn import(owner: &ModuleIdentity) -> Native {
         let declaration = binding_id(owner, "target").unwrap();
-        NativeImport {
+        Native {
             instance: ConcreteFunctionIdentity {
                 declaration: declaration.clone(),
                 arguments: vec![],
                 generated: None,
             },
-            binding: declaration,
+            access: Visibility::Public,
             signature: Signature {
                 params: vec![
                     Ty::builtin(BuiltinType::String),
@@ -781,8 +576,7 @@ mod tests {
             },
             receiver_access: None,
             result_adapter: None,
-            requirements: vec![],
-            callables: vec![],
+            callbacks: vec![],
         }
     }
 
@@ -806,8 +600,7 @@ mod tests {
     #[test]
     fn selected_native_healthy_cycle_relocates_to_stable_slots() {
         let cancel = CancellationToken::default();
-        let mut calls = [pending(&[1, 0]), pending(&[0])];
-        reject_unavailable(&mut calls, &cancel).unwrap();
+        let calls = [pending(&[1, 0]), pending(&[0])];
         let [PendingImport::Ordinary(first), PendingImport::Ordinary(_)] = calls else {
             panic!("installed cycles must be admitted");
         };
@@ -825,92 +618,5 @@ mod tests {
         ));
         assert_eq!(call.argument_counts, [2, 1]);
         assert_eq!(call.signature, import.signature);
-    }
-
-    #[test]
-    fn selected_native_failure_excludes_the_transitive_callers_of_a_cycle() {
-        let cancel = CancellationToken::default();
-        let mut calls = [
-            pending(&[1]),
-            pending(&[2, 3]),
-            pending(&[1]),
-            PendingImport::unavailable(NativeLinkFault::Mismatch),
-            pending(&[4]),
-        ];
-        reject_unavailable(&mut calls, &cancel).unwrap();
-        assert!(calls[..4].iter().all(|entry| matches!(
-            entry,
-            PendingImport::Fixed(NativeAdmission::Unavailable(NativeLinkFault::Mismatch))
-        )));
-        assert!(matches!(calls[4], PendingImport::Ordinary(_)));
-    }
-
-    #[test]
-    fn selected_native_target_uses_only_the_exact_owner_import() {
-        let cancel = CancellationToken::default();
-        let owner = ModuleIdentity::root("provider");
-        let importer = ModuleIdentity::root("consumer");
-        let target = import(&owner);
-        let interface = Protocol::Hash.definition();
-        let member = interface.child(DefinitionKind::Method, "hash", 0).unwrap();
-        let mut selected = NativeCallableApplication {
-            origin: NativeCallableOrigin::Implementation,
-            requirement: NativeCallableRequirement {
-                receiver: target.signature.params[0].clone(),
-                interface: NominalTy {
-                    declaration: interface,
-                    arguments: vec![],
-                    associated_types: Default::default(),
-                },
-                member,
-                arguments: vec![],
-            },
-            instance: target.instance.clone(),
-            implementation: CallableImplementation::Native(target.binding.clone()),
-            signature: target.signature.clone(),
-            effects: EffectSet::native_call(),
-        };
-        let functions = SlotPlan {
-            inherited: 0,
-            by_identity: Default::default(),
-            wire_to_stable: vec![],
-            stable_to_body: vec![],
-        };
-        let aggregates = AggregateContracts::default();
-        let mut targets = NativeTargets {
-            packed_enums: &Default::default(),
-            functions: &functions,
-            aggregates: &aggregates,
-            declarations: Default::default(),
-            exact: Default::default(),
-            tables: Default::default(),
-            native: owner_imports([(&importer, &target)].into_iter(), &cancel).unwrap(),
-            task_storage: false,
-        };
-        assert!(matches!(
-            targets.callback(&selected),
-            Err(NativeLinkFault::Missing)
-        ));
-        targets.native = owner_imports(
-            [(&importer, &target), (&owner, &target)].into_iter(),
-            &cancel,
-        )
-        .unwrap();
-        assert!(matches!(
-            targets.callback(&selected),
-            Ok(PendingCallback::Native(1))
-        ));
-        selected.implementation =
-            CallableImplementation::Native(binding_id(&owner, "different").unwrap());
-        assert!(matches!(
-            targets.callback(&selected),
-            Err(NativeLinkFault::Mismatch)
-        ));
-        selected.implementation = CallableImplementation::Native(target.binding.clone());
-        selected.signature.result = Ty::builtin(BuiltinType::U32);
-        assert!(matches!(
-            targets.callback(&selected),
-            Err(NativeLinkFault::Mismatch)
-        ));
     }
 }

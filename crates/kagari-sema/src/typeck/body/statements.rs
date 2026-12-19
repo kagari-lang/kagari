@@ -7,7 +7,6 @@ use crate::{
         BodyTypeEnv, applications,
         body::{BodyChecker, ClosureReturn, LoopResult},
         completion, interfaces,
-        ty::{TypeContext, display_type, resolve_type_in},
     },
     types::TyExt,
 };
@@ -55,52 +54,7 @@ impl<'a> BodyChecker<'a> {
                 initializer,
                 else_block,
             } => {
-                let annotation = ty.map(|ty| {
-                    self.prepare_annotation_holes(ty);
-                    let context = TypeContext {
-                        declarations: self.declarations,
-                        generics: &env.generics,
-                        self_type: None,
-                        implementation: None,
-                    };
-                    let resolved = resolve_type_in(
-                        &self.lowered.module,
-                        ty,
-                        context,
-                        self.type_table,
-                        self.cancel,
-                    );
-                    if resolved.contains_projection() {
-                        applications::validate(
-                            applications::ApplicationContext {
-                                declarations: Some(self.declarations),
-                                catalog: self.aggregates,
-                                receiver: None,
-                            },
-                            &resolved,
-                            &env.generic_bounds,
-                            self.lowered.module.type_ref_span(ty),
-                            self.diagnostics,
-                            self.cancel,
-                        );
-                    }
-                    let resolved = self.normalize_in_scope(
-                        &resolved,
-                        env,
-                        self.lowered.module.type_ref_span(ty),
-                    );
-                    if resolved.is_unresolved() {
-                        self.diagnostics.push(context.unknown_type(
-                            &self.lowered.module,
-                            ty,
-                            DiagnosticKind::UnknownTypeAnnotation {
-                                type_name: display_type(&self.lowered.module, ty),
-                            },
-                            self.cancel,
-                        ));
-                    }
-                    resolved
-                });
+                let annotation = ty.map(|ty| self.annotation(ty));
                 let initializer_ty =
                     self.infer_expr_with_coercion(*initializer, env, annotation.as_ref());
                 let local_ty = self
@@ -109,26 +63,28 @@ impl<'a> BodyChecker<'a> {
                 let local_ty = self
                     .diverging_pattern_context(*pattern, &local_ty)
                     .unwrap_or(local_ty);
-                interfaces::validate_type(
-                    &local_ty,
-                    self.declarations,
-                    self.aggregates,
-                    self.lowered.module.stmt_span(stmt_id),
-                    self.diagnostics,
-                    self.cancel,
-                );
-                applications::validate(
-                    applications::ApplicationContext {
-                        declarations: Some(self.declarations),
-                        catalog: self.aggregates,
-                        receiver: None,
-                    },
-                    &local_ty,
-                    &env.generic_bounds,
-                    self.lowered.module.stmt_span(stmt_id),
-                    self.diagnostics,
-                    self.cancel,
-                );
+                if ty.is_none() {
+                    interfaces::validate_type(
+                        &local_ty,
+                        self.declarations,
+                        self.aggregates,
+                        self.lowered.module.stmt_span(stmt_id),
+                        self.diagnostics,
+                        self.cancel,
+                    );
+                    applications::validate_in_scope(
+                        applications::ApplicationContext {
+                            declarations: Some(self.declarations),
+                            catalog: self.aggregates,
+                            receiver: None,
+                        },
+                        &local_ty,
+                        &self.scope,
+                        self.lowered.module.stmt_span(stmt_id),
+                        self.diagnostics,
+                        self.cancel,
+                    );
+                }
                 let Ok(completes) = completion::expr_can_complete(
                     &self.lowered.module,
                     self.names,
@@ -138,7 +94,7 @@ impl<'a> BodyChecker<'a> {
                 ) else {
                     return;
                 };
-                if completes && local_ty.conflicts_with(&initializer_ty) {
+                if completes && self.conflicts(&local_ty, &initializer_ty) {
                     let mut diagnostic =
                         Diagnostic::error(DiagnosticKind::AssignmentTypeMismatch {
                             expected: self.declarations.display_type(&local_ty),
@@ -218,12 +174,11 @@ impl<'a> BodyChecker<'a> {
                         *value,
                         Some(expected.clone()),
                         Some(value_ty.clone()),
-                        env,
                     );
                 }
                 match target_ty {
                     Some(expected)
-                        if completes && !shifting && expected.conflicts_with(&value_ty) =>
+                        if completes && !shifting && self.conflicts(&expected, &value_ty) =>
                     {
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::AssignmentTypeMismatch {
@@ -267,7 +222,7 @@ impl<'a> BodyChecker<'a> {
                     || self.lowered.module.stmt_span(stmt_id),
                     |value| self.value_span(value),
                 );
-                let mismatch = found.conflicts_with(&self.expected_return);
+                let mismatch = self.conflicts(&found, &self.expected_return);
                 if mismatch {
                     let mut diagnostic = Diagnostic::error(DiagnosticKind::ReturnTypeMismatch {
                         function_name: self.function_name.to_string(),
@@ -328,7 +283,7 @@ impl<'a> BodyChecker<'a> {
                 body,
             } => {
                 let iterable_ty = self.infer_expr_type(*iterable, env);
-                let Some(element_ty) = self.infer_iteration(*iterable, &iterable_ty, env) else {
+                let Some(element_ty) = self.infer_iteration(*iterable, &iterable_ty) else {
                     if !iterable_ty.is_unresolved() {
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::InvalidForIterable {
@@ -436,7 +391,7 @@ impl<'a> BodyChecker<'a> {
             }
             Some(LoopResult::Expression(value)) => {
                 if let Some(expected) = value.expected.as_ref().or(value.found.as_ref())
-                    && ty.conflicts_with(expected)
+                    && self.conflicts(&ty, expected)
                 {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::BreakValueTypeMismatch {

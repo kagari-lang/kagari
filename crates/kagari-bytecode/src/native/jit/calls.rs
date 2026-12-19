@@ -1,6 +1,9 @@
 //! Retain the verified wire call and its physical argument window.
 use super::{Projection, scalar_receiver};
-use crate::{program::CompactTarget, verify::VerifiedCompactProgram, word::Operands};
+use crate::{
+    program::CompactTarget, program::contract::BodyRole, verify::VerifiedCompactProgram,
+    word::Operands,
+};
 use kagari_exec::{
     abi::representation::SlotBank,
     ids::FunctionRef,
@@ -53,7 +56,7 @@ impl Projection<'_> {
             return None;
         };
         let child = self.program.function(target)?;
-        (!child.is_async
+        (child.role == BodyRole::Ordinary
             && scalar_receiver(child)
                 == (SlotBank::for_value(&supplier.abi.receiver) == SlotBank::Scalar))
             .then_some(target)
@@ -94,7 +97,7 @@ pub(super) fn direct_call(
     };
     let id = FunctionRef::new(target as usize);
     let callee = program.function(id)?;
-    if callee.is_async {
+    if callee.role == BodyRole::Resume {
         return None;
     }
     // A semantic signature can also identify a closure with a different

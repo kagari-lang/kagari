@@ -78,16 +78,6 @@ impl AbiDeclarations<'_> {
                     };
                     inventory.add(declaration.clone())?;
                     inventory.methods(declaration, &record.methods)?;
-                    for family in &record.associated_type_families {
-                        inventory.child(
-                            declaration,
-                            DefinitionKind::AssociatedType,
-                            family
-                                .declaration
-                                .name()
-                                .ok_or(DefinitionReferenceError::InvalidContract)?,
-                        )?;
-                    }
                     for constant in &record.associated_consts {
                         inventory.child(declaration, DefinitionKind::Const, &constant.name)?;
                     }

@@ -1,4 +1,4 @@
-use std::collections::{List};
+use std::collections::{List, ListExt};
 
 struct Item {
     val key: i32
@@ -8,5 +8,5 @@ fn main() -> bool {
     val values = Vec::from([Item { key: 2 }, Item { key: 1 }]);
     val list: List<Item> = values;
     val sorted = list.sorted_by_key(|item| item.key);
-    sorted[0].key == 1 && list.reversed()[0].key == 1 && values[0].key == 2
+    sorted[0].key == 1 && list[list.len() - 1u64].key == 1 && values[0].key == 2
 }

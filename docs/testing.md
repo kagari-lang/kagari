@@ -261,48 +261,127 @@ and assert each intended match count; a missing replacement must not silently tu
 reload into the original program. Always read fixture contents as authored: formatting
 is a reviewed repository edit, not normalization in a runtime loader or test driver.
 
-### Directory-discovered syntax examples
+### Executable language inventory
 
-`syntax_examples::source_examples` discovers `examples/syntax/*.kgr` at test
-compilation through `rstest`. Ordinary files in that directory are admitted to the
-same contract: standard installation, default GC settings, `i32` result `42`, and
-source plus encoded-artifact interpreter routes. Adding an ordinary example needs
-no Rust registration row. This is not permission to execute arbitrary repository
-`.kgr` files under that contract.
+The SDK [contract inventory](../crates/kagari/tests/fixtures/language/contracts.txt)
+classifies every `.kgr` under `crates/kagari/tests/fixtures/language`
+and `examples/syntax`. Each row gives a contract and the path relative to
+`tests/fixtures` or `examples`. Run
+`uv run python scripts/check_language_coverage.py` to check for
+unclassified, removed, duplicate or unknown entries. The SDK build script
+watches both directories when present. Standalone builds do not need the
+workspace example tree.
 
-Five existing files remain explicitly excluded, not silently skipped on failure:
+CI runs `uv run python scripts/check_language_coverage.py --execute`.
+It invokes the existing SDK and formatter tests, including cancellation,
+and accepts their evidence only on successful exit. Each classified path
+must occur once after its owner's assertions. Each routed input must also
+report both stripped VM and JIT results. Line-ending contracts report
+`#lf` and `#crlf` separately from the bytes actually supplied to the compiler.
+Paired modules share their program's result. An unexpected interpreted
+route, a duplicate or a filtered-out owner fails the check.
 
-| File | Different contract / existing owner |
-| --- | --- |
-| `async.kgr` | Cold async declarations without a synchronous `main`; async execution has its own owners. |
-| `byte-literals.kgr` | Returns `1`, not `42`; formatter tests retain literal-byte and layout checks. |
-| `char-literals.kgr` | Returns unit, not `i32`; character semantics and formatter tests have their own assertions. |
-| `grammar-witnesses.kgr` | Parser/formatter grammar witness with unresolved external declarations, not a standalone executable. |
-| `try-protocols.kgr` | Returns `42`, but the Try owner requires forced GC, encoded-only transport, reload retirement and heap cleanup; `try_protocols::ordinary_execution` selects this canonical input directly. |
+[Scalar families](../crates/kagari/tests/compact_composition/language.rs)
+share source preparation and provider installation within the family. They
+check the original product in the VM and independently decode stripped bytes
+for each configured engine. The expected results are `42` at the recorded
+width or `true`. A JIT run must enter compiled code. The two `format` inputs
+also return `42` and can run entirely in the interpreter on a JIT engine.
+An entry count proves at least one native entry. The separate `calls` owner
+checks selected targets and typed evidence at individual call sites.
 
-The four separately selected root examples and two extracted programs stay explicit
-in `additional_source_examples`: the repository root example directory has mixed
-host/async/error contracts, and the grouped-glob case intentionally uses only the
-artifact interpreter route. Do not relocate/copy public examples merely to make a
-glob work, infer policy from source text, or gradually replace every case row with
-an exclusion. New different-contract examples need an explicit owner and reviewed
-admission decision; homogeneous test-only fixture directories should instead group
-by contract.
+Keep specialized assertions at their owners. [Evaluation](../crates/kagari/tests/compact_composition/evaluation.rs)
+checks provider ABI, ordered effects and cancellation. [Packages](../crates/kagari/tests/compact_composition/packages.rs)
+checks dependency selection and the primitive override diagnostic.
+[Entry values](../crates/kagari/tests/compact_composition/entry_values.rs)
+checks cold tasks, nonstandard results, collection callbacks, faults and
+recovery under heap pressure. Other owners retain their exact byte, effect
+and [reverse conversion](../crates/kagari/tests/artifact_features/reverse_conversions.rs)
+contracts. The unresolved `grammar-witnesses.kgr` belongs to the
+[formatter](../crates/kagari-format/src/tests.rs). Never infer a contract
+from a file name, comment, parsed signature or successful compilation alone.
 
-The discovered test receives a physical path, reads its UTF-8 text without
-normalization and retains the logical name `examples/syntax/<filename>` for source
-origins. Missing files fail with the physical path. Existing scripts are not
-rewritten and result-release/root cleanup remains in the shared execution runner.
+[Proof properties](../crates/kagari-sema/src/typeck/trait_solver/tests/properties.rs)
+exercise small acyclic graphs of associated types. The oracle uses concrete
+types computed from the graph. The test exchanges outputs between two
+binders and checks repeated normalization, proofs and budget exhaustion.
+Replay a failure with `KAGARI_PROOF_SEED=<decimal> cargo test -p kagari-sema --lib -- dependent_equations_preserve_binders_order_and_cost`.
+The failure includes a smaller graph obtained by dropping or simplifying
+steps. The fixed seed keeps the default CI sample reproducible.
 
-The SDK build script watches the external syntax and language-fixture directories
-when the source feature and each directory are present, including source-only
-builds. File additions/removals therefore rerun macro discovery; do not rely on
-`include_str!` content tracking to notice new files.
-The missing-directory guard keeps standalone consumers from requiring the workspace
-example tree. This hook adds no source-analysis or framework production dependency.
+For a new type relation, exercise one valid derivation and one unsatisfied
+obligation whose outer result would otherwise look valid. Include the
+written application before normalization. If portable evidence changes,
+mutate the corresponding decoded contract at its admission owner. A
+source rejection alone cannot exercise that boundary. For a new call
+route, assert target selection separately from a successful result.
 
 The separate [script testing proposal](script-testing-design.md) does not provide
 an implemented `kg test` runner and is not a prerequisite for these patterns.
+
+### Generated Compact checks
+
+Run the [driver](../scripts/check_compact.py) from the repository root with
+Git, Cargo and uv installed. The existing
+[producer test](../crates/kagari/tests/compact_composition/generated.rs)
+owns both workloads. CI also runs the fixed sample under the producer filter.
+
+```sh
+uv run python scripts/check_compact.py quick
+uv run python scripts/check_compact.py soak --name v6
+uv run python scripts/check_compact.py soak --name v6 --batches 2
+uv run python scripts/check_compact.py quick --seed 42 --count 1
+```
+
+Quick runs seeds 0 through 7. Each group of four consecutive seeds covers
+three scalar programs and one reload history. Each has at most 16 generated
+steps. The runner uses the test profile with default features off and
+`source,stdlib,jit-entry-counts`. It copies the executable once per launch
+and starts a fresh process for each batch. Successful batches require both
+a successful process exit and one matching completion record.
+
+On the second machine, use a stable checkout of the same revision. For
+uncommitted work, include the changed and new files. Soak starts at 8 and
+runs 64 seeds per batch until interrupted or a batch fails. Use `--seed`
+to choose a different initial seed, `--count` for 1 to 256 seeds per batch
+and `--batches` for a finite number of additional batches. Stop with Ctrl-C
+and repeat the command to resume. Only one writer can use a name. The
+atomic checkpoint `target/compact-checks/<name>/state.json` covers
+`[start, next)`. An unfinished batch repeats. Use a new name if the Git
+revision, working changes, toolchain, platform or executable changes.
+
+- The [word tests](../crates/kagari-bytecode/src/word/tests.rs) independently
+  compare every possible tag with the [ISA](spec/bytecode/instructions.md)
+  for assignment, name and extension width. Existing golden vectors and
+  malformed cases exercise operand encodings and rejection separately.
+- The [scalar model](../crates/kagari/tests/compact_composition/generated/scalar.rs)
+  writes branch and arithmetic words directly. It computes results in i64
+  and checks signed i32 wrapping or the first checked overflow and its
+  word PC. The VM and JIT execute both a package and a relocated application.
+  Inserting a copy in the true arm changes the false branch displacement
+  and moves subsequent fault locations.
+- The [reload model](../crates/kagari/tests/compact_composition/generated/history.rs)
+  varies captures, cold Futures, mutations, rejected updates without a reload
+  contract and publication across three versions. Each retained body keeps
+  its marker and calls the current helper. The native entry witness covers
+  each scalar entry and the synchronous version probe. Individual async
+  operations can still run in the interpreter.
+
+On failure, inspect `target/compact-checks/failure-*/`. The driver saves the
+original recipe, available images, run log, executable and build identity
+before attempting reduction. Keep this directory private. Its `changes.zip`
+contains the tracked Git patch and untracked project inputs under crates,
+scripts, docs and examples. For a reproducible assertion, the driver tries
+one deletion pass with the same executable, assertion location and route.
+A smaller candidate goes to `reduced.json`. Confirm the same cause and
+promote distinct failures to focused owner regressions.
+
+Run the replay command recorded in `build.json` on the current checkout.
+For example, set `failure` to the directory printed by the runner, then use
+`uv run python scripts/check_compact.py replay "$failure/input.json"`.
+The recipe supplies the actual steps, even if seed generation changes.
+A passing sample gives no exhaustive guarantee. Continue independent work
+during long runs and keep all required acceptance checks.
 
 ## Native ecosystem and product boundaries
 
@@ -387,7 +466,7 @@ sessions and captured mutable host state remain case-local.
 Select by package, library and qualified test filter, for example:
 
 ```text
-cargo test -p kagari --lib -- runtime::tests::language::syntax_examples::source_examples::path_01__UP__UP_examples_syntax_array_operations_kgr
+cargo test -p kagari --features stdlib --test compact_composition -- language::scalar_contracts::case_01_array_operations
 cargo test -p kagari-stdlib --test allocation_contracts -- native_allocations::
 ```
 
@@ -506,27 +585,19 @@ For a single source case, prepare only the routes the contract requires:
    do not prepare an unused direct product.
 3. Run the chosen source, artifact and artifact/JIT routes in separate runtimes.
 4. Assert the result while it remains rooted in that runtime.
-5. Release the scalar result and assert that the execution left no active roots.
+5. For lifecycle checks, release results and verify cleanup or actor reuse.
 
 Native compilation products retain exact executable-version evidence; runtime
 installation and entry admission must still match the selected executable. An
 obsolete product must not become a back door to an old ordinary call, even when
 JIT is disabled. Use an independent installation when testing actual execution
-of the original code alongside an updated installation. The general
-language-contract runner additionally preserves actual-native requirements,
-ordered host effects, mutations, traps, cancellation and reload assertions.
-Do not reuse a runtime, heap, host registry, cancellation token or mutable callback
-capture between independent cases. Sharing prepared registration does not clone
-Rust state captured by a callback.
-
-Not every existing SDK test's first lane is the checked-source route. Arrays,
-iteration, numeric operations, operator traits, Result/Option and interpolation
-also test **unencoded compiled artifacts** before their decoded artifact lanes.
-Keep this distinction when choosing a runner. Some owners require more than the
-standard scalar runner: Result/Option observes actual collection on every lane;
-String/Try retire materialized constants before checking final heap cleanup; native
-enums use a fresh installed source-unaware consumer and repeat on its loaded heap.
-These are separate contracts, not setup differences to discard for uniformity.
+of the original code alongside an updated installation. The scalar families check the result on the
+original verified product, then the result and execution route on each
+independently decoded artifact. A fresh actor isolates execution state.
+Heap pressure, cleanup after traps, cancellation, retained calls and host
+effects have separate assertions at their respective owners. A scalar
+result alone cannot establish that a collection occurred or roots were
+retired. Keep mutable callback captures local to each independent case.
 
 ## Expose cases to the harness
 
@@ -542,15 +613,9 @@ sequences such as trap-then-recovery or publish-then-resume-a-retained-body rema
 one scenario. Run its routes sequentially; let Rust's test harness schedule
 scenarios without a nested pool or a separate executable per scenario.
 
-The language-contract cases are grouped by types/dispatch and evaluation, with
-one shared runner. Ordinary scalar SDK routes in `default_methods`,
-`standard_traits`, `instantiation`, `associated_types`, `conversion_traits`,
-`collection_interfaces` and `collection_access` use this one source-owned helper.
-Ordinary `syntax_examples` use two interpreter routes; the grouped-glob case
-explicitly selects only the artifact interpreter route. Keep each caller's runtime
-configuration, including collection thresholds; the helper does not choose policy
-for a semantic owner. Specialized host, mutation, trap and root-lifetime assertions
-remain with their existing runner.
+The [language inventory](#executable-language-inventory) groups scalar cases
+by family. Keep host, mutation, trap and root-lifetime assertions with their
+own configuration, including heap limits.
 
 ## Put invariant preparation outside scenario loops
 
@@ -583,7 +648,7 @@ cargo test -p kagari --lib --no-run
 Then select the intended cases, rather than running the whole library harness:
 
 ```text
-cargo test -p kagari --lib -- runtime::tests::language::syntax_examples:: runtime::tests::language::default_methods::
+cargo test -p kagari --features stdlib,jit --test compact_composition -- language::scalar_contracts::case_23_syntax language::scalar_contracts::case_08_default_methods
 ```
 
 These filters are a workload example, not a required local validation set. Report

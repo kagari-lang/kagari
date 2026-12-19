@@ -1,118 +1,7 @@
-use super::{Budget, VerifyError, charge, product::Product, require, structure::control::Starts};
-use crate::{
-    program::{CompactFunction, Origin, PcOrigin},
-    word::DecodedInstruction,
-};
-use kagari_base::identity::ModuleIdentity;
-use kagari_exec::{
-    abi::representation::SlotBank,
-    source::{AuthoredDeclaration, manifest::SourceManifest},
-};
-use std::{collections::BTreeMap, iter::Peekable, mem::size_of, slice::Iter};
-
-pub(super) struct Origins<'a> {
-    entries: Peekable<Iter<'a, PcOrigin>>,
-    manifest: Option<&'a SourceManifest>,
-    anchor: Option<&'a AuthoredDeclaration>,
-    module: &'a ModuleIdentity,
-}
-
-impl<'a> Origins<'a> {
-    pub(super) fn new(product: &Product<'a>, function: &'a CompactFunction) -> Self {
-        let declaration = product.graph().authored_source(&function.identity);
-        Self {
-            entries: function.debug.origins.iter().peekable(),
-            manifest: product.program().source_manifest.as_ref(),
-            anchor: declaration.and_then(|declaration| product.anchor(declaration)),
-            module: declaration.map_or_else(|| function.identity.module(), |id| id.module()),
-        }
-    }
-
-    pub(super) fn instruction(
-        &mut self,
-        decoded: &DecodedInstruction,
-        required: bool,
-        budget: &mut Budget<'_>,
-    ) -> Result<(), VerifyError> {
-        self.at(
-            decoded.start_pc,
-            required,
-            "missing required instruction origin",
-            budget,
-        )?;
-        if let Some(pc) = decoded.for_loop_back_edge_origin_pc() {
-            self.at(
-                pc,
-                true,
-                "missing required ForLoop back-edge origin",
-                budget,
-            )?;
-        }
-        Ok(())
-    }
-
-    fn at(
-        &mut self,
-        pc: usize,
-        required: bool,
-        missing: &'static str,
-        budget: &mut Budget<'_>,
-    ) -> Result<(), VerifyError> {
-        match self.entries.peek() {
-            Some(entry) if (entry.pc as usize) < pc => Err(VerifyError::InvalidProduct(
-                "origin PC is not an increasing instruction start or ForLoop extension",
-            )),
-            Some(entry) if (entry.pc as usize) == pc => {
-                let entry = self.entries.next().unwrap();
-                self.origin(&entry.origin, required, budget)
-            }
-            _ => require(!required, missing),
-        }
-    }
-
-    fn origin(
-        &self,
-        origin: &Origin,
-        required: bool,
-        budget: &mut Budget<'_>,
-    ) -> Result<(), VerifyError> {
-        let Origin::Source { file, span } = origin else {
-            return require(
-                !required || self.anchor.is_none(),
-                "synthetic origin for authored instruction",
-            );
-        };
-        let document = self
-            .manifest
-            .and_then(|manifest| manifest.documents.get(*file as usize))
-            .ok_or(VerifyError::InvalidProduct("origin file index"))?;
-        require(
-            span.start <= span.end && u64::from(span.end) <= document.byte_length,
-            "origin span outside its document",
-        )?;
-        if let Some(anchor) = self.anchor {
-            require(
-                *file == anchor.document
-                    && span.start as usize >= anchor.range.start
-                    && span.end as usize <= anchor.range.end,
-                "origin outside authored body anchor",
-            )
-        } else {
-            budget.work(document.modules.len())?;
-            require(
-                document.modules.contains(self.module),
-                "origin file outside body module",
-            )
-        }
-    }
-
-    pub(super) fn finish(self) -> Result<(), VerifyError> {
-        require(
-            self.entries.len() == 0,
-            "origin PC is not an increasing instruction start or ForLoop extension",
-        )
-    }
-}
+use super::{Budget, Rule, VerifyError, charge, structure::control::Starts};
+use crate::program::CompactFunction;
+use kagari_exec::abi::representation::SlotBank;
+use std::{collections::BTreeMap, mem::size_of};
 
 const MAX_WATCH_BYTES: usize = 32 * 1024 * 1024;
 const WATCH_MEMORY: &str = "watch state memory per function";
@@ -158,10 +47,10 @@ impl Watches {
                 SlotBank::Scalar => (ref_count, function.scalars.len()),
             };
             let slot = usize::from(local.slot);
-            require(slot < bank_len, "watch local slot index")?;
+            Rule::Metadata.require(slot < bank_len, "watch local slot index")?;
             let start = local.pcs.start as usize;
             let end = local.pcs.end as usize;
-            require(
+            Rule::Metadata.require(
                 !starts.before_entry(start)
                     && start < end
                     && starts.contains(start)

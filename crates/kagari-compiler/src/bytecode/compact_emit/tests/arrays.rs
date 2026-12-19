@@ -8,10 +8,7 @@ use kagari_bytecode::{
     word::{DecodedInstruction, Opcode, Operands, ResultSlot, encode},
 };
 use kagari_exec::{
-    abi::representation::SlotType,
-    builtin_bridges::RuntimePrimitive,
-    ids::FunctionRef,
-    updates::{CallRequirement, UnknownReason},
+    abi::representation::SlotType, builtin_bridges::RuntimePrimitive, ids::FunctionRef,
 };
 use kagari_mir::{
     instruction::{CallTarget, Constant, Instruction, OperationResult},
@@ -23,6 +20,7 @@ use kagari_mir::{
     },
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
+use std::assert_matches;
 
 const ARRAYS: &str = include_str!("../../../../tests/fixtures/compact-arrays.kgr");
 
@@ -140,9 +138,12 @@ fn array_verification_checks_staged_elements_and_the_exact_index_type() {
             count: count + 1,
         },
     );
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(wrong_count, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("uninitialized or mistyped array element")
+        VerifyError::InvalidProduct {
+            reason: "uninitialized or mistyped array element",
+            ..
+        }
     );
 
     let store = instruction(code, Opcode::ArraySetScalar);
@@ -156,9 +157,12 @@ fn array_verification_checks_staged_elements_and_the_exact_index_type() {
         store,
         Operands::Abc { a, b: 3, c },
     );
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(wrong_index, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("array index must be an integer value")
+        VerifyError::InvalidProduct {
+            reason: "array index must be an integer value",
+            ..
+        }
     );
 }
 
@@ -244,9 +248,12 @@ fn array_repeat_verifier_rejects_wrong_scalar_and_reference_operands() {
     for operands in [Operands::Abc { a, b: 2, c }, Operands::Abc { a, b, c: 2 }] {
         let mut draft = product.clone();
         replace(&mut draft.functions[id.index()], repeat, operands);
-        assert_eq!(
+        assert_matches!(
             VerifiedCompactProgram::new(draft, &cancel).unwrap_err(),
-            VerifyError::InvalidProduct("local operand exact type")
+            VerifyError::InvalidProduct {
+                reason: "local operand exact type",
+                ..
+            }
         );
     }
 
@@ -261,15 +268,18 @@ fn array_repeat_verifier_rejects_wrong_scalar_and_reference_operands() {
         let forged = encode(Opcode::ArrayRepeatRef, Operands::Abc { a, b: a, c: index }).unwrap();
         nested.functions[id.index()].words[store.start_pc..store.next_pc]
             .copy_from_slice(forged.as_words());
-        assert_eq!(
+        assert_matches!(
             VerifiedCompactProgram::new(nested, &cancel).unwrap_err(),
-            VerifyError::InvalidProduct("local operand exact type")
+            VerifyError::InvalidProduct {
+                reason: "local operand exact type",
+                ..
+            }
         );
     }
 }
 
 #[test]
-fn join_keeps_order_and_does_not_grant_arbitrary_native_reentry_evidence() {
+fn join_preserves_evaluation_order_and_validates_operands() {
     let cancel = CancellationToken::default();
     let mir = with_join_intrinsic(&cancel);
     let product = emit(&mir, &cancel).unwrap();
@@ -344,36 +354,12 @@ fn join_keeps_order_and_does_not_grant_arbitrary_native_reentry_evidence() {
         join,
         Operands::Abc { a, b, c: b },
     );
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(wrong_separator, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("local operand exact type")
-    );
-
-    let record_for = |candidate: &CompactProgram, id: FunctionRef| {
-        candidate
-            .update_evidence
-            .bodies
-            .iter()
-            .position(|body| body.requirement.origin == candidate.functions[id.index()].identity)
-            .unwrap()
-    };
-    let mut forged = product;
-    let bad = record_for(&forged, function_id(&forged, "words"));
-    let reentry = CallRequirement::Unknown(UnknownReason::NativeReentry);
-    let actual = record_for(&forged, id);
-    assert!(
-        forged.update_evidence.bodies[actual]
-            .requirement
-            .calls
-            .contains(&reentry)
-    );
-    forged.update_evidence.bodies[bad]
-        .requirement
-        .calls
-        .push(reentry);
-    assert_eq!(
-        VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("missing checked String Display authority")
+        VerifyError::InvalidProduct {
+            reason: "local operand exact type",
+            ..
+        }
     );
 }
 

@@ -1,13 +1,12 @@
 //! Checked native applications. Declarations own signatures; IDs select installed entries.
-use crate::declarations::{NativeDeclaration, reference::ReferenceAccess};
+use crate::declarations::{
+    NativeDeclaration, callable::CallableImplementation, reference::ReferenceAccess,
+};
 use crate::exec_types::identity::last_segment;
 use crate::{
     call_contracts::receiver::access_valid,
-    exec_types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
-    native_import::{
-        callables::NativeCallableApplication, linked::matches_declaration,
-        result::NativeResultAdapter,
-    },
+    exec_types::ConcreteFunctionIdentity,
+    native_import::{callables::NativeCallableApplication, result::NativeResultAdapter},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -18,13 +17,16 @@ use kagari_base::{
 };
 use kagari_types::{
     callable::Signature,
-    ty::{GenericBound, Ty, substitution::TypeTransformError, validation::types_in_scope},
+    ty::{
+        GenericBound, Ty,
+        matching::matches_except_projections,
+        substitution::{TypeSubstitution, TypeTransformError},
+        validation::types_in_scope,
+    },
 };
 
 pub mod callables;
 pub mod foundation;
-mod linked;
-
 pub mod result;
 
 /// An installed declaration names an entry within its module's binding namespace.
@@ -52,7 +54,7 @@ impl NativeImport {
         self.structurally_valid_with(&CancellationToken::default())
     }
 
-    fn structurally_valid_with(&self, cancel: &CancellationToken) -> bool {
+    pub(crate) fn structurally_valid_with(&self, cancel: &CancellationToken) -> bool {
         let valid = |ty: &Ty| types_in_scope([ty], &[], cancel);
         access_valid(self.receiver_access, &self.signature.params)
             && {
@@ -85,20 +87,69 @@ impl NativeImport {
             && self.signature.params.iter().all(valid)
             && valid(&self.signature.result)
     }
-}
 
-impl NativeImport {
-    pub fn matches_declaration(
+    /// Check the declared binding and substituted call ABI before linking.
+    /// Projected components are closed by the source checker. The final import
+    /// is independently matched with the provider before execution.
+    pub fn matches_application(
         &self,
         declaration: &NativeDeclaration,
-        catalog: &ProofCatalog<'_>,
         cancel: &CancellationToken,
     ) -> Result<bool, TypeTransformError> {
-        matches_declaration(self, declaration, catalog, cancel)
+        let function = &declaration.function;
+        if self.instance.declaration != declaration.declaration
+            || self.receiver_access != function.method_policy.receiver_access
+            || function.implementation != CallableImplementation::Native(self.binding.clone())
+            || self.instance.arguments.len() != function.signature.generic_params.len()
+            || !self.structurally_valid_with(cancel)
+        {
+            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+            return Ok(false);
+        }
+        let mut substitution = TypeSubstitution::default();
+        for (parameter, argument) in function
+            .signature
+            .generic_params
+            .iter()
+            .zip(&self.instance.arguments)
+        {
+            substitution.bind(&parameter.owner, parameter.position, argument);
+        }
+        let normalize = |ty| substitution.apply(ty, cancel);
+        if function.signature.params.len() != self.signature.params.len()
+            || !matches_except_projections(
+                &normalize(&function.signature.return_type)?,
+                &self.signature.result,
+                cancel,
+            )?
+        {
+            return Ok(false);
+        }
+        for (parameter, actual) in function.signature.params.iter().zip(&self.signature.params) {
+            if !matches_except_projections(&normalize(&parameter.ty)?, actual, cancel)? {
+                return Ok(false);
+            }
+        }
+        let bounds = substitution.apply_bounds(&function.signature.bounds, cancel)?;
+        if bounds != self.requirements {
+            return Ok(false);
+        }
+
+        match (&declaration.concrete_result, &self.result_adapter) {
+            (Some(expected), Some(adapter))
+                if matches_except_projections(expected, &adapter.receiver, cancel)? => {}
+            (None, None) => {}
+            _ => return Ok(false),
+        }
+        Ok(
+            declaration.callable_requirements.len() == self.callables.len()
+                && declaration
+                    .callable_requirements
+                    .iter()
+                    .zip(&self.callables)
+                    .all(|(required, call)| required.member == call.requirement.member),
+        )
     }
 }
 
 mod references;
-
-#[doc(hidden)]
-pub mod wire;

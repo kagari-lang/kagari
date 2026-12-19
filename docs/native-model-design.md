@@ -1233,8 +1233,8 @@ evidence, not inputs to script method selection.
 Native declarations from these checked facts. Applied signatures, bounds, Host policy, ordered
 operations, effects and result adapters retain independent executable validation. Implementation
 selectors and Rust adapters remain composition/linking inputs. Expected source-trait agreement
-does not require copying expected traits into HIR. The [compiler](../crates/kagari-compiler/src/source/program/trait_requirements.rs)
-derives portable trait requirements from checked owners. Runtime independently checks
+does not require copying expected traits into HIR. The [compiler](../crates/kagari-compiler/src/source/program/dependencies.rs)
+records module dependencies and leaves each trait definition at its owner. Runtime independently checks
 installation trait requirements and matches installed implementations.
 
 ### C. Replace NativeDefault recipes with ordinary definitions and calls

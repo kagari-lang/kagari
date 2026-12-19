@@ -13,23 +13,8 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     let mut program = program();
     add_body(&mut program, 0, "managed", String);
     let params = [String, I32, String, U64];
-    let NamedContract::Function(declaration) =
-        &mut program.modules[0].contract.named_declarations[0].contract
-    else {
-        panic!("function fixture");
-    };
-    declaration.signature.params = ["text", "value", "other", "count"]
-        .into_iter()
-        .zip(params)
-        .map(|(name, ty)| Param {
-            name: name.into(),
-            ty: Ty::builtin(ty),
-            mutable: false,
-        })
-        .collect();
     let function = &mut program.functions[0];
     function.signature.params = params.map(Ty::builtin).into();
-    program.update_evidence.bodies[0].signature = function.signature.clone();
     function.refs = [
         Ty::builtin(String),
         Ty::builtin(String),
@@ -103,7 +88,6 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     ] {
         emit(function, opcode, operands);
     }
-    project_evidence(&mut program, &cancel).unwrap();
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
     let body = project(&program, FunctionRef::new(0), &cancel)
         .unwrap()

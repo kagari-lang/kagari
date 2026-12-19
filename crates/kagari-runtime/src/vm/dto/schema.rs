@@ -3,11 +3,12 @@
 use std::{any::TypeId, collections::BTreeMap};
 
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_bytecode::program::CompactModule;
+use kagari_bytecode::program::{CompactModule, contract::Shape};
 use kagari_exec::{
     declarations::{TypeDeclaration, TypeDef, TypeDefKind, collection::CollectionDemand},
-    exec_types::PublicItem,
+    layout::definition::{FieldProof, enum_matches, struct_matches},
 };
+use kagari_types::variant::VariantShape;
 
 use crate::{
     api::engine::registration::InstallError, code::LinkError, native::provider::ProviderIndex,
@@ -184,7 +185,7 @@ impl DtoSchemas {
                 if &module.identity != id.module() {
                     continue;
                 }
-                if declared(module, id, cancel)? != Some(&schema.definition) {
+                if !declared(module, id, &schema.definition, cancel)? {
                     return Err(LinkError::DtoSchema(id.clone()));
                 }
                 if let Some(data_type) = schema.data_type {
@@ -202,29 +203,34 @@ fn check(cancel: &CancellationToken) -> Result<(), LinkError> {
     cancel.check().map_err(|_| LinkError::Cancelled)
 }
 
-fn declared<'a>(
-    module: &'a CompactModule,
+fn declared(
+    module: &CompactModule,
     id: &DefinitionId,
+    definition: &TypeDef,
     cancel: &CancellationToken,
-) -> Result<Option<&'a TypeDef>, LinkError> {
-    for record in &module.contract.private_types {
+) -> Result<bool, LinkError> {
+    for item in &module.layouts {
         check(cancel)?;
-        if record.declaration == *id {
-            return Ok(Some(&record.definition));
+        if item.declaration() != Some(id) {
+            continue;
         }
-    }
-    let root = DefinitionId::root(module.identity.clone()).ok();
-    if id.parent() != root.as_ref() || id.occurrence() != Some(0) {
-        return Ok(None);
-    }
-    for item in &module.contract.public_items {
+        let valid = match &item.shape {
+            Shape::Structure(s) => struct_matches(s, definition, FieldProof::Exact, cancel),
+            Shape::Enumeration { layout, .. } => {
+                // The executable retains named payload order. Field labels
+                // belong to the installed DTO schema.
+                let mut expected = definition.clone();
+                for v in &mut expected.variants {
+                    if let VariantShape::Named(labels) = &mut v.shape {
+                        *labels = (0..v.payload.len()).map(|n| n.to_string()).collect();
+                    }
+                }
+                enum_matches(layout, &expected, FieldProof::Exact, cancel)
+            }
+            Shape::Service { .. } => return Ok(false),
+        };
         check(cancel)?;
-        if let PublicItem::Type(definition) = item
-            && id.name() == Some(&definition.name)
-            && id.kind() == Some(definition.kind.definition_kind())
-        {
-            return Ok(Some(definition));
-        }
+        return Ok(valid.unwrap_or(false));
     }
-    Ok(None)
+    Ok(false)
 }

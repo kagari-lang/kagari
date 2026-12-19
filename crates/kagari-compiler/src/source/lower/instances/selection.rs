@@ -112,41 +112,7 @@ impl InstancePlanner<'_> {
     // A concrete application can constrain one output while projecting
     // another. The impl's substituted output may itself need normalization.
     pub(super) fn normalize_instance(&self, ty: &Ty) -> Result<Ty, ImplementationSearchError> {
-        if !ty.contains_projection() {
-            return Ok(ty.clone());
-        }
-        self.catalog.normalize_application(
-            ty,
-            ImplementationSearchContext {
-                assumptions: &GenericBounds::default(),
-                limits: ImplementationSearchLimits {
-                    max_checks: self.options.max_type_nodes,
-                    max_depth: self.options.max_type_depth,
-                },
-                cancel: &self.options.cancel,
-            },
-        )
-    }
-
-    pub(crate) fn protocol_adapter_result(
-        &self,
-        interface: &NominalTy,
-        receiver: &Ty,
-    ) -> Result<Ty, MirLoweringError> {
-        let method = self
-            .catalog
-            .trait_(&interface.declaration)
-            .and_then(|contract| contract.methods.first())
-            .ok_or(MirLoweringError::MissingBinding(
-                "iteration adapter contract",
-            ))?;
-        self.normalize_instance(
-            &method
-                .return_type
-                .with_self(&method.owner, receiver)
-                .with_associated_types(interface, receiver),
-        )
-        .map_err(Into::into)
+        self.options.resolve_application(self.catalog, ty)
     }
 
     pub(crate) fn has_protocol_application(

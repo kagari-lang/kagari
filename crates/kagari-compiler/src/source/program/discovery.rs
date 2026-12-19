@@ -9,6 +9,7 @@ use crate::source::{
         interface_requests::ForeignInterfaces,
         scheduler::{ScheduledModule, lowering_error},
         update_requests::RequestQueue,
+        views::Views,
     },
 };
 use kagari_base::{
@@ -34,7 +35,7 @@ use kagari_mir::program::construction::{
     methods::{ConstructionModule, construction_methods},
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
-use kagari_types::ty::substitution::TypeTransformError;
+use kagari_types::ty::{Ty, substitution::TypeTransformError};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Default)]
@@ -60,6 +61,7 @@ impl ProductCursor {
         owner: &ModuleIdentity,
         products: &ModuleLoweringProducts<'_>,
         required: &mut Requirements,
+        views: &mut Views,
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         if !self.activated {
@@ -73,9 +75,15 @@ impl ProductCursor {
         }
         for item in &products.structures[self.structures..] {
             required.observe(item, cancel)?;
+            for field in &item.fields {
+                views.add(&field.ty)
+            }
         }
         for item in &products.enumerations[self.enumerations..] {
             required.observe(item, cancel)?;
+            for member in item.variants.iter().flat_map(|v| &v.payload) {
+                views.add(member)
+            }
         }
         for (_, item) in &products.classifications[self.classifications..] {
             required.evidence(owner, item, cancel)?;
@@ -85,6 +93,11 @@ impl ProductCursor {
         }
         for proof in &products.boxing_proofs[self.boxing_proofs..] {
             required.evidence(proof.application.key.module(), &proof.witnesses, cancel)?;
+            for witness in proof.witnesses.iter().flat_map(|root| root.tree()) {
+                check_cancel(cancel)?;
+                views.add(&witness.requirement.receiver);
+                views.add(&Ty::interface(witness.requirement.interface.clone()));
+            }
         }
         Ok(())
     }
@@ -116,6 +129,7 @@ enum NativeSection {
 
 #[derive(Default)]
 pub(super) struct Discovery {
+    pub views: Views,
     cursors: Vec<ProductCursor>,
     materialized: HashSet<ConcreteFunctionIdentity>,
     interfaces: HashSet<InterfaceTableApplication>,
@@ -137,6 +151,9 @@ impl Discovery {
         options: &MirLoweringOptions,
     ) -> Result<(), SourceProgramError> {
         let sources = compilation.modules();
+        if self.cursors.is_empty() {
+            self.views.exports(compilation);
+        }
         self.cursors
             .resize_with(states.len(), ProductCursor::default);
         let error = |error| lowering_error(root, error, options);
@@ -155,7 +172,7 @@ impl Discovery {
             let cursor = self.cursors[index];
             let owner = source.source().module_identity();
             cursor
-                .activate(owner, &products, required, &options.cancel)
+                .activate(owner, &products, required, &mut self.views, &options.cancel)
                 .map_err(|cause| error(cause.into()))?;
             for function in products.functions[cursor.functions..]
                 .iter()
@@ -168,6 +185,17 @@ impl Discovery {
                 required
                     .observe(function, &options.cancel)
                     .map_err(|cause| error(cause.into()))?;
+                let slots = &function.semantic;
+                for ty in slots
+                    .params
+                    .values()
+                    .chain(&slots.result)
+                    .chain(slots.locals.values())
+                    .chain(slots.registers.values())
+                    .chain(&function.instance.arguments)
+                {
+                    self.views.add(ty);
+                }
                 self.materialized.insert(function.instance.clone());
             }
             for native in &products.native_targets[cursor.natives..] {
@@ -178,6 +206,15 @@ impl Discovery {
                 required
                     .observe(native, &options.cancel)
                     .map_err(|cause| error(cause.into()))?;
+                for ty in native
+                    .signature
+                    .params
+                    .iter()
+                    .chain([&native.signature.result])
+                    .chain(&native.instance.arguments)
+                {
+                    self.views.add(ty);
+                }
                 // A foreign import retained for a local slot does not publish that
                 // callback in its owning module.
                 if native.instance.declaration.module() == owner {
@@ -192,6 +229,9 @@ impl Discovery {
                 required
                     .observe(instance, &options.cancel)
                     .map_err(|cause| error(cause.into()))?;
+                for argument in &instance.arguments {
+                    self.views.add(argument);
+                }
                 if instance.key.module() == owner {
                     self.interfaces.insert(instance.clone());
                 }

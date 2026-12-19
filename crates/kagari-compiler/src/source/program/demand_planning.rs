@@ -1,8 +1,8 @@
 //! Close publication demands over lowered products, before candidate assembly.
 
 use crate::source::{
-    lower::{ModuleLoweringProducts, instances::MirLoweringOptions},
-    program::{SourceProgramError, scheduler::ScheduledModule, update_requests::proof_catalog},
+    lower::ModuleLoweringProducts,
+    program::{SourceProgramError, scheduler::ScheduledModule},
 };
 use kagari_base::identity::ModuleIdentity;
 use kagari_exec::{
@@ -35,7 +35,6 @@ impl DemandSummaries {
         states: &[ScheduledModule<'_>],
         methods: &[ConstructionMethod],
         retained: &DemandEnvelope,
-        options: &MirLoweringOptions,
         budget: &mut Budget<'_>,
     ) -> Result<DemandRequests, SourceProgramError> {
         self.modules
@@ -83,17 +82,6 @@ impl DemandSummaries {
             }
             collect_layouts(&products, &mut layouts, budget).map_err(error)?;
         }
-        let proofs = proof_catalog(
-            states.iter().map(|state| {
-                let products = state.state.products();
-                (state.identity, products.abi, products.enumerations)
-            }),
-            &options.cancel,
-        )
-        .map_err(|error| SourceProgramError::Update {
-            stage: "prepare lowered demand proofs",
-            error: error.into(),
-        })?;
         expand_requests(
             retained,
             &Coverage {
@@ -107,7 +95,6 @@ impl DemandSummaries {
                 layouts: &layouts,
                 natives: &natives,
             },
-            &proofs,
             budget,
         )
         .map_err(|error| SourceProgramError::Update {

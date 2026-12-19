@@ -213,8 +213,7 @@ fn declarations(
         MirLoweringError::Cancelled => UnitError::Cancelled,
         other => UnitError::Lowering(Box::new(other)),
     })?;
-    // Local function identities and ambiguous-local reload evidence may include
-    // material from an ordinary body. Their lexical owner supplies the template.
+    // Local function identities belong to their enclosing body template.
     let mut locals = BTreeSet::new();
     for function in &module.headers().functions {
         check_cancel(cancel)?;

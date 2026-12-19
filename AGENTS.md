@@ -183,6 +183,28 @@ it.
 - Follow plan sequencing/dependency constraints: executable contracts cannot depend
   on source analysis; backends consume checked facts, not re-resolve syntax/types.
 
+## Compact bytecode changes
+
+- Follow the [Compact boundary](docs/architecture.md#compact-verification-boundary)
+  and [bytecode specification](docs/spec/bytecode.md). Specify changes to
+  records, instructions, encoding or rejection rules before implementing them.
+  Update the owning clause and examples in the same change. Distinguish the
+  agreed target from the shipped reader during migration.
+- For each stored field identify its producer, consumer, requirement,
+  validation and consequence of omission. Derive redundant facts from the
+  final program by default. A second stored copy needs a concrete justification.
+- Sema owns source inference and trait solving. Do not replay source proofs,
+  require compilation history, add producer-specific trust or make backend
+  caches, physical registers or VM preparation part of the portable contract.
+- Cite a specification rule and the concrete execution safety invariant for
+  every verifier rejection. Separate framing, Host authorization, reload
+  compatibility and optional tool requirements from executable validity.
+- At implementation checkpoints exercise valid, malformed and boundary
+  inputs at the owner. Keep independent source-free generation and rewriting
+  controls. Compare the opcode inventory, encodings and outcomes with the
+  specification. Never derive both the test oracle and implementation from
+  the same unchecked table.
+
 ## Verification and Tooling
 
 ### Test additions and consolidation

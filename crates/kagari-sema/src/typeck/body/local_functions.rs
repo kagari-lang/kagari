@@ -2,7 +2,7 @@
 
 use crate::{
     resolver::resolved::ResolvedName,
-    typeck::{BodyTypeEnv, body::BodyChecker, generic_match, table::CallTarget},
+    typeck::{body::BodyChecker, table::CallTarget},
     types::TypeSubstitution,
 };
 use kagari_hir::hir::{
@@ -30,7 +30,6 @@ impl BodyChecker<'_> {
     pub(super) fn infer_local_function_value(
         &mut self,
         site: ExprId,
-        env: &BodyTypeEnv,
         expected: Option<&Ty>,
     ) -> Option<Ty> {
         if !matches!(self.lowered.module.expr(site).kind, ExprKind::Name { .. }) {
@@ -45,16 +44,11 @@ impl BodyChecker<'_> {
         let mut substitution = TypeSubstitution::default();
         self.seed_explicit_arguments(site, &function.generic_params, &mut substitution);
         if let Some(expected) = expected {
-            generic_match::infer(
+            self.infer_substitution(
                 &template,
                 expected,
                 &function.generic_params,
                 &mut substitution,
-                self.cancel,
-                Some(generic_match::Context {
-                    aggregates: self.aggregates,
-                    assumptions: &env.generic_bounds,
-                }),
             )
             .ok()?;
         }
@@ -67,17 +61,11 @@ impl BodyChecker<'_> {
         ) else {
             return Some(Ty::unknown());
         };
-        self.check_generic_call_bounds(
-            &function.generic_params,
-            &function.bounds,
-            &substitution,
-            env,
-            site,
-        );
+        self.check_generic_call_bounds(&function.bounds, &substitution, site);
         self.type_table
             .insert_call(site, CallTarget::Function(id), None);
         self.type_table.insert_type_arguments(site, arguments);
-        let signature = self.apply_callable_signature(function, &substitution, env, site);
+        let signature = self.apply_callable_signature(function, &substitution);
         let value = Ty::new(TyKind::Function {
             params: signature.params.clone(),
             result: Box::new(signature.return_type.clone()),

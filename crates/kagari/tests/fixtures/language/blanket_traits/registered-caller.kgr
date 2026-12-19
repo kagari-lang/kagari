@@ -1,15 +1,32 @@
 use pkg::forwarding::Forward;
 
+use pkg::forwarding::Project;
+
+use pkg::forwarding::Read;
+
 use pkg::forwarding::Reverse;
 
 struct Answer {
     val value: i32
 }
 
+impl Read for Answer {
+    type Value = i32;
+}
+
+impl Project for Answer {
+    type Item<D> = D::Value;
+}
+
+fn project<P: Project>(owner: P, value: P::Item<Answer>) -> P::Item<Answer> {
+    value
+}
+
 impl Forward<i32> for Answer {
     fn accept(value: i32) -> Self {
         Answer { value }
     }
+
     fn substitute(value: i32) -> Self {
         Answer { value: 17 }
     }
@@ -22,5 +39,5 @@ fn open<S, D: Forward<S>>(source: S) -> D {
 
 fn main() -> i32 {
     val answer: Answer = open(42);
-    answer.value
+    project(answer, answer.value)
 }

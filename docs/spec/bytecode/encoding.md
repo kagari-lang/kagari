@@ -1,0 +1,332 @@
+# Compact file encoding
+
+Chapter 13 of the [Compact specification](../bytecode.md). The
+[reader and writer](../artifacts.md#current-executable-contract) use one
+encoding with KBCE, delivery tags, KBC2 and ISA 2. Regenerate disposable
+artifacts as a unit. Never sniff fields to switch between layouts.
+No byte here depends on Rust object layout or serde.
+
+## Primitives and framing
+
+**F1.** Apply [record notation](records.md#notation) everywhere.
+Quoted magic values are literal ASCII with no terminator. Products are
+concatenated. Counts count elements, byte sizes count bytes. A short
+read, trailing data, overflow, unterminated or nonminimal varint, invalid
+UTF-8 text, invalid discriminant, overlapping ownership or out-of-range
+index is a format error. A u has at most five bytes with only the low
+four bits permitted in byte five. Seven payload bits per byte, low
+group first, high continuation bit on all but the last. Fixed words
+never use varints. There is no implicit padding. F6 scopes errors
+within a bounded optional payload to that feature.
+
+```text
+File       = "KBCE" deliverySize:w sourceSize:w Delivery SourceTail
+Delivery   = kind:magic packageLength:q packageBytes graphSize:w Graph
+             poolDigest:hash pool:Blocks
+Graph      = empty | "KBC2" isa:u16le manifest:Blocks
+Pool       = Record*                     (until expanded pool end)
+Record     = length:u tag:b payload
+Blocks     = expandedSize:w Block*
+Block      = stored:w blockBytes
+hash       = 32 octets
+```
+
+The delivery and source sizes partition the whole file after byte 12.
+The package identifier is exactly packageLength nonempty UTF-8 bytes.
+Graph occupies exactly graphSize bytes including its prefix. The ISA
+bytes are `02 00`. Pool is the expansion of the final Blocks. Digest the
+whole expanded pool including length prefixes with [BLAKE3](https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.pdf)
+derive_key, context ASCII `kagari compact local record` without a NUL,
+material equal to the expanded bytes, first 32 output bytes in order.
+Verify before dereferencing an ordinal. Digests establish consistency.
+They cannot authenticate a publisher, binding or permission.
+
+**F2.** Split expanded bytes into consecutive 65,536-byte chunks and
+one shorter last chunk if needed. Zero expanded size consumes no blocks.
+Low 31 bits of stored give the positive blockBytes length. High bit
+set means raw bytes with exactly the required expanded length. Otherwise
+decode **one independent** [LZ4 1.10 block](https://github.com/lz4/lz4/blob/v1.10.0/doc/lz4_Block_format.md)
+without a frame, dictionary or internal size field. Consume the block
+exactly, producing exactly the required chunk. No reference can cross
+a block. Raw is always allowed. Compression does not change ordinals
+or pool identity. An independent writer can use only raw blocks.
+
+**F3.** Delivery kinds and allowed inputs follow the
+[package rules](../artifacts.md#what-a-file-promises).
+
+| Kind | Graph | Authority |
+| --- | --- | --- |
+| KPKG | Required | Root, including a standalone library. Supply exact KLIB dependencies explicitly. |
+| KLIB | Empty | Companion pool for another root. No entry or source tail. |
+| KAPP | Required | Closed application with an entry. All business records local. No external business inputs or custom Host or Native services. |
+| KSYS | Required | Platform image selected by the installation. A tag alone cannot register a platform provider. |
+
+## Manifest and relocation
+
+**F4.** Decode the expanded manifest with graph indices. Definition order
+inside a list assigns its zero-based ordinal. Root bit 31 selects
+wrapping (1) or checked (0) arithmetic. Low 31 bits are the root M.
+All other numeric fields here are u unless their type says otherwise.
+
+```text
+Manifest   = root:w strings:[text] packages:[Package] types:[Type]
+             modules:[ModuleEntry] functions:[FunctionEntry]
+             entry:?F extras:[Section]
+Package    = name:S supply:Supply
+Supply     = 00 Local | 01 Companion(hash) | 02 Platform(hash)
+ModuleEntry   = package:P name:S dependencies:[M] record:Location
+FunctionEntry = key:Key access:b record:Location
+Location   = supplier:P ordinal:u strings:[S] modules:[M] types:[T] functions:[F]
+Section    = kind:b content:bytes
+```
+
+The text pool has unique byte strings. Package identifiers are nonempty
+and unique. P0 is local and its name equals the header identifier.
+Other local packages share that same delivery pool only in KAPP.
+Companions and platforms must have exactly the stated package identity
+and expanded pool digest. Resolve platform packages solely from installed
+images. Relocate their addressed records using this graph's indices.
+At B2 independently reconcile them with the installed supplier's
+approved bindings. Each module identity is (package identity, nonempty
+local module name). Require a unique identity, distinct dependencies
+and root in P0. Modules may have forward references. Finish resolving
+all rows before checking ownership, type identity or bodies. Function
+keys must be unique. The entry, when present, names a root ordinary
+zero-argument body. Its return type determines the entry result.
+Entry designation is an explicit launch capability independent of
+public aliases.
+
+**Installed names.** An installed service needs a binding key even when
+there is no business package to ship for that provider. Its closed import
+and layout records can occupy local modules of P0. The Kagari producer
+uses an injective local spelling for a provider namespace and its module
+path. This is a name for the realization, never a second package grant.
+A root module cannot rename the root package. A local name cannot join
+another package in the directory, even when it looks like that provider's
+qualified name. The installer checks the concrete service through B2.
+Use ModuleEntry.package for every package access check, including field
+access. For example, a module named `@1:q` in P0 of package `p` may
+share package-visible members with the root of `p` over a declared
+edge. A binding namespace `q` cannot move the module to a different P.
+Business dependencies have their own P regardless of naming convention.
+For example, a client of the Host service game::Player and the script
+package rules ships a root and one rules companion. It must supply the
+game binding separately at installation.
+
+Supply describes byte sources in this edition. None selects a running
+game instance. A Companion or Platform match cannot share an actor's
+objects or static cells. [Future installation references](../bytecode.md#references-to-an-installed-program)
+have no assigned tag or implicit resolution rule.
+
+**F5.** Pool record length counts tag and payload, excluding the length
+itself. The only tags are 00 [Module](records.md#4-program-and-module-records)
+and 01 Body. Ordinals start at zero in each physical pool in byte order.
+Require the tag appropriate to the referencing directory and exact
+consumption of the payload. Local and companion records are assigned
+once, without gaps. A borrowed platform pool can have unused records.
+The supplier is the storage source. The directory binds the logical
+owner. For local records use the owning module's package as supplier,
+including local entries of a KAPP. Companion entries belong to that
+companion. Borrowing another platform supplier requires the installation's
+independent approval of the owner's exact application. B2 checks all
+platform mappings even when supplier and owner coincide. A root cannot
+rebind an installed body's F0 by changing its function map. Nor can it
+change the same target's implementation, the referenced layout or a
+module-local constant while relying on the original provider's approval.
+For example, a borrowed LoadConst must still read the approved value
+after relocation. Re-emit an edited script and its affected callers
+locally when their dependencies no longer match. Ordinary verification
+then applies to the edited graph. The writer must not silently substitute
+the installed body for the edit.
+
+Inside each record use the four Location lists as local-to-graph maps.
+All occurrences of S, M, T and F in that payload (including F in
+instruction extensions) are zero-based indices into the corresponding
+list. Check local range and mapped graph range before use. Each list
+has distinct entries and includes exactly the indices used, in first-use
+order walking the record left to right, including the word stream at
+its serialized position. Local slot, layout, switch, descriptor, table,
+Native and field ordinals are never relocated. A Row relocates only M.
+PCs are unchanged. A function operand with F=0 can thus call graph
+function 42 using the single-element function map [42]. Declaration keys
+in the manifest itself always use graph indices.
+
+When editing an instruction, reconstruct the list of logical instructions,
+reassign PCs after choosing widths, rewrite every affected displacement,
+switch case and optional PC map, and rebuild the containing record's
+maps. Widen jumps until all displacements fit. Preserve original logical
+targets independently of their numeric PCs. If users of one Switch
+need different new relative offsets, clone and reindex its table for
+each distinct result. Check capacities again. Fail an unrepresentable
+edit. Relocate a taken loop poll to its new extension, independently of
+the logical start. Rebuild lengths, ordinals,
+digests and dependent references from the final bytes. A new image
+invalidates all derived admission, code and debug caches keyed by the
+old contents. Never reuse an old verification result on changed input.
+Executable cache identity covers policy, entry, directories, maps,
+resolved definitions, operands and bindings, including the installed
+environment and code generation options for native products. Exclude
+diagnostic attachments, storage compression and unused tool text.
+Independently key any debug, reflection and publication results by
+their own inputs plus the executable identity.
+
+## Optional sections
+
+**F6.** Each section is length-delimited, unique and ordered by increasing
+kind. Zero sections is valid. Omission is the default. Kinds 01–03 have
+the content below. Kinds 04–7f and 00 are reserved. Kinds 80–ff are
+optional private tool data and can be skipped by length. They have no
+effect on execution, identity, authorization or publication. Editors
+discard unknown sections when they can no longer establish their validity.
+A consumer rejecting an invalid optional payload reports an unavailable
+feature. Within these sections only invalid outer framing, including
+order, tag, uniqueness, length and aggregate file limits, invalidates
+the file. Apply the same distinction to SourceTail. With a valid outer
+size, bad inner lengths, UTF-8 or digest disable the attachment.
+An inner vector budget failure disables that section. Preserve the
+independently valid offset map if only the text is unusable.
+
+If collecting complete reload evidence exceeds the publication budget,
+a first load runs without reload support. Discard all partial evidence.
+For example, repeated valid Body demands can exhaust the visit budget
+even though they resolve to one application. A successor over budget
+fails staging. Cancellation still stops either operation.
+
+```text
+01 Debug      = documents:[Document] functions:[Map]
+Document      = uri:S size:u digest:hash
+Map           = function:F locations:[LocationSpan] watches:[Watch]
+LocationSpan  = pc:u file:u start:u end:u
+Watch         = name:S bank:b slot:u startPC:u endPC:u
+SourceTail    = empty | [bytes]
+
+02 Reflection = items:[Item]
+Item          = subject:Subject name:S attributes:[Attribute]
+Subject       = 00 Type(T) | 01 Function(F) | 02 Field(T ordinal:u)
+              | 03 Variant(T ordinal:u) | 04 Method(T ordinal:u)
+              | 05 Static(M ordinal:u) | 06 Parameter(F ordinal:u)
+              | 07 Module(M)
+Attribute     = key:S value:text
+
+03 Reload     = recipes:[Recipe] demands:[Demand]
+Recipe        = owner:M index:u direct:bytes bindings:[Key]
+Demand        = 00 Body(F) | 01 Layout(T) | 02 Dispatch(Row)
+              | 03 Import(M index:u) | 04 Static(M index:u)
+```
+
+Debug maps are unique per function with strictly increasing PCs.
+Admit only executable starts (the prefix when present) and the offset
+word of a counted loop for its taken poll. No other extension, capture
+or prefixed primary is a diagnostic PC. A document index addresses
+documents. URI length is at most 4,096 UTF-8 bytes.
+Source spans are half-open byte intervals in the indicated document,
+within size. Watch banks are 0 reference or 1 scalar. Intervals are
+half-open word PC ranges with executable starts and an end at a start
+or code length. Require startPC < endPC and an in-range local.
+Expose a watch only on a reachable, definitely initialized pre-step
+state, with any debug-only roots retained separately.
+A nonempty source tail requires Debug and one UTF-8
+byte string per document in order, matching size and the ordinary
+unkeyed BLAKE3 digest. Verify span boundaries before slicing text.
+Without text, report offsets only. SourceTail is outside Delivery.
+Omitting it requires sourceSize zero.
+
+Reflection subjects are unique. Member indices are zero-based within
+the exact indicated type, signature or module. Keys within an item
+are unique. Reject invalid references at reflection admission. Names
+and text attributes are descriptive only. Installed access, member
+types and callable shapes come from executable records. The existing
+[reflection contract](../reflection.md) governs supported operations.
+
+### Reload contract
+
+Section 03 is required for a reloadable installation and each successor.
+Empty lists suffice when there are no statics or additional demands.
+Missing or invalid contents bar publication. A fresh ordinary load may
+omit the section. Neither its presence nor its claims authorize execution.
+
+Derive the [published contracts](../module-activation.md#compatible-declaration-changes)
+from the verified graph and installed bindings. Use package and module
+identity, the resolved Key of each named function, nominal type and
+static, and the concrete receiver and view of a dispatch definition.
+Use the defining module's identity and stable member key for each
+dispatch slot. Preserve slot order, target identities and parent rows.
+Resolve aliases and compare imports in their importer's scope. Match public
+paths under the namespace rules. Never compare file ordinals or require a
+second table mapping executable identities to source declarations.
+There is no entry for a source-only declaration, bound or implementation
+header. Only static recipes need the additional commitments below.
+
+**Recipes.** Require exactly one Recipe per defining static, including
+private and function-local cells. The pair (owner, index) selects that
+module's defining Static row. Compare by its resolved key. The nonempty
+direct field is a deterministic byte commitment to this cell's direct
+initializer, including a stable producer encoding identifier. For Kagari
+source include the nontrivia tokens. Other producers use a stable direct
+recipe encoding. Compare the bytes exactly. Reordering a graph dictionary cannot
+change this value. The ordered bindings list
+uses owner-qualified keys of direct references, including eliminated
+uses. Include the declaration kind and containing scope in the local
+symbol where needed for uniqueness. Compare resolved keys per cell.
+These commitments preserve information lost during lowering. They do
+not attest to unavailable source or grant a right to call a private body.
+
+Independently compare the defining initializer and its reachable lexical
+children. Follow local creation and helper edges to roles 1–3 recursively
+with a visited set. Check signatures, captures, local slots, operations,
+control targets, constants, layouts and bindings after resolving indices
+and normalizing word widths. Compare ordinary named calls, dynamic slots
+and Native bindings by stable target. Stop at those edges. An ordinary
+helper's body can change. A changed local child or direct binding fails
+even for a cold cell. A producer cannot mask such changes by copying the
+old commitment.
+
+**Demands.** The installation collects every published named application,
+concrete layout, dispatch relationship, static and required import, plus
+outgoing requirements of all bodies including local children. A Demand
+adds a concrete obligation that would otherwise disappear during lowering.
+Resolve each reference in this graph and deduplicate by stable identity.
+The compiler omits Dispatch entries already implied by table definitions.
+Readers still resolve and validate explicit Dispatch demands.
+Body demands name ordinary independently callable applications. Local
+generated bodies stay with their own image. Their outgoing calls still
+contribute to coverage. A later publication must cover the installation's
+[accumulated set](../module-activation.md#retained-demand-coverage-and-bounds)
+even if its own list is empty. Stage the union and commit it only with a
+successful publication. Reject missing coverage before execution.
+
+## Limits and invalidation
+
+**F7.** Use checked arithmetic, check counts against remaining bytes
+before allocation and limit expansion before decoding. The following
+are inclusive. Exceeding a resource budget is a limit failure.
+
+| Quantity | Limit |
+| --- | ---: |
+| Combined explicit inputs including attachments | 64 MiB |
+| Explicit companion files | 1,024 |
+| Expanded manifest and referenced pool records together, plus attachments | 64 MiB |
+| Modules / functions in the linked graph | 1,024 / 65,536 |
+| Total instruction words including extensions and prefixes | 1,000,000 |
+| Total executable vector elements excluding words, raw bytes and text | 1,000,000 |
+| Vector elements per optional payload, counted separately | 1,000,000 |
+| Type dependency depth and individually expanded type nodes | 4,096 each |
+| Local plus outgoing capacity per bank | 65,535 |
+| Body call descriptors | 16,384 |
+| Each module's structs, enums, statics, tables, natives and hostFields | 65,535 entries each |
+| Fields per struct, variants per enum, switches per body | 65,535 each |
+| Constants per module, including indices above 65,535 | 1,000,000 subject to total |
+| Enum payload positions addressed by an instruction | 0–255 |
+
+One MiB is 1,048,576 bytes. Count entries, including nested lists,
+once per serialized occurrence. Use wide constant loads for indices
+above 65,535. Enforce combined expansion limits before allocating
+chunks, including unused local and companion payloads. Count repeated edges when bounding type
+expansion. Check the DAG using saturating size arithmetic and bounded
+iteration before recursively materializing anything. Account for
+unused and duplicate records while parsing. Bound each external
+platform image at installation before accepting references to it.
+Use bounded cancellation-aware worklists for graph resolution, type
+walks and data flow. A machine with stricter available resources may
+report exhaustion. It may never continue with incomplete validation.
+No order of instantiation or producer-specific cache is required.

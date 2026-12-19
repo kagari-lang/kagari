@@ -6,7 +6,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_bytecode::{program::CompactTarget, verify::VerifiedCompactProgram};
 use kagari_compiler::{
     bytecode::compact_emit,
     source::{admission::CheckedCompilation, program::lower_program_with_demands},
@@ -25,6 +25,7 @@ use kagari_types::{
 };
 
 use crate::{
+    code::tests::source_free_product,
     code::{Bindings, StagedProgram},
     native::binding::{
         Managed, ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeRef, ReferenceType,
@@ -186,15 +187,7 @@ fn compile(cancel: &CancellationToken) -> (VerifiedCompactProgram, NativeDeclara
     .unwrap();
     let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     let draft = compact_emit::emit(&mir, cancel).unwrap();
-    let verified = VerifiedCompactProgram::new(draft, cancel).unwrap();
-    let bytes = CompactArtifact::from_verified(verified, cancel)
-        .unwrap()
-        .to_bytes(cancel)
-        .unwrap();
-    let (program, source) = CompactArtifact::from_bytes(&bytes, cancel)
-        .unwrap()
-        .into_parts();
-    assert!(source.is_none());
+    let program = source_free_product(draft, cancel);
     (program, contract)
 }
 
@@ -209,20 +202,18 @@ fn concrete_native_callbacks_do_not_cache_per_receiver_state() {
     else {
         panic!("expected only the concrete capture import");
     };
-    assert_eq!(import.binding, contract.declaration);
-    let [selected] = import.callables.as_slice() else {
-        panic!("expected one checked Native receiver operation");
+    assert_eq!(import.instance.declaration, contract.declaration);
+    let [selected @ CompactTarget::Function(id)] = import.callbacks.as_slice() else {
+        panic!("expected one script receiver operation")
     };
-    assert_eq!(selected.requirement, contract.callable_requirements[0]);
-    assert_eq!(selected.requirement.receiver, Sample::ty());
-    assert_eq!(selected.signature.result, Payload::ty());
-    assert_eq!(selected.implementation, CallableImplementation::Script);
-    assert!(selected.structurally_valid());
-
+    let signature = &program.functions[id.index()].signature;
+    assert_eq!(signature.params, [Sample::ty()]);
+    assert_eq!(signature.result, Payload::ty());
+    let callbacks = vec![(program.target(*selected).unwrap(), signature.clone())];
     let entries = ["make", "snapshot", "read"].map(|name| function(&product, name).1);
     let mut native = NativeBindings::default();
     native
-        .bind_operation(contract, typed::<Snapshot>())
+        .bind_operation(contract, typed::<Snapshot>().with_callbacks(callbacks))
         .unwrap();
     let image = StagedProgram::link_with_bindings(
         product,

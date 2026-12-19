@@ -19,7 +19,7 @@ below; the public Pages site has not been activated by this work.
 | Failure and execution | [Failure semantics](spec/failure-semantics.md), [execution](spec/execution.md), [runtime](spec/runtime.md), [security/access](spec/security.md), [error reporting](spec/error-reporting.md) |
 | Host integration | [Rust SDK, selectable Std, DTO conversion and reload](spec/embedding-api.md), [unified registration, Opaque and checked Host access](spec/host-interop.md) |
 | Modules and reload | [Packages/workspaces](spec/packages.md), [Modules](spec/modules.md), [loading](spec/module-loading.md), [activation](spec/module-activation.md) |
-| Executable products | [Bytecode](spec/bytecode.md), [packages and applications](spec/artifacts.md), [backend contract](spec/codegen-backend.md), [JIT](spec/jit.md), [AOT deployment](spec/aot.md) |
+| Executable products | [Compact bytecode specification](spec/bytecode.md), [packages and applications](spec/artifacts.md), [backend contract](spec/codegen-backend.md), [JIT](spec/jit.md), [AOT deployment](spec/aot.md) |
 | Tooling | [Formatter, checker, linter and KBC disassembler](spec/toolchain-tools.md), [Debugger and adapter](spec/debugger.md), [reflection](spec/reflection.md), [language conformance](spec/language-conformance.md) |
 
 ## Implementation references

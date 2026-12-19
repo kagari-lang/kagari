@@ -450,7 +450,6 @@ fn disconnected_sites_keep_lexical_captures_and_required_native_imports() {
     raw.abi.named_declarations.push(NamedDeclaration {
         declaration: main.declaration.clone(),
         visibility: Visibility::Private,
-        ambiguous_local_body: None,
         contract: NamedContract::Function(FnDecl {
             host_policy: None,
             method_policy: Default::default(),
@@ -541,6 +540,7 @@ fn disconnected_sites_keep_lexical_captures_and_required_native_imports() {
     );
     verify_program(
         MirProgram {
+            interface_views: Default::default(),
             overflow: Default::default(),
             root: identity,
             modules,

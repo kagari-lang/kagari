@@ -2,9 +2,8 @@
 
 use crate::{
     aggregates::CatalogView, declarations::Declarations, resolver::resolved::ResolvedName,
-    semantic::signatures::TypedFunction, typeck::trait_solver::BoundScope,
+    semantic::signatures::TypedFunction, typeck::GenericBounds,
 };
-use kagari_base::cancellation::CancellationToken;
 use kagari_hir::hir::item::Module;
 use kagari_types::ty::{NominalTy, Ty};
 
@@ -13,8 +12,7 @@ pub(super) fn function_bounds(
     function: &TypedFunction,
     declarations: &Declarations,
     catalog: &CatalogView<'_>,
-    cancel: &CancellationToken,
-) -> BoundScope {
+) -> GenericBounds {
     let mut bounds = function.bounds.clone();
     if let Some(contract) = module
         .headers
@@ -40,5 +38,5 @@ pub(super) fn function_bounds(
         };
         bounds.entry(receiver).or_default().push(applied);
     }
-    BoundScope::prepare(catalog.expanded_bounds(&bounds, cancel).unwrap_or(bounds))
+    bounds
 }

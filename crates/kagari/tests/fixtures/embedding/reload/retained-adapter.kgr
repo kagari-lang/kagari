@@ -1,0 +1,49 @@
+use core::cmp::PartialOrd;
+
+use core::ops::Fn;
+
+use core::option::Option;
+
+use core::option::Option::{None, Some};
+
+struct Counter {
+    var value: i32
+}
+
+impl Fn<(i32,)> for Counter {
+    type Output = i32;
+
+    fn call(self, args: (i32,)) -> i32 {
+        self.value += args[0];
+        self.value
+    }
+}
+
+static var SAVED: Option<fn(i32) -> i32> = None;
+
+static var TEMP: Option<Counter> = None;
+
+pub fn save() {
+    val callback: fn(i32) -> i32 = Counter { value: 0 };
+    SAVED = Some(callback);
+}
+
+pub fn invoke(step: i32) -> i32 {
+    match SAVED {
+        Some(callback) => callback(step),
+        None => -1
+    }
+}
+
+pub fn pressure() {
+    var i = 0;
+    while i < 2048 {
+        TEMP = Some(Counter { value: i });
+        i += 1;
+    }
+    TEMP = None;
+}
+
+pub fn release() {
+    SAVED = None;
+}

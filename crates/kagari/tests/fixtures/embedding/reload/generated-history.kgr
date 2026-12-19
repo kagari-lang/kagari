@@ -1,0 +1,37 @@
+use core::option::Option;
+
+static var SAVED: Option<fn() -> i32> = Option::None;
+
+static var TOTAL: i32 = 0;
+
+pub fn save(base: i32) {
+    SAVED = Option::Some(
+        || {
+            1000 + base + current()
+        }
+    );
+}
+
+pub fn saved() -> i32 {
+    match SAVED {
+        Option::Some(f) => f(),
+        Option::None => -1
+    }
+}
+
+pub fn bump(x: i32) -> i32 {
+    TOTAL += x;
+    TOTAL
+}
+
+pub fn current() -> i32 {
+    11
+}
+
+pub async fn work(x: i32) -> i32 {
+    1000 + x + current()
+}
+
+fn main() -> i32 {
+    TOTAL
+}

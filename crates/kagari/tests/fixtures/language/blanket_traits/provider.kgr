@@ -1,9 +1,15 @@
+use core::fmt::Debug;
+
 pub trait Forward<S> {
     fn forward(source: S, seed: i32) -> Self;
 }
 
 pub trait Reverse<D> {
     fn reverse<M>(self, tag: M, seed: i32) -> D;
+}
+
+pub trait Combine<X, Y> {
+    fn combine(self, other: Y) -> X where X: Debug, Y: PartialOrd;
 }
 
 impl<T> Forward<T> for i32 {

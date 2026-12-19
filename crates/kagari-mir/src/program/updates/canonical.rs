@@ -8,12 +8,14 @@ use crate::{
     ids::{InstanceId, ModuleSlotId},
     instruction::{CallTarget, Instruction, RuntimeHelper},
     program::updates::{
-        call, canonical::instruction::InstructionRecord, context::Context, definition_table_error,
-        edges::requirement, reference_error,
+        call, canonical::instruction::InstructionRecord, context::Context, edges::requirement,
     },
 };
 use bincode::{serialize, serialized_size};
-use kagari_base::identity::{references::DefinitionReferences, wire::PortableDefinitionTable};
+use kagari_base::identity::{
+    references::{DefinitionReferenceError, DefinitionReferences},
+    wire::{PortableDefinitionError, PortableDefinitionTable},
+};
 use kagari_exec::{
     exec_types::GeneratedEntry,
     updates::{
@@ -25,6 +27,26 @@ use kagari_exec::{
 use kagari_types::{callable::Signature, ty::Ty};
 use serde::Serialize;
 use std::collections::HashSet;
+
+fn reference_error(error: UpdateError) -> DefinitionReferenceError {
+    match error {
+        UpdateError::Cancelled => DefinitionReferenceError::Cancelled,
+        UpdateError::LimitExceeded => DefinitionReferenceError::LimitExceeded,
+        UpdateError::Identity(error) => error,
+        _ => DefinitionReferenceError::InvalidContract,
+    }
+}
+
+fn definition_table_error(error: PortableDefinitionError) -> DefinitionReferenceError {
+    match error {
+        PortableDefinitionError::RecordLimit | PortableDefinitionError::InvalidIdentity(_) => {
+            DefinitionReferenceError::LimitExceeded
+        }
+        PortableDefinitionError::InvalidRecord | PortableDefinitionError::InvalidReference => {
+            DefinitionReferenceError::InvalidContract
+        }
+    }
+}
 
 const FORMAT: u32 = 0x4d495201;
 

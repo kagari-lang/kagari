@@ -6,10 +6,8 @@ use crate::{
     exec_types::{
         ConcreteFunctionIdentity,
         named::{
-            FunctionOrigin, NamedContract, NamedDeclaration,
-            verify::{SignatureScope, signature_matches_with_lookup},
+            FunctionOrigin, NamedContract, NamedDeclaration, verify::signature_matches_with_lookup,
         },
-        proofs::ProofCatalog,
     },
     slots::FunctionTypeFacts,
 };
@@ -24,7 +22,6 @@ use std::collections::HashSet;
 /// `lookup` must search only the receiving module's checked dependency closure.
 /// Inherited methods are verified separately against their implementation tables.
 pub fn validate<'a, S: FunctionTypeFacts + 'a>(
-    catalog: &ProofCatalog<'_>,
     origins: &[FunctionOrigin<ConcreteFunctionIdentity>],
     module: &ModuleIdentity,
     cancel: &CancellationToken,
@@ -82,13 +79,7 @@ pub fn validate<'a, S: FunctionTypeFacts + 'a>(
         } else {
             identity
         };
-        if !signature_matches_with_lookup(
-            SignatureScope::Linked(catalog),
-            signature_identity,
-            semantic,
-            cancel,
-            &lookup,
-        ) {
+        if !signature_matches_with_lookup(signature_identity, semantic, cancel, &lookup) {
             return Err(invalid);
         }
     }

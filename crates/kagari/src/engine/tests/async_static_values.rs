@@ -82,7 +82,7 @@ fn persistent_static_future_and_task_keep_old_code_but_observe_shared_state(#[ca
         .unwrap();
     let update = if decoded {
         program
-            .prepare_update_with::<LinkError>(&cancel, |_, _| Ok(decode(&replacement)))
+            .prepare_update_with::<LinkError>(&cancel, |_| Ok(decode(&replacement)))
             .unwrap()
     } else {
         session

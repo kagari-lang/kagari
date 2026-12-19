@@ -184,14 +184,8 @@ fn buffer_edges_survive_a_publication_without_current_string_operations() {
     );
 
     let prepare = |text| {
-        shared.prepare_update_with::<LinkError>(&cancel, |demands, headers| {
-            let draft = compile_fixture_with_demands(
-                file(text),
-                None,
-                &[],
-                Some((demands, headers)),
-                &cancel,
-            );
+        shared.prepare_update_with::<LinkError>(&cancel, |demands| {
+            let draft = compile_fixture_with_demands(file(text), None, &[], Some(demands), &cancel);
             assert!(!contains_old_literal(&draft));
             // The old provider witnesses remain installed even in B.
             // C introduces the first reader for the flags saved in A.

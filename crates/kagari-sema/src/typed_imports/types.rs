@@ -5,7 +5,8 @@ use crate::{
     declarations::{Declaration, DeclarationId},
     language::types::TypeConstructor,
     resolver::resolved::ResolvedName,
-    typeck::supertraits::trait_supertrait_surface,
+    typeck::{associated, supertraits::trait_supertrait_surface},
+    types::AssociatedTypeParameters,
 };
 use kagari_hir::{
     collections::HashMap,
@@ -28,8 +29,8 @@ use {
 pub struct ImportedType {
     /// Installed storage/type descriptor when this is a registered native-backed type.
     pub(crate) native_type: Option<TypeConstructor>,
-    /// Associated family name to number of member-level generic parameters.
-    pub associated_arities: BTreeMap<String, usize>,
+    /// Declaration-owned binders and constraints for parameterized associated types.
+    pub family_inputs: BTreeMap<String, AssociatedTypeParameters>,
     /// Canonical source declaration address.
     pub id: SourceDeclRef,
     /// Definition and source-site metadata at the original declaration.
@@ -81,7 +82,13 @@ struct TypeSurfaceData<'a> {
 #[derive(Debug, Default)]
 pub(crate) struct PureTypeSurfaces {
     aliases: HashMap<DefinitionId, aliases::CanonicalAlias>,
-    supertraits: HashMap<DefinitionId, Vec<NominalTy>>,
+    traits: HashMap<DefinitionId, TraitPredicates>,
+}
+
+#[derive(Debug)]
+struct TraitPredicates {
+    parents: Vec<NominalTy>,
+    families: BTreeMap<String, AssociatedTypeParameters>,
 }
 
 impl<'a> WorkspaceTypeSurfaces<'a> {
@@ -127,21 +134,24 @@ impl<'a> WorkspaceTypeSurfaces<'a> {
         &self,
         cancel: &CancellationToken,
     ) -> Result<PureTypeSurfaces, Cancelled> {
-        let supertraits = self
+        let traits = self
             .0
             .surfaces
             .iter()
             .map(|(id, surface)| {
                 cancel.check()?;
-                Ok((id.clone(), surface.supertraits.clone()))
+                Ok((
+                    id.clone(),
+                    TraitPredicates {
+                        parents: surface.supertraits.clone(),
+                        families: surface.family_inputs.clone(),
+                    },
+                ))
             })
             .collect::<Result<_, Cancelled>>()?;
         let aliases = self.0.aliases.clone();
         cancel.check()?;
-        Ok(PureTypeSurfaces {
-            aliases,
-            supertraits,
-        })
+        Ok(PureTypeSurfaces { aliases, traits })
     }
 }
 
@@ -204,6 +214,11 @@ impl TypeSurfaceData<'_> {
                     .iter()
                     .map(|parent| parent.declaration.clone()),
             );
+            for inputs in item.family_inputs.values() {
+                for constraints in inputs.bounds.values() {
+                    pending.extend(constraints.iter().map(|bound| bound.declaration.clone()));
+                }
+            }
             result.nominal_types.insert(id, item.clone());
         }
         Ok(result)
@@ -238,7 +253,7 @@ impl TypeSurfaceData<'_> {
                     .expect("alias declaration");
                 ImportedType {
                     native_type: None,
-                    associated_arities: Default::default(),
+                    family_inputs: Default::default(),
                     id: source,
                     declaration,
                     ty: self
@@ -304,7 +319,7 @@ impl TypeSurfaceData<'_> {
         };
         Some(ImportedType {
             native_type,
-            associated_arities: match item {
+            family_inputs: match item {
                 SourceItem::Trait(id) => module
                     .lowered
                     .module
@@ -314,7 +329,20 @@ impl TypeSurfaceData<'_> {
                     .find(|item| item.id == id)
                     .into_iter()
                     .flat_map(|item| &item.associated_types)
-                    .map(|member| (member.name.clone(), member.generic_params.len()))
+                    .filter(|member| !member.generic_params.is_empty())
+                    .map(|member| {
+                        (
+                            member.name.clone(),
+                            AssociatedTypeParameters {
+                                parameters: member
+                                    .generic_params
+                                    .iter()
+                                    .filter_map(|param| module.declarations.generic_type(*param))
+                                    .collect(),
+                                bounds: Default::default(),
+                            },
+                        )
+                    })
                     .collect(),
                 _ => Default::default(),
             },
@@ -396,15 +424,16 @@ impl TypeCatalogDraft<'_> {
         cancel: &CancellationToken,
     ) -> Result<bool, Cancelled> {
         let mut surfaces = self.initial_surfaces(cancel)?;
-        if surfaces.len() != pure.supertraits.len() {
+        if surfaces.len() != pure.traits.len() {
             return Ok(false);
         }
         for (id, surface) in &mut surfaces {
             cancel.check()?;
-            let Some(parents) = pure.supertraits.get(id) else {
+            let Some(predicates) = pure.traits.get(id) else {
                 return Ok(false);
             };
-            surface.supertraits.clone_from(parents);
+            surface.supertraits.clone_from(&predicates.parents);
+            surface.family_inputs.clone_from(&predicates.families);
         }
         let mut aliases = 0;
         for module in self.data.modules.values() {
@@ -449,6 +478,14 @@ impl TypeCatalogDraft<'_> {
                         continue;
                     };
                     if let Some(surface) = next.get_mut(id) {
+                        if !surface.family_inputs.is_empty() {
+                            surface.family_inputs = associated::member_inputs(
+                                &module.lowered,
+                                item,
+                                &declarations,
+                                cancel,
+                            );
+                        }
                         surface.supertraits = trait_supertrait_surface(
                             &module.lowered.module,
                             item,

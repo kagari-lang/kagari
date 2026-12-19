@@ -92,11 +92,6 @@ impl WireType {
         })
     }
 
-    /// Number of flat records; for a valid encoding, one per semantic type occurrence.
-    pub(crate) fn node_count(&self) -> usize {
-        self.nodes.len()
-    }
-
     /// Resolve bounded nodes into context-free types, without verification.
     /// Returns identity, bounded shape, canonical binding or cancellation errors.
     pub fn decode(
@@ -145,7 +140,14 @@ fn wire_nodes(
             TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
                 return Err(TypeTransformError::InvalidContract.into());
             }
-            TyKind::Host(id) => Node::Host(convert(id)?),
+            TyKind::Host(item) => {
+                // Compiler library units describe source declarations. A closed
+                // Host application can only come from a Compact type table.
+                if !item.arguments.is_empty() {
+                    return Err(TypeTransformError::InvalidContract.into());
+                }
+                Node::Host(convert(&item.declaration)?)
+            }
             TyKind::SelfType(id) => Node::SelfType(convert(id)?),
             TyKind::Parameter(GenericParam { owner, position }) => Node::Parameter {
                 owner: BinderOwnerRecord::encode(owner, encoding, cancel)?,

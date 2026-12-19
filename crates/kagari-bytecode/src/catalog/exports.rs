@@ -1,112 +1,176 @@
+//! Validate exact public applications and explicit launch authority. A module
+//! or constant can be re-exported only after its owner exposes that object.
+
+use super::{callee, check, check_modules, graph::Graph, ordinary_native, target};
 use crate::{
-    catalog::{check, declarations::Facts, graph::Graph, reference_error, require, type_error},
-    verify::VerifyError,
+    program::{
+        CompactTarget,
+        contract::{BodyRole, ExportTarget},
+    },
+    verify::{Rule, VerifyError},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::{
-    exec_types::proofs::ProofCatalog,
-    exports::{
-        entry_function_matches, public_function_matches, public_generic_function_matches,
-        type_validation::{TypeExportModule, TypeExportValidator},
-    },
+use kagari_types::{
+    ty::{Ty, TyKind},
+    visibility::Visibility,
 };
-use std::collections::HashMap;
+use std::collections::HashSet;
 
-pub(super) fn verify(
-    graph: &Graph<'_>,
-    catalog: &ProofCatalog<'_>,
-    cancel: &CancellationToken,
-) -> Result<(), VerifyError> {
+#[derive(PartialEq, Eq, Hash)]
+enum Namespace<'a> {
+    Module,
+    Value(&'a [Ty]),
+    Type(&'a [Ty]),
+    Member(&'a Ty, &'a [Ty]),
+}
+
+fn public_type(graph: &Graph<'_>, ty: &Ty) -> bool {
+    match ty.kind() {
+        TyKind::Trait(view) => graph
+            .views
+            .get(view)
+            .is_some_and(|item| item.access == Visibility::Public),
+        TyKind::Enum(_) | TyKind::Struct(_) | TyKind::Host(_) | TyKind::NativeObject(_) => graph
+            .layouts
+            .get(ty)
+            .is_some_and(|item| item.access == Visibility::Public),
+        _ => true,
+    }
+}
+
+pub(super) fn verify(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<(), VerifyError> {
     let program = graph.program;
-    let exports = &program.exports;
-    graph.references(exports, program.root.index(), cancel)?;
-    let mut bindings = HashMap::new();
-    for body in &program.functions {
-        check(cancel)?;
-        if body.identity.arguments.is_empty() && body.identity.named_declaration().is_some() {
-            require(
-                bindings.insert(&body.identity.declaration, body).is_none(),
-                "duplicate export body",
-            )?;
-        }
+    if let Some(entry) = program.entry {
+        Rule::Type.require(
+            program.functions.get(entry.index()).is_some_and(|body| {
+                body.identity.module() == &program.modules[program.root.index()].identity
+                    && body.role == BodyRole::Ordinary
+                    && body.signature.params.is_empty()
+            }),
+            "invalid root entry",
+        )?;
     }
-    for (owner, namespace) in &exports.namespaces {
-        check(cancel)?;
-        let accessor = graph.owner(owner)?;
-        for target in namespace.modules.values() {
+    let mut modules = HashSet::new();
+    let mut constants = HashSet::new();
+    for (owner, module) in program.modules.iter().enumerate() {
+        for export in &module.exports {
             check(cancel)?;
-            require(
-                graph.scope(accessor).contains(&graph.owner(target)?),
-                "export module alias outside its dependency scope",
-            )?;
-        }
-        for target in namespace.functions.values() {
-            check(cancel)?;
-            graph.declaration(target, accessor)?;
-        }
-        for target in namespace.types.values() {
-            graph.references(target, accessor, cancel)?;
-        }
-    }
-    let types = TypeExportValidator::new(
-        program.modules.iter().map(|module| TypeExportModule {
-            identity: &module.identity,
-            public_items: &module.contract.public_items,
-            private_types: &module.contract.private_types,
-            structures: &module.structures,
-        }),
-        catalog,
-        cancel,
-    )
-    .map_err(type_error)?;
-    let mut checked_functions = HashMap::new();
-    let mut type_error_result = None;
-    let result = exports.validate(
-        &program.modules[program.root.index()].identity,
-        cancel,
-        |id, entry| {
-            *checked_functions
-                .entry((id.clone(), entry))
-                .or_insert_with(|| {
-                    let Ok(index) = graph.owner(id.module()) else {
-                        return false;
-                    };
-                    let module = &program.modules[index];
-                    let items = &module.contract.public_items;
-                    if !entry
-                        && graph.named(id).is_some_and(|record| {
-                            public_generic_function_matches(record, &module.identity, items)
-                        })
-                    {
-                        return true;
-                    }
-                    let Some(body) = bindings.get(id) else {
-                        return false;
-                    };
-                    let facts = Facts::new(body);
-                    if entry {
-                        entry_function_matches(
-                            id,
-                            items,
-                            &module.contract.native_declarations,
-                            &facts,
-                        )
-                    } else {
-                        public_function_matches(id, &module.identity, items, &facts)
-                    }
-                })
-        },
-        |export| match types.validate(export) {
-            Ok(()) => true,
-            Err(error) => {
-                type_error_result = Some(error);
-                false
+            match export.target {
+                ExportTarget::Module(id) if id.index() == owner => {
+                    modules.insert(id);
+                }
+                ExportTarget::Constant(row) if row.owner.index() == owner => {
+                    constants.insert(row);
+                }
+                _ => {}
             }
-        },
-    );
-    check(cancel)?;
-    if let Some(error) = type_error_result {
-        return Err(type_error(error));
+        }
     }
-    result.map_err(reference_error)
+    // Member lookup has no module path component. Keep its namespace
+    // global so the runtime cannot silently replace an earlier destination.
+    let mut members = HashSet::new();
+    check_modules(program, cancel, |owner, module| {
+        let mut names = HashSet::new();
+        for export in &module.exports {
+            check(cancel)?;
+            let invalid = "unavailable or private export";
+            let namespace = match &export.target {
+                ExportTarget::Module(id) => {
+                    Rule::Link.require(
+                        graph.visible(owner, id.index()) && modules.contains(id),
+                        invalid,
+                    )?;
+                    Namespace::Module
+                }
+                ExportTarget::Function(id) => {
+                    let body = callee(graph, owner, id.index() as u32)?;
+                    Rule::Link.require(body.access == Visibility::Public, invalid)?;
+                    Namespace::Value(&body.identity.arguments)
+                }
+                ExportTarget::Type { ty, inputs } => {
+                    Rule::Link.require(public_type(graph, ty), invalid)?;
+                    Namespace::Type(inputs)
+                }
+                ExportTarget::Constant(row) => {
+                    Rule::Link.require(
+                        constants.contains(row)
+                            && graph.visible(owner, row.owner.index())
+                            && program
+                                .modules
+                                .get(row.owner.index())
+                                .and_then(|m| m.constants.get(row.index as usize))
+                                .is_some(),
+                        invalid,
+                    )?;
+                    Namespace::Value(&[])
+                }
+                ExportTarget::Static(row) => {
+                    let module = program
+                        .modules
+                        .get(row.owner.index())
+                        .ok_or(Rule::Link.invalid(invalid))?;
+                    let cell = module
+                        .statics
+                        .get(row.index as usize)
+                        .ok_or(Rule::Link.invalid(invalid))?;
+                    Rule::Link.require(
+                        graph.visible(owner, row.owner.index())
+                            && cell.contract.supplier == module.identity
+                            && cell.permitted.is_none()
+                            && cell.contract.visibility == Visibility::Public,
+                        invalid,
+                    )?;
+                    Namespace::Value(&cell.arguments)
+                }
+                ExportTarget::Native(row) => {
+                    let native = ordinary_native(graph, row.owner.index(), row.index)?;
+                    Rule::Link.require(
+                        native.access == Visibility::Public
+                            && graph.visible(owner, row.owner.index()),
+                        invalid,
+                    )?;
+                    Namespace::Value(&native.instance.arguments)
+                }
+                ExportTarget::Member {
+                    receiver,
+                    arguments,
+                    has_receiver,
+                    target: binding,
+                } => {
+                    let signature = target(graph, owner, *binding)?;
+                    Rule::Link.require(
+                        public_type(graph, receiver)
+                            && (!has_receiver || signature.params.first() == Some(receiver)),
+                        "public member receiver",
+                    )?;
+                    let (access, key) = match binding {
+                        CompactTarget::Function(id) => {
+                            let body = &program.functions[id.index()];
+                            (body.access, &body.identity)
+                        }
+                        CompactTarget::Native(row) => {
+                            let import = ordinary_native(graph, row.owner.index(), row.index)?;
+                            (import.access, &import.instance)
+                        }
+                    };
+                    Rule::Link.require(
+                        key.module() == &module.identity
+                            && access == Visibility::Public
+                            && key.arguments.ends_with(arguments),
+                        "member owner, visibility or arguments",
+                    )?;
+                    Namespace::Member(receiver, arguments)
+                }
+            };
+            let scope = match namespace {
+                Namespace::Member(..) => &mut members,
+                _ => &mut names,
+            };
+            Rule::Type.require(
+                !export.name.is_empty() && scope.insert((&export.name, namespace)),
+                "ambiguous or empty public export",
+            )?;
+        }
+        Ok(())
+    })
 }

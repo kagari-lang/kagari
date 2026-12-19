@@ -1,5 +1,8 @@
 //! Bounded binder substitution over executable types, without source inference.
-use crate::ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind, binder::BinderOwner};
+use crate::{
+    declaration::AssociatedTypeDef,
+    ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind, binder::BinderOwner},
+};
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use std::collections::BTreeMap;
 
@@ -41,6 +44,27 @@ impl<'a> TypeSubstitution<'a> {
                 .insert(owner.into(), arguments.iter().enumerate().collect());
         }
         substitution
+    }
+
+    /// Apply the trait and member binders simultaneously. Caller arguments
+    /// may refer to either enclosing binder and are never substituted twice.
+    pub fn for_associated_type(
+        interface: &'a NominalTy,
+        receiver: &'a Ty,
+        member: &AssociatedTypeDef,
+        arguments: &'a [Ty],
+    ) -> Result<Self, TypeTransformError> {
+        if member.generic_params.len() != arguments.len()
+            || member.declaration.parent() != Some(&interface.declaration)
+        {
+            return Err(TypeTransformError::InvalidContract);
+        }
+        let mut substitution = Self::for_owner(&interface.declaration, &interface.arguments);
+        substitution.bind_receiver(&interface.declaration, receiver);
+        for (parameter, argument) in member.generic_params.iter().zip(arguments) {
+            substitution.bind(&parameter.owner, parameter.position, argument);
+        }
+        Ok(substitution)
     }
 
     pub fn apply(&self, ty: &Ty, cancel: &CancellationToken) -> Result<Ty, TypeTransformError> {
@@ -186,7 +210,12 @@ fn embedded_output<'a>(
         .associated_types
         .get(member)
         .or_else(|| match receiver.kind() {
-            TyKind::Trait(actual) => actual.associated_types.get(member),
+            TyKind::Trait(actual)
+                if actual.declaration == interface.declaration
+                    && actual.arguments == interface.arguments =>
+            {
+                actual.associated_types.get(member)
+            }
             _ => None,
         })
 }
@@ -330,7 +359,7 @@ impl<'a, 'b> Transform<'a, 'b> {
                 return Err(TypeTransformError::InvalidContract);
             }
             TyKind::Builtin(kind) => Ty::builtin(*kind),
-            TyKind::Host(id) => Ty::host(id.clone()),
+            TyKind::Host(ty) => Ty::new(TyKind::Host(self.nominal(ty, depth, replace)?)),
             TyKind::SelfType(id) => Ty::self_type(id.clone()),
             TyKind::Parameter(GenericParam { owner, position }) => Ty::parameter(GenericParam {
                 owner: owner.clone(),
@@ -390,6 +419,7 @@ impl<'a, 'b> Transform<'a, 'b> {
                     Some(ProjectionSource::Applied(outputs, owner))
                         if arguments.is_empty()
                             && interface.declaration == outputs.declaration
+                            && interface.arguments == outputs.arguments
                             && &receiver == owner =>
                     {
                         if let Some(output) = outputs.associated_types.get(member) {

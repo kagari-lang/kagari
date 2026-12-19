@@ -343,7 +343,7 @@ impl NumericOp {
 }
 
 // Explicit Compact tags, independent of the declaration order of BuiltinType.
-pub(super) const TYPES: [BuiltinType; 13] = [
+pub(crate) const TYPES: [BuiltinType; 13] = [
     BuiltinType::Bool,
     BuiltinType::I8,
     BuiltinType::I16,

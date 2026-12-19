@@ -360,9 +360,16 @@ impl Function {
         let physical = self.frame == FrameExposure::DuringCall
             || (!self.calls.is_empty() && body.banked())
             || self.calls.iter().any(|edge| emitted[edge.target].is_none());
+        // A scalar first parameter can also serve as a dispatch receiver.
+        // Offline cores have only direct callers and no root bank, so both
+        // the adapter and its callers pass it at its declared scalar width.
         let core = self
             .handoff
-            .filter(|h| !physical && !body.banked() && h.environment.is_none() && !h.receiver);
+            .filter(|h| !physical && !body.banked() && h.environment.is_none())
+            .map(|h| Handoff {
+                receiver: false,
+                ..h
+            });
         Offline {
             physical,
             core,

@@ -8,10 +8,8 @@ mod reflection_tests;
 use std::{any::Any, marker::PhantomData, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{program::CompactProgram, verify::VerifiedCompactProgram};
-use kagari_exec::{
-    exec_types::named::NamedDeclaration, exports::path::PublicPathError, updates::DemandEnvelope,
-};
+use kagari_bytecode::{evidence::Demands, program::CompactProgram, verify::VerifiedCompactProgram};
+use kagari_exec::exports::path::PublicPathError;
 use kagari_types::{
     arithmetic::OverflowPolicy,
     callable::Signature,
@@ -169,10 +167,18 @@ impl Program {
         dynamic_function(&self.linked, path)
     }
 
-    /// Inspect a public function declaration relative to the root, even if generic
-    /// and not executable. The result describes the target but does not bind it.
+    /// Inspect a public function with no type arguments in this image.
     pub fn function_metadata(&self, path: &str) -> Result<FunctionMetadata, PublicPathError> {
-        self.linked.function_metadata(path)
+        self.function_metadata_with_types(path, &[])
+    }
+
+    /// Inspect a public application with these exact concrete arguments.
+    pub fn function_metadata_with_types(
+        &self,
+        path: &str,
+        arguments: &[Ty],
+    ) -> Result<FunctionMetadata, PublicPathError> {
+        self.linked.function_metadata(path, arguments)
     }
 
     /// Describe a public script struct application and its public fields. Closed
@@ -268,9 +274,20 @@ impl SharedProgram {
         dynamic_function(&self.publication.committed(), path)
     }
 
-    /// Inspect a declaration in the current committed publication, not an actor's epoch.
+    /// Inspect a closed function in the current committed publication.
     pub fn function_metadata(&self, path: &str) -> Result<FunctionMetadata, PublicPathError> {
-        self.publication.committed().function_metadata(path)
+        self.function_metadata_with_types(path, &[])
+    }
+
+    /// Resolve a closed export in one publication.
+    pub fn function_metadata_with_types(
+        &self,
+        path: &str,
+        arguments: &[Ty],
+    ) -> Result<FunctionMetadata, PublicPathError> {
+        self.publication
+            .committed()
+            .function_metadata(path, arguments)
     }
 
     /// Describe a public script struct application in the current committed publication.
@@ -359,15 +376,15 @@ impl SharedProgram {
         self.publication.prepare(cancel, |_| Ok(draft)).map(Update)
     }
 
-    /// Build verified code using the retained requirements and matching implementation
-    /// headers of one committed base. Linking uses that same base, even if a different
+    /// Build verified code using the concrete demands of one committed base.
+    /// Linking uses that same base, even if a different
     /// publication commits during `build`. No publication lock is held during the callback.
     /// Errors from the builder are returned unchanged; cancellation and link errors
     /// are converted into `E`. A successful preparation does not publish the update.
     pub fn prepare_update_with<E: From<LinkError>>(
         &self,
         cancel: &CancellationToken,
-        build: impl FnOnce(&DemandEnvelope, &[NamedDeclaration]) -> Result<VerifiedCompactProgram, E>,
+        build: impl FnOnce(&Demands) -> Result<VerifiedCompactProgram, E>,
     ) -> Result<Update, E> {
         let base = self.publication.committed();
         base.prepare_verified_successor(cancel, build).map(Update)
@@ -469,7 +486,7 @@ impl ExportBinding {
             .image
             .host_bindings()
             .ok_or(HostFault::MissingSchema)?
-            .schema_for_declaration(id)?
+            .schema_for_declaration(&id.declaration)?
             .clone();
         self.scoped(&schema)
     }

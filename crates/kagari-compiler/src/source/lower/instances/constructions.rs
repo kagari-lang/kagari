@@ -10,6 +10,7 @@ use kagari_exec::{
 };
 use kagari_sema::{
     aggregates::implementations::ImplementationSearchLimits,
+    typeck::table::ResolvedInterfaceImplementation,
     types::{NominalTyExt, TyExt, TypeSubstitution},
 };
 use kagari_types::ty::{NominalTy, Ty, TyKind};
@@ -71,11 +72,10 @@ impl InstancePlanner<'_> {
                 },
                 span,
             )?;
-            let ConstructionSelection::Declared { implementation, .. } = &parent.selection else {
-                return Err(invalid());
-            };
-            if implementation.key.module() != self.owner_identity() {
-                return Err(invalid());
+            if !matches!(parent.selection, ConstructionSelection::Declared { .. }) {
+                return Err(MirLoweringError::MissingBinding(
+                    "parent boxing application",
+                ));
             }
             // Even an unbounded parent may be selected through a projection.
             // Carry its exact application so emission never reselects a table.
@@ -83,6 +83,7 @@ impl InstancePlanner<'_> {
         }
         if !proofs.is_empty() {
             self.boxing_proofs.push(BoxingProofs {
+                retained: false,
                 application: application.clone(),
                 witnesses: proofs,
             });
@@ -187,9 +188,44 @@ impl InstancePlanner<'_> {
         span: Span,
     ) -> Result<ConstructionWitness, MirLoweringError> {
         self.check()?;
-        let invalid = || MirLoweringError::MissingBinding("selected interface construction");
-        let receiver = required.receiver.clone();
-        let interface = required.interface.clone();
+        let receiver = &required.receiver;
+        let interface = &required.interface;
+        let selection = match self.select_construction(receiver, interface)? {
+            Some(ResolvedInterfaceImplementation::Upcast) => ConstructionSelection::Interface,
+            Some(ResolvedInterfaceImplementation::Declared {
+                declaration,
+                arguments,
+            }) => self.declared_construction(&declaration, &arguments, span)?,
+            Some(ResolvedInterfaceImplementation::Intrinsic) => {
+                let key = self.intrinsic_interface_bridge(receiver, interface, span)?;
+                ConstructionSelection::Declared {
+                    implementation: InterfaceTableApplication {
+                        key,
+                        arguments: vec![],
+                    },
+                    operations: vec![],
+                    constructions: vec![],
+                }
+            }
+            Some(ResolvedInterfaceImplementation::Bound { .. }) | None => {
+                return Err(MirLoweringError::MissingBinding(
+                    "selected interface construction",
+                ));
+            }
+        };
+        Ok(ConstructionWitness {
+            requirement: required,
+            selection,
+        })
+    }
+
+    /// Replayed requests and new constructions must agree on the supplier
+    /// before materializing any witnesses.
+    pub(super) fn select_construction(
+        &self,
+        receiver: &Ty,
+        interface: &NominalTy,
+    ) -> Result<Option<ResolvedInterfaceImplementation>, MirLoweringError> {
         if !receiver.is_concrete()
             || !interface
                 .arguments
@@ -202,53 +238,33 @@ impl InstancePlanner<'_> {
             ));
         }
         if let TyKind::Trait(source) = receiver.kind()
-            && self
-                .dynamic_ancestry(source, &receiver)?
-                .contains(&interface)
+            && self.dynamic_ancestry(source, receiver)?.contains(interface)
         {
-            return Ok(ConstructionWitness {
-                requirement: required,
-                selection: ConstructionSelection::Interface,
-            });
+            return Ok(Some(ResolvedInterfaceImplementation::Upcast));
         }
-        let selected = self
-            .catalog
-            .concrete_interface_implementation(
-                &interface,
-                &receiver,
-                &Default::default(),
-                ImplementationSearchLimits {
-                    max_checks: 100_000,
-                    max_depth: 64,
-                },
-                &self.options.cancel,
-            )
-            .map_err(|_| invalid())?;
-
-        let selection = if let Some((declaration, arguments)) = selected {
-            self.declared_construction(&declaration, &arguments, span)?
-        } else if self.catalog.intrinsic_implementation(
-            &interface,
-            &receiver,
+        if let Some((declaration, arguments)) = self.catalog.concrete_interface_implementation(
+            interface,
+            receiver,
+            &Default::default(),
+            ImplementationSearchLimits {
+                max_checks: 100_000,
+                max_depth: 64,
+            },
+            &self.options.cancel,
+        )? {
+            return Ok(Some(ResolvedInterfaceImplementation::Declared {
+                declaration,
+                arguments,
+            }));
+        }
+        let applies = self.catalog.intrinsic_implementation(
+            interface,
+            receiver,
             &Default::default(),
             &self.options.cancel,
-        ) {
-            let key = self.intrinsic_interface_bridge(&receiver, &interface, span)?;
-            ConstructionSelection::Declared {
-                implementation: InterfaceTableApplication {
-                    key,
-                    arguments: vec![],
-                },
-                operations: vec![],
-                constructions: vec![],
-            }
-        } else {
-            return Err(invalid());
-        };
-        Ok(ConstructionWitness {
-            requirement: required,
-            selection,
-        })
+        );
+        self.check()?;
+        Ok(applies.then_some(ResolvedInterfaceImplementation::Intrinsic))
     }
 
     fn declared_construction(

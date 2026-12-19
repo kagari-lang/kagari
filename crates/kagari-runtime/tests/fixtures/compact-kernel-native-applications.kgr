@@ -34,6 +34,10 @@ pub fn run(value: i32) -> i32 {
     apply(data) + readout.step()
 }
 
+pub fn meter_view(value: Meter) -> Transform {
+    value
+}
+
 pub fn select_native(value: i32) -> i32 {
     apply_meter(meter(value))
 }

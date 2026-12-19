@@ -11,6 +11,8 @@ use crate::{
     error::{CompilationPhase, EmbeddingError},
 };
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::evidence::Demands;
+use kagari_bytecode::source_package::{SourceDocument, SourcePackage};
 use kagari_bytecode::{
     artifact::{CompactArtifact, CompactArtifactError},
     source_package::SourcePackageError,
@@ -20,11 +22,7 @@ use kagari_compiler::source::{
     admission::CheckedCompilation, lower::instances::MirLoweringOptions,
     provenance::collect_authored_sources,
 };
-use kagari_exec::source::{SourceDocument, SourcePackage};
-use kagari_exec::{
-    declarations::executable::ExecutableModule, exec_types::named::NamedDeclaration,
-    updates::DemandEnvelope,
-};
+use kagari_exec::declarations::executable::ExecutableModule;
 use kagari_mir::passes::PassOptions;
 #[cfg(feature = "stdlib")]
 use kagari_runtime::compact::Engine;
@@ -198,9 +196,9 @@ impl SourceSession {
         candidate: &CheckedModule,
         lowering: &MirLoweringOptions,
     ) -> Result<Update, SourceUpdateError> {
-        program.prepare_update_with(&lowering.cancel, |demands, headers| {
+        program.prepare_update_with(&lowering.cancel, |demands| {
             self.require_shared_capture(candidate)?;
-            Ok(prepare_retained(candidate, lowering, demands, headers)?)
+            Ok(prepare_retained(candidate, lowering, demands)?)
         })
     }
 
@@ -252,16 +250,9 @@ pub(super) fn artifact(
 pub(super) fn prepare_retained(
     candidate: &CheckedModule,
     lowering: &MirLoweringOptions,
-    demands: &DemandEnvelope,
-    headers: &[NamedDeclaration],
+    demands: &Demands,
 ) -> CompileResult<VerifiedCompactProgram> {
-    Lowered::new(
-        candidate,
-        lowering,
-        Some((demands, headers)),
-        Driver::default(),
-    )?
-    .into_program()
+    Lowered::new(candidate, lowering, Some(demands), Driver::default())?.into_program()
 }
 
 fn source_package(
@@ -293,20 +284,16 @@ fn source_package(
         .documents
         .iter()
         .zip(sources.documents)
-        .map(|(anchor, source)| {
+        .map(|(_, source)| {
             Ok(SourceDocument {
-                modules: anchor.modules.clone(),
                 uri: source.name().to_owned(),
                 text: copy_source_text(source.text(), cancel)?,
-                fingerprint: anchor.fingerprint,
             })
         })
         .collect::<CompileResult<_>>()?;
     Ok(SourcePackage {
         executable_fingerprint: artifact.executable_fingerprint(),
         documents,
-        declarations: manifest.declarations.clone(),
-        executables: artifact.executable_sources(cancel)?,
     })
 }
 
@@ -331,14 +318,12 @@ mod tests {
     use crate::engine::{core_engine, source::SourceSession};
     use kagari_base::cancellation::CancellationToken;
     use kagari_bytecode::{
-        artifact::{ArtifactKind, CompactArtifact, CompactArtifactError},
-        source_package::SourcePackageError,
+        artifact::{ArtifactKind, CompactArtifact},
+        program::{
+            Origin,
+            contract::{BodyRole, ExportTarget},
+        },
         word::{Operands, decode_at},
-    };
-    use kagari_exec::{
-        exec_types::{ClosureKind, GeneratedEntry},
-        source::ExecutableOrigin,
-        updates::CallRequirement,
     };
     use kagari_source::source::SourceFile;
     use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -349,7 +334,7 @@ mod tests {
         include_str!("../../../tests/fixtures/compact-async-source-export.kgr");
 
     #[test]
-    fn sdk_compact_sources_keep_exact_async_owners() {
+    fn sdk_compact_debug_spans_disambiguate_async_bodies_with_the_same_name() {
         let cancel = CancellationToken::default();
         let uri = "memory://compact-async-source-export.kgr";
         let bytes = {
@@ -373,72 +358,29 @@ mod tests {
         let program = artifact.program().program();
         let root = &program.modules[program.root.index()].identity;
         let worker = root.child("worker").unwrap();
-        let [outer, authored] = [root, &worker].map(|owner| {
-            package
-                .declarations
-                .iter()
-                .find(|anchor| {
-                    anchor.declaration.module() == owner
-                        && anchor.declaration.name() == Some("work")
-                })
-                .unwrap()
-        });
-        let document = &package.documents[authored.document as usize];
-        assert_eq!(document.uri, uri);
-        assert_eq!(document.text, ASYNC_SOURCE);
-        assert!(
-            document.text[authored.range.start..authored.range.end]
-                .starts_with("pub async fn work")
-        );
-        let records = &package.executables;
-        let factory = records
+        let document = package.documents.iter().position(|d| d.uri == uri).unwrap();
+        assert_eq!(package.documents[document].text, ASYNC_SOURCE);
+        let outer = ASYNC_SOURCE.find("pub fn work()").unwrap() as u32;
+        let mut resumes = 0;
+        for body in program
+            .functions
             .iter()
-            .find(|record| {
-                record.target.generated.is_none()
-                    && record.target.declaration == authored.declaration
-            })
-            .unwrap();
-        let resume_of = |factory| {
-            records.iter().find(|record| matches!(
-            record.target.generated.as_deref(),
-            Some(GeneratedEntry::AsyncResume { factory: owner }) if owner.as_ref() == factory
-        )).unwrap()
-        };
-        let closure_of = |kind, creator| {
-            records.iter().position(|record| matches!(
-            record.target.generated.as_deref(),
-            Some(GeneratedEntry::Closure { kind: found, owner, .. }) if *found == kind && owner.as_ref() == creator
-        )).unwrap()
-        };
-        let resume = resume_of(&factory.target);
-        let closure = &records[closure_of(ClosureKind::AsyncFactory, &resume.target)];
-        let closure_resume = resume_of(&closure.target);
-        let block = closure_of(ClosureKind::AsyncBlock, &closure_resume.target);
-        for (record, origin) in [
-            (factory, ExecutableOrigin::Named),
-            (resume, ExecutableOrigin::Resume),
-            (closure, ExecutableOrigin::Async),
-            (closure_resume, ExecutableOrigin::Resume),
-            (&records[block], ExecutableOrigin::Async),
-        ] {
-            assert_eq!(record.origin, origin);
-            assert_eq!(record.authored.as_ref(), Some(&authored.declaration));
+            .filter(|b| b.identity.module() == &worker)
+        {
+            if body.role == BodyRole::Resume {
+                resumes += 1;
+                let mut mapped = false;
+                for origin in &body.debug.origins {
+                    if let Origin::Source { file, span } = &origin.origin {
+                        assert_eq!(*file as usize, document);
+                        assert!(span.end <= outer);
+                        mapped = true;
+                    }
+                }
+                assert!(mapped);
+            }
         }
-
-        let mut wrong_kind = package.clone();
-        wrong_kind.executables[block].origin = ExecutableOrigin::Closure;
-        let mut wrong_scope = package.clone();
-        wrong_scope.executables[block].authored = Some(outer.declaration.clone());
-        for forged in [wrong_kind, wrong_scope] {
-            assert!(matches!(
-                CompactArtifact::from_bytes(&bytes, &cancel)
-                    .unwrap()
-                    .with_source_package(forged, &cancel),
-                Err(CompactArtifactError::Source(
-                    SourcePackageError::OriginMismatch
-                )),
-            ));
-        }
+        assert_eq!(resumes, 3);
     }
 
     #[test]
@@ -470,12 +412,14 @@ mod tests {
         assert!(artifact.source_package().is_none());
         let program = artifact.program().program();
         let root = &program.modules[program.root.index()];
-        let entry = program.exports.entry.as_ref().expect("verified main entry");
-        assert_eq!(entry.module(), &root.identity);
-        assert_eq!(entry.name(), Some("main"));
-        assert_eq!(
-            program.exports.function(&root.identity, "main").as_ref(),
-            Some(entry)
+        let entry = program.entry.unwrap();
+        let id = &program.functions[entry.index()].identity.declaration;
+        assert_eq!(id.module(), &root.identity);
+        assert_eq!(id.name(), Some("main"));
+        assert!(
+            root.exports
+                .iter()
+                .any(|e| e.name == "main" && e.target == ExportTarget::Function(entry))
         );
         let nested = root.identity.child("nested").unwrap();
         let caller = program
@@ -506,17 +450,6 @@ mod tests {
             "kagari-alloc"
         );
         assert_eq!(import.signature.result, Ty::builtin(BuiltinType::U64));
-        let body = program
-            .update_evidence
-            .bodies
-            .iter()
-            .find(|body| body.requirement.origin == caller.identity)
-            .unwrap();
-        assert!(body.requirement.calls.iter().any(|call| {
-            matches!(call, CallRequirement::Native(witness)
-                if witness.importer == nested && witness.import == *import)
-        }));
-
         let retained = CompactArtifact::from_bytes(&retained, &cancel).unwrap();
         let package = retained.source_package().unwrap();
         assert_eq!(
@@ -524,20 +457,16 @@ mod tests {
             artifact.executable_fingerprint()
         );
         let manifest = program.source_manifest.as_ref().unwrap();
-        assert_eq!(package.declarations, manifest.declarations);
-        let anchor = package
-            .declarations
+        let file = manifest
+            .documents
             .iter()
-            .find(|anchor| anchor.declaration == caller.identity.declaration)
+            .position(|d| d.uri == URI)
             .unwrap();
-        let document = &package.documents[anchor.document as usize];
+        let document = &package.documents[file];
         assert_eq!(document.uri, URI);
         assert_eq!(document.text, SOURCE);
-        assert!(document.modules.contains(&nested));
-        assert!(document.modules.contains(&root.identity));
-        let start = SOURCE.find("pub fn byte_len()").unwrap();
-        let end = start + SOURCE[start..].find('}').unwrap() + 1;
-        assert_eq!((anchor.range.start, anchor.range.end), (start, end));
+        assert!(caller.debug.origins.iter().any(|item|matches!(&item.origin,Origin::Source{file:id,span}
+            if *id as usize==file && SOURCE[span.start as usize..span.end as usize].contains("len"))));
         assert_eq!(
             retained.without_source_package().to_bytes(&cancel).unwrap(),
             stripped

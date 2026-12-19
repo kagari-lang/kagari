@@ -10,9 +10,8 @@ use kagari_types::{
 use crate::{
     api::{engine::Engine, tests::stripped},
     code::{
-        reflection::TypeMetadataError::{
-            Arity, MissingApplication, NonConcrete, NotStruct, OpenAlias, Path,
-        },
+        LinkError,
+        reflection::TypeMetadataError::{Arity, MissingApplication, NonConcrete, NotStruct, Path},
         tests::authored,
     },
     vm::RuntimeLimits,
@@ -64,7 +63,11 @@ fn compact_reflection_uses_verified_exports_and_exact_applications() {
             Path(PublicPathError::WrongTargetKind),
         ),
         ("api::Count", vec![], NotStruct),
-        ("api::Open", vec![i32_ty.clone()], OpenAlias),
+        (
+            "api::Open",
+            vec![i32_ty.clone()],
+            Path(PublicPathError::NotFound),
+        ),
         (
             "api::Cell",
             vec![],
@@ -93,13 +96,13 @@ fn compact_reflection_uses_verified_exports_and_exact_applications() {
         Ok(function.clone())
     );
     assert!(function.declaration.module().path_eq(&["hidden"]));
-    assert_eq!(function.signature.name, "first");
-    let [param] = function.signature.params.as_slice() else {
-        panic!("expected one declared parameter");
-    };
-    assert_eq!(param.name, "value");
-    assert_eq!(param.ty, i32_ty);
-    assert_eq!(function.signature.return_type, i32_ty);
+    assert_eq!(function.name.as_deref(), Some("first"));
+    assert_eq!(function.parameters, [Some(String::from("value"))]);
+    assert_eq!(
+        function.signature.params.as_slice(),
+        slice::from_ref(&i32_ty)
+    );
+    assert_eq!(function.signature.result, i32_ty);
     assert_eq!(
         program.function_metadata("main"),
         Err(PublicPathError::NotFound)
@@ -108,9 +111,15 @@ fn compact_reflection_uses_verified_exports_and_exact_applications() {
         program.function_metadata("api::Cell"),
         Err(PublicPathError::WrongTargetKind)
     );
-    let generic = program.function_metadata("api::identity").unwrap();
-    assert_eq!(generic.signature.generic_params.len(), 1);
-    assert!(generic.signature.return_type.contains_parameter());
+    assert_eq!(
+        program.function_metadata("api::identity"),
+        Err(PublicPathError::NotFound)
+    );
+    let generic = program
+        .function_metadata_with_types("api::identity", slice::from_ref(&i32_ty))
+        .unwrap();
+    assert_eq!(generic.arguments.as_slice(), slice::from_ref(&i32_ty));
+    assert_eq!(generic.signature.result, i32_ty);
     assert!(matches!(
         program.bind::<(i32,), i32>("api::identity"),
         Err(BindError::Missing)
@@ -129,7 +138,14 @@ fn compact_reflection_follows_committed_aliases_without_retargeting_retained_bin
     let applied = program.public_type("api::IntCell", &[]).unwrap();
     let retained = program.bind::<(i32,), i32>("api::selected").unwrap();
     let shared = program.into_shared();
-    let replacement = SOURCE.replace("hidden::first as selected", "hidden::second as selected");
+    let mut runtime = shared.runtime(RuntimeLimits::default());
+    assert_eq!(
+        runtime.call_with_cancel(retained, (10,), &cancel).unwrap(),
+        11
+    );
+    let replacement = SOURCE
+        .replace("hidden::first as selected", "hidden::second as selected")
+        .replace("value + 1", "value + 3");
     let update = shared
         .prepare_update(authored(URI, &replacement, &cancel), &cancel)
         .unwrap();
@@ -144,14 +160,58 @@ fn compact_reflection_follows_committed_aliases_without_retargeting_retained_bin
     assert_ne!(current.declaration, saved.declaration);
     assert_eq!(shared.function_metadata("first"), Ok(saved));
     assert_eq!(shared.public_type("mirror::IntCell", &[]), Ok(applied));
-    let mut runtime = shared.runtime(RuntimeLimits::default());
     let rebound = shared.bind::<(i32,), i32>("api::selected").unwrap();
     assert_eq!(
         runtime.call_with_cancel(retained, (10,), &cancel).unwrap(),
-        11
+        13
     );
     assert_eq!(
         runtime.call_with_cancel(rebound, (10,), &cancel).unwrap(),
         12
     );
+}
+
+#[test]
+fn changing_a_type_or_data_alias_only_fails_at_publication() {
+    let cancel = CancellationToken::default();
+    let shared = program(&cancel).into_shared();
+    let retained = shared.bind::<(i32,), i32>("api::selected").unwrap();
+    let saved = shared.public_type("api::IntCell", &[]).unwrap();
+    let mut runtime = shared.runtime(RuntimeLimits::default());
+    for (from, to) in [
+        (
+            "IntCell = crate::hidden::Cell<i32>",
+            "IntCell = crate::hidden::Twin<i32>",
+        ),
+        (
+            "IntCell = crate::hidden::Cell<i32>",
+            "IntCell = crate::hidden::Cell<u32>",
+        ),
+        ("LIMIT as MAX", "OTHER as MAX"),
+        ("LEFT as START", "RIGHT as START"),
+    ] {
+        let source = SOURCE.replace(from, to).replace("value + 1", "value + 4");
+        let candidate = authored(URI, &source, &cancel);
+        let fresh = Engine::default()
+            .link(stripped(candidate.clone(), &cancel), &cancel)
+            .unwrap();
+        let next = fresh.bind::<(i32,), i32>("api::selected").unwrap();
+        assert_eq!(
+            fresh
+                .runtime(RuntimeLimits::default())
+                .call_with_cancel(next, (10,), &cancel)
+                .unwrap(),
+            14
+        );
+        assert_eq!(
+            shared.prepare_update(candidate, &cancel).err(),
+            Some(LinkError::IncompatibleExports),
+            "{to}"
+        );
+        assert_eq!(shared.public_type("api::IntCell", &[]), Ok(saved.clone()));
+        assert_eq!(
+            runtime.call_with_cancel(retained, (10,), &cancel).unwrap(),
+            11
+        );
+    }
 }

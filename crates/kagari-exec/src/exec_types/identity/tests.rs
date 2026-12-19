@@ -79,10 +79,6 @@ fn only_declaration_records_grant_membership_to_exact_references() {
             concrete_result: None,
             callable_requirements: vec![],
         }],
-        trait_references: vec![TraitContract {
-            declaration: interface.clone(),
-            abi: protocol,
-        }],
         ..Default::default()
     };
     let declared = AbiDeclarations::from(&caller)

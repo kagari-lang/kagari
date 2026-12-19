@@ -40,7 +40,8 @@ fn visit_types(
             }
             TyKind::Range(item, _) | TyKind::Array(item) => pending.push((item, next)),
 
-            TyKind::NativeObject(ty)
+            TyKind::Host(ty)
+            | TyKind::NativeObject(ty)
             | TyKind::Struct(ty)
             | TyKind::Enum(ty)
             | TyKind::Trait(ty) => nominal(ty, next, &mut pending, visit, cancel)?,
@@ -56,7 +57,7 @@ fn visit_types(
                 nominal(interface, next, &mut pending, visit, cancel)?;
             }
             TyKind::Infer(_) | TyKind::Unknown | TyKind::Error | TyKind::Builtin(_) => {}
-            TyKind::Host(id) | TyKind::SelfType(id) => visit(id)?,
+            TyKind::SelfType(id) => visit(id)?,
             TyKind::Parameter(parameter) => visit(
                 parameter
                     .owner

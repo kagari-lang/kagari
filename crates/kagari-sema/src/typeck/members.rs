@@ -2,10 +2,11 @@
 
 use crate::{
     aggregates::{
-        CatalogView, InherentMethodSignature, implementations::ImplementationSearchLimits,
+        CatalogView, InherentMethodSignature,
+        implementations::{ImplementationSearchContext, ImplementationSearchError},
     },
     language::semantics::{self as traits, ProtocolSemantics},
-    typeck::{GenericBounds, generic_match},
+    typeck::{GenericBounds, generic_match, trait_solver::BODY_SEARCH_LIMITS},
     types::{TyExt, TypeSubstitution},
 };
 use kagari_base::{
@@ -18,28 +19,6 @@ use kagari_types::{
     ty::{NominalTy, Ty, TyKind},
 };
 
-/// Inference alone does not prove that an impl owns this receiver.
-pub(crate) fn inherent_substitution(
-    aggregates: &CatalogView<'_>,
-    method: &InherentMethodSignature,
-    receiver: &Ty,
-    cancel: &CancellationToken,
-) -> Option<TypeSubstitution> {
-    let mut substitution = TypeSubstitution::default();
-    generic_match::infer(
-        &method.owner,
-        receiver,
-        &method.function.generic_params,
-        &mut substitution,
-        cancel,
-        None,
-    )
-    .ok()?;
-    let owner = aggregates.normalize_type(&method.owner.substitute(&substitution));
-
-    (!owner.conflicts_with(receiver)).then_some(substitution)
-}
-
 /// Enumerates declared, assumed and intrinsic interfaces for this receiver.
 /// No call is selected or admitted.
 pub fn interfaces(
@@ -47,10 +26,8 @@ pub fn interfaces(
     ty: &Ty,
     assumptions: &GenericBounds,
     cancel: &CancellationToken,
-) -> Vec<NominalTy> {
-    let mut implemented = aggregates
-        .declared_interfaces(ty, assumptions, cancel)
-        .unwrap_or_default();
+) -> Result<Vec<NominalTy>, ImplementationSearchError> {
+    let mut implemented = aggregates.declared_interfaces(ty, assumptions, cancel)?;
     if !matches!(
         (ty).kind(),
         TyKind::Trait(_) | TyKind::Parameter(_) | TyKind::SelfType(_) | TyKind::Projection { .. }
@@ -70,30 +47,10 @@ pub fn interfaces(
         }
     }
 
-    implemented
-}
-
-/// Matches an instance method's receiver and visibility in the requesting module.
-/// Generic arguments and bounds are checked separately after candidate selection.
-pub fn inherent_method_substitution(
-    aggregates: &CatalogView<'_>,
-    method: &InherentMethodSignature,
-    receiver: &Ty,
-    importer: &ModuleIdentity,
-    cancel: &CancellationToken,
-) -> Option<TypeSubstitution> {
-    if !method
-        .function
-        .params
-        .first()
-        .is_some_and(|parameter| parameter.name == "self")
-        || !method
-            .visibility
-            .allows(method.declaration.module(), importer)
-    {
-        return None;
-    }
-    inherent_substitution(aggregates, method, receiver, cancel)
+    cancel
+        .check()
+        .map_err(|_| ImplementationSearchError::Cancelled)?;
+    Ok(implemented)
 }
 
 /// Semantic receiver and constraint environment shared by member consumers.
@@ -124,8 +81,68 @@ impl MethodTraitScope<'_> {
 }
 
 impl MemberQuery<'_> {
+    fn search(&self) -> ImplementationSearchContext<'_> {
+        ImplementationSearchContext {
+            assumptions: self.assumptions,
+            limits: BODY_SEARCH_LIMITS,
+            cancel: self.cancel,
+        }
+    }
+
+    /// Return the selected owner's arguments, checking receiver shape under
+    /// the caller's assumptions. Inference itself cannot establish membership.
+    pub(crate) fn inherent_substitution(
+        &self,
+        method: &InherentMethodSignature,
+    ) -> Result<Option<TypeSubstitution>, ImplementationSearchError> {
+        let mut substitution = TypeSubstitution::default();
+        generic_match::infer(
+            &method.owner,
+            self.receiver,
+            &method.function.generic_params,
+            &mut substitution,
+            self.cancel,
+            None,
+        )?;
+        let owner = self
+            .aggregates
+            .normalize_application(&method.owner.substitute(&substitution), self.search())?;
+        Ok((!owner.has_error() && !owner.conflicts_with(self.receiver)).then_some(substitution))
+    }
+
+    /// Match an instance method's receiver and visibility at the requesting module.
+    /// Method-specific inputs and bounds are checked after candidate selection.
+    pub fn inherent_method_substitution(
+        &self,
+        method: &InherentMethodSignature,
+        importer: &ModuleIdentity,
+    ) -> Result<Option<TypeSubstitution>, ImplementationSearchError> {
+        let Some(parameter) = method.function.params.first().filter(|p| p.name == "self") else {
+            return Ok(None);
+        };
+        if !method
+            .visibility
+            .allows(method.declaration.module(), importer)
+        {
+            return Ok(None);
+        }
+        let Some(substitution) = self.inherent_substitution(method)? else {
+            return Ok(None);
+        };
+        let expected = self
+            .aggregates
+            .normalize_application(&parameter.ty.substitute(&substitution), self.search())?;
+        Ok(
+            (!expected.has_error() && !expected.conflicts_with(self.receiver))
+                .then_some(substitution),
+        )
+    }
+
     /// Retain the explicit interface surface of a trait value or a constrained receiver.
-    pub fn method_trait_scope<'a>(&self, imports: &'a ModuleImportFacts) -> MethodTraitScope<'a> {
+    pub fn method_trait_scope<'a>(
+        &self,
+        imports: &'a ModuleImportFacts,
+    ) -> Result<MethodTraitScope<'a>, ImplementationSearchError> {
         let bounds = match self.receiver.kind() {
             TyKind::Trait(interface) => {
                 self.aggregates
@@ -138,9 +155,8 @@ impl MemberQuery<'_> {
                 .aggregates
                 .assumed_interfaces(self.receiver, self.assumptions, self.cancel),
             _ => Ok(Vec::new()),
-        }
-        .unwrap_or_default();
-        MethodTraitScope { imports, bounds }
+        }?;
+        Ok(MethodTraitScope { imports, bounds })
     }
 
     /// Tests substituted constraints using semantic interface and implementation search.
@@ -151,7 +167,7 @@ impl MemberQuery<'_> {
         substitution: &TypeSubstitution,
         interface: Option<&NominalTy>,
         allow_unresolved: bool,
-    ) -> bool {
+    ) -> Result<bool, ImplementationSearchError> {
         let instantiate = |ty: &Ty| {
             let applied = if let Some(interface) = interface {
                 ty.with_self(&interface.declaration, self.receiver)
@@ -160,44 +176,36 @@ impl MemberQuery<'_> {
             } else {
                 ty.substitute(substitution)
             };
-            self.aggregates.normalize_type(&applied)
+            self.aggregates
+                .normalize_application(&applied, self.search())
         };
-        bounds.iter().all(|(target, constraints)| {
-            let actual = instantiate(target);
-
+        for (target, constraints) in bounds {
+            let actual = instantiate(target)?;
             if actual.is_unresolved() {
-                return allow_unresolved;
+                if allow_unresolved && !actual.has_error() {
+                    continue;
+                }
+                return Ok(false);
             }
-            constraints.iter().all(|required| {
-                let required = instantiate(&Ty::interface(required.clone()));
+            for required in constraints {
+                let required = instantiate(&Ty::interface(required.clone()))?;
                 if required.is_unresolved() {
-                    return allow_unresolved;
+                    if allow_unresolved && !required.has_error() {
+                        continue;
+                    }
+                    return Ok(false);
                 }
                 let TyKind::Trait(required) = required.kind() else {
-                    return false;
+                    return Ok(false);
                 };
-                self.aggregates.intrinsic_implementation(
-                    required,
-                    &actual,
-                    self.assumptions,
-                    self.cancel,
-                ) || interfaces(self.aggregates, &actual, self.assumptions, self.cancel)
-                    .iter()
-                    .any(|available| available.satisfies(required))
-                    || self
-                        .aggregates
-                        .concrete_interface_implementation(
-                            required,
-                            &actual,
-                            self.assumptions,
-                            ImplementationSearchLimits {
-                                max_checks: 4096,
-                                max_depth: 64,
-                            },
-                            self.cancel,
-                        )
-                        .is_ok_and(|selected| selected.is_some())
-            })
-        })
+                if !self
+                    .aggregates
+                    .proves_requirement(required, &actual, self.search())?
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 }

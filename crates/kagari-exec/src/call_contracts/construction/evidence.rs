@@ -1,14 +1,13 @@
-//! Portable construction selections; a method list is not a conformance proof.
+//! Construction selections carried from source checking into MIR.
 use crate::{
-    call_contracts::{evidence::EvidenceRef, interface::linked_dynamic_interface_valid},
-    exec_types::{InterfaceTableApplication, proofs::ProofCatalog},
+    call_contracts::evidence::EvidenceRef, exec_types::InterfaceTableApplication,
     native_import::callables::NativeCallableApplication,
 };
 use kagari_base::{
     cancellation::CancellationToken, identity::references::DefinitionReferenceError,
 };
 use kagari_types::ty::{
-    GenericBound, GenericParam, NominalTy, Ty, TyKind,
+    GenericParam, NominalTy, Ty, TyKind,
     substitution::{TypeSubstitution, TypeTransformError},
     validation::types_in_scope,
 };
@@ -23,24 +22,6 @@ pub struct ConstructionRequirement {
 }
 
 impl ConstructionRequirement {
-    /// Normalize selected associated outputs using the supplying executable catalog.
-    pub fn normalize(
-        &self,
-        catalog: &ProofCatalog<'_>,
-        cancel: &CancellationToken,
-    ) -> Result<Self, TypeTransformError> {
-        let TyKind::Trait(interface) = catalog
-            .normalize(&Ty::interface(self.interface.clone()), cancel)?
-            .into_kind()
-        else {
-            return Err(TypeTransformError::InvalidContract);
-        };
-        Ok(Self {
-            receiver: catalog.normalize(&self.receiver, cancel)?,
-            interface,
-        })
-    }
-
     /// Apply exactly one binder layer, retaining associated-output expressions.
     pub fn apply(
         &self,
@@ -166,42 +147,6 @@ impl ConstructionWitness {
             }
         }
         true
-    }
-
-    /// Validate against checked declarations, without caller binders or assumptions.
-    pub fn valid(
-        &self,
-        catalog: &ProofCatalog<'_>,
-        parameters: &[GenericParam],
-        assumptions: &[GenericBound],
-        cancel: &CancellationToken,
-    ) -> Result<bool, TypeTransformError> {
-        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        if !assumptions.is_empty()
-            || !self.structurally_valid(parameters, cancel)
-            || !linked_dynamic_interface_valid(
-                parameters,
-                &self.requirement.interface,
-                catalog,
-                cancel,
-            )?
-        {
-            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-            return Ok(false);
-        }
-        match &self.selection {
-            ConstructionSelection::Declared { .. } => {
-                catalog.construction_matches(self, parameters, assumptions, cancel)
-            }
-            ConstructionSelection::Interface => {
-                let TyKind::Trait(source) = self.requirement.receiver.kind() else {
-                    return Ok(false);
-                };
-                Ok(catalog
-                    .upcast_targets(source, cancel)?
-                    .contains(&self.requirement.interface))
-            }
-        }
     }
 }
 

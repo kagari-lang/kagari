@@ -9,7 +9,8 @@ use std::{
     },
 };
 
-use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_bytecode::program::contract::HostField as FieldRequest;
 use kagari_exec::declarations::{
     FieldDef, TypeDeclaration, TypeDefKind,
     host::{HostFieldPolicy, HostFieldRef, HostTypeOwnership},
@@ -98,15 +99,6 @@ impl HostBindings {
             .ok_or(HostFault::MissingSchema)
     }
 
-    /// Resolve a verified schema, including fieldless Host types used at ingress.
-    pub(crate) fn schema(&self, verified: &TypeDeclaration) -> Result<&Arc<HostSchema>, HostFault> {
-        let schema = self.schema_for_declaration(&verified.declaration)?;
-        if &schema.declaration != verified {
-            return Err(HostFault::SchemaMismatch);
-        }
-        Ok(schema)
-    }
-
     /// Bind one declared readable field. The Rust adapter type must map to the
     /// exact Kagari Ty, with a prepare callback if and only if the field is `var`.
     pub(crate) fn bind_field<T: Any + Send, V: FieldCarrier>(
@@ -154,15 +146,25 @@ impl HostBindings {
         Ok(())
     }
 
-    /// Link a verified use without executing Rust code. Visibility of the use
-    /// was checked by the verifier; equality preserves the same field policy.
+    /// Resolve the file's field request against this installation alone.
+    /// The instruction verifier separately enforces the subset of requested rights.
     pub(crate) fn link_field(
         &self,
         id: &HostFieldRef,
-        verified_owner: &TypeDeclaration,
+        caller: &ModuleIdentity,
+        request: &FieldRequest,
     ) -> Result<Arc<BoundHostField>, HostFault> {
-        let schema = self.schema(verified_owner)?;
-        let field = supported_field(id, verified_owner)?;
+        let schema = self.schema_for_declaration(id.owner())?;
+        let field = supported_field(id, &schema.declaration)?;
+        if schema.ty() != &request.owner
+            || request.binding != field.name
+            || !field.visibility.allows(id.owner().module(), caller)
+        {
+            return Err(HostFault::InvalidField);
+        }
+        if field.ty != request.ty || (request.write && !field.mutable) {
+            return Err(HostFault::FieldBindingMismatch);
+        }
         let binding = self
             .fields
             .get(id.field())

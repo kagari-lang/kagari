@@ -5,13 +5,17 @@ archives (`.kapp`). Both use the same [Compact instructions](bytecode.md),
 source-free verification, Runtime and managed heap. Trusted [native AOT](aot.md)
 deployment remains separate.
 
+The [file encoding](bytecode/encoding.md) defines the single reader and
+writer contract. Rebuild disposable products after a layout change.
+The unpublished envelope and ISA identifiers remain unchanged.
+
 ## What a file promises
 
 | Delivery | Contents | Loading |
 | --- | --- | --- |
-| Root package | Root modules, link manifest, any Host declaration evidence and additional concrete demands | Supply its exact dependency outputs explicitly. A library can have no entry. |
+| Root package | Root records, link manifest, concrete binding requirements and optional sections | Supply its exact dependency outputs explicitly. A library can have no entry. |
 | Dependency package | Modules and concrete bodies selected for this package by the checked build | Pass alongside its root. A companion cannot be run or disassembled alone. |
-| Application | One root with a verified zero-argument script `main` and all application packages, each once | Requires a matching standard installation. Reject extra dependencies and custom Host or Native services. |
+| Application | One root with a verified zero-argument script entry (`main` for Kagari source) and all application packages, each once | Requires a matching standard installation. Reject extra dependencies and custom Host or Native services. |
 
 For example, when `server` uses `combat` and `loot` and both use `rules`,
 a package build emits four files. Both branches resolve the same `rules`
@@ -61,6 +65,10 @@ restricted. Runtime verification and loading are unchanged.
 
 ## Current executable contract
 
+The [Compact verification boundary](../architecture.md#compact-verification-boundary)
+separates file framing, executable verification, installed services,
+publication and optional features.
+
 The [envelope](../../crates/kagari-bytecode/src/artifact/framing.rs) starts
 with `KBCE` and two little-endian u32 lengths for delivery and optional
 diagnostic source. Source is absent by default. The delivery tag is `KPKG`
@@ -71,10 +79,9 @@ suffix. Byte inputs use the tag. Detecting a tag grants no verification authorit
 The [directory](../../crates/kagari-bytecode/src/wire/archive/directory.rs)
 holds the package identity, length-delimited graph manifest, a BLAKE3
 commitment to the expanded local pool and the pool itself. A companion
-has no manifest. Every pool item has a shortest-form unsigned LEB128 byte
-length, a kind and a local definition table. The three kinds are an owner's
-declaration contract, a build's realization of that module and a concrete
-function. Changing a requested layout can leave the contract reusable.
+has no manifest. Every pool item has a minimal unsigned LEB128 byte length followed by
+a tag and exactly one module or function body. The graph directory
+assigns its owner and relocation maps.
 
 The manifest starts with `KBC2` and little-endian u16 ISA 2. The remaining
 manifest and the pool each have an expanded u32 length followed by independent
@@ -84,34 +91,31 @@ Logical identity excludes compression choices. A reader checks expansion
 before indexing the length-delimited items. A supplier ordinal is meaningful
 only within the exact committed pool.
 
-The [field codec](../../crates/kagari-bytecode/src/wire/io.rs) uses minimal
-unsigned LEB128 for counts, indices, tags and wider integers, zigzag for
-wider signed integers and raw bytes for octets. Floating-point bits and
-Compact words retain their fixed little-endian representation. Consecutive
-identical builtin slots form one nonempty run. Origins use PC increments
-and signed start deltas from the previous source location, including across
-file changes. Synthetic locations leave the previous start unchanged.
-
-The manifest owns root selection, exports, source anchors, retained update
-evidence and placement. Each module names its contract then its realization.
-Functions follow in slot order. Supplier zero consumes the next local item.
-Positive supplier indices introduce each package ID and pool commitment
-once, in first-use order. Companions are consumed sequentially and platform
-references carry an ordinal. Each realization and function has separate
-module, function and source import vectors of unique graph slots in
-first-use order. Forward and cyclic references use the declared table sizes.
+The [field codec](../../crates/kagari-bytecode/src/wire/io.rs) follows
+the [primitive grammar](bytecode/records.md#notation). Compact words
+retain their fixed little-endian representation. The manifest owns the
+root, string, package and type tables, module and function directories,
+entry and [optional sections](bytecode/encoding.md#optional-sections).
+Each record location names a supplier, ordinal and four distinct
+first-use maps for strings, modules, types and functions. Local and
+companion pools must be consumed completely and exactly once.
 The [linker](../../crates/kagari-bytecode/src/wire/archive/link.rs)
-restores dependency indices, static initializers, method targets,
-call/closure/Future operands and source documents before admission.
-Branch offsets and word PCs stay unchanged.
+resolves these indices, including function operands in the word stream.
+A relocated call can refer to graph function 42 using local index zero.
+Relocation leaves displacements and word PCs unchanged. An edit that
+changes instruction widths instead uses the [rewriter](../../crates/kagari-bytecode/src/edit.rs)
+to relocate branches, switch tables, poll locations and watches.
 
 [Evidence verification](../../crates/kagari-bytecode/src/evidence.rs)
-restores the single source manifest, current targets, parameter and capture
-types and actual instructions. It checks the complete projection against
-the producer's independent commitment and reconciles surviving edges with
-the retained call, selection and initializer obligations. The resolved
+reconstructs current targets, captures and instruction edges from the
+decoded graph. A rewrite can change those edges. Only additional demands
+and static commitments are carried as reload evidence. Compare actual
+initializer instructions when staging a successor. The resolved
 program in [canonical KBC2 order](../../crates/kagari-bytecode/src/wire.rs)
-determines the executable fingerprint, independent of delivery kind. Installation
+determines the executable fingerprint, independent of delivery kind. Hash
+an empty section list for this identity while charging the full file size.
+Changing only the reload data cannot detach matching source text. The
+installation checks the actual publication inputs on each update. Installation
 IDs, live values and process pointers are never transported. Digests and the
 fingerprint check consistency and cannot authenticate the sender.
 
@@ -121,7 +125,7 @@ portable identity expansion are independently bounded. Reject truncation,
 overlap, duplicates, conflicting suppliers, unused inputs and trailing data.
 All members undergo independent whole-graph verification including word
 grammar, instruction starts, branch targets, banks and types, initialization,
-calls, layouts, origins, publication evidence, Native and Host requirements.
+calls, layouts, supplied origins, Native and Host requirements.
 The receiving engine checks actual bindings before publication.
 ABI identifiers remain `kagari-runtime-abi-v139` and
 `kagari-runtime-helper-abi-v6`. Rebuild obsolete whole-program products.
@@ -132,8 +136,15 @@ Statics carry their declaration identity, type, visibility, mutability, supplier
 and hidden initializer entry. Verified initializer frames cannot be invoked as
 ordinary exports or method table entries. Actor-local cells are lazily initialized.
 The artifact does not capture ready values, failures or live heap state.
-Publication checks direct initializer semantics and preserves compatible existing
-cells. See [static activation](module-activation.md#lazy-static-activation).
+A fresh load can omit the length-delimited reload section. Both images
+need it for publication, including the explicit empty case. [Section 03](bytecode/encoding.md#reload-contract) carries direct recipe
+bytes, ordered binding keys and any additional concrete demands.
+Malformed contents disable publication. Invalid outer lengths, ordering
+or reserved tags reject the file. Publication requires a commitment per
+defining cell, including new cells. Compare direct bytes and resolved references
+with the base and reconstruct the instructions of the initializer and its
+lexical children from the delivered bodies. No MIR instruction copy is
+needed in the file. Ordinary named callees can change implementation. See [static activation](module-activation.md#lazy-static-activation).
 
 ## Public type exports
 
@@ -159,11 +170,11 @@ and artifact export. The `native` feature adds optional trusted scalar codegen.
 Platform AOT loading is independently gated. The embedded Core/Alloc pair supports
 artifact-only execution. Each optional Std group has a product and binding map.
 JSON and Random import Collections. The all-in-one selection uses those same
-six groups. For each platform record the packer checks the declaring group
-first, then other groups in the graph in name order. For example, JSON can
-supply a Collections specialization first requested by JSON. Reuse requires
-both a matching digest and identical local bytes. The logical declaration
-owner stays Collections. A Math-only graph never borrows JSON records.
+six groups. For a platform record the packer consults the installed image for
+the supplying group. Reuse requires matching bytes, policy and resolved
+bindings through the dependency graph. A matching pool digest alone
+cannot authorize a different operation.
+
 A consumer carries additional bodies and tables when its demands differ.
 The loader checks the supplier choice and the runtime verifies provider maps
 and actual installation authority.
@@ -173,15 +184,18 @@ and actual installation authority.
 Verification accepts only the current envelope and ISA. Within it, canonical
 identity references, record limits and exact layout, type, Host and Native binding
 contracts remain mandatory. Installation validates the linkage against the
-receiving providers. Compatible reload keeps previously published declaration and
-retained-demand contracts; old and new instruction coordinates can differ.
-See [module activation](module-activation.md).
+receiving providers. [Publication](module-activation.md#compatible-declaration-changes)
+preserves published concrete contracts, public bindings, static recipes and
+retained demands. Old and new instruction coordinates can differ. Supplying
+a package file cannot attach to a live game instance.
 
 ## Retained source packages
 
 An optional source package retains exact authored bytes, identities and provenance
-matched against the executable's anchor inventory. Stripping it leaves executable
-identity unchanged. A package transplanted from another verified executable is
-rejected. The source section does not confer code loading, compilation-input,
+matched against the Debug document table. Stripping it leaves executable
+identity unchanged. Explicit attachment rejects a package belonging to a different executable.
+When reading a framed file, malformed or mismatched text disables that
+attachment. Incorrect outer lengths still invalidate the file. Cancellation
+still interrupts loading. The source section does not confer code loading, compilation-input,
 publication or file-access authority. Debug locations can still use verified
-anchors when the source section is absent.
+offsets when the source section is absent.

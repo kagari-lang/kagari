@@ -9,6 +9,39 @@ use super::{
     read::{Extension, InstructionWords, Lanes},
 };
 
+#[test]
+fn chapter_six_tag_names_and_extension_widths() {
+    let spec = include_str!("../../../../docs/spec/bytecode/instructions.md");
+    let mut table = [None; 256];
+    assert!(spec.contains("Tag `00 Wide` is a prefix"));
+    table[0] = Some(("Wide", false));
+    for row in spec.lines().filter_map(|line| line.strip_prefix("| ")) {
+        let mut columns = row.split('|').map(str::trim);
+        let Some((tag, name)) = columns.next().unwrap().split_once(' ') else {
+            continue;
+        };
+        let Ok(tag) = u8::from_str_radix(tag, 16) else {
+            continue;
+        };
+        let extended = columns.nth(1).unwrap() != "—";
+        assert!(
+            table[usize::from(tag)].replace((name, extended)).is_none(),
+            "{row}"
+        );
+    }
+    for tag in 0..=u8::MAX {
+        let decoded = Opcode::read_tag(tag);
+        match table[usize::from(tag)] {
+            Some((name, extended)) => {
+                let (op, has_extension) = decoded.unwrap();
+                assert_eq!(op.to_string(), name, "tag {tag:02x}");
+                assert_eq!(has_extension, extended, "{name}");
+            }
+            None => assert_eq!(decoded, Err(DecodeError::UnknownOpcode { tag })),
+        }
+    }
+}
+
 pub(super) fn golden(requested: Opcode, actual: Opcode, operands: Operands, bytes: &[[u8; 4]]) {
     let words: Vec<_> = bytes
         .iter()

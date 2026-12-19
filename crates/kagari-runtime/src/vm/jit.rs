@@ -492,7 +492,6 @@ impl Execution<'_> {
             {
                 return Err(Fault::InvalidEntry);
             }
-            debug_assert!(body.symbols.origin(pc).is_some());
             let result = Components::read(shape, result, || {
                 self.scratch.refs[frame.ref_base as usize + instruction.a() as usize]
             })
@@ -513,9 +512,8 @@ impl Execution<'_> {
         if instruction.dispatch != Dispatch::Word(expected) {
             return Err(Fault::InvalidEntry);
         }
-        // Verification requires an origin at every Return. An exact start
-        // and opcode prove membership without searching the debug table.
-        debug_assert!(body.symbols.origin(pc).is_some());
+        // The verified instruction start and return bank identify the site.
+        // Optional diagnostic mappings do not authorize a machine return.
         let frame = self.scratch.frames.last_mut().ok_or(Fault::InvalidEntry)?;
         frame.pc = site;
         if expected == Opcode::ReturnRef {

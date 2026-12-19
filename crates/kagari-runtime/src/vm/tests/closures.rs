@@ -4,7 +4,10 @@ mod ownership;
 use crate::vm::FaultOrigin;
 use std::sync::Arc;
 
-use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity};
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity,
+    updates::limits::UpdateError,
+};
 
 use crate::code::{LinkError, NamedEntry};
 
@@ -92,7 +95,7 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
     );
     assert!(
         matches!(shared.prepare(&cancel, |_| Ok(compile_draft(URI, &without_helper, &cancel))),
-        Err(LinkError::IncompatibleDeclaration(id)) if id == helper)
+        Err(LinkError::RetainedDemand(UpdateError::MissingTarget(id))) if id.declaration == helper)
     );
     let replacement = prefix + &without_helper;
     let current = shared

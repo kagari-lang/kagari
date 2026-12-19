@@ -2011,105 +2011,60 @@ Tests should distinguish those outcomes, not one implementation's probe trace.
 
 ## Temporary scripts referencing existing installations
 
-This unimplemented requirement is separate from the implemented
-[installed Program/live Module API](spec/embedding-api.md#installed-programs-and-public-paths)
-and [current-call publication](spec/module-activation.md#live-installations-and-call-selection).
-Public navigation alone does not link independently loaded installations.
+**Design agreed, implementation deferred.** The [actor boundary](architecture.md#temporary-scripts-on-an-actor)
+and [Compact linking boundary](spec/bytecode.md#references-to-an-installed-program)
+govern this requirement. The current [embedding API](spec/embedding-api.md)
+binds public names within one installation. Loading a separate copy of the
+game creates another identity domain. Public lookup alone cannot share
+the running game's state.
 
-Related user requirement: execute newly supplied temporary scripts against
-current player objects and game services, without reloading the game or creating a
-second copy of its state. Uses include queries, diagnostics, administration and data
-changes; repairing player data is one example, not the capability's definition.
-For a mutation example, a script function accepts the retained Player object,
-updates its level through public methods and returns. The change must affect the
-original object; calls into game services must use the existing installation's
-static cells.
+Use an ordinary Program for a query, a one-shot repair or an administration
+tool. Host retention determines its lifetime. No separate evaluator,
+privileged visibility, scheduler or persistent REPL is implied. The exact
+API, contract transport and linker representation remain open.
 
-Temporary use is a host lifetime choice, not another executable kind. A temporary
-script should be an ordinary Program with the same verification, typed calls, GC,
-cancellation and async scheduler as long-lived programs. Do not introduce a
-TemporaryProgram, separate evaluator, privileged visibility mode or duplicate
-load/call surface. One-shot scripts and persistent administration tools differ in
-how long the host retains and invokes their handles.
+- The compiler consumes a versioned description of public concrete types,
+  members, callable signatures and available applications. No type discovery
+  from heap contents. If the game provides `find<Player>` but lacks
+  `find<Monster>`, the latter fails compilation or linking before entry.
+  The script may specialize its own generic definitions normally.
+- The host selects the actual installation. Reconcile the compiled
+  requirements with a consistent publication before binding. Refuse a
+  different installation with identical names or bytes, an incompatible
+  version or an object rooted in another actor. No source fallback,
+  duplicate static initialization or dynamic game specialization.
+- For a repair, pass a rooted Player and call a public method. Observe
+  the change through the old root and check the game service sees the
+  original static cell. Test a trap and cancellation after the write.
+  Completed changes survive. An atomic operation needs explicit business
+  support. A suspended script observes intervening mutations on resume.
 
-Current [loading](https://github.com/kagari-lang/kagari/blob/8dfadfb0133b038f234e32992bfedbf7ac3a4087/crates/kagari-runtime/src/loading.rs) installs a complete
-verified Program; independently loading another closure containing the game does
-not establish shared game-instance state. The proposed missing capability is an
-explicit reference from new code to an existing installation:
-
-- Compilation consumes a versioned public contract for the referenced program,
-  rather than inferring types from heap contents. Determine the metadata needed
-  when original source is unavailable, including trait evidence and generic bodies
-  or installed specialization limits; signatures alone do not establish arbitrary
-  new generic specialization support.
-- Loading validates the versioned compilation contract against the selected runtime
-  installation and fixed declaration/type relationships. An ordinary callable
-  reference targets that installation's stable identity/current implementation;
-  required computation/type/native evidence has its own retention contract. Loading
-  must not silently select another same-named program, copy its objects or initialize
-  another set of its statics. The new program still owns its own declarations and
-  state. Compilation references and installation bindings must agree before
-  publication or execution; exact cross-installation linker details remain open.
-- Reuse ordinary function/object bindings and call/call_async after loading. Access
-  remains public and checked. Execution is serialized by the existing runtime
-  driver; suspension does not freeze shared game state. Completed mutations survive
-  later traps and program retirement. Transactional script operations require an explicit
-  business transaction or validation/commit operation, not implicit rollback.
-
-As a comparative mechanism, [.NET AssemblyLoadContext shared dependencies](https://learn.microsoft.com/en-us/dotnet/core/dependency-loading/understanding-assemblyloadcontext#shared-dependencies)
-(.NET 5+/Core conceptual documentation, reviewed 2026-10-23) shares a loaded
-assembly instance rather than treating equal type names as equal instances.
-Kagari can reuse that ownership principle, not its one-version-per-name resolution
-or equal-or-higher version policy: Kagari must retain checked installation/type
-identities, selected-computation lifetimes, GC roots and host-boundary guarantees,
-without confusing those with pinning ordinary method bodies. Exact API and linker
-representation remain undecided; this capability is not implemented by the
-current source compilation and load_program entrypoints alone.
+[.NET AssemblyLoadContext shared dependencies](https://learn.microsoft.com/en-us/dotnet/core/dependency-loading/understanding-assemblyloadcontext#shared-dependencies)
+(.NET Core and .NET 5+) share an already loaded assembly instance.
+Kagari additionally checks host-selected installation identity, actor-local
+roots and the exact required public contracts. A matching name or a higher
+version alone cannot authorize a binding.
 
 ### Reload boundary for independently loaded temporary scripts
 
-A temporary script references the game; it does not become part of the game's own
-module/export inventory. Current [reload validation](https://github.com/kagari-lang/kagari/blob/8dfadfb0133b038f234e32992bfedbf7ac3a4087/crates/kagari-runtime/src/reload.rs)
-compares the selected active Program with its candidate, not all code loaded in
-the Runtime. Preserve that boundary when adding installation references:
+A game publication compares the game's prior obligations with its successor.
+The script owns its declarations, statics and requirements. It can depend
+only on already published game contracts. No script source, body or new
+private specialization must be supplied by the next game image.
 
 ```text
-Target before: temporary script computation -> game declaration in installation A (v1 body)
-Update: compare game v1 with game v2, not (game v1 + temporary script) with game v2
-Target after: retained script computation -> same game declaration (v2 body)
-Retained script body/resume state is unchanged; its next ordinary call uses v2
+Before adoption   Script S calls game A's bound method, body v1
+Publication       Check A v2 against A's history only
+After adoption    S resumes its own body and calls A's same method, body v2
 ```
 
-A later game update must not need the temporary script's source or its function
-definitions. Injecting script declarations into the game's own Program would make their
-absence relevant to its compatibility checks; that is not the proposed model.
-An ordinary Program is not automatically in the same update unit as every program
-that it references. Retaining selected old computations does not waive game v2's
-existing signature, layout, export or static compatibility requirements. This is
-the target behavior with explicit installation linking, not evidence that ordinary
-current-call dispatch already supplies the missing cross-installation linker.
-
-When temporary script execution has finished and no code-bearing references remain,
-its code may be reclaimed according to ordinary ownership. Completed mutations
-remain. A selected script computation, closure, precreated Future or task retains
-the body/resume/capture state it needs, plus required type/native evidence; do not
-require the next game artifact to reproduce temporary script code or unload reachable
-code. A captured callback stored in game state may therefore keep its script body
-alive. Ordinary calls from
-that body into the game select the current implementation through stable identity,
-without preparing/binding again merely to observe game v2. This does not migrate
-the callback's capture layout or substitute a new body into a precreated Future.
-Exact cross-installation lifetime/linker representation remains deferred.
-
-On activation, cover shared object identity and static state, rejected dependency
-identity/version mismatches, source-free metadata limits, game reload without any
-temporary script declarations, suspended/retained scripts across reload calling current game
-methods, escaped callbacks retaining capture-compatible bodies, fixed trait/type
-relationships with current method bodies, and cleanup after final owners end.
-Persistent REPL environments remain separate; this linking requirement does not
-introduce a state-migration framework. This is a recorded requirement and proposed
-contract only, with no implementation authorization or executed
-behavioral acceptance for cross-installation linking.
+Test an escaped callback stored in game state, a cold Future and a parked
+task across publication. Preserve their selected code, captures, type
+environment and provider bindings. Ordinary calls follow the original
+game binding to the actor's current implementation without a rebind.
+Retiring a host handle cannot unload reachable code. Check cleanup after
+the final owner releases it. Game data changes remain. These are future
+acceptance cases. No cross-installation execution is available yet.
 
 ## Artifact reachability follow-up
 

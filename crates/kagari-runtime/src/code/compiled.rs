@@ -8,6 +8,7 @@ use std::env;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{
     native::jit::project_image,
+    program::contract::BodyRole,
     verify::{VerifiedCompactParts, VerifiedCompactProgram},
 };
 use kagari_exec::{
@@ -203,7 +204,7 @@ impl CodePreparation<'_> {
             poll(cancel)?;
             let wire = FunctionRef::new(i);
             let body = product.function(wire).expect("prepared declaration");
-            if body.refs.is_empty() || body.is_async {
+            if body.refs.is_empty() || body.role == BodyRole::Resume {
                 maps.push(None);
                 continue;
             }

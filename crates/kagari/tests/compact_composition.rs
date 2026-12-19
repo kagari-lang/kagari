@@ -5,6 +5,10 @@
 mod stripped;
 
 #[cfg(feature = "stdlib")]
+#[path = "compact_composition/producer.rs"]
+mod producer;
+
+#[cfg(feature = "stdlib")]
 #[path = "compact_composition/fixed_library.rs"]
 mod fixed_library;
 
@@ -334,7 +338,7 @@ fn compact_source_reload_preserves_old_async_body_and_relowers_its_current_targe
         before
     );
     let ordinary = prepare(&candidate, &lowering).unwrap();
-    let rejected = shared.prepare_update_with::<LinkError>(&cancel, |_, _| Ok(ordinary));
+    let rejected = shared.prepare_update_with::<LinkError>(&cancel, |_| Ok(ordinary));
     assert!(
         matches!(rejected, Err(LinkError::RetainedDemand(UpdateError::MissingTarget(ref id)))
         if id.declaration.name() == Some("retained")),
@@ -357,7 +361,7 @@ fn compact_source_reload_preserves_old_async_body_and_relowers_its_current_targe
     // The outer preparation must keep the exact base it had before this publication.
     let original = prepare(&checked, &lowering).unwrap();
     let stale = shared
-        .prepare_update_with::<LinkError>(&cancel, |_, _| {
+        .prepare_update_with::<LinkError>(&cancel, |_| {
             shared.publish(update).unwrap();
             Ok(original)
         })
@@ -575,6 +579,9 @@ fn never_preserves_effects_and_releases_resources_on_traps_and_cancellation() {
                 .iter()
                 .all(|(message, suffix)| { message == "before 20" && suffix.is_empty() })
         );
+    }
+    if EXECUTION_CANCELLATION {
+        println!("KAGARI-COVERED effects language/never/never-effects.kgr");
     }
 }
 

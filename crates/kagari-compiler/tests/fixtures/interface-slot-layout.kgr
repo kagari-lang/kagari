@@ -1,0 +1,15 @@
+pub trait Item<T> {
+    fn read(self) -> T;
+}
+
+pub struct Holder<T> {
+    pub val item: Item<T>
+}
+
+pub trait Source<T> {
+    fn next(self) -> Holder<T>;
+}
+
+pub fn keep(source: Source<i32>) -> Source<i32> {
+    source
+}

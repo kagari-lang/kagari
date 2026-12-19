@@ -1,14 +1,10 @@
-//! Closed interface construction obligations carried by executable bodies.
+//! Construction obligations used by the compiler and MIR before Compact emission.
 pub mod evidence;
-pub mod requirements;
-#[doc(hidden)]
-pub mod wire;
 
 use crate::{
     call_contracts::{
         construction::evidence::{ConstructionSelection, ConstructionWitness},
         evidence::EvidenceRef,
-        interface::InterfaceCallContract,
     },
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     native_import::{NativeImport, callables::NativeCallableApplication},
@@ -39,7 +35,6 @@ pub enum ConstructionStep {
         body: ConcreteFunctionIdentity,
         arguments: Vec<Ty>,
     },
-    Dispatch(InterfaceCallContract),
 }
 
 /// A retained concrete interface slot and the exact body it can enter.
@@ -128,8 +123,6 @@ pub fn closed_constructions<'a>(
                 ConstructionStep::Interface(instance) => remember(instance)?,
                 ConstructionStep::Call { body, arguments }
                     if arguments.is_empty() && body.arguments.iter().all(Ty::is_concrete) => {}
-                ConstructionStep::Dispatch(call)
-                    if call.receiver.is_none() && call.arguments.is_empty() => {}
                 _ => return Err(TypeTransformError::InvalidContract),
             }
         }

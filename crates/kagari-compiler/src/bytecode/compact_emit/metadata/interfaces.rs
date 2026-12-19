@@ -4,7 +4,10 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_bytecode::program::{CompactTarget, CompactVTable};
+use kagari_bytecode::program::{
+    CompactTarget, ModuleRef,
+    contract::{Row, Table},
+};
 use kagari_exec::{
     call_contracts::construction::evidence::ConstructionSelection,
     declarations::{TraitDef, callable::CallableImplementation},
@@ -20,11 +23,19 @@ use kagari_mir::{
     program::VerifiedMirProgram,
     verify::VerifiedMirModule,
 };
-use kagari_types::{language::Protocol, ty::TyKind};
+use kagari_types::{
+    ty::{NominalTy, TyKind},
+    visibility::Visibility,
+};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
 };
+
+pub(super) struct ApplicationTable {
+    pub(super) application: InterfaceTableApplication,
+    pub(super) definition: Option<Table>,
+}
 
 pub(super) fn default_sources<'a>(
     mir: &'a VerifiedMirProgram,
@@ -83,12 +94,12 @@ impl Links<'_> {
     }
 
     pub(super) fn project_vtables(
-        &self,
+        &mut self,
         cancel: &CancellationToken,
-    ) -> Result<Vec<Vec<CompactVTable>>, EmitError> {
+    ) -> Result<Vec<Vec<ApplicationTable>>, EmitError> {
         let mut requests = vec![Vec::new(); self.mir.modules().len()];
         let mut seen = HashSet::new();
-        let mut required = HashSet::new();
+        let mut required = HashMap::new();
         let evidence = self.mir.update_evidence();
         for call in evidence.preserved_calls() {
             check_cancel(cancel)?;
@@ -97,8 +108,13 @@ impl Links<'_> {
                     check_cancel(cancel)?;
                     if let ConstructionSelection::Declared { implementation, .. } =
                         &witness.selection
+                        && let Some(prior) =
+                            required.insert(implementation, &witness.requirement.interface)
+                        && prior != &witness.requirement.interface
                     {
-                        required.insert(implementation);
+                        return Err(EmitError::UnsupportedMetadata(
+                            "conflicting interface applications",
+                        ));
                     }
                 }
             }
@@ -107,7 +123,10 @@ impl Links<'_> {
             for import in &table.values {
                 check_cancel(cancel)?;
                 if let Some(adapter) = &import.result_adapter {
-                    required.insert(&adapter.implementation);
+                    let TyKind::Trait(view) = import.signature.result.kind() else {
+                        return Err(EmitError::UnsupportedMetadata("native interface result"));
+                    };
+                    required.insert(&adapter.implementation, view);
                 }
             }
         }
@@ -131,6 +150,25 @@ impl Links<'_> {
             .zip(requests)
             .map(|(module, apps)| self.project_module_vtables(module, apps, &required, cancel))
             .collect::<Result<Vec<_>, _>>()?;
+        // A source intrinsic may have a wrapper in every importing module.
+        // Compact defines one row per concrete receiver and view. Only these
+        // language-defined wrappers are interchangeable. Authored conflicts
+        // must remain visible to verification.
+        let mut intrinsic = HashMap::new();
+        for (owner, rows) in tables.iter_mut().enumerate() {
+            for (index, table) in rows.iter_mut().enumerate() {
+                check_cancel(cancel)?;
+                if let InterfaceTableKey::Intrinsic(key) = &table.application.key {
+                    let supplier = *intrinsic
+                        .entry((key.receiver.clone(), key.interface.clone()))
+                        .or_insert_with(|| Row::new(ModuleRef::new(owner), index));
+                    if supplier.owner.index() != owner {
+                        table.definition = None;
+                        self.suppliers.insert(table.application.clone(), supplier);
+                    }
+                }
+            }
+        }
         let aliases = self.vtable_aliases(&tables, cancel)?;
         for (tables, imports) in tables.iter_mut().zip(aliases) {
             tables.extend(imports);
@@ -140,9 +178,9 @@ impl Links<'_> {
 
     fn vtable_aliases(
         &self,
-        tables: &[Vec<CompactVTable>],
+        tables: &[Vec<ApplicationTable>],
         cancel: &CancellationToken,
-    ) -> Result<Vec<Vec<CompactVTable>>, EmitError> {
+    ) -> Result<Vec<Vec<ApplicationTable>>, EmitError> {
         let mut supplied = HashSet::new();
         for table in tables.iter().flatten() {
             check_cancel(cancel)?;
@@ -193,9 +231,9 @@ impl Links<'_> {
                             "compact vtables",
                         )?;
                         // Only the supplier can provide method bodies or Native imports.
-                        aliases.push(CompactVTable {
+                        aliases.push(ApplicationTable {
+                            definition: None,
                             application: (*application).clone(),
-                            targets: vec![],
                         });
                     }
                 }
@@ -208,9 +246,9 @@ impl Links<'_> {
         &self,
         module: &VerifiedMirModule,
         apps: Vec<&InterfaceTableApplication>,
-        required: &HashSet<&InterfaceTableApplication>,
+        required: &HashMap<&InterfaceTableApplication, &NominalTy>,
         cancel: &CancellationToken,
-    ) -> Result<Vec<CompactVTable>, EmitError> {
+    ) -> Result<Vec<ApplicationTable>, EmitError> {
         if apps.is_empty() {
             return Ok(vec![]);
         }
@@ -231,9 +269,9 @@ impl Links<'_> {
             }
             // The construction inventory includes the selected transitive
             // parent applications. Static demands have no physical table.
-            if !required.contains(app) {
+            let Some(&view) = required.get(app) else {
                 continue;
-            }
+            };
             let abi = declarations
                 .get(&app.key)
                 .ok_or(EmitError::UnsupportedMetadata(
@@ -270,9 +308,7 @@ impl Links<'_> {
             let mut methods = HashMap::new();
             for method in &abi.methods {
                 check_cancel(cancel)?;
-                if !method.signature.generic_params.is_empty()
-                    || !method.signature.bounds.is_empty()
-                {
+                if !method.signature.generic_params.is_empty() {
                     return Err(unsupported());
                 }
                 methods.insert(method.signature.name.as_str(), &method.implementation);
@@ -290,14 +326,6 @@ impl Links<'_> {
                         generated: None,
                     },
                     InterfaceTableKey::Intrinsic(key) => {
-                        if !matches!(
-                            Protocol::from_definition(&key.interface.declaration),
-                            Some(Protocol::Hash | Protocol::Debug)
-                        ) {
-                            return Err(EmitError::UnsupportedMetadata(
-                                "unsupported compact intrinsic interface bridge",
-                            ));
-                        }
                         let member = key
                             .interface
                             .declaration
@@ -328,15 +356,21 @@ impl Links<'_> {
                             .ok_or(EmitError::UnsupportedMetadata(
                                 "missing owner-local Native vtable application",
                             ))?;
-                        CompactTarget::Native(u16::try_from(index).map_err(|_| unsupported())?)
+                        CompactTarget::Native(Row::new(self.module_ref(&module.identity), index))
                     }
                     _ => return Err(unsupported()),
                 };
                 targets.push(target);
             }
-            tables.push(CompactVTable {
+            tables.push(ApplicationTable {
                 application: app.clone(),
-                targets,
+                definition: Some(Table {
+                    access: Visibility::Public,
+                    receiver: abi.for_type.clone(),
+                    view: view.clone(),
+                    targets,
+                    parents: vec![],
+                }),
             });
         }
         Ok(tables)

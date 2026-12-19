@@ -2,7 +2,7 @@ use super::source::{function_index, mir, replace};
 use crate::bytecode::compact_emit::{EmitError, emit, emit_with_level};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    verify::{VerifiedCompactProgram, VerifyError},
+    verify::VerifiedCompactProgram,
     word::{
         DecodedInstruction, Opcode, Operands,
         numeric::{NumericBinaryOp, NumericOp},
@@ -13,7 +13,7 @@ use kagari_mir::passes::OptLevel;
 use kagari_types::scalar::BuiltinType;
 
 #[test]
-fn numeric_subop_and_signed_immediate_are_bound_to_the_compiled_body_evidence() {
+fn numeric_subop_and_signed_immediate_follow_the_final_words() {
     let text = include_str!("../../../../tests/fixtures/compact-numeric.kgr");
     let mir = mir(text);
     let cancel = CancellationToken::default();
@@ -34,15 +34,20 @@ fn numeric_subop_and_signed_immediate_are_bound_to_the_compiled_body_evidence() 
         rhs: BuiltinType::I32,
     };
     assert_eq!(op, binary(NumericBinaryOp::Div));
-    let reject_change = |site: &DecodedInstruction, operands| {
+    let verify_change = |site: &DecodedInstruction, operands| {
         let mut changed = product.clone();
         replace(&mut changed.functions[divide], site, operands);
-        assert_eq!(
-            VerifiedCompactProgram::new(changed, &cancel).unwrap_err(),
-            VerifyError::InvalidProduct("compact update evidence")
-        );
+        let verified = VerifiedCompactProgram::new(changed, &cancel).unwrap();
+        let edited = verified
+            .instructions(FunctionRef::new(divide))
+            .unwrap()
+            .iter()
+            .find(|op| op.start_pc == site.start_pc)
+            .unwrap();
+        assert_eq!(edited.operands, operands);
+        assert_ne!(edited.operands, site.operands);
     };
-    reject_change(
+    verify_change(
         inst,
         Operands::Numeric {
             dst,
@@ -59,7 +64,7 @@ fn numeric_subop_and_signed_immediate_are_bound_to_the_compiled_body_evidence() 
         panic!("missing immediate descriptor")
     };
     assert_eq!((op, imm), (binary(NumericBinaryOp::Div), -3));
-    reject_change(
+    verify_change(
         immediate,
         Operands::NumericImm {
             dst,

@@ -5,12 +5,12 @@ mod applications;
 pub(crate) mod bridges;
 pub mod construction;
 mod native;
-mod proofs;
 pub mod records;
 mod render;
 #[cfg(test)]
 mod type_exports;
 pub mod updates;
+mod views;
 
 use crate::{
     function::{MirFunction, MirTy},
@@ -19,7 +19,10 @@ use crate::{
         CallTarget, ConstructionTarget as MirConstruction, Instruction, OperationResult,
     },
     passes::{OptLevel, PassOptions, optimize_with_budget},
-    program::{construction::UpdateCoverage, proofs::ProofResources, records::MirProgram},
+    program::{
+        construction::UpdateCoverage,
+        records::{InterfaceView, MirProgram},
+    },
     verify::{
         MirVerificationError, VerificationBudget, VerifiedMirModule,
         ownership::{self, ProgramDeclarations},
@@ -28,7 +31,10 @@ use crate::{
 };
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
+    identity::{
+        DefinitionKind, ModuleIdentity, definition::DefinitionId,
+        references::DefinitionReferenceError,
+    },
 };
 use kagari_exec::{
     abi::representation::semantic_representation,
@@ -36,7 +42,6 @@ use kagari_exec::{
     exec_types::{
         ConcreteFunctionIdentity, PublicItem, materialization,
         named::{correspondence::validate_inventory, origins},
-        verify::trait_references_match,
     },
     exports::{
         ProgramExports, entry_function_matches, public_function_matches,
@@ -53,9 +58,9 @@ use kagari_exec::{
 };
 use kagari_types::{
     arithmetic::OverflowPolicy,
-    ty::{Ty, TyKind, substitution::TypeTransformError},
+    ty::{NominalTy, Ty, TyKind, substitution::TypeTransformError},
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgramFunctionRef {
@@ -89,6 +94,7 @@ pub struct VerifiedMirProgram {
     root: ModuleIdentity,
     modules: Vec<VerifiedMirModule>,
     bindings: HashMap<ConcreteFunctionIdentity, ProgramFunctionRef>,
+    interface_views: BTreeMap<NominalTy, InterfaceView>,
     exports: ProgramExports,
     update_evidence: UpdateEvidence,
     update_coverage: UpdateCoverage,
@@ -106,6 +112,11 @@ impl VerifiedMirProgram {
 
     pub fn modules(&self) -> &[VerifiedMirModule] {
         &self.modules
+    }
+
+    /// Return the closed immediate parents and ordered slots of this value view.
+    pub fn interface_view(&self, application: &NominalTy) -> Option<&InterfaceView> {
+        self.interface_views.get(application)
     }
 
     /// Verified public paths and the separate root entry, in this Program's scope.
@@ -138,6 +149,7 @@ impl VerifiedMirProgram {
             overflow: self.overflow,
             root: self.root,
             exports: self.exports,
+            interface_views: self.interface_views,
             update_evidence: self.update_evidence,
             modules: self
                 .modules
@@ -180,6 +192,7 @@ fn link_program(
         overflow,
         root,
         modules: inputs,
+        interface_views,
         exports,
         mut update_evidence,
     } = input;
@@ -346,16 +359,9 @@ fn link_program(
             DefinitionReferenceError::LimitExceeded,
         ));
     }
+    views::validate(&interface_views, &module_refs, &indices, cancel)
+        .map_err(|kind| error(&root, kind))?;
     let mut evidence_scopes = Vec::with_capacity(modules.len());
-    let mut proofs = ProofResources::new(&module_refs, cancel).map_err(|cause| {
-        error(
-            &root,
-            match cause {
-                TypeTransformError::Cancelled => ProgramErrorKind::Cancelled,
-                _ => ProgramErrorKind::InvalidGraph,
-            },
-        )
-    })?;
     // Calls may follow public facades, so their owner can be a transitive dependency.
     for (index, module) in modules.iter().enumerate() {
         let mut dependencies = HashSet::new();
@@ -393,31 +399,6 @@ fn link_program(
                 (owner == index || dependencies.contains(&owner)).then_some(module)
             })
             .collect();
-        if !trait_references_match(
-            &module.abi.trait_references,
-            |id| {
-                closure.iter().find_map(|owner| {
-                    abi::trait_contract(
-                        &owner.identity,
-                        &owner.abi.public_items,
-                        &owner.abi.trait_contracts,
-                        &id,
-                    )
-                })
-            },
-            cancel,
-        )
-        .map_err(|cause| {
-            error(
-                &module.identity,
-                match cause {
-                    LayoutValidationError::Cancelled => ProgramErrorKind::Cancelled,
-                    _ => ProgramErrorKind::InvalidGraph,
-                },
-            )
-        })? {
-            return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
-        }
         if !external_bindings_match(
             &module.external_types,
             |id| {
@@ -441,15 +422,6 @@ fn link_program(
         let visible = (0..modules.len())
             .filter(|owner| *owner == index || dependencies.contains(owner))
             .collect();
-        let (visible, catalog) = proofs.scope(visible, cancel).map_err(|cause| {
-            error(
-                &module.identity,
-                match cause {
-                    TypeTransformError::Cancelled => ProgramErrorKind::Cancelled,
-                    _ => ProgramErrorKind::InvalidGraph,
-                },
-            )
-        })?;
         evidence_scopes.push(visible);
         let owner = |id: &DefinitionId| {
             let position = *indices.get(id.module())?;
@@ -466,23 +438,24 @@ fn link_program(
                     .map(|record| &record.definition)
             })
         };
-        applications::verify_members(module, &catalog, cancel, definition)
+        let lookup = |id: &DefinitionId| {
+            let owner = owner(id)?;
+            abi::trait_contract(
+                &owner.identity,
+                &owner.abi.public_items,
+                &owner.abi.trait_contracts,
+                id,
+            )
+        };
+        let accepts_parent = |source: &NominalTy, target: &NominalTy| {
+            owner(&target.declaration).is_some()
+                && views::reaches(&interface_views, source, target, cancel)
+        };
+        applications::verify_members(module, cancel, definition)
             .map_err(|kind| error(&module.identity, kind))?;
-        applications::validate(
-            module,
-            &catalog,
-            cancel,
-            |id| {
-                let owner = owner(id)?;
-                abi::trait_contract(
-                    &owner.identity,
-                    &owner.abi.public_items,
-                    &owner.abi.trait_contracts,
-                    id,
-                )
-            },
-            |id| definition(id).map(|record| (record.kind, record.generic_params.len())),
-        )
+        applications::validate(module, cancel, lookup, |id| {
+            definition(id).map(|record| (record.kind, record.generic_params.len()))
+        })
         .map_err(|cause| {
             error(
                 &module.identity,
@@ -538,8 +511,7 @@ fn link_program(
                 .check()
                 .map_err(|_| error(&module.identity, ProgramErrorKind::Cancelled))?;
             if let Instruction::UpcastInterface { source, target, .. } = instruction {
-                let ancestry = catalog.upcast_targets(source, cancel);
-                if !ancestry.is_ok_and(|parents| parents.contains(target)) {
+                if !accepts_parent(source, target) {
                     cancel
                         .check()
                         .map_err(|_| error(&module.identity, ProgramErrorKind::Cancelled))?;
@@ -556,42 +528,24 @@ fn link_program(
                 args,
             } = instruction
             {
-                let valid = indices
-                    .get(contract.interface.declaration.module())
-                    .filter(|target| **target == index || dependencies.contains(target))
-                    .and_then(|target| {
-                        let owner = &modules[*target];
-                        contract
-                            .signature_in(
-                                &owner.identity,
-                                &owner.abi.public_items,
-                                &owner.abi.trait_contracts,
-                                cancel,
-                            )
-                            .ok()
-                    })
+                let valid = interface_views
+                    .get(&contract.interface)
+                    .and_then(|view| view.slots.get(contract.method_slot as usize))
                     .is_some_and(|signature| {
-                        signature.value_types_valid(&[], cancel)
-                            && args.len() == signature.params.len()
-                            && args.iter().zip(&signature.params).enumerate().all(
-                                |(position, (arg, param))| {
-                                    let Some(MirTy::Value(actual)) = caller.temp_type(arg.temp)
-                                    else {
-                                        return false;
-                                    };
-                                    if actual == param {
-                                        return true;
-                                    }
-                                    let TyKind::Trait(source) = actual.kind() else {
-                                        return false;
-                                    };
-                                    position == 0
-                                        && contract.receiver.is_none()
-                                        && catalog.upcast_targets(source, cancel).is_ok_and(
-                                            |targets| targets.contains(&contract.interface),
-                                        )
-                                },
-                            )
+                        let [receiver, operands @ ..] = args.as_slice() else {
+                            return false;
+                        };
+                        let Some(MirTy::Value(actual)) = caller.temp_type(receiver.temp) else {
+                            return false;
+                        };
+                        let TyKind::Trait(source) = actual.kind() else {
+                            return false;
+                        };
+                        accepts_parent(source, &contract.interface)
+                            && operands.len() == signature.params.len()
+                            && operands.iter().zip(&signature.params).all(|(arg, param)| {
+                                caller.temp_type(arg.temp) == Some(MirTy::Value(param))
+                            })
                             && linked_result(caller, *dst, &signature.result)
                     });
                 if !valid {
@@ -634,12 +588,12 @@ fn link_program(
                             })
                     });
                 let valid = table.is_some_and(|table| {
-                    catalog
-                        .applied_interface_types(table, arguments, cancel)
-                        .is_ok_and(|(receiver, interface)| {
-                            caller.temp_type(dst.temp) == Some(MirTy::Value(&interface))
-                                && caller.temp_type(value.temp) == Some(MirTy::Value(&receiver))
-                        })
+                    let (Some(MirTy::Value(view)), Some(MirTy::Value(receiver))) =
+                        (caller.temp_type(dst.temp), caller.temp_type(value.temp))
+                    else {
+                        return false;
+                    };
+                    construction::matches_operands(table, arguments, receiver, view, cancel)
                 });
                 cancel
                     .check()
@@ -705,7 +659,6 @@ fn link_program(
             }
         }
         origins::validate(
-            &catalog,
             &module.abi.function_origins,
             &module.identity,
             cancel,
@@ -729,7 +682,7 @@ fn link_program(
                 },
             )
         })?;
-        if !native::validate(module, &closure, &catalog, cancel).map_err(|cause| {
+        if !native::validate(module, &closure, cancel).map_err(|cause| {
             error(
                 &module.identity,
                 match cause {
@@ -744,19 +697,6 @@ fn link_program(
     cancel
         .check()
         .map_err(|_| error(&root, ProgramErrorKind::Cancelled))?;
-    let (_, export_catalog) =
-        proofs
-            .scope((0..modules.len()).collect(), cancel)
-            .map_err(|cause| {
-                error(
-                    &root,
-                    match cause {
-                        TypeTransformError::Cancelled => ProgramErrorKind::Cancelled,
-                        _ => ProgramErrorKind::InvalidExports,
-                    },
-                )
-            })?;
-    drop(proofs);
     let update_coverage = construction::verify_closed_interfaces(
         &modules.iter().map(|module| &**module).collect::<Vec<_>>(),
         cancel,
@@ -775,9 +715,9 @@ fn link_program(
             identity: &module.identity,
             public_items: &module.abi.public_items,
             private_types: &module.abi.private_types,
+            trait_contracts: &module.abi.trait_contracts,
             structures: &module.structures,
         }),
-        &export_catalog,
         cancel,
     )
     .map_err(|cause| {
@@ -790,7 +730,19 @@ fn link_program(
         )
     })?;
     let mut generic_declarations = HashSet::new();
+    let mut public_data = HashSet::new();
     for module in &modules {
+        for item in &module.abi.public_items {
+            cancel
+                .check()
+                .map_err(|_| error(&root, ProgramErrorKind::Cancelled))?;
+            let kind = match item {
+                PublicItem::Const(_) => DefinitionKind::Const,
+                PublicItem::Static(_) => DefinitionKind::Static,
+                _ => continue,
+            };
+            public_data.insert((&module.identity, kind, item.name()));
+        }
         for record in &module.abi.named_declarations {
             cancel
                 .check()
@@ -805,6 +757,11 @@ fn link_program(
             &root,
             cancel,
             |id, entry| {
+                if let (Some(kind @ (DefinitionKind::Const | DefinitionKind::Static)), Some(name)) =
+                    (id.kind(), id.name())
+                {
+                    return !entry && public_data.contains(&(id.module(), kind, name));
+                }
                 if !entry && generic_declarations.contains(id) {
                     return true;
                 }
@@ -851,7 +808,6 @@ fn link_program(
     updates::verify(
         &modules.iter().map(|module| &**module).collect::<Vec<_>>(),
         &update_evidence,
-        &export_catalog,
         cancel,
     )
     .map_err(|cause| {
@@ -893,12 +849,12 @@ fn link_program(
             },
         )
     })?;
-    drop(export_catalog);
     Ok(VerifiedMirProgram {
         overflow,
         root,
         modules,
         bindings,
+        interface_views,
         exports,
         update_evidence,
         update_coverage,

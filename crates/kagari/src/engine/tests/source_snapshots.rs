@@ -333,10 +333,14 @@ fn host_artifacts_are_canonical_across_schema_identity_allocation_orders() {
             .unwrap();
         let root = snapshot.module(&client).unwrap().id();
         let checked = session.compile_snapshot(snapshot, root, &cancel).unwrap();
-        export(&checked, Default::default())
-            .unwrap()
-            .to_bytes(&cancel)
-            .unwrap()
+        let artifact = export(&checked, Default::default()).unwrap();
+        let bytes = artifact.to_bytes(&cancel).unwrap();
+        let read = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+        assert_eq!(
+            read.executable_fingerprint(),
+            artifact.executable_fingerprint()
+        );
+        bytes
     });
     assert!(
         artifacts[0] == artifacts[1],

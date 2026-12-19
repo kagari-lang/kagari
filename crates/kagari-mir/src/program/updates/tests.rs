@@ -1,12 +1,14 @@
 use super::*;
 use crate::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope},
-    function::{BasicBlock, MirFunction, MirTemp},
-    ids::{BlockId, InstanceId, TempId},
+    function::{BasicBlock, MirFunction, MirParameter, MirTemp},
+    ids::{BlockId, InstanceId, LocalId, TempId},
     instruction::{Constant, ConstructionTarget, Instruction, MirValue, Terminator},
-    program::{ProgramErrorKind, records::MirProgram, verify_program},
+    program::{ProgramErrorKind, construction, native, records::MirProgram, verify_program},
 };
-use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{
+    DefinitionKind, ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError,
+};
 use kagari_exec::{
     abi::representation::ValueType,
     call_contracts::construction::evidence::{
@@ -19,7 +21,6 @@ use kagari_exec::{
         PublicItem,
         bridges::InterfaceTableKey,
         named::{ImplementationContract, NamedContract, NamedDeclaration},
-        proofs::ProofCatalog,
     },
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
     slots::SemanticSlots,
@@ -102,7 +103,6 @@ fn fixture() -> MirProgram {
             named_declarations: vec![NamedDeclaration {
                 declaration: declaration.clone(),
                 visibility: Visibility::Private,
-                ambiguous_local_body: None,
                 contract: NamedContract::Function(FnDecl {
                     host_policy: None,
                     method_policy: Default::default(),
@@ -138,6 +138,7 @@ fn fixture() -> MirProgram {
     )
     .unwrap();
     MirProgram {
+        interface_views: Default::default(),
         overflow: Default::default(),
         root: identity,
         modules,
@@ -351,7 +352,6 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
     module.abi.named_declarations.push(NamedDeclaration {
         declaration: implementation.clone(),
         visibility: Visibility::Private,
-        ambiguous_local_body: None,
         contract: NamedContract::Implementation(ImplementationContract {
             generic_params: vec![],
             bounds: vec![],
@@ -363,7 +363,6 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
         method_origins: Vec::new(),
         key: implementation.clone().into(),
         name: "Answer for i32".into(),
-        associated_type_families: vec![],
         associated_consts: vec![],
         generic_params: vec![],
         bounds: vec![],
@@ -520,7 +519,6 @@ fn bridge_classification_requires_its_local_table_method_and_exact_body() {
             method_origins: Vec::new(),
             key,
             name: "bridge".into(),
-            associated_type_families: vec![],
             associated_consts: vec![],
             generic_params: vec![],
             bounds: vec![],
@@ -590,7 +588,7 @@ fn bridge_classification_requires_its_local_table_method_and_exact_body() {
 }
 
 #[test]
-fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
+fn selected_construction_checks_operands_dependencies_and_callback_target() {
     let mut program = fixture();
     let module = &mut program.modules[0];
     let root = DefinitionId::root(module.identity.clone()).unwrap();
@@ -642,7 +640,6 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
     module.abi.named_declarations.push(NamedDeclaration {
         declaration: method_identity.clone(),
         visibility: Visibility::Private,
-        ambiguous_local_body: None,
         contract: NamedContract::Function(read_method.clone()),
     });
     module.abi.public_items.extend([
@@ -657,7 +654,6 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
             for_type: receiver.clone(),
             methods: vec![read_method],
             associated_consts: vec![],
-            associated_type_families: vec![],
         })),
         PublicItem::Trait(contract("View")),
         PublicItem::InterfaceTable(Box::new(InterfaceTable {
@@ -673,9 +669,18 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
             for_type: Ty::tuple(vec![applied.as_type()]),
             methods: vec![],
             associated_consts: vec![],
-            associated_type_families: vec![],
         })),
     ]);
+    let mut target = module.functions[0].clone();
+    target.instance.declaration = method_identity.clone();
+    target.id = InstanceId::new(1);
+    target.params.push(MirParameter {
+        name: "self".into(),
+        ty: ValueType::I32,
+        local: LocalId::new(0),
+    });
+    target.semantic.params.insert(0, receiver.clone());
+    module.functions.push(target);
     let function = &mut module.functions[0];
     let requirement = ConstructionRequirement {
         receiver: Ty::tuple(vec![receiver.clone()]),
@@ -755,7 +760,7 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
     let mut budget = Budget::new(Limits::default(), &cancel).unwrap();
     let context = Context::new(&modules, &cancel, &mut budget).unwrap();
     // Extraction retains the exact supplied selection and derives requirements
-    // from operand types. Linked admission independently checks that evidence.
+    // from operand types. Check the selected table and actual callback separately.
     let body = canonical::extract(
         &context,
         module,
@@ -833,39 +838,38 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
         ),
         Err(UpdateError::InvalidEvidence)
     );
-    let catalog = ProofCatalog::new(
-        module
-            .abi
-            .public_items
-            .iter()
-            .filter_map(|item| match item {
-                PublicItem::InterfaceTable(table) => Some(table.as_ref()),
-                _ => None,
-            })
-            .collect(),
-        [],
-        module
-            .abi
-            .public_items
-            .iter()
-            .filter_map(|item| match item {
-                PublicItem::Trait(contract) => Some((
-                    if contract.name == "Read" {
-                        read.clone()
-                    } else {
-                        view.clone()
-                    },
-                    contract,
-                )),
-                _ => None,
-            }),
-        [],
-        &cancel,
-    )
-    .unwrap();
-    assert!(witness.valid(&catalog, &[], &[], &cancel).unwrap());
+    let table = module
+        .abi
+        .public_items
+        .iter()
+        .find_map(|item| match item {
+            PublicItem::InterfaceTable(table) if table.key == application.key => Some(table),
+            _ => None,
+        })
+        .unwrap();
+    let matches = |witness: &ConstructionWitness| {
+        construction::matches_operands(
+            table,
+            &application.arguments,
+            &witness.requirement.receiver,
+            &Ty::interface(witness.requirement.interface.clone()),
+            &cancel,
+        )
+    };
+    assert!(matches(witness));
+    assert_eq!(native::validate(module, &modules, &cancel), Ok(true));
+    let stopped = CancellationToken::default();
+    stopped.cancel();
+    assert!(!witness.structurally_valid(&[], &stopped));
+    let mut oversized = witness.clone();
+    let ConstructionSelection::Declared { operations, .. } = &mut oversized.selection else {
+        unreachable!()
+    };
+    operations.resize(4097, operations[0].clone());
+    assert!(!oversized.structurally_valid(&[], &cancel));
     for change in 0..6 {
-        let mut wrong = module.functions[0].clone();
+        let mut changed = module.clone();
+        let wrong = &mut changed.functions[0];
         match change {
             0 => {
                 wrong
@@ -907,7 +911,7 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
         let body = canonical::extract(
             &context,
             module,
-            &wrong,
+            wrong,
             BodyClassification::Named(wrong.instance.declaration.clone()),
             None,
             &mut budget,
@@ -916,7 +920,12 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
         let CallRequirement::Construction(witness) = &body.requirement.calls[0] else {
             unreachable!()
         };
-        assert!(!witness.valid(&catalog, &[], &[], &cancel).unwrap());
+        assert_eq!(matches(witness), change >= 2, "operands {change}");
+        assert_eq!(
+            native::validate(&changed, &[&changed], &cancel),
+            Ok(change < 4),
+            "callback {change}"
+        );
     }
 }
 

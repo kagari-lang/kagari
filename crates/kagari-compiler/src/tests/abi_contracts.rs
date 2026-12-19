@@ -1,12 +1,13 @@
 use crate::tests::common;
 use kagari_types::{
+    language::binding::result_declaration,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_bytecode::verify::{VerifiedCompactProgram, VerifyError};
-use kagari_exec::exec_types::PublicItem;
+use kagari_exec::exec_types::{PublicItem, bridges::InterfaceTableKey};
+use kagari_mir::program::verify_program;
 
 fn owner(module: &ModuleIdentity, kind: DefinitionKind, name: &str) -> DefinitionId {
     let root = DefinitionId::root(module.clone()).unwrap();
@@ -15,24 +16,27 @@ fn owner(module: &ModuleIdentity, kind: DefinitionKind, name: &str) -> Definitio
 
 #[test]
 fn interface_tables_require_distinct_local_impl_identities() {
-    let original = common::compact_ok(
+    let original = common::mir_ok(
         "struct Player { val value: i32 } pub trait Display { fn show(self) -> i32; } impl Display for Player { fn show(self) -> i32 { self.value } } fn main() -> i32 { 1 }",
-    );
-    let table_index = original.modules[original.root.index()]
-        .contract
+    ).into_unverified();
+    let root = original
+        .modules
+        .iter()
+        .position(|m| m.identity == original.root)
+        .unwrap();
+    let table_index = original.modules[root]
+        .abi
         .public_items
         .iter()
         .position(|item| matches!(item, PublicItem::InterfaceTable(_)))
         .expect("checked interface table");
-    let PublicItem::InterfaceTable(table) = &original.modules[original.root.index()]
-        .contract
-        .public_items[table_index]
+    let PublicItem::InterfaceTable(table) = &original.modules[root].abi.public_items[table_index]
     else {
         unreachable!()
     };
     assert_eq!(
         *table.key.authored().unwrap().module(),
-        original.modules[original.root.index()].identity
+        original.modules[root].identity
     );
     assert_eq!(table.key.authored().unwrap().depth(), 1);
     assert_eq!(
@@ -43,13 +47,11 @@ fn interface_tables_require_distinct_local_impl_identities() {
     for corruption in 0..3 {
         let mut module = original.clone();
         let PublicItem::InterfaceTable(table) =
-            &mut module.modules[module.root.index()].contract.public_items[table_index]
+            &mut module.modules[root].abi.public_items[table_index]
         else {
             unreachable!()
         };
-        let kagari_exec::exec_types::bridges::InterfaceTableKey::Authored(declaration) =
-            &mut table.key
-        else {
+        let InterfaceTableKey::Authored(declaration) = &mut table.key else {
             unreachable!()
         };
         common::edit_definition(declaration, |module, segments| match corruption {
@@ -57,15 +59,12 @@ fn interface_tables_require_distinct_local_impl_identities() {
             1 => segments[0].kind = DefinitionKind::Trait,
             _ => segments[0].name = "fabricated",
         });
-        assert!(matches!(
-            VerifiedCompactProgram::new(module, &Default::default()),
-            Err(VerifyError::InvalidProduct(_))
-        ));
+        assert!(verify_program(module, &Default::default()).is_err());
     }
     for corruption in 0..3 {
         let mut module = original.clone();
         let PublicItem::InterfaceTable(table) =
-            &mut module.modules[module.root.index()].contract.public_items[table_index]
+            &mut module.modules[root].abi.public_items[table_index]
         else {
             unreachable!()
         };
@@ -74,15 +73,11 @@ fn interface_tables_require_distinct_local_impl_identities() {
             1 => table.methods[0].signature.params[0].mutable = true,
             _ => table.methods[0].signature.params[0].ty = Ty::builtin(BuiltinType::I32),
         }
-        assert!(matches!(
-            VerifiedCompactProgram::new(module, &Default::default()),
-            Err(VerifyError::InvalidProduct(_))
-        ));
+        assert!(verify_program(module, &Default::default()).is_err());
     }
     let mut wrong_trait = original.clone();
-    let PublicItem::InterfaceTable(table) = &mut wrong_trait.modules[wrong_trait.root.index()]
-        .contract
-        .public_items[table_index]
+    let PublicItem::InterfaceTable(table) =
+        &mut wrong_trait.modules[root].abi.public_items[table_index]
     else {
         unreachable!()
     };
@@ -94,27 +89,18 @@ fn interface_tables_require_distinct_local_impl_identities() {
         segments[0].occurrence = 1
     });
     table.trait_type = Ty::new(kind);
-    assert!(matches!(
-        VerifiedCompactProgram::new(wrong_trait, &Default::default()),
-        Err(VerifyError::InvalidProduct(_))
-    ));
+    assert!(verify_program(wrong_trait, &Default::default()).is_err());
     let mut duplicate = original.clone();
-    let duplicate_table = duplicate.modules[duplicate.root.index()]
-        .contract
-        .public_items[table_index]
-        .clone();
-    duplicate.modules[duplicate.root.index()]
-        .contract
+    let duplicate_table = duplicate.modules[root].abi.public_items[table_index].clone();
+    duplicate.modules[root]
+        .abi
         .public_items
         .push(duplicate_table);
-    assert!(matches!(
-        VerifiedCompactProgram::new(duplicate, &Default::default()),
-        Err(VerifyError::InvalidProduct(_))
-    ));
+    assert!(verify_program(duplicate, &Default::default()).is_err());
     for corruption in 0..3 {
         let mut module = original.clone();
         let PublicItem::InterfaceTable(table) =
-            &mut module.modules[module.root.index()].contract.public_items[table_index]
+            &mut module.modules[root].abi.public_items[table_index]
         else {
             unreachable!()
         };
@@ -123,25 +109,24 @@ fn interface_tables_require_distinct_local_impl_identities() {
             1 => table.methods[0].signature.name = "other".into(),
             _ => table.methods.push(table.methods[0].clone()),
         }
-        assert!(matches!(
-            VerifiedCompactProgram::new(module, &Default::default()),
-            Err(VerifyError::InvalidProduct(_))
-        ));
+        assert!(verify_program(module, &Default::default()).is_err());
     }
 }
 
 #[test]
 fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() {
-    let original = common::compact_ok(
+    let original = common::mir_ok(
         "use std::hash::{Hash};\npub fn plain() -> i32 { 1 } pub trait Identity { fn same<T: Eq + Hash + PartialEq>(self, value: T) -> T; }",
-    );
+    ).into_unverified();
+    let root = original
+        .modules
+        .iter()
+        .position(|m| m.identity == original.root)
+        .unwrap();
     for corruption in 0..8 {
         let mut module = original.clone();
-        let identity = module.modules[module.root.index()].identity.clone();
-        let (functions, traits) = module.modules[module.root.index()]
-            .contract
-            .public_items
-            .split_at_mut(1);
+        let identity = module.modules[root].identity.clone();
+        let (functions, traits) = module.modules[root].abi.public_items.split_at_mut(1);
         let PublicItem::Function(function) = &mut functions[0] else {
             panic!("public function")
         };
@@ -170,8 +155,8 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
                     Ty::self_type(owner(&identity, DefinitionKind::Trait, "Identity"))
             }
             3 => {
-                function.return_type = Ty::enumeration(kagari_types::ty::NominalTy {
-                    declaration: kagari_types::language::binding::result_declaration(),
+                function.return_type = Ty::enumeration(NominalTy {
+                    declaration: result_declaration(),
                     arguments: vec![Ty::builtin(BuiltinType::I32)],
                     associated_types: Default::default(),
                 })
@@ -195,24 +180,16 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
         }
         // Public signatures must agree with their retained named declarations.
         assert!(
-            matches!(
-                VerifiedCompactProgram::new(module, &Default::default()),
-                Err(VerifyError::InvalidProduct(_))
-            ),
+            verify_program(module, &Default::default()).is_err(),
             "corruption {corruption}"
         );
     }
     let mut module = original;
-    let identity = module.modules[module.root.index()].identity.clone();
-    let PublicItem::Trait(interface) =
-        &mut module.modules[module.root.index()].contract.public_items[1]
-    else {
+    let identity = module.modules[root].identity.clone();
+    let PublicItem::Trait(interface) = &mut module.modules[root].abi.public_items[1] else {
         panic!("public trait")
     };
     interface.methods[0].signature.return_type =
         Ty::self_type(owner(&identity, DefinitionKind::Trait, "Other"));
-    assert!(matches!(
-        VerifiedCompactProgram::new(module, &Default::default()),
-        Err(VerifyError::InvalidProduct(_))
-    ));
+    assert!(verify_program(module, &Default::default()).is_err());
 }

@@ -268,10 +268,13 @@ pub fn host_value_method(
     let Some(receiver) = signature.params.first() else {
         return false;
     };
-    let TyKind::Host(owner) = receiver.ty.kind() else {
+    let TyKind::Host(host) = receiver.ty.kind() else {
         return false;
     };
-    id.depth() == 2
+    let owner = &host.declaration;
+    host.arguments.is_empty()
+        && host.associated_types.is_empty()
+        && id.depth() == 2
         && id.kind() == Some(DefinitionKind::Method)
         && id.occurrence() == Some(0)
         && id.name() == Some(signature.name.as_str())

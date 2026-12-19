@@ -3,7 +3,8 @@ use crate::{
     callable::Signature,
     conversion::lossless_from,
     language::{
-        Protocol, binding, comparison, operation::NativeCallableRequirement,
+        Protocol, binding, comparison,
+        operation::{NativeCallableRequirement, operator_output},
         requirements::HASH_METHOD,
     },
     scalar::BuiltinType,
@@ -48,82 +49,49 @@ pub fn adapter_contract(required: &NativeCallableRequirement) -> Option<(Protoco
             )
         });
     }
-    if kind == Protocol::Fn {
-        let TyKind::Function { params, result } = required.receiver.kind() else {
-            return None;
-        };
-        let packed = if params.is_empty() {
-            Ty::builtin(BuiltinType::Unit)
-        } else {
-            Ty::tuple(params.clone())
-        };
-        return (Some(&required.member)
-            == required
+    if let Some((selector, operand)) = kind.operator_method() {
+        if required.member
+            != required
                 .interface
                 .declaration
-                .child(DefinitionKind::Method, "call", 0)
-                .ok()
-                .as_ref()
-            && required.arguments.is_empty()
-            && required.interface.arguments == [packed.clone()]
-            && required.interface.associated_types.len() == 1
-            && required
-                .interface
-                .associated_types
-                .get(&member_id("Output")?)
-                == Some(result.as_ref()))
-        .then(|| {
-            (
-                kind,
-                Signature {
-                    params: vec![required.receiver.clone(), packed],
-                    result: result.as_ref().clone(),
-                },
-            )
-        });
-    }
-    if let Some(member) = match kind {
-        Protocol::Neg => Some("neg"),
-        Protocol::Add => Some("add"),
-        Protocol::Sub => Some("sub"),
-        Protocol::Mul => Some("mul"),
-        Protocol::Div => Some("div"),
-        Protocol::Rem => Some("rem"),
-        _ => None,
-    } {
-        // This describes the primitive callable shape, not primitive eligibility.
-        // Selection and source-free verification must also prove the application.
-        let operands = if kind == Protocol::Neg { 0 } else { 1 };
+                .child(DefinitionKind::Method, selector, 0)
+                .ok()?
+            || !required.arguments.is_empty()
+            || required.interface.arguments.len() != usize::from(operand.is_some())
+        {
+            return None;
+        }
+        // A scalar operator's signature does not establish eligibility. The
+        // caller must still prove that this combination of operands is legal.
+        let result = match kind {
+            Protocol::Fn | Protocol::Index => {
+                operator_output(&required.interface, &required.receiver)?
+            }
+            _ if matches!(required.receiver.kind(), TyKind::Builtin(_))
+                && required.interface.arguments.iter().all(|rhs| {
+                    if matches!(kind, Protocol::Shl | Protocol::Shr) {
+                        matches!(rhs.kind(), TyKind::Builtin(_))
+                    } else {
+                        rhs == &required.receiver
+                    }
+                }) =>
+            {
+                required.receiver.clone()
+            }
+            _ => return None,
+        };
         let output = member_id("Output")?;
-        return (matches!((required.receiver).kind(), TyKind::Builtin(_))
-            && Some(&required.member)
-                == required
-                    .interface
-                    .declaration
-                    .child(DefinitionKind::Method, member, 0)
-                    .ok()
-                    .as_ref()
-            && required.arguments.is_empty()
-            && required.interface.arguments.len() == operands
-            && required
-                .interface
-                .arguments
+        let bindings = &required.interface.associated_types;
+        if (kind == Protocol::Fn && bindings.is_empty())
+            || bindings
                 .iter()
-                .all(|operand| operand == &required.receiver)
-            && required
-                .interface
-                .associated_types
-                .iter()
-                .all(|(member, ty)| *member == output && ty == &required.receiver))
-        .then(|| {
-            (
-                kind,
-                Signature {
-                    params: vec![required.receiver.clone(); operands + 1],
-                    result: required.receiver.clone(),
-                },
-            )
-        });
+                .any(|(member, ty)| *member != output || ty != &result)
+        {
+            return None;
+        }
+        let mut params = vec![required.receiver.clone()];
+        params.extend_from_slice(&required.interface.arguments);
+        return Some((kind, Signature { params, result }));
     }
     let (member, result, count) = match kind {
         Protocol::Iterator if matches!((required.receiver).kind(), TyKind::Trait(_)) => (

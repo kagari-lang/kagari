@@ -5,8 +5,8 @@ use crate::source::lower::{
     state::FunctionLowerer,
 };
 
-use kagari_exec::{builtin_bridges::RuntimePrimitive, operations::BinaryOp};
-use kagari_mir::instruction::{Instruction, MirValue, Terminator, ValueBuffer};
+use kagari_exec::operations::BinaryOp;
+use kagari_mir::instruction::{Constant, Instruction, MirValue, Terminator, ValueBuffer};
 use kagari_sema::{language::semantics::ordering_type, types::TyExt};
 use kagari_types::{
     scalar::BuiltinType,
@@ -26,17 +26,36 @@ impl FunctionLowerer<'_, '_> {
                 "built-in comparison arity",
             ));
         };
-        let input = self.function.semantic.registers.get(&lhs.temp.index());
-        let Some(TyKind::Builtin(input)) = input.map(Ty::kind) else {
-            return Ok(self.emit_intrinsic(order_primitive(partial), args));
-        };
-        let unordered = matches!(input, BuiltinType::F32 | BuiltinType::F64);
-        if input.integer_layout().is_none() && !unordered && *input != BuiltinType::Char {
-            return Ok(self.emit_intrinsic(order_primitive(partial), args));
-        }
-
         let ordering = ordering_type(self.planner.catalog, false);
         let result = ordering_type(self.planner.catalog, partial);
+        let input = self
+            .function
+            .semantic
+            .registers
+            .get(&lhs.temp.index())
+            .ok_or(MirLoweringError::MissingBinding(
+                "built-in ordering operand",
+            ))?;
+        let (lhs, rhs, unordered) = match input.kind() {
+            TyKind::Builtin(BuiltinType::Unit) => {
+                return self.make_ordering(&ordering, &result, partial, 1);
+            }
+            TyKind::Builtin(BuiltinType::Bool) => (
+                self.finite_rank(*lhs, None)?,
+                self.finite_rank(*rhs, None)?,
+                false,
+            ),
+            TyKind::Builtin(BuiltinType::F32 | BuiltinType::F64) => (*lhs, *rhs, true),
+            TyKind::Builtin(ty) if ty.integer_layout().is_some() || *ty == BuiltinType::Char => {
+                (*lhs, *rhs, false)
+            }
+            TyKind::Enum(_) if input == &ordering => (
+                self.finite_rank(*lhs, Some(&ordering))?,
+                self.finite_rank(*rhs, Some(&ordering))?,
+                false,
+            ),
+            _ => return Err(MirLoweringError::MissingBinding("built-in ordering domain")),
+        };
         let dst = self.alloc_temp(self.semantic_type(&result)?);
         let join = self.new_block();
         for (operation, variant) in [(BinaryOp::Lt, 0), (BinaryOp::Gt, 2), (BinaryOp::Eq, 1)] {
@@ -51,8 +70,8 @@ impl FunctionLowerer<'_, '_> {
             self.emit(Instruction::Binary {
                 dst: cond,
                 op: operation,
-                lhs: *lhs,
-                rhs: *rhs,
+                lhs,
+                rhs,
             });
             let matched = self.new_block();
             let next = self.new_block();
@@ -72,6 +91,50 @@ impl FunctionLowerer<'_, '_> {
             }
             let none = self.construct_protocol_enum(&result, 1, ValueBuffer::new())?;
             self.jump_with_arguments(join, &[(dst, none)]);
+        }
+        self.switch_to_block(join);
+        Ok(dst)
+    }
+
+    /// Map the finite language domains to their declaration order without
+    /// observing a physical enum tag or re-evaluating either source operand.
+    fn finite_rank(
+        &mut self,
+        value: MirValue,
+        ordering: Option<&Ty>,
+    ) -> Result<MirValue, MirLoweringError> {
+        let join = self.new_block();
+        let dst = self.alloc_builtin(BuiltinType::I32);
+        let ranks = if ordering.is_some() { 3 } else { 2 };
+        for rank in 0..ranks {
+            let next = if rank + 1 == ranks {
+                None
+            } else {
+                let selected = self.new_block();
+                let next = self.new_block();
+                let branch = if let Some(ty) = ordering {
+                    let cond = self.test_enum_variant(ty, value, rank)?;
+                    Terminator::Branch {
+                        cond,
+                        then_block: selected,
+                        else_block: next,
+                    }
+                } else {
+                    Terminator::Branch {
+                        cond: value,
+                        then_block: next,
+                        else_block: selected,
+                    }
+                };
+                self.set_terminator(branch);
+                self.switch_to_block(selected);
+                Some(next)
+            };
+            let ordinal = self.lower_constant(Constant::I32(rank as i32), BuiltinType::I32);
+            self.jump_with_arguments(join, &[(dst, ordinal)]);
+            if let Some(next) = next {
+                self.switch_to_block(next);
+            }
         }
         self.switch_to_block(join);
         Ok(dst)
@@ -182,13 +245,5 @@ impl FunctionLowerer<'_, '_> {
             index,
         });
         Ok(Normal(dst))
-    }
-}
-
-fn order_primitive(partial: bool) -> RuntimePrimitive {
-    if partial {
-        RuntimePrimitive::ValuePartialCmp
-    } else {
-        RuntimePrimitive::ValueCmp
     }
 }

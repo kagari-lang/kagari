@@ -10,7 +10,9 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_bytecode::{verify::VerifiedCompactProgram, wire, word::Operands};
+use kagari_bytecode::{
+    program::CompactTarget, verify::VerifiedCompactProgram, wire, word::Operands,
+};
 use kagari_exec::{
     declarations::{
         FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
@@ -19,8 +21,8 @@ use kagari_exec::{
     exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
-    updates::{CallRequirement, NativeWitness},
 };
+use kagari_mir::instruction::{CallTarget, Instruction};
 use kagari_sema::{compile_input::native::checked_native_signature, db::SemanticDb};
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{
@@ -130,17 +132,26 @@ fn closed_native_callback_survives_compact_wire() {
     assert_eq!(native.instance.declaration, declaration);
     assert!(native.instance.arguments.is_empty());
     assert_eq!(native.signature.params, [input_ty]);
-    assert_eq!(native.binding, declaration);
-    assert_eq!(native.callables.as_slice(), std::slice::from_ref(&callback));
-    assert!(
-        program
-            .functions
-            .iter()
-            .any(|body| body.identity == callback.instance && body.signature == callback.signature)
-    );
-    let witness = CallRequirement::Native(Box::new(NativeWitness::new(&owner, native.clone())));
-    let run = &verified.function(run).unwrap().identity;
-    assert!(program.update_evidence.bodies.iter().any(|record| {
-        &record.requirement.origin == run && record.requirement.calls.contains(&witness)
-    }));
+    let source = mir
+        .modules()
+        .iter()
+        .flat_map(|m| &m.functions)
+        .flat_map(|f| &f.blocks)
+        .flat_map(|block| &block.instructions)
+        .find_map(|op| match op {
+            Instruction::Call {
+                callee: CallTarget::Native(n),
+                ..
+            } if n.instance.declaration == declaration => Some(n),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(source.callables.as_slice(), std::slice::from_ref(&callback));
+    let [CompactTarget::Function(target)] = native.callbacks.as_slice() else {
+        panic!("expected one script callback")
+    };
+    let target = verified.function(*target).unwrap();
+    assert_eq!(target.signature, callback.signature);
+    assert_eq!(target.identity.declaration.name(), Some("step"));
+    assert_eq!(target.identity.module(), &owner);
 }

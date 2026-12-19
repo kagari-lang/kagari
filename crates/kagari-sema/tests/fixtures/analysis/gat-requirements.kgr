@@ -1,0 +1,67 @@
+trait Marker {}
+
+trait Need {}
+
+struct Box<T> {
+    val x: T
+}
+
+struct Restricted<T: Marker> {
+    val x: T
+}
+
+trait Read {
+    type Value;
+    type Other;
+}
+
+impl<T: Marker> Read for Box<T> {
+    type Value = i32;
+    type Other = i32;
+}
+
+struct Key {}
+
+impl Marker for Key {}
+
+trait Family<X> {
+    type Input<T: Marker>;
+    type Outer<T> where X: Read;
+    type Missing<T>;
+    type Conflict<T>;
+}
+
+impl<X> Family<X> for Box<X> {
+    type Input<U> = <Box<U> as Read>::Value;
+    type Outer<U> = X::Value;
+    type Missing<U> = <Box<U> as Read>::Value;
+    type Conflict<U> = <Box<Key> as Read<Other = bool>>::Value;
+}
+
+fn check_family<F: Family<Key>, U>() where F::Input<U>: Need {}
+
+fn check_struct<U>() where Restricted<U>: Need {}
+
+trait Cell {
+    fn get() -> i32;
+
+    const N: i32;
+}
+
+impl<T> Cell for T {
+    fn get() -> i32 {
+        42
+    }
+
+    const N: i32 = 42;
+}
+
+fn bad_method<U>() -> i32 {
+    <Restricted<U> as Cell>::get()
+}
+
+fn bad_const<U>() -> i32 {
+    <Restricted<U> as Cell>::N
+}
+
+fn valid<F: Family<Key>, U: Marker>() where F::Input<U>: Need, Restricted<U>: Need {}

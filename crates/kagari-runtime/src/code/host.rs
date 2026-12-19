@@ -7,9 +7,13 @@ use std::{
     sync::Arc,
 };
 
-use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_bytecode::program::CompactModule;
-use kagari_exec::declarations::{TypeDeclaration, host::HostFieldRef};
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_bytecode::program::{
+    CompactModule,
+    contract::{ServiceRole, Shape},
+};
+use kagari_exec::declarations::host::HostFieldRef;
+use kagari_types::ty::TyKind;
 
 use crate::host::{BoundHostField, HostBindings, HostFault};
 
@@ -37,64 +41,67 @@ impl Debug for HostInstallation {
     }
 }
 
-pub(super) struct ModuleHostFields<'a> {
-    bindings: Option<&'a HostBindings>,
-    schemas: HashMap<&'a DefinitionId, &'a TypeDeclaration>,
-    fields: &'a [HostFieldRef],
-    linked: HashMap<u32, Arc<BoundHostField>>,
-}
+pub(super) struct ModuleHostFields(Vec<Arc<BoundHostField>>);
 
-impl<'a> ModuleHostFields<'a> {
+impl ModuleHostFields {
     pub(super) fn new(
-        module: &'a CompactModule,
-        bindings: Option<&'a HostBindings>,
+        module: &CompactModule,
+        bindings: Option<&HostBindings>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        let mut schemas = HashMap::new();
-        for schema in &module.external_types {
+        for layout in &module.layouts {
             poll(cancel)?;
-            // Check exact installed schemas even for fieldless Host ingress.
-            bindings
+            if let Shape::Service {
+                role: ServiceRole::Host,
+                binding,
+                ty,
+            } = &layout.shape
+            {
+                let id = layout.declaration().expect("verified Host layout");
+                let error = |source| LinkError::HostSchema {
+                    declaration: id.clone(),
+                    source,
+                };
+                // B2. The installed schema is a single zero-argument Host
+                // application. A matching name cannot erase a different key.
+                let schema = bindings
+                    .ok_or_else(|| error(HostFault::MissingSchema))?
+                    .schema_for_declaration(id)
+                    .map_err(error)?;
+                if ty != schema.ty()
+                    || binding.owner != *id.module()
+                    || !binding.arguments.is_empty()
+                    || id.name() != Some(binding.symbol.as_str())
+                {
+                    return Err(error(HostFault::SchemaMismatch));
+                }
+            }
+        }
+        let mut fields = Vec::with_capacity(module.host_fields.len());
+        for request in &module.host_fields {
+            poll(cancel)?;
+            let TyKind::Host(host) = request.owner.kind() else {
+                unreachable!("verified Host field owner");
+            };
+            let id = host
+                .declaration
+                .child(DefinitionKind::Field, &request.binding, 0)
+                .ok()
+                .and_then(|id| HostFieldRef::new(id).ok())
+                .ok_or_else(|| LinkError::HostField {
+                    field: host.declaration.clone(),
+                    source: HostFault::InvalidField,
+                })?;
+            let field = bindings
                 .ok_or(HostFault::MissingSchema)
-                .and_then(|bindings| bindings.schema(schema))
-                .map_err(|source| LinkError::HostSchema {
-                    declaration: schema.declaration.clone(),
+                .and_then(|b| b.link_field(&id, &module.identity, request))
+                .map_err(|source| LinkError::HostField {
+                    field: id.field().clone(),
                     source,
                 })?;
-            schemas.insert(&schema.declaration, schema);
+            fields.push(field);
         }
-        let mut linked = Self {
-            bindings,
-            schemas,
-            fields: &module.host_fields,
-            linked: HashMap::new(),
-        };
-        for (wire, _) in module.host_fields.iter().enumerate() {
-            poll(cancel)?;
-            linked.field(wire as u32)?;
-        }
-        Ok(linked)
-    }
-
-    fn field(&mut self, wire: u32) -> Result<&Arc<BoundHostField>, LinkError> {
-        Ok(match self.linked.entry(wire) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let field = &self.fields[wire as usize];
-                let schema = self.schemas[field.owner()];
-                let bindings = self
-                    .bindings
-                    .expect("verified Host field has a linked schema");
-                let bound =
-                    bindings
-                        .link_field(field, schema)
-                        .map_err(|source| LinkError::HostField {
-                            field: field.field().clone(),
-                            source,
-                        })?;
-                entry.insert(bound)
-            }
-        })
+        Ok(Self(fields))
     }
 }
 
@@ -105,20 +112,15 @@ pub(super) struct BodyHostFields {
 }
 
 impl BodyHostFields {
-    pub(super) fn link(
-        &mut self,
-        wire: u32,
-        module: &mut ModuleHostFields<'_>,
-    ) -> Result<u32, LinkError> {
-        Ok(match self.indices.entry(wire) {
+    pub(super) fn link(&mut self, wire: u32, module: &ModuleHostFields) -> u32 {
+        match self.indices.entry(wire) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
-                let index = u32::try_from(self.fields.len())
-                    .expect("verified module bounds Host field descriptors");
-                self.fields.push(Arc::clone(module.field(wire)?));
+                let index = self.fields.len() as u32;
+                self.fields.push(Arc::clone(&module.0[wire as usize]));
                 *entry.insert(index)
             }
-        })
+        }
     }
 
     pub(super) fn finish(self) -> HostFields {

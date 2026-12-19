@@ -825,13 +825,26 @@ fn wrapping_folds_static_initializers_at_declared_width_and_keeps_the_recipe() {
         // Emit without bytecode optimizations. The folded policy belongs to the program.
         let compact = common::source_free_compact(&mir, &options.cancel);
         assert_eq!(compact.program().overflow, OverflowPolicy::Wrapping);
-        let projected = compact
-            .program()
-            .update_evidence
+        let projected = mir
+            .update_evidence()
             .bodies
             .iter()
-            .find(|body| body.requirement.origin == identity)
+            .find(|b| b.requirement.origin == identity)
             .unwrap();
+        assert!(
+            compact
+                .program()
+                .reload
+                .as_ref()
+                .unwrap()
+                .recipes
+                .iter()
+                .any(|recipe| {
+                    let cell = &compact.program().modules[recipe.cell.owner.index()].statics
+                        [recipe.cell.index as usize];
+                    cell.contract.name == "N" && !recipe.direct.is_empty()
+                })
+        );
         assert_eq!(projected.initializer_code.as_ref(), Some(&code));
     }
 }

@@ -42,7 +42,7 @@ impl BodyChecker<'_> {
             let Some(mut actual) = self.type_table.expr_type(site) else {
                 continue;
             };
-            if actual.conflicts_with(expected) {
+            if self.conflicts(&actual, expected) {
                 continue;
             }
             actual.recover_from(expected);
@@ -138,14 +138,12 @@ impl BodyChecker<'_> {
             requested
                 .associated_types
                 .insert(residual_id.clone(), residual.clone());
-            self.constrain_declared_bound(&ty, &requested, env);
+            self.constrain_declared_bound(&ty, &requested);
         }
         let ty = self.inference.deep_resolve(&ty);
-        let Some((interface, _)) = self.select_operator(
-            &ty,
-            self.aggregates.language_trait(Protocol::Try).unwrap(),
-            env,
-        ) else {
+        let Some((interface, _)) =
+            self.select_operator(&ty, self.aggregates.language_trait(Protocol::Try).unwrap())
+        else {
             let Some((output, _)) = slots else {
                 self.require_inference();
                 return Ty::unknown();
@@ -166,7 +164,7 @@ impl BodyChecker<'_> {
                 .get(&member)
                 .cloned()
                 .unwrap_or_else(|| {
-                    self.normalize_header(&Ty::new(TyKind::Projection {
+                    self.semantic_type(&Ty::new(TyKind::Projection {
                         receiver: Box::new(ty.clone()),
                         interface: Box::new(projection_interface.clone()),
                         member,
@@ -196,7 +194,7 @@ impl BodyChecker<'_> {
             return Ty::error();
         };
         requested.arguments.push(residual.clone());
-        self.constrain_declared_bound(&target, &requested, env);
+        self.constrain_declared_bound(&target, &requested);
         self.defer_residual_conversions(&target, &requested);
         let requested = match self
             .inference
@@ -207,8 +205,7 @@ impl BodyChecker<'_> {
             _ => unreachable!(),
         };
         let target = self.inference.deep_resolve(&target);
-        let Some((residual_interface, _)) = self.select_operator(&target, requested.clone(), env)
-        else {
+        let Some((residual_interface, _)) = self.select_operator(&target, requested.clone()) else {
             if !residual.is_unresolved() && !target.is_unresolved() {
                 self.propagation_bound_error(
                     site,
@@ -276,7 +273,7 @@ impl BodyChecker<'_> {
             return Ty::error();
         }
         let fact = self
-            .standard_propagation(&ty, &target, &output, &residual, env)
+            .standard_propagation(&ty, &target, &output, &residual)
             .unwrap_or_else(|| ResolvedPropagation {
                 route: Propagation::Protocol(Box::new([branch, from_residual])),
                 return_type: target.clone(),
@@ -303,7 +300,6 @@ impl BodyChecker<'_> {
         target: &Ty,
         output: &Ty,
         residual: &Ty,
-        env: &BodyTypeEnv,
     ) -> Option<ResolvedPropagation> {
         let (TyKind::Enum(input), TyKind::Enum(result), TyKind::Enum(rest)) =
             (receiver.kind(), target.kind(), residual.kind())
@@ -343,7 +339,7 @@ impl BodyChecker<'_> {
                 } else {
                     let mut requested = self.aggregates.language_trait(Protocol::From)?;
                     requested.arguments.push(source.clone());
-                    let (interface, _) = self.select_operator(error, requested, env)?;
+                    let (interface, _) = self.select_operator(error, requested)?;
                     let call = self.propagation_call(error, &interface, "from")?;
                     let signature = call.signature.as_ref()?;
                     if signature.params.as_slice() != slice::from_ref(source)
@@ -419,12 +415,11 @@ impl BodyChecker<'_> {
                     return;
                 }
             }
-            if !implementation
-                .for_type
-                .substitute(&substitution)
-                .conflicts_with(receiver)
-                && !Ty::interface(implementation.trait_type.substitute(&substitution))
-                    .conflicts_with(&Ty::interface(interface.clone()))
+            if !self.conflicts(&implementation.for_type.substitute(&substitution), receiver)
+                && !self.conflicts(
+                    &Ty::interface(implementation.trait_type.substitute(&substitution)),
+                    &Ty::interface(interface.clone()),
+                )
             {
                 candidates.push((implementation, substitution));
             }
@@ -464,7 +459,7 @@ impl BodyChecker<'_> {
             .collect();
         substitution.insert_receiver(contract.id.clone(), receiver.clone());
         let resolve = |ty: &Ty| {
-            self.normalize_header(
+            self.semantic_type(
                 &ty.substitute(&substitution)
                     .with_associated_types(interface, receiver),
             )
@@ -508,11 +503,7 @@ impl BodyChecker<'_> {
                     None,
                 )
                 .ok()?;
-                if implementation
-                    .for_type
-                    .substitute(&substitution)
-                    .conflicts_with(receiver)
-                {
+                if self.conflicts(&implementation.for_type.substitute(&substitution), receiver) {
                     return None;
                 }
                 if let Some(TyKind::Parameter(parameter)) =

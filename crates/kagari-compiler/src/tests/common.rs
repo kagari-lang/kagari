@@ -131,15 +131,24 @@ pub(crate) fn source_free_compact(
     mir: &VerifiedMirProgram,
     cancel: &CancellationToken,
 ) -> VerifiedCompactProgram {
-    let emitted = compact_emit::emit(mir, cancel).unwrap();
+    source_free_product(compact_emit::emit(mir, cancel).unwrap(), cancel)
+}
+
+pub(crate) fn source_free_product(
+    emitted: CompactProgram,
+    cancel: &CancellationToken,
+) -> VerifiedCompactProgram {
     let verified = VerifiedCompactProgram::new(emitted, cancel).unwrap();
-    let bytes = CompactArtifact::from_verified(verified, cancel)
+    let files = CompactArtifact::from_verified(verified, cancel)
         .unwrap()
-        .to_bytes(cancel)
+        .to_packages(cancel)
         .unwrap();
-    let (verified, attachment) = CompactArtifact::from_bytes(&bytes, cancel)
-        .unwrap()
-        .into_parts();
+    let (root, companions) = files.split_first().unwrap();
+    let dependencies: Vec<_> = companions.iter().map(|p| p.bytes.as_slice()).collect();
+    let (verified, attachment) =
+        CompactArtifact::from_bytes_with_dependencies(&root.bytes, &dependencies, cancel)
+            .unwrap()
+            .into_parts();
     assert!(attachment.is_none());
     verified
 }

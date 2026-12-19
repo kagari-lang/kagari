@@ -17,13 +17,23 @@ fn work() -> fn() -> Future<i32> {
 }
 
 fn pending(value: i32) -> Future<i32> {
-    async { read(value).await }
+    async {
+        read(value).await
+    }
 }
 
-async fn blocks() -> i32 {
+pub async fn blocks() -> i32 {
     var count = 1;
-    val first = async { count += 1; return count; };
+    val first = async {
+        count += 1;
+        return count;
+    };
     count = 2;
-    val nested = async { pending(4) };
-    first.await + nested.await.await + async { 5 }.await
+    val nested = async {
+        pending(4)
+    };
+    first.await + nested.await.await +
+        async {
+        5
+    }.await
 }

@@ -8,13 +8,13 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_bytecode::{
-    program::{CompactProgram, Origin},
+    program::{CompactProgram, Origin, contract::BodyRole},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot},
 };
 use kagari_core_source::include_foundation;
-use kagari_exec::{abi::representation::SlotBank, ids::FunctionRef, updates::CallRequirement};
+use kagari_exec::{abi::representation::SlotBank, ids::FunctionRef};
 use kagari_mir::{
     instruction::{Instruction, Terminator},
     passes::OptLevel,
@@ -27,7 +27,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
-use std::{slice, sync::Arc};
+use std::{assert_matches, slice, sync::Arc};
 
 const RESULT: &str = include_str!("../../../../tests/fixtures/compact-result.kgr");
 
@@ -290,24 +290,13 @@ fn authored_result_protocol_roundtrips_compact() {
             assert_eq!(application.declaration.kind(), Some(DefinitionKind::Method));
             assert_eq!(application.declaration.name(), Some(name));
             assert_eq!(application.arguments, vec![i32_ty.clone(); arity]);
+            assert_eq!(body.role, BodyRole::Ordinary);
             assert!(
                 program
-                    .update_evidence
-                    .targets
+                    .modules
                     .iter()
-                    .any(|target| target.function == body_id && &target.application == application)
-            );
-            let evidence = program
-                .update_evidence
-                .bodies
-                .iter()
-                .find(|record| &record.requirement.origin == application)
-                .unwrap();
-            assert!(
-                evidence
-                    .requirement
-                    .calls
-                    .contains(&CallRequirement::Layout(constructed.clone()))
+                    .flat_map(|m| &m.layouts)
+                    .any(|layout| &layout.ty() == constructed)
             );
         }
 
@@ -560,9 +549,9 @@ fn reject_impossible_ok(
             _ => unreachable!(),
         }
         replace(&mut invalid.functions[id.index()], op, operands);
-        assert_eq!(
+        assert_matches!(
             VerifiedCompactProgram::new(invalid, cancel).unwrap_err(),
-            VerifyError::InvalidProduct(reason)
+            VerifyError::InvalidProduct { reason: actual, .. } if actual == reason
         );
     }
 }

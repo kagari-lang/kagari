@@ -1,0 +1,11 @@
+trait Read {
+    fn snapshot(self) -> i32;
+}
+
+fn invoke(view: Read) -> i32 {
+    view.snapshot()
+}
+
+pub fn entry() -> i32 {
+    1
+}

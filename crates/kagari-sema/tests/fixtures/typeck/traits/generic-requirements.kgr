@@ -1,0 +1,50 @@
+trait Service {
+    fn consume<C: Iterable<Iter = I>, I: Iterator<Item = C::Item>>(self, items: C, cursor: I);
+}
+
+struct Narrow {}
+
+impl Service for Narrow {
+    fn consume<C: Iterable<Iter = I>, I: Iterator<Item = i32>>(self, items: C, cursor: I) {}
+}
+
+struct Exact {}
+
+impl Service for Exact {
+    fn consume<D: Iterable<Iter = J>, J: Iterator<Item = D::Item>>(self, items: D, cursor: J) {}
+}
+
+trait Marker {}
+
+fn require<T: Marker>() {}
+
+fn projected<C: Iterable<Item = !>>() {
+    require::<C::Item>();
+}
+
+fn explicit() {
+    require::<!>();
+}
+
+fn bounded<T: Marker>() {
+    require::<T>();
+}
+
+trait Other {}
+
+impl Marker for Exact {}
+
+impl Other for Narrow {}
+
+trait Check {
+    fn check<X: Marker, Y: Other>(self, x: X, y: Y) {}
+}
+
+impl Check for Exact {}
+
+fn merged() {
+    val owner = Exact {};
+    owner.check(Exact {}, Narrow {});
+    owner.check(Exact {}, Exact {});
+    owner.check(Narrow {}, Narrow {});
+}

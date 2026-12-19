@@ -1,4 +1,6 @@
 mod hidden {
+    pub const LIMIT: i32 = 42;
+    pub static val SEED: i32 = 7;
     pub fn calculate(value: i32) -> i32 {
         value
     }
@@ -30,6 +32,8 @@ pub mod api {
 }
 
 pub use crate::hidden::calculate as damage;
+
+pub use crate::hidden::{LIMIT as MAX, SEED as START};
 
 pub use crate::hidden::{User as Model, Packet, Marker, Alias, IntCell, Erased};
 

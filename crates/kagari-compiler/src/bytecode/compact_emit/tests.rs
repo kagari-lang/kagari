@@ -35,6 +35,7 @@ mod source {
     };
     use kagari_base::cancellation::CancellationToken;
     use kagari_bytecode::{
+        evidence::code,
         program::ConstantOperand,
         program::{CompactFunction, Origin},
         verify::{VerifiedCompactProgram, VerifyError},
@@ -45,7 +46,7 @@ mod source {
         abi::representation::{SlotType, builtin_representation},
         ids::FunctionRef,
         operations::BinaryOp,
-        updates::CallRequirement,
+        updates::limits::Budget,
     };
     use kagari_mir::{
         function::{BasicBlock, MirTemp, MirTy},
@@ -57,11 +58,8 @@ mod source {
     };
     use kagari_sema::db::SemanticDb;
     use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
-    use kagari_types::{
-        scalar::BuiltinType,
-        ty::{Ty, TyKind},
-    };
-    use std::{collections::HashMap, sync::Arc};
+    use kagari_types::{scalar::BuiltinType, ty::Ty};
+    use std::{assert_matches, collections::HashMap, sync::Arc};
 
     const SCALARS: &str = include_str!("../../../tests/fixtures/compact-scalar.kgr");
     const SLICE_2: &str = include_str!("../../../tests/fixtures/compact-slice2.kgr");
@@ -254,9 +252,12 @@ mod source {
                 member: AggregateMember::Field(0),
             },
         );
-        assert_eq!(
+        assert_matches!(
             VerifiedCompactProgram::new(wrong_owner, &cancel).unwrap_err(),
-            VerifyError::InvalidProduct("aggregate operand exact layout type")
+            VerifyError::InvalidProduct {
+                reason: "aggregate operand exact layout type",
+                ..
+            }
         );
 
         let mut other_field = program.clone();
@@ -270,31 +271,9 @@ mod source {
                 member: AggregateMember::Field(2),
             },
         );
-        assert_eq!(
-            VerifiedCompactProgram::new(other_field, &cancel).unwrap_err(),
-            VerifyError::InvalidProduct("compact update evidence")
-        );
-
-        let mut missing_demand = program.clone();
-        let read_identity = &program.functions[read].identity;
-        let calls = &mut missing_demand
-            .update_evidence
-            .bodies
-            .iter_mut()
-            .find(|record| &record.requirement.origin == read_identity)
-            .unwrap()
-            .requirement
-            .calls;
-        let len = calls.len();
-        calls.retain(|edge| {
-            !matches!(edge, CallRequirement::Layout(ty)
-            if matches!(ty.kind(), TyKind::Struct(ty) if ty.declaration.name() == Some("Pair")))
-        });
-        assert_eq!(calls.len(), len - 1);
-        assert_eq!(
-            VerifiedCompactProgram::new(missing_demand, &cancel).unwrap_err(),
-            VerifyError::InvalidProduct("compact update evidence")
-        );
+        let changed = VerifiedCompactProgram::new(other_field, &cancel).unwrap();
+        let reader = FunctionRef::new(read);
+        assert_ne!(snapshot(&changed, reader), snapshot(&verified, reader));
 
         let main = function_index(&program.functions, "main");
         let code = verified.instructions(FunctionRef::new(main)).unwrap();
@@ -332,9 +311,10 @@ mod source {
                 variant: Some(1),
             },
         );
-        assert_eq!(
-            VerifiedCompactProgram::new(other_variant, &cancel).unwrap_err(),
-            VerifyError::InvalidProduct("compact update evidence")
+        let changed = VerifiedCompactProgram::new(other_variant, &cancel).unwrap();
+        assert_ne!(
+            snapshot(&changed, FunctionRef::new(main)),
+            snapshot(&verified, FunctionRef::new(main))
         );
 
         let op = code
@@ -351,10 +331,23 @@ mod source {
             op,
             Operands::Ab { a, b: 0 },
         );
-        assert_eq!(
+        assert_matches!(
             VerifiedCompactProgram::new(wrong_input, &cancel).unwrap_err(),
-            VerifyError::InvalidProduct("uninitialized or mistyped aggregate input")
+            VerifyError::InvalidProduct {
+                reason: "uninitialized or mistyped aggregate input",
+                ..
+            }
         );
+    }
+
+    pub(super) fn snapshot(product: &VerifiedCompactProgram, id: FunctionRef) -> code::Body {
+        let cancel = CancellationToken::default();
+        code::body(
+            product,
+            id,
+            &mut Budget::new(Default::default(), &cancel).unwrap(),
+        )
+        .unwrap()
     }
 
     pub(super) fn function_index(bodies: &[CompactFunction], name: &str) -> usize {
@@ -378,7 +371,12 @@ mod source {
         let verified = VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel)
             .expect("decoded compact code must pass independent admission");
         let program = verified.program();
-        assert_eq!(program.exports, *mir.exports());
+        assert_eq!(
+            program
+                .entry
+                .map(|id| &program.functions[id.index()].identity.declaration),
+            mir.exports().entry.as_ref()
+        );
         assert_eq!(program.modules[program.root.index()].identity, *mir.root());
         assert_eq!(program.modules.len(), mir.modules().len());
         for (out, input) in program.modules.iter().zip(mir.modules()) {
@@ -391,35 +389,20 @@ mod source {
                 input.dependencies.iter().collect::<Vec<_>>()
             );
         }
-        let before = mir.update_evidence();
-        let after = &program.update_evidence;
-        assert_eq!(after.source_manifest, before.source_manifest);
-        assert_eq!(after.sources, before.sources);
-        assert_eq!(after.initializers, before.initializers);
-        assert_eq!(after.selections, before.selections);
-        for body in &before.bodies {
-            let projected = after
-                .bodies
-                .iter()
-                .find(|candidate| candidate.requirement.origin == body.requirement.origin)
-                .unwrap();
-            assert_eq!(projected.classification, body.classification);
-            assert_eq!(projected.signature, body.signature);
-            assert_eq!(projected.captures, body.captures);
-            assert_eq!(projected.initializer_code, body.initializer_code);
-            assert_ne!(projected.actual_format, body.actual_format);
+        let original = mir.update_evidence().source_manifest.as_ref().unwrap();
+        let documents = &program.source_manifest.as_ref().unwrap().documents;
+        assert_eq!(documents.len(), original.documents.len());
+        for (document, expected) in documents.iter().zip(&original.documents) {
+            assert_eq!(document.uri, expected.uri);
+            assert_eq!(document.fingerprint, expected.fingerprint);
         }
-        for target in &after.targets {
+        for (index, body) in program.functions.iter().enumerate() {
+            let owner = verified.owner_module(FunctionRef::new(index)).unwrap();
             assert_eq!(
-                program.functions[target.function.index()].identity,
-                target.body
-            );
-            assert_eq!(
-                &program.modules[target.module as usize].identity,
-                target.body.module()
+                &program.modules[owner.index()].identity,
+                body.identity.module()
             );
         }
-
         let id = |name| {
             FunctionRef::new(
                 program
@@ -485,12 +468,7 @@ mod source {
             let Origin::Source { file, span } = &entry.origin else {
                 panic!("authored instruction origin")
             };
-            let manifest = after.source_manifest.as_ref().unwrap();
-            assert!(
-                manifest.documents[*file as usize]
-                    .modules
-                    .contains(mir.root())
-            );
+            assert_eq!(documents[*file as usize].uri, "compact.kgr");
             assert_eq!(&SCALARS[span.start as usize..span.end as usize], text);
         }
         assert!(matches!(

@@ -32,10 +32,11 @@ pub(crate) enum TypeHead<Name = DefinitionId> {
 pub(crate) fn type_head(ty: &Ty) -> Option<TypeHead> {
     Some(match ty.kind() {
         TyKind::Builtin(kind) => TypeHead::Builtin(*kind),
-        TyKind::Struct(ty) | TyKind::Enum(ty) | TyKind::NativeObject(ty) | TyKind::Trait(ty) => {
-            TypeHead::Nominal(ty.declaration.clone())
-        }
-        TyKind::Host(id) => TypeHead::Nominal(id.clone()),
+        TyKind::Host(ty)
+        | TyKind::Struct(ty)
+        | TyKind::Enum(ty)
+        | TyKind::NativeObject(ty)
+        | TyKind::Trait(ty) => TypeHead::Nominal(ty.declaration.clone()),
         TyKind::Array(_) => TypeHead::Array,
         TyKind::Tuple(items) => TypeHead::Tuple(u32::try_from(items.len()).ok()?),
         TyKind::Function { params, .. } => TypeHead::Function(u32::try_from(params.len()).ok()?),

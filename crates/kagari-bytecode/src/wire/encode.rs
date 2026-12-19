@@ -1,0 +1,396 @@
+//! M1–M4 and L1–L4 ordered payloads. All graph references pass through
+//! the same relocation cursor, including function extensions in word order.
+
+mod sections;
+
+use super::{
+    Error, SHORT, check_cancel,
+    io::{Budget, Output},
+    limit, names,
+    relocation::Relocation,
+    require,
+    types::{Pool, signature},
+};
+use crate::program::{
+    CompactFunction, CompactModule, CompactTarget, CompactVTable, ConstantOperand, ModuleRef,
+    TypedConstant,
+    contract::{BodyRole, ExportTarget, Key, Row, ServiceRole, Shape, nominal},
+};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
+use kagari_exec::{
+    abi::representation::SlotType, declarations::reference::ReferenceAccess,
+    exec_types::ConcreteFunctionIdentity, ids::FunctionRef,
+};
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
+
+pub(super) struct Writer<'p, 'c> {
+    pool: &'p mut Pool,
+    map: Relocation<'p>,
+    pub(super) out: Output<'c>,
+}
+
+impl<'p, 'c> Writer<'p, 'c> {
+    pub(super) fn new(
+        pool: &'p mut Pool,
+        map: Relocation<'p>,
+        cancel: &'c CancellationToken,
+        budget: &'c Budget,
+    ) -> Self {
+        Self {
+            pool,
+            map,
+            out: Output::new(cancel, budget),
+        }
+    }
+
+    fn text(&mut self, value: &str) -> Result<(), Error> {
+        self.out.u(self.map.string(self.pool.string(value)?)?)
+    }
+
+    fn m(&mut self, id: ModuleRef) -> Result<(), Error> {
+        self.out.u(self.map.module(id.index() as u32)?)
+    }
+
+    fn f(&mut self, id: FunctionRef) -> Result<(), Error> {
+        self.out.u(self.map.function(id.index() as u32)?)
+    }
+
+    fn ty(&mut self, ty: &Ty) -> Result<(), Error> {
+        let id = self.pool.ty(ty, self.out.cancel)?;
+        self.out.u(self.map.ty(id)?)
+    }
+
+    fn types(&mut self, types: &[Ty]) -> Result<(), Error> {
+        self.out.count(types.len())?;
+        for item in types {
+            self.ty(item)?;
+        }
+        Ok(())
+    }
+
+    fn access(&mut self, access: Visibility) -> Result<(), Error> {
+        self.out.b(match access {
+            Visibility::Private => 0,
+            Visibility::PublicCrate => 1,
+            Visibility::Public => 2,
+            Visibility::PublicSuper => return Err(Error::Invalid("non-executable visibility")),
+        })
+    }
+
+    fn row(&mut self, row: Row) -> Result<(), Error> {
+        self.m(row.owner)?;
+        self.out.u(row.index)
+    }
+
+    fn key(&mut self, key: &Key) -> Result<(), Error> {
+        require(!key.symbol.is_empty(), "empty key symbol")?;
+        self.out
+            .u(self.map.module(self.pool.module(&key.owner)?)?)?;
+        self.text(&key.symbol)?;
+        self.types(&key.arguments)
+    }
+
+    fn definition(
+        &mut self,
+        id: &DefinitionId,
+        kind: DefinitionKind,
+        args: &[Ty],
+    ) -> Result<(), Error> {
+        self.out
+            .u(self.map.module(self.pool.module(id.module())?)?)?;
+        self.text(&names::symbol(id, kind)?)?;
+        self.types(args)
+    }
+
+    pub(super) fn entry(
+        &mut self,
+        id: &ConcreteFunctionIdentity,
+        access: Visibility,
+    ) -> Result<(), Error> {
+        require(id.generated.is_none(), "non-compact callable key")?;
+        self.definition(&id.declaration, DefinitionKind::Function, &id.arguments)?;
+        self.access(access)
+    }
+
+    fn target(&mut self, value: CompactTarget) -> Result<(), Error> {
+        match value {
+            CompactTarget::Function(id) => {
+                self.out.b(0)?;
+                self.f(id)
+            }
+            CompactTarget::Native(row) => {
+                self.out.b(1)?;
+                self.row(row)
+            }
+        }
+    }
+
+    fn targets(&mut self, values: &[CompactTarget]) -> Result<(), Error> {
+        self.out.count(values.len())?;
+        for &target in values {
+            self.target(target)?;
+        }
+        Ok(())
+    }
+
+    fn constant(&mut self, item: &TypedConstant) -> Result<(), Error> {
+        self.ty(&Ty::builtin(item.ty))?;
+        if let (BuiltinType::String, ConstantOperand::Str(value)) = (item.ty, &item.value) {
+            return self.text(value);
+        }
+        let bits = item
+            .scalar_bits()
+            .ok_or(Error::Invalid("typed constant payload"))?;
+        let n = match item.ty {
+            BuiltinType::Unit => 0,
+            BuiltinType::Bool | BuiltinType::I8 | BuiltinType::U8 => 1,
+            BuiltinType::I16 | BuiltinType::U16 => 2,
+            BuiltinType::Char | BuiltinType::I32 | BuiltinType::U32 | BuiltinType::F32 => 4,
+            BuiltinType::I64 | BuiltinType::U64 | BuiltinType::F64 => 8,
+            _ => return Err(Error::Invalid("typed constant payload")),
+        };
+        self.out.bytes(&bits.to_le_bytes()[..n])
+    }
+
+    fn slots(&mut self, items: &[SlotType]) -> Result<(), Error> {
+        self.out.count(items.len())?;
+        for slot in items {
+            self.out.flag(matches!(slot, SlotType::Cell(_)))?;
+            self.ty(slot.semantic_type())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn body(mut self, body: &CompactFunction) -> Result<Vec<u8>, Error> {
+        self.out.b(1)?;
+        self.ty(&signature(&body.signature))?;
+        self.out.b(match body.role {
+            BodyRole::Ordinary => 0,
+            BodyRole::Captured => 1,
+            BodyRole::Resume => 2,
+            BodyRole::Helper => 3,
+            BodyRole::Initializer => 4,
+        })?;
+        self.slots(&body.refs)?;
+        self.slots(&body.scalars)?;
+        self.out.u(body.max_out_refs.into())?;
+        self.out.u(body.max_out_scalars.into())?;
+        self.out.word_count(body.words.len())?;
+        let mut words = body.words.clone();
+        self.map.words(&mut words, self.out.cancel)?;
+        for word in words {
+            self.out.w(word.0)?;
+        }
+        self.out.count(body.switches.len())?;
+        for table in &body.switches {
+            self.out.count(table.cases.len())?;
+            for case in &table.cases {
+                self.constant(&case.choice)?;
+                self.out.w(case.offset as u32)?;
+            }
+            self.out.w(table.default as u32)?;
+        }
+        self.out.count(body.interface_calls.len())?;
+        for call in &body.interface_calls {
+            self.ty(&Ty::interface(call.interface.clone()))?;
+            self.out.u(call.method_slot)?;
+        }
+        Ok(self.out.bytes)
+    }
+
+    pub(super) fn module(mut self, module: &CompactModule) -> Result<Vec<u8>, Error> {
+        self.out.b(0)?;
+        self.out.count(module.constants.len())?;
+        for item in &module.constants {
+            check_cancel(self.out.cancel)?;
+            self.constant(item)?;
+        }
+        self.out.count(module.structures.len())?;
+        for layout in &module.structures {
+            self.ty(&Ty::structure(nominal(
+                &layout.declaration,
+                &layout.arguments,
+            )))?;
+        }
+        self.out.count(module.enumerations.len())?;
+        for layout in &module.enumerations {
+            self.ty(&layout.application())?;
+        }
+        self.out.count(module.statics.len())?;
+        for cell in &module.statics {
+            let spec = &cell.contract;
+            self.definition(&spec.declaration, DefinitionKind::Static, &cell.arguments)?;
+            self.access(spec.visibility)?;
+            self.out.flag(spec.mutable)?;
+            self.ty(&spec.ty)?;
+            self.f(cell.initializer)?;
+            self.out.flag(cell.permitted.is_some())?;
+            if let Some(allowed) = &cell.permitted {
+                self.out.count(allowed.len())?;
+                for &id in allowed {
+                    self.f(id)?;
+                }
+            }
+        }
+        self.out.count(module.vtables.len())?;
+        for row in &module.vtables {
+            match row {
+                CompactVTable::Definition(table) => {
+                    self.out.b(0)?;
+                    self.access(table.access)?;
+                    self.ty(&table.receiver)?;
+                    self.ty(&Ty::interface(table.view.clone()))?;
+                    self.targets(&table.targets)?;
+                    self.out.count(table.parents.len())?;
+                    for &parent in &table.parents {
+                        self.row(parent)?;
+                    }
+                }
+                CompactVTable::Alias(row) => {
+                    self.out.b(1)?;
+                    self.row(*row)?;
+                }
+            }
+        }
+        self.out.count(module.native_imports.len())?;
+        for import in &module.native_imports {
+            self.entry(&import.instance, import.access)?;
+            self.ty(&signature(&import.signature))?;
+            self.out.b(match import.receiver_access {
+                None => 0,
+                Some(ReferenceAccess::Shared) => 1,
+                Some(ReferenceAccess::Mutable) => 2,
+            })?;
+            self.targets(&import.callbacks)?;
+            self.out.flag(import.result_adapter.is_some())?;
+            if let Some(row) = import.result_adapter {
+                self.row(row)?;
+            }
+        }
+        self.out.count(module.host_fields.len())?;
+        for field in &module.host_fields {
+            self.ty(&field.owner)?;
+            self.text(&field.binding)?;
+            self.ty(&field.ty)?;
+            self.out
+                .b(u8::from(field.read) | (u8::from(field.write) << 1))?;
+        }
+        self.out.count(module.exports.len())?;
+        for export in &module.exports {
+            self.text(&export.name)?;
+            self.export(&export.target)?;
+        }
+        self.out.count(module.layouts.len())?;
+        for layout in &module.layouts {
+            self.ty(&layout.ty())?;
+            self.access(layout.access)?;
+            self.shape(&layout.shape)?;
+        }
+        self.out.count(module.interfaces.len())?;
+        for view in &module.interfaces {
+            self.ty(&Ty::interface(view.interface.clone()))?;
+            self.access(view.access)?;
+            self.out.count(view.parents.len())?;
+            for parent in &view.parents {
+                self.ty(&Ty::interface(parent.clone()))?;
+            }
+            self.out.count(view.methods.len())?;
+            for method in &view.methods {
+                self.text(&method.symbol)?;
+                self.ty(&signature(&method.signature))?;
+            }
+        }
+        Ok(self.out.bytes)
+    }
+
+    fn export(&mut self, target: &ExportTarget) -> Result<(), Error> {
+        match target {
+            ExportTarget::Module(module) => {
+                self.out.b(0)?;
+                self.m(*module)
+            }
+            ExportTarget::Function(id) => {
+                self.out.b(1)?;
+                self.f(*id)
+            }
+            ExportTarget::Type { ty, inputs } => {
+                self.out.b(2)?;
+                self.ty(ty)?;
+                self.types(inputs)
+            }
+            ExportTarget::Static(row) => {
+                self.out.b(3)?;
+                self.row(*row)
+            }
+            ExportTarget::Native(row) => {
+                self.out.b(4)?;
+                self.row(*row)
+            }
+            ExportTarget::Constant(row) => {
+                self.out.b(5)?;
+                self.row(*row)
+            }
+            ExportTarget::Member {
+                receiver,
+                arguments,
+                has_receiver,
+                target,
+            } => {
+                self.out.b(6)?;
+                self.ty(receiver)?;
+                self.types(arguments)?;
+                self.out.flag(*has_receiver)?;
+                self.target(*target)
+            }
+        }
+    }
+
+    fn shape(&mut self, shape: &Shape) -> Result<(), Error> {
+        match shape {
+            Shape::Structure(layout) => {
+                limit(layout.fields.len(), SHORT, "struct fields")?;
+                self.out.count(layout.fields.len())?;
+                for field in &layout.fields {
+                    self.text(&field.name)?;
+                    self.access(field.visibility)?;
+                    self.out.flag(field.mutable)?;
+                    self.ty(&field.ty)?;
+                }
+            }
+            Shape::Enumeration { layout, units } => {
+                require(layout.variants.len() == units.len(), "variant shape count")?;
+                self.out.count(layout.variants.len())?;
+                for (variant, &unit) in layout.variants.iter().zip(units) {
+                    self.text(
+                        variant
+                            .declaration
+                            .name()
+                            .ok_or(Error::Invalid("missing variant name"))?,
+                    )?;
+                    self.out.b(if unit {
+                        0
+                    } else if variant.shape.labels().is_some() {
+                        2
+                    } else {
+                        1
+                    })?;
+                    self.types(&variant.payload)?;
+                }
+            }
+            Shape::Service { binding, role, .. } => {
+                self.key(binding)?;
+                self.out.b(match role {
+                    ServiceRole::Host => 0,
+                    ServiceRole::Traced => 1,
+                    ServiceRole::Storage => 2,
+                    ServiceRole::Future => 3,
+                    ServiceRole::Task => 4,
+                })?;
+            }
+        }
+        Ok(())
+    }
+}

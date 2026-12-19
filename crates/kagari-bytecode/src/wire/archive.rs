@@ -1,28 +1,33 @@
-//! Link manifest, immutable record storage and relocation. The dense KBC2
-//! encoding remains the canonical executable fingerprint input.
+//! F1–F5 delivery, supplier selection and record partitioning.
+//! Platform directories cache immutable bytes and their actual relocation
+//! bindings. They never cache an admission decision for a caller.
 
+mod approval;
 mod directory;
-mod emit;
+pub(super) mod emit;
+mod header;
 mod link;
 mod manifest;
-mod relocate;
 
-use self::directory::{Directory, Role};
-use super::{Error, MAX_FILE_BYTES, bounds::require, check_cancel};
+use self::{
+    directory::{Directory, Role},
+    header::{Header, Subject},
+};
+use super::{Error, MAX_FILE_BYTES, check_cancel, io::Budget, require};
 use crate::{
     artifact::{self, ArtifactKind},
-    program::CompactProgram,
+    program::{
+        CompactProgram,
+        contract::{ServiceRole, Shape},
+    },
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
+use kagari_exec::exec_types::ConcreteFunctionIdentity;
 use kagari_image_data::IMAGES;
-use std::{
-    collections::{BTreeSet, HashMap},
-    iter,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::HashMap, sync::OnceLock};
 
 type Digest = [u8; 32];
 
@@ -46,10 +51,7 @@ impl Delivery<'_> {
     fn root_id(self, program: &CompactProgram) -> PackageId {
         match self {
             Self::Platform(group) => PackageId::new(group),
-            _ => program.modules[program.root.index()]
-                .identity
-                .package()
-                .clone(),
+            _ => program.modules[program.root.index()].package().clone(),
         }
     }
 
@@ -61,62 +63,82 @@ impl Delivery<'_> {
         };
         (!matches!(self, Self::Platform(name) if *name == group)).then_some(group)
     }
-
-    fn external<'a>(&self, owner: &'a ModuleIdentity, root: &PackageId) -> Option<&'a PackageId> {
-        let id = owner.package();
-        (matches!(self, Self::Package) && id != root && id.as_str().starts_with("source-package:"))
-            .then_some(id)
-    }
 }
 
-/// A consumer can demand an instance of a foreign generic. Search the
-/// defining group first, then only groups in this exact platform selection.
-/// Section storage never changes the logical owner of a declaration.
-struct Suppliers<'a, 'b> {
-    delivery: Delivery<'a>,
-    catalog: &'a Catalog<'b>,
-    available: BTreeSet<&'a str>,
+struct Platform<'a> {
+    directory: Directory<'a>,
+    header: Header,
+    subjects: Vec<Subject>,
+    owners: HashMap<ModuleIdentity, usize>,
+    functions: HashMap<ConcreteFunctionIdentity, usize>,
 }
 
-impl<'a, 'b> Suppliers<'a, 'b> {
-    fn new(program: &'a CompactProgram, delivery: Delivery<'a>, catalog: &'a Catalog<'b>) -> Self {
-        let available = program
+impl<'a> Platform<'a> {
+    fn new(group: &str, bytes: &'a [u8], cancel: &CancellationToken) -> Result<Self, Error> {
+        let bytes = artifact::payload(bytes)?;
+        let mut remaining = MAX_FILE_BYTES;
+        let directory = Directory::parse(bytes, cancel, &mut remaining)?;
+        require(
+            directory.role == Role::Platform && directory.id == group,
+            "platform product identity",
+        )?;
+        let expanded = manifest::unpack(directory.graph, remaining, cancel)?;
+        let budget = Budget::default();
+        let (header, _) = Header::read(&expanded, &directory, cancel, &budget)?;
+        let mut subjects = vec![None; directory.entries.len()];
+        for (subject, location) in header.records() {
+            check_cancel(cancel)?;
+            if location.supplier != 0 {
+                continue;
+            }
+            let slot = subjects
+                .get_mut(location.ordinal)
+                .ok_or(Error::Invalid("platform record ordinal"))?;
+            require(slot.replace(subject).is_none(), "duplicate platform record")?;
+        }
+        let subjects = subjects
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or(Error::Invalid("missing platform record"))?;
+        let owners = header
+            .tables
             .modules
             .iter()
-            .filter_map(|module| delivery.supplier(&module.identity))
-            .filter(|name| catalog.images.contains_key(name))
+            .enumerate()
+            .map(|(i, m)| (m.clone(), i))
             .collect();
-        Self {
-            delivery,
-            catalog,
-            available,
-        }
+        let functions = header
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.identity.clone(), i))
+            .collect::<HashMap<_, _>>();
+        require(
+            functions.len() == header.functions.len(),
+            "duplicate platform application",
+        )?;
+        Ok(Self {
+            directory,
+            header,
+            subjects,
+            owners,
+            functions,
+        })
     }
 
-    fn platform(
-        &self,
-        owner: &ModuleIdentity,
-        key: &Digest,
-        bytes: &[u8],
-        cancel: &CancellationToken,
-    ) -> Result<Option<(PackageId, u32)>, Error> {
-        let Some(primary) = self.delivery.supplier(owner) else {
-            return Ok(None);
+    fn candidate(&self, header: &Header, subject: Subject) -> Option<usize> {
+        let item = match subject {
+            Subject::Module(i) => Subject::Module(*self.owners.get(&header.tables.modules[i])?),
+            Subject::Body(i) => Subject::Body(*self.functions.get(&header.functions[i].identity)?),
         };
-        for name in iter::once(primary).chain(
-            self.available
-                .iter()
-                .copied()
-                .filter(|name| *name != primary),
-        ) {
-            if let Some(directory) = self.catalog.directory(name, cancel)?
-                && let Some(section) = directory.find(key)
-                && directory.bytes(section) == bytes
-            {
-                return Ok(Some((PackageId::new(name), section.ordinal)));
-            }
-        }
-        Ok(None)
+        let location = self.header.location(item);
+        (location.supplier == 0).then_some(location.ordinal)
+    }
+
+    fn approved(&self, ordinal: usize, header: &Header, subject: Subject) -> bool {
+        self.subjects
+            .get(ordinal)
+            .is_some_and(|&id| header.same_binding(subject, &self.header, id))
     }
 }
 
@@ -128,7 +150,7 @@ pub(crate) struct Catalog<'a> {
 
 struct Image<'a> {
     bytes: &'a [u8],
-    index: OnceLock<Directory<'a>>,
+    index: OnceLock<Platform<'a>>,
 }
 
 impl<'a> Catalog<'a> {
@@ -149,11 +171,11 @@ impl<'a> Catalog<'a> {
         }
     }
 
-    fn directory(
+    fn platform(
         &self,
         group: &str,
         cancel: &CancellationToken,
-    ) -> Result<Option<&Directory<'a>>, Error> {
+    ) -> Result<Option<&Platform<'a>>, Error> {
         let Some(image) = self.images.get(group) else {
             return Ok(None);
         };
@@ -161,13 +183,7 @@ impl<'a> Catalog<'a> {
         let index = if let Some(index) = image.index.get() {
             index
         } else {
-            let bytes = artifact::payload(image.bytes)?;
-            let mut remaining = MAX_FILE_BYTES;
-            let directory = Directory::parse(bytes, cancel, &mut remaining)?;
-            require(
-                directory.role == Role::Platform && directory.id == group,
-                "platform product identity",
-            )?;
+            let directory = Platform::new(group, image.bytes, cancel)?;
             image.index.get_or_init(|| directory)
         };
         Ok(Some(index))
@@ -183,35 +199,14 @@ pub(crate) fn encode(
     program: &CompactProgram,
     delivery: Delivery<'_>,
     catalog: &Catalog<'_>,
+    attachment: usize,
     cancel: &CancellationToken,
 ) -> Result<Vec<OutputFile>, Error> {
-    emit::encode(program, delivery, catalog, cancel)
-}
-
-/// Only exact declaration sections of immutable suppliers can contribute
-/// a seal. The indices refer to this relocation, never to a later graph.
-#[derive(Default)]
-pub(crate) struct IntrinsicChecks(Vec<Option<Arc<OnceLock<()>>>>);
-
-impl IntrinsicChecks {
-    pub(crate) fn reusable(&self, index: usize) -> bool {
-        self.0
-            .get(index)
-            .and_then(Option::as_ref)
-            .is_some_and(|seal| seal.get().is_some())
-    }
-
-    pub(crate) fn commit(&self) {
-        for seal in self.0.iter().flatten() {
-            seal.get_or_init(|| ());
-        }
-    }
+    emit::encode(program, delivery, catalog, attachment, cancel)
 }
 
 pub(crate) struct Linked {
-    pub(crate) checks: IntrinsicChecks,
     pub(crate) program: CompactProgram,
-    pub(crate) evidence_digest: Digest,
     pub(crate) kind: ArtifactKind,
     pub(crate) provider: Option<String>,
     pub(crate) summary: Vec<String>,
@@ -221,31 +216,35 @@ pub(crate) fn decode(
     bytes: &[u8],
     deps: &[&[u8]],
     catalog: &Catalog<'_>,
+    attachment: usize,
     cancel: &CancellationToken,
 ) -> Result<Linked, Error> {
-    link::decode(bytes, deps, catalog, cancel)
+    link::decode(bytes, deps, catalog, attachment, cancel)
 }
 
 fn check_application(program: &CompactProgram) -> Result<(), Error> {
     require(
-        program.exports.entry.is_some(),
+        program.entry.is_some(),
         "application requires a root main entry",
     )?;
     for module in &program.modules {
         require(
-            module.external_types.is_empty(),
+            module.host_fields.is_empty(),
             "application requires a custom Host type",
         )?;
-        if Delivery::Application.supplier(&module.identity).is_none() {
-            require(
-                module.contract.native_declarations.is_empty() && module.host_fields.is_empty(),
-                "application requires a custom Host or Native provider",
-            )?;
+        for layout in &module.layouts {
+            if let Shape::Service { binding, role, .. } = &layout.shape {
+                require(
+                    *role != ServiceRole::Host
+                        && Delivery::Application.supplier(&binding.owner).is_some(),
+                    "application requires a custom Host or Native provider",
+                )?;
+            }
         }
         for import in &module.native_imports {
             require(
                 Delivery::Application
-                    .supplier(import.binding.module())
+                    .supplier(import.instance.module())
                     .is_some(),
                 "application requires a custom Native binding",
             )?;

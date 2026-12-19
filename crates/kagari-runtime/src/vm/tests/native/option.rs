@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::sync::Arc;
 
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
@@ -11,10 +12,10 @@ use kagari_source::source::SourceFile;
 use kagari_types::{language::binding, scalar::BuiltinType, ty::Ty};
 
 use crate::{
-    code::{Bindings, LinkError, StagedProgram},
+    code::{Bindings, StagedProgram},
     native::binding::{
-        Managed, ManagedOutput, NativeEnum, NativeFault, NativeFn, NativeLinkFault,
-        NativeNominalSchema, NativeRef, NativeStruct, ReferenceType, typed,
+        Managed, ManagedOutput, NativeEnum, NativeFault, NativeFn, NativeNominalSchema, NativeRef,
+        NativeStruct, ReferenceType, typed,
     },
     vm::{
         Argument, Fault, RuntimeLimits, Value, Vm,
@@ -295,7 +296,6 @@ fn source_free_native_option_uses_checked_scalar_and_reference_layouts() {
         project_record,
         project_flag,
     ] = declarations(&root.identity);
-    let pair_declaration = pair.declaration.clone();
     let native = {
         let mut native = core_native(&cancel);
         native
@@ -342,15 +342,13 @@ fn source_free_native_option_uses_checked_scalar_and_reference_layouts() {
             layout.variants[0].payload[0] = other;
         }
     }
-    assert_eq!(
-        StagedProgram::link_with_bindings(verify(&missing, &cancel), bindings(), &cancel)
-            .unwrap_err(),
-        LinkError::NativeImport {
-            declaration: pair_declaration,
-            source: NativeLinkFault::Missing,
-        },
+    assert_matches!(
+        VerifiedCompactProgram::new(missing, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct {
+            reason: "missing closed layout",
+            ..
+        }
     );
-
     let mut forged = draft.clone();
     for module in &mut forged.modules {
         for layout in module
@@ -363,9 +361,10 @@ fn source_free_native_option_uses_checked_scalar_and_reference_layouts() {
     }
     assert!(matches!(
         VerifiedCompactProgram::new(forged, &cancel),
-        Err(VerifyError::InvalidProduct(
-            "enum layout ABI" | "foreign layout ABI"
-        )),
+        Err(VerifyError::InvalidProduct {
+            reason: "duplicate or inconsistent enum operand",
+            ..
+        }),
     ));
 
     let verified = verify(&draft, &cancel);

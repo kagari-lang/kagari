@@ -1,16 +1,13 @@
 use super::{Checker, Layout};
 use crate::{
+    program::contract::BodyRole,
     verify::{
-        Budget, VerifyError,
+        Budget, Rule, VerifyError,
         flow::{Effect, Window},
-        require,
     },
     word::{Opcode, ResultSlot},
 };
-use kagari_exec::{
-    abi::representation::{SlotBank, SlotType},
-    exec_types::{ClosureKind, GeneratedEntry},
-};
+use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_types::ty::{Ty, TyKind};
 
 impl Checker<'_, '_> {
@@ -24,18 +21,17 @@ impl Checker<'_, '_> {
         let entry = self.product.closure(target as usize);
         let callee = if entry.is_some() {
             let callee = &self.product.program().functions[target as usize];
-            require(
-                !callee.is_async
-                    && matches!(callee.identity.generated.as_deref(), Some(GeneratedEntry::Closure { kind: ClosureKind::Sync | ClosureKind::AsyncFactory, owner, .. }) if owner.as_ref() == &self.layout.function.identity),
-                "MakeClosure target must belong to this exact creator",
+            Rule::Link.require(
+                callee.role == BodyRole::Captured
+                    && callee.identity.module() == self.layout.function.identity.module(),
+                "MakeClosure target must be a local captured body",
             )?;
             callee
         } else {
-            self.product
-                .named_value(&self.layout.function.identity, target)?
+            self.product.named_value(self.owner, target)?
         };
         let (dest, params, result) = self.layout.function_value(dst)?;
-        require(
+        Rule::Word.require(
             params == callee.signature.params && result == &callee.signature.result,
             "MakeClosure destination function signature",
         )?;
@@ -83,9 +79,7 @@ impl Checker<'_, '_> {
     ) -> Result<Effect, VerifyError> {
         let (cell, carrier) = self.layout.local(SlotBank::Ref, cell)?;
         let SlotType::Cell(payload) = carrier else {
-            return Err(VerifyError::InvalidProduct(
-                "cell operand requires exact cell carrier",
-            ));
+            return Err(Rule::Word.invalid("cell operand requires exact cell carrier"));
         };
         let bank = if matches!(
             opcode,
@@ -117,9 +111,7 @@ impl<'a> Layout<'a> {
         {
             Ok((local, params, result))
         } else {
-            Err(VerifyError::InvalidProduct(
-                "closure operand requires exact function value",
-            ))
+            Err(Rule::Word.invalid("closure operand requires exact function value"))
         }
     }
 }

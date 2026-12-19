@@ -271,7 +271,9 @@ stripping `SourcePackage`:
   source names/paths and byte spans. Unlike `locals`, `origins` are a
   **mandatory executable contract** checked by the verifier and required for
   trap diagnostics and JIT/AOT return PC admission
-  ([bytecode.md](spec/bytecode.md#executable-origins-and-final-pcs)).
+  in the [current reader](spec/bytecode.md#current-implementation).
+  The [V1 target](spec/bytecode.md#executable-origins-and-final-pcs)
+  keeps exact image and PC coordinates and makes source mapping optional.
 
 Proposed release-stripping controls:
 

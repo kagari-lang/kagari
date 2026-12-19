@@ -9,32 +9,21 @@ use kagari_exec::{
         TraitDef, TypeDef, TypeDefKind, applications::ApplicationValidator,
         native::NativeStorageLayout,
     },
-    exec_types::{
-        applications::{
-            validate_declarations, validate_layouts, validate_native_declaration, validate_slots,
-            validate_types,
-        },
-        proofs::ProofCatalog,
+    exec_types::applications::{
+        validate_declarations, validate_layouts, validate_native_declaration, validate_slots,
+        validate_types,
     },
-    layout::definition::{FieldProof, application_bounds_hold, enum_matches, struct_matches},
+    layout::definition::{FieldProof, enum_matches, struct_matches},
 };
-use kagari_types::ty::{Ty, TyKind, substitution::TypeTransformError};
+use kagari_types::ty::{TyKind, substitution::TypeTransformError};
 
-/// Discharge local and imported layout bounds and projections in the using scope.
+/// Check the field order, access, and concrete storage of local and imported layouts.
 pub(super) fn verify_members<'a>(
     module: &MirModule,
-    catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
     definition: impl Fn(&DefinitionId) -> Option<&'a TypeDef>,
 ) -> Result<(), ProgramErrorKind> {
-    let proof = FieldProof::Linked(catalog);
-    let resolve = |id: &DefinitionId, arguments: &[Ty]| {
-        let ty = definition(id).ok_or(TypeTransformError::InvalidContract)?;
-        if !application_bounds_hold(id, arguments, ty, catalog, cancel)? {
-            return Err(TypeTransformError::InvalidContract);
-        }
-        Ok(ty)
-    };
+    let resolve = |id: &DefinitionId| definition(id).ok_or(TypeTransformError::InvalidContract);
     let check =
         |result, id: &DefinitionId, mismatch: fn(DefinitionId) -> ProgramErrorKind| match result {
             Ok(true) => Ok(()),
@@ -43,16 +32,16 @@ pub(super) fn verify_members<'a>(
         };
     for layout in &module.structures {
         check(
-            resolve(&layout.declaration, &layout.arguments)
-                .and_then(|ty| struct_matches(layout, ty, proof, cancel)),
+            resolve(&layout.declaration)
+                .and_then(|ty| struct_matches(layout, ty, FieldProof::Local, cancel)),
             &layout.declaration,
             ProgramErrorKind::StructContract,
         )?;
     }
     for layout in &module.enumerations {
         check(
-            resolve(&layout.declaration, &layout.arguments)
-                .and_then(|ty| enum_matches(layout, ty, proof, cancel)),
+            resolve(&layout.declaration)
+                .and_then(|ty| enum_matches(layout, ty, FieldProof::Local, cancel)),
             &layout.declaration,
             ProgramErrorKind::EnumContract,
         )?;
@@ -62,12 +51,11 @@ pub(super) fn verify_members<'a>(
 
 pub(super) fn validate<'a>(
     module: &MirModule,
-    catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
     lookup: impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
     nominal: impl Fn(&DefinitionId) -> Option<(TypeDefKind, usize)>,
 ) -> Result<(), TypeTransformError> {
-    let validator = ApplicationValidator::new(cancel, Some(catalog), lookup, &nominal);
+    let validator = ApplicationValidator::new(cancel, lookup, &nominal);
     validate_declarations(
         &validator,
         &module.identity,

@@ -1,0 +1,18 @@
+trait Eligible {}
+
+trait View<T> {
+    fn get(self) -> T;
+}
+
+struct Wrap<T> {
+    val value: T
+}
+
+fn process<T>(value: T) -> i32 {
+    42
+}
+
+pub fn score() -> i32 {
+    val unused = |x: View<i32>| x.get();
+    Wrap { value: process(1) }.value
+}

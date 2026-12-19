@@ -65,7 +65,10 @@ impl InferenceTable {
         if !self.unbound(root).kind.accepts(&ty) || self.occurs_in(root, &ty, cancel)? {
             return Ok(false);
         }
-        self.slots[root.index()] = VarSlot::Resolved(ty);
+        self.slots[root.index()] = VarSlot::Resolved {
+            value: ty,
+            from_divergence: false,
+        };
         self.revision += 1;
         Ok(true)
     }

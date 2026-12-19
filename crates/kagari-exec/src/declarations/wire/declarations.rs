@@ -19,7 +19,7 @@ use kagari_base::{
     },
 };
 use kagari_types::{
-    declaration::{AssociatedTypeDef, AssociatedTypeFamily, VariantDef},
+    declaration::{AssociatedTypeDef, VariantDef},
     variant::VariantShape,
     visibility::Visibility,
 };
@@ -509,73 +509,6 @@ impl AssociatedTypeDefRecord {
                 .into_iter()
                 .map(|value| value.decode(decoding, cancel))
                 .collect::<Result<_, _>>()?,
-        })
-    }
-}
-
-/// Codec record for the scoped AssociatedTypeFamily declaration; identity fields are file-local references.
-#[derive(Serialize, Deserialize)]
-pub struct AssociatedTypeFamilyRecord {
-    declaration: PortableDefinitionRef,
-    #[serde(
-        deserialize_with = "decode_limits::nested",
-        serialize_with = "decode_limits::write_nested"
-    )]
-    generic_params: Vec<GenericParamRecord>,
-    #[serde(
-        deserialize_with = "decode_limits::nested",
-        serialize_with = "decode_limits::write_nested"
-    )]
-    bounds: Vec<GenericBoundRecord>,
-    value: WireType,
-}
-
-impl AssociatedTypeFamilyRecord {
-    /// Encode using the enclosing artifact's canonical identity table.
-    /// Returns reference, cancellation or bounded type-shape errors.
-    pub fn encode(
-        value: &AssociatedTypeFamily,
-        encoding: &DefinitionEncoding,
-        cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        Ok(Self {
-            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
-            generic_params: value
-                .generic_params
-                .iter()
-                .map(|value| GenericParamRecord::encode(value, encoding, cancel))
-                .collect::<Result<_, _>>()?,
-            bounds: value
-                .bounds
-                .iter()
-                .map(|value| GenericBoundRecord::encode(value, encoding, cancel))
-                .collect::<Result<_, _>>()?,
-            value: WireType::encode(&value.value, encoding, cancel)?,
-        })
-    }
-
-    /// Resolve into the matching table's scope, without semantic verification evidence.
-    /// Returns reference, cancellation or bounded type-shape errors.
-    pub fn decode(
-        self,
-        decoding: &DefinitionDecoding,
-        cancel: &CancellationToken,
-    ) -> Result<AssociatedTypeFamily, DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        Ok(AssociatedTypeFamily {
-            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
-            generic_params: self
-                .generic_params
-                .into_iter()
-                .map(|value| value.decode(decoding, cancel))
-                .collect::<Result<_, _>>()?,
-            bounds: self
-                .bounds
-                .into_iter()
-                .map(|value| value.decode(decoding, cancel))
-                .collect::<Result<_, _>>()?,
-            value: self.value.decode(decoding, cancel)?,
         })
     }
 }

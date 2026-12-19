@@ -1,25 +1,19 @@
 //! Assign stable named slots and check their lineage-wide call contracts.
 
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{HashMap, HashSet};
 
-use kagari_base::{
-    cancellation::CancellationToken, identity::references::DefinitionReferenceError,
-};
-use kagari_bytecode::program::CompactProgram;
-use kagari_exec::{
-    decode_limits::MAX_FUNCTIONS, exec_types::ConcreteFunctionIdentity, ids::FunctionRef,
-};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::program::{CompactProgram, contract::BodyRole};
+use kagari_exec::{decode_limits::MAX_FUNCTIONS, ids::FunctionRef};
 
 use super::{
-    ActiveSlot, BodyIndex, ClosureTarget, LinkError, PreparedFunc, ReloadPlan, SlotPlan,
-    StagedProgram, poll,
+    ActiveSlot, BodyIndex, ClosureTarget, LinkError, PreparedFunc, SlotPlan, StagedProgram, poll,
 };
 
 impl SlotPlan {
     pub(super) fn new(
         program: &CompactProgram,
         previous: Option<&StagedProgram>,
-        plan: Option<&ReloadPlan>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let count = program.functions.len();
@@ -27,43 +21,17 @@ impl SlotPlan {
         let mut wire_to_stable = vec![None; count];
         let inherited = previous.map_or(0, |base| base.image.code.active_funcs.len());
         let mut stable_to_body = vec![None; inherited];
-        let mut stable_slots = HashMap::with_capacity(stable_to_body.len());
-        if let Some((base, plan)) = previous.zip(plan) {
-            for (identity, &slot) in &base.reload.slots {
-                poll(cancel)?;
-                let key = plan.previous.normalize(identity, cancel)?;
-                if stable_slots.insert(key, Some(slot)).is_some() {
-                    return Err(DefinitionReferenceError::InvalidContract.into());
-                }
-            }
-        }
         for (wire, body) in program.functions.iter().enumerate() {
             poll(cancel)?;
-            if body.identity.named_declaration().is_none() {
+            if body.role != BodyRole::Ordinary {
                 continue;
             }
             let linked_body = Some(BodyIndex::new(wire as u32));
-            let inherited = if let Some(plan) = plan {
-                let key = plan.candidate.normalize(&body.identity, cancel)?;
-                match stable_slots.entry(key) {
-                    Entry::Vacant(entry) => {
-                        entry.insert(None);
-                        None
-                    }
-                    Entry::Occupied(mut entry) => Some(
-                        entry
-                            .get_mut()
-                            .take()
-                            .ok_or(DefinitionReferenceError::InvalidContract)?,
-                    ),
-                }
-            } else {
-                None
-            };
-            let slot = if let Some(slot) = inherited {
-                let (base, plan) = previous.zip(plan).expect("comparison base");
+            let slot = if let Some((base, slot)) =
+                previous.and_then(|base| base.function_ref(&body.identity).map(|slot| (base, slot)))
+            {
                 let old = base.image.function(slot).expect("inherited named slot");
-                if !plan.equivalent(&old.signature, &body.signature, cancel)? {
+                if old.signature != body.signature {
                     return Err(LinkError::IncompatibleSignature { slot });
                 }
                 stable_to_body[slot.index()] = linked_body;
@@ -110,19 +78,9 @@ impl SlotPlan {
         // An export can be redirected to an equivalent declaration. Old
         // NamedEntry handles still select the original stable slot. As in
         // bind_export, only a closed, non-generic identity can be bound.
-        let exports = base.reload.facts.exports();
-        for declaration in exports.entry.iter().chain(
-            exports
-                .namespaces
-                .values()
-                .flat_map(|ns| ns.functions.values()),
-        ) {
+        for identity in base.reload.facts.exports.bindings() {
             poll(cancel)?;
-            if let Some(slot) = base.function_ref(&ConcreteFunctionIdentity {
-                declaration: declaration.clone(),
-                arguments: Vec::new(),
-                generated: None,
-            }) {
+            if let Some(slot) = base.function_ref(&identity) {
                 remember(slot.index());
             }
         }

@@ -632,6 +632,7 @@ mod native_return {
             native_call::JIT_STATUS_OK,
             representation::{SlotType, ValueType},
         },
+        ids::FunctionRef,
         jit::{
             Home::Scalar, JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitVmCtx,
             NativeSsa, ScalarTerminator,
@@ -713,7 +714,7 @@ mod native_return {
         let mut draft = empty_product("native-return-publication");
         let main = add_body(&mut draft, "main", Ty::builtin(BuiltinType::Unit));
         let body = &mut draft.functions[main];
-        draft.exports.entry = Some(body.identity.declaration.clone());
+        draft.entry = Some(FunctionRef::new(main));
         body.scalars
             .push(SlotType::Value(Ty::builtin(BuiltinType::I32)));
         emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 7 });

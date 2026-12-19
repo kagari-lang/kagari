@@ -2,7 +2,6 @@
 
 #[path = "native_results/members.rs"]
 mod members;
-#[cfg(all(feature = "jit", not(target_family = "wasm")))]
 use kagari::engine::with_jit;
 use kagari::{
     CompileResult,
@@ -43,6 +42,8 @@ use kagari_types::{
     ty::{NominalTy, Ty},
 };
 use rstest::rstest;
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use std::assert_matches;
 use std::slice;
 
 const CLIENT: &str = "native-results-client";
@@ -475,7 +476,6 @@ fn assert_result_adapter(
         .find(|import| import.instance.declaration == declared.declaration)
         .unwrap_or_else(|| panic!("missing Native result import for {callable}"));
     assert!(import.instance.arguments.is_empty());
-    assert_eq!(import.binding, declared.declaration);
     assert_eq!(
         import.signature.result,
         declared.function.signature.return_type
@@ -486,29 +486,23 @@ fn assert_result_adapter(
         child(&root, DefinitionKind::NativeType, storage),
         vec![],
     ));
-    assert_eq!(adapter.receiver, receiver);
-    assert!(adapter.implementation.arguments.is_empty());
-    let owner = program
-        .modules
-        .iter()
-        .find(|module| module.identity == provider.identity)
-        .unwrap();
-    let table = owner
-        .vtables
-        .iter()
-        .find(|table| table.application == adapter.implementation)
-        .unwrap();
+    let owner = &program.modules[adapter.owner.index()];
+    assert_eq!(owner.identity, provider.identity);
+    let table = owner.vtables[adapter.index as usize].definition().unwrap();
+    assert_eq!(table.receiver, receiver);
+    assert_eq!(Ty::interface(table.view.clone()), import.signature.result);
     let [CompactTarget::Native(slot)] = table.targets.as_slice() else {
         panic!("expected the Native Item::value slot for {storage}");
     };
-    let value = &owner.native_imports[usize::from(*slot)];
-    assert_eq!(
-        value.instance.declaration,
-        child(
-            adapter.implementation.key.authored().unwrap(),
-            DefinitionKind::Method,
-            "value"
-        )
+    let value = &program.modules[slot.owner.index()].native_imports[slot.index as usize];
+    assert_eq!(value.instance.module(), &provider.identity);
+    assert_eq!(value.instance.declaration.name(), Some("value"));
+    assert!(
+        provider
+            .native_declarations
+            .iter()
+            .any(|d| d.declaration == value.instance.declaration
+                && d.function.signature.params[0].ty == receiver)
     );
     assert_eq!(value.signature.params, [receiver]);
     assert_eq!(
@@ -659,7 +653,7 @@ fn native_scalar_result_enters_a_script_interface_method() {
     let native = cfg!(all(feature = "jit", not(target_family = "wasm")));
     assert_eq!(
         (frames.interpreted, frames.jit, frames.aot),
-        if native { (0, 2, 0) } else { (2, 0, 0) }
+        if native { (0, 1, 0) } else { (2, 0, 0) }
     );
     let mut short = program.runtime(RuntimeLimits {
         max_heap_bytes: 15,
@@ -690,29 +684,23 @@ fn stripped_native_result_adapter_requires_its_exact_physical_table() {
     let mut changed = original.program().clone();
     let selected = changed
         .modules
-        .iter()
-        .flat_map(|module| &module.native_imports)
+        .iter_mut()
+        .flat_map(|module| &mut module.native_imports)
         .find(|import| {
             import.instance.declaration.name() == Some("singleton")
                 && import.instance.module() == &provider.identity
         })
         .unwrap()
         .result_adapter
-        .as_ref()
-        .unwrap()
-        .implementation
-        .clone();
-    let owner = changed
-        .modules
-        .iter_mut()
-        .find(|module| &module.identity == selected.key.module())
+        .as_mut()
         .unwrap();
-    let before = owner.vtables.len();
-    owner.vtables.retain(|table| table.application != selected);
-    assert_eq!(owner.vtables.len() + 1, before);
-    assert_eq!(
+    selected.index = u32::MAX;
+    assert_matches!(
         VerifiedCompactProgram::new(changed, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("missing native result adapter vtable")
+        VerifyError::InvalidProduct {
+            reason: "expected dispatch definition",
+            ..
+        }
     );
 }
 

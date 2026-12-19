@@ -1,4 +1,4 @@
-//! Native declaration, callable requirement and signature wire records.
+//! Native declaration, and callable requirement wire records.
 use crate::{
     declarations::{
         NativeDeclaration,
@@ -13,7 +13,7 @@ use kagari_base::{
         wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
-use kagari_types::{callable::Signature, language::operation::NativeCallableRequirement};
+use kagari_types::language::operation::NativeCallableRequirement;
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 // The legacy record started with an Option tag (0 or 1). Fail closed before
@@ -150,65 +150,6 @@ impl NativeCallableRequirementRecord {
                 .into_iter()
                 .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .collect::<Result<_, _>>()?,
-        })
-    }
-}
-
-/// File-local Signature facts; no verification evidence is serialized.
-#[derive(Serialize, Deserialize)]
-pub struct SignatureRecord {
-    #[serde(
-        deserialize_with = "crate::decode_limits::nested",
-        serialize_with = "crate::decode_limits::write_nested"
-    )]
-    params: Vec<WireType>,
-    result: WireType,
-}
-
-impl SignatureRecord {
-    /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
-    pub fn encode(
-        value: &Signature,
-        encoding: &DefinitionEncoding,
-        cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        Ok(Self {
-            params: value
-                .params
-                .iter()
-                .map(|value| {
-                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
-                })
-                .collect::<Result<_, _>>()?,
-            result: WireType::encode(&value.result, encoding, cancel)?,
-        })
-    }
-
-    pub(crate) fn type_node_count(&self) -> usize {
-        self.params
-            .iter()
-            .chain([&self.result])
-            .map(WireType::node_count)
-            .sum()
-    }
-
-    /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
-    pub fn decode(
-        self,
-        decoding: &DefinitionDecoding,
-        cancel: &CancellationToken,
-    ) -> Result<Signature, DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        Ok(Signature {
-            params: self
-                .params
-                .into_iter()
-                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
-                .collect::<Result<_, _>>()?,
-            result: self.result.decode(decoding, cancel)?,
         })
     }
 }

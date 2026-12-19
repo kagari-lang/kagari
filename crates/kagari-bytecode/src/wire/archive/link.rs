@@ -1,174 +1,177 @@
-//! Resolve typed graph slots against exact, immutable supplier directories.
-//! Forward references are legal. Validate all owners after relocation.
+//! Consume exactly the supplied graph. No package discovery or source lookup.
 
 use super::{
-    Catalog, Delivery, Directory, IntrinsicChecks, Linked, Role, Suppliers, check_application,
-    check_cancel,
-    directory::Section,
+    Catalog, Linked, Platform,
+    approval::Records,
+    check_application,
+    directory::{Directory, Role},
+    header::{Header, Location, Subject, Supply},
     manifest,
-    relocate::{Imports, Relocation},
 };
 use crate::{
     program::CompactProgram,
     wire::{
-        Error, Header, MAGIC, MAX_FILE_BYTES,
-        bounds::{function_metadata, limit, require},
-        contract_definitions, decode_header, definitions_for, function,
-        io::Input,
-        module,
+        Error, MAX_FILE_BYTES, check_cancel,
+        decode::{self, Reader},
+        io::{Budget, Input},
+        relocation::Relocation,
+        require,
     },
 };
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId},
-};
-use kagari_exec::{
-    decode_limits::MAX_TABLE_RECORDS, exec_types::wire::module::ModuleContractRecord,
-};
-use std::{
-    collections::{BTreeMap, HashSet},
-    slice,
-};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use std::collections::{HashMap, HashSet};
 
-struct Source<'a> {
+struct Supplier<'a> {
     directory: &'a Directory<'a>,
-    used: usize,
+    platform: Option<&'a Platform<'a>>,
+    used: HashSet<usize>,
     bytes: usize,
 }
 
-impl<'a> Source<'a> {
-    fn new(directory: &'a Directory<'a>) -> Self {
+impl<'a> Supplier<'a> {
+    fn new(directory: &'a Directory<'a>, platform: Option<&'a Platform<'a>>) -> Self {
         Self {
             directory,
-            used: 0,
+            platform,
+            used: HashSet::new(),
             bytes: 0,
         }
     }
-
-    fn next(&mut self, ordinal: Option<u32>) -> Result<(&'a Section, &'a [u8]), Error> {
-        let index = ordinal.map_or(self.used, |i| i as usize);
-        let section = self
-            .directory
-            .entries
-            .get(index)
-            .ok_or(Error::Invalid("missing local record"))?;
-        let data = self.directory.bytes(section);
-        self.used += 1;
-        self.bytes = self
-            .bytes
-            .checked_add(data.len())
-            .ok_or(Error::Limit("expanded record bytes"))?;
-        Ok((section, data))
-    }
 }
 
-struct Reader<'a, 'c> {
-    catalog: &'a Catalog<'c>,
-    local: Source<'a>,
-    packages: &'a BTreeMap<PackageId, Directory<'a>>,
-    sources: Vec<Source<'a>>,
-    seen: HashSet<&'a PackageId>,
-    keys: HashSet<&'a [u8; 32]>,
+struct Sources<'a> {
+    lists: Vec<Supplier<'a>>,
+    lookup: Vec<usize>,
+    owners: HashMap<&'a ModuleIdentity, usize>,
     remaining: usize,
-    checks: IntrinsicChecks,
 }
 
-struct Record<'a> {
-    supplier: Option<&'a PackageId>,
-    section: &'a Section,
-    data: &'a [u8],
-}
-
-impl<'a> Record<'a> {
-    fn input<'c>(&self, tag: u8, cancel: &'c CancellationToken) -> Result<Input<'a, 'c>, Error> {
-        let mut input = Input::packed(self.data, cancel);
-        require(input.record::<u8>()? == tag, "invalid section kind")?;
-        Ok(input)
-    }
-
-    fn finish(
-        &self,
-        input: Input<'_, '_>,
-        canonical: impl FnOnce() -> Result<bool, Error>,
-    ) -> Result<(), Error> {
-        require(input.bytes.is_empty(), "trailing local data")?;
-        if self.section.canonical.get().is_none() {
-            require(canonical()?, "noncanonical local definitions")?;
-            check_cancel(input.cancel)?;
-            self.section.canonical.get_or_init(|| ());
+impl<'a> Sources<'a> {
+    fn new(
+        header: &'a Header,
+        root: &'a Directory<'a>,
+        libraries: &'a [Directory<'a>],
+        catalog: &'a Catalog<'_>,
+        remaining: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Error> {
+        let mut imports = HashMap::new();
+        for input in libraries {
+            require(
+                input.role == Role::Library && imports.insert(&input.id, input).is_none(),
+                "unexpected or duplicate dependency package",
+            )?;
         }
-        Ok(())
-    }
-}
-
-impl<'a> Reader<'a, '_> {
-    fn read(&mut self, input: &mut Input<'_, '_>) -> Result<Record<'a>, Error> {
-        let index = input.record::<u32>()? as usize;
-        let ((section, data), supplier) = if index == 0 {
-            (self.local.next(None)?, None)
-        } else {
-            if index == self.sources.len() + 1 {
-                let id: PackageId = input.record()?;
-                let key = input.bytes(32)?;
-                let candidate = if id.as_str().starts_with("source-package:") {
-                    self.packages.get(&id)
-                } else {
-                    self.catalog.directory(id.as_str(), input.cancel)?
-                };
-                let dir = candidate.filter(|d| d.key == key).ok_or_else(|| {
-                    Error::Dependency(format!(
-                        "{} requires matching records from {id}",
-                        self.local.directory.id
-                    ))
-                })?;
-                require(self.seen.insert(&dir.id), "duplicate record supplier")?;
-                self.sources.push(Source::new(dir));
+        let mut lists = vec![Supplier::new(root, None)];
+        let mut lookup = vec![];
+        let mut owners = HashMap::new();
+        let mut declared = HashSet::new();
+        for (owner, module) in header.tables.modules.iter().zip(&header.modules) {
+            owners.insert(owner, module.package);
+            declared.insert(module.package);
+        }
+        for (p, package) in header.packages.iter().enumerate() {
+            check_cancel(cancel)?;
+            let id = &package.id;
+            match package.supply {
+                Supply::Local => {
+                    require(declared.contains(&p), "unused local package")?;
+                    lookup.push(0);
+                }
+                Supply::Companion(key) => {
+                    let input = imports
+                        .remove(id)
+                        .ok_or_else(|| Error::Dependency(format!("missing package {id}")))?;
+                    if input.key != key {
+                        return Err(Error::Dependency(format!("mismatched package {id}")));
+                    }
+                    lookup.push(lists.len());
+                    lists.push(Supplier::new(input, None));
+                }
+                Supply::Platform(key) => {
+                    let platform = catalog
+                        .platform(id.as_str(), cancel)?
+                        .ok_or_else(|| Error::Dependency(format!("missing platform {id}")))?;
+                    if platform.directory.key != key {
+                        return Err(Error::Dependency(format!("mismatched platform {id}")));
+                    }
+                    lookup.push(lists.len());
+                    lists.push(Supplier::new(&platform.directory, Some(platform)));
+                }
             }
-            let source = self
-                .sources
-                .get_mut(index - 1)
-                .ok_or(Error::Invalid("noncanonical supplier index"))?;
-            let ordinal = if source.directory.role == Role::Platform {
-                Some(input.record()?)
-            } else {
-                None
-            };
-            (source.next(ordinal)?, Some(&source.directory.id))
-        };
-        self.remaining = self
-            .remaining
-            .checked_sub(data.len())
-            .ok_or(Error::Limit("expanded record bytes"))?;
-        require(self.keys.insert(&section.key), "duplicate local record")?;
-        Ok(Record {
-            section,
-            supplier,
-            data,
+        }
+        if !imports.is_empty() {
+            return Err(Error::Dependency("unreferenced dependency".into()));
+        }
+        Ok(Self {
+            lists,
+            lookup,
+            owners,
+            remaining,
         })
     }
 
-    fn summary(&self, bytes: usize) -> Result<Vec<String>, Error> {
-        let root = self.local.directory;
-        require(
-            self.local.used == root.entries.len()
-                && self.packages.keys().all(|id| self.seen.contains(id)),
-            "unreferenced dependency or record",
-        )?;
+    fn record(
+        &mut self,
+        header: &Header,
+        subject: Subject,
+        location: &Location,
+    ) -> Result<&'a [u8], Error> {
+        let &id = self
+            .lookup
+            .get(location.supplier)
+            .ok_or(Error::Invalid("record supplier"))?;
+        let source = &mut self.lists[id];
+        let directory = source.directory;
+        let ordinal = location.ordinal;
+        let section = directory
+            .entries
+            .get(ordinal)
+            .ok_or(Error::Invalid("record ordinal"))?;
+        let bytes = directory.bytes(section);
+        if let Some(platform) = source.platform {
+            require(
+                platform.approved(ordinal, header, subject),
+                "platform owner or relocation differs from installed record",
+            )?;
+            self.remaining = self
+                .remaining
+                .checked_sub(section.expanded)
+                .ok_or(Error::Limit("referenced platform bytes"))?;
+        } else {
+            require(
+                self.owners.get(header.owner(subject)) == Some(&location.supplier),
+                "record and package owner differ",
+            )?;
+        }
+        require(source.used.insert(ordinal), "reused pool ordinal")?;
+        source.bytes += bytes.len();
+        Ok(bytes)
+    }
+
+    fn finish(self, bytes: usize) -> Result<Vec<String>, Error> {
+        let root = self.lists[0].directory;
         let mut summary = vec![format!(
             "delivery: {:?}, payload bytes: {}, manifest bytes: {}",
             root.role.kind(),
             bytes,
             root.graph.len()
         )];
-        for source in &self.sources {
-            let kind = if source.directory.role == Role::Library {
+        for (id, source) in self.lists.into_iter().enumerate() {
+            require(!source.used.is_empty() || id == 0, "unreferenced supplier")?;
+            if source.platform.is_none() {
                 require(
-                    source.used == source.directory.entries.len(),
-                    "unreferenced dependency or record",
+                    source.used.len() == source.directory.entries.len(),
+                    "unassigned pool record",
                 )?;
-                "dependency"
-            } else {
+            }
+            if id == 0 {
+                continue;
+            }
+            let kind = if source.platform.is_some() {
                 "platform"
+            } else {
+                "dependency"
             };
             summary.push(format!(
                 "{kind}: {:?}, record bytes: {}",
@@ -180,267 +183,106 @@ impl<'a> Reader<'a, '_> {
     }
 }
 
-fn references(input: &mut Input<'_, '_>, max: usize) -> Result<Vec<u32>, Error> {
-    let count = input.record::<u32>()? as usize;
-    limit(count, max, "record imports")?;
-    let mut seen = HashSet::new();
-    let mut slots = Vec::new();
-    for _ in 0..count {
-        let slot = input.record::<u32>()?;
-        require((slot as usize) < max, "unresolved symbolic import")?;
-        require(seen.insert(slot), "duplicate symbolic import")?;
-        slots.push(slot);
-    }
-    Ok(slots)
-}
-
-fn imports(input: &mut Input<'_, '_>, modules: usize, functions: usize) -> Result<Imports, Error> {
-    Ok(Imports {
-        modules: references(input, modules)?,
-        functions: references(input, functions)?,
-        files: references(input, MAX_TABLE_RECORDS)?,
-    })
-}
-
-fn assemble(
-    header: Header,
-    reader: &mut Reader<'_, '_>,
-    input: &mut Input<'_, '_>,
-    delivery: Delivery<'_>,
-) -> Result<CompactProgram, Error> {
-    let cancel = input.cancel;
-    let Header {
-        overflow,
-        root,
-        mut bounds,
-        exports,
-        source_manifest,
-        update_evidence,
-        table,
-        ..
-    } = header;
-    let mut program = CompactProgram {
-        overflow,
-        root,
-        modules: Vec::new(),
-        functions: Vec::new(),
-        exports,
-        source_manifest,
-        update_evidence,
-    };
-    require(
-        definitions_for(Some(&program), &[], &[], cancel)?.table == table,
-        "noncanonical link header",
-    )?;
-    let mut records = Vec::new();
-    for _ in 0..bounds.modules {
-        let intrinsic = reader.read(input)?;
-        let mut data = intrinsic.input(0, cancel)?;
-        let table = data.definitions()?;
-        let owner: ModuleIdentity = data.record()?;
-        let contract = data
-            .record::<ModuleContractRecord>()?
-            .decode(&table.decode()?, cancel)?;
-        intrinsic.finish(data, || {
-            Ok(contract_definitions(&contract, cancel)?.table == table)
-        })?;
-        let seal = intrinsic
-            .supplier
-            .filter(|id| !id.as_str().starts_with("source-package:"))
-            .map(|_| {
-                intrinsic
-                    .section
-                    .verified
-                    .get_or_init(Default::default)
-                    .clone()
-            });
-        reader.checks.0.push(seal);
-        records.push(intrinsic);
-
-        let record = reader.read(input)?;
-        let mut data = record.input(1, cancel)?;
-        let table = data.definitions()?;
-        let mut value =
-            module::decode_with_contract(&table.decode()?, &mut data, &mut bounds, Some(contract))?;
-        require(value.identity == owner, "module contract owner")?;
-        record.finish(data, || {
-            Ok(definitions_for(None, slice::from_ref(&value), &[], cancel)?.table == table)
-        })?;
-        let imports = imports(input, bounds.modules, bounds.functions)?;
-        Relocation::resolve(&imports).module(&mut value, cancel)?;
-        bounds.module(&value, cancel)?;
-        program.modules.push(value);
-        records.push(record);
-    }
-    for _ in 0..bounds.functions {
-        let record = reader.read(input)?;
-        let mut data = record.input(2, cancel)?;
-        let table = data.definitions()?;
-        let mut value = function::decode_local(&table.decode()?, &mut data, &mut bounds)?;
-        record.finish(data, || {
-            Ok(definitions_for(None, &[], slice::from_ref(&value), cancel)?.table == table)
-        })?;
-        let imports = imports(input, bounds.modules, bounds.functions)?;
-        Relocation::resolve(&imports).body(&mut value, cancel)?;
-        function_metadata(&value, program.source_manifest.as_ref(), cancel)?;
-        program.functions.push(value);
-        records.push(record);
-    }
-    if !input.bytes.is_empty() {
-        return Err(Error::TrailingBytes);
-    }
-    let suppliers = Suppliers::new(&program, delivery, reader.catalog);
-    let owners = program
-        .modules
-        .iter()
-        .flat_map(|m| [&m.identity, &m.identity])
-        .chain(
-            program
-                .functions
-                .iter()
-                .map(|f| f.identity.declaration.module()),
-        );
-    for (owner, record) in owners.zip(records) {
-        check_cancel(cancel)?;
-        let expected = if let Some(id) = delivery.external(owner, &reader.local.directory.id) {
-            Some(id.clone())
-        } else {
-            suppliers
-                .platform(owner, &record.section.key, record.data, cancel)?
-                .map(|(id, _)| id)
-        };
-        require(
-            record.supplier == expected.as_ref(),
-            "incorrect record supplier",
-        )?;
-    }
-    bounds.identities(&program, cancel)?;
-    Ok(program)
-}
-
 pub(super) fn decode(
     bytes: &[u8],
     deps: &[&[u8]],
     catalog: &Catalog<'_>,
+    attachment: usize,
     cancel: &CancellationToken,
 ) -> Result<Linked, Error> {
-    let mut remaining = MAX_FILE_BYTES;
+    check_cancel(cancel)?;
+    let mut remaining = MAX_FILE_BYTES
+        .checked_sub(attachment)
+        .ok_or(Error::Limit("source bytes"))?;
     let root = Directory::parse(bytes, cancel, &mut remaining)?;
-    let delivery = match root.role {
-        Role::Library => {
-            return Err(Error::Dependency(format!(
-                "{} is a dependency package, expected a root",
-                root.id
-            )));
-        }
-        Role::Application => Delivery::Application,
-        Role::Platform => Delivery::Platform(root.id.as_str()),
-        Role::Root => Delivery::Package,
-    };
-    require(
-        root.role == Role::Root || deps.is_empty(),
-        "only a package accepts dependencies",
-    )?;
-    let mut packages = BTreeMap::new();
-    for dep in deps {
-        let package = Directory::parse(dep, cancel, &mut remaining)?;
-        require(
-            package.role == Role::Library && package.id != root.id,
-            "invalid dependency package",
-        )?;
-        require(
-            packages.insert(package.id.clone(), package).is_none(),
-            "duplicate dependency package",
-        )?;
+    require(root.role != Role::Library, "companion needs a root package")?;
+    if root.role != Role::Root && !deps.is_empty() {
+        return Err(Error::Dependency("unexpected dependencies".into()));
     }
-    let graph = manifest::unpack(root.graph, cancel)?;
-    let mut input = Input::packed(&graph[MAGIC.len()..], cancel);
-    let header = decode_header(&mut input)?;
-    let evidence_digest = header
-        .evidence_digest
-        .ok_or(Error::Invalid("missing evidence commitment"))?;
-    let mut reader = Reader {
-        catalog,
-        local: Source::new(&root),
-        packages: &packages,
-        sources: Vec::new(),
-        seen: HashSet::new(),
-        keys: HashSet::new(),
-        remaining: MAX_FILE_BYTES,
-        checks: IntrinsicChecks::default(),
+    let mut libraries = vec![];
+    for dep in deps {
+        check_cancel(cancel)?;
+        libraries.push(Directory::parse(dep, cancel, &mut remaining)?);
+    }
+    let expanded = manifest::unpack(root.graph, remaining, cancel)?;
+    remaining -= expanded.len();
+    let budget = Budget::default();
+    let (header, extras) = Header::read(&expanded, &root, cancel, &budget)?;
+    let mut sources = Sources::new(&header, &root, &libraries, catalog, remaining, cancel)?;
+    let mut modules = vec![];
+    let mut operands = vec![];
+    let mut functions = vec![];
+    let mut payloads = Vec::with_capacity(header.modules.len() + header.functions.len());
+    let mut borrowed = HashMap::<usize, Vec<_>>::new();
+    for (subject, location) in header.records() {
+        check_cancel(cancel)?;
+        let data = sources.record(&header, subject, location)?;
+        payloads.push(data);
+        let supplier = sources.lookup[location.supplier];
+        if sources.lists[supplier].platform.is_some() {
+            borrowed
+                .entry(supplier)
+                .or_default()
+                .push((subject, location.ordinal));
+        }
+        let reader = Reader::new(
+            Input::new(data, cancel, &budget),
+            &header.tables,
+            Relocation::resolve(&location.maps),
+        );
+        match subject {
+            Subject::Module(i) => {
+                let (mut module, operands_pending) = reader.module(
+                    header.tables.modules[i].clone(),
+                    header.modules[i].dependencies.clone(),
+                )?;
+                let package = &header.packages[header.modules[i].package].id;
+                if module.identity.package() != package {
+                    module.realization_of = Some(package.clone());
+                }
+                modules.push(module);
+                operands.push(operands_pending);
+            }
+            Subject::Body(i) => {
+                let entry = &header.functions[i];
+                functions.push(reader.body(entry.identity.clone(), entry.access)?);
+            }
+        }
+    }
+    if !borrowed.is_empty() {
+        let records = Records::new(&header, payloads);
+        for (supplier, roots) in borrowed {
+            let platform = sources.lists[supplier]
+                .platform
+                .ok_or(Error::Invalid("platform supplier"))?;
+            require(
+                records
+                    .rejected(platform, catalog, &roots, cancel)?
+                    .is_empty(),
+                "platform record dependency differs from installation",
+            )?;
+        }
+    }
+    let summary = sources.finish(bytes.len())?;
+    decode::resolve_layouts(&mut modules, operands, &budget, cancel)?;
+    let mut program = CompactProgram {
+        root: header.root,
+        overflow: header.overflow,
+        entry: header.entry,
+        modules,
+        functions,
+        source_manifest: None,
+        reload: None,
+        reflection: None,
     };
-    let program = assemble(header, &mut reader, &mut input, delivery)?;
-    let summary = reader.summary(bytes.len())?;
+    Reader::new(extras, &header.tables, Relocation::global()).sections(&mut program)?;
     if root.role == Role::Application {
         check_application(&program)?;
     }
-    if root.role != Role::Platform {
-        require(
-            program.modules[program.root.index()].identity.package() == &root.id,
-            "root package identity",
-        )?;
-    }
     Ok(Linked {
-        checks: reader.checks,
         program,
-        evidence_digest,
-        kind: root.role.kind(),
-        provider: (root.role == Role::Platform).then(|| root.id.as_str().to_string()),
         summary,
+        kind: root.role.kind(),
+        provider: (root.role == Role::Platform).then(|| root.id.as_str().to_owned()),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::wire::{
-        archive::{directory, emit},
-        tests::product,
-    };
-
-    #[test]
-    fn rehashed_pools_still_require_owner_order_and_bounded_link_slots() {
-        let cancel = CancellationToken::default();
-        let program = product();
-        let catalog = Catalog::new(&[]);
-        let files = emit::encode(&program, Delivery::Package, &catalog, &cancel).unwrap();
-        let root = &files[0].bytes;
-        let read = |bytes: &[u8]| decode(bytes, &[], &catalog, &cancel);
-        let valid = read(root).unwrap();
-        assert_eq!(
-            valid.program.modules[0].dependencies,
-            program.modules[0].dependencies
-        );
-        let mut remaining = MAX_FILE_BYTES;
-        let dir = Directory::parse(root, &cancel, &mut remaining).unwrap();
-        let mut sections: Vec<_> = dir.entries.iter().map(|s| dir.bytes(s).to_vec()).collect();
-        let rewrite = |graph: &[u8], sections: &[Vec<u8>]| {
-            let pool = directory::pool(sections, &cancel).unwrap();
-            directory::write(dir.role, &dir.id, graph, &pool, &cancel).unwrap()
-        };
-        sections.swap(0, 2);
-        assert!(matches!(
-            read(&rewrite(dir.graph, &sections)),
-            Err(Error::Invalid("module contract owner"))
-        ));
-        sections.swap(0, 2);
-        let mut graph = manifest::unpack(dir.graph, &cancel).unwrap();
-        let mut input = Input::packed(&graph[MAGIC.len()..], &cancel);
-        decode_header(&mut input).unwrap();
-        let rows = graph.len() - input.bytes.len();
-        // Two local suppliers followed by one module import of slot one.
-        assert_eq!(&graph[rows..rows + 4], &[0, 0, 1, 1]);
-        graph[rows + 3] = 2;
-        let bytes = rewrite(&manifest::pack(&graph, &cancel).unwrap(), &sections);
-        assert!(matches!(
-            read(&bytes),
-            Err(Error::Invalid("unresolved symbolic import"))
-        ));
-        graph[rows] = 2;
-        let bytes = rewrite(&manifest::pack(&graph, &cancel).unwrap(), &sections);
-        assert!(matches!(
-            read(&bytes),
-            Err(Error::Invalid("noncanonical supplier index"))
-        ));
-    }
 }

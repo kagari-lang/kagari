@@ -7,7 +7,14 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_bytecode::{
+    artifact::CompactArtifact,
+    program::{
+        CompactTarget,
+        contract::{ExportTarget, Row},
+    },
+    verify::VerifiedCompactProgram,
+};
 use kagari_exec::{
     declarations::{executable::ExecutableModule, reference::ReferenceAccess},
     updates::limits::UpdateError,
@@ -15,8 +22,8 @@ use kagari_exec::{
 use kagari_runtime::{
     compact::{
         CompactProviders, Engine, HostPackage, LinkError, Managed, ManagedOutput, ManagedType,
-        MutableReceiver, NativeCtx, NativeEnumVariant, NativeFault, NativeFn, NativeLoanFn,
-        NativeMemberBindError,
+        MutableReceiver, NativeCtx, NativeEnumVariant, NativeFault, NativeFn, NativeLinkFault,
+        NativeLoanFn, NativeMemberBindError,
         NativeMemberSelector::{Declaration, Name},
         NativeNominalSchema, NativeRef, NativeRoot, NativeStorageFault, NativeTarget, Parameter,
         RuntimeLimits, SharedReceiver, StringRoot, typed,
@@ -238,7 +245,35 @@ fn closed_native_members_retain_prepared_calls_across_publication() {
         .find(|import| import.instance.declaration.name() == Some("echo"))
         .unwrap()
         .clone();
+    let mut member = original
+        .program()
+        .modules
+        .iter()
+        .flat_map(|m| &m.exports)
+        .find(|e| e.name == "echo" && matches!(e.target, ExportTarget::Member { .. }))
+        .unwrap()
+        .clone();
     let engine = engine(&evidence, &cancel);
+    // The same ABI can describe a free first argument or an implicit
+    // receiver. Only the installed declaration knows which was selected.
+    let mut altered = original.program().clone();
+    let export = altered
+        .modules
+        .iter_mut()
+        .flat_map(|m| &mut m.exports)
+        .find(|e| **e == member)
+        .unwrap();
+    let ExportTarget::Member { has_receiver, .. } = &mut export.target else {
+        unreachable!()
+    };
+    assert!(*has_receiver);
+    *has_receiver = false;
+    let altered = VerifiedCompactProgram::new(altered, &cancel).unwrap();
+    assert!(matches!(
+        engine.link(altered, &cancel),
+        Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch })
+            if declaration == echo_import.instance.declaration
+    ));
     let program = engine.link(original, &cancel).unwrap().into_shared();
     let construct = program
         .bind_native_associated_function::<Player, (i32,), NativeRoot<Player>>(
@@ -339,8 +374,7 @@ fn closed_native_members_retain_prepared_calls_across_publication() {
         42
     );
 
-    // The same checked import is metadata-only in this candidate, since its
-    // explicit calling body has changed. A new installation cannot expose it.
+    // Import coverage and public member lookup are separate requirements.
     let replacement = SOURCE.replace("player.echo(7)", "7");
     assert_ne!(replacement, SOURCE);
     let candidate = artifact(&replacement, &evidence, &cancel);
@@ -351,6 +385,10 @@ fn closed_native_members_retain_prepared_calls_across_publication() {
     ));
     let mut candidate = candidate.program().clone();
     let candidate_root = candidate.root.index();
+    let target_row = Row::new(
+        candidate.root,
+        candidate.modules[candidate_root].native_imports.len(),
+    );
     candidate.modules[candidate_root]
         .native_imports
         .push(echo_import);
@@ -360,13 +398,28 @@ fn closed_native_members_retain_prepared_calls_across_publication() {
         .to_bytes(&cancel)
         .unwrap();
     let successor = decode(&bytes, &cancel);
-    let candidate = successor.program().clone();
+    let mut candidate = successor.program().clone();
     let new_lineage = engine.link(successor, &cancel).unwrap();
     assert!(matches!(
         new_lineage.bind_native_method::<Player, (i32,), i32>(&client, Name("echo"), &[]),
         Err(NativeMemberBindError::Missing)
     ));
 
+    assert!(matches!(
+        program.prepare_update(candidate.clone(), &cancel),
+        Err(LinkError::IncompatibleExports)
+    ));
+    let ExportTarget::Member { target, .. } = &mut member.target else {
+        unreachable!()
+    };
+    *target = CompactTarget::Native(target_row);
+    candidate
+        .modules
+        .iter_mut()
+        .find(|m| m.identity == evidence.identity)
+        .unwrap()
+        .exports
+        .push(member);
     let update = program.prepare_update(candidate, &cancel).unwrap();
     program.publish(update).unwrap();
     let current = program

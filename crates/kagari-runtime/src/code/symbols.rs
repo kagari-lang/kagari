@@ -3,8 +3,8 @@
 use std::{ops::Range, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::program::{Origin, PcOrigin};
-use kagari_exec::{exec_types::ConcreteFunctionIdentity, source::manifest::SourceDocumentAnchor};
+use kagari_bytecode::program::{Origin, PcOrigin, sections::Document as SourceDocument};
+use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
 use super::{LinkError, poll};
 
@@ -14,19 +14,19 @@ const MAX_SOURCE_URI_BYTES: usize = 4096;
 #[derive(Debug, Clone)]
 pub struct ErrorSource {
     pub(crate) uri: Arc<str>,
-    pub(crate) fingerprint: u64,
+    pub(crate) fingerprint: [u8; 32],
     pub(crate) span: Range<u32>,
 }
 
 #[derive(Debug)]
 pub(crate) struct Document {
     uri: Arc<str>,
-    pub(crate) fingerprint: u64,
+    pub(crate) fingerprint: [u8; 32],
 }
 
 /// Keep only bounded URI labels and fingerprints, indexed by verified file ID.
 pub(super) fn documents(
-    manifest: Vec<SourceDocumentAnchor>,
+    manifest: Vec<SourceDocument>,
     cancel: &CancellationToken,
 ) -> Result<Box<[Document]>, LinkError> {
     let mut labels = Vec::with_capacity(manifest.len());

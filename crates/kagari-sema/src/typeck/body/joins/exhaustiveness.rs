@@ -425,7 +425,10 @@ impl Coverage<'_, '_> {
                         .map(|v| {
                             (
                                 Constructor::Variant(v.id.clone()),
-                                v.payload.iter().map(|ty| ty.substitute(&subst)).collect(),
+                                v.payload
+                                    .iter()
+                                    .map(|ty| self.checker.semantic_type(&ty.substitute(&subst)))
+                                    .collect(),
                             )
                         })
                         .collect();
@@ -438,11 +441,7 @@ impl Coverage<'_, '_> {
                         Constructor::Product,
                         sig.fields
                             .iter()
-                            .map(|f| {
-                                self.checker
-                                    .aggregates
-                                    .normalize_type(&f.ty.substitute(&subst))
-                            })
+                            .map(|f| self.checker.semantic_type(&f.ty.substitute(&subst)))
                             .collect(),
                     )];
                 }

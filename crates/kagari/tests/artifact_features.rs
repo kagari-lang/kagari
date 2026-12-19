@@ -6,9 +6,9 @@ use kagari_bytecode::{
     artifact::CompactArtifact,
     verify::{VerifiedCompactProgram, VerifyError},
 };
-use kagari_runtime::compact::{LinkError, NativeLinkFault, RuntimeLimits};
+use kagari_runtime::compact::{Engine, LinkError, NativeLinkFault, RuntimeLimits};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
-use std::{fs, path::Path, sync::OnceLock};
+use std::{assert_matches, fs, path::Path, sync::OnceLock};
 
 #[cfg(feature = "source")]
 #[path = "artifact_features/fixture_source.rs"]
@@ -29,6 +29,8 @@ mod try_carrier;
 
 #[path = "artifact_features/async_tasks.rs"]
 mod async_tasks;
+#[path = "../../kagari-bytecode/tests/support/chapter_14.rs"]
+mod chapter_14;
 #[cfg(any(feature = "stdlib", not(feature = "source")))]
 #[path = "artifact_features/reverse_conversions.rs"]
 mod reverse_conversions;
@@ -51,6 +53,46 @@ fn artifact(cancel: &CancellationToken) -> VerifiedCompactProgram {
     artifact.into_parts().0
 }
 
+fn execute_chapter_14(engine: &Engine, cancel: &CancellationToken) {
+    let mut bytes = chapter_14::standalone();
+    for expected in [42, 43] {
+        if expected == 43 {
+            bytes[0x9a] = 0x2b;
+            for (i, octet) in bytes[0x59..0x79].iter_mut().enumerate() {
+                let digest = "cbb1b7bf42452de70c2b227795a6eab834c2bee95ee68b341691193fb8c7ccad";
+                *octet = u8::from_str_radix(&digest[2 * i..2 * i + 2], 16).unwrap();
+            }
+        }
+        let read = || {
+            CompactArtifact::from_bytes(&bytes, cancel)
+                .unwrap()
+                .into_parts()
+                .0
+        };
+        let shared = engine.link(read(), cancel).unwrap().into_shared();
+        let mut actor = shared.runtime(RuntimeLimits::default());
+        assert_eq!(
+            actor.run_entry(cancel).unwrap().scalar::<i32>(),
+            Some(expected)
+        );
+        assert!(matches!(
+            shared.prepare_update_with(cancel, |_| Ok::<_, LinkError>(read())),
+            Err(LinkError::MissingReloadContract)
+        ));
+        assert_eq!(
+            actor.run_entry(cancel).unwrap().scalar::<i32>(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn chapter_14_bytes_execute_without_a_reload_contract() {
+    let cancel = CancellationToken::default();
+    let engine = kagari::engine::core_engine(&cancel).unwrap();
+    execute_chapter_14(&engine, &cancel);
+}
+
 #[test]
 fn source_free_try_carriers_execute_with_selected_residual_calls() {
     let cancel = CancellationToken::default();
@@ -62,7 +104,10 @@ fn source_free_try_carriers_execute_with_selected_residual_calls() {
             .iter()
             .find(|import| import.instance.declaration == expected.declaration)
             .unwrap_or_else(|| panic!("missing propagation call {:?}", expected.declaration));
-        assert_eq!(import.binding, expected.declaration);
+        assert_eq!(
+            import.signature.result,
+            expected.function.signature.return_type
+        );
         assert!(import.instance.arguments.is_empty());
     }
     let engine = try_bindings::engine(&cancel);
@@ -101,19 +146,19 @@ fn compact_verification_rejects_a_corrupted_native_import_before_link() {
     let cancel = CancellationToken::default();
     let mut program = artifact(&cancel).into_parts().program;
     let branch = Method::PayloadBranch.id();
-    let import = program
-        .modules
+    let import = program.modules[program.root.index()]
+        .native_imports
         .iter_mut()
-        .flat_map(|module| &mut module.native_imports)
         .find(|import| import.instance.declaration == branch)
         .unwrap();
     import.signature.result = Ty::builtin(BuiltinType::Bool);
-    assert!(matches!(
-        VerifiedCompactProgram::new(program, &cancel),
-        Err(VerifyError::InvalidProduct(
-            "native import differs from declaration"
-        ))
-    ));
+    assert_matches!(
+        VerifiedCompactProgram::new(program, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct {
+            reason: "native call result does not match signature",
+            ..
+        }
+    );
 }
 
 #[cfg(feature = "source")]

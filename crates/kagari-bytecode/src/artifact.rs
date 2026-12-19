@@ -2,17 +2,14 @@
 //! Executable fingerprints cover the canonical linked KBC2 graph. Optional
 //! diagnostic source and delivery policy remain outside executable identity.
 
-mod framing;
-pub mod provider;
-mod source;
+pub(crate) mod framing;
 
 #[cfg(test)]
 mod tests;
 
-use self::source::Inventory;
 use crate::{
     program::CompactProgram,
-    source_package::SourcePackageError,
+    source_package::{SourcePackage, SourcePackageError},
     verify::{VerifiedCompactProgram, VerifyError},
     wire::{
         self, CompactCodecError, MAX_FILE_BYTES,
@@ -22,7 +19,6 @@ use crate::{
 use kagari_base::{
     cancellation::CancellationToken, identity::references::DefinitionReferenceError,
 };
-use kagari_exec::source::{ExecutableSource, SourcePackage};
 use thiserror::Error;
 
 /// Maximum number of explicit project dependency inputs.
@@ -72,8 +68,8 @@ pub fn encode_unverified(
     program: &CompactProgram,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, CompactArtifactError> {
-    let files = archive::encode(program, Delivery::Package, archive::installed(), cancel)?;
-    framing::encode(&files[0].bytes, None, cancel)
+    let files = archive::encode(program, Delivery::Package, archive::installed(), 0, cancel)?;
+    Ok(framing::encode(&files[0].bytes, None, cancel)?)
 }
 
 /// Verified code and, only on explicit request, exact retained source records.
@@ -111,8 +107,7 @@ impl CompactArtifact {
         program: VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Self, CompactArtifactError> {
-        let (fingerprint, len) = wire::fingerprint(program.program(), cancel)?;
-        framing::check_size(len, 0)?;
+        let fingerprint = wire::fingerprint(program.program(), cancel)?;
         Ok(Self {
             program,
             fingerprint,
@@ -130,9 +125,8 @@ impl CompactArtifact {
         package: SourcePackage,
         cancel: &CancellationToken,
     ) -> Result<Self, CompactArtifactError> {
-        package.validate_limits(cancel)?;
         self.check_fingerprint(&package)?;
-        Inventory::new(&self.program, cancel)?.validate(&package, cancel)?;
+        package.validate(self.program.program(), cancel)?;
         self.source = Some(package);
         Ok(self)
     }
@@ -147,23 +141,14 @@ impl CompactArtifact {
         &self.program
     }
 
-    /// Consistency fingerprint of the canonical `KBC2` payload, including anchors
-    /// and evidence but not the envelope. Not a signature or authentication.
+    /// Consistency fingerprint of the canonical `KBC2` graph, excluding diagnostics
+    /// as well as publication data and the envelope. Never authenticates a supplier.
     pub fn executable_fingerprint(&self) -> u64 {
         self.fingerprint
     }
 
     pub fn source_package(&self) -> Option<&SourcePackage> {
         self.source.as_ref()
-    }
-
-    /// Derive exact associations for a producer preparing a package for this
-    /// artifact. Requires a captured manifest, even when no text is retained.
-    pub fn executable_sources(
-        &self,
-        cancel: &CancellationToken,
-    ) -> Result<Vec<ExecutableSource>, SourcePackageError> {
-        Ok(Inventory::new(&self.program, cancel)?.executables)
     }
 
     /// Transfer verified executable authority and separate diagnostic records.
@@ -237,7 +222,13 @@ impl CompactArtifact {
         cancel: &CancellationToken,
     ) -> Result<Vec<PackageBytes>, CompactArtifactError> {
         let mut remaining = MAX_FILE_BYTES;
-        let files = archive::encode(self.program.program(), delivery, catalog, cancel)?;
+        let files = archive::encode(
+            self.program.program(),
+            delivery,
+            catalog,
+            self.source.as_ref().map_or(0, framing::source_size),
+            cancel,
+        )?;
         if files.len() > MAX_DEPENDENCIES + 1 {
             return Err(CompactCodecError::Limit("package count").into());
         }
@@ -297,14 +288,15 @@ impl CompactArtifact {
                 .ok_or(CompactCodecError::Limit("package graph bytes"))?;
             payloads.push(payload(dep)?);
         }
-        let linked = archive::decode(executable, &payloads, catalog, cancel)?;
-        let program = VerifiedCompactProgram::from_delivery(
-            linked.program,
-            linked.evidence_digest,
-            &linked.checks,
+        let linked = archive::decode(
+            executable,
+            &payloads,
+            catalog,
+            source.map_or(0, <[u8]>::len),
             cancel,
         )?;
-        let (fingerprint, _) = wire::fingerprint(program.program(), cancel)?;
+        let program = VerifiedCompactProgram::new(linked.program, cancel)?;
+        let fingerprint = wire::fingerprint(program.program(), cancel)?;
         let mut artifact = Self {
             program,
             fingerprint,
@@ -314,11 +306,20 @@ impl CompactArtifact {
             summary: linked.summary,
         };
         if let Some(source) = source {
-            let inventory = Inventory::new(&artifact.program, cancel)?;
-            let package = framing::decode_source(source, &inventory, cancel)?;
-            artifact.check_fingerprint(&package)?;
-            inventory.validate(&package, cancel)?;
-            artifact.source = Some(package);
+            // Outer framing and execution are already checked. A stale or
+            // malformed attachment only disables source inspection.
+            let attachment = || -> Result<_, CompactArtifactError> {
+                let program = artifact.program.program();
+                let manifest = program
+                    .source_manifest
+                    .as_ref()
+                    .ok_or(SourcePackageError::MissingManifest)?;
+                let package = framing::decode_source(source, manifest, fingerprint, cancel)?;
+                package.validate(program, cancel)?;
+                Ok(package)
+            };
+            artifact.source = attachment().ok();
+            check_cancel(cancel)?;
         }
         Ok(artifact)
     }

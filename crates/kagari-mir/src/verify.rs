@@ -14,10 +14,7 @@ use kagari_exec::{
     abi::representation::ValueType,
     contracts::{self, ContractError},
     effects::EffectSet,
-    exec_types::{
-        inherent::executable_signature_matches,
-        named::verify::{SignatureScope, signature_matches},
-    },
+    exec_types::{inherent::executable_signature_matches, named::verify::signature_matches},
 };
 use kagari_types::{
     scalar::BuiltinType as Builtin,
@@ -435,7 +432,6 @@ fn verify_function(
         &function.instance,
         &function.semantic,
     ) || !signature_matches(
-        SignatureScope::Local,
         &module.abi.named_declarations,
         &function.instance,
         &function.semantic,

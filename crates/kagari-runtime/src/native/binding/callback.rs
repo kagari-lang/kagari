@@ -80,6 +80,7 @@ fn encoded_callback(
     thunk: Arc<BoundThunk>,
 ) -> Callback {
     let operation = Operation(Adapter::Exact {
+        callbacks: Box::default(),
         signature: signature.clone(),
         receiver_access: receiver,
         invoker: NativeInvoker::Bound(thunk),
@@ -525,6 +526,7 @@ macro_rules! host_method {
                     output.finish(&mut cx)
                 });
                 let operation = Operation(Adapter::Exact {
+                callbacks: Box::default(),
                     signature: signature.clone(),
                     receiver_access: None,
                     invoker: NativeInvoker::HostHandles(HostAdapter::Method(thunk)),

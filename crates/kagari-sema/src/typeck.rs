@@ -38,7 +38,7 @@ use crate::{
 use kagari_hir::{
     collections::HashMap,
     hir::{
-        ids::{ConstId, ExprId, GenericParamId, LocalId, ParamId, StaticId},
+        ids::{ConstId, ExprId, LocalId, ParamId, StaticId},
         writeability::Writeability,
     },
 };
@@ -156,9 +156,6 @@ pub(crate) struct BodyTypeEnv {
     pub(crate) local_writeability: HashMap<LocalId, Writeability>,
     /// Previously inferred expression types in the current body environment.
     pub(crate) exprs: HashMap<ExprId, Ty>,
-    pub(crate) generics: Vec<GenericParamId>,
-    /// Assumed constraints for generic parameters and associated projections.
-    pub(crate) generic_bounds: trait_solver::BoundScope,
 }
 
 impl ModuleSignatures {

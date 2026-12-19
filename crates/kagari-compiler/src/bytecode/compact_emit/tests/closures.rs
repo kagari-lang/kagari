@@ -2,7 +2,7 @@ use super::source::{function_index, mir_with_level, replace};
 use crate::bytecode::compact_emit::{emit, emit_with_level};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::CompactProgram,
+    program::{CompactProgram, contract::BodyRole},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{DecodedInstruction, Opcode, Operands, ResultSlot, encode},
@@ -10,10 +10,10 @@ use kagari_bytecode::{
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     ids::FunctionRef,
-    updates::{BodyClassification, CallRequirement, UnknownReason},
 };
 use kagari_mir::passes::OptLevel;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
+use std::assert_matches;
 use std::slice;
 
 const CLOSURES: &str = include_str!("../../../../tests/fixtures/compact-closures.kgr");
@@ -56,7 +56,7 @@ fn closures_keep_captured_carriers_separate_from_user_arguments_and_named_values
         assert_eq!(body.param_counts(), (0, 1));
         assert_eq!(body.refs[0], SlotType::Cell(i32_ty.clone()));
         assert_eq!(body.scalars[1], SlotType::Value(i32_ty.clone()));
-        assert!(body.identity.matches_creation(Some(&maker.identity), false));
+        assert_eq!(body.role, BodyRole::Captured);
         let code = verified.instructions(target).unwrap();
         let first = code
             .iter()
@@ -76,33 +76,6 @@ fn closures_keep_captured_carriers_separate_from_user_arguments_and_named_values
         assert!(code.iter().any(|op| op.opcode == Opcode::ReadCellScalar));
         assert!(code.iter().any(|op| op.opcode == Opcode::WriteCellScalar));
 
-        let record = program
-            .update_evidence
-            .bodies
-            .iter()
-            .find(|record| record.requirement.origin == body.identity)
-            .unwrap();
-        let preserved = mir
-            .update_evidence()
-            .bodies
-            .iter()
-            .find(|record| record.requirement.origin == body.identity)
-            .unwrap();
-        assert_eq!(
-            record.classification,
-            BodyClassification::Closure(maker.identity.clone())
-        );
-        assert_eq!(record.signature, preserved.signature);
-        assert_eq!(record.captures, preserved.captures);
-        assert_eq!(record.requirement.calls, preserved.requirement.calls);
-        assert!(
-            !program
-                .update_evidence
-                .targets
-                .iter()
-                .any(|entry| entry.function == target)
-        );
-
         let named = function_id(program, "named");
         let site = instruction(verified.instructions(named).unwrap(), Opcode::MakeClosure);
         let Operands::MakeClosure {
@@ -117,13 +90,7 @@ fn closures_keep_captured_carriers_separate_from_user_arguments_and_named_values
         let twice = function_id(program, "twice");
         assert_eq!(target as usize, twice.index());
         assert!(verified.closure_entry(twice).is_none());
-        assert!(
-            program
-                .update_evidence
-                .targets
-                .iter()
-                .any(|entry| entry.function == twice)
-        );
+        assert_eq!(program.functions[twice.index()].role, BodyRole::Ordinary);
         let ref_cell = function_id(program, "ref_cell");
         let code = verified.instructions(ref_cell).unwrap();
         instruction(code, Opcode::MakeCellRef);
@@ -183,14 +150,16 @@ fn closure_watches_begin_at_executable_entry() {
     assert_eq!((capture.bank, capture.slot), (SlotBank::Ref, 0));
     assert_eq!(capture.pcs.start, entry_pc);
     capture.pcs.start = 0;
+    let stripped = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    assert!(stripped.function(target).unwrap().debug.locals.is_empty());
     assert_eq!(
-        VerifiedCompactProgram::new(program, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("watch local PC interval")
+        stripped.closure_entry(target).unwrap().entry_pc() as u32,
+        entry_pc
     );
 }
 
 #[test]
-fn compact_closure_admission_rejects_wrong_creator_and_wrong_user_argument() {
+fn closure_retargeting_requires_the_capture_and_user_argument_abi() {
     let cancel = CancellationToken::default();
     let mir = mir_with_level(CLOSURES, OptLevel::None);
     let product = emit(&mir, &cancel).unwrap();
@@ -214,9 +183,9 @@ fn compact_closure_admission_rejects_wrong_creator_and_wrong_user_argument() {
     else {
         unreachable!()
     };
-    let mut wrong_parent = product.clone();
+    let mut retargeted = product.clone();
     replace(
-        &mut wrong_parent.functions[maker.index()],
+        &mut retargeted.functions[maker.index()],
         site(maker),
         Operands::MakeClosure {
             ref_base,
@@ -225,9 +194,10 @@ fn compact_closure_admission_rejects_wrong_creator_and_wrong_user_argument() {
             target: other_target,
         },
     );
-    assert_eq!(
-        VerifiedCompactProgram::new(wrong_parent, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("MakeClosure target must belong to this exact creator")
+    let edited = VerifiedCompactProgram::new(retargeted, &cancel).unwrap();
+    let creation = instruction(edited.instructions(maker).unwrap(), Opcode::MakeClosure);
+    assert!(
+        matches!(creation.operands, Operands::MakeClosure{target,..} if target == other_target)
     );
 
     let apply = function_id(&product, "apply");
@@ -243,9 +213,12 @@ fn compact_closure_admission_rejects_wrong_creator_and_wrong_user_argument() {
         stage,
         Operands::Ab { a, b: 1 },
     );
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(wrong_arg, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("uninitialized or mistyped closure argument")
+        VerifyError::InvalidProduct {
+            reason: "uninitialized or mistyped closure argument",
+            ..
+        }
     );
 
     let ref_cell = function_id(&product, "ref_cell");
@@ -263,9 +236,12 @@ fn compact_closure_admission_rejects_wrong_creator_and_wrong_user_argument() {
         stage,
         Operands::Ab { a, b: 0 },
     );
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(wrong_carrier, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("uninitialized or mistyped closure capture")
+        VerifyError::InvalidProduct {
+            reason: "uninitialized or mistyped closure capture",
+            ..
+        }
     );
 
     let Operands::MakeClosure { target, .. } = site(ref_cell).operands else {
@@ -285,27 +261,12 @@ fn compact_closure_admission_rejects_wrong_creator_and_wrong_user_argument() {
     let mut enters_capture_prefix = product.clone();
     enters_capture_prefix.functions[target as usize].words[last.start_pc..last.next_pc]
         .copy_from_slice(jump.as_words());
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(enters_capture_prefix, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("branch target is not an instruction start")
-    );
-
-    let mut missing_edge = product;
-    let body = &missing_edge.functions[apply.index()];
-    let record = missing_edge
-        .update_evidence
-        .bodies
-        .iter_mut()
-        .find(|record| record.requirement.origin == body.identity)
-        .unwrap();
-    assert_eq!(
-        record.requirement.calls,
-        [CallRequirement::Unknown(UnknownReason::FunctionValue)]
-    );
-    record.requirement.calls.clear();
-    assert_eq!(
-        VerifiedCompactProgram::new(missing_edge, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("compact update evidence")
+        VerifyError::InvalidProduct {
+            reason: "branch target is not an instruction start",
+            ..
+        }
     );
 }
 

@@ -11,7 +11,7 @@ use kagari_base::{
     },
 };
 use kagari_exec::source::{
-    AuthoredDeclaration, AuthoredKind, SourceDocument, checked_text_fingerprint,
+    AuthoredDeclaration, AuthoredKind, checked_text_fingerprint,
     manifest::{SourceDocumentAnchor, SourceManifest},
 };
 
@@ -24,15 +24,6 @@ pub(crate) fn build_source_manifest(
     selected: impl Fn(&ModuleIdentity) -> bool,
     cancel: &CancellationToken,
 ) -> Result<SourceManifest, DefinitionReferenceError> {
-    Ok(capture(checked, selected, false, cancel)?.0)
-}
-
-fn capture(
-    checked: &CheckedCompilation<'_>,
-    selected: impl Fn(&ModuleIdentity) -> bool,
-    retain_text: bool,
-    cancel: &CancellationToken,
-) -> Result<(SourceManifest, Vec<SourceDocument>), DefinitionReferenceError> {
     let index = collect_authored_sources(checked, selected, cancel)?;
     let mut anchors = Vec::new();
     for document in &index.documents {
@@ -78,19 +69,7 @@ fn capture(
         declarations,
     };
     manifest.validate(cancel)?;
-    let mut documents = Vec::new();
-    if retain_text {
-        for (anchor, source) in manifest.documents.iter().zip(&index.documents) {
-            check_cancel(cancel)?;
-            documents.push(SourceDocument {
-                modules: anchor.modules.clone(),
-                uri: anchor.uri.clone(),
-                text: source.text().to_owned(),
-                fingerprint: anchor.fingerprint,
-            });
-        }
-    }
-    Ok((manifest, documents))
+    Ok(manifest)
 }
 
 #[cfg(test)]

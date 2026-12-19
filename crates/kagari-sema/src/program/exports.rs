@@ -26,12 +26,14 @@ use std::collections::BTreeMap;
 
 const MAX_EXPORT_RECORDS: usize = 65_536;
 
-/// One public namespace, retaining independent type/module and function spellings.
+/// One public namespace, retaining independent type/module and value spellings.
 /// A module alias points to its canonical namespace rather than copying members.
 #[derive(Debug, Clone, Default)]
 pub struct ExportNamespace {
     pub modules: BTreeMap<String, ModuleIdentity>,
     pub functions: BTreeMap<String, SourceDeclRef>,
+    /// Public constants and statics, including aliases of inaccessible modules.
+    pub data: BTreeMap<String, DefinitionId>,
     pub types: BTreeMap<String, TypeExport>,
 }
 
@@ -125,6 +127,19 @@ impl ProgramExports {
                     match target {
                         ResolvedTarget::Source(source) if script_function(program, &source) => {
                             exported.functions.insert(spelling.into(), source);
+                        }
+                        ResolvedTarget::Source(source)
+                            if matches!(
+                                source.item,
+                                SourceItem::Const(_) | SourceItem::Static(_)
+                            ) =>
+                        {
+                            let id = catalog.source_definition(&source).ok_or_else(|| {
+                                ProgramCheckError::Exports(format!(
+                                    "missing public value for {identity}::{spelling}"
+                                ))
+                            })?;
+                            exported.data.insert(spelling.into(), id.clone());
                         }
                         ResolvedTarget::Source(source) if category == NameNamespace::Type => {
                             exported.types.insert(

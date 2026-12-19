@@ -196,7 +196,7 @@ fn main() {
     }
 
     let update = program
-        .prepare_update_with(&cancel, |_, _| {
+        .prepare_update_with(&cancel, |_| {
             Ok::<_, LinkError>(decode(&replacement, &cancel))
         })
         .unwrap();

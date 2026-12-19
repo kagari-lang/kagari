@@ -3,7 +3,7 @@
 use super::Checker;
 use crate::{
     program::CompactFunction,
-    verify::{Budget, VerifyError, require},
+    verify::{Budget, Rule, VerifyError},
     word::{DecodedInstruction, MAX_FUNCTION_WORDS, decode_at, is_switch_type},
 };
 use kagari_exec::{
@@ -42,9 +42,7 @@ impl Starts {
             .ok()
             .filter(|&pc| !self.before_entry(pc))
             .and_then(|pc| self.instruction(pc))
-            .ok_or(VerifyError::InvalidProduct(
-                "branch target is not an instruction start",
-            ))
+            .ok_or(Rule::Edge.invalid("branch target is not an instruction start"))
     }
 }
 
@@ -54,7 +52,7 @@ pub(super) fn scan(
     budget: &mut Budget<'_>,
 ) -> Result<(Vec<DecodedInstruction>, Starts), VerifyError> {
     let words = &function.words;
-    require(!words.is_empty(), "empty function word stream")?;
+    Rule::Type.require(!words.is_empty(), "empty function word stream")?;
     if words.len() > MAX_FUNCTION_WORDS {
         return Err(VerifyError::Limit("compact function words"));
     }
@@ -64,8 +62,11 @@ pub(super) fn scan(
     let mut pc = 0;
     while pc < words.len() {
         budget.work(1)?;
-        let instruction = decode_at(words, pc)
-            .map_err(|_| VerifyError::InvalidProduct("invalid instruction word encoding"))?;
+        let instruction = decode_at(words, pc).map_err(|_| {
+            Rule::Word
+                .invalid("invalid instruction word encoding")
+                .at_pc(pc)
+        })?;
         starts[pc] = decoded.len() as u32;
         pc = instruction.next_pc;
         decoded.push(instruction);
@@ -92,12 +93,18 @@ pub(super) fn switch_tables(
         cases_left = cases_left
             .checked_sub(table.cases.len())
             .ok_or(VerifyError::Limit("switch cases"))?;
+        let mut choices = HashSet::with_capacity(table.cases.len());
         for case in &table.cases {
             budget.work(1)?;
-            require(
+            Rule::Word.require(
                 is_switch_type(case.choice.ty) && case.choice.is_canonical(),
                 "switch choice payload",
             )?;
+            Rule::Word.require(
+                case.choice.ty == table.cases[0].choice.ty,
+                "switch choice exact type",
+            )?;
+            Rule::Word.require(choices.insert(&case.choice), "duplicate switch choice")?;
         }
     }
     Ok(())
@@ -107,7 +114,7 @@ impl Checker<'_, '_> {
     pub(super) fn forward_target(&self, pc: usize, offset: i64) -> Result<usize, VerifyError> {
         let target = self.starts.target(pc, offset)?;
         // Back edges must use the cancellation-observing JumpBack form.
-        require(offset > 0, "backward transfer requires JumpBack")?;
+        Rule::Edge.require(offset > 0, "backward transfer requires JumpBack")?;
         Ok(target)
     }
 
@@ -120,27 +127,27 @@ impl Checker<'_, '_> {
     ) -> Result<(u32, Box<[usize]>), VerifyError> {
         let (selector, ty) = self.layout.local(SlotBank::Scalar, register)?;
         let SlotType::Value(ty) = ty else {
-            return Err(VerifyError::InvalidProduct("switch selector type"));
+            return Err(Rule::Word.invalid("switch selector type"));
         };
         let TyKind::Builtin(ty) = ty.kind() else {
-            return Err(VerifyError::InvalidProduct("switch selector type"));
+            return Err(Rule::Word.invalid("switch selector type"));
         };
-        require(is_switch_type(*ty), "switch selector type")?;
+        Rule::Word.require(is_switch_type(*ty), "switch selector type")?;
         let table = self
             .layout
             .function
             .switches
             .get(index as usize)
-            .ok_or(VerifyError::InvalidProduct("switch table index"))?;
+            .ok_or(Rule::Word.invalid("switch table index"))?;
         let len = 1 + table.cases.len();
         budget.operands(len)?;
-        let mut choices = HashSet::with_capacity(table.cases.len());
+        if let Some(case) = table.cases.first() {
+            Rule::Word.require(*ty == case.choice.ty, "switch choice exact type")?;
+        }
         let mut targets = Vec::with_capacity(len);
         targets.push(self.forward_target(pc, i64::from(table.default))?);
         for case in &table.cases {
             budget.work(1)?;
-            require(*ty == case.choice.ty, "switch choice exact type")?;
-            require(choices.insert(&case.choice), "duplicate switch choice")?;
             targets.push(self.forward_target(pc, i64::from(case.offset))?);
         }
         Ok((selector, targets.into_boxed_slice()))

@@ -19,7 +19,9 @@ retain their code while ordinary calls select current implementations.
   facts enter executable lowering; backends do not resolve syntax or traits.
 - Verified MIR feeds Compact emission. Native entry compilation consumes an
   independently checked Compact projection.
-- Executable loading and verification work without source analysis.
+- [Compact is an independent executable language](#compact-verification-boundary).
+  Execution safety is the sole purpose of bytecode verification. Source
+  semantics have one owner. This constraint applies to every new feature.
 - Rust host state and the script heap have separate ownership and access rules.
 - Ordinary calls select current implementations within a live installation;
   created closures/Futures and admitted frames/queues retain exact computation bodies.
@@ -35,6 +37,53 @@ retain their code while ordinary calls select current implementations.
 - GC pressure is checked only before managed allocation/backing growth with
   complete roots, not on pure loops, calls, copies or returns. Low-level allocation
   and root registration never collect.
+
+## Compact verification boundary
+
+**Architectural rule, effective immediately.** Accept a well-formed program
+that meets the Compact execution contract regardless of who produced it,
+whether Kagari source could express it, or how it behaved before editing.
+The final instructions and their executable contracts define the program.
+Handwritten input, another compiler, an instrumenter and the Kagari compiler
+all use the same verification path. No producer can grant itself trust.
+The [Compact specification](spec/bytecode.md) owns the executable model,
+ISA, validation and wire rules. Changes start there. The
+[acceptance plan](native-execution-architecture-design.md#na05-c-p2b-v-compact-verification)
+tracks implementation checks and measurement against the previous model.
+
+| Owner | Responsibility |
+| --- | --- |
+| Sema and the source compiler | Sema owns inference, trait search, coherence, associated type reduction and source legality. Specialization consumes these decisions and emits concrete operations, layouts, targets and relationships. |
+| Compact verifier | Bound decoding and verification work. Check actual instructions, control flow, initialized slots, representations, memory and GC safety, call and return conventions, exception and suspension edges, and every fact relied on for safe execution. |
+| Linker and installed Runtime | Resolve concrete imports and authorize Host, Native, storage and reflection access against the actual installation. Preserve isolation, handle ownership, scoped borrows, cancellation and resource limits. |
+| Publication | Preserve the installation's published concrete contracts, public API, static recipes and retained demands. An executable safe to load afresh can be an incompatible update. |
+| Tools and distribution | Own diagnostics, source correspondence, optional provenance and authenticity policy. These records confer no execution authority. |
+
+**Forbidden downstream.** Do not rerun source inference, search for a trait
+implementation, discharge source `where` clauses, reconstruct generic
+inheritance or prove that a body matches a source expression in MIR
+verification, Exec, bytecode loading, Runtime or a backend. Do not require
+a replay of compiler decisions, an original call graph or a compiler-only
+seal to edit a program. New language features must lower to concrete
+contracts before crossing this boundary. Structural type operations may
+be shared. Keep a single implementation of each language rule.
+
+**Review rule.** For each proposed rejection, name the concrete VM invariant
+that would fail, its consumer and a failing example. Put installation,
+publication and optional tool requirements at their respective boundaries.
+Delete a check that has no such consumer. Verify any safety-critical
+assumption against the final program or enforce it dynamically. Discard
+unsupported optimization hints and use the safe operation. Never let a
+producer assert away a bounds check, a root, a poll or a Host access check.
+An ordinary script trap is a defined execution outcome. Verification need
+not establish termination, business correctness or equivalence to a source.
+
+For example, an instrumenter may add a counter before an interface call
+or redirect the call to a different accessible function. Check the edited
+operands, branches, call contract and roots. Rebuild dependent facts from
+the result. If the call still uses interface dispatch, resolve the declared
+slot in the **edited** program. A successor also has to preserve that
+installation's [dispatch relationships](spec/module-activation.md#compatible-declaration-changes).
 
 ## Browser hosting
 
@@ -141,19 +190,18 @@ can declare an entry and an external class path. A Kagari application
 closes all business dependencies at build time.
 
 Offline generation builds Core/Alloc first, then Std in prerequisite order.
-Only earlier products of that generation can supply external records. During
-loading, each compiled-in image owns a lazily initialized immutable directory
-of its expanded local records. Its local canonicality check is tied to
-the exact bytes and record kind. A separate seal on a declaration section
-can reuse [intrinsic checks](../crates/kagari-bytecode/src/catalog/declarations.rs)
-of its encoded owner, dictionary, named and public items, native declarations
-and trait contracts after successful verification. This follows the
-[JDK 21 CDS](https://docs.oracle.com/en/java/javase/21/vm/class-data-sharing.html)
-principle of sharing immutable metadata. The process image fixes the verifier
-policy and bounds the inventory. User package bytes never populate this cache.
-Every candidate repeats layout correspondence, visibility, proofs, overrides,
-relocation, body and evidence checks and Runtime binding admission. No seal
-carries a capability, callback or publication authority.
+Only earlier products of that generation can supply external records. During loading each compiled-in image owns a lazily initialized,
+immutable directory of expanded records. The
+[platform check](../crates/kagari-bytecode/src/wire/archive/approval.rs)
+compares the record bytes and resolved bindings, including referenced
+functions, modules and type owners. A mismatch invalidates its dependent
+records, even within a cycle. For example, changing the value behind an
+unchanged constant operand prevents reuse of the caller. The writer
+can emit that caller locally. A reader cannot accept an unapproved
+platform reference. Only the installed catalog can supply this directory.
+Runtime independently checks the installed services and eligibility for
+[fixed execution](../crates/kagari-runtime/src/code/fixed.rs).
+
 The [linker](../crates/kagari-bytecode/src/wire/archive/link.rs) constructs
 a fresh Compact graph per candidate. No actor resolves package names on calls.
 Binary reload validates the complete successor against the retained demand
@@ -349,7 +397,34 @@ verification evidence. Interface instantiation uses the applicable declarations
 and proofs from its explicit environment. Bound substitution delegates merging and
 ordering to the shared canonical bound normalizer: if two parameters both become `i32`, their constraints
 merge and sort by exact definition identity, independently of ID allocation order.
-Source lowering, linked proofs and Native builders consume that same result.
+Source lowering and Native declaration builders consume that same result.
+
+For a [dependent trait requirement](spec/traits.md#ordinary-associated-types),
+the [shared type operations](../crates/kagari-types/src/ty/refinements.rs)
+identify parent applications and construct sibling projections. A projection
+includes its receiver, trait inputs, declaring member and member inputs.
+An equality in its qualifier is an obligation. The declared implementation
+must apply independently of the value the caller wants to obtain.
+
+[Sema](../crates/kagari-sema/src/typeck/trait_solver.rs) expands an immutable
+scope from the declaration, including the requirements inherited by an
+associated type family. It checks written applications before reduction.
+Method selection, argument checking, callbacks, patterns and completion
+use that scope. Inference can revisit a projection after learning its inputs.
+Only determinate results can be replayed within the same body and scope.
+Replay checks cancellation and pays the original search cost.
+
+**Executable bindings.** Sema owns family selection and predicate
+diagnostics. Source lowering supplies concrete immediate parents and
+ordered method signatures for each closed view. [Linked MIR](../crates/kagari-mir/src/program/views.rs)
+checks their graph and the surrounding type structure. For a slot
+returning `(T.Item, bool)`, selecting `i32` for the projection leaves
+the second field fixed at `bool`. The [Compact catalog](../crates/kagari-bytecode/src/catalog/interfaces.rs)
+checks the resolved receiver, slot signatures, parent edges, targets
+and access. A direct alias cannot replace a table's definition.
+An independently installed binding must authorize any Native, Host
+or intrinsic operation. The [language inventory](testing.md#executable-language-inventory)
+checks observable results across that boundary.
 
 The source layer assembles the complete `SourceSnapshot` and one
 `PackageEnvironment` before calling Sema. [Packaged core and alloc](../library/core/src/lib.rs)
@@ -582,27 +657,20 @@ checked arithmetic proofs. The original projection supplies type and
 recovery coordinates. No optimization decision crosses an installation
 boundary without validating the binding it depends on.
 
-Graph admission first validates every module's local structure, then builds one
-operation-owned set of proof resources and module/declaration/receiver indexes.
-`kagari-exec::exec_types::proofs::resources::ProgramProofs` shares immutable records;
-each module's catalog selects its exact dependency closure. Carried trait contracts
-record all supplying modules, and equal duplicate records share structural validation.
-Neither a global index nor a declaration's nominal owner grants visibility. Callable/
-default obligations, associated-output proofs and function-local dataflow retain
-their own scoped checks and budgets. MIR and bytecode graph resources reuse linked
-catalog and override admission only for identical sorted dependency closures in
-the same immutable graph; cancellation is checked on reuse. These entries are
-discarded when verification finishes. Local assumptions and proof queries remain
-uncached. Ordinary defaults use checked callable/body contracts and interface
-materialization; [bytecode emission](../crates/kagari-compiler/src/bytecode.rs) has no
-dedicated native-default catalog. Unused malformed contracts still reject. There is
-no process-wide proof cache or first-call verification.
+[Graph admission](../crates/kagari-bytecode/src/catalog/graph.rs) indexes
+module owners, direct dependencies, concrete layouts and interface views
+for one verification. An indexed match still requires visibility and
+operand checks. The verifier derives instruction boundaries, flow and
+roots from the final words. [Installation history](../crates/kagari-runtime/src/code/demand.rs)
+preserves concrete coverage across publications. Source preparation asks
+Sema about obligations introduced by retained application requests.
+The loader has no implementation search or source proof cache.
 
 Read-only type-limit checks use the codec's shared depth/node/arity rules without
 constructing wire vectors. The traversal admits at most 64 levels and 4096 nodes;
 encoding separately retains canonical binding ordering and identity-collision
 checks. Graph/seal/artifact admission accepts caller cancellation; declaration,
-proof and control-flow loops poll it and do not turn interruption into a successful
+binding and control-flow loops poll it and do not turn interruption into a successful
 seal. Synchronous encoding/fingerprinting remains a bounded, separate operation.
 
 ### Program-owned instance scheduling
@@ -636,9 +704,10 @@ and private traits, captures checked call commitments and original static
 recipes, optimizes candidate copies and obtains fresh verification seals.
 [Frame records](../crates/kagari-mir/src/program/updates/canonical/frame.rs)
 describe the entry and result, parameter bindings, local and temporary slots
-with ordered typed operands. Only initializer-owned bodies retain a full
-preoptimization listing. All bodies retain independently reconciled emitted
-instructions and checked provenance. Publication/retained-demand coverage
+with ordered typed operands. Compiler-local comparisons can use the
+initializer's unoptimized listing. The Compact reader reconstructs actual
+instructions, roles and edges from the delivered program. Only static
+commitments and additional demands cross the optional reload boundary. Publication/retained-demand coverage
 may require another candidate; it resumes the same lowering state rather than
 regenerating bodies. Uncovered non-progressing demands fail. State is discarded
 on completion, cancellation or error, and incomplete candidates cannot publish.
@@ -936,8 +1005,8 @@ user, packaged core/alloc and provider .kgr + package scopes
   -> library assembly -> complete SourceSnapshot with one PackageEnvironment
   -> parse/HIR lowering -> Sema checking -> checked source views -> compiler admission
     -> compiler lowering/specialization -> verified MIR
-      -> bytecode emission -> verified bytecode
-      -> codegen/backend -> owned machine code
+      -> bytecode emission -> verified Compact -> VM preparation
+                                             -> projection -> codegen/backend -> owned machine code
 
 registered Rust entries/storage -> runtime installation
 ```
@@ -1352,17 +1421,14 @@ type environment; ordinary inner calls still select current implementations.
   checks referenced declarations in their owners and matches provider evidence to
   the applicable dependencies. Equal names do not make a source address or body
   fact usable in another lowering or analysis.
-- **Executable:** [MIR](../crates/kagari-mir/src/verify/ownership.rs) and
-  [bytecode](../crates/kagari-bytecode/src/catalog/declarations.rs) check reference
-  membership against inventories derived from actual declaration records (including
-  members derived from their owners), not from layouts, imports or other uses.
-  Standalone bytecode checks local membership; standalone MIR checks its own
-  declarations and can defer foreign references when dependencies are declared.
-  Linked verification checks the supplying owner and its declaration inventory
-  against the referencing module's reachable dependency closure. Retained update
-  evidence uses the body placement's or authored recipe's closure, respectively;
-  the association between an authored source and a materialized body is checked
-  separately. Membership does not replace ABI, visibility, proof, or callable checks.
+- **Executable** — [MIR](../crates/kagari-mir/src/verify/ownership.rs) checks
+  source-derived references against its declarations and linked suppliers.
+  [Compact](../crates/kagari-bytecode/src/catalog.rs) independently checks
+  the final graph. A direct call needs an ordinary body, a visible owner,
+  access and matching argument and result types. A dispatch row also
+  requires the exact receiver, view and ordered slot contracts. The
+  caller cannot grant itself access by providing a matching signature.
+
 - **Native/Host:** `ExecutableModule` records are validated against actual local
   declarations and explicitly supplied providers. An imported requirement is not
   a declaration or a complete provider. Registration and linking check storage,
@@ -1529,11 +1595,67 @@ are necessary for Kagari's shared-state/pinned-code boundary, not performance sh
 `Program::into_shared` enables compatible publication for its independent actors.
 `SharedProgram::prepare_update` stages and verifies the complete candidate against
 the expected base. Publication atomically changes the selected executable after
-checking retained demands and unchanged declaration contracts. Preparing and
+checking retained demands and compatibility. The [implementation notes](native-execution-architecture-design.md#v2-through-v6-implementation) describe the remaining declaration data. Preparing and
 publishing run no script or Host callbacks. Existing actor-local statics retain
 their value and original lazy initializer contract. Module and function-local
 statics share the same storage model. See [shared program publication](architecture/runtime/reload.md)
 and [module activation](spec/module-activation.md#live-installations-and-call-selection).
+
+### Scope of compatible updates
+
+**Approved P2b-V target.** Optimize for reliable body fixes and compatible
+additions. Keep a restriction when it avoids migration or tracking who
+still uses an entity. Drop restrictions whose only consumer would be
+another inventory of source declarations. The installation preserves
+[every published concrete contract](spec/module-activation.md#compatible-declaration-changes)
+including private named applications, layouts, dispatch and service
+bindings, public paths and static recipes. Compare stable identities
+and retain the cumulative requirements of old callers. No heap scan,
+signature adaptation or state migration. Reject an incompatible update
+before commit and leave the previous publication usable.
+
+Sema checks the new source, including unused declarations. A changed
+generic bound has no independent publication check. If an old Future
+can still call `process<Player>`, the successor must provide that exact
+application. Its absence fails preparation even when new code has no
+such call. The Runtime never specializes missing code.
+
+### Temporary scripts on an actor
+
+**Deferred design.** A host may eventually run an independent ordinary
+Program on an existing actor through an explicit reference to an installed
+game. This requires cross-installation linking. Today's public lookup and
+loading APIs do not provide it. Keep the same driver, checked calls, GC,
+Host isolation, limits, cancellation and async scheduler. The host chooses
+the lifetime. There is no separate evaluator or privileged access mode.
+
+For example, the host passes the actor's rooted Player to a repair
+function that calls the game's public `set_level(20)`. The original object
+changes. A call into a game service sees that actor's existing game static
+cells. The script owns its own declarations and statics. Completed writes
+survive a later trap, cancellation or script retirement. A host requiring
+atomic repair must use an explicit business transaction or validate and
+commit through a game operation.
+
+- Compile against a versioned public contract. Bind to the host-selected
+  installation and verify the actor, generation and actual required
+  exports before entry. Equal names, versions or bytes cannot select an
+  instance. Use only already available concrete game applications. Reject
+  missing specializations before execution. Script-local generics use
+  normal compilation.
+- Keep the two publication units separate. A game update compares game
+  versions only. The script may rely on contracts already preserved by
+  the game. Attaching it cannot add script bodies or private demands to
+  game history. Its ordinary calls follow the bound game identity and the
+  implementation current after actor adoption.
+- A suspended task, Future or escaped callback retains its script code,
+  captures, types, roots and provider bindings while needed. Dropping
+  a handle cannot unload reachable code. After the last owner leaves,
+  ordinary reclamation may release it. Suspension does not isolate state.
+
+See the [linking requirements and acceptance cases](review.md#temporary-scripts-referencing-existing-installations)
+and the [Compact boundary](spec/bytecode.md#references-to-an-installed-program).
+The API and representation remain open.
 
 ## Runtime Model
 

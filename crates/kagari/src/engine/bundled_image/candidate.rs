@@ -7,7 +7,7 @@ use super::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    artifact::{CompactArtifact, provider},
+    artifact::CompactArtifact,
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands},
 };
@@ -15,11 +15,11 @@ use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
 use kagari_core_image::PAIR as CORE_PAIR;
 use kagari_core_source::LIBRARY as FOUNDATION;
 use kagari_exec::{
+    declarations::executable::bundled,
     declarations::{
         TypeDefKind,
         native::{NativeStorageLayout, is_buffer_declaration},
     },
-    exec_types::PublicItem,
     ids::FunctionRef,
 };
 use kagari_runtime::{
@@ -42,6 +42,7 @@ use kagari_types::{
     language::binding::{bound_declaration, future_declaration, option},
     range::RangeKind,
     ty::TyKind,
+    visibility::Visibility,
 };
 use std::{
     collections::HashSet,
@@ -65,14 +66,22 @@ fn compact_image_pairs_carry_the_buffer_and_evaluated_future_task_contracts() {
             "io"
         ]
     );
-    for image in images {
+    let installed = &images[0];
+    let core = CompactArtifact::from_bytes(&installed.bytes, &cancel).unwrap();
+    let foundation = bundled::read(
+        &installed.map,
+        core.executable_fingerprint(),
+        core_owners(),
+        &cancel,
+    )
+    .unwrap();
+    for image in &images {
         let artifact = CompactArtifact::from_bytes(&image.bytes, &cancel).unwrap();
         assert!(artifact.source_package().is_none());
         assert_eq!(
             image.map.lines().nth(1).unwrap(),
             format!("image\t{:016x}", artifact.executable_fingerprint())
         );
-        let foundation = provider::project(artifact.program(), core_owners(), &cancel).unwrap();
         let buffer = foundation
             .iter()
             .flat_map(|module| &module.native_storage)
@@ -132,14 +141,7 @@ fn compact_image_pairs_carry_the_buffer_and_evaluated_future_task_contracts() {
 // instantiation elsewhere in the image cannot supply this witness.
 fn check_range_witnesses(product: &VerifiedCompactProgram) {
     let program = product.program();
-    let entry = program.exports.entry.as_ref().unwrap();
-    let main = FunctionRef::new(
-        program
-            .functions
-            .iter()
-            .position(|body| &body.identity.declaration == entry)
-            .unwrap(),
-    );
+    let main = program.entry.unwrap();
     let bound = bound_declaration();
     let mut seen = HashSet::new();
     let mut pulls = HashSet::new();
@@ -239,12 +241,25 @@ fn offline_core_to_std_candidate() {
         .zip(groups.iter().map(pair))
         .collect::<Vec<_>>();
     let core_image = CompactArtifact::from_bytes(core_pair.0, &cancel).unwrap();
-    let foundation = provider::project(core_image.program(), core_owners(), &cancel).unwrap();
+    let foundation = bundled::read(
+        core_pair.1,
+        core_image.executable_fingerprint(),
+        core_owners(),
+        &cancel,
+    )
+    .unwrap();
     let mut std_evidence = Vec::new();
-    for (group, (bytes, _)) in &pairs {
+    for (group, (bytes, map)) in &pairs {
         let artifact = CompactArtifact::from_bytes(bytes, &cancel).unwrap();
-        std_evidence
-            .extend(provider::project(artifact.program(), &group.owners(), &cancel).unwrap());
+        std_evidence.extend(
+            bundled::read(
+                map,
+                artifact.executable_fingerprint(),
+                &group.owners(),
+                &cancel,
+            )
+            .unwrap(),
+        );
     }
     let messages = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&messages);
@@ -413,7 +428,7 @@ fn compact_installation_rejects_wrong_pair_and_swapped_selectors() {
 }
 
 #[test]
-fn a_demanded_intrinsic_table_cannot_replace_an_authored_dependency_item() {
+fn dependency_layout_agreement_is_per_closed_application() {
     let cancel = CancellationToken::default();
     let map = |group| {
         portable::verified(group, &cancel)
@@ -433,14 +448,25 @@ fn a_demanded_intrinsic_table_cannot_replace_an_authored_dependency_item() {
     let canonical = map(StdModule::Collections);
     let mut dependent = map(StdModule::Json).clone();
     assert!(runtime_image::dependency_matches(canonical, &dependent));
-    let index = dependent
-        .contract
-        .public_items
+    let layout = dependent
+        .layouts
         .iter()
-        .position(|item| matches!(item, PublicItem::Type(ty) if ty.name == "HashMap"))
-        .expect("the canonical map type");
-    dependent.contract.public_items.remove(index);
-    assert!(!runtime_image::dependency_matches(canonical, &dependent));
+        .find(|l| l.declaration().and_then(|d| d.name()) == Some("HashMap"))
+        .expect("concrete map layout")
+        .clone();
+    let mut canonical = canonical.clone();
+    if !canonical.layouts.contains(&layout) {
+        canonical.layouts.push(layout.clone());
+    }
+    assert!(runtime_image::dependency_matches(&canonical, &dependent));
+    let current = dependent
+        .layouts
+        .iter_mut()
+        .find(|l| **l == layout)
+        .unwrap();
+    assert_eq!(current.access, Visibility::Public);
+    current.access = Visibility::Private;
+    assert!(!runtime_image::dependency_matches(&canonical, &dependent));
 }
 
 #[test]

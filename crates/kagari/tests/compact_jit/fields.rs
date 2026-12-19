@@ -4,7 +4,6 @@ use super::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    evidence::project_evidence,
     native::jit,
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot, encode},
@@ -383,7 +382,6 @@ fn packed_stores_preserve_alias_order_before_a_late_bounds_trap() {
         .unwrap();
     let copy = encode(Opcode::MoveRef, Operands::Ab { a: 0, b: 1 }).unwrap();
     child.words[write] = copy.as_words()[0];
-    project_evidence(&mut rebound, &cancel).unwrap();
     let program = link_jit(
         VerifiedCompactProgram::new(rebound, &cancel).unwrap(),
         &cancel,
@@ -878,7 +876,6 @@ fn field_reuse_requires_the_live_value_and_the_same_receiver() {
     words[add.start_pc] = encode(Opcode::AddI32, Operands::Abc { a, b: 0, c })
         .unwrap()
         .as_words()[0];
-    project_evidence(&mut recycled, &cancel).unwrap();
     let recycled = VerifiedCompactProgram::new(recycled, &cancel).unwrap();
     check(&recycled, id, true);
     // A reused Compact home before staging also leaves the SSA value intact.

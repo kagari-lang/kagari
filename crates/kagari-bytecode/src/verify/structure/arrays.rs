@@ -1,10 +1,8 @@
 use super::{Checker, Layout};
 use crate::{
-    catalog::strings::format_member,
     verify::{
-        Budget, VerifyError,
+        Budget, Rule, VerifyError,
         flow::{Effect, Window},
-        require,
     },
     word::{Opcode, formatting::BuiltinFormat},
 };
@@ -19,8 +17,8 @@ impl Checker<'_, '_> {
             .module(self.owner)
             .constants
             .get(index as usize)
-            .ok_or(VerifyError::InvalidProduct("constant index"))?;
-        require(literal.string().is_some(), "string literal constant type")?;
+            .ok_or(Rule::Word.invalid("constant index"))?;
+        Rule::Word.require(literal.string().is_some(), "string literal constant type")?;
         self.layout
             .value(SlotBank::Ref, dst, &Ty::builtin(BuiltinType::String))
     }
@@ -34,7 +32,7 @@ impl Checker<'_, '_> {
         budget: &mut Budget<'_>,
     ) -> Result<Effect, VerifyError> {
         let (local, element) = self.layout.array(dst)?;
-        require(
+        Rule::Word.require(
             bank == SlotBank::for_value(element),
             "array construction element bank",
         )?;
@@ -42,7 +40,7 @@ impl Checker<'_, '_> {
         {
             budget.operands(count)?;
             budget.work(count)?;
-            require(!element.is_never(), "uninhabited array element")?;
+            Rule::Word.require(!element.is_never(), "uninhabited array element")?;
             // Both base and count are decoded u16 operands.
             let inputs = base..base + count as u32;
             for index in inputs.clone() {
@@ -76,8 +74,8 @@ impl Checker<'_, '_> {
         count: u32,
     ) -> Result<Effect, VerifyError> {
         let (local, element) = self.layout.array(dst)?;
-        require(!element.is_never(), "uninhabited array element")?;
-        require(
+        Rule::Word.require(!element.is_never(), "uninhabited array element")?;
+        Rule::Word.require(
             bank == SlotBank::for_value(element),
             "array repeat element bank",
         )?;
@@ -96,18 +94,27 @@ impl Checker<'_, '_> {
         source: u32,
         format: BuiltinFormat,
     ) -> Result<Effect, VerifyError> {
-        format_member(self.product.graph(), self.owner, format.protocol())?;
         let output = Ty::builtin(BuiltinType::String);
-        let input = Ty::builtin(format.ty);
+        let local = match format {
+            BuiltinFormat::Builtin { ty, .. } => {
+                let input = Ty::builtin(ty);
+                self.layout
+                    .value(SlotBank::for_value(&input), source, &input)?
+            }
+            BuiltinFormat::StructuralDebug => {
+                let (local, slot) = self.layout.local(SlotBank::Ref, source)?;
+                let SlotType::Value(ty) = slot else {
+                    return Err(Rule::Word.invalid("structural Debug value"));
+                };
+                Rule::Word.require(
+                    BuiltinFormat::of(ty, true) == Some(format),
+                    "structural Debug application",
+                )?;
+                local
+            }
+        };
         Ok(Effect {
-            reads: [
-                Some(
-                    self.layout
-                        .value(SlotBank::for_value(&input), source, &input)?,
-                ),
-                None,
-                None,
-            ],
+            reads: [Some(local), None, None],
             write: Some(self.layout.value(SlotBank::Ref, dst, &output)?),
             ..Effect::default()
         })
@@ -123,7 +130,7 @@ impl Checker<'_, '_> {
     ) -> Result<Effect, VerifyError> {
         let string = Ty::builtin(BuiltinType::String);
         let (_, element) = self.layout.array(array)?;
-        require(
+        Rule::Word.require(
             element == &string,
             "StrConcatN requires exact array of String",
         )?;
@@ -141,7 +148,7 @@ impl Checker<'_, '_> {
     ) -> Result<Effect, VerifyError> {
         let string = Ty::builtin(BuiltinType::String);
         let (parts, element) = self.layout.array(parts)?;
-        require(
+        Rule::Word.require(
             element == &string,
             "string join requires exact array of String",
         )?;
@@ -165,7 +172,7 @@ impl Checker<'_, '_> {
     ) -> Result<Effect, VerifyError> {
         let (array, element) = self.layout.array(array)?;
         let (index, ty) = self.layout.local(SlotBank::Scalar, index)?;
-        require(
+        Rule::Word.require(
             matches!(ty, SlotType::Value(ty) if ty.is_integer()),
             "array index must be an integer value",
         )?;
@@ -190,9 +197,9 @@ impl Checker<'_, '_> {
 impl<'a> Layout<'a> {
     fn array(self, reg: u32) -> Result<(u32, &'a Ty), VerifyError> {
         let (local, slot) = self.local(SlotBank::Ref, reg)?;
-        let element = slot.array_element().ok_or(VerifyError::InvalidProduct(
-            "array operand requires exact array value",
-        ))?;
+        let element = slot
+            .array_element()
+            .ok_or(Rule::Word.invalid("array operand requires exact array value"))?;
         Ok((local, element))
     }
 }

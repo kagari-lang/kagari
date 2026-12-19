@@ -9,6 +9,7 @@ use crate::{
         GenericBounds, ModuleSignatures, applications, associated, constraints, interfaces,
         state::TypeCheckState,
         table::{ResolvedTypeTarget, TypeReferenceFacts},
+        trait_solver::BoundScope,
         ty::{TypeContext, resolve_type_in},
     },
     typed_imports::types::aliases::{CanonicalAlias, alias_references},
@@ -294,6 +295,11 @@ impl AliasValidation<'_> {
             return;
         }
         let span = self.lowered.module.type_ref_span(reference);
+        let Ok(Some(scope)) =
+            BoundScope::prepare(self.catalog, bounds, self.cancel, span, diagnostics)
+        else {
+            return;
+        };
         for argument in &args {
             interfaces::validate_type(
                 argument,
@@ -303,14 +309,14 @@ impl AliasValidation<'_> {
                 diagnostics,
                 self.cancel,
             );
-            applications::validate(
+            applications::validate_in_scope(
                 applications::ApplicationContext {
                     declarations: Some(self.declarations),
                     catalog: self.catalog,
                     receiver: None,
                 },
                 argument,
-                bounds,
+                &scope,
                 span,
                 diagnostics,
                 self.cancel,
@@ -326,7 +332,7 @@ impl AliasValidation<'_> {
                 },
                 &alias.bounds,
                 &substitution,
-                bounds,
+                &scope,
                 span,
                 diagnostics,
                 self.cancel,
@@ -542,16 +548,16 @@ impl AliasValidation<'_> {
             if references.into_iter().any(|reference| {
                 let owner = self.lowered.module.type_ref_span(reference);
                 owner.start <= span.start && span.end <= owner.end
-            }) {
-                for (subject, requirements) in associated::family_inputs(
-                    &self.lowered.module,
-                    member,
-                    self.declarations,
-                    self.table.signature_facts(),
-                )
-                .bounds
-                {
-                    bounds.entry(subject).or_default().extend(requirements);
+            }) && let Some(inputs) = associated::member_requirements(
+                member,
+                self.declarations,
+                self.table.signature_facts(),
+            ) {
+                for (subject, requirements) in &inputs.bounds {
+                    bounds
+                        .entry(subject.clone())
+                        .or_default()
+                        .extend(requirements.iter().cloned());
                 }
             }
         }

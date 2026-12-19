@@ -155,12 +155,7 @@ fn inspect_resolves_imported_static_and_unused_initializer_without_source() {
         .position(|module| module.identity == imported.contract.supplier)
         .unwrap();
     assert_ne!(root, supplier);
-    let entry = program.exports.entry.as_ref().unwrap();
-    let main = program
-        .functions
-        .iter()
-        .position(|body| body.identity.named_declaration() == Some(entry))
-        .unwrap();
+    let main = program.entry.unwrap().index();
     let inspect = |index| {
         let mut output = Vec::new();
         let mode = DisassemblyMode::Function(format!("@{index}"));

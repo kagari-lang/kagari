@@ -1,5 +1,6 @@
 trait Reader<T> {
     type Item;
+
     fn read(self, input: T) -> Self::Item;
 }
 
@@ -7,6 +8,7 @@ struct N {}
 
 impl Reader<i32> for N {
     type Item = i32;
+
     fn read(self, input: i32) -> Self::Item {
         input
     }
@@ -16,6 +18,48 @@ fn read<R: Reader<i32, Item = i32>>(r: R) -> i32 {
     r.read(42)
 }
 
+impl Reader<bool> for N {
+    type Item = bool;
+
+    fn read(self, input: bool) -> Self::Item {
+        input
+    }
+}
+
+struct Outer {}
+
+impl Reader<bool> for Outer {
+    type Item = N;
+
+    fn read(self, input: bool) -> N {
+        N {}
+    }
+}
+
+trait Family {
+    type Value;
+    type Layer: Reader<i32, Item = Self::Value>;
+    type Root: Reader<bool, Item = Self::Layer>;
+
+    fn root(self) -> Self::Root;
+}
+
+impl Family for Outer {
+    type Layer = N;
+    type Root = Outer;
+    type Value = i32;
+
+    fn root(self) -> Outer {
+        self
+    }
+}
+
+fn nested<F: Family<Root = Outer>>(family: F) -> i32 {
+    val inner: F::Layer = family.root().read(false);
+    val result: F::Value = read(inner);
+    result
+}
+
 fn main() -> i32 {
-    read(N {})
+    nested(Outer {})
 }

@@ -6,7 +6,8 @@ use crate::source::{
     program::{SourceProgramError, lower_program_with_demands},
 };
 use crate::tests::common::compilation;
-use kagari_exec::{declarations::TypeDefKind, exec_types::PublicItem, exports::TypeExport};
+use kagari_bytecode::program::contract::ExportTarget;
+use kagari_exec::{declarations::TypeDefKind, exports::TypeExport};
 
 use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
@@ -42,20 +43,26 @@ fn public_generic_layouts_keep_private_argument_contracts(
     let decoded = stripped(&program, &Default::default());
     let decoded = decoded.program();
     let owner = &decoded.modules[decoded.root.index()];
-    let exports = &decoded.exports.namespaces[&owner.identity];
+    let exports = &program.exports().namespaces[&owner.identity];
     assert!(matches!(exports.types["Cell"], TypeExport::Declaration(_)));
+    assert!(owner.exports.iter().any(|item| item.name == "Cell"
+        && matches!(&item.target,ExportTarget::Type{inputs,..} if inputs.len()==1)));
     for private in ["Hidden", "Nested", "Tag"] {
         assert!(!exports.types.contains_key(private));
-        assert!(decoded.modules.iter().all(|module| {
-            module
-                .contract
-                .public_items
+        assert!(
+            decoded
+                .modules
                 .iter()
-                .all(|item| item.name() != private)
-        }));
+                .all(|m| m.exports.iter().all(|item| item.name != private))
+        );
     }
-    let hidden = owner
-        .contract
+    let mir_owner = program
+        .modules()
+        .iter()
+        .find(|module| module.identity == owner.identity)
+        .unwrap();
+    let hidden = mir_owner
+        .abi
         .private_types
         .iter()
         .find(|record| record.definition.name == "Hidden")
@@ -63,8 +70,8 @@ fn public_generic_layouts_keep_private_argument_contracts(
     assert_eq!(hidden.definition.kind, TypeDefKind::Struct);
     assert_eq!(hidden.declaration.module(), &owner.identity);
     if bounded {
-        let nested = owner
-            .contract
+        let nested = mir_owner
+            .abi
             .private_types
             .iter()
             .find(|record| record.definition.name == "Nested")
@@ -81,12 +88,12 @@ fn public_generic_layouts_keep_private_argument_contracts(
             assert_eq!(bounds[0].constraints.len(), 1);
         }
     }
-    let mir_owner = program
-        .modules()
-        .iter()
-        .find(|module| module.identity == owner.identity)
-        .unwrap();
-    assert_eq!(owner.contract.private_types, mir_owner.abi.private_types);
+    assert!(
+        owner
+            .layouts
+            .iter()
+            .any(|item| item.declaration() == Some(&hidden.declaration))
+    );
 }
 
 #[test]
@@ -116,7 +123,7 @@ fn private_nested_argument_bounds_are_checked_before_export_lowering() {
 }
 
 #[test]
-fn unused_nonobject_exports_retain_enum_layouts_for_structural_bound_proofs() {
+fn exported_enum_arguments_have_closed_layouts() {
     let mut sources = SourceDatabase::default();
     let root = insert(
         &mut sources,
@@ -129,15 +136,20 @@ fn unused_nonobject_exports_retain_enum_layouts_for_structural_bound_proofs() {
     let decoded = stripped(&program, &Default::default());
     let decoded = decoded.program();
     let root = &decoded.modules[decoded.root.index()];
-    let TypeExport::Closed(wrapper) = &decoded.exports.namespaces[&root.identity].types["Exported"]
+    let ExportTarget::Type { ty: wrapper, .. } = &root
+        .exports
+        .iter()
+        .find(|e| e.name == "Exported")
+        .unwrap()
+        .target
     else {
-        panic!("export remains a non-object enum application")
+        panic!("expected enum application")
     };
     let TyKind::Enum(wrapper) = wrapper.kind() else {
         panic!("export remains a non-object enum application")
     };
     let TyKind::Enum(option) = wrapper.arguments[0].kind() else {
-        panic!("structural Eq proof requires the concrete Option payload layout")
+        panic!("expected a concrete Option payload layout")
     };
     assert_eq!(option.arguments, [Ty::builtin(BuiltinType::I32)]);
     for application in [wrapper, option] {
@@ -147,10 +159,12 @@ fn unused_nonobject_exports_retain_enum_layouts_for_structural_bound_proofs() {
             .iter()
             .find(|module| &module.identity == identity.module())
             .unwrap();
-        assert!(owner.enumerations.iter().any(|layout| {
-            layout.declaration == application.declaration
-                && layout.arguments == application.arguments
-        }));
+        assert!(
+            owner
+                .layouts
+                .iter()
+                .any(|layout| layout.ty() == Ty::enumeration(application.clone()))
+        );
     }
     assert!(
         decoded
@@ -162,7 +176,7 @@ fn unused_nonobject_exports_retain_enum_layouts_for_structural_bound_proofs() {
 }
 
 #[test]
-fn exported_view_keeps_the_unnamed_implementation_for_parent_projections() {
+fn exported_view_resolves_parents_before_emission() {
     let mut sources = SourceDatabase::default();
     let root = insert(
         &mut sources,
@@ -184,21 +198,34 @@ fn exported_view_keeps_the_unnamed_implementation_for_parent_projections() {
     let stripped = stripped(&mir, &Default::default());
     let program = stripped.program();
     let root = &program.modules[program.root.index()];
-    let TypeExport::Closed(view) = &program.exports.namespaces[&root.identity].types["View"] else {
-        panic!("expected a closed interface export")
+    let ExportTarget::Type { ty: view, .. } = &root
+        .exports
+        .iter()
+        .find(|e| e.name == "View")
+        .unwrap()
+        .target
+    else {
+        panic!("expected view")
     };
     let TyKind::Trait(view) = view.kind() else {
         panic!("expected the child interface")
     };
     assert_eq!(view.declaration.name(), Some("Rows"));
     assert_eq!(view.arguments, [Ty::builtin(BuiltinType::I32)]);
-    assert!(root.dependencies.iter().any(|owner| {
-        program.modules[owner.index()].contract.public_items.iter().any(|item| {
-            matches!(item, PublicItem::InterfaceTable(table)
-                if matches!(table.for_type.kind(), TyKind::Array(_))
-                && matches!(table.trait_type.kind(), TyKind::Trait(trait_) if trait_.declaration == Protocol::Iterable.definition()))
-        })
-    }));
+    let lookup = |ty| root.interfaces.iter().find(|i| &i.interface == ty).unwrap();
+    let [source] = lookup(view).parents.as_slice() else {
+        panic!("Rows extends Source")
+    };
+    let [iterable] = lookup(source).parents.as_slice() else {
+        panic!("Source extends Iterable")
+    };
+    assert_eq!(iterable.declaration, Protocol::Iterable.definition());
+    assert!(
+        iterable
+            .associated_types
+            .iter()
+            .any(|(id, item)| id.name() == Some("Item") && item == &Ty::builtin(BuiltinType::I32))
+    );
     assert!(
         program
             .functions

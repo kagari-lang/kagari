@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::sync::Arc;
 
 use kagari_bytecode::{
@@ -5,11 +6,8 @@ use kagari_bytecode::{
     word::{DecodedInstruction, encode},
 };
 use kagari_core_source::include_foundation;
-use kagari_exec::{
-    native_import::foundation::FoundationNative,
-    updates::{CallRequirement, CanonicalOperand, NativeWitness},
-};
-use kagari_types::{language::binding::bound_declaration, range::RangeKind};
+use kagari_exec::native_import::foundation::FoundationNative;
+use kagari_types::{language::binding::bound_declaration, range::RangeKind, ty::TyKind};
 
 use super::{
     Argument, CancellationToken, CheckedCompilation, CompactProgram, Fault, FunctionRef,
@@ -89,7 +87,7 @@ fn authored_range_bounds_roundtrip_and_execute_without_providers() {
             };
             let native = product.native_import(body, import).unwrap();
             let Some(FoundationNative::RangeBound(kind)) =
-                FoundationNative::for_id(&native.binding)
+                FoundationNative::for_id(&native.instance.declaration)
             else {
                 panic!("not a fixed Core RangeBound")
             };
@@ -98,40 +96,13 @@ fn authored_range_bounds_roundtrip_and_execute_without_providers() {
             let bound = product.enum_layout(body, layout).unwrap();
             assert_eq!(application.module(), bound_declaration().module());
             assert_eq!(bound.declaration, bound_declaration());
-            let evidence = product
-                .program()
-                .update_evidence
-                .bodies
-                .iter()
-                .find(|record| &record.requirement.origin == application)
-                .unwrap();
+            let TyKind::Enum(output) = native.signature.result.kind() else {
+                panic!("expected bound result")
+            };
+            assert_eq!(output.declaration, bound.declaration);
+            assert_eq!(output.arguments, bound.arguments);
             assert!(
-                evidence
-                    .requirement
-                    .calls
-                    .contains(&CallRequirement::Native(Box::new(NativeWitness::new(
-                        application.module(),
-                        native.clone()
-                    ))))
-            );
-            assert!(
-                evidence
-                    .requirement
-                    .calls
-                    .contains(&CallRequirement::Layout(native.signature.result.clone()))
-            );
-            let op = evidence
-                .actual_instructions
-                .iter()
-                .find(|op| op.opcode == Opcode::RangeBound as u32)
-                .unwrap();
-            assert_eq!(
-                op.operands[3..],
-                [
-                    CanonicalOperand::Application(native.instance.clone()),
-                    CanonicalOperand::Declaration(native.binding.clone()),
-                    CanonicalOperand::Type(native.signature.result.clone())
-                ]
+                matches!(native.signature.params[0].kind(),TyKind::Range(_,actual) if *actual==kind)
             );
         }
         kinds.sort_unstable();
@@ -283,14 +254,16 @@ fn range_verifier_rejects_wrong_shape_width_authority_and_layout() {
     foreign.modules[foreign.root.index()]
         .native_imports
         .push(native.clone());
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(foreign, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("reserved Foundation import ownership")
+        VerifyError::InvalidProduct {
+            reason: "RangeBound native contract",
+            ..
+        }
     );
 
     let mut reordered = program.program().clone();
-    // Keep every copy consistent so shared-layout agreement cannot mask the
-    // separate comparison with Core's authored variant order.
+    // Operand copies must agree with the unique closed layout.
     let bound = bound_declaration();
     for layout in reordered
         .modules
@@ -303,24 +276,11 @@ fn range_verifier_rejects_wrong_shape_width_authority_and_layout() {
     }
     assert!(matches!(
         VerifiedCompactProgram::new(reordered, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("enum layout ABI" | "foreign layout ABI")
+        VerifyError::InvalidProduct {
+            reason: "duplicate or inconsistent enum operand",
+            ..
+        }
     ));
-
-    let mut edited = program.program().clone();
-    let evidence = edited
-        .update_evidence
-        .bodies
-        .iter_mut()
-        .find(|r| r.requirement.origin == edited.functions[body.index()].identity)
-        .unwrap();
-    evidence
-        .requirement
-        .calls
-        .retain(|call| !matches!(call, CallRequirement::Layout(_)));
-    assert_eq!(
-        VerifiedCompactProgram::new(edited, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("compact update evidence")
-    );
 }
 
 fn rejects(
@@ -334,8 +294,8 @@ fn rejects(
     let mut edited: CompactProgram = program.program().clone();
     let words = encode(op.opcode, operands).unwrap();
     edited.functions[body.index()].words[op.start_pc..op.next_pc].copy_from_slice(words.as_words());
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(edited, cancel).unwrap_err(),
-        VerifyError::InvalidProduct(reason)
+        VerifyError::InvalidProduct { reason: actual, .. } if actual == reason
     );
 }

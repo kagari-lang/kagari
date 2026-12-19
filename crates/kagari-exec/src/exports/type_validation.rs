@@ -1,12 +1,12 @@
-//! Shared source-free authority and application proofs for public type exports.
+//! Check concrete public type exports against accessible definitions and layouts.
 
 use crate::{
-    call_contracts::interface::visit_dynamic_interface,
+    call_contracts::interface::dynamic_interface_valid,
     declarations::{
         TraitDef, TypeDeclaration, TypeDef, TypeDefKind, applications::ApplicationValidator,
     },
     decode_limits::MAX_NESTED_RECORDS,
-    exec_types::{PublicItem, proofs::ProofCatalog},
+    exec_types::{PublicItem, TraitContract},
     exports::{MAX_EXPORT_RECORDS, TypeExport},
     layout::{
         StructLayout,
@@ -19,7 +19,7 @@ use kagari_base::{
 };
 use kagari_types::ty::{
     GenericBound, GenericParam, NominalTy, Ty, TyKind,
-    substitution::{TypeSubstitution, TypeTransformError},
+    substitution::TypeTransformError,
     validation::{bounds_valid, concrete_type_valid, parameters},
 };
 use std::{
@@ -28,7 +28,7 @@ use std::{
 };
 
 // One admission budget covers indexing, alias queries and all uncached walks.
-// Individual type transforms and linked proof searches retain their own bounds.
+// Individual type transforms retain their own bounds.
 const MAX_EXPORT_PROOF_WORK: usize = MAX_EXPORT_RECORDS * 64;
 
 /// Borrowed facts from an independently checked executable module.
@@ -37,17 +37,19 @@ pub struct TypeExportModule<'a> {
     pub identity: &'a ModuleIdentity,
     pub public_items: &'a [PublicItem],
     /// Admitted private nominal contracts grant dependency proofs, never export authority.
+    pub trait_contracts: &'a [TraitContract],
     pub private_types: &'a [TypeDeclaration],
     pub structures: &'a [StructLayout],
 }
 
-/// Export proofs share the executable graph's already admitted linked catalog.
+/// Export lookup uses the same visibility and type identities as the linked graph.
 /// No function-local generic assumptions or source declarations grant authority.
 /// Indexes and successful-proof caches belong only to this immutable verification
 /// graph. Repeated aliases reuse evidence; changing any input requires a new validator.
 pub struct TypeExportValidator<'a> {
     public_nominals: HashMap<DefinitionId, &'a TypeDef>,
     dependency_nominals: HashMap<DefinitionId, &'a TypeDef>,
+    traits: HashMap<DefinitionId, &'a TraitDef>,
     public_traits: HashMap<DefinitionId, &'a TraitDef>,
     layouts: HashMap<DefinitionId, Vec<&'a StructLayout>>,
     exact_layouts: HashSet<(DefinitionId, &'a [Ty])>,
@@ -57,7 +59,6 @@ pub struct TypeExportValidator<'a> {
     public_types_checked: RefCell<HashSet<Ty>>,
     dependency_types_checked: RefCell<HashSet<Ty>>,
     work: Cell<usize>,
-    catalog: &'a ProofCatalog<'a>,
     cancel: &'a CancellationToken,
 }
 
@@ -66,7 +67,6 @@ impl<'a> TypeExportValidator<'a> {
     /// work bound. Errors never produce a partially initialized proof owner.
     pub fn new(
         modules: impl IntoIterator<Item = TypeExportModule<'a>>,
-        catalog: &'a ProofCatalog<'a>,
         cancel: &'a CancellationToken,
     ) -> Result<Self, TypeTransformError> {
         let mut validator = Self {
@@ -81,7 +81,7 @@ impl<'a> TypeExportValidator<'a> {
             public_types_checked: RefCell::default(),
             dependency_types_checked: RefCell::default(),
             work: Cell::new(MAX_EXPORT_PROOF_WORK),
-            catalog,
+            traits: HashMap::new(),
             cancel,
         };
         for module in modules {
@@ -109,10 +109,20 @@ impl<'a> TypeExportValidator<'a> {
                         validator.public_nominals.insert(id, record);
                     }
                     PublicItem::Trait(record) => {
+                        validator.traits.insert(id.clone(), record);
                         validator.public_traits.insert(id, record);
                     }
                     _ => unreachable!(),
                 }
+            }
+            for contract in module.trait_contracts {
+                validator.spend(1)?;
+                require(
+                    validator
+                        .traits
+                        .insert(contract.declaration.clone(), &contract.abi)
+                        .is_none(),
+                )?;
             }
             for declaration in module.private_types {
                 validator.spend(1)?;
@@ -234,8 +244,7 @@ impl<'a> TypeExportValidator<'a> {
         require(concrete_type_valid(ty, self.cancel) && ty.is_concrete())?;
         let applications = ApplicationValidator::new(
             self.cancel,
-            Some(self.catalog),
-            |id| self.catalog.trait_contract(id),
+            |id| self.traits.get(id).copied(),
             |id| {
                 self.dependency_nominals
                     .get(id)
@@ -260,7 +269,6 @@ impl<'a> TypeExportValidator<'a> {
                         &record.generic_params,
                         &record.bounds,
                     )?;
-                    self.obligations(ty, applied, &record.bounds)?;
                     if public && matches!((ty).kind(), TyKind::Struct(_)) {
                         self.layout_candidates(
                             applied.declaration.clone(),
@@ -276,26 +284,26 @@ impl<'a> TypeExportValidator<'a> {
                     if public {
                         require(self.public_traits.contains_key(&applied.declaration))?;
                     }
-                    // Private parents supply proofs, never public names. Charge
-                    // the same normalized applications that are actually proved.
-                    require(visit_dynamic_interface(
+                    let contract = self
+                        .traits
+                        .get(&applied.declaration)
+                        .ok_or(TypeTransformError::InvalidContract)?;
+                    self.spend(1 + contract.associated_types.len())?;
+                    self.binders(
+                        applied.declaration.clone(),
+                        &contract.generic_params,
+                        &contract.bounds,
+                    )?;
+                    require(dynamic_interface_valid(
                         &[],
                         applied,
-                        &|id| self.catalog.trait_contract(id),
-                        Some(self.catalog),
+                        &|id| self.traits.get(id).copied(),
                         self.cancel,
-                        |view, contract, bounds| {
-                            self.spend(1 + contract.associated_types.len())?;
-                            self.binders(
-                                view.declaration.clone(),
-                                &contract.generic_params,
-                                &contract.bounds,
-                            )?;
-                            self.charge_bounds(bounds)
-                        },
                     )?)?;
                 }
-                TyKind::Host(id) => {
+                TyKind::Host(host) => {
+                    require(host.arguments.is_empty() && host.associated_types.is_empty())?;
+                    let id = &host.declaration;
                     if public {
                         require(self.public_nominals.contains_key(id))?;
                     }
@@ -316,49 +324,6 @@ impl<'a> TypeExportValidator<'a> {
             children(ty, &mut pending);
         }
         checked.borrow_mut().insert(ty.clone());
-        Ok(())
-    }
-
-    fn obligations(
-        &self,
-        ty: &Ty,
-        applied: &NominalTy,
-        bounds: &[GenericBound],
-    ) -> Result<(), TypeTransformError> {
-        if bounds.is_empty() {
-            return self.spend(1);
-        }
-        let mut substitution =
-            TypeSubstitution::for_owner(&applied.declaration, &applied.arguments);
-        substitution.bind_receiver(&applied.declaration, ty);
-        let bounds = substitution.apply_bounds(bounds, self.cancel)?;
-        self.charge_bounds(&bounds)?;
-        for bound in bounds {
-            require(self.catalog.constraints_hold(
-                &bound.ty,
-                &bound.constraints,
-                &[],
-                self.cancel,
-            )?)?;
-        }
-        Ok(())
-    }
-
-    fn charge_bounds(&self, bounds: &[GenericBound]) -> Result<(), TypeTransformError> {
-        self.spend(1 + bounds.len())?;
-        for bound in bounds {
-            self.charge_type(&bound.ty)?;
-            for constraint in &bound.constraints {
-                self.spend(1)?;
-                for argument in constraint
-                    .arguments
-                    .iter()
-                    .chain(constraint.associated_types.values())
-                {
-                    self.charge_type(argument)?;
-                }
-            }
-        }
         Ok(())
     }
 
@@ -391,7 +356,7 @@ impl<'a> TypeExportValidator<'a> {
             require(struct_matches(
                 layout,
                 record,
-                FieldProof::Linked(self.catalog),
+                FieldProof::Local,
                 self.cancel,
             )?)?;
             if layout.arguments.iter().all(Ty::is_concrete) {

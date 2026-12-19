@@ -6,15 +6,14 @@ mod watchdog;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::CompactProgram,
+    program::{
+        CompactProgram,
+        contract::{Export, ExportTarget},
+    },
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands},
 };
-use kagari_exec::{
-    abi::representation::SlotType,
-    exec_types::{PublicItem, named::NamedContract},
-    exports::ExportNamespace,
-};
+use kagari_exec::{abi::representation::SlotType, ids::FunctionRef};
 use kagari_source::source::SourceFile;
 use kagari_types::{
     arithmetic::OverflowPolicy, scalar::BuiltinType, ty::Ty, visibility::Visibility,
@@ -319,26 +318,13 @@ fn aliased_entry(value: i32, retarget: bool) -> CompactProgram {
     emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
     let module = &mut draft.modules[0];
     for index in [helper, alternate] {
-        let record = &mut module.contract.named_declarations[index];
-        record.visibility = Visibility::Public;
-        let NamedContract::Function(declaration) = &record.contract else {
-            unreachable!();
-        };
-        module
-            .contract
-            .public_items
-            .push(PublicItem::Function(declaration.clone()));
+        draft.functions[index].access = Visibility::Public;
     }
     let target = if retarget { alternate } else { helper };
-    let mut namespace = ExportNamespace::default();
-    namespace.functions.insert(
-        "status".into(),
-        draft.functions[target].identity.declaration.clone(),
-    );
-    draft
-        .exports
-        .namespaces
-        .insert(module.identity.clone(), namespace);
+    module.exports.push(Export {
+        name: "status".into(),
+        target: ExportTarget::Function(FunctionRef::new(target)),
+    });
     draft
 }
 

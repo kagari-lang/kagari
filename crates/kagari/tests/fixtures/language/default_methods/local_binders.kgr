@@ -2,8 +2,18 @@ trait Identity {
     fn identity<T>(self, value: T) -> T {
         value
     }
+
     fn same(self) -> Self {
         self
+    }
+
+    fn pair<X, Y>(self, x: X, y: Y, once: bool) ->(X, Y) {
+        if once {
+            val p = self.pair::<Y, X>(y, x, false);
+            (p[1], p[0])
+        } else {
+            (x, y)
+        }
     }
 }
 
@@ -13,11 +23,38 @@ struct Number {
 
 impl Identity for Number {}
 
+trait Tag {
+    type Item;
+}
+
+impl Tag for Number {
+    type Item = i32;
+}
+
+trait Need<T> {}
+
+impl Need<i32> for bool {}
+
+trait Invoke<X: Tag> {
+    fn run<T: Need<X::Item>>(self, input: T) -> i32;
+}
+
+impl Invoke<Number> for Number {
+    fn run<T: Need<i32>>(self, input: T) -> i32 {
+        self.value
+    }
+}
+
 fn generic<T: Identity>(x: T) -> i32 {
     x.identity(42)
 }
 
 fn main() -> i32 {
     val n = Number { value: 42 }.same();
-    generic(n)
+    val p = n.pair(generic(n), true, true);
+    if p[1] && n.run(p[1]) == p[0] {
+        p[0]
+    } else {
+        0
+    }
 }

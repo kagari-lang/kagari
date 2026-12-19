@@ -1,15 +1,20 @@
 //! Projection equality during exact search uses only caller evidence or applicable impls.
 
-use super::{ImplementationSearchError, ImplementationSignature, SearchBudget};
+use super::{
+    ImplementationSearchError, ImplementationSignature, SearchBudget,
+    search::{ProjectionFailure, RootSearch},
+};
 use crate::{
     aggregates::CatalogView,
-    language::semantics as traits,
     typeck::{associated, table::match_implementation},
     types::{TyExt, TypeSubstitution},
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_hir::collections::HashSet;
-use kagari_types::ty::{NominalTy, Ty, TyKind};
+use kagari_types::{
+    language::operation::operator_output,
+    ty::{NominalTy, Ty, TyKind},
+};
 use std::cell::Cell;
 
 impl ImplementationSignature {
@@ -43,7 +48,7 @@ impl CatalogView<'_> {
         member: &DefinitionId,
     ) -> Option<Ty> {
         if Some(member) == self.associated_member(&interface.declaration, "Output") {
-            return traits::intrinsic_output(interface, receiver);
+            return operator_output(interface, receiver);
         }
         None
     }
@@ -178,6 +183,15 @@ impl CatalogView<'_> {
         else {
             return Ok(None);
         };
+        // An unbound input cannot justify picking a particular implementation.
+        // The next inference round revisits the same projection after substitution.
+        if receiver.is_unresolved()
+            || interface.is_unresolved()
+            || arguments.iter().any(Ty::is_unresolved)
+        {
+            budget.exclude_replay();
+            return Ok(None);
+        }
         if arguments.is_empty() {
             let mut known = interface.associated_types.get(member).cloned();
             if known.is_none()
@@ -190,6 +204,7 @@ impl CatalogView<'_> {
                     budget.observe_application(bound);
                     if known.as_ref().is_some_and(|previous| previous != value) {
                         budget.exclude_replay();
+                        budget.projection_failure = Some(ProjectionFailure::Conflict);
                         return Ok(Some(Ty::error()));
                     }
                     known = Some(value.clone());
@@ -213,6 +228,7 @@ impl CatalogView<'_> {
                     budget.observe_type(output);
                     if outputs.any(|other| other != output) {
                         budget.exclude_replay();
+                        budget.projection_failure = Some(ProjectionFailure::Conflict);
                         return Ok(Some(Ty::error()));
                     }
                     return Ok((output != ty).then(|| output.clone()));
@@ -228,9 +244,28 @@ impl CatalogView<'_> {
                 Ok(implementation.project(member, arguments, substitution))
             }
 
+            // A symbolic member has one identity for its declaring inputs.
+            // Remove a qualifier from the comparison key only after the
+            // caller's independent evidence entails every written equality.
+            [] if !interface.associated_types.is_empty()
+                && (budget.assumes(interface, receiver)
+                    || RootSearch::receiver_bound_holds(self, receiver, interface, budget)?) =>
+            {
+                Ok(Some(Ty::new(TyKind::Projection {
+                    receiver: receiver.clone(),
+                    interface: Box::new(NominalTy {
+                        declaration: interface.declaration.clone(),
+                        arguments: interface.arguments.clone(),
+                        associated_types: Default::default(),
+                    }),
+                    member: member.clone(),
+                    arguments: arguments.clone(),
+                })))
+            }
             [] => Ok(None),
             _ => {
                 budget.exclude_replay();
+                budget.projection_failure = Some(ProjectionFailure::Ambiguous);
                 Ok(Some(Ty::error()))
             }
         }

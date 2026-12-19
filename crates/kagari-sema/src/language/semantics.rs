@@ -2,7 +2,6 @@
 
 use crate::{
     aggregates::{CatalogView, implementations::ImplementationSearchLimits},
-    builtin::surface,
     typeck::GenericBounds,
     types::TyExt,
 };
@@ -10,7 +9,11 @@ use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_hir::collections::HashSet;
 use kagari_types::{
     conversion as scalar_numeric,
-    language::{Protocol, binding, role::LangRole},
+    language::{
+        Protocol, binding,
+        operation::{callable_arguments, operator_output},
+        role::LangRole,
+    },
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
@@ -46,7 +49,7 @@ impl ProtocolSemantics for Protocol {
         if self == Self::Index {
             view.arguments.push(Ty::builtin(BuiltinType::I32));
         }
-        if let Some(output) = intrinsic_output(&view, receiver) {
+        if let Some(output) = operator_output(&view, receiver) {
             view.associated_types.insert(
                 catalog
                     .associated_member(&view.declaration, "Output")?
@@ -55,15 +58,6 @@ impl ProtocolSemantics for Protocol {
             );
         }
         Some(view)
-    }
-}
-
-/// A zero-argument call uses unit; all other calls pass a positional tuple.
-pub fn callable_arguments(params: &[Ty]) -> Ty {
-    if params.is_empty() {
-        Ty::builtin(BuiltinType::Unit)
-    } else {
-        Ty::tuple(params.to_vec())
     }
 }
 
@@ -93,68 +87,6 @@ pub fn callable_signature(interface: &NominalTy) -> Option<Ty> {
         params,
         result: Box::new(result),
     }))
-}
-
-/// Builtin associated outputs are computed from the applied protocol, not its spelling.
-pub fn intrinsic_output(interface: &NominalTy, receiver: &Ty) -> Option<Ty> {
-    let kind = Protocol::from_definition(&interface.declaration)?;
-    if kind == Protocol::Fn
-        && let TyKind::Function { params, result } = receiver.kind()
-    {
-        return (interface.arguments == [callable_arguments(params)]).then(|| (**result).clone());
-    }
-    if kind == Protocol::Index
-        && let TyKind::Array(element) = receiver.kind()
-        && interface.single_argument().is_some_and(Ty::is_integer)
-    {
-        return Some((**element).clone());
-    }
-    if interface.arguments.is_empty()
-        && (kind == Protocol::Not && *receiver == Ty::builtin(BuiltinType::Bool)
-            || kind == Protocol::Neg
-                && matches!(
-                    (receiver).kind(),
-                    TyKind::Builtin(
-                        BuiltinType::I8
-                            | BuiltinType::I16
-                            | BuiltinType::I32
-                            | BuiltinType::I64
-                            | BuiltinType::F32
-                            | BuiltinType::F64
-                    )
-                ))
-    {
-        return Some(receiver.clone());
-    }
-    if matches!(
-        kind,
-        Protocol::BitAnd | Protocol::BitOr | Protocol::BitXor | Protocol::Shl | Protocol::Shr
-    ) {
-        let Some(TyKind::Builtin(rhs)) = interface.single_argument().map(Ty::kind) else {
-            return None;
-        };
-        let TyKind::Builtin(lhs) = receiver.kind() else {
-            return None;
-        };
-        return (lhs.integer_layout().is_some()
-            && rhs.integer_layout().is_some()
-            && (matches!(kind, Protocol::Shl | Protocol::Shr) || lhs == rhs))
-            .then(|| receiver.clone());
-    }
-    if kind == Protocol::Not
-        && interface.arguments.is_empty()
-        && matches!((receiver).kind(), TyKind::Builtin(ty) if ty.integer_layout().is_some())
-    {
-        return Some(receiver.clone());
-    }
-    if kind.binary_operator()
-        && interface.arguments.as_slice() == [receiver.clone()]
-        && surface::supports_arithmetic(receiver, receiver)
-    {
-        Some(receiver.clone())
-    } else {
-        None
-    }
 }
 
 /// Checks whether a protocol application is supported by intrinsic receiver semantics and available assumptions.
@@ -202,7 +134,7 @@ pub(crate) fn select_intrinsic_application(
     let kind = kind?;
     let mut applied = requested.clone();
     if kind.operator() {
-        let output = intrinsic_output(requested, receiver)?;
+        let output = operator_output(requested, receiver)?;
         let member = catalog.associated_member(&requested.declaration, "Output")?;
         if requested
             .associated_types
@@ -277,7 +209,7 @@ fn applied_shape(
             || matches!((receiver.kind(), interface.single_argument().map(Ty::kind)), (TyKind::Builtin(target), Some(TyKind::Builtin(source))) if interface.associated_types.is_empty() && scalar_numeric::lossless_from(*source, *target));
     }
     if kind.operator() {
-        let Some(output) = intrinsic_output(interface, receiver) else {
+        let Some(output) = operator_output(interface, receiver) else {
             return false;
         };
         interface.associated_types.iter().all(|(member, ty)| {
@@ -388,7 +320,7 @@ fn intrinsic_shape_holds(
     if protocol.operator() {
         return catalog
             .and_then(|catalog| protocol.intrinsic_view(catalog, ty))
-            .is_some_and(|interface| intrinsic_output(&interface, ty).is_some());
+            .is_some_and(|interface| operator_output(&interface, ty).is_some());
     }
     if matches!(protocol, Protocol::PartialOrd | Protocol::Ord) {
         return bounds.get(ty).is_some_and(|constraints| {

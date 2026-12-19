@@ -3,36 +3,20 @@
 
 use std::{collections::HashMap, slice};
 
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferenceError},
-};
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
+    evidence::code,
     verify::VerifiedCompactProgram,
     word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot},
 };
 use kagari_exec::{
-    declarations::TraitDef,
-    exec_types::{
-        ConcreteFunctionIdentity,
-        named::{
-            NamedContract, NamedDeclaration,
-            correspondence::{
-                DeclarationCorrespondence,
-                normalization::{DefinitionNormalization, NormalizeDefinitions},
-            },
-        },
-        trait_contract,
-    },
+    exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout},
-    updates::{BodyClassification, BodyRecord},
+    updates::limits::Budget,
 };
 use kagari_types::{
-    language::{
-        Protocol,
-        binding::{bound_declaration, option},
-    },
+    language::binding::{bound_declaration, option},
     ty::TyKind,
 };
 
@@ -47,7 +31,7 @@ pub(in crate::code) fn admit(
     let Some(official) = official else {
         return Ok(HashMap::new());
     };
-    // Missing correspondence or a projection limit disables this optimization.
+    // Missing exact code or an exhausted comparison budget disables this optimization.
     // Cancellation alone must abort publication.
     let result = compare(product, official, cancel);
     poll(cancel)?;
@@ -74,25 +58,24 @@ fn compare(
     if !candidate_found {
         return None;
     }
-    for role in [Protocol::Iterable, Protocol::Iterator] {
-        if contract(product, role, cancel)? != contract(official, role, cancel)? {
-            return None;
-        }
-    }
-    let mut correspondence = DeclarationCorrespondence::new();
-    let reference = Index::new(official, &mut correspondence, cancel)?;
-    let candidate = Index::new(product, &mut correspondence, cancel)?;
+    let reference = Index {
+        product: official,
+        cancel,
+    };
+    let candidate = Index { product, cancel };
+    let mut budget = Budget::new(Default::default(), cancel).ok()?;
     let methods = candidate.methods()?;
     let mut admitted = HashMap::new();
     for (identity, (official_open, official_pull)) in reference.roots()? {
         cancel.check().ok()?;
         let next = &official.function(official_pull)?.identity;
         if let Some(&open) = methods.get(&identity)
-            && let Some(&pull) = methods.get(&reference.normalize(next)?)
+            && let Some(&pull) = methods.get(next)
             && same_chain(
                 &reference,
                 &candidate,
                 [(official_open, open), (official_pull, pull)],
+                &mut budget,
             )
             .is_some()
         {
@@ -102,111 +85,18 @@ fn compare(
     Some(admitted)
 }
 
-fn contract<'a>(
-    product: &'a VerifiedCompactProgram,
-    role: Protocol,
-    cancel: &CancellationToken,
-) -> Option<&'a TraitDef> {
-    let id = role.definition();
-    for module in &product.program().modules {
-        cancel.check().ok()?;
-        if &module.identity == id.module() {
-            return trait_contract(
-                &module.identity,
-                &module.contract.public_items,
-                &module.contract.trait_contracts,
-                &id,
-            );
-        }
-    }
-    None
-}
-
-// Only Core ops supplies executable bodies in this protocol. A call into
-// another module would need its own fixed-provider and declaration evidence.
 struct Index<'a> {
     product: &'a VerifiedCompactProgram,
-    declarations: HashMap<&'a DefinitionId, NamedDeclaration>,
-    bodies: HashMap<&'a ConcreteFunctionIdentity, &'a BodyRecord>,
     cancel: &'a CancellationToken,
 }
 
-impl<'a> Index<'a> {
-    fn new(
-        product: &'a VerifiedCompactProgram,
-        correspondence: &mut DeclarationCorrespondence,
-        cancel: &'a CancellationToken,
-    ) -> Option<Self> {
-        let bound = bound_declaration();
-        let mut declarations = HashMap::new();
-        for module in &product.program().modules {
-            cancel.check().ok()?;
-            if &module.identity != bound.module() {
-                continue;
-            }
-            let records = &module.contract.named_declarations;
-            let headers = records
-                .iter()
-                .filter(|record| matches!(record.contract, NamedContract::Implementation(_)))
-                .cloned();
-            let normalized = correspondence.import(records, headers, cancel).ok()?;
-            for (raw, mapped) in records.iter().zip(normalized) {
-                cancel.check().ok()?;
-                declarations.insert(&raw.declaration, mapped);
-            }
-        }
-        // Evidence order is independent of executable slots.
-        let mut bodies = HashMap::new();
-        for body in &product.program().update_evidence.bodies {
-            cancel.check().ok()?;
-            if body.requirement.origin.module() == bound.module() {
-                bodies.insert(&body.requirement.origin, body);
-            }
-        }
-        Some(Self {
-            product,
-            declarations,
-            bodies,
-            cancel,
-        })
-    }
-
-    fn normalize<T: NormalizeDefinitions>(&self, value: &T) -> Option<T> {
-        value
-            .normalize_definitions(&mut DefinitionNormalization::new(
-                &mut |id| {
-                    if let Some(record) = self.declarations.get(id) {
-                        return Ok(record.declaration.clone());
-                    }
-                    if id
-                        .segments()
-                        .iter()
-                        .any(|part| part.kind == DefinitionKind::Impl)
-                    {
-                        return Err(DefinitionReferenceError::InvalidContract);
-                    }
-                    Ok(id.clone())
-                },
-                self.cancel,
-            ))
-            .ok()
-    }
-
+impl Index<'_> {
     // The bundled client calls iter and then next on its actual result.
     // Both roots are direct, and the two range kinds can share a pull.
     fn roots(&self) -> Option<HashMap<ConcreteFunctionIdentity, (FunctionRef, FunctionRef)>> {
-        let program = self.product.program();
-        let entry = program.exports.entry.as_ref()?;
-        let mut main = None;
-        for (index, body) in program.functions.iter().enumerate() {
-            self.cancel.check().ok()?;
-            if &body.identity.declaration == entry {
-                main = Some(FunctionRef::new(index));
-                break;
-            }
-        }
+        let main = self.product.program().entry?;
         let mut roots = HashMap::new();
-        let mut code = self.product.instructions(main?)?.iter();
+        let mut code = self.product.instructions(main)?.iter();
         while let Some(op) = code.next() {
             self.cancel.check().ok()?;
             if op.opcode != Opcode::CallDirect {
@@ -247,7 +137,7 @@ impl<'a> Index<'a> {
                 || next.signature.params.as_slice() != slice::from_ref(&source.signature.result)
                 || next.signature.result != option((**item).clone())
                 || roots
-                    .insert(self.normalize(&source.identity)?, (open, pull))
+                    .insert(source.identity.clone(), (open, pull))
                     .is_some()
             {
                 return None;
@@ -263,27 +153,15 @@ impl<'a> Index<'a> {
         let mut methods = HashMap::new();
         for (index, body) in self.product.program().functions.iter().enumerate() {
             self.cancel.check().ok()?;
-            // Only corresponding authored roots can qualify. An inherited
-            // default placed in Core may have no local named declaration.
             if body.identity.module() == owner.module()
-                && let Some(identity) = self.normalize(&body.identity)
-                && methods.insert(identity, FunctionRef::new(index)).is_some()
+                && methods
+                    .insert(body.identity.clone(), FunctionRef::new(index))
+                    .is_some()
             {
                 return None;
             }
         }
         Some(methods)
-    }
-
-    fn body(&self, id: FunctionRef) -> Option<(&BodyRecord, Option<&NamedDeclaration>)> {
-        let identity = &self.product.function(id)?.identity;
-        let body = *self.bodies.get(identity)?;
-        let author = match &body.classification {
-            BodyClassification::Named(author) => Some(self.declarations.get(author)?),
-            BodyClassification::IntrinsicAdapter(_) => None,
-            _ => return None,
-        };
-        Some((body, author))
     }
 
     fn dependency(&self, id: FunctionRef, op: &DecodedInstruction) -> Option<Dependency<'_>> {
@@ -364,6 +242,7 @@ fn same_chain(
     reference: &Index<'_>,
     candidate: &Index<'_>,
     roots: [(FunctionRef, FunctionRef); 2],
+    budget: &mut Budget<'_>,
 ) -> Option<()> {
     let mut pending = roots.to_vec();
     let mut seen = HashMap::new();
@@ -377,18 +256,9 @@ fn same_chain(
             }
             continue;
         }
-        let (a, author) = reference.body(left)?;
-        let (b, other) = candidate.body(right)?;
-        if author != other
-            || a.signature != b.signature
-            || a.captures != b.captures
-            || a.actual_format != b.actual_format
-            || a.actual_instructions.len() != b.actual_instructions.len()
-            || reference.normalize(&a.requirement.origin)?
-                != candidate.normalize(&b.requirement.origin)?
-            || reference.normalize(&a.classification)? != candidate.normalize(&b.classification)?
-            || reference.normalize(&a.actual_instructions)?
-                != candidate.normalize(&b.actual_instructions)?
+        if reference.product.function(left)?.identity != candidate.product.function(right)?.identity
+            || code::body(reference.product, left, budget).ok()?
+                != code::body(candidate.product, right, budget).ok()?
         {
             return None;
         }

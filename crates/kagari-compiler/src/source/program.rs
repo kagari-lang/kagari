@@ -9,14 +9,8 @@ use crate::source::{
     },
 };
 use kagari_base::identity::ModuleIdentity;
-use kagari_exec::{
-    exec_types::named::NamedDeclaration,
-    updates::{
-        DemandEnvelope,
-        limits::{Budget, UpdateError},
-    },
-};
-
+use kagari_bytecode::evidence::Demands;
+use kagari_exec::updates::limits::{Budget, UpdateError};
 use kagari_mir::program::{ProgramError, VerifiedMirProgram};
 
 #[cfg(test)]
@@ -25,15 +19,16 @@ use std::time::Instant;
 mod boxing_evidence;
 mod candidate;
 mod demand_planning;
+mod dependencies;
 mod discovery;
 mod executable;
 mod exports;
 mod interface_requests;
 mod scheduler;
-mod trait_requirements;
 mod update_records;
 mod update_requests;
 mod update_source;
+mod views;
 
 #[derive(Debug)]
 pub enum SourceProgramError {
@@ -60,7 +55,7 @@ impl From<ProgramError> for SourceProgramError {
 pub fn lower_program_with_demands(
     program: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
-    retained: Option<(&DemandEnvelope, &[NamedDeclaration])>,
+    retained: Option<&Demands>,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
     lower_program_observed(program, options, retained, None)
 }
@@ -70,7 +65,7 @@ pub fn lower_program_with_demands(
 pub fn lower_program_observed(
     program: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
-    retained: Option<(&DemandEnvelope, &[NamedDeclaration])>,
+    retained: Option<&Demands>,
     before_optimization: Option<&dyn Fn()>,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
     let root = program.root().clone();
@@ -80,14 +75,10 @@ pub fn lower_program_observed(
             error,
         }
     })?;
+    let published = retained;
     let retained = retained
-        .map(|(metadata, headers)| {
-            update_requests::import_retained(
-                metadata,
-                headers,
-                &source_inputs.declarations,
-                &options.cancel,
-            )
+        .map(|metadata| {
+            update_requests::import_retained(metadata, &source_inputs.declarations, &options.cancel)
         })
         .transpose()
         .map_err(|error| SourceProgramError::Lowering {
@@ -107,6 +98,11 @@ pub fn lower_program_observed(
         }
     })?;
     let mut requests = RequestQueue::new(program);
+    if let Some(published) = published {
+        requests
+            .publication(published, &options.cancel)
+            .map_err(|error| scheduler::lowering_error(&root, error, options))?;
+    }
     for ty in layout_requests {
         options
             .cancel
@@ -123,6 +119,7 @@ pub fn lower_program_observed(
         compilation: program,
         retained: &retained,
         exports: &exports,
+        published,
     };
     let requirements = Requirements::new(&inputs)
         .map_err(|error| scheduler::lowering_error(&root, error.into(), options))?;
@@ -135,7 +132,7 @@ pub fn lower_program_observed(
     })?;
     #[cfg(test)]
     let collection_start = Instant::now();
-    scheduler.close_demands(&retained, &mut update_budget)?;
+    scheduler.close_demands(published, &retained, &mut update_budget)?;
     #[cfg(test)]
     crate::source::work_metrics::collection_work(collection_start.elapsed());
     #[cfg(test)]

@@ -1,5 +1,7 @@
 //! Callback-free projection of one installed provider's executable contracts.
 
+pub mod bundled;
+
 use crate::{
     declarations::{
         NativeDeclaration, TypeDeclaration, TypeDefKind,

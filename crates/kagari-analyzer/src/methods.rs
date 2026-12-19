@@ -4,7 +4,7 @@ use kagari_sema::{
     aggregates::implementations::ImplementationSearchLimits,
     declarations::DeclarationId,
     typeck::{GenericBounds, members},
-    types::{TyExt, TypeSubstitution},
+    types::TypeSubstitution,
 };
 use kagari_types::ty::Ty;
 
@@ -56,6 +56,10 @@ impl FileQueries<'_> {
         let Ok(catalog) = facts.aggregates.scope(&cancel) else {
             return Vec::new();
         };
+        let Ok(expanded) = catalog.expanded_bounds(assumptions, &cancel) else {
+            return Vec::new();
+        };
+        let assumptions = &expanded;
         let query = members::MemberQuery {
             aggregates: &catalog,
             receiver: &receiver,
@@ -66,35 +70,36 @@ impl FileQueries<'_> {
         let mut inherent_names = HashSet::new();
         for method in catalog.inherent_methods() {
             let function = &method.function;
-            let Some(mut substitution) = members::inherent_method_substitution(
-                &catalog,
-                method,
-                &receiver,
-                facts.lowered.source.module_identity(),
-                &cancel,
-            ) else {
-                continue;
+            let mut substitution = match query
+                .inherent_method_substitution(method, facts.lowered.source.module_identity())
+            {
+                Ok(Some(substitution)) => substitution,
+                Ok(None) => continue,
+                Err(_) => return Vec::new(),
             };
-            let parameter = function.params.first().expect("eligible receiver");
             inherent_names.insert(function.name.clone());
             for parameter in &function.generic_params {
                 substitution
                     .entry(parameter.identity())
                     .or_insert(Ty::unknown());
             }
-            let expected = catalog.normalize_type(&parameter.ty.substitute(&substitution));
-            if expected.conflicts_with(&receiver)
-                || !query.bounds_allow(&function.bounds, &substitution, None, true)
-            {
-                continue;
+            match query.bounds_allow(&function.bounds, &substitution, None, true) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(_) => return Vec::new(),
             }
             candidates.push(CompletionCandidate {
                 declaration: method.site.id.clone(),
                 name: function.name.clone(),
             });
         }
-        let scope = query.method_trait_scope(&facts.names.imports);
-        for interface in members::interfaces(&catalog, &receiver, assumptions, &cancel) {
+        let Ok(scope) = query.method_trait_scope(&facts.names.imports) else {
+            return Vec::new();
+        };
+        let Ok(interfaces) = members::interfaces(&catalog, &receiver, assumptions, &cancel) else {
+            return Vec::new();
+        };
+        for interface in interfaces {
             if !scope.allows(&interface.declaration) {
                 continue;
             }
@@ -133,8 +138,10 @@ impl FileQueries<'_> {
                         .entry(parameter.identity())
                         .or_insert(Ty::unknown());
                 }
-                if !query.bounds_allow(&method.bounds, &substitution, Some(&interface), true) {
-                    continue;
+                match query.bounds_allow(&method.bounds, &substitution, Some(&interface), true) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(_) => return Vec::new(),
                 }
                 let declaration = implementation
                     .and_then(|implementation| implementation.methods.get(&method.id))

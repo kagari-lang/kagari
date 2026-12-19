@@ -418,7 +418,7 @@ fn run_package(
         .unwrap()
         .into_shared();
     assert!(matches!(
-        program.prepare_update_with::<LinkError>(cancel, |_, _| panic!("static successor")),
+        program.prepare_update_with::<LinkError>(cancel, |_| panic!("static successor")),
         Err(LinkError::StaticAotUpdate)
     ));
     let mut actor = program.runtime(Default::default());

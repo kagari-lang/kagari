@@ -6,41 +6,22 @@ use crate::source::{
 };
 use crate::tests::{common::compilation, standard};
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::{
-    exec_types::named::{
-        NamedContract, NamedDeclaration, correspondence::DeclarationCorrespondence,
-    },
-    updates::{BodyClassification, DemandEnvelope, demands::publication_demands, limits::Budget},
-};
+use kagari_bytecode::{evidence::Demands, program::contract::BodyRole};
+use kagari_exec::updates::limits::{Budget, UpdateError};
 use kagari_mir::program::VerifiedMirProgram;
+use kagari_runtime::compact::LinkError;
 use kagari_source::source_database::SourceDatabase;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
-use std::collections::HashSet;
 
-pub(super) fn history(program: &VerifiedMirProgram) -> (DemandEnvelope, Vec<NamedDeclaration>) {
+pub(super) fn history(program: &VerifiedMirProgram) -> Demands {
     let cancel = CancellationToken::default();
-    let mut budget = Budget::new(Default::default(), &cancel).unwrap();
-    let demands = publication_demands(program.update_evidence(), &mut budget).unwrap();
-    let headers = program
-        .modules()
-        .iter()
-        .flat_map(|module| module.abi.named_declarations.iter().cloned())
-        .filter(|record| matches!(record.contract, NamedContract::Implementation(_)))
-        .collect::<Vec<_>>();
-    // Runtime retains demands with implementation owners normalized by their authored headers.
-    let mut correspondence = DeclarationCorrespondence::new();
-    let demands = correspondence
-        .import(&demands, headers.iter().cloned(), &cancel)
-        .unwrap();
-    let headers = correspondence
-        .import(&headers, headers.iter().cloned(), &cancel)
-        .unwrap();
-    let mut seen = HashSet::new();
-    let headers = headers
-        .into_iter()
-        .filter(|record| seen.insert(record.declaration.clone()))
-        .collect();
-    (demands, headers)
+    let graph = stripped(program, &cancel);
+    Demands::capture(
+        &graph,
+        &mut Budget::new(Default::default(), &cancel).unwrap(),
+    )
+    .unwrap()
+    .unwrap()
 }
 
 #[test]
@@ -62,7 +43,7 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
         None,
     )
     .unwrap();
-    let (history, headers) = history(&original);
+    let history = history(&original);
     insert(
         &mut sources,
         "root",
@@ -74,8 +55,7 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
         ..Default::default()
     };
     let candidate =
-        lower_program_with_demands(&compilation(&source), &options, Some((&history, &headers)))
-            .unwrap();
+        lower_program_with_demands(&compilation(&source), &options, Some(&history)).unwrap();
     let owner = candidate
         .modules()
         .iter()
@@ -104,49 +84,54 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
     assert!(
         bytecode
             .program()
-            .update_evidence
-            .targets
+            .functions
             .iter()
-            .any(|target| target.body == kept.instance)
+            .any(|body| body.identity == kept.instance)
     );
-    assert_eq!(
-        bytecode.program().update_evidence.sources.len(),
-        candidate.update_evidence().sources.len()
-    );
-    assert_eq!(
-        bytecode.program().update_evidence.bodies.len(),
-        candidate.update_evidence().bodies.len()
-    );
-    for (before, after) in candidate
-        .update_evidence()
-        .bodies
-        .iter()
-        .zip(&bytecode.program().update_evidence.bodies)
-    {
-        assert_eq!(before.initializer_code, after.initializer_code);
-        assert_eq!(before.classification, after.classification);
-    }
+    let next = Demands::capture(
+        &bytecode,
+        &mut Budget::new(Default::default(), &options.cancel).unwrap(),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(next.bodies.contains(&kept.instance));
     let limited = MirLoweringOptions {
         max_generic_instances: 0,
         ..Default::default()
     };
-    assert!(
-        lower_program_with_demands(&compilation(&source), &limited, Some((&history, &headers)))
-            .is_err()
+    assert!(lower_program_with_demands(&compilation(&source), &limited, Some(&history)).is_err());
+    // An absent body can have an opaque KBC symbol. The compiler must not
+    // guess its source. The installation checks the original target itself.
+    insert(
+        &mut sources,
+        "provider",
+        "struct Slot<T> { val value:T } pub fn other() -> i32 {0}",
     );
-    insert(&mut sources, "provider", "pub fn other() -> i32 { 0 }");
-    work_metrics::reset();
-    let error = lower_program_with_demands(
+    let missing = lower_program_with_demands(
         &compilation(&checked(&sources, root)),
         &options,
-        Some((&history, &headers)),
+        Some(&history),
     )
-    .unwrap_err();
-    assert!(matches!(error, SourceProgramError::Lowering {
-        module,
-        error: MirLoweringError::MissingBinding("concrete interface slot application"),
-    } if module.path_eq(&["provider"])));
-    assert_eq!(work_metrics::snapshot().candidates, 0);
+    .unwrap();
+    let cancel = &options.cancel;
+    let engine = standard::engine(cancel);
+    let installed = engine
+        .link(stripped(&original, cancel), cancel)
+        .unwrap()
+        .into_shared();
+    let draft = stripped(&missing, cancel);
+    assert!(
+        matches!(installed.prepare_update(draft.program().clone(),cancel),
+            Err(LinkError::RetainedDemand(UpdateError::MissingTarget(id))) if id==kept.instance)
+    );
+    assert_eq!(
+        installed
+            .runtime(Default::default())
+            .run_entry(cancel)
+            .unwrap()
+            .scalar::<i32>(),
+        Some(41)
+    );
 
     // The named application is available again, but v1's retained layout is not.
     insert(
@@ -158,13 +143,16 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
     let error = lower_program_with_demands(
         &compilation(&checked(&sources, root)),
         &options,
-        Some((&history, &headers)),
+        Some(&history),
     )
     .unwrap_err();
-    assert!(matches!(error, SourceProgramError::Lowering {
+    assert!(
+        matches!(&error, SourceProgramError::Lowering {
         module,
-        error: MirLoweringError::MissingBinding("struct layout template"),
-    } if module.path_eq(&["provider"])));
+        error: MirLoweringError::MissingBinding("retained layout declaration"),
+    } if module.path_eq(&["provider"])),
+        "{error:?}"
+    );
     assert_eq!(work_metrics::snapshot().candidates, 0);
 }
 
@@ -248,55 +236,22 @@ fn publication_keeps_preoptimization_tokens_and_executable_recipe() {
             .eq(["(", "(", "1", "+", "2", ")", ")"])
     }));
     let bytecode = stripped(&program, &Default::default());
-    let projected = bytecode
-        .program()
-        .update_evidence
-        .bodies
-        .iter()
-        .find(|candidate| candidate.requirement.origin == body.requirement.origin)
-        .unwrap();
-    assert!(projected.initializer_code.is_none());
-    let compact_recipe = bytecode
-        .program()
-        .update_evidence
-        .bodies
-        .iter()
-        .find(|record| record.requirement.origin == recipe.requirement.origin)
-        .unwrap();
-    assert_eq!(compact_recipe.initializer_code, recipe.initializer_code);
-    assert_ne!(projected.actual_format, body.actual_format);
-    let classifications = bytecode
-        .program()
-        .update_evidence
-        .bodies
-        .iter()
-        .map(|body| &body.classification)
-        .collect::<Vec<_>>();
-    for name in ["local", "asynchronous"] {
-        assert!(
-            classifications.iter().any(
-                |kind| matches!(kind, BodyClassification::Named(id) if id.name() == Some(name))
-            )
-        );
+    let graph = bytecode.program();
+    let reload = graph.reload.as_ref().unwrap();
+    let [commitment] = reload.recipes.as_slice() else {
+        panic!("one static initializer")
+    };
+    let slot =
+        &graph.modules[commitment.cell.owner.index()].statics[commitment.cell.index as usize];
+    assert_eq!(slot.contract.declaration, initializer.declaration);
+    assert!(!commitment.direct.is_empty());
+    assert!(!bytecode.instructions(slot.initializer).unwrap().is_empty());
+    for role in [
+        BodyRole::Ordinary,
+        BodyRole::Captured,
+        BodyRole::Resume,
+        BodyRole::Initializer,
+    ] {
+        assert!(graph.functions.iter().any(|f| f.role == role), "{role:?}");
     }
-    assert!(
-        classifications
-            .iter()
-            .any(|kind| matches!(kind, BodyClassification::Closure(_)))
-    );
-    assert!(
-        classifications
-            .iter()
-            .any(|kind| matches!(kind, BodyClassification::Async(_)))
-    );
-    assert!(
-        classifications
-            .iter()
-            .any(|kind| matches!(kind, BodyClassification::Resume(_)))
-    );
-    assert!(
-        classifications
-            .iter()
-            .any(|kind| matches!(kind, BodyClassification::StaticInitializer(_)))
-    );
 }

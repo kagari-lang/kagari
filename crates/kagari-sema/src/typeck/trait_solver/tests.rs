@@ -4,7 +4,10 @@ use crate::{
         AggregateCatalog, CatalogView,
         implementations::{
             ImplementationSearchError, ImplementationSearchLimits,
-            search::{BoundCheck, ProofOutcome, RootSearch, SearchCost},
+            search::{
+                BoundCheck, ProjectionFailure, ProjectionOutcome, ProofOutcome, RootSearch,
+                SearchCost,
+            },
         },
     },
     language::semantics::ProtocolSemantics,
@@ -22,6 +25,8 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
+
+mod properties;
 
 fn blanket_catalog() -> AggregateCatalog {
     let source = SourceFile::new(
@@ -69,7 +74,12 @@ fn open_core_parameter(catalog: &CatalogView<'_>) -> Ty {
 }
 
 fn scope(receiver: &Ty, bounds: Vec<NominalTy>) -> BoundScope {
-    BoundScope::prepare([(receiver.clone(), bounds)].into_iter().collect())
+    BoundScope(
+        [(receiver.clone(), bounds)]
+            .into_iter()
+            .collect::<GenericBounds>()
+            .into(),
+    )
 }
 
 fn limits(max_checks: usize, max_depth: usize) -> ImplementationSearchLimits {
@@ -106,7 +116,7 @@ fn assumption_proof_stays_separate_from_selection_and_empty_scope() {
     for _ in 0..2 {
         assert_eq!(
             solver.prove(&marker, &receiver, Some(&bounds), limits(0, 0)),
-            Ok(true)
+            Ok(ProofOutcome::Proven)
         );
         assert_eq!(
             solver.concrete_implementation(&marker, &receiver, &bounds, limits(0, 0)),
@@ -114,12 +124,12 @@ fn assumption_proof_stays_separate_from_selection_and_empty_scope() {
         );
         assert_eq!(
             solver.prove(&marker, &receiver, None, limits(0, 0)),
-            Ok(false)
+            Ok(ProofOutcome::Unsatisfied)
         );
     }
     assert_eq!(
         solver.prove(&marker, &Ty::infer(0), None, limits(0, 0)),
-        Ok(false)
+        Ok(ProofOutcome::Deferred)
     );
     let caches = solver.caches.borrow();
     assert_eq!(caches.proofs.len(), 2, "an inference key must run cold");
@@ -201,7 +211,7 @@ fn warm_proof_debits_checks_without_running_candidates_and_honors_cancellation()
     );
     assert_eq!(
         solver.prove(&ready, &receiver, Some(&bounds), limits(1, 1)),
-        Ok(true)
+        Ok(ProofOutcome::Proven)
     );
     assert_eq!(
         solver.prove(&ready, &receiver, Some(&bounds), limits(0, 1)),
@@ -244,6 +254,29 @@ fn warm_proof_debits_checks_without_running_candidates_and_honors_cancellation()
     assert_eq!(interrupted.cost().checks_used, 0);
 }
 
+pub(crate) fn assert_ambiguity_is_not_replayed(
+    catalog: &CatalogView<'_>,
+    required: &NominalTy,
+    receiver: &Ty,
+    cancel: &CancellationToken,
+) {
+    let solver = TraitSolver::new(catalog, cancel);
+    let bounds = scope(receiver, vec![]);
+    for _ in 0..2 {
+        assert_eq!(
+            solver.prove(required, receiver, Some(&bounds), limits(2, 4)),
+            Ok(ProofOutcome::Ambiguous)
+        );
+        assert_eq!(
+            solver.concrete_implementation(required, receiver, &bounds, limits(2, 4)),
+            Ok(None)
+        );
+        let caches = solver.caches.borrow();
+        assert!(caches.proofs.is_empty());
+        assert!(caches.selections.is_empty());
+    }
+}
+
 pub(crate) fn assert_replayed_unsatisfied(
     catalog: &CatalogView<'_>,
     required: &NominalTy,
@@ -253,7 +286,10 @@ pub(crate) fn assert_replayed_unsatisfied(
     cancel: &CancellationToken,
 ) {
     let solver = TraitSolver::new(catalog, cancel);
-    assert_eq!(solver.prove(required, receiver, None, limits), Ok(false));
+    assert_eq!(
+        solver.prove(required, receiver, None, limits),
+        Ok(ProofOutcome::Unsatisfied)
+    );
     let empty = GenericBounds::default();
     let mut warm = solver.root(None, &empty, limits).unwrap();
     let key = TraitGoal(
@@ -296,7 +332,7 @@ fn standard_assumption_hit_still_requires_depth() {
 }
 
 #[test]
-fn projection_uses_first_strict_assumption_and_keeps_modes_separate() {
+fn projection_requires_consensus_of_strict_assumptions_and_keeps_modes_separate() {
     let snapshot = core_catalog();
     let cancel = CancellationToken::default();
     let catalog = snapshot.scope(&cancel).unwrap();
@@ -329,7 +365,7 @@ fn projection_uses_first_strict_assumption_and_keeps_modes_separate() {
         vec![
             reflexive_only,
             with_output(required.clone(), i32_ty.clone()),
-            with_output(required.clone(), bool_ty),
+            with_output(required.clone(), i32_ty.clone()),
         ],
     );
     let projected = projection(&receiver, &required, output);
@@ -360,6 +396,30 @@ fn projection_uses_first_strict_assumption_and_keeps_modes_separate() {
             solver.normalize(&projected, header, Some(&bounds), limits(0, 0)),
             Ok(projected.clone())
         );
+    }
+    assert_eq!(solver.caches.borrow().projections.len(), 3);
+
+    let mut conflict = [
+        with_output(required.clone(), i32_ty),
+        with_output(required, bool_ty),
+    ];
+    for _ in 0..2 {
+        let other = scope(&receiver, conflict.to_vec());
+        assert_eq!(
+            solver.normalize(&projected, checked, Some(&other), enough),
+            Ok(Ty::error())
+        );
+        let empty = GenericBounds::default();
+        let mut root = solver.root(Some(&other), &empty, enough).unwrap();
+        assert_eq!(
+            root.normalize(&projected, checked),
+            Ok(ProjectionOutcome::Failed(
+                ProjectionFailure::Conflict,
+                Ty::error()
+            ))
+        );
+        assert!(!root.cost().replay_safe);
+        conflict.reverse();
     }
     assert_eq!(solver.caches.borrow().projections.len(), 3);
 }
@@ -442,7 +502,7 @@ fn cyclic_impl_obligations_do_not_enter_root_cache() {
     for _ in 0..2 {
         assert_eq!(
             solver.prove(&reverse, &receiver, None, limits(3, 2)),
-            Ok(false)
+            Ok(ProofOutcome::Unsatisfied)
         );
         assert!(solver.caches.borrow().proofs.is_empty());
     }

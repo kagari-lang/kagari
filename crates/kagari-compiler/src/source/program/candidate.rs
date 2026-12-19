@@ -4,15 +4,14 @@ use crate::source::{
     admission::CheckedCompilation,
     lower::{MirLoweringError, instances::MirLoweringOptions},
     program::{
-        SourceProgramError, boxing_evidence,
+        SourceProgramError, boxing_evidence, dependencies,
         scheduler::FrozenProgram,
-        trait_requirements,
         update_records::{self, SourceInputs},
-        update_requests,
     },
     source_package::build_source_manifest,
 };
 use kagari_base::identity::ModuleIdentity;
+use kagari_bytecode::evidence::Demands;
 use kagari_exec::{
     exports::ProgramExports,
     updates::{DemandEnvelope, demands::check_coverage, limits::Budget},
@@ -25,6 +24,7 @@ pub(super) struct CandidateInputs<'a> {
     pub options: &'a MirLoweringOptions,
     pub sources: &'a SourceInputs,
     pub compilation: &'a CheckedCompilation<'a>,
+    pub published: Option<&'a Demands>,
     pub retained: &'a DemandEnvelope,
     pub exports: &'a ProgramExports,
 }
@@ -45,7 +45,7 @@ pub(super) fn build(
     };
     // Specializations can refer to caller declarations. Complete these
     // dependencies before verifying and optimizing the linked program.
-    trait_requirements::attach(&mut frozen.modules, cancel)?;
+    dependencies::attach(&mut frozen.modules, cancel)?;
     let owners: HashSet<_> = frozen
         .modules
         .iter()
@@ -55,6 +55,7 @@ pub(super) fn build(
         .map_err(lowering)?;
     let FrozenProgram {
         modules,
+        interface_views,
         boxing_proofs,
         classifications,
         source_bodies,
@@ -89,8 +90,6 @@ pub(super) fn build(
     };
     let mut budget = Budget::new(Default::default(), &options.cancel).map_err(boxing_error)?;
     boxing_evidence::attach(&mut evidence, &boxing_proofs, &mut budget).map_err(boxing_error)?;
-    boxing_evidence::retain_constructions(&mut evidence, inputs.retained, &mut budget)
-        .map_err(boxing_error)?;
     evidence.source_manifest = Some(manifest);
     if let Some(notify) = before_optimization {
         let cancelled = |_| SourceProgramError::Lowering {
@@ -106,6 +105,7 @@ pub(super) fn build(
             overflow: options.overflow,
             root: root.clone(),
             modules,
+            interface_views,
             exports: inputs.exports.clone(),
             update_evidence: evidence,
         },
@@ -120,30 +120,10 @@ pub(super) fn check_retained(
     update_budget: &mut Budget<'_>,
     inputs: &CandidateInputs<'_>,
 ) -> Result<(), SourceProgramError> {
-    let options = inputs.options;
-    let proofs = update_requests::proof_catalog(
-        candidate.modules().iter().map(|module| {
-            (
-                &module.identity,
-                &module.abi,
-                module.enumerations.as_slice(),
-            )
-        }),
-        &options.cancel,
-    )
-    .map_err(|error| SourceProgramError::Update {
-        stage: "prepare candidate retained-demand proofs",
-        error: error.into(),
-    })?;
-    check_coverage(
-        inputs.retained,
-        &candidate.update_coverage(),
-        &proofs,
-        update_budget,
-    )
-    .map(|_| ())
-    .map_err(|error| SourceProgramError::Update {
-        stage: "validate final retained coverage",
-        error,
-    })
+    check_coverage(inputs.retained, &candidate.update_coverage(), update_budget)
+        .map(|_| ())
+        .map_err(|error| SourceProgramError::Update {
+            stage: "validate final retained coverage",
+            error,
+        })
 }

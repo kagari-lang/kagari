@@ -131,10 +131,10 @@ fn core_only_script_reductions_execute_from_stripped_bytecode() {
     for module in &program.program().modules {
         for import in &module.native_imports {
             assert!(
-                !matches!(import.binding.name(), Some("sum" | "product")),
+                !matches!(import.instance.declaration.name(), Some("sum" | "product")),
                 "unexpected Native reduction in {}: {:?}",
                 module.identity,
-                import.binding
+                import.instance.declaration
             );
         }
     }

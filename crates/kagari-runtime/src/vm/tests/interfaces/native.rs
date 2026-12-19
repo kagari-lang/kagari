@@ -1,11 +1,11 @@
-use std::{convert::Infallible, sync::Arc};
+use std::{assert_matches, convert::Infallible, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{
-    program::{CompactModule, CompactProgram, CompactTarget},
+    program::{CompactModule, CompactProgram, CompactTarget, CompactVTable, contract::Row},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{Opcode, Operands, ResultSlot, encode},
@@ -368,7 +368,7 @@ fn import_index(module: &CompactModule, name: &str) -> u16 {
 }
 
 #[test]
-fn native_vtable_checks_authored_import_identity_and_requires_its_own_admission() {
+fn retargeted_native_vtable_still_requires_every_import_to_be_installed() {
     let cancel = CancellationToken::default();
     let draft = compile(SOURCE, &cancel);
     let owner = draft.root.index();
@@ -380,14 +380,20 @@ fn native_vtable_checks_authored_import_identity_and_requires_its_own_admission(
         module.native_imports[usize::from(alternate)].signature
     );
     let mut forged = draft.clone();
-    let targets = &mut forged.modules[owner].vtables[0].targets;
-    assert_eq!(targets[1], CompactTarget::Native(score));
-    targets[1] = CompactTarget::Native(alternate);
+    let CompactVTable::Definition(table) = &mut forged.modules[owner].vtables[0] else {
+        unreachable!()
+    };
     assert_eq!(
-        VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("compact interface native target identity or role"),
+        table.targets[1],
+        CompactTarget::Native(Row::new(draft.root, score.into()))
     );
-
+    table.targets[1] = CompactTarget::Native(Row::new(draft.root, alternate.into()));
+    StagedProgram::link_with_bindings(
+        VerifiedCompactProgram::new(forged, &cancel).unwrap(),
+        bindings(true),
+        &cancel,
+    )
+    .unwrap();
     let verified = VerifiedCompactProgram::new(draft.clone(), &cancel).unwrap();
     let direct_native = ["meter", "stop"].map(|name| u32::from(import_index(module, name)));
     for (index, _) in draft.functions.iter().enumerate() {
@@ -418,15 +424,17 @@ fn native_never_calls_require_exact_installation_and_preserve_the_provider_fault
     let [stop, halt] = ["stop", "halt"].map(|name| import_index(module, name));
     assert!(
         module.vtables[0]
+            .definition()
+            .unwrap()
             .targets
-            .contains(&CompactTarget::Native(halt))
+            .contains(&CompactTarget::Native(Row::new(draft.root, halt.into())))
     );
     let mut rejected = NativeBindings::default();
     for index in [stop, halt] {
         let import = &module.native_imports[usize::from(index)];
         assert!(import.signature.result.is_never());
-        let declaration = module
-            .contract
+        let provider = provider(&module.identity);
+        let declaration = provider
             .native_declarations
             .iter()
             .find(|decl| decl.declaration == import.instance.declaration)
@@ -441,11 +449,10 @@ fn native_never_calls_require_exact_installation_and_preserve_the_provider_fault
     forged.modules[draft.root.index()].native_imports[usize::from(stop)]
         .signature
         .result = Ty::builtin(BuiltinType::Unit);
-    assert_eq!(
-        VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("native import differs from declaration"),
+    let changed = VerifiedCompactProgram::new(forged, &cancel).unwrap();
+    assert!(
+        matches!(StagedProgram::link_with_bindings(changed,bindings(true),&cancel),Err(LinkError::NativeImport{declaration,source:NativeLinkFault::Mismatch}) if declaration.name()==Some("stop"))
     );
-
     let sites = [
         ("stop_direct", Opcode::CallNative),
         ("stop_interface", Opcode::CallInterface),
@@ -483,9 +490,12 @@ fn native_never_calls_require_exact_installation_and_preserve_the_provider_fault
             encode(Opcode::ReturnUnit, Operands::None)
                 .unwrap()
                 .as_words()[0];
-        assert_eq!(
+        assert_matches!(
             VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
-            VerifyError::InvalidProduct("Never operation lacks its trap continuation"),
+            VerifyError::InvalidProduct {
+                reason: "Never operation lacks its trap continuation",
+                ..
+            },
         );
         if let Operands::CallNative {
             ref_base,
@@ -507,9 +517,12 @@ fn native_never_calls_require_exact_installation_and_preserve_the_provider_fault
             .unwrap();
             forged.functions[body.index()].words[call.start_pc..call.next_pc]
                 .copy_from_slice(with_destination.as_words());
-            assert_eq!(
+            assert_matches!(
                 VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
-                VerifyError::InvalidProduct("Never operation has a destination"),
+                VerifyError::InvalidProduct {
+                    reason: "Never operation has a destination",
+                    ..
+                },
             );
         }
         (identity, call.start_pc)
@@ -553,14 +566,17 @@ fn native_vtable_keeps_dual_bank_arguments_live_through_reentry_gc_and_reload() 
     let cancel = CancellationToken::default();
     let draft = compile(SOURCE, &cancel);
     let module = &draft.modules[draft.root.index()];
-    let table = &module.vtables[0];
+    let table = module.vtables[0].definition().unwrap();
     let copy = import_index(module, "copy");
-    assert_eq!(table.targets[0], CompactTarget::Native(copy));
+    assert_eq!(
+        table.targets[0],
+        CompactTarget::Native(Row::new(draft.root, copy.into()))
+    );
     let adapter = module.native_imports[usize::from(copy)]
         .result_adapter
         .as_ref()
         .unwrap();
-    assert_eq!(adapter.implementation, table.application);
+    assert_eq!(*adapter, Row::new(draft.root, 0));
     let score = import_index(module, "score");
     let verified = VerifiedCompactProgram::new(draft.clone(), &cancel).unwrap();
     let [make, invoke] = ["make", "invoke"].map(|name| function(&verified, name).1);
@@ -615,11 +631,16 @@ fn native_vtable_keeps_dual_bank_arguments_live_through_reentry_gc_and_reload() 
             module
                 .native_imports
                 .swap(usize::from(score), usize::from(alternate));
-            for target in &mut module.vtables[0].targets {
-                if *target == CompactTarget::Native(score) {
-                    *target = CompactTarget::Native(alternate);
-                } else if *target == CompactTarget::Native(alternate) {
-                    *target = CompactTarget::Native(score);
+            let CompactVTable::Definition(table) = &mut module.vtables[0] else {
+                unreachable!()
+            };
+            for target in &mut table.targets {
+                if let CompactTarget::Native(row) = target {
+                    if row.index == u32::from(score) {
+                        row.index = alternate.into();
+                    } else if row.index == u32::from(alternate) {
+                        row.index = score.into();
+                    }
                 }
             }
             Ok(wire_draft(draft))

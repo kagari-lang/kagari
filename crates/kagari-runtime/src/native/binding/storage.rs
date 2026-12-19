@@ -11,7 +11,7 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId},
 };
 use kagari_exec::declarations::{
-    TypeDeclaration, TypeDef, TypeDefKind,
+    TypeDeclaration, TypeDefKind,
     native::{NativeStorageLayout, is_buffer_declaration},
     verify::type_definition_valid,
 };
@@ -113,7 +113,6 @@ impl Carrier {
 
 #[derive(Debug)]
 struct Registration {
-    definition: TypeDef,
     carrier: Carrier,
     tag: u16,
     fixed_field: Option<Ty>,
@@ -131,12 +130,12 @@ pub(crate) struct ManagedStorage {
     // already carry their exact nominal type and look up the tag directly.
     views: HashSet<(ModuleIdentity, TypeId)>,
     // Buffer<T> uses typed GC arrays, not a Rust payload or a tag per T.
-    buffer: Option<Arc<TypeDef>>,
+    buffer: bool,
 }
 
 impl ManagedStorage {
     pub(crate) fn is_empty(&self) -> bool {
-        self.payloads.is_empty() && self.buffer.is_none()
+        self.payloads.is_empty() && !self.buffer
     }
 
     pub(crate) fn is_snapshot(&self, id: &DefinitionId) -> bool {
@@ -146,7 +145,7 @@ impl ManagedStorage {
     }
 
     pub(crate) fn has_buffer(&self) -> bool {
-        self.buffer.is_some()
+        self.buffer
     }
 
     pub(crate) fn contains(&self, id: &DefinitionId) -> bool {
@@ -194,24 +193,17 @@ impl ManagedStorage {
         &mut self,
         installed: &Self,
         id: DefinitionId,
-        definition: &TypeDef,
     ) -> Result<(), NativeStorageFault> {
         if let Some(registration) = installed.payloads.get(&id) {
-            if &registration.definition != definition {
-                return Err(NativeStorageFault::Mismatch);
-            }
             if let Carrier::Native(key) | Carrier::Snapshot(key) = registration.carrier {
                 self.payload_types
                     .insert(key, installed.payload_types[&key].clone());
             }
             self.payloads.insert(id, Arc::clone(registration));
-        } else if is_buffer_declaration(&id)
-            && let Some(buffer) = &installed.buffer
-        {
-            if buffer.as_ref() != definition {
-                return Err(NativeStorageFault::Mismatch);
-            }
-            self.buffer = Some(Arc::clone(buffer));
+        } else if is_buffer_declaration(&id) && installed.buffer {
+            self.buffer = true;
+        } else {
+            return Err(NativeStorageFault::Missing);
         }
         Ok(())
     }
@@ -298,7 +290,6 @@ impl NativeBindings {
         payloads.insert(
             id.clone(),
             Arc::new(Registration {
-                definition: declaration.definition.clone(),
                 carrier,
                 tag,
                 fixed_field,
@@ -319,7 +310,7 @@ impl NativeBindings {
         if self.storage.has_buffer() {
             return Err(NativeStorageFault::Duplicate);
         }
-        self.storage.buffer = Some(Arc::new(declaration.definition.clone()));
+        self.storage.buffer = true;
         Ok(())
     }
 
@@ -387,9 +378,7 @@ mod tests {
             let id = &record.declaration;
             view.index(&mut providers, id).unwrap();
             bindings.bind_view(record, view).unwrap();
-            linked
-                .link_type(bindings.storage(), id.clone(), &record.definition)
-                .unwrap();
+            linked.link_type(bindings.storage(), id.clone()).unwrap();
             assert!(!providers.is_snapshot(id));
             assert!(!linked.is_snapshot(id));
         }

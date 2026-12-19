@@ -2,10 +2,9 @@
 
 use super::{Budget, SelfTailCall, VerifyError, flow::Cfg};
 use crate::{
-    program::CompactFunction,
+    program::{CompactFunction, contract::BodyRole},
     word::{DecodedInstruction, Opcode, Operands, ResultSlot},
 };
-use kagari_base::identity::DefinitionKind;
 
 pub(super) fn collect(
     function: &CompactFunction,
@@ -14,13 +13,7 @@ pub(super) fn collect(
     flow: &Cfg,
     budget: &mut Budget<'_>,
 ) -> Result<Box<[SelfTailCall]>, VerifyError> {
-    let id = &function.identity;
-    // A scalar-only ordinary frame has no managed slots or outgoing roots, and
-    // does not carry closure, static-initializer or method entry state.
-    if function.is_async
-        || id.generated.is_some()
-        || id.declaration.depth() != 1
-        || id.declaration.kind() != Some(DefinitionKind::Function)
+    if function.role != BodyRole::Ordinary
         || !function.refs.is_empty()
         || function.max_out_refs != 0
     {

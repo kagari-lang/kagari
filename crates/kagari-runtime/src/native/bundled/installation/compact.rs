@@ -1,23 +1,17 @@
 //! Cold installation from trusted Compact provider image/map pairs. No source or legacy seed.
 
 use crate::native::bundled::{
-    CompactProviders, NativeModule, NativeResult, RequirementCatalog, StorageBinding, core_modules,
+    CompactProviders, NativeModule, NativeResult, StorageBinding, core_modules,
     image::{ImageMap, SelectedBinding, check_cancel, conflict},
 };
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    identity::{ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::{
-    artifact::{CompactArtifact, provider},
-    program::CompactModule,
-};
+use kagari_bytecode::{artifact::CompactArtifact, program::CompactModule};
 use kagari_core_image::{official, owns as is_core};
-use kagari_exec::{
-    declarations::{NativeDeclaration, TypeDeclaration},
-    exec_types::{PublicItem, bridges::InterfaceTableKey},
-};
-use std::collections::{BTreeMap, BTreeSet};
+use kagari_exec::declarations::{NativeDeclaration, TypeDeclaration, executable::bundled};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Trusted Std adapter inventory and its independently generated pair.
 #[doc(hidden)]
@@ -43,8 +37,7 @@ pub fn install<'a>(
     let map = checked_map(core_image, text, &foundation)?;
     CompactProviders::validate_task_storage(core_image.program())?;
     let mut providers = CompactProviders::default();
-    let catalog = requirement_catalog(foundation.values().copied(), cancel)?;
-    let selected = authorize(core_image, map, core_modules(), &catalog, cancel)?;
+    let selected = authorize(core_image, text, map, core_modules(), cancel)?;
     install_selected(&mut providers, selected, cancel)?;
 
     let mut installed: BTreeMap<&ModuleIdentity, &CompactModule> = BTreeMap::new();
@@ -74,27 +67,7 @@ pub fn install<'a>(
             return Err(conflict("Compact Std group owner cohort mismatch"));
         }
         let map = checked_map(artifact, text, &selected)?;
-        // Trait headers are needed only by adapters that resolve callbacks.
-        // Ordinary Std groups can reuse the foundation catalog unchanged.
-        let group_catalog = group
-            .modules
-            .iter()
-            .flat_map(|(_, module)| &module.bindings)
-            .any(|binding| binding.requirements.is_some())
-            .then(|| {
-                requirement_catalog(
-                    foundation.values().copied().chain(standard.into_values()),
-                    cancel,
-                )
-            })
-            .transpose()?;
-        let adapters = authorize(
-            artifact,
-            map,
-            group.modules,
-            group_catalog.as_ref().unwrap_or(&catalog),
-            cancel,
-        )?;
+        let adapters = authorize(artifact, text, map, group.modules, cancel)?;
         install_selected(&mut providers, adapters, cancel)?;
         installed.extend(selected);
     }
@@ -150,17 +123,22 @@ struct SelectedImage {
 
 fn authorize(
     artifact: &CompactArtifact,
+    text: &str,
     map: ImageMap,
     modules: impl IntoIterator<Item = (ModuleIdentity, NativeModule)>,
-    catalog: &RequirementCatalog,
     cancel: &CancellationToken,
 ) -> NativeResult<SelectedImage> {
-    let evidence =
-        provider::project(artifact.program(), &map.providers, cancel).map_err(|error| {
-            check_cancel(cancel)
-                .err()
-                .unwrap_or_else(|| conflict(error))
-        })?;
+    let evidence = bundled::read(
+        text,
+        artifact.executable_fingerprint(),
+        &map.providers,
+        cancel,
+    )
+    .map_err(|error| {
+        check_cancel(cancel)
+            .err()
+            .unwrap_or_else(|| conflict(error))
+    })?;
     let mut storage_bindings = BTreeMap::new();
     let mut adapters = Vec::new();
     for (owner, module) in modules {
@@ -211,7 +189,7 @@ fn authorize(
             "missing checked Native storage {id:?}"
         )));
     }
-    let callables = map.authorize(adapters, targets, catalog, cancel)?;
+    let callables = map.authorize(adapters, targets, cancel)?;
     Ok(SelectedImage {
         callables,
         storage: selected_storage,
@@ -223,34 +201,23 @@ fn is_std(owner: &ModuleIdentity) -> bool {
 }
 
 /// Check a dependency from a verified product against its canonical provider.
-/// JSON, for example, demands a generated `String as Hash` bridge in HashMap.
-/// Such extra intrinsic tables belong to the consuming program. They cannot
-/// replace any canonical item and never authorize a Native binding.
+/// Independent clients may materialize disjoint generic applications. The
+/// same closed key must always describe the same physical contract.
 #[doc(hidden)]
 pub fn dependency_matches(owner: &CompactModule, dependency: &CompactModule) -> bool {
     if owner.identity != dependency.identity {
         return false;
     }
-    let (expected, actual) = (&owner.contract, &dependency.contract);
-    if !is_std(&owner.identity) {
-        return expected == actual;
-    }
-    let mut items = expected.public_items.iter().peekable();
-    for item in &actual.public_items {
-        if items.next_if_eq(&item).is_none()
-            && !matches!(item, PublicItem::InterfaceTable(table)
-                if matches!(table.key, InterfaceTableKey::Intrinsic(_)))
-        {
-            return false;
-        }
-    }
-    items.next().is_none()
-        && expected.native_declarations == actual.native_declarations
-        && expected.named_declarations == actual.named_declarations
-        && expected.function_origins == actual.function_origins
-        && expected.private_types == actual.private_types
-        && expected.trait_references == actual.trait_references
-        && expected.trait_contracts == actual.trait_contracts
+    let layouts: HashMap<_, _> = owner.layouts.iter().map(|x| (x.ty(), x)).collect();
+    let views: HashMap<_, _> = owner.interfaces.iter().map(|x| (&x.interface, x)).collect();
+    dependency
+        .layouts
+        .iter()
+        .all(|x| layouts.get(&x.ty()).is_none_or(|&old| old == x))
+        && dependency
+            .interfaces
+            .iter()
+            .all(|x| views.get(&x.interface).is_none_or(|&old| old == x))
 }
 
 fn verify_foundation(
@@ -263,32 +230,13 @@ fn verify_foundation(
     }
     for (owner, core) in foundation {
         check_cancel(cancel)?;
-        if core.contract != dependencies[owner].contract {
+        if !dependency_matches(core, dependencies[owner]) {
             return Err(conflict(format_args!(
                 "Compact Std has a different Core contract for {owner}"
             )));
         }
     }
     Ok(())
-}
-
-fn requirement_catalog<'a>(
-    modules: impl IntoIterator<Item = &'a CompactModule>,
-    cancel: &CancellationToken,
-) -> NativeResult<RequirementCatalog> {
-    let mut checked = Vec::new();
-    for module in modules {
-        for item in &module.contract.public_items {
-            check_cancel(cancel)?;
-            if let PublicItem::Trait(trait_def) = item {
-                let declaration = DefinitionId::root(module.identity.clone())
-                    .and_then(|root| root.child(DefinitionKind::Trait, &trait_def.name, 0))
-                    .map_err(conflict)?;
-                checked.push((declaration, trait_def.semantic()));
-            }
-        }
-    }
-    RequirementCatalog::new(checked, cancel)
 }
 
 fn insert_target(

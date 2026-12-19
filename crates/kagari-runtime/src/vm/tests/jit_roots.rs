@@ -44,8 +44,8 @@ fn fixture() -> (CompactProgram, [u32; 2], usize) {
     let repeat = add_body(&mut program, "repeat", array.clone());
     let outer = add_body(&mut program, "outer", array.clone());
     for body in [caller, repeat, outer] {
-        parameter(&mut program, body, "value", &string);
-        parameter(&mut program, body, "count", &count_ty);
+        parameter(&mut program, body, &string);
+        parameter(&mut program, body, &count_ty);
         program.functions[body]
             .refs
             .push(SlotType::Value(array.clone()));

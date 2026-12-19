@@ -1,12 +1,15 @@
-//! Boxed interface member signatures carry exact associated type authority.
+//! Boxing and dispatch share one closed associated output.
 
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_bytecode::{
     verify::{VerifiedCompactProgram, VerifyError},
     word::Operands,
 };
-use kagari_exec::{call_contracts::interface::TypeNormalization, ids::FunctionRef};
-use kagari_types::ty::{NominalTy, Ty};
+use kagari_exec::ids::FunctionRef;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty},
+};
 
 use crate::tests::{
     common::{compact_from_mir, mir_ok, source_free_compact},
@@ -75,17 +78,11 @@ fn nominal(declaration: &DefinitionId) -> Ty {
 }
 
 #[test]
-fn associated_outputs_reject_missing_authority_and_forged_normalizations() {
+fn call_uses_the_exact_closed_view_and_method_slot() {
     let program = compact_from_mir(&mir_ok(SOURCE));
     let root = &program.modules[program.root.index()];
-    let other = root
-        .contract
-        .public_items
-        .iter()
-        .find(|item| item.name() == "Other")
-        .unwrap();
     let foreign = DefinitionId::root(root.identity.clone())
-        .and_then(|root| root.child(DefinitionKind::Struct, other.name(), 0))
+        .and_then(|root| root.child(DefinitionKind::Struct, "Other", 0))
         .unwrap();
     let foreign = nominal(&foreign);
     for mutation in 0..3 {
@@ -99,25 +96,58 @@ fn associated_outputs_reject_missing_authority_and_forged_normalizations() {
         match mutation {
             0 => call.interface.associated_types.clear(),
             1 => *call.interface.associated_types.values_mut().next().unwrap() = foreign.clone(),
-            2 => {
-                let source = call
-                    .interface
-                    .associated_types
-                    .values()
-                    .next()
-                    .unwrap()
-                    .clone();
-                call.normalizations.push(TypeNormalization {
-                    source,
-                    result: foreign.clone(),
-                });
-            }
+            2 => call.method_slot += 1,
             _ => unreachable!(),
         }
-        let Err(VerifyError::InvalidProduct(_)) =
+        let Err(VerifyError::InvalidProduct { .. }) =
             VerifiedCompactProgram::new(forged, &Default::default())
         else {
             panic!("invalid interface evidence was admitted for mutation {mutation}");
         };
     }
+}
+
+#[test]
+fn closed_slot_layout_reaches_interfaces_in_generic_fields() {
+    let mir = mir_ok(include_str!(
+        "../../tests/fixtures/interface-slot-layout.kgr"
+    ));
+    let product = source_free_compact(&mir, &Default::default());
+    let module = &product.program().modules[product.program().root.index()];
+    let item = module
+        .interfaces
+        .iter()
+        .find(|view| view.interface.declaration.name() == Some("Item"))
+        .unwrap();
+    assert_eq!(
+        item.methods[0].signature.result,
+        Ty::builtin(BuiltinType::I32)
+    );
+}
+
+#[test]
+fn coincident_applied_parents_have_one_concrete_edge() {
+    let mir = mir_ok(include_str!(
+        "../../tests/fixtures/interface-merged-parent.kgr"
+    ));
+    let product = source_free_compact(&mir, &Default::default());
+    let module = &product.program().modules[product.program().root.index()];
+    let child = module
+        .interfaces
+        .iter()
+        .find(|view| view.interface.declaration.name() == Some("Child"))
+        .unwrap();
+    assert_eq!(child.parents.len(), 1);
+    assert_eq!(child.parents[0].declaration.name(), Some("Parent"));
+    assert_eq!(child.parents[0].arguments, [Ty::builtin(BuiltinType::I32)]);
+    let cancel = Default::default();
+    let program = standard::engine(&cancel).link(product, &cancel).unwrap();
+    let main = program.bind::<(), i32>("main").unwrap();
+    assert_eq!(
+        program
+            .runtime(Default::default())
+            .call_with_cancel(main, (), &cancel)
+            .unwrap(),
+        42
+    );
 }

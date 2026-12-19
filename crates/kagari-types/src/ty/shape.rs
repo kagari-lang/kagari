@@ -22,7 +22,7 @@ impl ShapeBudget {
             return Err(TypeTransformError::LimitExceeded);
         }
         let children = match ty.kind() {
-            TyKind::Host(_) | TyKind::SelfType(_) | TyKind::Builtin(_) => 0,
+            TyKind::SelfType(_) | TyKind::Builtin(_) => 0,
             TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
                 return Err(TypeTransformError::InvalidContract);
             }
@@ -34,7 +34,10 @@ impl ShapeBudget {
 
             TyKind::Tuple(elements) => elements.len(),
             TyKind::Function { params, .. } => params.len().saturating_add(1),
-            TyKind::Struct(nominal) | TyKind::NativeObject(nominal) | TyKind::Enum(nominal) => {
+            TyKind::Host(nominal)
+            | TyKind::Struct(nominal)
+            | TyKind::NativeObject(nominal)
+            | TyKind::Enum(nominal) => {
                 if !nominal.associated_types.is_empty() {
                     return Err(TypeTransformError::InvalidContract);
                 }
@@ -74,7 +77,7 @@ impl ShapeBudget {
         // enter rejects depth > 64 before descending. No child vectors or wire
         // records are constructed, and the Rust call stack is bounded by depth.
         match ty.kind() {
-            TyKind::Host(_) | TyKind::SelfType(_) | TyKind::Parameter(_) | TyKind::Builtin(_) => {}
+            TyKind::SelfType(_) | TyKind::Parameter(_) | TyKind::Builtin(_) => {}
             TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
                 return Err(TypeTransformError::InvalidContract);
             }
@@ -93,7 +96,8 @@ impl ShapeBudget {
                 }
                 self.visit(result, depth + 1, cancel)?;
             }
-            TyKind::Struct(nominal)
+            TyKind::Host(nominal)
+            | TyKind::Struct(nominal)
             | TyKind::NativeObject(nominal)
             | TyKind::Enum(nominal)
             | TyKind::Trait(nominal) => self.nominal_children(nominal, depth + 1, cancel)?,

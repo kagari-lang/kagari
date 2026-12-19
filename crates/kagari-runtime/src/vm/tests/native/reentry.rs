@@ -6,23 +6,15 @@ use std::{
 
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_bytecode::{
-    program::ConstantOperand,
     program::{CompactProgram, TypedConstant},
+    program::{
+        ConstantOperand,
+        contract::{BodyRole, Row, Static},
+        sections::Recipe,
+    },
     word::{Opcode, Operands, ResultSlot},
 };
-use kagari_exec::{
-    abi::representation::SlotType,
-    exec_types::{
-        ClosureKind, GeneratedEntry,
-        named::{NamedContract, NamedDeclaration},
-    },
-    ids::FunctionRef,
-    statics::{StaticContract, StaticDescriptor},
-    updates::{
-        BodyClassification, CanonicalInstruction, CanonicalOperand, InitializerCode, SourceRecord,
-        SourceToken, StaticInitializer,
-    },
-};
+use kagari_exec::{abi::representation::SlotType, ids::FunctionRef, statics::StaticContract};
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 use crate::{
@@ -48,15 +40,17 @@ const OUT_SCALAR: u32 = 2;
 fn add_initializer(program: &mut CompactProgram, name: &str, ty: Ty) -> (usize, u32) {
     let index = add_body(program, name, ty.clone());
     let module = &mut program.modules[0];
-    let named = module.contract.named_declarations.pop().unwrap();
-    let declaration = named
+    let declaration = program.functions[index]
+        .identity
         .declaration
         .parent()
         .unwrap()
         .child(DefinitionKind::Static, name, 0)
         .unwrap();
     let slot = module.statics.len() as u32;
-    module.statics.push(StaticDescriptor {
+    module.statics.push(Static {
+        arguments: vec![],
+        permitted: None,
         contract: StaticContract {
             supplier: module.identity.clone(),
             declaration: declaration.clone(),
@@ -67,22 +61,12 @@ fn add_initializer(program: &mut CompactProgram, name: &str, ty: Ty) -> (usize, 
         },
         initializer: FunctionRef::new(index),
     });
-    let identity = &mut program.functions[index].identity;
-    identity.declaration = declaration.clone();
-    let evidence = &mut program.update_evidence;
-    let body = evidence.bodies.last_mut().unwrap();
-    body.classification = BodyClassification::StaticInitializer(declaration.clone());
-    body.requirement.origin = identity.clone();
-    let source = evidence.sources.last_mut().unwrap();
-    source.declaration = declaration.clone();
-    source.bodies[0] = identity.clone();
-    source.tokens.push(SourceToken {
-        kind: 0,
-        text: name.into(),
+    program.functions[index].role = BodyRole::Initializer;
+    program.reload.as_mut().unwrap().recipes.push(Recipe {
+        cell: Row::new(program.root, slot as usize),
+        direct: name.as_bytes().to_vec(),
+        bindings: vec![],
     });
-    evidence
-        .initializers
-        .push(StaticInitializer { declaration });
     (index, slot)
 }
 
@@ -92,39 +76,10 @@ fn reentry_product() -> (CompactProgram, NativeBindings) {
     let string = Ty::builtin(BuiltinType::String);
     let run = add_body(&mut program, "run", string.clone());
     let callback = add_body(&mut program, "callback", int.clone());
-    parameter(&mut program, callback, "step", &int);
+    parameter(&mut program, callback, &int);
     let (broken, broken_slot) = add_initializer(&mut program, "broken", int.clone());
     let (recover, recover_slot) = add_initializer(&mut program, "recovered", string.clone());
-    let owner = program.functions[recover].identity.clone();
-    let closure = &mut program.functions[callback].identity;
-    let declaration = closure.declaration.clone();
-    closure.declaration = declaration.parent().unwrap().clone();
-    closure.generated = Some(
-        GeneratedEntry::Closure {
-            owner: Arc::new(owner.clone()),
-            site: 1,
-            kind: ClosureKind::Sync,
-        }
-        .into(),
-    );
-    program.modules[0]
-        .contract
-        .named_declarations
-        .retain(|record| record.declaration != declaration);
-    let evidence = &mut program.update_evidence;
-    evidence.bodies[callback].classification = BodyClassification::Closure(owner.clone());
-    evidence.bodies[callback].requirement.origin = closure.clone();
-    evidence
-        .sources
-        .retain(|source| source.declaration != declaration);
-    evidence
-        .sources
-        .iter_mut()
-        .find(|source| source.declaration == owner.declaration)
-        .unwrap()
-        .bodies
-        .push(closure.clone());
-
+    program.functions[callback].role = BodyRole::Captured;
     let module = &mut program.modules[0];
     let import = drive_import(&module.identity);
     let callback_type = import.signature.params[1].clone();
@@ -134,22 +89,8 @@ fn reentry_product() -> (CompactProgram, NativeBindings) {
         .unwrap();
     let mut bindings = NativeBindings::default();
     bindings
-        .bind_operation(authorized.clone(), typed::<Drive>())
+        .bind_operation(authorized, typed::<Drive>())
         .unwrap();
-    module.contract.named_declarations.push(NamedDeclaration {
-        declaration: authorized.declaration.clone(),
-        visibility: Visibility::Private,
-        ambiguous_local_body: None,
-        contract: NamedContract::Function(authorized.function.clone()),
-    });
-    program.update_evidence.sources.push(SourceRecord {
-        declaration: authorized.declaration.clone(),
-        tokens: vec![],
-        inputs: vec![],
-        calls: vec![],
-        bodies: vec![],
-    });
-    module.contract.native_declarations.push(authorized);
     module.native_imports.push(import);
     module.constants.extend([
         TypedConstant {
@@ -294,21 +235,6 @@ fn reentry_product() -> (CompactProgram, NativeBindings) {
         },
     );
     emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
-    // The synthetic source has a recipe for each initializer and its nested closure.
-    // Compact projection independently decodes the emitted instructions.
-    for body in &mut program.update_evidence.bodies {
-        if body.belongs_to_initializer() {
-            body.initializer_code = Some(InitializerCode {
-                format: 1,
-                instructions: vec![CanonicalInstruction {
-                    opcode: 1,
-                    operands: vec![CanonicalOperand::Application(
-                        body.requirement.origin.clone(),
-                    )],
-                }],
-            });
-        }
-    }
     (program, bindings)
 }
 

@@ -8,9 +8,11 @@ trait Boxer {
     fn boxed<T>(self, xs: Vec<T>) -> List<T> {
         forward(xs)
     }
+
     fn one<T>(self, value: T) -> List<T> {
         Vec::from([value])
     }
+
     fn later<T>(self, value: T) -> fn() -> List<T> {
         || Vec::from([value])
     }
@@ -19,7 +21,7 @@ trait Boxer {
 impl Boxer for i32 {}
 
 fn main() -> i32 {
-    val boxer: Boxer = 0;
+    val boxer = 0;
     val a = boxer.boxed(Vec::from([1]));
     val b = boxer.one(1);
     val later = boxer.later(1);

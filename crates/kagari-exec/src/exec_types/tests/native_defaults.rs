@@ -1,11 +1,11 @@
 //! Trait defaults require Script bodies even if an implementation closes Self.
 use crate::declarations::{
-    FnDecl, NativeDeclaration, TraitDef,
+    FnDecl, TraitDef,
     callable::{CallableImplementation, MethodPolicy},
 };
 use crate::exec_types::{
     ConcreteFunctionIdentity, InterfaceTable, PublicItem, materialization, named::FunctionOrigin,
-    proofs::ProofCatalog, verify,
+    verify,
 };
 use crate::updates::SourceRecord;
 use kagari_base::{
@@ -105,22 +105,8 @@ impl Fixture {
                 for_type: scalar(),
                 methods: vec![derived],
                 associated_consts: vec![],
-                associated_type_families: vec![],
             },
         }
-    }
-
-    fn catalog<'a>(
-        &'a self,
-        provider: &'a NativeDeclaration,
-    ) -> Result<ProofCatalog<'a>, TypeTransformError> {
-        ProofCatalog::new(
-            vec![&self.table],
-            [],
-            [(self.owner.clone(), &self.contract)],
-            [provider],
-            &CancellationToken::default(),
-        )
     }
 }
 
@@ -138,27 +124,12 @@ fn closed_placement_cannot_authorize_an_open_native_default() {
     validate_trait(&fixture.contract).unwrap();
 
     // A valid closed override cannot also be an inherited Script placement.
-    let origin = fixture.table.method_origins[0].clone();
-    let mut provider = NativeDeclaration {
-        declaration: origin.placement,
-        function: fixture.table.methods[0].clone(),
-        concrete_result: None,
-        callable_requirements: vec![],
+    let valid = |table: &InterfaceTable| {
+        verify::interface_contract_matches(table, &fixture.contract, &cancel)
     };
-    assert!(matches!(
-        fixture.catalog(&provider),
-        Err(TypeTransformError::InvalidContract)
-    ));
+    assert!(!valid(&fixture.table));
     fixture.table.method_origins.clear();
-    fixture.catalog(&provider).unwrap();
-
-    // Changing only the registration key cannot turn a trait member into a provider.
-    provider.function.implementation = CallableImplementation::Native(origin.authored);
-    fixture.table.methods[0] = provider.function.clone();
-    assert!(matches!(
-        fixture.catalog(&provider),
-        Err(TypeTransformError::InvalidContract)
-    ));
+    assert!(valid(&fixture.table));
 }
 
 #[test]
@@ -166,10 +137,9 @@ fn required_methods_do_not_become_native_defaults() {
     let mut fixture = Fixture::new();
     fixture.contract.methods[0].implementation = CallableImplementation::Required;
     fixture.table.methods.clear();
-    assert!(!verify::interface_methods_match(
+    assert!(!verify::interface_contract_matches(
         &fixture.table,
         &fixture.contract,
-        &|ty| Ok(ty.clone()),
         &Default::default()
     ));
 }
@@ -180,12 +150,7 @@ fn inherited_script_defaults_require_the_canonical_ordinary_materialization() {
     fixture.contract.methods[0].implementation = CallableImplementation::Script;
     fixture.table.methods[0].implementation = CallableImplementation::Script;
     let valid = |table: &InterfaceTable| {
-        verify::interface_methods_match(
-            table,
-            &fixture.contract,
-            &|ty| Ok(ty.clone()),
-            &Default::default(),
-        )
+        verify::interface_contract_matches(table, &fixture.contract, &Default::default())
     };
     assert!(valid(&fixture.table));
     let identity = ConcreteFunctionIdentity {

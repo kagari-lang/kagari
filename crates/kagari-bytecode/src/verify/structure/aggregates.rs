@@ -2,10 +2,10 @@
 
 use super::{Checker, Layout};
 use crate::{
+    program::contract::nominal,
     verify::{
-        Budget, VerifyError,
+        Budget, Rule, VerifyError,
         flow::{Effect, Window},
-        require,
     },
     word::{AggregateMember, Opcode},
 };
@@ -17,7 +17,6 @@ use kagari_exec::{
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
-    visibility::Visibility,
 };
 
 impl Checker<'_, '_> {
@@ -34,12 +33,12 @@ impl Checker<'_, '_> {
             let enumeration = module
                 .enumerations
                 .get(index as usize)
-                .ok_or(VerifyError::InvalidProduct("enum layout index"))?;
-            self.require_nominal_access(&enumeration.declaration)?;
+                .ok_or(Rule::Word.invalid("enum layout index"))?;
+            self.require_nominal_access(&enumeration.application())?;
             let member = enumeration
                 .variants
                 .get(variant as usize)
-                .ok_or(VerifyError::InvalidProduct("enum variant index"))?;
+                .ok_or(Rule::Word.invalid("enum variant index"))?;
             (
                 self.layout
                     .aggregate(dst, &enumeration.declaration, &enumeration.arguments)?,
@@ -49,15 +48,20 @@ impl Checker<'_, '_> {
             let structure = module
                 .structures
                 .get(index as usize)
-                .ok_or(VerifyError::InvalidProduct("struct layout index"))?;
-            self.require_nominal_access(&structure.declaration)?;
+                .ok_or(Rule::Word.invalid("struct layout index"))?;
+            self.require_nominal_access(&Ty::structure(nominal(
+                &structure.declaration,
+                &structure.arguments,
+            )))?;
             budget.work(structure.fields.len())?;
 
-            require(
+            Rule::Link.require(
                 structure.fields.iter().all(|field| {
-                    field
-                        .visibility
-                        .allows(structure.declaration.module(), self.accessor.module())
+                    self.product.graph().access(
+                        self.owner,
+                        structure.declaration.module(),
+                        field.visibility,
+                    )
                 }),
                 "struct field construction access",
             )?;
@@ -108,8 +112,8 @@ impl Checker<'_, '_> {
         let (source, fields) = self.layout.tuple(receiver)?;
         let ty = fields
             .get(field as usize)
-            .ok_or(VerifyError::InvalidProduct("tuple field index"))?;
-        require(
+            .ok_or(Rule::Word.invalid("tuple field index"))?;
+        Rule::Word.require(
             !ty.is_never() && SlotBank::for_value(ty) == bank,
             "tuple field result bank or uninhabited type",
         )?;
@@ -139,13 +143,13 @@ impl Checker<'_, '_> {
                 let enumeration = module
                     .enumerations
                     .get(index as usize)
-                    .ok_or(VerifyError::InvalidProduct("enum layout index"))?;
-                self.require_nominal_access(&enumeration.declaration)?;
+                    .ok_or(Rule::Word.invalid("enum layout index"))?;
+                self.require_nominal_access(&enumeration.application())?;
                 let variant = |index: u32| {
                     enumeration
                         .variants
                         .get(index as usize)
-                        .ok_or(VerifyError::InvalidProduct("enum variant index"))
+                        .ok_or(Rule::Word.invalid("enum variant index"))
                 };
                 let ty = match member {
                     AggregateMember::Tag => Ty::builtin(BuiltinType::U32),
@@ -159,10 +163,10 @@ impl Checker<'_, '_> {
                     } => variant(index)?
                         .payload
                         .get(field as usize)
-                        .ok_or(VerifyError::InvalidProduct("enum payload index"))?
+                        .ok_or(Rule::Word.invalid("enum payload index"))?
                         .clone(),
                     AggregateMember::Field(_) => {
-                        return Err(VerifyError::InvalidProduct("enum member kind"));
+                        return Err(Rule::Word.invalid("enum member kind"));
                     }
                 };
                 (
@@ -179,7 +183,7 @@ impl Checker<'_, '_> {
         } else {
             SlotBank::Scalar
         };
-        require(
+        Rule::Word.require(
             !ty.is_never() && SlotBank::for_value(&ty) == bank,
             "aggregate read result bank or uninhabited type",
         )?;
@@ -201,16 +205,21 @@ impl Checker<'_, '_> {
         let structure = module
             .structures
             .get(index as usize)
-            .ok_or(VerifyError::InvalidProduct("struct layout index"))?;
-        self.require_nominal_access(&structure.declaration)?;
+            .ok_or(Rule::Word.invalid("struct layout index"))?;
+        self.require_nominal_access(&Ty::structure(nominal(
+            &structure.declaration,
+            &structure.arguments,
+        )))?;
         let field = structure
             .fields
             .get(field as usize)
-            .ok_or(VerifyError::InvalidProduct("struct field index"))?;
-        require(
-            field
-                .visibility
-                .allows(structure.declaration.module(), self.accessor.module()),
+            .ok_or(Rule::Word.invalid("struct field index"))?;
+        Rule::Link.require(
+            self.product.graph().access(
+                self.owner,
+                structure.declaration.module(),
+                field.visibility,
+            ),
             if write {
                 "struct field write access"
             } else {
@@ -223,14 +232,9 @@ impl Checker<'_, '_> {
         Ok((local, field))
     }
 
-    fn require_nominal_access(&self, declaration: &DefinitionId) -> Result<(), VerifyError> {
-        require(
-            Visibility::Private.allows(declaration.module(), self.accessor.module())
-                || self
-                    .product
-                    .graph()
-                    .public_type(declaration, self.owner)
-                    .is_some(),
+    fn require_nominal_access(&self, ty: &Ty) -> Result<(), VerifyError> {
+        Rule::Link.require(
+            self.product.graph().layout_access(ty, self.owner),
             "private aggregate access",
         )
     }
@@ -244,13 +248,13 @@ impl Checker<'_, '_> {
         field: u32,
     ) -> Result<Effect, VerifyError> {
         let (receiver, member) = self.struct_member(receiver, index, field, true)?;
-        require(member.mutable, "write to immutable struct field")?;
+        Rule::Link.require(member.mutable, "write to immutable struct field")?;
         let bank = if opcode == Opcode::SetStructFieldRef {
             SlotBank::Ref
         } else {
             SlotBank::Scalar
         };
-        require(
+        Rule::Word.require(
             !member.ty.is_never() && SlotBank::for_value(&member.ty) == bank,
             "struct field write source bank or uninhabited type",
         )?;
@@ -273,7 +277,7 @@ impl<'a> Layout<'a> {
         {
             return Ok((local, fields));
         }
-        Err(VerifyError::InvalidProduct("exact tuple value required"))
+        Err(Rule::Word.invalid("exact tuple value required"))
     }
 
     fn aggregate(
@@ -296,7 +300,7 @@ impl<'a> Layout<'a> {
         } else {
             false
         };
-        require(matches, "aggregate operand exact layout type")?;
+        Rule::Word.require(matches, "aggregate operand exact layout type")?;
         Ok(local)
     }
 }

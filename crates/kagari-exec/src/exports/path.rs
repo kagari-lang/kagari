@@ -81,7 +81,8 @@ impl ProgramExports {
     }
 }
 
-fn validate_path(path: &str) -> Result<(), PublicPathError> {
+/// Check the shared SDK spelling and component bound before any lookup.
+pub fn validate_path(path: &str) -> Result<(), PublicPathError> {
     for (index, name) in path.split("::").enumerate() {
         let mut bytes = name.bytes();
         if index >= MAX_IDENTITY_PATH_SEGMENTS
@@ -113,6 +114,7 @@ fn leaf<'a>(
     target.ok_or_else(|| {
         if namespace.modules.contains_key(name)
             || namespace.functions.contains_key(name)
+            || namespace.data.contains_key(name)
             || namespace.types.contains_key(name)
         {
             PublicPathError::WrongTargetKind

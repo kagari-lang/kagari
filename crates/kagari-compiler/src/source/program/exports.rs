@@ -46,6 +46,7 @@ pub(super) fn lower(
                     identity.clone(),
                     ExportNamespace {
                         modules: namespace.modules.clone(),
+                        data: namespace.data.clone(),
                         types: namespace
                             .types
                             .iter()

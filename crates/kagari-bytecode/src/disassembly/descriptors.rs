@@ -2,7 +2,7 @@
 
 use crate::{
     disassembly::presentation::{DisplayContext, quoted, values},
-    program::{CompactFunction, CompactModule, CompactTarget, TypedConstant},
+    program::{CompactFunction, CompactModule, CompactTarget, ModuleRef, TypedConstant},
     verify::VerifiedCompactProgram,
     word::{DecodedInstruction, Opcode, Operands},
 };
@@ -143,14 +143,15 @@ pub(super) fn write(
                     .insert((owner, table, slot as usize), function)
                     .is_none();
                 if first && table == Table::Interface {
-                    let (interface, _) = verified
+                    let interface = verified
                         .interface_vtable(function, slot)
                         .expect("verified interface reference");
-                    let supplier = owners[interface.application.key.module()];
                     for target in &interface.targets {
                         if let CompactTarget::Native(import) = target {
-                            entries
-                                .insert((supplier, Table::Native, usize::from(*import)), function);
+                            entries.insert(
+                                (import.owner.index(), Table::Native, import.index as usize),
+                                function,
+                            );
                         }
                     }
                 }
@@ -195,9 +196,7 @@ pub(super) fn write(
             Table::Enumeration => {
                 values::enumeration(writer, &context, owner, slot, &module.enumerations[slot])?
             }
-            Table::Interface => {
-                write_interface(writer, &context, verified, &owners, reference, function)?
-            }
+            Table::Interface => write_interface(writer, &context, verified, reference, function)?,
             Table::HostField => write_host_field(writer, &context, module, reference)?,
             Table::Native => write_native(writer, &context, module, reference)?,
             Table::Static => write_static(writer, &context, module, &owners, reference)?,
@@ -210,27 +209,29 @@ fn write_interface(
     writer: &mut impl Write,
     context: &DisplayContext,
     verified: &VerifiedCompactProgram,
-    owners: &BTreeMap<&ModuleIdentity, usize>,
     (owner, slot): (usize, usize),
     function: FunctionRef,
 ) -> io::Result<()> {
-    let (table, template) = verified
+    let table = verified
         .interface_vtable(function, slot as u32)
         .expect("verified interface reference");
-    let supplier = owners[table.application.key.module()];
+    let (supplier, row) = verified.tables(ModuleRef::new(owner)).unwrap()[slot]
+        .supplier
+        .unwrap_or((ModuleRef::new(owner), slot));
     writeln!(
         writer,
-        "  @{owner}:interface#{slot} {} arguments={} supplier=@{supplier} trait={} for={}",
-        context.table_key(&table.application.key),
-        context.arguments(&table.application.arguments),
-        context.ty(&template.trait_type),
-        context.ty(&template.for_type)
+        "  @{owner}:interface#{slot} supplier=@{}:interface#{row} trait={} for={}",
+        supplier.index(),
+        context.ty(&Ty::interface(table.view.clone())),
+        context.ty(&table.receiver)
     )?;
     for (index, target) in table.targets.iter().enumerate() {
         write!(writer, "    method_slot={index} target=")?;
         match target {
             CompactTarget::Function(function) => writeln!(writer, "@{}", function.index())?,
-            CompactTarget::Native(import) => writeln!(writer, "@{supplier}:native#{import}")?,
+            CompactTarget::Native(import) => {
+                writeln!(writer, "@{}:native#{}", import.owner.index(), import.index)?
+            }
         }
     }
     Ok(())
@@ -243,23 +244,14 @@ fn write_host_field(
     (owner, slot): (usize, usize),
 ) -> io::Result<()> {
     let reference = &module.host_fields[slot];
-    let schema = module
-        .external_types
-        .iter()
-        .find(|schema| &schema.declaration == reference.owner())
-        .expect("verified external Host schema");
-    let field = reference
-        .resolve(schema)
-        .expect("verified field membership");
-    let policy = field.host_policy.expect("verified Host field policy");
     writeln!(
         writer,
-        "  @{owner}:host_field#{slot} {} type={} visibility={} readable={} mutable={}",
-        context.definition(reference.field()),
-        context.ty(&field.ty),
-        values::visibility(field.visibility),
-        policy.readable,
-        field.mutable
+        "  @{owner}:host_field#{slot} {}::{} type={} readable={} mutable={} installation=not_checked",
+        context.ty(&reference.owner),
+        quoted(&reference.binding),
+        context.ty(&reference.ty),
+        reference.read,
+        reference.write
     )
 }
 
@@ -275,7 +267,7 @@ fn write_native(
         "  @{owner}:native#{slot} {} arguments={} binding={} receiver_access={:?} installation=not_checked",
         context.definition(&import.instance.declaration),
         context.arguments(&import.instance.arguments),
-        context.definition(&import.binding),
+        context.definition(&import.instance.declaration),
         import.receiver_access
     )?;
     writeln!(

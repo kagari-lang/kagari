@@ -6,7 +6,7 @@ use crate::{
         implementations::{
             ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
         },
-        refinements::merge_refinements,
+        refinements::refinement_error,
     },
     typeck::{GenericBounds, generic_match},
     types::{NominalTyExt, TyExt, TypeSubstitution},
@@ -14,7 +14,7 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_types::{
     language::Protocol,
-    ty::{NominalTy, Ty, TyKind},
+    ty::{NominalTy, Ty, TyKind, refinements::merge},
 };
 
 impl CatalogView<'_> {
@@ -223,7 +223,7 @@ impl CatalogView<'_> {
                 }
             }
         }
-        merge_refinements(roots, cancel)
+        merge(roots, cancel).map_err(refinement_error)
     }
 }
 
@@ -243,6 +243,6 @@ fn projection_source(
             sources.push(available.clone());
         }
     }
-    let mut sources = merge_refinements(sources, cancel)?;
+    let mut sources = merge(sources, cancel).map_err(refinement_error)?;
     Ok((sources.len() == 1).then(|| sources.remove(0)))
 }

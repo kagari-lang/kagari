@@ -5,11 +5,10 @@ use crate::{
 };
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_bytecode::{
-    program::ModuleRef,
-    program::{CompactModule, CompactProgram},
+    program::{CompactProgram, contract::Row},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{Operands, ResultSlot},
@@ -19,14 +18,12 @@ use kagari_exec::{
     declarations::{
         FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
     },
-    exec_types::InterfaceTableApplication,
     ids::FunctionRef,
-    native_import::result::NativeResultAdapter,
-    updates::{CallRequirement, NativeWitness},
 };
 use kagari_sema::{compile_input::native::checked_native_signature, db::SemanticDb};
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::ty::{NominalTy, Ty};
+use std::assert_matches;
 use std::sync::Arc;
 
 struct Fixture {
@@ -114,16 +111,6 @@ fn structure(owner: &DefinitionId, name: &str) -> Ty {
     })
 }
 
-fn application(owner: &DefinitionId, occurrence: u32) -> InterfaceTableApplication {
-    InterfaceTableApplication {
-        key: owner
-            .child(DefinitionKind::Impl, "", occurrence)
-            .unwrap()
-            .into(),
-        arguments: vec![],
-    }
-}
-
 fn verify(
     program: &CompactProgram,
     cancel: &CancellationToken,
@@ -144,19 +131,10 @@ fn native_result_adapter_keeps_the_adapted_destination_and_exact_owner() {
     let root = &program.modules[program.root.index()];
 
     let receiver = structure(&fixture.factory, "Reading");
-    let application = application(&fixture.factory, 0);
-    assert_eq!(
-        imported.result_adapter,
-        Some(NativeResultAdapter {
-            receiver,
-            implementation: application.clone(),
-        })
-    );
-    assert!(
-        root.vtables
-            .iter()
-            .any(|table| table.application == application)
-    );
+    let row = imported.result_adapter.unwrap();
+    let (supplier, table) = program.dispatch(row).unwrap();
+    assert_eq!(supplier, &root.identity);
+    assert_eq!(table.receiver, receiver);
     let interface = Ty::interface(NominalTy {
         declaration: fixture
             .factory
@@ -168,103 +146,41 @@ fn native_result_adapter_keeps_the_adapted_destination_and_exact_owner() {
     assert_eq!(imported.signature.result, interface);
     let body = fixture.product.function(fixture.body).unwrap();
     assert_eq!(body.refs[fixture.dst as usize], SlotType::Value(interface));
-    let witness = CallRequirement::Native(Box::new(NativeWitness::new(
-        &root.identity,
-        imported.clone(),
-    )));
-    assert!(program.update_evidence.bodies.iter().any(|record| {
-        record.requirement.origin == body.identity && record.requirement.calls.contains(&witness)
-    }));
+    assert_eq!(Ty::interface(table.view.clone()), imported.signature.result);
 }
 
 #[test]
-fn native_result_adapter_rejects_a_different_valid_construction_of_the_same_interface() {
+fn native_result_adapter_requires_a_real_row_of_the_declared_view() {
     let cancel = CancellationToken::default();
     let fixture = Fixture::new(&cancel);
     let mut product = fixture.product.program().clone();
-    let implementation = application(&fixture.factory, 1);
-    assert!(
-        product.modules[product.root.index()]
-            .vtables
-            .iter()
-            .any(|table| table.application == implementation)
-    );
-    let importer = &mut product.modules[product.root.index()];
-    let import = &mut importer.native_imports[fixture.import as usize];
-    let original = import.clone();
-    import.result_adapter = Some(NativeResultAdapter {
-        receiver: structure(&fixture.factory, "Substitute"),
-        implementation,
-    });
-    let evidence = &mut product.update_evidence;
-    for call in evidence
-        .bodies
-        .iter_mut()
-        .flat_map(|body| &mut body.requirement.calls)
-        .chain(
-            evidence
-                .sources
-                .iter_mut()
-                .flat_map(|source| &mut source.calls),
-        )
-        .chain(&mut evidence.selections)
-    {
-        if let CallRequirement::Native(witness) = call
-            && witness.importer == importer.identity
-            && witness.import == original
-        {
-            witness.import = import.clone();
-        }
-    }
-    assert_eq!(
-        verify(&product, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("native import differs from declaration")
-    );
-}
-
-#[test]
-fn native_result_adapter_requires_the_constructed_table_in_its_owner() {
-    let cancel = CancellationToken::default();
-    let fixture = Fixture::new(&cancel);
-    let mut product = fixture.product.program().clone();
-    let owner = product.root;
-    let importer = ModuleRef::new(product.modules.len());
-    product.modules.push(CompactModule {
-        identity: ModuleIdentity::single_file("client.kgr"),
-        dependencies: vec![owner],
-        contract: Default::default(),
-        external_types: vec![],
-        structures: vec![],
-        enumerations: vec![],
-        constants: vec![],
-        statics: vec![],
-        vtables: vec![],
-        native_imports: vec![
-            fixture
-                .product
-                .native_import(fixture.body, fixture.import)
-                .unwrap()
-                .clone(),
-        ],
-        host_fields: vec![],
-    });
-    product.root = importer;
-    product.exports = Default::default();
-    verify(&product, &cancel).unwrap();
-
-    let implementation = application(&fixture.factory, 0);
-    let tables = &mut product.modules[owner.index()].vtables;
-    let table = tables
-        .iter()
-        .position(|table| table.application == implementation)
-        .unwrap();
-    let misplaced = tables.remove(table);
-    product.modules[product.root.index()]
+    let substitute = structure(&fixture.factory, "Substitute");
+    let root = &mut product.modules[product.root.index()];
+    let alternative = root
         .vtables
-        .push(misplaced);
+        .iter()
+        .position(|row| {
+            row.definition()
+                .is_some_and(|table| table.receiver == substitute)
+        })
+        .unwrap();
+    let row = Row::new(product.root, alternative);
+    root.native_imports[fixture.import as usize].result_adapter = Some(row);
+    // Only installation knows the actual supplier output.
+    let alternative = verify(&product, &cancel).unwrap();
     assert_eq!(
-        verify(&product, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("missing native result adapter vtable")
+        alternative.program().dispatch(row).unwrap().1.receiver,
+        substitute
+    );
+    let root = &mut product.modules[product.root.index()];
+    root.native_imports[fixture.import as usize].result_adapter =
+        Some(Row::new(product.root, root.vtables.len()));
+    assert_matches!(
+        VerifiedCompactProgram::new(product, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct {
+            reason: "expected dispatch definition",
+            ..
+        }
     );
 }
 
@@ -275,8 +191,11 @@ fn native_result_adapter_does_not_allow_a_concrete_destination() {
     let mut product = fixture.product.program().clone();
     product.functions[fixture.body.index()].refs[fixture.dst as usize] =
         SlotType::Value(structure(&fixture.factory, "Reading"));
-    assert_eq!(
+    assert_matches!(
         verify(&product, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("local operand exact type")
+        VerifyError::InvalidProduct {
+            reason: "local operand exact type",
+            ..
+        }
     );
 }

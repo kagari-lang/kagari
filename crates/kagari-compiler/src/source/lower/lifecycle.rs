@@ -125,6 +125,7 @@ impl<'a> ModuleLowering<'a> {
         }
         planner.span_origin = None;
         planner.request_products(&requests.products)?;
+        planner.request_publication(requests)?;
         for request in &requests.boxes {
             planner.prepare_boxing_proofs(request)?;
         }

@@ -1,6 +1,6 @@
 //! Dynamic admission for value positions in executable records and declarations.
 use crate::call_contracts::interface::dynamic_interface_valid;
-use crate::{declarations::TraitDef, exec_types::proofs::ProofCatalog};
+use crate::declarations::TraitDef;
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::ty::{
     GenericParam, Ty, TyKind,
@@ -13,7 +13,6 @@ pub(super) fn validate_declared<'ty, 'binder, 'declaration>(
     parameters: impl IntoIterator<Item = &'binder GenericParam>,
     self_owner: Option<&DefinitionId>,
     lookup: &impl Fn(&DefinitionId) -> Option<&'declaration TraitDef>,
-    proofs: Option<&ProofCatalog<'_>>,
     cancel: &CancellationToken,
 ) -> Result<(), TypeTransformError> {
     cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
@@ -60,9 +59,9 @@ pub(super) fn validate_declared<'ty, 'binder, 'declaration>(
         }
         if self_owner.is_some() && ty.contains_self_type() {
             let applied = substitution.apply(ty, cancel)?;
-            validate([&applied], lookup, proofs, cancel)?;
+            validate([&applied], lookup, cancel)?;
         } else {
-            validate([ty], lookup, proofs, cancel)?;
+            validate([ty], lookup, cancel)?;
         }
     }
     Ok(())
@@ -71,7 +70,6 @@ pub(super) fn validate_declared<'ty, 'binder, 'declaration>(
 pub(super) fn validate<'ty, 'declaration>(
     types: impl IntoIterator<Item = &'ty Ty>,
     lookup: &impl Fn(&DefinitionId) -> Option<&'declaration TraitDef>,
-    proofs: Option<&ProofCatalog<'_>>,
     cancel: &CancellationToken,
 ) -> Result<(), TypeTransformError> {
     for root in types {
@@ -134,7 +132,7 @@ pub(super) fn validate<'ty, 'declaration>(
         // Scope validation has already admitted these parameters; using the
         // ones present keeps concrete types closed even inside generic signatures.
         for interface in interfaces {
-            if !dynamic_interface_valid(&parameters, interface, lookup, proofs, cancel)? {
+            if !dynamic_interface_valid(&parameters, interface, lookup, cancel)? {
                 return Err(TypeTransformError::InvalidContract);
             }
         }

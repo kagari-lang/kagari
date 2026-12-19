@@ -2,9 +2,8 @@ use super::Checker;
 use crate::{
     catalog::range_bound_import,
     verify::{
-        VerifyError,
+        Rule, VerifyError,
         flow::{Effect, Window},
-        require,
     },
 };
 use kagari_exec::abi::representation::{SlotBank, SlotType};
@@ -20,12 +19,12 @@ impl Checker<'_, '_> {
         let layout = self.layout;
         let (local, slot) = layout.local(SlotBank::Ref, dst)?;
         let SlotType::Value(ty) = slot else {
-            return Err(VerifyError::InvalidProduct("exact range value required"));
+            return Err(Rule::Word.invalid("exact range value required"));
         };
         let TyKind::Range(item, actual_kind) = ty.kind() else {
-            return Err(VerifyError::InvalidProduct("exact range value required"));
+            return Err(Rule::Word.invalid("exact range value required"));
         };
-        require(kind == *actual_kind, "range constructor kind")?;
+        Rule::Word.require(kind == *actual_kind, "range constructor kind")?;
         let endpoint = |register: u32| layout.value(SlotBank::Scalar, register, item);
         Ok(Effect {
             reads: [
@@ -53,11 +52,11 @@ impl Checker<'_, '_> {
         let ([range_ty, _], TyKind::Enum(bound)) =
             (native.signature.params.as_slice(), result.kind())
         else {
-            return Err(VerifyError::InvalidProduct("RangeBound signature"));
+            return Err(Rule::Link.invalid("RangeBound signature"));
         };
         // Catalog admission authenticates Core's schema and the applied enum ABI,
         // including ordered variant IDs and payload types.
-        require(
+        Rule::Link.require(
             module
                 .enumerations
                 .get(index as usize)

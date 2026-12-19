@@ -1,21 +1,24 @@
 //! Editable compact products. Neither construction nor wire decoding verifies execution.
 
+pub mod contract;
+pub mod sections;
+pub mod types;
+
+use self::{
+    contract::{BodyRole, Call, Export, HostField, Layout, Native, Row, Static, Table, View},
+    sections::{Diagnostics, Item, Reload},
+};
 use crate::word::CompactOp;
-use kagari_base::identity::ModuleIdentity;
+use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
-    call_contracts::interface::InterfaceCallContract,
-    declarations::{TypeDeclaration, host::HostFieldRef},
-    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
-    exports::ProgramExports,
+    exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout},
-    native_import::NativeImport,
-    source::manifest::SourceManifest,
-    statics::StaticDescriptor,
-    updates::UpdateEvidence,
 };
-use kagari_types::{arithmetic::OverflowPolicy, callable::Signature, scalar::BuiltinType};
+use kagari_types::{
+    arithmetic::OverflowPolicy, callable::Signature, scalar::BuiltinType, visibility::Visibility,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     hash::{Hash, Hasher},
@@ -46,41 +49,61 @@ pub struct CompactProgram {
     pub modules: Vec<CompactModule>,
     /// Each `FunctionRef` indexes this table, independent of the calling module.
     pub functions: Vec<CompactFunction>,
-    pub exports: ProgramExports,
-    /// Executable debug documents and authored ranges. No source text is required.
-    pub source_manifest: Option<SourceManifest>,
-    pub update_evidence: UpdateEvidence,
+    pub entry: Option<FunctionRef>,
+    /// Optional debug documents for source ranges. No source text is required.
+    pub source_manifest: Option<Diagnostics>,
+    pub reflection: Option<Vec<Item>>,
+    pub reload: Option<Reload>,
 }
 
 #[derive(Debug, Clone)]
 pub struct CompactModule {
     pub identity: ModuleIdentity,
+    /// F4 directory owner when a local name encodes a separate installed
+    /// binding namespace. Ordinary modules use their identity's package.
+    pub realization_of: Option<PackageId>,
     pub dependencies: Vec<ModuleRef>,
-    pub contract: ModuleContract,
-    pub external_types: Vec<TypeDeclaration>,
+    pub layouts: Vec<Layout>,
+    pub interfaces: Vec<View>,
+    pub exports: Vec<Export>,
     pub structures: Vec<StructLayout>,
     pub enumerations: Vec<EnumLayout>,
     pub constants: Vec<TypedConstant>,
-    pub statics: Vec<StaticDescriptor<FunctionRef>>,
+    pub statics: Vec<Static>,
     pub vtables: Vec<CompactVTable>,
-    pub native_imports: Vec<NativeImport>,
-    pub host_fields: Vec<HostFieldRef>,
+    pub native_imports: Vec<Native>,
+    pub host_fields: Vec<HostField>,
 }
 
-/// An exact applied interface table and its targets in method order. A caller-local
-/// entry for a foreign application carries no targets; verification resolves it to
-/// the application's supplier table.
+impl CompactModule {
+    /// The package for access checks and delivery, independent of B2 binding.
+    pub fn package(&self) -> &PackageId {
+        self.realization_of
+            .as_ref()
+            .unwrap_or_else(|| self.identity.package())
+    }
+}
+
+/// A local definition or a direct reference to a visible definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompactVTable {
-    pub application: InterfaceTableApplication,
-    pub targets: Vec<CompactTarget>,
+pub enum CompactVTable {
+    Definition(Table),
+    Alias(Row),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+impl CompactVTable {
+    pub fn definition(&self) -> Option<&Table> {
+        match self {
+            Self::Definition(table) => Some(table),
+            Self::Alias(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CompactTarget {
     Function(FunctionRef),
-    /// Index into the owning module's `native_imports`.
-    Native(u16),
+    Native(Row),
 }
 
 #[derive(Debug, Clone)]
@@ -95,12 +118,13 @@ pub struct CompactFunction {
     pub scalars: Vec<SlotType>,
     pub max_out_refs: u16,
     pub max_out_scalars: u16,
-    pub is_async: bool,
+    pub access: Visibility,
+    pub role: BodyRole,
     /// Raw words, including prefixes and extensions.
     pub words: Vec<CompactOp>,
     pub switches: Vec<SwitchTable>,
     /// Body-local contracts addressed by `CallInterface` operands.
-    pub interface_calls: Vec<InterfaceCallContract>,
+    pub interface_calls: Vec<Call>,
     pub debug: FuncDebugInfo,
 }
 
@@ -230,19 +254,19 @@ impl TypedConstant {
 
 /// Offsets are in words, signed, and relative to the instruction start (the
 /// prefix PC when wide), not to the next instruction or to a table position.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SwitchTable {
     pub cases: Vec<SwitchCase>,
     pub default: i32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SwitchCase {
     pub choice: TypedConstant,
     pub offset: i32,
 }
 
-/// Diagnostic origins are required separately from optional watch information.
+/// Sparse diagnostic origins and optional watch information.
 /// No derived parking or liveness information is part of this product.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FuncDebugInfo {

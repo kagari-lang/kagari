@@ -8,7 +8,7 @@ struct Pending {
 impl Default for Pending {
     fn default() -> Self {
         print("default-enter");
-        var last: Vec<i32> = Default::default();
+        var last: Vec<i32> = Vec::new();
         var n = 0;
         while n < 2048 {
             last = Vec::from([n]);

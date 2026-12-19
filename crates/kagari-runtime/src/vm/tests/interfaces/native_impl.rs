@@ -1,6 +1,6 @@
 mod receiver_state;
 
-use std::{slice, sync::Arc};
+use std::{assert_matches, slice, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
@@ -149,16 +149,14 @@ fn concrete_native_impl_uses_the_same_binding_for_foreign_direct_and_vtable_call
     let [table] = owner.vtables.as_slice() else {
         panic!("exactly one boxed application")
     };
+    let table = table.definition().unwrap();
     let [CompactTarget::Native(slot)] = table.targets.as_slice() else {
         panic!("expected a Native vtable slot")
     };
-    let import = owner.native_imports[usize::from(*slot)].clone();
+    assert_eq!(draft.modules[slot.owner.index()].identity, owner.identity);
+    let import = owner.native_imports[slot.index as usize].clone();
     assert_eq!(import.instance.declaration, authorized.declaration);
-    assert_eq!(
-        import.instance.declaration.parent(),
-        table.application.key.authored()
-    );
-    assert_eq!(import.binding, authorized.declaration);
+    assert_eq!(table.receiver, Reading::ty());
     assert!(import.instance.arguments.is_empty());
 
     assert_eq!(import.signature.params[0], Reading::ty());
@@ -221,7 +219,7 @@ fn concrete_native_impl_uses_the_same_binding_for_foreign_direct_and_vtable_call
     );
     assert_eq!(
         shared.prepare(&cancel, |_| Ok(no_direct)).unwrap_err(),
-        LinkError::RetainedDemand(UpdateError::InvalidEvidence),
+        LinkError::RetainedDemand(UpdateError::MissingNative(import.instance.clone())),
     );
     assert_eq!(shared.snapshot().epoch(), 0);
 
@@ -248,20 +246,24 @@ fn concrete_native_impl_requires_its_exact_declaration() {
         .position(|module| module.identity.path_eq(&["implementer"]))
         .unwrap();
     let mut wrong_signature = draft.clone();
-    wrong_signature.modules[owner].contract.native_declarations[0]
-        .function
+    wrong_signature.modules[owner].native_imports[0]
         .signature
-        .params[1]
-        .ty = Ty::builtin(BuiltinType::U32);
-    assert_eq!(
+        .params[1] = Ty::builtin(BuiltinType::U32);
+    assert_matches!(
         VerifiedCompactProgram::new(wrong_signature, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("native import differs from declaration"),
+        VerifyError::InvalidProduct {
+            reason: "interface implementation signature",
+            ..
+        },
     );
 
     let mut missing = draft;
-    missing.modules[owner].contract.native_declarations.clear();
-    assert_eq!(
+    missing.modules[owner].native_imports.clear();
+    assert_matches!(
         VerifiedCompactProgram::new(missing, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("native import has no visible declaration"),
+        VerifyError::InvalidProduct {
+            reason: "ordinary native call import",
+            ..
+        },
     );
 }

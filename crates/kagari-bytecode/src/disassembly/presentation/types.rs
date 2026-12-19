@@ -37,9 +37,9 @@ impl DisplayContext {
                 output.push_str(&self.definition(member));
                 self.push_arguments(output, arguments);
             }
-            TyKind::Host(id) => {
+            TyKind::Host(ty) => {
                 output.push_str("host ");
-                output.push_str(&self.definition(id));
+                self.push_nominal(output, ty);
             }
             TyKind::SelfType(owner) => {
                 write!(output, "Self<{}>", self.definition(owner)).expect("writing to a String");

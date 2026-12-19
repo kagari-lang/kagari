@@ -1,0 +1,19 @@
+pub trait Parent<T> {
+    fn read(self) -> T;
+}
+
+pub trait Child<T>: Parent<T> + Parent<i32> {}
+
+impl Parent<i32> for i32 {
+    fn read(self) -> i32 {
+        self
+    }
+}
+
+impl Child<i32> for i32 {}
+
+pub fn main() -> i32 {
+    val child: Child<i32> = 42;
+    val parent: Parent<i32> = child;
+    parent.read()
+}

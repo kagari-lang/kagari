@@ -1,10 +1,14 @@
 // Run: cargo run -p kagari-cli -- run examples/syntax/struct-update.kgr
 // Result: main returns 42.
-struct Player<T> { var health: i32, var score: i32, val items: Vec<T> }
+struct Player<T> {
+    var health: i32,
+    var score: i32,
+    val items: Vec<T>
+}
 
 impl<T> Default for Player<T> {
     fn default() -> Self {
-        Player { health: 100, score: 1, items: Default::default() }
+        Player { health: 100, score: 1, items: Vec::new() }
     }
 }
 
@@ -25,17 +29,26 @@ fn main() -> i32 {
     base.items.push(20);
     val calls = Vec::new();
     val changed = Player { health: explicit(base, calls), ..marked(base, calls) };
-    if calls.len() != 2u64 || calls[0] != 1 || calls[1] != 2 { return 0; }
-    if changed === base || changed.items !== base.items
-        || base.health != 100 || changed.health != 200 || changed.score != 3 { return 0; }
+    if calls.len() != 2u64 || calls[0] != 1 || calls[1] != 2 {
+        return 0;
+    }
+    if changed === base || changed.items !== base.items || base.health != 100 ||
+        changed.health != 200 ||
+        changed.score != 3 {
+        return 0;
+    }
     changed.items[0] += 2;
-    if base.items[0] != 22 { return 0; }
+    if base.items[0] != 22 {
+        return 0;
+    }
     val copy = Player { ..changed };
-    if copy === changed || copy.items !== changed.items || copy.score != 3 { return 0; }
-    val overridden = Player {
-        health: 1, score: 1, items: Vec::new(), ..marked(base, calls)
-    };
-    if calls.len() != 3u64 || calls[2] != 2 || overridden.items.len() != 0u64 { return 0; }
+    if copy === changed || copy.items !== changed.items || copy.score != 3 {
+        return 0;
+    }
+    val overridden = Player { health: 1, score: 1, items: Vec::new(), ..marked(base, calls) };
+    if calls.len() != 3u64 || calls[2] != 2 || overridden.items.len() != 0u64 {
+        return 0;
+    }
     val contextual: Player<i32> = Player { health: 20, ..Default::default() };
     base.items[0] + contextual.health
 }

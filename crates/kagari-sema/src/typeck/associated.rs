@@ -1,16 +1,16 @@
 //! Associated types are declaration-owned projections, never diagnostic names.
 
 use crate::{
-    aggregates::{refinements::merge_refinements, traits::trait_inheritance_closure},
+    aggregates::traits::trait_inheritance_closure,
     declarations::{DeclarationId, Declarations},
     resolver::resolved::ResolvedName,
     typeck::{
         constraints,
         state::TypeCheckState,
-        table::{ResolvedTypeRef, ResolvedTypeTarget, SignatureFacts, match_implementation},
+        table::{ResolvedTypeRef, ResolvedTypeTarget, SignatureFacts},
         ty::{self, TypeContext, resolve_path_reference, resolve_type_in},
     },
-    types::{AssociatedTypeFamily, AssociatedTypeParameters, TyExt},
+    types::{AssociatedTypeFamily, AssociatedTypeParameters},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -22,16 +22,62 @@ use kagari_hir::{
         ids::GenericParamId,
         item::{
             Item, Module,
-            behavior::{AssociatedType, TraitRef},
+            behavior::{AssociatedType, TraitDef, TraitRef},
         },
         path::PathNames,
     },
     lower::LoweredModule,
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
-use kagari_types::ty::{NominalTy, Ty, TyKind};
+use kagari_types::ty::{NominalTy, Ty, TyKind, refinements::merge};
 use smallvec::SmallVec;
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::BTreeMap};
+
+/// Import the declaration's predicates so an implementation may omit
+/// them even when its result mentions a member of a bounded input.
+pub(crate) fn member_inputs(
+    lowered: &LoweredModule,
+    item: &TraitDef,
+    declarations: &Declarations,
+    cancel: &CancellationToken,
+) -> BTreeMap<String, AssociatedTypeParameters> {
+    let mut table = TypeCheckState::default();
+    let mut inputs = BTreeMap::new();
+    for member in &item.associated_types {
+        if member.generic_params.is_empty() {
+            continue;
+        }
+        let generics = item
+            .generic_params
+            .iter()
+            .chain(&member.generic_params)
+            .copied()
+            .collect::<Vec<_>>();
+        constraints::resolve_owner_in(
+            lowered,
+            &member.parameter_bounds,
+            TypeContext {
+                declarations,
+                generics: &generics,
+                self_type: Some(item.id),
+                implementation: None,
+            },
+            &mut table,
+            &mut SmallVec::new(),
+            cancel,
+        );
+        inputs.insert(
+            member.name.clone(),
+            family_inputs(
+                &lowered.module,
+                member,
+                declarations,
+                table.signature_facts(),
+            ),
+        );
+    }
+    inputs
+}
 
 pub(super) fn prepare(
     lowered: &LoweredModule,
@@ -215,25 +261,59 @@ pub(super) fn prepare(
                     .chain(&member.generic_params)
                     .cloned()
                     .collect::<Vec<_>>();
-                constraints::resolve_owner_in(
-                    lowered,
-                    &member.parameter_bounds,
-                    TypeContext {
-                        declarations,
-                        generics: &generics,
-                        self_type: None,
-                        implementation: Some(item.id),
-                    },
-                    table,
-                    diagnostics,
-                    cancel,
-                );
                 let context = TypeContext {
                     declarations,
                     generics: &generics,
                     self_type: None,
                     implementation: Some(item.id),
                 };
+                if !member.generic_params.is_empty()
+                    && let Some(receiver) = item.for_type
+                {
+                    let receiver =
+                        resolve_type_in(&lowered.module, receiver, context, table, cancel);
+                    let target = declarations.member(
+                        &interface.declaration,
+                        DefinitionKind::AssociatedType,
+                        &member.name,
+                        0,
+                    );
+                    let declared = target
+                        .and_then(|id| table.signature_facts().associated_type_parameters(id))
+                        .or_else(|| {
+                            declarations
+                                .imported_types()
+                                .by_declaration(&interface.declaration)?
+                                .family_inputs
+                                .get(&member.name)
+                        });
+                    if let Some(declared) = declared {
+                        let params = member
+                            .generic_params
+                            .iter()
+                            .filter_map(|param| declarations.generic_type(*param))
+                            .collect::<Vec<_>>();
+                        // Every phase sees the declaration's requirements under
+                        // this member's own binder IDs. Explicit impl bounds are
+                        // kept separately and must be checked against these.
+                        let (_, bounds) = declared.instantiate(&interface, &receiver, &params);
+                        table.signature_mut().associated_type_parameters.insert(
+                            member_id.clone(),
+                            AssociatedTypeParameters {
+                                parameters: params,
+                                bounds,
+                            },
+                        );
+                    }
+                }
+                constraints::resolve_owner_in(
+                    lowered,
+                    &member.parameter_bounds,
+                    context,
+                    table,
+                    diagnostics,
+                    cancel,
+                );
                 let value = resolve_type_in(&lowered.module, ty, context, table, cancel);
                 if value.is_unresolved() {
                     diagnostics.push(
@@ -282,7 +362,18 @@ pub(super) fn prepare(
     }
 }
 
-pub(super) fn family_inputs(
+pub(super) fn member_requirements<'a>(
+    member: &AssociatedType,
+    declarations: &Declarations,
+    table: &'a SignatureFacts,
+) -> Option<&'a AssociatedTypeParameters> {
+    let DeclarationId::Definition(id) = &declarations.associated_type(member.name_ref)?.id else {
+        return None;
+    };
+    table.associated_type_parameters(id)
+}
+
+fn family_inputs(
     module: &Module,
     member: &AssociatedType,
     declarations: &Declarations,
@@ -328,12 +419,17 @@ pub(super) fn member_arity(
             .find(|member| member.name == name)
             .map(|member| member.generic_params.len());
     }
-    declarations
-        .imported_types()
-        .by_declaration(owner)?
-        .associated_arities
-        .get(name)
-        .copied()
+    let surface = declarations.imported_types().by_declaration(owner)?;
+    surface
+        .associated_types
+        .iter()
+        .any(|member| member == name)
+        .then(|| {
+            surface
+                .family_inputs
+                .get(name)
+                .map_or(0, |inputs| inputs.parameters.len())
+        })
 }
 
 pub(super) fn members(
@@ -512,6 +608,16 @@ fn projection_sources(
         }) else {
             return Vec::new();
         };
+        // A family's predicate can constrain an outer parameter. Select
+        // the active declaration by scope, then match the exact subject.
+        if let Some(binder) = context.generics.last()
+            && let Some(input) = context.declarations.generic_type(*binder)
+            && let Some(owner) = input.identity.owner.authored()
+            && let Some(inputs) = table.signature_facts().associated_type_parameters(owner)
+            && let Some(required) = inputs.bounds.get(receiver)
+        {
+            candidates.extend(required.iter().cloned());
+        }
         let references = module
             .headers
             .generic_parameter(param)
@@ -566,14 +672,14 @@ fn projection_owner(
 // equalities can name the same output through different receivers. Keep
 // the projection symbolic until checked lookup can compare both paths.
 fn projection_bound(candidates: Vec<NominalTy>, cancel: &CancellationToken) -> Option<NominalTy> {
-    let mut merged = merge_refinements(candidates, cancel).ok()?;
+    let mut merged = merge(candidates, cancel).ok()?;
     if merged.len() > 1 {
         for bound in &mut merged {
             bound
                 .associated_types
                 .retain(|_, ty| !ty.contains_projection());
         }
-        merged = merge_refinements(merged, cancel).ok()?;
+        merged = merge(merged, cancel).ok()?;
         let [owner] = merged.as_mut_slice() else {
             return None;
         };
@@ -709,118 +815,9 @@ pub(super) fn qualified_projection(
             return ty.clone();
         }
     }
-    if !arguments.is_empty() {
-        return Ty::new(TyKind::Projection {
-            receiver: Box::new(receiver),
-            interface: Box::new(interface),
-            member: id.clone(),
-            arguments,
-        });
-    }
-    // Preserve explicit concrete projections until the shared catalog can prove
-    // the selected implementation's bounds across the dependency closure.
-    if context.implementation.is_none()
-        && !matches!(
-            (receiver).kind(),
-            TyKind::SelfType(_) | TyKind::Parameter(_)
-        )
-    {
-        return Ty::new(TyKind::Projection {
-            arguments,
-            receiver: Box::new(receiver),
-            interface: Box::new(interface),
-            member: id.clone(),
-        });
-    }
-    let mut values = Vec::new();
-    if !matches!(
-        (receiver).kind(),
-        TyKind::SelfType(_) | TyKind::Parameter(_)
-    ) {
-        for item in &module.headers.impls {
-            let Some(reference) = &item.trait_ref else {
-                continue;
-            };
-            let Some(target) = item.for_type else {
-                continue;
-            };
-            let impl_context = TypeContext {
-                generics: &item.generic_params,
-                implementation: Some(item.id),
-                self_type: None,
-                ..context
-            };
-            let implemented = resolve_type_in(module, reference.ty, impl_context, table, cancel);
-            let pattern = resolve_type_in(module, target, impl_context, table, cancel);
-            if implemented.is_unresolved() || pattern.is_unresolved() {
-                continue;
-            }
-            let TyKind::Trait(implemented) = implemented.kind() else {
-                continue;
-            };
-            let parameters = item
-                .generic_params
-                .iter()
-                .filter_map(|param| context.declarations.generic_type(*param))
-                .collect::<Vec<_>>();
-            // Associated bindings are outputs. Select by receiver and trait inputs,
-            // then check the requested output rather than selecting another impl.
-            let mut requested = interface.clone();
-            requested.associated_types.clear();
-            let Some(substitution) =
-                match_implementation(implemented, &requested, &pattern, &receiver, &parameters)
-            else {
-                continue;
-            };
-            // This path can read outputs before `prepare` has checked the impl.
-            let Some(member_definition) = item
-                .associated_types
-                .iter()
-                .find(|value| value.name == member)
-            else {
-                continue;
-            };
-            let Some(value) = member_definition.ty else {
-                continue;
-            };
-            let generics = item
-                .generic_params
-                .iter()
-                .chain(&member_definition.generic_params)
-                .cloned()
-                .collect::<Vec<_>>();
-            let mut substitution = substitution;
-            substitution.extend(
-                member_definition
-                    .generic_params
-                    .iter()
-                    .filter_map(|param| context.declarations.generic_type(*param))
-                    .zip(arguments.iter().cloned()),
-            );
-            let value = resolve_type_in(
-                module,
-                value,
-                TypeContext {
-                    generics: &generics,
-                    ..impl_context
-                },
-                table,
-                cancel,
-            )
-            .substitute(&substitution);
-            if interface
-                .associated_types
-                .get(id)
-                .is_some_and(|required| required != &value)
-            {
-                return Ty::error();
-            }
-            values.push(value);
-        }
-    }
-    if values.len() == 1 {
-        return values.remove(0);
-    }
+    // A header match cannot prove the implementation's predicates or the
+    // qualifier's other outputs. Keep the complete application for the
+    // checked catalog, including inside implementation definitions.
     Ty::new(TyKind::Projection {
         arguments,
         receiver: Box::new(receiver),

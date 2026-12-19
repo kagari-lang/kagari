@@ -6,7 +6,7 @@ use crate::bytecode::compact_emit::{
     metadata::signature,
     slots::{Slots, slot_type},
 };
-use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_bytecode::word::{Opcode, Operands};
 use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_mir::{
@@ -64,14 +64,6 @@ impl<'a> Lowering<'a, '_> {
             || !callee
                 .instance
                 .matches_creation(Some(&self.function.instance), false)
-            || callee.instance.generated.is_none()
-                && !callee.instance.named_declaration().is_some_and(|id| {
-                    id.depth() == 2
-                        && id.kind() == Some(DefinitionKind::Function)
-                        && self.function.instance.generated.is_none()
-                        && id.parent() == Some(&self.function.instance.declaration)
-                        && callee.instance.arguments.is_empty()
-                })
         {
             return Err(self.unsupported(span, "closure creation target or capture arity"));
         }

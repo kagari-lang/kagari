@@ -9,19 +9,16 @@ mod string;
 #[cfg(test)]
 mod task_tests;
 
-use std::{collections::BTreeMap, error::Error, sync::Arc};
+use std::{error::Error, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    identity::{ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_core_image::{self as core_image, PAIR as CORE_PAIR};
 use kagari_exec::declarations::{NativeDeclaration, TypeDeclaration, host::HostCallPolicy};
-use kagari_types::{
-    declaration::{FnSignatureCore, TraitDef},
-    language::operation::NativeCallableRequirement,
-};
+use kagari_types::{declaration::FnSignatureCore, language::operation::NativeCallableRequirement};
 
 use crate::{
     api::{engine::Engine, value::TaskScopeRoot},
@@ -50,12 +47,8 @@ pub enum Target {
     Method { header: String, method: String },
 }
 
-pub type Requirements = Box<
-    dyn FnOnce(
-        &FnSignatureCore,
-        &RequirementCatalog,
-    ) -> NativeResult<Vec<NativeCallableRequirement>>,
->;
+pub type Requirements =
+    Box<dyn FnOnce(&FnSignatureCore) -> NativeResult<Vec<NativeCallableRequirement>>>;
 
 /// Result of preparing a bundled Native provider.
 pub type NativeResult<T> = Result<T, RuntimeError>;
@@ -168,10 +161,7 @@ impl Binding {
 
     pub fn with_requirements(
         mut self,
-        configure: impl FnOnce(
-            &FnSignatureCore,
-            &RequirementCatalog,
-        ) -> NativeResult<Vec<NativeCallableRequirement>>
+        configure: impl FnOnce(&FnSignatureCore) -> NativeResult<Vec<NativeCallableRequirement>>
         + 'static,
     ) -> Self {
         self.requirements = Some(Box::new(configure));
@@ -183,30 +173,6 @@ impl Binding {
 #[doc(hidden)]
 pub fn core_modules() -> impl Iterator<Item = (ModuleIdentity, NativeModule)> {
     modules()
-}
-
-/// Checked trait headers from the selected source providers or verified image.
-/// The headers resolve callback requirements. They grant no installation authority.
-pub struct RequirementCatalog(BTreeMap<DefinitionId, TraitDef>);
-
-impl RequirementCatalog {
-    pub fn new(
-        traits: impl IntoIterator<Item = (DefinitionId, TraitDef)>,
-        cancel: &CancellationToken,
-    ) -> NativeResult<Self> {
-        let mut catalog = Self(BTreeMap::new());
-        for (id, header) in traits {
-            check_cancel(cancel)?;
-            if id.kind() != Some(DefinitionKind::Trait)
-                || id.name() != Some(header.name.as_str())
-                || catalog.0.insert(id, header).is_some()
-            {
-                return Err(conflict("invalid or repeated trait requirement owner"));
-            }
-        }
-        check_cancel(cancel)?;
-        Ok(catalog)
-    }
 }
 
 type TextSink = dyn Fn(&str) -> Result<(), HostError> + Send + Sync;

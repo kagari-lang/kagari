@@ -1,12 +1,18 @@
+type Pass<T: PartialEq> = T;
+
 trait Family {
     type Item<T: PartialEq>: PartialEq;
+    type Projected<C: Iterable<Iter = core::array::ArrayCursor<i32>>>: PartialEq;
+
     fn make<T: PartialEq>(self, value: T) -> Self::Item<T>;
 }
 
 struct Number {}
 
 impl Family for Number {
-    type Item<U> = U;
+    type Item<U> = Pass<U>;
+    type Projected<D> = D::Item;
+
     fn make<V: PartialEq>(self, value: V) -> V {
         value
     }
@@ -16,6 +22,10 @@ fn make<T: Family>(x: T) -> T::Item<i32> {
     x.make(42)
 }
 
+fn project<T: Family>(x: T, value: T::Projected<[i32]>) -> T::Projected<[i32]> {
+    value
+}
+
 fn main() -> i32 {
-    make(Number {})
+    project(Number {}, make(Number {}))
 }

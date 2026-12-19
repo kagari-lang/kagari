@@ -21,10 +21,6 @@ use kagari_types::{
 pub struct NamedDeclaration {
     pub declaration: DefinitionId,
     pub visibility: Visibility,
-    /// Exact enclosing declaration text for ambiguous same-name locals only.
-    /// Reload also requires unchanged indexed executable evidence for that scope;
-    /// text alone never proves executable correspondence in a source-free artifact.
-    pub ambiguous_local_body: Option<String>,
     pub contract: NamedContract,
 }
 
@@ -59,7 +55,7 @@ pub struct AliasContract {
 }
 
 /// A checked impl header; member identities descend from its declaration ID.
-/// Correspondence compares receiver/trait/bounds after replacing this owner's
+/// Correspondence compares receiver and trait after replacing this owner's
 /// binder identity, never the source-order occurrence assigned during analysis.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImplementationContract {

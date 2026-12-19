@@ -32,7 +32,7 @@ impl DefinitionReferences for ProgramExports {
     ) -> Result<(), DefinitionReferenceError> {
         self.check_shape(cancel)?;
         for namespace in self.namespaces.values() {
-            for id in namespace.functions.values() {
+            for id in namespace.functions.values().chain(namespace.data.values()) {
                 check_cancel(cancel)?;
                 visit(id)?;
             }

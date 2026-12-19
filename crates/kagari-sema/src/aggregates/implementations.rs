@@ -21,7 +21,9 @@ use kagari_types::{
     language::{Protocol, binding, conversion::is_library_forwarding_trait},
     ty::{NominalTy, Ty, TyKind},
 };
-use search::{BoundCheck, ProofOutcome, RootSearch, SearchCost, SelectionOutcome};
+use search::{
+    BoundCheck, ProjectionFailure, ProofOutcome, RootSearch, SearchCost, SelectionOutcome,
+};
 
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -65,6 +67,7 @@ struct SearchBudget<'a> {
     limits: ImplementationSearchLimits,
     min_remaining_depth: usize,
     replay_safe: bool,
+    projection_failure: Option<ProjectionFailure>,
     cancel: &'a CancellationToken,
     assumptions: &'a GenericBounds,
     defaults: HashSet<(Protocol, Ty)>,
@@ -84,6 +87,7 @@ impl<'a> SearchBudget<'a> {
             limits: context.limits,
             min_remaining_depth: 0,
             replay_safe: true,
+            projection_failure: None,
             cancel: context.cancel,
             assumptions: context.assumptions,
             defaults: HashSet::default(),
@@ -735,6 +739,65 @@ impl<'a> CatalogView<'a> {
         Ok(Some((implementation, arguments)))
     }
 
+    /// Check an application requested after source type checking, for example
+    /// when a retained closure needs an instantiation absent from the new body.
+    /// The new source must justify each bound without old caller assumptions.
+    pub fn closed_application_valid(
+        &self,
+        parameters: &[NamedGenericParam],
+        bounds: &GenericBounds,
+        arguments: &[Ty],
+        limits: ImplementationSearchLimits,
+        cancel: &CancellationToken,
+    ) -> Result<bool, ImplementationSearchError> {
+        cancel
+            .check()
+            .map_err(|_| ImplementationSearchError::Cancelled)?;
+        if arguments.len() != parameters.len() || !arguments.iter().all(Ty::is_concrete) {
+            return Ok(false);
+        }
+        if bounds.is_empty() {
+            return Ok(true);
+        }
+        let substitution: TypeSubstitution = parameters
+            .iter()
+            .cloned()
+            .zip(arguments.iter().cloned())
+            .collect();
+        self.closed_bounds_valid(bounds, &substitution, limits, cancel)
+    }
+
+    /// Check a method's obligations after substituting the implementation
+    /// receiver, trait arguments and method arguments.
+    pub fn closed_bounds_valid(
+        &self,
+        bounds: &GenericBounds,
+        substitution: &TypeSubstitution,
+        limits: ImplementationSearchLimits,
+        cancel: &CancellationToken,
+    ) -> Result<bool, ImplementationSearchError> {
+        let context = ImplementationSearchContext {
+            assumptions: &GenericBounds::default(),
+            limits,
+            cancel,
+        };
+        for (target, constraints) in bounds {
+            let actual = self.normalize_application(&target.substitute(substitution), context)?;
+            for constraint in constraints {
+                let applied = Ty::interface(constraint.substitute(substitution));
+                let TyKind::Trait(required) =
+                    self.normalize_application(&applied, context)?.into_kind()
+                else {
+                    return Ok(false);
+                };
+                if !self.proves_requirement(&required, &actual, context)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// Discharges an applied bound from caller assumptions, declared projection
     /// bounds, or one applicable implementation. Open receivers use the same
     /// exact implementation search as concrete receivers.
@@ -846,6 +909,7 @@ impl<'a> CatalogView<'a> {
             {
                 applications.push((implementation, substitution));
                 if applications.len() == 2 {
+                    budget.exclude_replay();
                     break;
                 }
             }

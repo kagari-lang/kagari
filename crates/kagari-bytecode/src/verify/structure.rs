@@ -8,22 +8,19 @@ mod ranges;
 
 use self::control::{Starts, scan, switch_tables};
 use super::{
-    Budget, ClosureEntry, KnownReceiver, ParkLiveness, SelfTailCall, VerifyError, flow, liveness,
-    origins::{Origins, Watches},
+    Budget, ClosureEntry, KnownReceiver, ParkLiveness, Rule, SelfTailCall, VerifyError, flow,
+    liveness,
+    origins::Watches,
     product::Product,
     receiver::{self, Receivers},
-    require, tail,
+    tail,
 };
 use crate::{
     catalog::interfaces as interface_catalog,
     program::CompactFunction,
     word::{DecodedInstruction, MAX_BANK, MAX_INTERFACE_CONTRACT, Opcode, Operands, ResultSlot},
 };
-use kagari_base::identity::definition::DefinitionId;
-use kagari_exec::{
-    abi::representation::{SlotBank, SlotType},
-    exec_types::GeneratedEntry,
-};
+use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -48,31 +45,15 @@ pub(super) fn verify_function<'a>(
 ) -> Result<VerifiedBody, VerifyError> {
     let function = &product.program().functions[index];
     let entry = product.closure(index);
-    require(
-        function.is_async
-            == function
-                .identity
-                .generated
-                .as_deref()
-                .is_some_and(GeneratedEntry::is_future_body),
-        "compact suspension role must match Future body identity",
-    )?;
     let layout = Layout { function };
     let (refs, scalars) = entry.map_or((0, 0), ClosureEntry::capture_counts);
     let params = layout.verify_banks([refs, scalars], budget)?;
     let owner = product.module_index(function.identity.module())?;
-    // A verified default placement supplies local tables, but the inherited
-    // method and its generated children retain the authored lexical scope.
-    let accessor = product
-        .graph()
-        .authored_source(&function.identity)
-        .unwrap_or(&function.identity.declaration);
-    let mut origins = Origins::new(product, function);
     let entry_pc = entry.map_or(0, ClosureEntry::entry_pc);
     let (decoded, starts) = scan(function, entry_pc, budget)?;
     if function.signature.params.iter().any(Ty::is_never) {
         let entry = decoded.partition_point(|instruction| instruction.start_pc < entry_pc);
-        require(
+        Rule::Type.require(
             matches!(&decoded[entry..], [trap] if trap.opcode == Opcode::Trap),
             "uninhabited entry must trap without a body",
         )?;
@@ -83,31 +64,30 @@ pub(super) fn verify_function<'a>(
     }
     for call in &function.interface_calls {
         budget.work(1)?;
-        interface_catalog::call_trait(product.graph(), owner, call)?;
+        interface_catalog::method(product.graph(), owner, call)?;
     }
     let watches = Watches::new(function, &starts, budget)?;
     let mut checker = Checker {
         product,
         layout,
-        entry,
+        id: index,
         owner,
-        accessor,
         types: HashMap::new(),
         starts: &starts,
     };
     let mut steps = Vec::with_capacity(decoded.len());
-    let mut used_calls = vec![false; function.interface_calls.len()];
     let mut parks = Vec::new();
     let mut inspect_receivers = false;
     let mut watch = 0;
     for (index, instruction) in decoded.iter().enumerate() {
         budget.work(1)?;
         let next = decoded.get(index + 1).map(|op| op.opcode);
-        let (mut step, origin_required) = checker.instruction(instruction, next, budget)?;
+        let mut step = checker
+            .instruction(instruction, next, budget)
+            .map_err(|error| error.at_pc(instruction.start_pc))?;
         inspect_receivers |= receiver::constructor(instruction.opcode);
         match instruction.operands {
-            Operands::CallInterface { contract, .. } => {
-                used_calls[contract as usize] = true;
+            Operands::CallInterface { .. } => {
                 inspect_receivers = true;
             }
             Operands::CallClosure { .. } => inspect_receivers = true,
@@ -121,21 +101,17 @@ pub(super) fn verify_function<'a>(
             _ => {}
         }
         if step.control.falls_through() {
-            require(
-                starts.contains(instruction.next_pc),
-                "function falls through its end",
-            )?;
+            Rule::Edge
+                .require(
+                    starts.contains(instruction.next_pc),
+                    "function falls through its end",
+                )
+                .map_err(|error| error.at_pc(instruction.start_pc))?;
         }
-        origins.instruction(instruction, origin_required, budget)?;
         watch = watches.advance(watch, instruction.start_pc as u32);
         step.watch = watch;
         steps.push(step);
     }
-    require(
-        used_calls.into_iter().all(|used| used),
-        "unused compact interface call contract",
-    )?;
-    origins.finish()?;
     let ref_count = function.refs.len();
     let flow = flow::verify(
         &steps,
@@ -147,6 +123,21 @@ pub(super) fn verify_function<'a>(
             .map(|slot| slot as u32),
         budget,
     )?;
+    if !function.debug.locals.is_empty() {
+        for (_, range, reachable) in flow.blocks() {
+            if !reachable {
+                for step in &steps[range] {
+                    budget.work(1)?;
+                    Rule::Metadata
+                        .require(
+                            watches.words(step.watch).is_empty(),
+                            "watch on unreachable instruction",
+                        )
+                        .map_err(|error| error.at_pc(step.pc as usize))?;
+                }
+            }
+        }
+    }
     liveness::derive(&mut parks, ref_count, &steps, &flow, &watches, budget)?;
     let self_tail_calls = tail::collect(function, index, &decoded, &flow, budget)?;
     let Receivers {
@@ -200,7 +191,7 @@ impl<'a> Layout<'a> {
             }
             for slot in slots {
                 budget.work(1)?;
-                require(
+                Rule::Root.require(
                     slot.bank() == bank && !is_never(slot.semantic_type()),
                     "invalid exact slot bank type",
                 )?;
@@ -214,7 +205,7 @@ impl<'a> Layout<'a> {
             let bank = SlotBank::for_value(ty);
             let count = &mut counts[bank_index(bank)];
             let slot = self.bank(bank).0.get(*count);
-            require(
+            Rule::Type.require(
                 matches!(slot, Some(SlotType::Value(actual)) if actual == ty),
                 "parameter slot prefix type",
             )?;
@@ -238,7 +229,7 @@ impl<'a> Layout<'a> {
             .bank(bank)
             .0
             .get(register as usize)
-            .ok_or(VerifyError::InvalidProduct("local register index"))?;
+            .ok_or(Rule::Word.invalid("local register index"))?;
         let offset = match bank {
             SlotBank::Ref => 0,
             SlotBank::Scalar => self.function.refs.len() as u32,
@@ -248,7 +239,7 @@ impl<'a> Layout<'a> {
 
     fn value(self, bank: SlotBank, register: u32, expected: &Ty) -> Result<u32, VerifyError> {
         let (local, ty) = self.local(bank, register)?;
-        require(
+        Rule::Word.require(
             matches!(ty, SlotType::Value(actual) if actual == expected),
             "local operand exact type",
         )?;
@@ -261,12 +252,12 @@ impl<'a> Layout<'a> {
 
     fn window(self, bank: SlotBank, base: u32, len: usize) -> Result<u32, VerifyError> {
         if len == 0 {
-            require(base == 0, "nonzero unused call base")?;
+            Rule::Word.require(base == 0, "nonzero unused call base")?;
             return Ok(0);
         }
         let (locals, max_out) = self.bank(bank);
         let (base, local_count) = (base as usize, locals.len());
-        require(
+        Rule::Word.require(
             base >= local_count && base + len <= local_count + max_out,
             "outgoing window range",
         )?;
@@ -281,9 +272,8 @@ impl<'a> Layout<'a> {
 struct Checker<'a, 'b> {
     product: &'b mut Product<'a>,
     layout: Layout<'a>,
-    entry: Option<&'a ClosureEntry>,
+    id: usize,
     owner: usize,
-    accessor: &'a DefinitionId,
     types: HashMap<SlotType, u32>,
     starts: &'b Starts,
 }
@@ -308,7 +298,7 @@ impl Checker<'_, '_> {
         budget.work(carriers.len())?;
         let mut counts = [0; 2];
         for ty in carriers.clone() {
-            require(
+            Rule::Word.require(
                 !ty.semantic_type().is_never(),
                 "uninhabited outgoing window input",
             )?;
@@ -356,26 +346,26 @@ impl Layout<'_> {
         if is_never(ty) {
             // No destination is not a Unit value. Only an impossible success
             // reaches the physical continuation; failures propagate normally.
-            require(
+            Rule::Word.require(
                 slot == ResultSlot::Unit,
                 "Never operation has a destination",
             )?;
-            require(
+            Rule::Edge.require(
                 next == Some(Opcode::Trap),
                 "Never operation lacks its trap continuation",
             )?;
             return Ok(None);
         }
         if is_unit(ty) {
-            require(slot == ResultSlot::Unit, mismatch)?;
+            Rule::Word.require(slot == ResultSlot::Unit, mismatch)?;
             return Ok(None);
         }
         let (bank, reg) = match slot {
-            ResultSlot::Unit => return Err(VerifyError::InvalidProduct(mismatch)),
+            ResultSlot::Unit => return Err(Rule::Word.invalid(mismatch)),
             ResultSlot::Ref(reg) => (SlotBank::Ref, reg),
             ResultSlot::Scalar(reg) => (SlotBank::Scalar, reg),
         };
-        require(bank == SlotBank::for_value(ty), mismatch)?;
+        Rule::Word.require(bank == SlotBank::for_value(ty), mismatch)?;
         self.value(bank, reg, ty).map(Some)
     }
 }

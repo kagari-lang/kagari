@@ -9,7 +9,13 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::verify::{VerifiedCompactProgram, VerifyError};
+use kagari_bytecode::{
+    program::{
+        ConstantOperand,
+        contract::{ExportTarget, ServiceRole, Shape},
+    },
+    verify::{VerifiedCompactProgram, VerifyError},
+};
 use kagari_exec::{
     declarations::{
         TypeDeclaration, TypeDef, TypeDefKind,
@@ -211,31 +217,89 @@ fn assert_type_exports(namespace: &ExportNamespace) {
 fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
     let mir = compiled();
     let verified = source_free_compact(&mir, &Default::default());
-    assert_eq!(verified.program().exports, *mir.exports());
     let program = verified.program();
     let root = &program.modules[program.root.index()].identity;
-    assert_type_exports(&program.exports.namespaces[root]);
+    let exports = mir.exports();
+    assert_type_exports(&exports.namespaces[root]);
+    let public = &program.modules[program.root.index()].exports;
+    let lookup = |path: &str| {
+        let mut owner = program.root;
+        let mut parts = path.split("::").peekable();
+        while let Some(part) = parts.next() {
+            let leaf = parts.peek().is_none();
+            let target = program.modules[owner.index()].exports.iter().find(|e| {
+                e.name == part
+                    && matches!(
+                        (&e.target, leaf),
+                        (ExportTarget::Function(_), true) | (ExportTarget::Module(_), false)
+                    )
+            })?;
+            match target.target {
+                ExportTarget::Module(id) => owner = id,
+                ExportTarget::Function(id) => return Some(id),
+                _ => return None,
+            }
+        }
+        None
+    };
     let hidden = program
         .modules
         .iter()
         .find(|module| module.identity.path_eq(&["hidden"]))
         .unwrap();
-    for name in ["User", "Packet", "Marker"] {
+    for name in ["User", "Packet"] {
         assert!(
             hidden
-                .contract
-                .public_items
+                .layouts
                 .iter()
-                .any(|item| item.name() == name)
+                .any(|l| l.declaration().unwrap().name() == Some(name))
         );
     }
-    assert!(!program.exports.namespaces.contains_key(&hidden.identity));
+    assert!(
+        hidden
+            .interfaces
+            .iter()
+            .any(|v| v.interface.declaration.name() == Some("Marker"))
+    );
+    assert!(!exports.namespaces.contains_key(&hidden.identity));
+    // A public value alias must keep the original pool or cell, including
+    // when the namespace containing its definition has no public path.
+    for (alias, original) in [("MAX", "LIMIT"), ("START", "SEED")] {
+        let target = &public.iter().find(|e| e.name == alias).expect(alias).target;
+        assert_eq!(
+            target,
+            &hidden
+                .exports
+                .iter()
+                .find(|e| e.name == original)
+                .unwrap()
+                .target
+        );
+        match target {
+            ExportTarget::Constant(row) if alias == "MAX" => {
+                assert_eq!(
+                    hidden.constants[row.index as usize].value,
+                    ConstantOperand::I32(42)
+                );
+            }
+            ExportTarget::Static(row) if alias == "START" => {
+                assert_eq!(hidden.statics[row.index as usize].contract.name, "SEED");
+            }
+            _ => panic!("wrong export for {alias}"),
+        }
+    }
     let opaque = program
         .modules
         .iter()
         .find(|module| module.identity.package().as_str() == "host")
         .unwrap();
-    assert!(opaque.contract.public_items.iter().any(|item| matches!(item, PublicItem::Type(ty) if ty.name == "Token" && matches!(ty.kind, TypeDefKind::Host(_)))));
+    assert!(opaque.layouts.iter().any(|l| matches!(
+        &l.shape,
+        Shape::Service {
+            role: ServiceRole::Host,
+            ..
+        }
+    ) && l.declaration().unwrap().name() == Some("Token")));
     for (path, name) in [
         ("damage", "calculate"),
         ("again::again::damage", "calculate"),
@@ -243,7 +307,7 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
         ("api::tick", "tick"),
         ("wrapper", "wrapper"),
     ] {
-        let id = program.exports.function(root, path).unwrap();
+        let id = exports.function(root, path).unwrap();
         let bodies = program
             .functions
             .iter()
@@ -256,11 +320,22 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
             panic!("expected one concrete callable body for {path}");
         };
         assert_eq!(body.identity.declaration.name(), Some(name));
+        assert_eq!(lookup(path), Some(FunctionRef::new(*index)));
         let owner = verified.owner_module(FunctionRef::new(*index)).unwrap();
         assert_eq!(&program.modules[owner.index()].identity, id.module());
     }
+    assert!(
+        public
+            .iter()
+            .all(|e| e.name != "unused" && e.name != "unused_alias")
+    );
+    let instantiated = lookup("generic").unwrap();
+    assert_eq!(
+        program.functions[instantiated.index()].identity.arguments,
+        [Ty::builtin(BuiltinType::I32)]
+    );
     for name in ["generic", "unused"] {
-        let declaration = program.exports.function(root, name).unwrap();
+        let declaration = exports.function(root, name).unwrap();
         assert_eq!(declaration.name().unwrap(), name);
         assert!(
             !program
@@ -272,8 +347,8 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
         );
     }
     assert_eq!(
-        program.exports.function(root, "unused_alias"),
-        program.exports.function(root, "unused")
+        exports.function(root, "unused_alias"),
+        exports.function(root, "unused")
     );
     for private in [
         "main",
@@ -283,15 +358,16 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
         "::damage",
         "damage::",
     ] {
-        assert_eq!(program.exports.function(root, private), None, "{private}");
+        assert_eq!(exports.function(root, private), None, "{private}");
+        assert_eq!(lookup(private), None);
     }
     assert_eq!(
-        program
-            .exports
-            .function(root, &format!("{}damage", "again::".repeat(64))),
+        exports.function(root, &format!("{}damage", "again::".repeat(64))),
         None
     );
-    let entry = program.exports.entry.as_ref().unwrap();
+    let entry = &program.functions[program.entry.unwrap().index()]
+        .identity
+        .declaration;
     assert_eq!(entry.module(), root);
     assert_eq!(entry.name(), Some("main"));
     assert!(
@@ -309,11 +385,42 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
     let bytecode = compact_from_mir(&program);
     VerifiedCompactProgram::new(bytecode.clone(), &Default::default()).unwrap();
     let raw = program.into_unverified();
-    for corruption in 0..10 {
+    // The root selects a compatible zero-argument entry independently of spelling.
+    let wrapper = function(&raw, &[], "wrapper");
+    let mut redirected = raw.clone();
+    redirected.exports.entry = Some(wrapper.clone());
+    let mut product = bytecode.clone();
+    product.entry = Some(FunctionRef::new(
+        product
+            .functions
+            .iter()
+            .position(|b| b.identity.declaration == wrapper)
+            .unwrap(),
+    ));
+    verify_program(redirected, &Default::default()).unwrap();
+    VerifiedCompactProgram::new(product, &Default::default()).unwrap();
+    // A script export must name an existing public callable. An explicit
+    // private entry is executable, but its role grants no export rights.
+    for id in [
+        bytecode.entry.unwrap(),
+        FunctionRef::new(bytecode.functions.len()),
+    ] {
+        let mut candidate = bytecode.clone();
+        let root = &mut candidate.modules[bytecode.root.index()];
+        root.exports
+            .iter_mut()
+            .find(|e| e.name == "wrapper")
+            .unwrap()
+            .target = ExportTarget::Function(id);
+        assert!(matches!(
+            VerifiedCompactProgram::new(candidate, &Default::default()),
+            Err(VerifyError::InvalidProduct { .. })
+        ));
+    }
+    for corruption in 0..9 {
         let mut forged = raw.clone();
         let hidden = function(&forged, &["hidden"], "secret");
         let foreign_main = function(&forged, &["hidden"], "main");
-        let wrapper = function(&forged, &[], "wrapper");
         match corruption {
             0 => {
                 forged
@@ -328,7 +435,7 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
                 forged.exports.entry = Some(foreign_main);
             }
             2 => {
-                forged.exports.entry = Some(wrapper);
+                forged.exports.entry = forged.exports.function(&forged.root, "unused");
             }
             3 => {
                 forged
@@ -405,46 +512,8 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
                     .functions
                     .insert("stolen_generic".into(), private);
             }
-            9 => {
-                forged.exports.entry = forged.exports.function(&forged.root, "unused");
-            }
             _ => unreachable!(),
         }
-        let mut forged_bytecode = bytecode.clone();
-        forged_bytecode.exports = forged.exports.clone();
-        if corruption == 6 {
-            let module = forged_bytecode
-                .modules
-                .iter_mut()
-                .find(|module| module.identity.path_eq(&["hidden"]))
-                .unwrap();
-            let item = module
-                .contract
-                .public_items
-                .iter_mut()
-                .find_map(|item| match item {
-                    PublicItem::Function(function) if function.signature.name == "calculate" => {
-                        Some(&mut function.signature)
-                    }
-                    _ => None,
-                })
-                .unwrap();
-            item.return_type = Ty::builtin(BuiltinType::Bool);
-        }
-        if corruption == 7 {
-            let entry = forged_bytecode.exports.entry.as_ref().unwrap();
-            let body = forged_bytecode
-                .functions
-                .iter_mut()
-                .find(|function| &function.identity.declaration == entry)
-                .unwrap();
-            body.signature.result = Ty::builtin(BuiltinType::Bool);
-        }
-        let error = VerifiedCompactProgram::new(forged_bytecode, &Default::default()).unwrap_err();
-        assert!(
-            matches!(error, VerifyError::InvalidProduct(_)),
-            "Compact corruption {corruption}: {error:?}"
-        );
         let error = verify_program(forged, &Default::default()).unwrap_err();
         let expected = match corruption {
             6 => matches!(

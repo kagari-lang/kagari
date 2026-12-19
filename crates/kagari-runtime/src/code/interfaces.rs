@@ -1,42 +1,30 @@
-use std::{
-    collections::{HashMap, HashSet, hash_map::Entry},
-    iter, mem,
+use super::{
+    ActiveSlot, BodyIndex, ClosureTarget, ExecPc, LinkError, PreparedFunc, SlotPlan, StagedProgram,
+    native::NativeAdmission, poll,
 };
-
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{
-        ModuleIdentity,
-        definition::DefinitionId,
-        references::{DefinitionReferenceError, DefinitionReferences},
-    },
-};
+use crate::native::binding::NativeLinkFault;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
-    program::{CompactFunction, CompactModule, CompactTarget},
+    evidence::Dispatch,
+    program::{
+        CompactModule, CompactTarget,
+        contract::{Call, Row},
+    },
     verify::VerifiedVTableAbi,
 };
 use kagari_exec::{
     abi::representation::SlotType,
-    call_contracts::interface::InterfaceCallContract,
-    declarations::TraitDef,
     decode_limits::MAX_TABLE_RECORDS,
-    exec_types::{
-        InterfaceTableApplication, PublicItem,
-        named::correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
-        trait_contract,
-    },
     jit::{JitBody, LeafExport},
 };
 use kagari_types::{
     callable::Signature,
-    ty::{NominalTy, Ty, TyKind, substitution::TypeTransformError},
+    ty::{NominalTy, Ty, TyKind},
+    visibility::Visibility,
 };
-
-use crate::native::binding::NativeLinkFault;
-
-use super::{
-    ActiveSlot, BodyIndex, ClosureTarget, ExecPc, LinkError, PreparedFunc, SlotPlan, StagedProgram,
-    native::NativeAdmission, poll, reload::ReloadPlan,
+use std::{
+    collections::{HashMap, HashSet},
+    mem,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -90,14 +78,13 @@ struct Application<T = InterfaceTarget> {
 }
 
 struct PendingApplication {
-    owner: usize,
     table: Application<PendingTarget>,
 }
 
 #[derive(Clone, Copy)]
 enum PendingTarget {
     Script(ClosureTarget),
-    Native(u16),
+    Native(Row),
 }
 
 #[derive(Debug, Default)]
@@ -208,131 +195,17 @@ impl InterfaceTables {
 
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct InterfaceKey {
-    application: InterfaceTableApplication,
-    trait_type: Ty,
-    receiver: Ty,
+    owner: ModuleIdentity,
+    access: Visibility,
+    dispatch: Dispatch,
 }
 
-impl NormalizeDefinitions for InterfaceKey {
-    fn normalize_definitions(
-        &self,
-        mapper: &mut DefinitionNormalization<'_>,
-    ) -> Result<Self, DefinitionReferenceError> {
-        Ok(Self {
-            application: self.application.normalize_definitions(mapper)?,
-            trait_type: self.trait_type.normalize_definitions(mapper)?,
-            receiver: self.receiver.normalize_definitions(mapper)?,
-        })
-    }
-}
-
-/// Both IDs are lineage-local and append-only. Retained frames keep relocated
-/// views even if no current call site uses them. Boxes retain an application ID.
+/// Both ID spaces are lineage-local and append-only. Signatures and ancestry
+/// are checked once on the closed graph, before reserving application IDs.
 #[derive(Debug, Default)]
 pub(super) struct InterfaceSlots {
     applications: HashMap<InterfaceKey, u32>,
-    views: HashMap<NominalTy, View>,
-    method_count: usize,
-}
-
-#[derive(Clone, Debug)]
-struct View {
-    id: ViewId,
-    // Reflection uses the exact ordered parent types already checked at
-    // admission. An observed call can precede the first materialized table.
-    parents: Option<Box<[Ty]>>,
-    // One erased ABI per exact view/ordinal, including observed call sites with
-    // no materialized table yet. Never consulted by the VM.
-    methods: HashMap<u32, Signature>,
-}
-
-impl View {
-    fn bind_parents<'a>(
-        &mut self,
-        parents: impl ExactSizeIterator<Item = &'a Ty>,
-        slot: u32,
-        cancel: &CancellationToken,
-    ) -> Result<(), LinkError> {
-        if let Some(previous) = &self.parents {
-            if previous.len() != parents.len() {
-                return Err(LinkError::IncompatibleInterface { slot });
-            }
-            for (expected, actual) in previous.iter().zip(parents) {
-                poll(cancel)?;
-                if expected != actual {
-                    return Err(LinkError::IncompatibleInterface { slot });
-                }
-            }
-        } else {
-            let mut applied = Vec::with_capacity(parents.len());
-            for parent in parents {
-                poll(cancel)?;
-                applied.push(parent.clone());
-            }
-            self.parents = Some(applied.into_boxed_slice());
-        }
-        Ok(())
-    }
-}
-
-impl InterfaceSlots {
-    fn view(&mut self, nominal: &NominalTy) -> Result<&mut View, LinkError> {
-        let next = self.views.len();
-        match self.views.entry(nominal.clone()) {
-            Entry::Occupied(view) => Ok(view.into_mut()),
-            Entry::Vacant(view) if next < MAX_TABLE_RECORDS => Ok(view.insert(View {
-                id: ViewId(next as u32),
-                parents: None,
-                methods: HashMap::new(),
-            })),
-            _ => Err(LinkError::InterfaceSlotLimit),
-        }
-    }
-
-    fn method(
-        &mut self,
-        nominal: &NominalTy,
-        slot: u32,
-        params: &[Ty],
-        result: &Ty,
-    ) -> Result<ViewId, LinkError> {
-        let count = self.method_count;
-        let view = self.view(nominal)?;
-        let id = view.id;
-        if let Some(signature) = view.methods.get(&slot) {
-            if signature.params != params || &signature.result != result {
-                return Err(LinkError::InterfaceSignature { slot });
-            }
-        } else {
-            if count == MAX_TABLE_RECORDS {
-                return Err(LinkError::InterfaceSlotLimit);
-            }
-            view.methods.insert(
-                slot,
-                Signature {
-                    params: params.to_vec(),
-                    result: result.clone(),
-                },
-            );
-            self.method_count += 1;
-        }
-        Ok(id)
-    }
-}
-
-impl DefinitionReferences for InterfaceSlots {
-    fn visit_definition_ids(
-        &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
-        cancel: &CancellationToken,
-    ) -> Result<(), DefinitionReferenceError> {
-        for key in self.applications.keys() {
-            key.application.visit_definition_ids(visit, cancel)?;
-            key.trait_type.visit_definition_ids(visit, cancel)?;
-            key.receiver.visit_definition_ids(visit, cancel)?;
-        }
-        Ok(())
-    }
+    views: HashMap<NominalTy, ViewId>,
 }
 
 impl StagedProgram {
@@ -340,8 +213,7 @@ impl StagedProgram {
         let TyKind::Trait(interface) = ty.kind() else {
             return false;
         };
-        self.public_trait(&interface.declaration).is_some()
-            && self.reload.interface_slots.views.contains_key(interface)
+        self.reload.facts.public_view(interface).is_some()
     }
 
     pub(crate) fn reflected_interface_method(
@@ -352,37 +224,32 @@ impl StagedProgram {
         let TyKind::Trait(interface) = receiver.kind() else {
             return None;
         };
-        self.public_trait(&interface.declaration)?;
+        self.reload.facts.public_view(interface)?;
         let slots = &self.reload.interface_slots;
-        let view = slots.views.get(interface)?;
-        let source = view.id;
+        let source = *slots.views.get(interface)?;
         let mut selected = None;
-        for target in iter::once(receiver).chain(view.parents.as_deref()?) {
-            let TyKind::Trait(target) = target.kind() else {
-                return None;
-            };
-            let Some(trait_def) = self.public_trait(&target.declaration) else {
+        let mut pending = vec![interface];
+        let mut seen = HashSet::new();
+        while let Some(target) = pending.pop() {
+            if !seen.insert(target) {
                 continue;
-            };
-            let Some((slot, method)) = trait_def
+            }
+            let view = self.reload.facts.view(target)?;
+            pending.extend(view.parents.iter().rev());
+            if view.access != Visibility::Public {
+                continue;
+            }
+            let Some((slot, method)) = view
                 .methods
                 .iter()
                 .enumerate()
-                .find(|(_, method)| method.signature.name == name)
+                .find(|(_, method)| method.symbol == name)
             else {
                 continue;
             };
-            if selected.is_some()
-                || !method.signature.generic_params.is_empty()
-                || !method.signature.params.first().is_some_and(|param| {
-                    param.name == "self" && param.ty == Ty::self_type(target.declaration.clone())
-                })
-            {
+            if selected.is_some() {
                 return None;
             }
-            let slot = u32::try_from(slot).ok()?;
-            let view = slots.views.get(target)?;
-            let signature = view.methods.get(&slot)?;
             selected = Some((
                 ReflectedInterfaceCall {
                     lineage: self.image.code.lineage_id(),
@@ -390,24 +257,14 @@ impl StagedProgram {
                     source,
                     call: InterfaceCall {
                         known: None,
-                        view: view.id,
-                        slot,
+                        view: *slots.views.get(target)?,
+                        slot: slot as u32,
                     },
                 },
-                signature,
+                &method.signature,
             ));
         }
         selected
-    }
-
-    fn public_trait(&self, declaration: &DefinitionId) -> Option<&TraitDef> {
-        let contract = self.reload.facts.module_contract(declaration.module())?;
-        trait_contract(
-            declaration.module(),
-            &contract.public_items,
-            &[],
-            declaration,
-        )
     }
 }
 
@@ -415,134 +272,76 @@ pub(super) struct InterfaceLink<'a> {
     slots: InterfaceSlots,
     pending: Box<[PendingApplication]>,
     vtables: HashMap<&'a ModuleIdentity, Box<[u32]>>,
-    traits: HashMap<(&'a ModuleIdentity, &'a str), &'a TraitDef>,
 }
 
 impl<'a> InterfaceLink<'a> {
     pub(super) fn new(
         module_facts: &'a [CompactModule],
-        bodies: &[CompactFunction],
         vtable_abis: &[Vec<VerifiedVTableAbi>],
         previous: Option<&StagedProgram>,
-        plan: Option<&ReloadPlan>,
         functions: &SlotPlan,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let mut slots = InterfaceSlots::default();
         let mut applications = Vec::new();
-        let mut inherited = HashMap::new();
-        if let Some((base, plan)) = previous.zip(plan) {
+        if let Some(base) = previous {
             applications.resize_with(base.image.interfaces.applications.len(), || None);
-            let old = &base.reload.interface_slots;
-            for (key, &slot) in &old.applications {
+            for (key, &id) in &base.reload.interface_slots.views {
                 poll(cancel)?;
-                if inherited
-                    .insert(plan.previous.normalize(key, cancel)?, slot)
-                    .is_some()
-                {
-                    return Err(LinkError::IncompatibleInterface { slot });
-                }
+                slots.views.insert(key.clone(), id);
             }
-            // Closed views and erased signatures contain nominal declaration
-            // IDs, not relocatable implementation or callable occurrences.
-            for (key, view) in &old.views {
-                poll(cancel)?;
-                slots.views.insert(key.clone(), view.clone());
+        }
+        for view in module_facts.iter().flat_map(|m| &m.interfaces) {
+            poll(cancel)?;
+            let next = slots.views.len();
+            if next >= MAX_TABLE_RECORDS && !slots.views.contains_key(&view.interface) {
+                return Err(LinkError::InterfaceSlotLimit);
             }
-            slots.method_count = old.method_count;
+            slots
+                .views
+                .entry(view.interface.clone())
+                .or_insert(ViewId(next as u32));
         }
         let mut physical = Vec::with_capacity(module_facts.len());
-        let mut traits = HashMap::new();
-        let mut receivers = HashSet::new();
-        for (owner, (module, abis)) in module_facts.iter().zip(vtable_abis).enumerate() {
+        for module in module_facts {
             poll(cancel)?;
             let mut local = vec![None; module.vtables.len()];
-            for item in &module.contract.public_items {
+            for (index, entry) in module.vtables.iter().enumerate() {
                 poll(cancel)?;
-                if let PublicItem::Trait(abi) = item {
-                    traits.insert((&module.identity, abi.name.as_str()), abi);
-                }
-            }
-            for record in &module.contract.trait_contracts {
-                poll(cancel)?;
-                traits.insert((&module.identity, record.abi.name.as_str()), &record.abi);
-            }
-            for (index, (table, abi)) in module.vtables.iter().zip(abis).enumerate() {
-                poll(cancel)?;
-                if abi.supplier.is_some() {
+                let Some(table) = entry.definition() else {
                     continue;
-                }
-                let TyKind::Trait(view) = abi.interface.kind() else {
-                    unreachable!("verified interface declaration");
-                };
-                let view_id = slots.view(view)?.id;
-                let application = Application {
-                    view: view_id,
-                    ancestors: Box::default(),
-                    targets: table
-                        .targets
-                        .iter()
-                        .enumerate()
-                        .map(|(slot, target)| {
-                            poll(cancel)?;
-                            let (signature, target) = match *target {
-                                CompactTarget::Function(wire) => (
-                                    &bodies[wire.index()].signature,
-                                    PendingTarget::Script(functions.target(wire)),
-                                ),
-                                CompactTarget::Native(index) => (
-                                    &module.native_imports[index as usize].signature,
-                                    PendingTarget::Native(index),
-                                ),
-                            };
-                            slots.method(
-                                view,
-                                slot as u32,
-                                &signature.params[1..],
-                                &signature.result,
-                            )?;
-                            Ok(target)
-                        })
-                        .collect::<Result<_, LinkError>>()?,
                 };
                 let key = InterfaceKey {
-                    application: table.application.clone(),
-                    trait_type: abi.interface.clone(),
-                    receiver: abi.receiver.clone(),
+                    owner: module.identity.clone(),
+                    access: table.access,
+                    dispatch: table.into(),
                 };
-                let old_slot = if let Some(plan) = plan {
-                    inherited
-                        .get(&plan.candidate.normalize(&key, cancel)?)
-                        .copied()
-                } else {
-                    None
+                let inherited = previous
+                    .and_then(|base| base.reload.interface_slots.applications.get(&key).copied());
+                let targets = table
+                    .targets
+                    .iter()
+                    .map(|target| {
+                        poll(cancel)?;
+                        Ok(match *target {
+                            CompactTarget::Function(id) => {
+                                PendingTarget::Script(functions.target(id))
+                            }
+                            CompactTarget::Native(row) => PendingTarget::Native(row),
+                        })
+                    })
+                    .collect::<Result<_, LinkError>>()?;
+                let application = Application {
+                    view: slots.views[&table.view],
+                    ancestors: Box::default(),
+                    targets,
                 };
                 let slot = reserve_application(
                     &mut applications,
-                    PendingApplication {
-                        owner,
-                        table: application,
-                    },
-                    old_slot,
+                    PendingApplication { table: application },
+                    inherited,
                 )?;
-                slots.view(view)?.bind_parents(
-                    abi.ancestors
-                        .iter()
-                        .map(|&index| &abis[index as usize].interface),
-                    slot,
-                    cancel,
-                )?;
-                // Generated Hash bridges have module-local receivers.
-                let bridge = table
-                    .application
-                    .key
-                    .is_bridge()
-                    .then_some(&module.identity);
-                if !receivers.insert((view_id.0, &abi.receiver, bridge))
-                    || slots.applications.insert(key, slot).is_some()
-                {
-                    return Err(LinkError::IncompatibleInterface { slot });
-                }
+                slots.applications.insert(key, slot);
                 local[index] = Some(slot);
             }
             physical.push(local);
@@ -568,9 +367,9 @@ impl<'a> InterfaceLink<'a> {
                         app.table.ancestors = abi
                             .ancestors
                             .iter()
-                            .map(|&ancestor| {
+                            .map(|&(supplier, row)| {
                                 poll(cancel)?;
-                                Ok(physical[owner][ancestor as usize].expect("verified ancestor"))
+                                Ok(physical[supplier.index()][row].expect("verified ancestor"))
                             })
                             .collect::<Result<_, LinkError>>()?;
                     }
@@ -591,7 +390,6 @@ impl<'a> InterfaceLink<'a> {
             slots,
             pending,
             vtables,
-            traits,
         })
     }
 
@@ -613,41 +411,22 @@ impl<'a> InterfaceLink<'a> {
             let TyKind::Trait(view) = slots[index].semantic_type().kind() else {
                 unreachable!("verified interface view slot");
             };
-            views[index] = Some(self.slots.view(view)?.id);
+            views[index] = Some(self.slots.views[view]);
         }
         Ok(())
     }
 
     pub(super) fn call(
         &mut self,
-        contract: &InterfaceCallContract,
+        contract: &Call,
         cancel: &CancellationToken,
     ) -> Result<InterfaceCall, LinkError> {
-        let abi = self
-            .trait_abi(&contract.interface.declaration)
-            .expect("verified trait identity");
-        let signature = match contract.signature(abi, cancel) {
-            Err(TypeTransformError::Cancelled) => return Err(LinkError::Cancelled),
-            signature => signature.expect("verified interface call signature"),
-        };
-        let slot = contract.method_slot;
-        let view = self.slots.method(
-            &contract.interface,
-            slot,
-            &signature.params[1..],
-            &signature.result,
-        )?;
+        poll(cancel)?;
         Ok(InterfaceCall {
-            view,
-            slot,
+            view: self.slots.views[&contract.interface],
+            slot: contract.method_slot,
             known: None,
         })
-    }
-
-    fn trait_abi(&self, declaration: &DefinitionId) -> Option<&'a TraitDef> {
-        self.traits
-            .get(&(declaration.module(), declaration.name()?))
-            .copied()
     }
 
     /// Result adapters only need the reserved application IDs during Native
@@ -665,7 +444,6 @@ impl<'a> InterfaceLink<'a> {
             .enumerate()
             .map(|(slot, pending)| {
                 poll(cancel)?;
-                let owner = pending.owner;
                 let Application {
                     view,
                     ancestors,
@@ -677,13 +455,13 @@ impl<'a> InterfaceLink<'a> {
                         poll(cancel)?;
                         match *target {
                             PendingTarget::Script(target) => Ok(InterfaceTarget::Script(target)),
-                            PendingTarget::Native(index) => {
-                                let import = index as usize;
+                            PendingTarget::Native(row) => {
+                                let owner = row.owner.index();
+                                let import = row.index as usize;
                                 let source = match admissions[owner][import] {
                                     NativeAdmission::Ordinary(slot) => {
                                         return Ok(InterfaceTarget::Native(slot));
                                     }
-                                    NativeAdmission::Unavailable(source) => source,
                                     _ => NativeLinkFault::Unsupported,
                                 };
                                 Err(LinkError::NativeImport {

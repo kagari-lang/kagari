@@ -64,10 +64,6 @@ where
                     table.associated_consts.iter().map(|member| &member.ty),
                     cancel,
                 )?;
-                for family in &table.associated_type_families {
-                    validate_types(validator, [&family.value], cancel)?;
-                    validator.bounds(&family.bounds)?;
-                }
             }
         }
     }
@@ -138,12 +134,7 @@ where
 {
     for ty in types {
         validator.validate_type(ty)?;
-        dynamic::validate(
-            [ty],
-            &|id| validator.trait_declaration(id),
-            validator.proofs,
-            cancel,
-        )?;
+        dynamic::validate([ty], &|id| validator.trait_declaration(id), cancel)?;
     }
     Ok(())
 }
@@ -219,7 +210,6 @@ where
         outer.iter().chain(&function.signature.generic_params),
         self_owner,
         &|id| validator.trait_declaration(id),
-        validator.proofs,
         cancel,
     )
 }
@@ -294,7 +284,6 @@ where
             .chain(slots.result())
             .chain(slots.value_types()),
         &|id| validator.trait_declaration(id),
-        validator.proofs,
         cancel,
     )?;
     validator.types(

@@ -6,13 +6,12 @@ use super::{
 };
 use crate::{Engine, Error, Program, Result, engine::input::read_bounded, module};
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::evidence::Demands;
 use kagari_bytecode::{
     artifact::{CompactArtifact, PackageBytes},
     verify::VerifiedCompactProgram,
 };
-use kagari_exec::{
-    exec_types::named::NamedDeclaration, source::MAX_SOURCE_BYTES, updates::DemandEnvelope,
-};
+use kagari_exec::source::MAX_SOURCE_BYTES;
 use kagari_source::source::SourceFile;
 use kagari_types::arithmetic::OverflowPolicy;
 use package::Location;
@@ -239,8 +238,7 @@ impl Candidate {
 
     pub(crate) fn prepare(
         self,
-        demands: &DemandEnvelope,
-        headers: &[NamedDeclaration],
+        demands: &Demands,
         overflow: OverflowPolicy,
         cancel: &CancellationToken,
     ) -> Result<(VerifiedCompactProgram, Replay)> {
@@ -248,7 +246,6 @@ impl Candidate {
             &self.0,
             &ArtifactOptions::with_policy(overflow, cancel).lowering,
             demands,
-            headers,
         )?;
         Ok((product, self.capture()))
     }

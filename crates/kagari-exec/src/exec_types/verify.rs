@@ -7,17 +7,14 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{
         GenericParam, NominalTy, Ty, TyKind,
-        matching::{ImplementationPattern, projection_output},
-        substitution::{
-            TypeSubstitution, TypeTransformError, normalize_projections, substitute_impl_outputs,
-        },
+        substitution::{TypeSubstitution, substitute_impl_outputs},
         validation::{Parameters, bounds_valid, parameters, type_valid},
     },
     visibility::Visibility,
 };
 pub mod private_types;
 use crate::declarations::verify::{
-    function_valid, scalar_const_valid, trait_reference_valid, trait_valid, type_definition_valid,
+    function_valid, scalar_const_valid, trait_valid, type_definition_valid,
 };
 use crate::{
     exec_types::{InterfaceTable, PublicItem, TraitContract},
@@ -28,17 +25,11 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 
-use crate::{
-    declarations::{
-        FnDecl, TraitDef, TypeDefKind, callable::CallableImplementation,
-        native::method_context_valid, ownership::ReceiverOwners,
-    },
-    decode_limits,
+use crate::declarations::{
+    FnDecl, TraitDef, TypeDefKind, callable::CallableImplementation, native::method_context_valid,
+    ownership::ReceiverOwners,
 };
-use std::{
-    collections::{BTreeMap, HashSet},
-    iter,
-};
+use std::{collections::HashSet, iter};
 
 pub fn validate(
     items: &[PublicItem],
@@ -216,7 +207,6 @@ fn closed_bridge_valid(
     table.generic_params.is_empty()
         && table.bounds.is_empty()
         && table.method_origins.is_empty()
-        && table.associated_type_families.is_empty()
         && table.associated_consts.is_empty()
         && receiver.is_concrete()
         && table.trait_type.is_concrete()
@@ -252,7 +242,6 @@ fn authored_interface_valid(
             && scalar_const_valid(&member.ty, &member.value)
     }) && table.method_origins.len() <= table.methods.len()
         && bounds_valid(&table.bounds, &params, cancel)
-        && families_valid(table, &params, cancel)
         && matches!((table.trait_type).kind(), TyKind::Trait(_))
         && type_valid(&table.trait_type, &params, None, cancel)
         && type_valid(&table.for_type, &params, None, cancel)
@@ -270,46 +259,6 @@ fn authored_interface_valid(
                     .ok()
                     .is_some_and(|id| function_valid(method, &id, &params, None, cancel))
         })
-}
-
-/// Validate exact foreign source requirements without granting native trait authority.
-pub fn validate_trait_references(
-    references: &[TraitContract],
-    module: &ModuleIdentity,
-    cancel: &CancellationToken,
-) -> Result<(), LayoutValidationError> {
-    if references.len() > decode_limits::MAX_NESTED_RECORDS {
-        return Err(LayoutValidationError::Invalid);
-    }
-    let mut identities = HashSet::new();
-    for reference in references {
-        cancel
-            .check()
-            .map_err(|_| LayoutValidationError::Cancelled)?;
-        if !identities.insert(reference.declaration.clone())
-            || !trait_reference_valid(&reference.abi, &reference.declaration, module, cancel)
-        {
-            return Err(LayoutValidationError::Invalid);
-        }
-    }
-    Ok(())
-}
-
-/// Compare requirements with actual reachable defining modules, including private traits.
-pub fn trait_references_match<'a>(
-    references: &[TraitContract],
-    lookup: impl Fn(DefinitionId) -> Option<&'a TraitDef>,
-    cancel: &CancellationToken,
-) -> Result<bool, LayoutValidationError> {
-    for reference in references {
-        cancel
-            .check()
-            .map_err(|_| LayoutValidationError::Cancelled)?;
-        if lookup(reference.declaration.clone()) != Some(&reference.abi) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 pub fn validate_trait_contracts(
@@ -393,7 +342,6 @@ pub fn interface_contract_matches(
     let mut matched = HashSet::new();
     interface_constants_match(table, interface)
         && instance.arguments.len() == interface.generic_params.len()
-        && interface_families_match(table, interface, cancel)
         && instance.associated_types.len()
             == interface
                 .associated_types
@@ -436,88 +384,6 @@ pub fn interface_constants_match(table: &InterfaceTable, interface: &TraitDef) -
     }
 }
 
-fn families_valid(table: &InterfaceTable, outer: &Parameters, cancel: &CancellationToken) -> bool {
-    let TyKind::Trait(interface) = table.trait_type.kind() else {
-        return false;
-    };
-    let mut seen = HashSet::new();
-    table.associated_type_families.iter().all(|family| {
-        let name = last_segment(&family.declaration).map_or("", |part| part.name);
-        let Some(owner) = table
-            .key
-            .authored()
-            .and_then(|id| id.child(DefinitionKind::AssociatedType, name, 0).ok())
-        else {
-            return false;
-        };
-        !name.is_empty()
-            && seen.insert(&family.declaration)
-            && Some(family.declaration.clone())
-                == (interface.declaration)
-                    .child(DefinitionKind::AssociatedType, name, 0)
-                    .ok()
-            && !family.generic_params.is_empty()
-            && parameters(&family.generic_params, &owner, outer).is_some_and(|params| {
-                bounds_valid(&family.bounds, &params, cancel)
-                    && type_valid(&family.value, &params, None, cancel)
-            })
-    })
-}
-
-pub fn interface_families_match(
-    table: &InterfaceTable,
-    interface: &TraitDef,
-    cancel: &CancellationToken,
-) -> bool {
-    let TyKind::Trait(instance) = table.trait_type.kind() else {
-        return false;
-    };
-    let families = interface
-        .associated_types
-        .iter()
-        .filter(|member| !member.generic_params.is_empty())
-        .collect::<Vec<_>>();
-    if families.len() != table.associated_type_families.len() {
-        return false;
-    }
-    families.into_iter().all(|member| {
-        let Some(family) = table
-            .associated_type_families
-            .iter()
-            .find(|family| family.declaration == member.declaration)
-        else {
-            return false;
-        };
-        if member.generic_params.len() != family.generic_params.len() {
-            return false;
-        }
-        let actual_parameters = family
-            .generic_params
-            .iter()
-            .map(GenericParam::as_type)
-            .collect::<Vec<_>>();
-        let mut substitution =
-            TypeSubstitution::for_owner(&instance.declaration, &instance.arguments);
-        for (expected, actual) in member.generic_params.iter().zip(&actual_parameters) {
-            substitution.bind(&expected.owner, expected.position, actual);
-        }
-        substitution.bind_receiver(&instance.declaration, &table.for_type);
-        let Ok(expected) = substitution.apply_bounds(&member.parameter_bounds, cancel) else {
-            return false;
-        };
-        cancel.check().is_ok()
-            && family.bounds.iter().all(|bound| {
-                expected.iter().any(|required| {
-                    bound.ty == required.ty
-                        && bound
-                            .constraints
-                            .iter()
-                            .all(|constraint| required.constraints.contains(constraint))
-                })
-            })
-    })
-}
-
 fn method_origins_valid(table: &InterfaceTable, interface: &TraitDef) -> bool {
     let TyKind::Trait(instance) = table.trait_type.kind() else {
         return false;
@@ -557,99 +423,6 @@ fn same_method_contract(
     table: &InterfaceTable,
     cancel: &CancellationToken,
 ) -> bool {
-    if declared.signature.generic_params.len() != implemented.signature.generic_params.len()
-        || declared.signature.params.len() != implemented.signature.params.len()
-    {
-        return false;
-    }
-    let normalize = |ty: &Ty| {
-        normalize_projections(
-            ty,
-            &|interface, receiver, member, arguments| {
-                let TyKind::Trait(implemented) = table.trait_type.kind() else {
-                    return Err(TypeTransformError::InvalidContract);
-                };
-                projection_output(
-                    ImplementationPattern {
-                        parameters: &table.generic_params,
-                        receiver: &table.for_type,
-                        interface: implemented,
-                    },
-                    &table.associated_type_families,
-                    interface,
-                    receiver,
-                    member,
-                    arguments,
-                    cancel,
-                )
-            },
-            cancel,
-        )
-    };
-    method_contract_matches(
-        declared,
-        implemented,
-        instance,
-        table,
-        &normalize,
-        true,
-        cancel,
-    )
-}
-
-pub fn interface_methods_match(
-    table: &InterfaceTable,
-    interface: &TraitDef,
-    normalize: &impl Fn(&Ty) -> Result<Ty, TypeTransformError>,
-    cancel: &CancellationToken,
-) -> bool {
-    let TyKind::Trait(instance) = table.trait_type.kind() else {
-        return false;
-    };
-    // Inside the impl, Self::Item is the table's output even when its destination
-    // bound is still generic and the linked catalog cannot select a concrete impl.
-    let normalize_method = |ty: &Ty| {
-        if !instance.associated_types.is_empty() && ty.contains_projection() {
-            normalize(&substitute_impl_outputs(
-                ty,
-                instance,
-                &table.for_type,
-                cancel,
-            )?)
-        } else {
-            normalize(ty)
-        }
-    };
-    required_methods_present(table, interface)
-        && method_origins_valid(table, interface)
-        && table.methods.iter().all(|implemented| {
-            interface
-                .methods
-                .iter()
-                .find(|declared| declared.signature.name == implemented.signature.name)
-                .is_some_and(|declared| {
-                    method_contract_matches(
-                        declared,
-                        implemented,
-                        instance,
-                        table,
-                        &normalize_method,
-                        false,
-                        cancel,
-                    )
-                })
-        })
-}
-
-fn method_contract_matches(
-    declared: &FnDecl,
-    implemented: &FnDecl,
-    instance: &NominalTy,
-    table: &InterfaceTable,
-    normalize: &impl Fn(&Ty) -> Result<Ty, TypeTransformError>,
-    defer_projection: bool,
-    cancel: &CancellationToken,
-) -> bool {
     if matches!(implemented.implementation, CallableImplementation::Required)
         || declared.signature.generic_params.len() != implemented.signature.generic_params.len()
         || declared.signature.params.len() != implemented.signature.params.len()
@@ -671,14 +444,9 @@ fn method_contract_matches(
     {
         parameters.bind(&expected.owner, expected.position, actual);
     }
-    let mut receiver = TypeSubstitution::default();
-    receiver.bind_receiver(&instance.declaration, &table.for_type);
-    let expected = |ty: &Ty| {
-        let ty = receiver.apply(ty, cancel)?;
-        let ty = parameters.apply(&ty, cancel)?;
-        normalize(&ty)
-    };
-    let actual = |ty: &Ty| normalize(ty);
+    parameters.bind_receiver(&instance.declaration, &table.for_type);
+    let actual = |ty: &Ty| substitute_impl_outputs(ty, instance, &table.for_type, cancel);
+    let expected = |ty: &Ty| actual(&parameters.apply(ty, cancel)?);
     let signatures = iter::once(expected(&declared.signature.return_type))
         .chain(iter::once(actual(&implemented.signature.return_type)))
         .chain(declared.signature.params.iter().map(|p| expected(&p.ty)))
@@ -687,14 +455,13 @@ fn method_contract_matches(
     let Ok(signatures) = signatures else {
         return false;
     };
-    // Dependency projections are rechecked with the complete linked resolver.
-    if defer_projection && signatures.iter().any(Ty::contains_projection) {
-        return true;
-    }
+    // Open projections carry no runtime authority. Physical slot checks
+    // compare the closed signature of each selected body independently.
+    let equivalent = |left: &Ty, right: &Ty| {
+        left == right || left.contains_projection() || right.contains_projection()
+    };
     cancel.check().is_ok()
-        && normalized_bounds(declared, &expected)
-            .is_some_and(|declared| Some(declared) == normalized_bounds(implemented, &actual))
-        && signatures[0] == signatures[1]
+        && equivalent(&signatures[0], &signatures[1])
         && declared
             .signature
             .params
@@ -704,38 +471,11 @@ fn method_contract_matches(
             .all(|(index, (left, right))| {
                 cancel.check().is_ok()
                     && left.mutable == right.mutable
-                    && signatures[2 + index]
-                        == signatures[2 + declared.signature.params.len() + index]
+                    && equivalent(
+                        &signatures[2 + index],
+                        &signatures[2 + declared.signature.params.len() + index],
+                    )
             })
-}
-
-type NormalizedBounds = BTreeMap<Ty, Vec<NominalTy>>;
-
-fn normalized_bounds(
-    function: &FnDecl,
-    normalize: &impl Fn(&Ty) -> Result<Ty, TypeTransformError>,
-) -> Option<NormalizedBounds> {
-    function
-        .signature
-        .bounds
-        .iter()
-        .map(|bound| {
-            let mut constraints = bound
-                .constraints
-                .iter()
-                .map(|value| {
-                    let TyKind::Trait(value) =
-                        normalize(&Ty::interface(value.clone())).ok()?.into_kind()
-                    else {
-                        return None;
-                    };
-                    Some(value)
-                })
-                .collect::<Option<Vec<_>>>()?;
-            constraints.sort();
-            Some((normalize(&bound.ty).ok()?, constraints))
-        })
-        .collect::<Option<BTreeMap<_, _>>>()
 }
 
 #[cfg(test)]

@@ -1,54 +1,15 @@
 use super::{check_body, emit, fixture, with_origin};
-use crate::{
-    verify::VerifyError,
-    word::{Opcode, Operands, ResultSlot, encode},
-};
-use kagari_exec::{
-    declarations::{FnDecl, callable::CallableImplementation},
-    exec_types::named::{NamedContract, NamedDeclaration},
-};
-use kagari_types::{
-    declaration::{FnSignatureCore, Param},
-    scalar::BuiltinType,
-    visibility::Visibility,
-};
+use crate::word::{Opcode, Operands, ResultSlot, encode};
+use kagari_types::scalar::BuiltinType;
 
 #[test]
-fn self_tail_requires_a_private_fallthrough_and_the_original_call_origin() {
+fn self_tail_requires_a_private_fallthrough_independent_of_debug_text() {
     let mut program = fixture(
         &[BuiltinType::Bool, BuiltinType::I32],
         &[],
         BuiltinType::I32,
     );
     let body = &mut program.functions[0];
-    program.modules[0]
-        .contract
-        .named_declarations
-        .push(NamedDeclaration {
-            declaration: body.identity.declaration.clone(),
-            visibility: Visibility::Private,
-            ambiguous_local_body: None,
-            contract: NamedContract::Function(FnDecl {
-                host_policy: None,
-                method_policy: Default::default(),
-                implementation: CallableImplementation::Script,
-                signature: FnSignatureCore {
-                    name: body.identity.declaration.name().unwrap().to_owned(),
-                    generic_params: vec![],
-                    bounds: vec![],
-                    params: ["skip", "value"]
-                        .into_iter()
-                        .zip(&body.signature.params)
-                        .map(|(name, ty)| Param {
-                            name: name.to_owned(),
-                            ty: ty.clone(),
-                            mutable: false,
-                        })
-                        .collect(),
-                    return_type: body.signature.result.clone(),
-                },
-            }),
-        });
     body.max_out_scalars = 2;
     emit(
         body,
@@ -97,10 +58,5 @@ fn self_tail_requires_a_private_fallthrough_and_the_original_call_origin() {
         .debug
         .origins
         .retain(|origin| origin.pc != call);
-    assert!(matches!(
-        check_body(&program, 0),
-        Err(VerifyError::InvalidProduct(
-            "missing required instruction origin"
-        ))
-    ));
+    assert!(check_body(&program, 0).unwrap().self_tail_calls.is_empty());
 }

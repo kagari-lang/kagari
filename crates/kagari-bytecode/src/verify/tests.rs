@@ -1,3 +1,4 @@
+mod access;
 mod async_cases;
 mod numeric_cases;
 mod park_cases;
@@ -10,48 +11,33 @@ use super::{
     structure::{VerifiedBody, verify_function},
 };
 use crate::{
-    catalog::{callee, graph::Graph},
-    program::ConstantOperand,
-    program::ModuleRef,
+    catalog,
+    edit::rewrite,
     program::{
-        CompactFunction, CompactModule, CompactProgram, DebugLocal, FuncDebugInfo, Origin,
-        PcOrigin, SwitchCase, SwitchTable, TypedConstant,
+        CompactFunction, CompactModule, CompactProgram, ConstantOperand, DebugLocal, FuncDebugInfo,
+        ModuleRef, Origin, PcOrigin, SwitchCase, SwitchTable, TypedConstant,
+        contract::{BodyRole, HostField, Key, Layout, ServiceRole, Shape},
+        sections::{Diagnostics, Document},
     },
     word::{AggregateMember, CompactOp, DecodedInstruction, Opcode, Operands, ResultSlot, encode},
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
-    span::Span,
 };
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
-    declarations::{
-        FieldDef, FnDecl, TypeDeclaration, TypeDef, TypeDefKind,
-        callable::CallableImplementation,
-        host::{
-            HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
-        },
-    },
-    exec_types::{
-        ConcreteFunctionIdentity,
-        named::{NamedContract, NamedDeclaration},
-    },
+    exec_types::ConcreteFunctionIdentity,
     layout::{EnumLayout, EnumVariantLayout},
-    source::{
-        AuthoredDeclaration, AuthoredKind,
-        manifest::{SourceDocumentAnchor, SourceManifest},
-    },
-    updates::UpdateEvidence,
 };
 use kagari_types::{
     callable::Signature,
-    declaration::{FnSignatureCore, Param},
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
     variant::VariantShape,
     visibility::Visibility,
 };
+use std::assert_matches;
 
 fn fixture(params: &[BuiltinType], locals: &[BuiltinType], result: BuiltinType) -> CompactProgram {
     let identity = ModuleIdentity::single_file("fixture");
@@ -63,10 +49,12 @@ fn fixture(params: &[BuiltinType], locals: &[BuiltinType], result: BuiltinType) 
         overflow: Default::default(),
         root: ModuleRef::new(0),
         modules: vec![CompactModule {
+            realization_of: None,
             identity,
             dependencies: vec![],
-            contract: Default::default(),
-            external_types: vec![],
+            layouts: vec![],
+            interfaces: vec![],
+            exports: vec![],
             structures: vec![],
             enumerations: vec![],
             constants: vec![],
@@ -93,22 +81,17 @@ fn fixture(params: &[BuiltinType], locals: &[BuiltinType], result: BuiltinType) 
                 .collect(),
             max_out_refs: 0,
             max_out_scalars: 0,
-            is_async: false,
+            role: BodyRole::Ordinary,
+            access: Visibility::Private,
             words: vec![],
             switches: vec![],
             interface_calls: vec![],
             debug: FuncDebugInfo::default(),
         }],
-        exports: Default::default(),
+        entry: None,
+        reflection: None,
         source_manifest: None,
-        update_evidence: UpdateEvidence {
-            source_manifest: None,
-            sources: vec![],
-            bodies: vec![],
-            initializers: vec![],
-            targets: vec![],
-            selections: vec![],
-        },
+        reload: None,
     }
 }
 
@@ -135,9 +118,12 @@ fn check(program: &CompactProgram) -> Result<Vec<DecodedInstruction>, VerifyErro
 fn check_body(program: &CompactProgram, index: usize) -> Result<VerifiedBody, VerifyError> {
     let cancel = CancellationToken::default();
     let mut budget = Budget::new(&cancel);
+    let mut draft = program.clone();
+    async_cases::install_futures(&mut draft);
+    let program = &draft;
     let closures = super::closures::collect(program, &cancel)?;
-    let graph = Graph::new(program, &cancel)?;
-    let mut product = Product::new(graph, &[], &closures, &[], &budget).unwrap();
+    let catalog = catalog::verify_product(program, &cancel)?;
+    let mut product = Product::new(catalog.graph, &closures, &catalog.vtables);
     verify_function(&mut product, index, &mut budget)
 }
 
@@ -168,6 +154,13 @@ fn empty_construction_consumes_staged_inputs_and_enum_tag_has_exact_type() {
                 payload: vec![Ty::builtin(BuiltinType::I32)],
             },
         ],
+    });
+    module.layouts.push(Layout {
+        access: Visibility::Public,
+        shape: Shape::Enumeration {
+            layout: module.enumerations[0].clone(),
+            units: vec![true, false],
+        },
     });
     let body = &mut program.functions[0];
     body.refs.push(SlotType::Value(Ty::enumeration(NominalTy {
@@ -215,11 +208,12 @@ fn empty_construction_consumes_staged_inputs_and_enum_tag_has_exact_type() {
         with_origin(body, Opcode::ReturnScalar, Operands::A { a: 1 });
     };
     append(body);
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct(
-            "uninitialized or mistyped aggregate input"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "uninitialized or mistyped aggregate input",
+            ..
+        })
     );
 
     let body = &mut program.functions[0];
@@ -231,9 +225,12 @@ fn empty_construction_consumes_staged_inputs_and_enum_tag_has_exact_type() {
     let body = &mut program.functions[0];
     body.scalars[1] = SlotType::Value(Ty::builtin(BuiltinType::I32));
     body.signature.result = Ty::builtin(BuiltinType::I32);
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("local operand exact type"))
+        Err(VerifyError::InvalidProduct {
+            reason: "local operand exact type",
+            ..
+        })
     );
 }
 
@@ -251,9 +248,12 @@ fn a_local_initialized_on_only_one_branch_is_not_readable_at_the_join() {
     );
     emit(body, Opcode::LoadImmI, Operands::Imm { dst: 1, imm: 7 });
     let ret = with_origin(body, Opcode::ReturnScalar, Operands::A { a: 1 });
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("read of uninitialized local"))
+        Err(VerifyError::InvalidProduct {
+            reason: "read of uninitialized local",
+            ..
+        })
     );
 
     // Replace the explicit read with a watch on the same join.
@@ -268,11 +268,21 @@ fn a_local_initialized_on_only_one_branch_is_not_readable_at_the_join() {
         slot: 1,
         pcs: ret..ret + 1,
     });
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("watch of uninitialized local"))
+        Err(VerifyError::InvalidProduct {
+            reason: "watch of uninitialized local",
+            ..
+        })
     );
 
+    let admitted =
+        super::VerifiedCompactProgram::new(program.clone(), &CancellationToken::default()).unwrap();
+    assert!(admitted.program().functions[0].debug.locals.is_empty());
+    assert_eq!(
+        admitted.program().functions[0].debug.origins,
+        program.functions[0].debug.origins
+    );
     // With both edges reaching the load, the watch is definitely assigned.
     program.functions[0].words[0] = encode(
         Opcode::JumpIfTrue,
@@ -305,30 +315,6 @@ fn call_fixture() -> CompactProgram {
     callee.scalars.truncate(1);
     callee.max_out_scalars = 0;
     with_origin(&mut callee, Opcode::ReturnUnit, Operands::None);
-    program.modules[0]
-        .contract
-        .named_declarations
-        .push(NamedDeclaration {
-            declaration: callee.identity.declaration.clone(),
-            visibility: Visibility::Private,
-            ambiguous_local_body: None,
-            contract: NamedContract::Function(FnDecl {
-                host_policy: None,
-                method_policy: Default::default(),
-                implementation: CallableImplementation::Script,
-                signature: FnSignatureCore {
-                    name: "callee".to_owned(),
-                    generic_params: vec![],
-                    bounds: vec![],
-                    params: vec![Param {
-                        name: "arg".to_owned(),
-                        ty: callee.signature.params[0].clone(),
-                        mutable: false,
-                    }],
-                    return_type: callee.signature.result.clone(),
-                },
-            }),
-        });
     program.functions.push(callee);
     program
 }
@@ -354,32 +340,36 @@ fn never_direct_call_requires_no_destination_and_a_trap_continuation() {
     callee.signature.result = never.clone();
     let word = |opcode| encode(opcode, Operands::None).unwrap().as_words()[0];
     callee.words[0] = word(Opcode::Trap);
-    let NamedContract::Function(declaration) =
-        &mut program.modules[0].contract.named_declarations[0].contract
-    else {
-        unreachable!()
-    };
-    declaration.signature.return_type = never;
     let body = &mut program.functions[0];
     emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
     let call_pc = body.words.len();
     call(body, 0);
     let trap_pc = with_origin(body, Opcode::Trap, Operands::None) as usize;
     check(&program).unwrap();
+    let caller = &mut program.functions[0];
+    emit(caller, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
+    call(caller, 0);
+    with_origin(caller, Opcode::ReturnUnit, Operands::None);
     check_body(&program, 1).unwrap();
 
     let mut returns = program.clone();
     returns.functions[1].words[0] = word(Opcode::ReturnUnit);
-    assert_eq!(
+    assert_matches!(
         check_body(&returns, 1).unwrap_err(),
-        VerifyError::InvalidProduct("return does not match signature")
+        VerifyError::InvalidProduct {
+            reason: "return does not match signature",
+            ..
+        }
     );
 
     let mut falls_through = program.clone();
     falls_through.functions[0].words[trap_pc] = word(Opcode::ReturnUnit);
-    assert_eq!(
+    assert_matches!(
         check(&falls_through).unwrap_err(),
-        VerifyError::InvalidProduct("Never operation lacks its trap continuation")
+        VerifyError::InvalidProduct {
+            reason: "Never operation lacks its trap continuation",
+            ..
+        }
     );
 
     let forged = encode(
@@ -393,9 +383,12 @@ fn never_direct_call_requires_no_destination_and_a_trap_continuation() {
     )
     .unwrap();
     program.functions[0].words[call_pc..trap_pc].copy_from_slice(forged.as_words());
-    assert_eq!(
+    assert_matches!(
         check(&program).unwrap_err(),
-        VerifyError::InvalidProduct("Never operation has a destination")
+        VerifyError::InvalidProduct {
+            reason: "Never operation has a destination",
+            ..
+        }
     );
 }
 
@@ -404,67 +397,35 @@ fn impossible_formal_requires_a_trap_entry_and_cannot_be_supplied_by_a_window() 
     let mut program = call_fixture();
     let never = Ty::builtin(BuiltinType::Never);
     let callee = &mut program.functions[1];
-    callee.signature.params[0] = never.clone();
+    callee.signature.params[0] = never;
     callee.scalars.clear();
     callee.words.clear();
     callee.debug.origins.clear();
     with_origin(callee, Opcode::Trap, Operands::None);
-    let NamedContract::Function(declaration) =
-        &mut program.modules[0].contract.named_declarations[0].contract
-    else {
-        unreachable!()
-    };
-    declaration.signature.params[0].ty = never;
+    let caller = &mut program.functions[0];
+    emit(caller, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
+    call(caller, 0);
+    with_origin(caller, Opcode::ReturnUnit, Operands::None);
     check_body(&program, 1).unwrap();
 
     let mut returns = program.clone();
     returns.functions[1].words[0] = encode(Opcode::ReturnUnit, Operands::None)
         .unwrap()
         .as_words()[0];
-    assert_eq!(
+    assert_matches!(
         check_body(&returns, 1).unwrap_err(),
-        VerifyError::InvalidProduct("uninhabited entry must trap without a body")
+        VerifyError::InvalidProduct {
+            reason: "uninhabited entry must trap without a body",
+            ..
+        }
     );
 
-    let caller = &mut program.functions[0];
-    emit(caller, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
-    call(caller, 0);
-    with_origin(caller, Opcode::ReturnUnit, Operands::None);
-    assert_eq!(
+    assert_matches!(
         check(&program).unwrap_err(),
-        VerifyError::InvalidProduct("uninhabited outgoing window input")
-    );
-}
-
-#[test]
-fn direct_local_authority_is_scoped_to_the_declaring_body() {
-    let mut program = call_fixture();
-    let outer = program.functions[0].identity.clone();
-    let local = outer
-        .declaration
-        .child(DefinitionKind::Function, "callee", 0)
-        .unwrap();
-    program.functions[1].identity.declaration = local.clone();
-    program.modules[0].contract.named_declarations[0].declaration = local;
-    let another = ConcreteFunctionIdentity {
-        declaration: outer
-            .declaration
-            .parent()
-            .unwrap()
-            .child(DefinitionKind::Function, "other", 0)
-            .unwrap(),
-        arguments: vec![],
-        generated: None,
-    };
-    let cancel = CancellationToken::default();
-    let graph = Graph::new(&program, &cancel).unwrap();
-    assert_eq!(
-        callee(&graph, &outer, 0, 1).unwrap().identity,
-        program.functions[1].identity
-    );
-    assert_eq!(
-        callee(&graph, &another, 0, 1).unwrap_err(),
-        VerifyError::InvalidProduct("direct call target must be a synchronous named script body")
+        VerifyError::InvalidProduct {
+            reason: "uninhabited outgoing window input",
+            ..
+        }
     );
 }
 
@@ -481,11 +442,12 @@ fn call_requires_the_exact_slot_and_type_and_consumes_the_window() {
         program.functions[0].words[0] = encode(Opcode::MoveToOutScalar, operands)
             .unwrap()
             .as_words()[0];
-        assert_eq!(
+        assert_matches!(
             check(&program),
-            Err(VerifyError::InvalidProduct(
-                "uninitialized or mistyped call argument"
-            ))
+            Err(VerifyError::InvalidProduct {
+                reason: "uninitialized or mistyped call argument",
+                ..
+            })
         );
     }
 
@@ -496,11 +458,12 @@ fn call_requires_the_exact_slot_and_type_and_consumes_the_window() {
     call(body, 0);
     call(body, 0);
     with_origin(body, Opcode::ReturnUnit, Operands::None);
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct(
-            "uninitialized or mistyped call argument"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "uninitialized or mistyped call argument",
+            ..
+        })
     );
 }
 
@@ -521,19 +484,23 @@ fn a_window_write_must_dominate_the_call_and_cannot_be_read_as_a_local() {
     emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
     call(body, 0);
     with_origin(body, Opcode::ReturnUnit, Operands::None);
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct(
-            "uninitialized or mistyped call argument"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "uninitialized or mistyped call argument",
+            ..
+        })
     );
 
     program.functions[0].words[1] = encode(Opcode::MoveScalar, Operands::Ab { a: 0, b: 2 })
         .unwrap()
         .as_words()[0];
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("local register index"))
+        Err(VerifyError::InvalidProduct {
+            reason: "local register index",
+            ..
+        })
     );
 }
 
@@ -544,11 +511,12 @@ fn a_back_edge_can_invalidate_a_previous_window_proof() {
     emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
     call(body, 0);
     with_origin(body, Opcode::JumpBack, Operands::Jump { offset: -2 });
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct(
-            "uninitialized or mistyped call argument"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "uninitialized or mistyped call argument",
+            ..
+        })
     );
 
     let back_edge = &mut program.functions[0].words[3];
@@ -559,65 +527,18 @@ fn a_back_edge_can_invalidate_a_previous_window_proof() {
 }
 
 #[test]
-fn direct_call_checks_dependency_visibility_and_sync_body_kind() {
-    let mut program = call_fixture();
-    let body = &mut program.functions[0];
-    emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
-    call(body, 0);
-    with_origin(body, Opcode::ReturnUnit, Operands::None);
-    let named = program.modules[0]
-        .contract
-        .named_declarations
-        .pop()
-        .unwrap();
-    let mut provider = program.modules[0].clone();
-    provider.identity = ModuleIdentity::single_file("provider");
-    let mut named = named;
-    named.declaration = DefinitionId::root(provider.identity.clone())
-        .unwrap()
-        .child(DefinitionKind::Function, "callee", 0)
-        .unwrap();
-    program.functions[1].identity.declaration = named.declaration.clone();
-    provider.contract.named_declarations.push(named);
-    program.modules.push(provider);
-    // Both modules are installed, but only the root can initially see the provider.
-    let mut root = program.modules[0].clone();
-    root.identity = ModuleIdentity::single_file("root");
-    root.dependencies = vec![ModuleRef::new(0), ModuleRef::new(1)];
-    program.root = ModuleRef::new(2);
-    program.modules.push(root);
-    assert_eq!(
-        check(&program),
-        Err(VerifyError::InvalidProduct("direct call target dependency"))
-    );
-
-    program.modules[0].dependencies.push(ModuleRef::new(1));
-    assert_eq!(
-        check(&program),
-        Err(VerifyError::InvalidProduct("direct call target visibility"))
-    );
-
-    program.modules[1].contract.named_declarations[0].visibility = Visibility::Public;
-    assert!(check(&program).is_ok());
-    program.functions[1].is_async = true;
-    assert_eq!(
-        check(&program),
-        Err(VerifyError::InvalidProduct(
-            "direct call target must be a synchronous named script body"
-        ))
-    );
-}
-
-#[test]
 fn an_unused_call_base_rejects_even_a_high_byte_with_zero_low_byte() {
     let mut program = call_fixture();
     let body = &mut program.functions[0];
     emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
     call(body, 256);
     with_origin(body, Opcode::ReturnUnit, Operands::None);
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("nonzero unused call base"))
+        Err(VerifyError::InvalidProduct {
+            reason: "nonzero unused call base",
+            ..
+        })
     );
 }
 
@@ -632,11 +553,12 @@ fn a_branch_cannot_target_a_wide_primary_or_an_extension_word() {
         emit(body, Opcode::Jump, Operands::Jump { offset: 2 });
         assert_eq!(emit(body, opcode, operands), 1);
         assert_eq!(with_origin(body, Opcode::ReturnUnit, Operands::None), 3);
-        assert_eq!(
+        assert_matches!(
             check(&program),
-            Err(VerifyError::InvalidProduct(
-                "branch target is not an instruction start"
-            ))
+            Err(VerifyError::InvalidProduct {
+                reason: "branch target is not an instruction start",
+                ..
+            })
         );
 
         program.functions[0].words[0] = encode(Opcode::Jump, Operands::Jump { offset: 1 })
@@ -670,20 +592,36 @@ fn switch_cases_use_exact_types_and_targets() {
             offset: 3,
         }],
     });
+    // M2 applies to the stored choices even if no Switch selects the table.
+    let mut unused = body.switches[0].clone();
+    unused.cases.push(unused.cases[0].clone());
+    body.switches.push(unused);
+    assert_matches!(
+        check(&program),
+        Err(VerifyError::InvalidProduct {
+            reason: "duplicate switch choice",
+            ..
+        })
+    );
+    program.functions[0].switches.pop();
     assert!(check(&program).is_ok());
     program.functions[0].switches[0].cases[0].offset = 2;
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct(
-            "branch target is not an instruction start"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "branch target is not an instruction start",
+            ..
+        })
     );
     let case = &mut program.functions[0].switches[0].cases[0];
     case.offset = 3;
     case.choice.ty = BuiltinType::I16;
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("switch choice exact type"))
+        Err(VerifyError::InvalidProduct {
+            reason: "switch choice exact type",
+            ..
+        })
     );
 
     let body = &mut program.functions[0];
@@ -692,9 +630,12 @@ fn switch_cases_use_exact_types_and_targets() {
     let body = &mut program.functions[0];
     body.signature.params[0] = Ty::builtin(BuiltinType::F64);
     body.scalars[0] = SlotType::Value(body.signature.params[0].clone());
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("switch selector type"))
+        Err(VerifyError::InvalidProduct {
+            reason: "switch selector type",
+            ..
+        })
     );
 }
 
@@ -703,28 +644,28 @@ fn host_field_access_checks_immediate_receiver_and_setter_policy() {
     let mut program = fixture(&[BuiltinType::I32], &[], BuiltinType::I32);
     let root = DefinitionId::root(program.modules[0].identity.clone()).unwrap();
     let host = root.child(DefinitionKind::HostType, "Entity", 0).unwrap();
-    let id = HostFieldRef::new(host.child(DefinitionKind::Field, "score", 0).unwrap()).unwrap();
-    program.modules[0].external_types.push(TypeDeclaration {
-        declaration: host.clone(),
-        definition: TypeDef {
-            name: "Entity".to_owned(),
-            kind: TypeDefKind::Host(HostTypePolicy {
-                ownership: HostTypeOwnership::HostRoot,
-                reflection: HostReflectionPolicy::Hidden,
-            }),
-            generic_params: vec![],
-            bounds: vec![],
-            variants: vec![],
-            fields: vec![FieldDef {
-                host_policy: Some(HostFieldPolicy { readable: true }),
-                visibility: Visibility::Private,
-                name: "score".to_owned(),
-                ty: Ty::builtin(BuiltinType::I32),
-                mutable: true,
-            }],
-        },
+    let other = root.child(DefinitionKind::HostType, "Other", 0).unwrap();
+    for id in [&host, &other] {
+        program.modules[0].layouts.push(Layout {
+            access: Visibility::Private,
+            shape: Shape::Service {
+                ty: Ty::host(id.clone()),
+                role: ServiceRole::Host,
+                binding: Key {
+                    owner: id.module().clone(),
+                    symbol: id.name().unwrap().to_owned(),
+                    arguments: vec![],
+                },
+            },
+        });
+    }
+    program.modules[0].host_fields.push(HostField {
+        owner: Ty::host(host.clone()),
+        binding: "score".into(),
+        ty: Ty::builtin(BuiltinType::I32),
+        read: true,
+        write: true,
     });
-    program.modules[0].host_fields.push(id);
     let body = &mut program.functions[0];
     body.signature.params.push(Ty::host(host.clone()));
     body.refs.push(SlotType::Value(Ty::host(host)));
@@ -751,24 +692,28 @@ fn host_field_access_checks_immediate_receiver_and_setter_policy() {
     let body = &mut program.functions[0];
     let param = std::mem::replace(&mut body.signature.params[1], other.clone());
     let slot = std::mem::replace(&mut body.refs[0], SlotType::Value(other));
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct(
-            "host field receiver exact type"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "host field receiver exact type",
+            ..
+        })
     );
 
     program.functions[0].signature.params[1] = param;
     program.functions[0].refs[0] = slot;
-    program.modules[0].external_types[0].definition.fields[0].mutable = false;
-    assert_eq!(
+    program.modules[0].host_fields[0].write = false;
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("host field access"))
+        Err(VerifyError::InvalidProduct {
+            reason: "host field access",
+            ..
+        })
     );
 }
 
 #[test]
-fn checked_i32_immediates_require_exact_slots_and_an_origin() {
+fn checked_i32_immediates_require_exact_slots() {
     let arithmetic = Operands::AluImm {
         dst: 1,
         lhs: 0,
@@ -782,17 +727,12 @@ fn checked_i32_immediates_require_exact_slots_and_an_origin() {
         assert!(check_body(&program, 0).is_ok());
 
         program.functions[0].scalars[1] = SlotType::Value(Ty::builtin(BuiltinType::I64));
-        assert_eq!(
+        assert_matches!(
             check(&program),
-            Err(VerifyError::InvalidProduct("local operand exact type"))
-        );
-        program.functions[0].scalars[1] = SlotType::Value(Ty::builtin(BuiltinType::I32));
-        program.functions[0].debug.origins.clear();
-        assert_eq!(
-            check(&program),
-            Err(VerifyError::InvalidProduct(
-                "missing required instruction origin"
-            ))
+            Err(VerifyError::InvalidProduct {
+                reason: "local operand exact type",
+                ..
+            })
         );
     }
 }
@@ -821,9 +761,12 @@ fn fused_branches_require_exact_scalar_types_and_initialized_loop_inputs() {
         origin: Origin::Synthetic,
     });
     with_origin(body, Opcode::ReturnUnit, Operands::None);
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("local operand exact type"))
+        Err(VerifyError::InvalidProduct {
+            reason: "local operand exact type",
+            ..
+        })
     );
     let body = &mut program.functions[0];
     let words = encode(
@@ -837,9 +780,12 @@ fn fused_branches_require_exact_scalar_types_and_initialized_loop_inputs() {
     )
     .unwrap();
     body.words[loop_pc as usize..loop_pc as usize + 2].copy_from_slice(words.as_words());
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("read of uninitialized local"))
+        Err(VerifyError::InvalidProduct {
+            reason: "read of uninitialized local",
+            ..
+        })
     );
     let body = &mut program.functions[0];
     body.debug.origins.retain(|origin| origin.pc != loop_pc + 1);
@@ -854,16 +800,32 @@ fn fused_branches_require_exact_scalar_types_and_initialized_loop_inputs() {
     )
     .unwrap();
     body.words[loop_pc as usize..loop_pc as usize + 2].copy_from_slice(words.as_words());
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("local operand exact type"))
+        Err(VerifyError::InvalidProduct {
+            reason: "local operand exact type",
+            ..
+        })
     );
 }
 
 #[test]
-fn wide_loop_requires_exactly_one_origin_at_the_non_executable_extension() {
-    let mut program = fixture(&[BuiltinType::I32; 257], &[], BuiltinType::Unit);
+fn a_wide_loop_may_describe_its_taken_poll_at_the_non_executable_extension() {
+    let mut program = fixture(
+        &[BuiltinType::I32; 256],
+        &[BuiltinType::I32],
+        BuiltinType::Unit,
+    );
+    program.source_manifest = Some(Diagnostics {
+        documents: vec![Document {
+            uri: "loop.kgr".into(),
+            byte_length: 20,
+            fingerprint: [0; 32],
+        }],
+    });
     let body = &mut program.functions[0];
+    body.role = BodyRole::Captured;
+    emit(body, Opcode::CaptureScalar, Operands::A { a: 0 });
     emit(body, Opcode::MoveScalar, Operands::Ab { a: 0, b: 0 });
     let lp = with_origin(
         body,
@@ -878,31 +840,64 @@ fn wide_loop_requires_exactly_one_origin_at_the_non_executable_extension() {
     let ext = lp + 2;
     body.debug.origins.push(PcOrigin {
         pc: ext,
-        origin: Origin::Synthetic,
+        origin: Origin::Source {
+            file: 0,
+            span: 4..9,
+        },
     });
     let ret = with_origin(body, Opcode::ReturnUnit, Operands::None);
+    body.debug.locals.push(DebugLocal {
+        name: "index".into(),
+        bank: SlotBank::Scalar,
+        slot: 256,
+        pcs: lp..ret + 1,
+    });
     let code = check(&program).unwrap();
-    assert_eq!(code[1].for_loop_back_edge_origin_pc(), Some(ext as usize));
-    assert_eq!(code[1].next_pc, ret as usize);
+    assert_eq!(code[2].for_loop_back_edge_origin_pc(), Some(ext as usize));
+    assert_eq!(code[2].next_pc, ret as usize);
     assert!(code.iter().all(|op| op.start_pc != ext as usize));
 
+    let cancel = CancellationToken::default();
+    program.admit_sections(&cancel).unwrap();
+    assert_eq!(program.functions[0].debug.origins.len(), 3);
+    // Inserting an unmapped instruction moves the loop, its poll and the
+    // end of the watch. Neither the capture nor the move has a location.
+    let mut edited = program.clone();
+    rewrite(&mut edited.functions[0], &cancel, |op| {
+        let item = (op.opcode, op.operands);
+        if op.opcode == Opcode::MoveScalar {
+            vec![item, item]
+        } else {
+            vec![item]
+        }
+    })
+    .unwrap();
+    let edited = super::VerifiedCompactProgram::new(edited, &cancel).unwrap();
+    let mut expected = program.functions[0].debug.clone();
+    for origin in &mut expected.origins {
+        origin.pc += 1;
+    }
+    expected.locals[0].pcs = lp + 1..ret + 2;
+    assert_eq!(edited.program().functions[0].debug, expected);
+    assert_matches!(
+        check(edited.program()).unwrap()[3].operands,
+        Operands::ForLoop { offset: -2, .. }
+    );
     let mut missing = program.clone();
     missing.functions[0].debug.origins.remove(1);
-    assert_eq!(
-        check(&missing),
-        Err(VerifyError::InvalidProduct(
-            "missing required ForLoop back-edge origin"
-        ))
-    );
-
+    rewrite(&mut missing.functions[0], &cancel, |op| {
+        vec![(op.opcode, op.operands)]
+    })
+    .unwrap();
+    missing.admit_sections(&cancel).unwrap();
+    assert_eq!(missing.functions[0].debug.origins.len(), 2);
     let mut primary = program.clone();
     primary.functions[0].debug.origins[1].pc = lp + 1;
-    assert_eq!(
-        check(&primary),
-        Err(VerifyError::InvalidProduct(
-            "origin PC is not an increasing instruction start or ForLoop extension"
-        ))
-    );
+    primary
+        .admit_sections(&CancellationToken::default())
+        .unwrap();
+    assert!(primary.functions[0].debug.origins.is_empty());
+    check(&primary).unwrap();
 
     let mut duplicate = program;
     duplicate.functions[0].debug.origins.insert(
@@ -912,12 +907,11 @@ fn wide_loop_requires_exactly_one_origin_at_the_non_executable_extension() {
             origin: Origin::Synthetic,
         },
     );
-    assert_eq!(
-        check(&duplicate),
-        Err(VerifyError::InvalidProduct(
-            "origin PC is not an increasing instruction start or ForLoop extension"
-        ))
-    );
+    duplicate
+        .admit_sections(&CancellationToken::default())
+        .unwrap();
+    assert!(duplicate.functions[0].debug.origins.is_empty());
+    check(&duplicate).unwrap();
 }
 
 #[test]
@@ -934,27 +928,21 @@ fn an_origin_on_another_instruction_extension_is_not_a_back_edge_origin() {
             origin: Origin::Synthetic,
         },
     );
-    assert_eq!(
-        check(&program),
-        Err(VerifyError::InvalidProduct(
-            "origin PC is not an increasing instruction start or ForLoop extension"
-        ))
-    );
+    program
+        .admit_sections(&CancellationToken::default())
+        .unwrap();
+    assert!(program.functions[0].debug.origins.is_empty());
+    check(&program).unwrap();
 }
 
 #[test]
-fn string_slots_alone_do_not_authorize_builtin_display() {
+fn string_display_uses_the_builtin_carrier() {
     let mut program = fixture(&[BuiltinType::String], &[], BuiltinType::String);
     let body = &mut program.functions[0];
     body.refs.append(&mut body.scalars);
     with_origin(body, Opcode::DisplayString, Operands::Ab { a: 0, b: 0 });
     with_origin(body, Opcode::ReturnRef, Operands::A { a: 0 });
-    assert_eq!(
-        check(&program),
-        Err(VerifyError::InvalidProduct(
-            "missing checked String Display authority"
-        ))
-    );
+    check(&program).unwrap();
 }
 
 #[test]
@@ -973,11 +961,12 @@ fn builtin_format_rejects_an_unused_operand_encoding() {
         },
     );
     with_origin(body, Opcode::ReturnRef, Operands::A { a: 0 });
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct(
-            "invalid builtin formatting mode"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "invalid builtin formatting mode",
+            ..
+        })
     );
 }
 
@@ -992,11 +981,12 @@ fn identity_comparison_rejects_value_references() {
     body.refs.extend(body.scalars.drain(..2));
     with_origin(body, Opcode::IdentityEq, Operands::Abc { a: 0, b: 0, c: 1 });
     with_origin(body, Opcode::ReturnScalar, Operands::A { a: 0 });
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct(
-            "identity comparison requires object references"
-        ))
+        Err(VerifyError::InvalidProduct {
+            reason: "identity comparison requires object references",
+            ..
+        })
     );
 }
 
@@ -1011,9 +1001,12 @@ fn i64_comparison_and_loop_do_not_accept_i32_operands() {
     emit(body, Opcode::MoveScalar, Operands::Ab { a: 0, b: 0 });
     let cmp = emit(body, Opcode::LtI64, Operands::Abc { a: 2, b: 0, c: 1 });
     with_origin(body, Opcode::ReturnUnit, Operands::None);
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("local operand exact type"))
+        Err(VerifyError::InvalidProduct {
+            reason: "local operand exact type",
+            ..
+        })
     );
     let body = &mut program.functions[0];
     body.words.truncate(cmp as usize);
@@ -1029,9 +1022,12 @@ fn i64_comparison_and_loop_do_not_accept_i32_operands() {
         },
     );
     with_origin(body, Opcode::ReturnUnit, Operands::None);
-    assert_eq!(
+    assert_matches!(
         check(&program),
-        Err(VerifyError::InvalidProduct("local operand exact type"))
+        Err(VerifyError::InvalidProduct {
+            reason: "local operand exact type",
+            ..
+        })
     );
 }
 
@@ -1050,26 +1046,28 @@ fn dead_code_still_requires_known_supported_words() {
         with_origin(body, Opcode::ReturnUnit, Operands::None);
         with_origin(body, opcode, operands);
         with_origin(body, Opcode::ReturnUnit, Operands::None);
-        assert_eq!(
+        assert_matches!(
             check(&program),
-            Err(VerifyError::InvalidProduct(
-                "unsupported compact instruction"
-            ))
+            Err(VerifyError::InvalidProduct {
+                reason: "unsupported compact instruction",
+                ..
+            })
         );
     }
     for tag in [0x1c, 0xff] {
         program.functions[0].words[1] = CompactOp(tag);
-        assert_eq!(
+        assert_matches!(
             check(&program),
-            Err(VerifyError::InvalidProduct(
-                "invalid instruction word encoding"
-            ))
+            Err(VerifyError::InvalidProduct {
+                reason: "invalid instruction word encoding",
+                ..
+            })
         );
     }
 }
 
 #[test]
-fn every_return_bank_requires_an_origin() {
+fn every_return_bank_executes_without_a_source_map() {
     for (result, opcode, operands) in [
         (BuiltinType::Unit, Opcode::ReturnUnit, Operands::None),
         (BuiltinType::I32, Opcode::ReturnScalar, Operands::A { a: 0 }),
@@ -1090,58 +1088,33 @@ fn every_return_bank_requires_an_origin() {
         with_origin(body, opcode, operands);
         assert!(check(&program).is_ok());
         program.functions[0].debug.origins.clear();
-        assert_eq!(
-            check(&program),
-            Err(VerifyError::InvalidProduct(
-                "missing required instruction origin"
-            ))
-        );
+        check(&program).unwrap();
     }
 }
 
 #[test]
-fn a_required_origin_in_an_authored_body_uses_its_manifest_anchor() {
+fn a_source_origin_is_bounded_by_its_document() {
+    let cancel = CancellationToken::default();
     let mut program = fixture(&[], &[], BuiltinType::Unit);
-    let body = &mut program.functions[0];
-    with_origin(body, Opcode::Trap, Operands::None);
-    let declaration = body.identity.declaration.clone();
-    program.source_manifest = Some(SourceManifest {
-        documents: vec![SourceDocumentAnchor {
-            modules: vec![declaration.module().clone()],
-            uri: "fixture.kgr".to_owned(),
+    with_origin(&mut program.functions[0], Opcode::Trap, Operands::None);
+    program.source_manifest = Some(Diagnostics {
+        documents: vec![Document {
+            uri: "fixture.kgr".into(),
             byte_length: 40,
-            fingerprint: 0,
-        }],
-        declarations: vec![AuthoredDeclaration {
-            declaration,
-            kind: AuthoredKind::Declaration,
-            document: 0,
-            range: Span { start: 10, end: 30 },
-            fingerprint: 0,
+            fingerprint: [0; 32],
         }],
     });
-    assert_eq!(
-        check(&program),
-        Err(VerifyError::InvalidProduct(
-            "synthetic origin for authored instruction"
-        ))
-    );
     program.functions[0].debug.origins[0].origin = Origin::Source {
         file: 0,
-        span: 5..6,
+        span: 12..40,
     };
-    assert_eq!(
-        check(&program),
-        Err(VerifyError::InvalidProduct(
-            "origin outside authored body anchor"
-        ))
-    );
+    program.admit_sections(&cancel).unwrap();
+    assert_eq!(program.functions[0].debug.origins.len(), 1);
     program.functions[0].debug.origins[0].origin = Origin::Source {
         file: 0,
-        span: 12..20,
+        span: 12..41,
     };
-    assert!(
-        check(&program).is_ok(),
-        "instruction origins use the executable manifest"
-    );
+    program.admit_sections(&cancel).unwrap();
+    assert!(program.functions[0].debug.origins.is_empty());
+    check(&program).unwrap();
 }

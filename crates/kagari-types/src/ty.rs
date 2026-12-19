@@ -7,6 +7,7 @@ pub mod matching;
 mod operations;
 mod order;
 mod references;
+pub mod refinements;
 #[doc(hidden)]
 pub mod shape;
 pub mod substitution;
@@ -75,7 +76,9 @@ pub enum TyKind {
         interface: Box<NominalTy>,
         member: DefinitionId,
     },
-    Host(DefinitionId),
+    /// Host applications are exact nominal keys. The source registrar currently
+    /// supplies only zero-argument handles.
+    Host(NominalTy),
     /// Receiver template in a trait signature, never an executable value layout.
     SelfType(DefinitionId),
     /// Valid only in a generic template, never in a concrete executable layout.
@@ -239,7 +242,11 @@ impl Ty {
     }
 
     pub fn host(id: DefinitionId) -> Self {
-        Self::allocate(TyKind::Host(id))
+        Self::allocate(TyKind::Host(NominalTy {
+            declaration: id,
+            arguments: Vec::new(),
+            associated_types: BTreeMap::new(),
+        }))
     }
 
     pub fn self_type(owner: DefinitionId) -> Self {
@@ -259,7 +266,7 @@ impl Ty {
             TyKind::Struct(nominal) => (&nominal.declaration, DefinitionKind::Struct),
             TyKind::Enum(nominal) => (&nominal.declaration, DefinitionKind::Enum),
             TyKind::Trait(nominal) => (&nominal.declaration, DefinitionKind::Trait),
-            TyKind::Host(id) => (id, DefinitionKind::HostType),
+            TyKind::Host(ty) => (&ty.declaration, DefinitionKind::HostType),
             TyKind::NativeObject(nominal) => (&nominal.declaration, DefinitionKind::NativeType),
             _ => return None,
         })
@@ -325,14 +332,16 @@ impl TyKind {
             Self::Error => flags = TypeFlags::HAS_ERROR,
             Self::Parameter(_) => flags = TypeFlags::HAS_PARAM,
             Self::SelfType(_) => flags = TypeFlags::HAS_SELF,
-            Self::Builtin(_) | Self::Host(_) => {}
+            Self::Builtin(_) => {}
             Self::Tuple(items) => combine(&mut flags, items),
             Self::Range(item, _) | Self::Array(item) => flags = item.flags(),
             Self::Function { params, result } => {
                 flags = result.flags();
                 combine(&mut flags, params);
             }
-            Self::Struct(ty) | Self::NativeObject(ty) | Self::Enum(ty) => nominal(&mut flags, ty),
+            Self::Host(ty) | Self::Struct(ty) | Self::NativeObject(ty) | Self::Enum(ty) => {
+                nominal(&mut flags, ty)
+            }
             Self::Trait(ty) => {
                 flags = TypeFlags::HAS_INTERFACE;
                 nominal(&mut flags, ty);

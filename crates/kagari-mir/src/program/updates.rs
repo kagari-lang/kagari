@@ -12,6 +12,7 @@ mod tests;
 #[cfg(test)]
 pub(crate) fn empty() -> UpdateEvidence {
     UpdateEvidence {
+        reloadable: true,
         source_manifest: None,
         sources: vec![],
         bodies: vec![],
@@ -22,20 +23,13 @@ pub(crate) fn empty() -> UpdateEvidence {
 }
 
 use crate::function::MirModule;
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{
-        references::{DefinitionReferenceError, DefinitionReferences},
-        wire::{PortableDefinitionError, PortableDefinitionTable},
-    },
-};
+use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    exec_types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
+    exec_types::ConcreteFunctionIdentity,
     updates::{
         BodyClassification, BodyRecord, CallRequirement, CanonicalOperand, InitializerCode,
         SourceRecord, StaticInitializer, UpdateEvidence, admission,
         limits::{Budget, Limits, MAX_NESTED, UpdateError},
-        wire::UpdateEvidenceRecord,
     },
 };
 use std::collections::{HashMap, HashSet};
@@ -58,6 +52,7 @@ pub fn build(
     let modules = modules.iter().collect::<Vec<_>>();
     let mut budget = Budget::new(Limits::default(), cancel)?;
     let mut evidence = UpdateEvidence {
+        reloadable: true,
         source_manifest: None,
         sources: inputs.sources,
         bodies: vec![],
@@ -150,7 +145,7 @@ pub(super) fn refresh_borrowed(
     cancel: &CancellationToken,
 ) -> Result<UpdateEvidence, UpdateError> {
     let mut budget = Budget::new(Limits::default(), cancel)?;
-    preflight(previous, cancel, &mut budget)?;
+    admission::charge_evidence(previous, &mut budget)?;
     let mut bodies = extract(modules, previous, cancel, &mut budget)?;
     for (body, declared) in bodies.iter_mut().zip(&previous.bodies) {
         budget.visit()?;
@@ -161,6 +156,7 @@ pub(super) fn refresh_borrowed(
     }
     let index = inventory::collect(modules, &bodies, cancel, &mut budget)?;
     let evidence = UpdateEvidence {
+        reloadable: true,
         source_manifest: previous.source_manifest.clone(),
         sources: previous.sources.clone(),
         bodies,
@@ -175,7 +171,6 @@ pub(super) fn refresh_borrowed(
 pub(crate) fn verify(
     modules: &[&MirModule],
     evidence: &UpdateEvidence,
-    catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<(), UpdateError> {
     let mut budget = Budget::new(Limits::default(), cancel)?;
@@ -203,19 +198,15 @@ pub(crate) fn verify(
         }
     }
     for (declared, actual) in evidence.bodies.iter().zip(&actual) {
+        if declared.belongs_to_initializer() && declared.initializer_code.is_none() {
+            return Err(UpdateError::InvalidEvidence);
+        }
         admission::validate_executable_edges(declared, actual, &mut budget)?;
     }
-    admission::validate_semantics(
-        evidence,
-        &extraction.named,
-        modules.iter().flat_map(|module| {
-            module
-                .native_applications()
-                .map(|import| (&module.identity, import))
-        }),
-        catalog,
-        &mut budget,
-    )
+    // The canonical walk checks the operands of each surviving operation.
+    // Validate the retained applications against the candidate products at
+    // the end of lowering. No source predicates belong to MIR admission.
+    budget.check()
 }
 
 fn extract(
@@ -255,45 +246,6 @@ fn extract(
     // The certificate body order is canonical module/function order, not a lookup
     // hint that could silently associate a recipe with a different executable.
     Ok(actual)
-}
-
-fn reference_error(error: UpdateError) -> DefinitionReferenceError {
-    match error {
-        UpdateError::Cancelled => DefinitionReferenceError::Cancelled,
-        UpdateError::LimitExceeded => DefinitionReferenceError::LimitExceeded,
-        UpdateError::Identity(error) => error,
-        _ => DefinitionReferenceError::InvalidContract,
-    }
-}
-
-fn definition_table_error(error: PortableDefinitionError) -> DefinitionReferenceError {
-    match error {
-        PortableDefinitionError::RecordLimit | PortableDefinitionError::InvalidIdentity(_) => {
-            DefinitionReferenceError::LimitExceeded
-        }
-        PortableDefinitionError::InvalidRecord | PortableDefinitionError::InvalidReference => {
-            DefinitionReferenceError::InvalidContract
-        }
-    }
-}
-
-pub(crate) fn preflight(
-    evidence: &UpdateEvidence,
-    cancel: &CancellationToken,
-    budget: &mut Budget<'_>,
-) -> Result<(), UpdateError> {
-    let mut references = HashSet::new();
-    evidence.visit_definition_ids(
-        &mut |id| {
-            budget.visit().map_err(reference_error)?;
-            references.insert(id.clone());
-            Ok(())
-        },
-        cancel,
-    )?;
-    let encoding = PortableDefinitionTable::encode(&references).map_err(definition_table_error)?;
-    let _ = UpdateEvidenceRecord::encode(evidence, &encoding, budget)?;
-    Ok(())
 }
 
 /// Stable call indexes preserve references in the pre-optimization instruction list.

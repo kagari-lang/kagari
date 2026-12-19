@@ -5,16 +5,15 @@ use crate::{
         admission::CheckedCompilation, lower::instances::MirLoweringOptions,
         program::lower_program_with_demands,
     },
-    tests::provider,
+    tests::{common::source_free_product, provider},
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{
-    program::CompactProgram,
+    program::contract::{ExportTarget, ServiceRole, Shape},
     verify::VerifiedCompactProgram,
-    wire,
     word::{Opcode, Operands, decode_at},
 };
 use kagari_exec::{
@@ -26,16 +25,12 @@ use kagari_exec::{
             HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
         },
     },
-    exec_types::PublicItem,
-    exports::TypeExport,
     ids::FunctionRef,
-    updates::{CallRequirement, UnknownReason},
 };
 use kagari_mir::passes::OptLevel;
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::SourceDatabase;
 use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty, visibility::Visibility};
-use std::slice;
 
 const CLIENT: &str = include_str!("../../../../tests/fixtures/compact-host.kgr");
 const DEAD_HOST: &str = include_str!("../../../../tests/fixtures/compact-dead-host.kgr");
@@ -45,7 +40,7 @@ fn compile_host(
     source_text: &str,
     level: OptLevel,
     cancel: &CancellationToken,
-) -> (CompactProgram, TypeDeclaration) {
+) -> (VerifiedCompactProgram, TypeDeclaration) {
     let client = ModuleIdentity::root("client");
     let owner = ModuleIdentity::new("game", ["actors"]).unwrap();
     let mut sources = SourceDatabase::default();
@@ -106,8 +101,7 @@ fn compile_host(
     options.optimization.level = level;
     let mir = lower_program_with_demands(&input, &options, None).unwrap();
     let compact = emit_with_level(&mir, level, cancel).unwrap();
-    let bytes = wire::encode(&compact, cancel).unwrap();
-    (wire::decode(&bytes, cancel).unwrap(), schema)
+    (source_free_product(compact, cancel), schema)
 }
 
 fn host_field(declaration: &DefinitionId, name: &str) -> HostFieldRef {
@@ -117,7 +111,8 @@ fn host_field(declaration: &DefinitionId, name: &str) -> HostFieldRef {
 #[test]
 fn source_free_host_field_operands_resolve_exact_schema_and_exports() {
     let cancel = CancellationToken::default();
-    let (program, schema) = compile_host(CLIENT, OptLevel::None, &cancel);
+    let (verified, schema) = compile_host(CLIENT, OptLevel::None, &cancel);
+    let program = verified.program();
     let declaration = &schema.declaration;
     let hp = host_field(declaration, "hp");
     let samples = host_field(declaration, "samples");
@@ -127,22 +122,18 @@ fn source_free_host_field_operands_resolve_exact_schema_and_exports() {
         .iter()
         .find(|module| &module.identity == declaration.module())
         .unwrap();
-    assert_eq!(module.external_types, slice::from_ref(&schema));
-    assert!(
-        supplier
-            .contract
-            .public_items
-            .contains(&PublicItem::Type(schema.definition.clone()))
-    );
     assert_eq!(module.host_fields.len(), 2);
     assert!(supplier.host_fields.is_empty());
-    let exports = &program.exports.namespaces[&module.identity];
-    assert_eq!(
-        exports.types["Actor"],
-        TypeExport::Declaration(declaration.clone())
-    );
     let host = Ty::host(declaration.clone());
-    assert_eq!(exports.types["Handle"], TypeExport::Closed(host.clone()));
+    assert!(
+        supplier
+            .layouts
+            .iter()
+            .any(|l| matches!(&l.shape,Shape::Service{role:ServiceRole::Host,ty,..} if *ty==host))
+    );
+    for name in ["Actor", "Handle"] {
+        assert!(module.exports.iter().any(|e|e.name==name && matches!(&e.target,ExportTarget::Type{ty,inputs} if *ty==host && inputs.is_empty())));
+    }
 
     let body = &program.functions[function_index(&program.functions, "update")];
     let mut ops = Vec::new();
@@ -163,6 +154,9 @@ fn source_free_host_field_operands_resolve_exact_schema_and_exports() {
                 Opcode::HostGetFieldScalar | Opcode::HostSetFieldScalar => &body.scalars,
                 opcode => panic!("unexpected field opcode {opcode:?}"),
             };
+            assert_eq!(field.owner, host);
+            assert!(field.read && field.write);
+            let field = host_field(declaration, &field.binding);
             let definition = field.resolve(&schema).unwrap();
             assert!(definition.mutable);
             assert_eq!(
@@ -175,28 +169,26 @@ fn source_free_host_field_operands_resolve_exact_schema_and_exports() {
     assert_eq!(
         ops,
         [
-            (Opcode::HostSetFieldRef, &samples),
-            (Opcode::HostGetFieldScalar, &hp),
-            (Opcode::HostSetFieldScalar, &hp),
-            (Opcode::HostGetFieldRef, &samples),
+            (Opcode::HostSetFieldRef, samples.clone()),
+            (Opcode::HostGetFieldScalar, hp.clone()),
+            (Opcode::HostSetFieldScalar, hp.clone()),
+            (Opcode::HostGetFieldRef, samples.clone()),
         ]
     );
-    assert!(program.update_evidence.bodies.iter().any(|record| {
-        record.requirement.origin == body.identity
-            && record
-                .requirement
-                .calls
-                .contains(&CallRequirement::Unknown(UnknownReason::NativeReentry))
-    }));
-    VerifiedCompactProgram::new(program, &cancel).unwrap();
 }
 
 #[test]
-fn release_preserves_dead_host_read_demand_without_executable_descriptors() {
+fn release_derives_host_read_demand_from_executable_descriptors() {
     let cancel = CancellationToken::default();
-    let (program, schema) = compile_host(DEAD_HOST, OptLevel::Release, &cancel);
-    let importer = &program.modules[program.root.index()];
-    assert_eq!(importer.external_types, slice::from_ref(&schema));
+    let (verified, schema) = compile_host(DEAD_HOST, OptLevel::Release, &cancel);
+    let program = verified.program();
+    assert!(
+        program
+            .modules
+            .iter()
+            .flat_map(|m| &m.layouts)
+            .any(|l| l.declaration() == Some(&schema.declaration))
+    );
     let display = Protocol::Display.definition();
     assert!(program.modules.iter().all(|module| {
         &module.identity != display.module()
@@ -205,13 +197,6 @@ fn release_preserves_dead_host_read_demand_without_executable_descriptors() {
     }));
 
     let id = function_index(&program.functions, "dead_host_read");
-    let body = &program.functions[id];
-    let demand = CallRequirement::Unknown(UnknownReason::NativeReentry);
-    assert!(program.update_evidence.bodies.iter().any(|record| {
-        record.requirement.origin == body.identity && record.requirement.calls.contains(&demand)
-    }));
-
-    let verified = VerifiedCompactProgram::new(program, &cancel).unwrap();
     let code = verified.instructions(FunctionRef::new(id)).unwrap();
     assert!(code.iter().all(|op| !matches!(
         op.opcode,

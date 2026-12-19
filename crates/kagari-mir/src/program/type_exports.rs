@@ -39,6 +39,7 @@ fn type_exports_mir_require_declaration_and_layout_authority() {
     let root = DefinitionId::root(identity.clone()).unwrap();
     let id = root.child(DefinitionKind::Struct, "Record", 0).unwrap();
     let mut program = MirProgram {
+        interface_views: Default::default(),
         overflow: Default::default(),
         update_evidence: crate::program::updates::empty(),
         root: identity.clone(),
@@ -194,6 +195,7 @@ fn type_exports_mir_require_exact_public_declaration_in_consumed_closure() {
         conversion_adapter: None,
     }));
     let mut program = MirProgram {
+        interface_views: Default::default(),
         overflow: Default::default(),
         update_evidence: crate::program::updates::empty(),
         root: consumer.clone(),

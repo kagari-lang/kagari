@@ -5,12 +5,15 @@ use std::hash::Hash;
 fn main() -> i32 {
     val a = Vec::from([Vec::from([1, 2])]);
     val b = Vec::from([Vec::from([1, 2])]);
-    if !(a == b && a.hash() == b.hash()) {
+    val first = (a[0][0], a[0][1]);
+    val second = (b[0][0], b[0][1]);
+    if !(a == b && first.hash() == second.hash()) {
         return 1;
     }
-    val keys: HashSet<Vec<Vec<i32>>> = HashSet::new();
-    keys.insert(a);
-    if !keys.contains(b) {
+    val keys: HashSet<(i32, i32)> = HashSet::new();
+    keys.insert(first);
+    a[0][0] = 3;
+    if a == b || !keys.contains(second) {
         return 2;
     }
     val nan = 0.0f32 / 0.0f32;

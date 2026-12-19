@@ -21,7 +21,9 @@ fn consume(a: i32, b: i32) -> i32 {
 
 fn main() -> i32 {
     val values = [1];
-    consume(fail(values), later(values))
+    val callback: fn() -> ! = || fail(values);
+    val erased: Fn<(), Output = !> = callback;
+    consume(erased.call(()), later(values))
 }
 
 fn spin() -> ! {

@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{native::jit::project, verify::VerifiedCompactProgram};
+use kagari_bytecode::{
+    native::jit::project, program::contract::BodyRole, verify::VerifiedCompactProgram,
+};
 use kagari_exec::{
     abi::{native_call::JIT_STATUS_OK, representation::ValueType},
-    exec_types::GeneratedEntry,
     ids::FunctionRef,
     jit::{
         Home::Scalar, JitBlock, JitEntry, JitEntryFn, JitImage, JitInstruction, JitSlot, JitVmCtx,
@@ -56,17 +57,12 @@ fn image(
         .map(|_| None)
         .collect();
     for (index, body) in product.program().functions.iter().enumerate() {
-        let (bits, entry): (_, JitEntryFn) =
-            match (body.identity.declaration.name(), &body.identity.generated) {
-                (Some("main"), None) if include_entry => (42, constant::<42>),
-                (Some("other"), None) => (7, constant::<7>),
-                (_, Some(generated))
-                    if matches!(generated.as_ref(), GeneratedEntry::Closure { .. }) =>
-                {
-                    (11, constant::<11>)
-                }
-                _ => continue,
-            };
+        let (bits, entry): (_, JitEntryFn) = match (body.identity.declaration.name(), body.role) {
+            (Some("main"), BodyRole::Ordinary) if include_entry => (42, constant::<42>),
+            (Some("other"), BodyRole::Ordinary) => (7, constant::<7>),
+            (_, BodyRole::Captured) => (11, constant::<11>),
+            _ => continue,
+        };
         let projected = project(product, FunctionRef::new(index), &cancel)
             .unwrap()
             .unwrap();
@@ -160,7 +156,7 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
         Err(LinkError::RequiredAotUpdate)
     ));
     assert!(matches!(
-        program.prepare_update_with::<LinkError>(&cancel, |_, _| panic!(
+        program.prepare_update_with::<LinkError>(&cancel, |_| panic!(
             "required AOT cannot stage a raw successor"
         )),
         Err(LinkError::RequiredAotUpdate)
@@ -194,9 +190,8 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
             .unwrap()
             .into_shared();
     assert!(matches!(
-        program.prepare_update_with::<LinkError>(&cancel, |_, _| panic!(
-            "static update acquired input"
-        )),
+        program
+            .prepare_update_with::<LinkError>(&cancel, |_| panic!("static update acquired input")),
         Err(LinkError::StaticAotUpdate)
     ));
     assert!(matches!(

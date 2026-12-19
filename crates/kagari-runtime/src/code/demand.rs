@@ -1,137 +1,95 @@
-//! Publication-only history of the routes independently checked by Compact admission.
-mod coverage;
+//! A successor must implement every independently callable application from
+//! the base. Since each admitted graph is a superset, retaining its keys also
+//! covers all earlier generations without retaining code or replaying proofs.
 
 #[cfg(test)]
 mod tests;
 
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{evidence::Demands, verify::VerifiedCompactProgram};
+use kagari_exec::updates::limits::{Budget, UpdateError};
 use std::collections::HashSet;
 
-use kagari_base::{
-    cancellation::CancellationToken, identity::references::DefinitionReferenceError,
-};
-use kagari_bytecode::{program::CompactProgram, verify::VerifiedVTableAbi};
-use kagari_exec::{
-    exec_types::named::{NamedDeclaration, correspondence::DeclarationCorrespondence},
-    updates::{
-        CallRequirement, CurrentTarget, DemandEnvelope, UpdateEvidence,
-        demands::{Coverage, DemandBody, Publication, check_coverage},
-        limits::{Budget, UpdateError},
-    },
-};
+use super::{LinkError, statics::StaticReloadEvidence};
 
-use self::coverage::CoverageFacts;
-use super::{
-    LinkError,
-    native::NativeAdmission,
-    reload::{Projection, ReloadFacts, ReloadPlan},
-};
-
-/// The envelope uses comparison IDs, never executable slots. Keep normalized
-/// implementation headers so the next pair can re-import it by meaning, even
-/// when the authored occurrences have changed or been coalesced.
-#[derive(Debug)]
-pub(super) struct RetainedDemands {
-    envelope: DemandEnvelope,
-    headers: Vec<NamedDeclaration>,
-}
-
-impl RetainedDemands {
-    pub(super) fn for_lowering(&self) -> (&DemandEnvelope, &[NamedDeclaration]) {
-        (&self.envelope, &self.headers)
-    }
-
-    pub(super) fn import(
-        &self,
-        correspondence: &mut DeclarationCorrespondence,
-        cancel: &CancellationToken,
-    ) -> Result<DemandEnvelope, DefinitionReferenceError> {
-        correspondence.import(&self.envelope, self.headers.iter().cloned(), cancel)
+pub(super) fn error(error: UpdateError) -> LinkError {
+    match error {
+        UpdateError::Cancelled => LinkError::Cancelled,
+        other => LinkError::RetainedDemand(other),
     }
 }
 
-/// Only the checked calls and target inventory need correspondence mapping.
-pub(super) struct PublicationDemands {
-    bodies: Vec<DemandBody>,
-    targets: Vec<CurrentTarget>,
-    selections: Vec<CallRequirement>,
-}
-
-impl PublicationDemands {
-    pub(super) fn project(
-        evidence: &UpdateEvidence,
-        projection: &Projection,
-        cancel: &CancellationToken,
-    ) -> Result<Self, LinkError> {
-        let mut bodies = Vec::with_capacity(evidence.bodies.len());
-        for body in &evidence.bodies {
-            bodies.push(DemandBody {
-                requirement: projection.normalize(&body.requirement, cancel)?,
-                classification: projection.normalize(&body.classification, cancel)?,
-            });
+/// F6 and B3 use one budget for the whole reload contract. Never retain
+/// a partial set of obligations or mask cancellation or a staging failure.
+pub(super) fn capture(
+    product: &VerifiedCompactProgram,
+    base: Option<&Demands>,
+    cancel: &CancellationToken,
+) -> Result<(Demands, StaticReloadEvidence), LinkError> {
+    let mut budget = Budget::new(Default::default(), cancel).map_err(error)?;
+    let captured = collect(product, base, &mut budget).and_then(|demands| {
+        StaticReloadEvidence::capture(product, &mut budget).map(|cells| (demands, cells))
+    });
+    match captured {
+        Err(
+            LinkError::RetainedDemand(UpdateError::LimitExceeded)
+            | LinkError::InitializerEvidence(UpdateError::LimitExceeded),
+        ) if base.is_none() => {
+            budget.check().map_err(error)?;
+            Ok(Default::default())
         }
-        Ok(Self {
-            bodies,
-            targets: projection.normalize(&evidence.targets, cancel)?,
-            selections: projection.normalize(&evidence.selections, cancel)?,
-        })
+        result => result,
     }
+}
 
-    pub(super) fn check(
-        self,
-        program: &CompactProgram,
-        vtable_abis: &[Vec<VerifiedVTableAbi>],
-        native_imports: &[Box<[NativeAdmission]>],
-        facts: &ReloadFacts,
-        plan: ReloadPlan,
-        cancel: &CancellationToken,
-    ) -> Result<RetainedDemands, LinkError> {
-        let snapshot = || {
-            let mut budget = Budget::new(Default::default(), cancel)?;
-            let coverage = CoverageFacts::project(
-                program,
-                vtable_abis,
-                native_imports,
-                &plan.candidate,
-                &mut budget,
-                cancel,
-            )?;
-            let catalog = coverage.catalog(cancel)?;
-            let envelope = check_coverage(
-                &plan.history,
-                &Coverage {
-                    publication: Publication {
-                        bodies: self
-                            .bodies
-                            .iter()
-                            .map(|body| (&body.requirement, &body.classification))
-                            .collect(),
-                        targets: Some(&self.targets),
-                        selections: &self.selections,
-                    },
-                    methods: &coverage.methods,
-                    constructions: &coverage.constructions,
-                    layouts: &coverage.layouts,
-                    natives: &coverage.natives,
-                },
-                &catalog,
-                &mut budget,
-            )?;
-            let mut headers = Vec::new();
-            let mut seen = HashSet::new();
-            // Declaration preservation has checked that the candidate still
-            // supplies the semantic owners needed by the historical routes.
-            for header in facts.implementation_headers() {
-                budget.visit()?;
-                let header = plan.candidate.normalize(header, cancel)?;
-                if seen.insert(header.declaration.clone()) {
-                    headers.push(header);
-                }
-            }
-            Ok(RetainedDemands { envelope, headers })
+/// Body signatures and slots, layout contents, parent/target selection, binding
+/// contracts, and static cells have their own exact checks during staging.
+fn collect(
+    product: &VerifiedCompactProgram,
+    base: Option<&Demands>,
+    budget: &mut Budget<'_>,
+) -> Result<Demands, LinkError> {
+    let Some(next) = Demands::capture(product, budget).map_err(error)? else {
+        return if base.is_some() {
+            Err(LinkError::MissingReloadContract)
+        } else {
+            Ok(Demands::default())
         };
-        snapshot().map_err(|error| match error {
-            UpdateError::Cancelled => LinkError::Cancelled,
-            error => LinkError::RetainedDemand(error),
-        })
+    };
+    if let Some(prior) = base {
+        let mut native = HashSet::new();
+        for item in &next.imports {
+            budget.visit().map_err(error)?;
+            native.insert(item);
+        }
+        let mut rows = HashSet::new();
+        for (_, item) in &next.dispatch {
+            budget.visit().map_err(error)?;
+            rows.insert(item);
+        }
+        let mut types = HashSet::new();
+        for ty in &next.layouts {
+            budget.visit().map_err(error)?;
+            types.insert(ty);
+        }
+        for import in &prior.imports {
+            budget.visit().map_err(error)?;
+            if !native.contains(import) {
+                return Err(error(UpdateError::MissingNative(import.instance.clone())));
+            }
+        }
+        for (_, row) in &prior.dispatch {
+            budget.visit().map_err(error)?;
+            if !rows.contains(row) {
+                return Err(error(UpdateError::MissingCoverage));
+            }
+        }
+        for ty in &prior.layouts {
+            budget.visit().map_err(error)?;
+            if !types.contains(ty) {
+                return Err(error(UpdateError::MissingCoverage));
+            }
+        }
     }
+    Ok(next)
 }

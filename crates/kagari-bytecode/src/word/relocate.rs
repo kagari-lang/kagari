@@ -6,7 +6,6 @@ use super::{
     hashing::HashInput, read::PreparedInstruction,
 };
 use kagari_exec::abi::representation::SlotBank;
-use kagari_types::scalar::BuiltinType;
 
 enum Lane {
     A,
@@ -85,8 +84,7 @@ impl DecodedInstruction {
                 | Opcode::IdentityEq
                 | Opcode::IdentityNotEq => visit(Lane::A, a),
                 Opcode::FormatBuiltin => {
-                    if BuiltinFormat::decode(*c).expect("verified format").ty != BuiltinType::String
-                    {
+                    if BuiltinFormat::decode(*c).expect("verified format").scalar() {
                         visit(Lane::B, b);
                     }
                 }

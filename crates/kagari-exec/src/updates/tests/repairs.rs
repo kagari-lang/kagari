@@ -10,9 +10,7 @@ use crate::{
     exec_types::{
         InterfaceTableApplication,
         named::{ImplementationContract, NamedContract, NamedDeclaration},
-        proofs::ProofCatalog,
     },
-    updates::admission::validate_semantics,
 };
 use kagari_types::{declaration::FnSignatureCore, visibility::Visibility};
 use std::slice;
@@ -43,65 +41,6 @@ fn actual_arithmetic_and_call_index_meaning_are_independently_checked() {
         validate_executable_edges(&declared, &extracted, &mut f.budget()),
         Err(UpdateError::InvalidEvidence)
     );
-    let old = f.initializer_evidence();
-    let mut candidate = old.clone();
-    candidate.bodies[0].actual_instructions[0].opcode = 99;
-    assert_eq!(old.sources, candidate.sources);
-    assert!(matches!(
-        compare_initializers(&old, &candidate, &mut f.budget()),
-        Err(UpdateError::InitializerChange { .. })
-    ));
-    let mut candidate = old.clone();
-    candidate.bodies[0].actual_format += 1;
-    assert!(compare_initializers(&old, &candidate, &mut f.budget()).is_err());
-}
-
-#[test]
-fn preserved_direct_edges_require_exact_callable_declarations_without_live_targets() {
-    let f = Fixture::new();
-    let owner = f.root.child(DefinitionKind::Impl, "", 0).unwrap();
-    let method = owner.child(DefinitionKind::Method, "read", 0).unwrap();
-    let other_owner = f.root.child(DefinitionKind::Impl, "", 1).unwrap();
-    let undeclared = other_owner
-        .child(DefinitionKind::Method, "read", 0)
-        .unwrap();
-    let constant = owner.child(DefinitionKind::Const, "read", 0).unwrap();
-    let direct_declarations = HashSet::from([method.clone()]);
-    let actual = f.body("caller", vec![]);
-    let mut preserved = actual.clone();
-    let direct = |declaration| {
-        CallRequirement::Direct(ConcreteFunctionIdentity {
-            generated: None,
-            declaration,
-            arguments: vec![],
-        })
-    };
-    preserved.requirement.calls.push(direct(method));
-    let mut evidence = UpdateEvidence {
-        source_manifest: None,
-        sources: vec![],
-        bodies: vec![preserved],
-        initializers: vec![],
-        targets: vec![],
-        selections: vec![],
-    };
-    let catalog = f.catalog();
-    let validate = |evidence: &UpdateEvidence, declarations: &HashSet<DefinitionId>| {
-        validate_executable_edges(&evidence.bodies[0], &actual, &mut f.budget()).unwrap();
-        validate_semantics(evidence, declarations, [], &catalog, &mut f.budget())
-    };
-    assert_eq!(validate(&evidence, &direct_declarations), Ok(()));
-    evidence.bodies[0].requirement.calls[0] = direct(undeclared);
-    assert_eq!(
-        validate(&evidence, &direct_declarations),
-        Err(UpdateError::InvalidEvidence)
-    );
-    // Identity membership is not enough for a non-callable kind.
-    evidence.bodies[0].requirement.calls[0] = direct(constant.clone());
-    assert_eq!(
-        validate(&evidence, &HashSet::from([constant])),
-        Err(UpdateError::InvalidEvidence)
-    );
 }
 
 #[test]
@@ -129,13 +68,8 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
         CallRequirement::Direct(function.clone()),
         CallRequirement::Direct(function.clone()),
         CallRequirement::Interface(Box::new(InterfaceCallContract {
-            constructions: vec![],
-            normalizations: vec![],
-            receiver: None,
-            operations: vec![],
             interface: interface.clone(),
             method_slot: 0,
-            arguments: vec![],
         })),
         CallRequirement::Construction(Box::new(ConstructionWitness {
             requirement: ConstructionRequirement {
@@ -151,19 +85,13 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
         CallRequirement::Layout(ty.clone()),
     ]);
     let mut budget = f.budget();
-    let requests =
-        expand_requests(&envelope, &coverage(&candidate), &f.catalog(), &mut budget).unwrap();
+    let requests = expand_requests(&envelope, &coverage(&candidate), &mut budget).unwrap();
     assert_eq!(requests.functions, slice::from_ref(&function));
 
     assert_eq!(requests.constructions, slice::from_ref(&implementation));
     assert_eq!(requests.layouts, slice::from_ref(&ty));
     assert_eq!(
-        check_coverage(
-            &envelope,
-            &coverage(&candidate),
-            &f.catalog(),
-            &mut f.budget()
-        ),
+        check_coverage(&envelope, &coverage(&candidate), &mut f.budget()),
         Err(UpdateError::MissingTarget(function.clone()))
     );
     let parameter = GenericParam {
@@ -173,7 +101,6 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
     let header = NamedDeclaration {
         declaration: implementation.key.authored().unwrap().clone(),
         visibility: Visibility::Private,
-        ambiguous_local_body: None,
         contract: NamedContract::Implementation(ImplementationContract {
             receiver: parameter.as_type(),
             generic_params: vec![parameter],
@@ -215,11 +142,11 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
     available.constructions = &constructions;
     available.layouts = &layouts;
     assert!(
-        expand_requests(&envelope, &available, &f.catalog(), &mut budget)
+        expand_requests(&envelope, &available, &mut budget)
             .unwrap()
             .is_empty()
     );
-    check_coverage(&envelope, &available, &f.catalog(), &mut budget).unwrap();
+    check_coverage(&envelope, &available, &mut budget).unwrap();
 }
 
 #[test]
@@ -228,27 +155,17 @@ fn unknown_preserves_uncalled_published_targets_without_freezing_bodies() {
     let mut old = f.evidence();
     old.bodies[2].requirement.calls = vec![CallRequirement::Unknown(UnknownReason::FunctionValue)];
     let history = publication_demands(&old, &mut f.budget()).unwrap();
-    check_coverage(&history, &coverage(&old), &f.catalog(), &mut f.budget()).unwrap();
+    check_coverage(&history, &coverage(&old), &mut f.budget()).unwrap();
     let mut candidate = old.clone();
     let missing = candidate.targets.pop().unwrap().application;
     assert_eq!(
-        check_coverage(
-            &history,
-            &coverage(&candidate),
-            &f.catalog(),
-            &mut f.budget()
-        ),
+        check_coverage(&history, &coverage(&candidate), &mut f.budget()),
         Err(UpdateError::MissingTarget(missing.clone()))
     );
     assert_eq!(
-        expand_requests(
-            &history,
-            &coverage(&candidate),
-            &f.catalog(),
-            &mut f.budget()
-        )
-        .unwrap()
-        .functions,
+        expand_requests(&history, &coverage(&candidate), &mut f.budget())
+            .unwrap()
+            .functions,
         [missing]
     );
     let mut candidate = old.clone();
@@ -262,14 +179,7 @@ fn unknown_preserves_uncalled_published_targets_without_freezing_bodies() {
         function: FunctionRef::new(candidate.bodies.len()),
     });
     candidate.bodies.push(added);
-    compare_initializers(&old, &candidate, &mut f.budget()).unwrap();
-    let demands = check_coverage(
-        &history,
-        &coverage(&candidate),
-        &f.catalog(),
-        &mut f.budget(),
-    )
-    .unwrap();
+    let demands = check_coverage(&history, &coverage(&candidate), &mut f.budget()).unwrap();
     assert!(
         demands
             .requirements
@@ -330,61 +240,32 @@ fn checked_concrete_native_registration_and_unknown_callbacks_are_supported() {
     retained_declaration.function.signature.name = "retained".into();
     retained_declaration.function.implementation =
         CallableImplementation::Native(retained_declaration.declaration.clone());
-    let catalog = ProofCatalog::new(
-        vec![],
-        [],
-        [],
-        [&declaration, &retained_declaration],
-        &f.cancel,
-    )
-    .unwrap();
-    let direct_declarations = f.direct_declarations();
-    validate_semantics(
-        &candidate,
-        &direct_declarations,
-        [(f.root.module(), &native)],
-        &catalog,
-        &mut f.budget(),
-    )
-    .unwrap();
     assert_eq!(
-        validate_semantics(
-            &candidate,
-            &direct_declarations,
-            [],
-            &catalog,
-            &mut f.budget()
-        ),
-        Err(UpdateError::MissingNative(native.instance.clone()))
+        native.matches_application(&declaration, &f.cancel),
+        Ok(true)
     );
     let mut invalid = native.clone();
     invalid.binding = identity.declaration;
     assert_eq!(
-        validate_semantics(
-            &candidate,
-            &direct_declarations,
-            [(f.root.module(), &native), (f.root.module(), &invalid)],
-            &catalog,
-            &mut f.budget()
-        ),
-        Err(UpdateError::InvalidEvidence)
+        invalid.matches_application(&declaration, &f.cancel),
+        Ok(false)
     );
     let envelope = publication_demands(&candidate, &mut f.budget()).unwrap();
     let natives = [NativeClosure::borrowed(f.root.module(), &native)];
     let mut available = coverage(&candidate);
     available.natives = &natives;
-    check_coverage(&envelope, &available, &catalog, &mut f.budget()).unwrap();
+    check_coverage(&envelope, &available, &mut f.budget()).unwrap();
     assert!(
-        expand_requests(&envelope, &available, &catalog, &mut f.budget())
+        expand_requests(&envelope, &available, &mut f.budget())
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        check_coverage(&envelope, &coverage(&candidate), &catalog, &mut f.budget()),
+        check_coverage(&envelope, &coverage(&candidate), &mut f.budget()),
         Err(UpdateError::MissingNative(native.instance.clone()))
     );
     assert_eq!(
-        expand_requests(&envelope, &coverage(&candidate), &catalog, &mut f.budget()).unwrap(),
+        expand_requests(&envelope, &coverage(&candidate), &mut f.budget()).unwrap(),
         DemandRequests {
             native_witnesses: vec![NativeWitness::new(f.root.module(), native.clone())],
             ..Default::default()
@@ -393,7 +274,7 @@ fn checked_concrete_native_registration_and_unknown_callbacks_are_supported() {
     let invalid_natives = [NativeClosure::borrowed(f.root.module(), &invalid)];
     available.natives = &invalid_natives;
     assert_eq!(
-        check_coverage(&envelope, &available, &catalog, &mut f.budget()),
+        check_coverage(&envelope, &available, &mut f.budget()),
         Err(UpdateError::InvalidEvidence),
     );
 
@@ -412,11 +293,11 @@ fn checked_concrete_native_registration_and_unknown_callbacks_are_supported() {
     let mut available = coverage(&candidate);
     available.natives = &natives;
     assert_eq!(
-        check_coverage(&retained, &available, &catalog, &mut f.budget()),
+        check_coverage(&retained, &available, &mut f.budget()),
         Err(UpdateError::MissingNative(concrete.instance.clone())),
     );
     assert_eq!(
-        expand_requests(&retained, &available, &catalog, &mut f.budget()).unwrap(),
+        expand_requests(&retained, &available, &mut f.budget()).unwrap(),
         DemandRequests {
             native_witnesses: vec![NativeWitness::new(f.root.module(), concrete.clone())],
             ..Default::default()
@@ -427,9 +308,9 @@ fn checked_concrete_native_registration_and_unknown_callbacks_are_supported() {
         NativeClosure::borrowed(f.root.module(), &concrete),
     ];
     available.natives = &supplied;
-    check_coverage(&retained, &available, &catalog, &mut f.budget()).unwrap();
+    check_coverage(&retained, &available, &mut f.budget()).unwrap();
     assert!(
-        expand_requests(&retained, &available, &catalog, &mut f.budget())
+        expand_requests(&retained, &available, &mut f.budget())
             .unwrap()
             .is_empty()
     );
@@ -452,7 +333,7 @@ fn request_expansion_observes_bytes_work_and_cancellation() {
     )
     .unwrap();
     assert_eq!(
-        expand_requests(&envelope, &coverage(&candidate), &f.catalog(), &mut budget),
+        expand_requests(&envelope, &coverage(&candidate), &mut budget),
         Err(UpdateError::LimitExceeded)
     );
     let mut budget = Budget::new(
@@ -464,14 +345,13 @@ fn request_expansion_observes_bytes_work_and_cancellation() {
     )
     .unwrap();
     assert_eq!(
-        expand_requests(&envelope, &coverage(&candidate), &f.catalog(), &mut budget),
+        expand_requests(&envelope, &coverage(&candidate), &mut budget),
         Err(UpdateError::LimitExceeded)
     );
-    let catalog = f.catalog();
     let mut budget = f.budget();
     f.cancel.cancel();
     assert_eq!(
-        expand_requests(&envelope, &coverage(&candidate), &catalog, &mut budget),
+        expand_requests(&envelope, &coverage(&candidate), &mut budget),
         Err(UpdateError::Cancelled)
     );
 }

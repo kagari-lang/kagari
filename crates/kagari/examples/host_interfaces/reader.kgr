@@ -7,3 +7,7 @@ pub trait Reader {
 
     fn read(self, amount: i32) -> Self::Item;
 }
+
+pub fn read_i32(reader: Reader<Item = i32>, amount: i32) -> i32 {
+    reader.read(amount)
+}

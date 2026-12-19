@@ -6,12 +6,11 @@ use crate::{
     declarations::DeclarationId,
     resolver::resolved::ResolvedName,
     typeck::{
-        BodyTypeEnv, applications,
+        BodyTypeEnv,
         body::BodyChecker,
         completion, generic_match,
         queries::SemaQueries,
         table::{ResolvedEnumConstructor, ResolvedStructInit},
-        ty::{TypeContext, display_type, resolve_type_in},
     },
     typed_imports::types::aliases::resolved_alias,
     types::{TyExt, TypeSubstitution},
@@ -20,7 +19,7 @@ use kagari_hir::{
     collections::HashSet,
     hir::{
         expr::{ExprKind, ExprPath, FieldInits},
-        ids::{ExprId, TypeRefId},
+        ids::ExprId,
         path::PathNames,
     },
 };
@@ -77,45 +76,6 @@ impl<'a> BodyChecker<'a> {
         (id.kind() == Some(DefinitionKind::Enum)).then(|| (id.clone(), member.name.clone()))
     }
 
-    pub(super) fn resolve_constructor_type(&mut self, ty: TypeRefId, env: &BodyTypeEnv) -> Ty {
-        self.prepare_annotation_holes(ty);
-        let resolved = resolve_type_in(
-            &self.lowered.module,
-            ty,
-            TypeContext {
-                declarations: self.declarations,
-                generics: &env.generics,
-                self_type: None,
-                implementation: None,
-            },
-            self.type_table,
-            self.cancel,
-        );
-        if resolved.is_unresolved() {
-            // Recovery may discard the constructor's result type. Check known
-            // parts of its explicit application before those facts are lost.
-            applications::validate(
-                applications::ApplicationContext {
-                    declarations: Some(self.declarations),
-                    catalog: self.aggregates,
-                    receiver: None,
-                },
-                &resolved,
-                &env.generic_bounds,
-                self.lowered.module.type_ref_span(ty),
-                self.diagnostics,
-                self.cancel,
-            );
-            self.diagnostics.push(
-                Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
-                    type_name: display_type(&self.lowered.module, ty),
-                })
-                .with_span(self.lowered.module.type_ref_span(ty)),
-            );
-        }
-        resolved
-    }
-
     pub(super) fn infer_enum_constructor(
         &mut self,
         expression: ExprId,
@@ -128,12 +88,10 @@ impl<'a> BodyChecker<'a> {
             return None;
         }
         let explicit = match &self.lowered.module.expr(callee).kind {
-            ExprKind::Name { path } => path
-                .explicit_type()
-                .map(|ty| self.resolve_constructor_type(ty, env)),
-            ExprKind::StructInit { path, .. } => path
-                .constructor_application()
-                .map(|ty| self.resolve_constructor_type(ty, env)),
+            ExprKind::Name { path } => path.explicit_type().map(|ty| self.annotation(ty)),
+            ExprKind::StructInit { path, .. } => {
+                path.constructor_application().map(|ty| self.annotation(ty))
+            }
             _ => None,
         };
         let (enumeration, member) = match self.enum_member(callee) {
@@ -307,11 +265,7 @@ impl<'a> BodyChecker<'a> {
                 if self.interrupted() {
                     return Some(Ty::unknown());
                 }
-                let expected = self.normalize_applied_type(
-                    &expected.substitute(&substitution),
-                    env,
-                    expression,
-                );
+                let expected = self.semantic_type(&expected.substitute(&substitution));
                 self.check_arg_type(
                     &name,
                     &format!("payload[{index}]"),
@@ -370,9 +324,7 @@ impl<'a> BodyChecker<'a> {
         env: &mut BodyTypeEnv,
         expected: Option<&Ty>,
     ) -> Ty {
-        let explicit = path
-            .constructor_application()
-            .map(|ty| self.resolve_constructor_type(ty, env));
+        let explicit = path.constructor_application().map(|ty| self.annotation(ty));
         let path = path.names(&self.lowered.module.nodes);
         let Some(struct_def) = self
             .resolve_struct_id(path)
@@ -472,7 +424,7 @@ impl<'a> BodyChecker<'a> {
                         .ty
                         .argument_context(&substitution, &struct_def.generic_params),
                 );
-                self.normalize_applied_type(&ty, env, field.value)
+                self.semantic_type(&ty)
             });
             let actual = self.infer_expr_with_coercion(field.value, env, expected.as_ref());
             let Ok(field_completes) = completion::expr_can_complete(
@@ -493,18 +445,14 @@ impl<'a> BodyChecker<'a> {
             }
             if field_completes
                 && let Some(parameter) = parameter
-                && generic_match::infer(
-                    &parameter.ty,
-                    &actual,
-                    &struct_def.generic_params,
-                    &mut substitution,
-                    self.cancel,
-                    Some(generic_match::Context {
-                        aggregates: self.aggregates,
-                        assumptions: &env.generic_bounds,
-                    }),
-                )
-                .is_err()
+                && self
+                    .infer_substitution(
+                        &parameter.ty,
+                        &actual,
+                        &struct_def.generic_params,
+                        &mut substitution,
+                    )
+                    .is_err()
             {
                 return Ty::unknown();
             }
@@ -520,11 +468,11 @@ impl<'a> BodyChecker<'a> {
                 .collect(),
         });
         let base_ty = if let Some(base) = base {
-            let expected = self.normalize_header(&self.inference.deep_resolve(
+            let expected = self.semantic_type(&self.inference.deep_resolve(
                 &template.argument_context(&substitution, &struct_def.generic_params),
             ));
             let actual = self.infer_expr_type_expected(base, env, Some(&expected));
-            let actual = self.normalize_header(&actual);
+            let actual = self.semantic_type(&actual);
             let Ok(base_completes) = completion::expr_can_complete(
                 &self.lowered.module,
                 self.names,
@@ -577,7 +525,7 @@ impl<'a> BodyChecker<'a> {
             arguments,
         });
         let result = if base.is_some() {
-            self.normalize_header(&self.inference.deep_resolve(&result))
+            self.semantic_type(&self.inference.deep_resolve(&result))
         } else {
             result
         };
@@ -630,15 +578,17 @@ impl<'a> BodyChecker<'a> {
                 continue;
             };
 
-            let Some(expected) = self.queries().field(field).map(|field| {
-                self.normalize_applied_type(&field.ty.substitute(&substitution), env, *value_expr)
-            }) else {
+            let Some(expected) = self
+                .queries()
+                .field(field)
+                .map(|field| self.semantic_type(&field.ty.substitute(&substitution)))
+            else {
                 continue;
             };
             if *field_completes {
                 self.constrain_types(&expected, value_ty);
             }
-            if *field_completes && expected.conflicts_with(value_ty) {
+            if *field_completes && self.conflicts(&expected, value_ty) {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::AssignmentTypeMismatch {
                         expected: self.declarations.display_type(&expected),
@@ -692,8 +642,8 @@ impl<'a> BodyChecker<'a> {
         expected: &Ty,
         actual: &Ty,
     ) {
-        let expected = self.normalize_header(&self.inference.deep_resolve(expected));
-        let actual = self.normalize_header(&self.inference.deep_resolve(actual));
+        let expected = self.semantic_type(&self.inference.deep_resolve(expected));
+        let actual = self.semantic_type(&self.inference.deep_resolve(actual));
         if matches!(
             (actual).kind(),
             TyKind::Unknown | TyKind::Error | TyKind::Infer(_)
@@ -706,10 +656,7 @@ impl<'a> BodyChecker<'a> {
             if expected.declaration == actual.declaration && expected.arguments.len() == actual.arguments.len());
         // No coercion, structural lookalike or type-changing update: even an
         // all-overridden base must have exactly the constructed owned type.
-        if !same_owner
-            || expected.conflicts_with(&actual)
-            || (!actual.is_unresolved() && !expected.is_unresolved() && actual != expected)
-        {
+        if !same_owner || self.conflicts(&expected, &actual) {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
                     struct_name: path.to_string(),

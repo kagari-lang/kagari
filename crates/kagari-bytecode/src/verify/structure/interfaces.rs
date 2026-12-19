@@ -2,9 +2,8 @@ use super::Checker;
 use crate::{
     catalog::interfaces,
     verify::{
-        Budget, VerifyError,
+        Budget, Rule, VerifyError,
         flow::{Effect, Window},
-        require,
     },
     word::{Opcode, ResultSlot},
 };
@@ -20,7 +19,11 @@ impl Checker<'_, '_> {
         table: u32,
     ) -> Result<Effect, VerifyError> {
         let abi = self.product.interface_vtable(self.owner, table)?;
-        require(
+        let TyKind::Trait(view) = abi.interface.kind() else {
+            return Err(Rule::Link.invalid("invalid dispatch view"));
+        };
+        interfaces::visible_view(self.product.graph(), self.owner, view)?;
+        Rule::Link.require(
             bank == SlotBank::for_value(&abi.receiver),
             "compact interface receiver bank",
         )?;
@@ -56,9 +59,10 @@ impl Checker<'_, '_> {
         if let SlotType::Value(ty) = ty
             && let TyKind::Trait(view) = ty.kind()
         {
+            interfaces::visible_view(self.product.graph(), self.owner, view)?;
             return Ok((local, view));
         }
-        Err(VerifyError::InvalidProduct("compact interface view slot"))
+        Err(Rule::Word.invalid("compact interface view slot"))
     }
 
     fn require_interface_view(
@@ -67,17 +71,14 @@ impl Checker<'_, '_> {
         target: &NominalTy,
         budget: &mut Budget<'_>,
     ) -> Result<u16, VerifyError> {
-        let views =
-            interfaces::upcast_targets(self.product.proofs(self.owner)?, source, budget.cancel)?;
+        let views = self.product.graph().ancestry(source)?;
         budget.work(views.len())?;
-        // The applied trait closure has at most 4096 distinct views.
+        // L4 bounds the verified preorder index to the u16 dispatch coordinate.
         views
             .iter()
-            .position(|view| view == target)
+            .position(|&view| view == target)
             .map(|index| index as u16)
-            .ok_or(VerifyError::InvalidProduct(
-                "compact interface upcast ancestry",
-            ))
+            .ok_or(Rule::Word.invalid("compact interface upcast ancestry"))
     }
 
     pub(super) fn call_interface(
@@ -89,19 +90,15 @@ impl Checker<'_, '_> {
         next: Option<Opcode>,
         budget: &mut Budget<'_>,
     ) -> Result<Effect, VerifyError> {
-        let (call, declaration, method) = interfaces::call(
-            self.product.graph(),
-            self.owner,
-            self.layout.function,
-            index,
-        )?;
-        budget.work(method.signature.params.len())?;
-        let signature = interfaces::call_signature(call, declaration, budget.cancel)?;
-        let [_, args @ ..] = signature.params.as_slice() else {
-            return Err(VerifyError::InvalidProduct(
-                "compact interface call receiver",
-            ));
-        };
+        let call = self
+            .layout
+            .function
+            .interface_calls
+            .get(index as usize)
+            .ok_or(Rule::Word.invalid("interface call descriptor index"))?;
+        let signature = &interfaces::method(self.product.graph(), self.owner, call)?.signature;
+        budget.work(signature.params.len())?;
+        let args = &signature.params;
 
         let (read, source) = self.interface_local(receiver)?;
         // A contract can be shared by sites with different receiver views.

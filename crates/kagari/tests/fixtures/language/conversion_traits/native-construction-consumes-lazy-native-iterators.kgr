@@ -1,3 +1,5 @@
+use std::iter::{Product, Sum};
+
 fn main() -> i32 {
     val calls = Vec::from([0]);
     val mapped = Vec::from([10, 11]).iter().map(

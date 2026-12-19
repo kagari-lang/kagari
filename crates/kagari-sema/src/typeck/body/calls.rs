@@ -3,14 +3,17 @@
 //! so downstream lowering need not repeat overload or generic argument selection.
 
 use crate::{
-    aggregates::{InherentMethodSignature, implementations::ImplementationSearchError},
+    aggregates::{
+        InherentMethodSignature,
+        implementations::{ImplementationSearchError, search::ProofOutcome},
+    },
     callable::{AppliedCallSignature, CallableSignature},
     language::semantics as traits,
     resolver::resolved::ResolvedName,
     typeck::{
         BodyTypeEnv, GenericBounds,
         body::BodyChecker,
-        completion, generic_match, members,
+        completion,
         queries::SemaQueries,
         table::CallTarget,
         trait_solver::BODY_SEARCH_LIMITS,
@@ -26,6 +29,7 @@ use kagari_hir::hir::{
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind, ParameterOrigin};
 use kagari_types::{
     language::Protocol,
+    scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
 use std::{fmt::Display, iter};
@@ -102,11 +106,19 @@ impl<'a> BodyChecker<'a> {
                 }
                 return result.as_ref().clone();
             }
-            if let Some((interface, signature)) = self.callable_contract(&callee_ty, env)
+            if let Some((interface, signature)) = self.callable_contract(&callee_ty)
                 && let TyKind::Function { params, result } = signature.kind()
             {
                 let arguments = self.infer_typed_args(args.iter(), params.iter().cloned(), env);
-                self.record_operator(call_expr, callee, &callee_ty, interface, env);
+                let Some(output) = self.record_selection(
+                    call_expr,
+                    callee,
+                    &callee_ty,
+                    interface,
+                    result.as_ref().clone(),
+                ) else {
+                    return Ty::error();
+                };
                 self.check_call_arity("callable", params.len(), args.len(), callee);
                 for (index, ty) in params.iter().enumerate() {
                     self.check_arg_type(
@@ -117,7 +129,7 @@ impl<'a> BodyChecker<'a> {
                         None,
                     );
                 }
-                return result.as_ref().clone();
+                return output;
             }
             self.infer_call_args(args.iter(), env);
             let Ok(completes) = completion::expr_can_complete(
@@ -218,7 +230,9 @@ impl<'a> BodyChecker<'a> {
                     method.declaration.module(),
                     self.lowered.source.module_identity(),
                 )
-                || members::inherent_substitution(self.aggregates, method, &ty, self.cancel)
+                || self
+                    .checked_query(self.member_query(&ty).inherent_substitution(method))
+                    .ok()?
                     .is_none()
             {
                 continue;
@@ -253,22 +267,18 @@ impl<'a> BodyChecker<'a> {
         self.seed_callable_context(callee, function.generic_params(), bounds, &mut substitution);
         self.seed_explicit_arguments(callee, &explicit_parameters, &mut substitution);
         if let Some(expected) = expected
-            && generic_match::infer(
-                function.return_type(),
-                expected,
-                function.generic_params(),
-                &mut substitution,
-                self.cancel,
-                Some(generic_match::Context {
-                    aggregates: self.aggregates,
-                    assumptions: &env.generic_bounds,
-                }),
-            )
-            .is_err()
+            && self
+                .infer_substitution(
+                    function.return_type(),
+                    expected,
+                    function.generic_params(),
+                    &mut substitution,
+                )
+                .is_err()
         {
             return Ty::unknown();
         }
-        let arg_tys = self.infer_bounded_args(
+        let (arg_tys, terminates) = self.infer_bounded_args(
             args.iter(),
             function.parameters().map(|(_, ty)| ty.clone()),
             function.generic_params(),
@@ -279,53 +289,25 @@ impl<'a> BodyChecker<'a> {
         if self.interrupted() {
             return Ty::unknown();
         }
-        let mut suppress_missing = arg_tys.iter().any(|(_, ty)| ty.is_unresolved());
-        for (argument, _) in &arg_tys {
-            let Ok(completes) = completion::expr_can_complete(
-                &self.lowered.module,
-                self.names,
-                self.type_table,
-                *argument,
-                self.cancel,
-            ) else {
-                return Ty::unknown();
-            };
-            suppress_missing |= !completes;
-            if !completes {
-                // A terminating argument produces no callable to specialize.
-                // Keep concrete constraints from other inputs, but discard fresh
-                // placeholders that were introduced only for callback context.
-                substitution.retain(|_, ty| {
-                    !matches!((self.inference.deep_resolve(ty)).kind(), TyKind::Infer(_))
-                });
-            }
-        }
         let Some(type_arguments) = self.finish_inferred_arguments(
             &mut substitution,
             function.generic_params(),
             function.name(),
             callee,
-            suppress_missing,
+            terminates || arg_tys.iter().any(|(_, ty)| ty.is_unresolved()),
         ) else {
             return Ty::unknown();
         };
+        self.check_generic_call_bounds(bounds, &substitution, callee);
+        let signature =
+            self.check_function_arguments(function, &substitution, call_expr, callee, &arg_tys);
+        if terminates {
+            // Keep the selected receiver for the executed prefix. No call
+            // occurs, so recovery arguments must not escape into its ABI.
+            return Ty::builtin(BuiltinType::Never);
+        }
         self.type_table
             .insert_type_arguments(call_expr, type_arguments);
-        self.check_generic_call_bounds(
-            function.generic_params(),
-            bounds,
-            &substitution,
-            env,
-            callee,
-        );
-        let signature = self.check_function_arguments(
-            function,
-            &substitution,
-            call_expr,
-            callee,
-            &arg_tys,
-            env,
-        );
         self.record_applied_signature(call_expr, signature)
     }
 
@@ -344,26 +326,24 @@ impl<'a> BodyChecker<'a> {
             _ => return None,
         };
         let method = self.queries().inherent_method_by_id(&declaration)?;
-        members::inherent_substitution(self.aggregates, method, &alias.target, self.cancel)
+        self.checked_query(
+            self.member_query(&self.semantic_type(&alias.target))
+                .inherent_substitution(method),
+        )
+        .ok()?
     }
 
     pub(super) fn apply_callable_signature(
         &mut self,
         function: &impl CallableSignature,
         substitution: &TypeSubstitution,
-        env: &BodyTypeEnv,
-        site: ExprId,
     ) -> AppliedCallSignature {
         AppliedCallSignature {
             params: function
                 .parameters()
-                .map(|(_, ty)| self.normalize_applied_type(&ty.substitute(substitution), env, site))
+                .map(|(_, ty)| self.semantic_type(&ty.substitute(substitution)))
                 .collect(),
-            return_type: self.normalize_applied_type(
-                &function.return_type().substitute(substitution),
-                env,
-                site,
-            ),
+            return_type: self.semantic_type(&function.return_type().substitute(substitution)),
         }
     }
 
@@ -407,7 +387,7 @@ impl<'a> BodyChecker<'a> {
                     .params
                     .iter()
                     .map(|parameter| {
-                        self.normalize_header(
+                        self.semantic_type(
                             &parameter
                                 .ty
                                 .substitute(&substitution)
@@ -432,30 +412,27 @@ impl<'a> BodyChecker<'a> {
 
     pub(super) fn check_generic_call_bounds(
         &mut self,
-        _parameters: &[NamedGenericParam],
         bounds: &GenericBounds,
         substitution: &TypeSubstitution,
-        env: &BodyTypeEnv,
         callee: ExprId,
     ) {
         for (target, constraints) in bounds {
             let receiver = target.substitute(substitution);
-            let actual_owned = self.normalize_applied_type(&receiver, env, callee);
+            let actual_owned = self.semantic_type(&receiver);
             let actual = &actual_owned;
-            // A diverging argument produces no value that must satisfy a bound.
-            if actual.is_never() {
-                continue;
-            }
+            // A diverging expression can coerce to an expected type. A type
+            // argument, including Never, still owes the declared predicates.
             for constraint in constraints {
                 let trait_type = constraint.substitute(substitution);
-                self.constrain_declared_bound(actual, &trait_type, env);
+                self.constrain_declared_bound(actual, &trait_type);
                 let satisfied = match self.trait_solver.prove(
                     &trait_type,
                     &receiver,
-                    Some(&env.generic_bounds),
+                    Some(&self.scope),
                     BODY_SEARCH_LIMITS,
                 ) {
-                    Ok(satisfied) => satisfied,
+                    Ok(ProofOutcome::Deferred) if self.mode.is_solving() => continue,
+                    Ok(result) => result == ProofOutcome::Proven,
                     Err(ImplementationSearchError::Cancelled) => return,
                     Err(ImplementationSearchError::LimitExceeded) => {
                         self.diagnostics.push(
@@ -498,7 +475,6 @@ impl<'a> BodyChecker<'a> {
         call: ExprId,
         callee: ExprId,
         arg_tys: &[(ExprId, Ty)],
-        env: &BodyTypeEnv,
     ) -> AppliedCallSignature {
         let parameters = function.parameters();
         if parameters.len() != arg_tys.len() {
@@ -516,7 +492,7 @@ impl<'a> BodyChecker<'a> {
                 .with_span(self.lowered.module.expr_span(callee)),
             );
         }
-        let signature = self.apply_callable_signature(function, substitution, env, callee);
+        let signature = self.apply_callable_signature(function, substitution);
         let mut receiver = None;
         for (index, ((name, _), ty)) in parameters.zip(&signature.params).enumerate() {
             if self.interrupted() {
@@ -564,7 +540,7 @@ impl<'a> BodyChecker<'a> {
             return;
         }
         self.constrain_types(expected, found);
-        if found.conflicts_with(expected) {
+        if self.conflicts(found, expected) {
             let site = self.argument_conflict_site(*arg_expr, expected, found);
             let numeric_replacement = self.unquoted_integer(*arg_expr, found, expected);
             let origin = parameter.and_then(|parameter| {
@@ -616,7 +592,7 @@ impl<'a> BodyChecker<'a> {
                 if self.interrupted() {
                     return site;
                 }
-                if found.conflicts_with(expected)
+                if self.conflicts(found, expected)
                     && conflict.replace((item, expected, found)).is_some()
                 {
                     return site;
@@ -694,6 +670,7 @@ impl<'a> BodyChecker<'a> {
             &Default::default(),
             env,
         )
+        .0
     }
 
     pub(super) fn seed_callable_context(
@@ -711,8 +688,11 @@ impl<'a> BodyChecker<'a> {
         // a source's checked Item must constrain the callback's input, rather
         // than recovering an already defaulted numeric type after the call.
         for (index, parameter) in generics.iter().enumerate() {
-            let inferred = self.inference_variable(site, index + 1024);
-            substitution.entry(parameter.identity()).or_insert(inferred);
+            let role = index + 1024;
+            if !self.inference.defaulted_by_divergence(site, role) {
+                let inferred = self.inference_variable(site, role);
+                substitution.entry(parameter.identity()).or_insert(inferred);
+            }
         }
     }
 
@@ -724,7 +704,7 @@ impl<'a> BodyChecker<'a> {
         substitution: &mut TypeSubstitution,
         bounds: &GenericBounds,
         env: &mut BodyTypeEnv,
-    ) -> Vec<(ExprId, Ty)> {
+    ) -> (Vec<(ExprId, Ty)>, bool) {
         // Explicit arguments and result context have already been applied. A
         // remaining slot may get its type from a later argument, too late to
         // check an earlier callback body or contextual expression in Direct.
@@ -735,10 +715,11 @@ impl<'a> BodyChecker<'a> {
             && needs_callable_slots(bounds)
         {
             self.require_inference();
-            return Vec::new();
+            return (Vec::new(), false);
         }
         let parameters = parameters.collect::<Vec<_>>();
         let mut actual = Vec::new();
+        let mut terminates = false;
         for (index, argument) in args.enumerate() {
             if self.interrupted() {
                 break;
@@ -748,13 +729,10 @@ impl<'a> BodyChecker<'a> {
                 .as_ref()
                 .and_then(|parameter| bounds.get(parameter))
                 .and_then(|constraints| constraints.iter().find_map(traits::callable_signature));
-            let expected = callable.as_ref().or(parameter.as_ref()).map(|ty| {
-                self.normalize_applied_type(
-                    &ty.argument_context(substitution, generics),
-                    env,
-                    argument,
-                )
-            });
+            let expected = callable
+                .as_ref()
+                .or(parameter.as_ref())
+                .map(|ty| self.semantic_type(&ty.argument_context(substitution, generics)));
             let ty = if callable.is_some() {
                 self.infer_expr_type_expected(argument, env, expected.as_ref())
             } else {
@@ -769,6 +747,7 @@ impl<'a> BodyChecker<'a> {
             ) else {
                 break;
             };
+            terminates |= !completes;
             if completes && let Some(parameter) = parameter.as_ref() {
                 let context = parameter.argument_context(substitution, generics);
                 self.constrain_types(&context, &ty);
@@ -776,18 +755,9 @@ impl<'a> BodyChecker<'a> {
             if completes
                 && !generics.is_empty()
                 && let Some(parameter) = parameter
-                && generic_match::infer(
-                    &parameter,
-                    &ty,
-                    generics,
-                    substitution,
-                    self.cancel,
-                    Some(generic_match::Context {
-                        aggregates: self.aggregates,
-                        assumptions: &env.generic_bounds,
-                    }),
-                )
-                .is_err()
+                && self
+                    .infer_substitution(&parameter, &ty, generics, substitution)
+                    .is_err()
             {
                 break;
             }
@@ -795,23 +765,12 @@ impl<'a> BodyChecker<'a> {
                 let signature = if matches!((ty).kind(), TyKind::Function { .. }) {
                     Some(ty.clone())
                 } else {
-                    self.callable_contract(&ty, env)
-                        .map(|(_, signature)| signature)
+                    self.callable_contract(&ty).map(|(_, signature)| signature)
                 };
                 if let Some(signature) = signature {
                     let context = callable.argument_context(substitution, generics);
                     self.constrain_types(&context, &signature);
-                    let _ = generic_match::infer(
-                        &callable,
-                        &signature,
-                        generics,
-                        substitution,
-                        self.cancel,
-                        Some(generic_match::Context {
-                            aggregates: self.aggregates,
-                            assumptions: &env.generic_bounds,
-                        }),
-                    );
+                    let _ = self.infer_substitution(&callable, &signature, generics, substitution);
                 }
             }
             actual.push((argument, ty));
@@ -828,15 +787,19 @@ impl<'a> BodyChecker<'a> {
                 if self.type_table.interface_coercion(*argument).is_some() {
                     continue;
                 }
-                let expected = self.normalize_applied_type(
-                    &parameter.argument_context(substitution, generics),
-                    env,
-                    *argument,
-                );
+                let expected =
+                    self.semantic_type(&parameter.argument_context(substitution, generics));
                 *ty = self.apply_interface_coercion(*argument, ty.clone(), Some(&expected), env);
             }
         }
-        actual
+        if terminates {
+            // Other arguments and explicitly written types still constrain
+            // this call. An unbound context slot does not.
+            substitution.retain(|_, ty| {
+                !matches!(self.inference.deep_resolve(ty).kind(), TyKind::Infer(_))
+            });
+        }
+        (actual, terminates)
     }
 
     pub(super) fn infer_typed_args(

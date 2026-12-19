@@ -4,16 +4,20 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::{program::CompactProgram, verify::VerifiedCompactProgram};
-use kagari_exec::{
-    declarations::{
-        TypeDeclaration, TypeDef, TypeDefKind, executable::ExecutableModule,
-        native::NativeStorageLayout,
+use kagari_bytecode::{
+    program::{
+        CompactProgram,
+        contract::{Native, Row},
     },
-    native_import::NativeImport,
+    verify::VerifiedCompactProgram,
+};
+use kagari_exec::declarations::{
+    TypeDeclaration, TypeDef, TypeDefKind, executable::ExecutableModule,
+    native::NativeStorageLayout,
 };
 use kagari_source::source::SourceFile;
 use kagari_types::{
+    callable::Signature,
     language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
@@ -201,7 +205,6 @@ fn provider(owner: ModuleIdentity) -> ExecutableModule {
         .unwrap()
         .child(DefinitionKind::Method, "step", 0)
         .unwrap();
-    step.binding = step.instance.declaration.clone();
     let step = declaration(step, vec![param("self", Meter::ty())]);
     let storage = TypeDeclaration {
         declaration: nominal(&owner, DefinitionKind::NativeType, "Meter").declaration,
@@ -223,7 +226,19 @@ fn provider(owner: ModuleIdentity) -> ExecutableModule {
     }
 }
 
-fn bindings(provider: &ExecutableModule, with_step: bool) -> Bindings {
+fn bindings(provider: &ExecutableModule, with_step: bool, trusted: &CompactProgram) -> Bindings {
+    let expected = |name, receiver| {
+        let [target] = apply_import(trusted, name).callbacks.as_slice() else {
+            panic!("expected one callback")
+        };
+        vec![(
+            trusted.target(*target).unwrap(),
+            Signature {
+                params: vec![receiver],
+                result: Ty::builtin(BuiltinType::I32),
+            },
+        )]
+    };
     let authorized = |name| {
         provider
             .native_declarations
@@ -237,10 +252,16 @@ fn bindings(provider: &ExecutableModule, with_step: bool) -> Bindings {
         .bind_storage::<Meter>(&provider.native_storage[0])
         .unwrap();
     bindings
-        .bind_operation(authorized("apply"), typed::<Apply<Input>>())
+        .bind_operation(
+            authorized("apply"),
+            typed::<Apply<Input>>().with_callbacks(expected("apply", Input::ty())),
+        )
         .unwrap();
     bindings
-        .bind_operation(authorized("apply_meter"), typed::<Apply<Meter>>())
+        .bind_operation(
+            authorized("apply_meter"),
+            typed::<Apply<Meter>>().with_callbacks(expected("apply_meter", Meter::ty())),
+        )
         .unwrap();
     bindings
         .bind_operation(authorized("upcast"), typed::<AsReadout>())
@@ -267,13 +288,38 @@ fn checked_native_calls_resolve_callback_result_adapter_and_inline_payload() {
     let cancel = CancellationToken::default();
     let program = compile_with(URI, SOURCE, provider, &cancel);
     let authorized = provider(owner());
-    let missing = bindings(&authorized, false);
-    let complete = bindings(&authorized, true);
+    let missing = bindings(&authorized, false, &program);
+    let complete = bindings(&authorized, true, &program);
     let verifier = || VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
     assert!(matches!(
         StagedProgram::link_with_bindings(verifier(), missing, &cancel),
         Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Missing })
-            if declaration.name() == Some("apply_meter")
+            if declaration.name() == Some("step")
+    ));
+    // L3: both rows implement Transform, but the installed supplier returns Input.
+    let mut wrong = program.clone();
+    let root = &mut wrong.modules[program.root.index()];
+    let adapter = root
+        .native_imports
+        .iter_mut()
+        .find(|import| import.instance.declaration.name() == Some("upcast"))
+        .unwrap();
+    let other = root
+        .vtables
+        .iter()
+        .position(|row| {
+            row.definition().is_some_and(|table| {
+                table.receiver == Meter::ty()
+                    && Ty::interface(table.view.clone()) == adapter.signature.result
+            })
+        })
+        .unwrap();
+    adapter.result_adapter = Some(Row::new(program.root, other));
+    let wrong = VerifiedCompactProgram::new(wrong, &cancel).unwrap();
+    assert!(matches!(
+        StagedProgram::link_with_bindings(wrong, Bindings { native: complete.native.clone(), ..Bindings::default() }, &cancel),
+        Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch })
+            if declaration.name() == Some("upcast")
     ));
     let verified = verifier();
     let [run, update, select] =
@@ -295,7 +341,7 @@ fn checked_native_calls_resolve_callback_result_adapter_and_inline_payload() {
     ));
 }
 
-fn apply_import<'a>(program: &'a CompactProgram, name: &str) -> &'a NativeImport {
+fn apply_import<'a>(program: &'a CompactProgram, name: &str) -> &'a Native {
     program.modules[program.root.index()]
         .native_imports
         .iter()
@@ -316,16 +362,17 @@ fn linking_rejects_a_different_verified_callable_requirement_for_apply() {
         .declaration
         .child(DefinitionKind::Method, "next", 0)
         .unwrap();
-    let installation = bindings(&authorized, true);
     let original = compile_with(URI, SOURCE, |_| authorized.clone(), &cancel);
     let original = VerifiedCompactProgram::new(original, &cancel).unwrap();
+    let trusted = original.program();
+    let installation = bindings(&authorized, true, trusted);
     for name in ["apply", "apply_meter"] {
-        let original = apply_import(original.program(), name);
+        let original = apply_import(trusted, name);
         let mut provider = authorized.clone();
         let declaration = provider
             .native_declarations
             .iter_mut()
-            .find(|decl| decl.declaration == original.binding)
+            .find(|decl| decl.declaration == original.instance.declaration)
             .unwrap();
         let [required] = declaration.callable_requirements.as_mut_slice() else {
             panic!("expected one declared callback");
@@ -337,17 +384,10 @@ fn linking_rejects_a_different_verified_callable_requirement_for_apply() {
         let verified = VerifiedCompactProgram::new(draft, &cancel).unwrap();
         let candidate = apply_import(verified.program(), name);
         assert_eq!(candidate.instance, original.instance);
-        assert_eq!(candidate.binding, original.binding);
         assert_eq!(candidate.signature, original.signature);
-        let ([before], [after]) = (
-            original.callables.as_slice(),
-            candidate.callables.as_slice(),
-        ) else {
-            panic!("expected one selected callback per import");
-        };
-        assert_eq!(after.signature, before.signature);
-        assert_eq!(after.requirement.receiver, before.requirement.receiver);
-        assert_ne!(after.requirement.member, before.requirement.member);
+        let before = trusted.target(original.callbacks[0]).unwrap();
+        let after = verified.program().target(candidate.callbacks[0]).unwrap();
+        assert_ne!(before, after);
         let bindings = Bindings {
             native: installation.native.clone(),
             ..Bindings::default()
@@ -355,7 +395,7 @@ fn linking_rejects_a_different_verified_callable_requirement_for_apply() {
         assert_eq!(
             StagedProgram::link_with_bindings(verified, bindings, &cancel).unwrap_err(),
             LinkError::NativeImport {
-                declaration: original.binding.clone(),
+                declaration: original.instance.declaration.clone(),
                 source: NativeLinkFault::Mismatch,
             },
         );

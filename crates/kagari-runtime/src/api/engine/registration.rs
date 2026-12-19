@@ -141,8 +141,8 @@ impl<'a> HostPackage<'a> {
             self.host
                 .as_ref()
                 .ok_or(HostFault::MissingSchema)
-                .and_then(|registry| registry.check_payload(owner, host.payload))
-                .map_err(|source| host_error(owner, source))?;
+                .and_then(|registry| registry.check_payload(&owner.declaration, host.payload))
+                .map_err(|source| host_error(&owner.declaration, source))?;
         }
         self.native
             .bind_operation((*authorized).clone(), callback.operation)

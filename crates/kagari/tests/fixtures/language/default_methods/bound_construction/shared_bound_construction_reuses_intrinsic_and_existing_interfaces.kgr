@@ -1,3 +1,5 @@
+use core::ops::{Index, Not, Shl};
+
 trait Erase {
     fn cursor<T: Iterator<Item = i32>>(self, value: T) -> Iterator<Item = i32> {
         value
@@ -12,11 +14,37 @@ struct Eraser {}
 
 impl Erase for Eraser {}
 
+trait Read {
+    fn read(self) -> i32;
+}
+
+impl Read for (i32, i32) {
+    fn read(self) -> i32 {
+        self[0] + self[1]
+    }
+}
+
+impl Read for fn() -> i32 {
+    fn read(self) -> i32 {
+        self()
+    }
+}
+
 fn main() -> i32 {
     val eraser = Eraser {};
     val cursor: Iterator<Item = i32> = Vec::from([21]).iter();
     val copied = eraser.cursor(cursor);
     val callback = eraser.callback(|| 21);
+    val pair: Read = (20, 22);
+    val inverted: Not<Output = bool> = false;
+    val shifted: Shl<u8, Output = i32> = 21;
+    val source: Index<u64, Output = i32> = [42];
+    val read: fn() -> i32 = || source.index(0u64);
+    val callable: Read = read;
+    if !inverted.not() || shifted.shl(1u8) != pair.read() || pair.read() != 42 ||
+        callable.read() != 42 {
+        return 1;
+    }
     match copied.next() {
         Some(value) => value + callback.call(()),
         None => 0

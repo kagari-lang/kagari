@@ -88,46 +88,52 @@ remains deferred; releasing final actual owners is not proof that R13 is impleme
 
 ## Compatible declaration changes
 
-The following changes apply to [reloadable script packages](#reload-scope).
-Compatibility preserves every existing named declaration contract, including private,
-unused and generic declarations, while admitting checked additions. It is not whole
-artifact equality, public ABI equality alone or a test of currently live values.
-"Existing" includes declarations introduced by any earlier successful publication.
+For [reloadable script packages](#reload-scope)
+allow body fixes and compatible additions. Preserve the concrete contracts
+introduced by all successful publications of this installation. Compare
+resolved identities, independent of table order and instruction positions.
+This includes private named applications even if no current source calls
+them. Never scan the heap or infer that an old caller is dead to admit
+a deletion. An incompatible change requires a new installation.
 
-| Change | Compatible publication |
+[Runtime](../../crates/kagari-runtime/src/code/reload.rs) compares named
+applications, layouts, views and public bindings. [Demand coverage](../../crates/kagari-runtime/src/code/demand.rs)
+checks concrete imports, dispatch relationships and types. Slot, cell and
+installed provider checks apply independently. Each successful successor
+preserves all prior obligations, so a later update can compare against
+its immediate base without retaining all earlier code.
+
+| Change | Publication decision |
 | --- | --- |
-| Existing function or method body, including Hash/Eq and ordinary initializer helpers | Allowed after checking and retained-demand coverage |
-| New free function, inherent method, module, struct, enum or trait | Allowed when old contracts and public namespaces remain valid |
-| Trait implementation for a newly introduced outer nominal type, including `New<T>` | Allowed with normal coherence and checked implementation evidence |
-| New trait implementation for an existing type, including a newly added trait | Rejected; primitive, tuple and blanket extensions are not loopholes |
-| Delete, rename or change visibility/access of an existing declaration | Rejected |
-| Existing parameters/receiver, result, generic parameters/bounds or sync/async mode | Frozen |
-| Existing struct fields/types/writeability or enum variants/payloads | Frozen, including layout additions |
-| Existing trait members, parents or associated-type requirements | Frozen |
-| Existing implementation receiver, trait, associated outputs or dispatch relationship | Frozen; method bodies may change |
-| Existing named constant value/type | Frozen |
-| New module or [function-local static](modules.md#function-local-statics) | Allowed with a new checked cell and lazy recipe per actor |
-| Existing static's direct initializer expression and checked direct bindings | Frozen, ignoring trivia, independently of initialization state; ordinary called helpers may change |
-| Existing public function alias | May retarget under the separate public-namespace contract; retained bindings keep their declaration |
+| Replace a function or method body, including Hash/Eq or a helper called from a static initializer | Allow after normal checking and retained-demand coverage |
+| Add a module, callable, type, concrete application, static or dispatch row | Allow if the candidate is valid and preserves all existing contracts and public bindings |
+| Remove, rename, hide or change a published named application, including a private one | Reject. Preserve owner, stable key, concrete receiver and arguments, result, entry protocol, access and required effects |
+| Change an existing nominal type identity, struct layout, field permissions, enum tags or payloads | Reject even when no current object uses it |
+| Change an existing interface view, associated outputs, parent mapping, receiver or method slot binding | Reject. The body behind the same target may change |
+| Change an exported constant's type or value, or remove a public path | Reject. Function aliases follow [namespace continuity](#public-namespace-continuity) |
+| Change a published static's identity, recursive schema, access or direct recipe | Reject under [static publication compatibility](#static-publication-compatibility) |
+| Edit uninstantiated private generics, change bounds, remove unused private constants or alter source-only implementations | No separate publication test. Check the new source and every affected concrete obligation |
 
-For example, a batch may add `FixedDamageRule` implementing an existing `DamageRule`
-trait. Business code may then construct it and insert it into an existing collection
-of `DamageRule` through normal type/ownership checks; publication does not mutate the
-collection. Existing elements retain their concrete types and implementation
-relationships, while subsequent method calls select current bodies. Once published,
-`FixedDamageRule` is an existing type: a later batch cannot extend its trait
-relationships or fields. No automatic interface upgrade or object migration occurs.
+For example, changing a private `process<T: Display>` to require `Debug`
+adds no comparison of bounds. Sema still rejects invalid calls in new
+source. If an earlier image published `process<Player>`, the successor
+must still supply it even if its last source call disappeared. Failure to
+provide it stops preparation before commit. A retained Future can resume
+and call the current implementation without a missing-target trap.
 
-Declaration correspondence uses checked package/module/authored-owner identity, not
-source order, numeric executable slots or same-shaped signatures. Semantic impl
-headers and binder correspondence preserve method ownership across placement changes.
-Named block-local functions are declarations, unlike generated closures/resume bodies.
-Ambiguous same-name locals require unchanged enclosing text and indexed executable
-evidence; they are not paired by occurrence or signature when the owner changes.
-Ordinary local variables, temporaries and generated capture layouts may change with
-new bodies; already retained computations keep their matching old body/layout.
-Native registrations and host passing/storage contracts remain checked; compatible
-script publication does not replace arbitrary Rust code.
+A new trait implementation on an existing type is subject to normal
+source coherence. A new concrete row must be unambiguous, leave existing
+selections intact and satisfy retained dynamic calls. No row is required
+solely to report an unused source implementation. No update upgrades
+existing objects or reselects a method for an old binding.
+
+Named block-local functions with published applications have stable keys.
+Generated closures, resume bodies, helpers and capture layouts belong to
+their selected image. They can change or disappear from the next image
+while admitted computations retain the old state. Check their outgoing
+obligations. Initializer-owned children and fixed infrastructure have
+their own comparison rules. Native registrations and Host passing and storage
+contracts remain installation-owned.
 
 ## Public namespace continuity
 
@@ -148,21 +154,34 @@ signature: fresh binding chooses the new declaration, while retained bindings ca
 the original declaration's current implementation. Type aliases instead preserve
 normalized nominal target and arguments; another same-shaped type is not equivalent.
 [Artifact type exports](artifacts.md#public-type-exports) owns that comparison's
-portable evidence. Frozen declarations and direct static-initializer bindings remain
-additional requirements, not exceptions to be bypassed through aliases.
+portable evidence. Preserve the underlying published applications and
+direct static-initializer bindings independently of any alias changes.
 
-Type identities and trait implementation relationships are fixed within an
-installation; that does not freeze method bodies. Independently loaded copies do
+Existing concrete type identities and dispatch relationships stay fixed
+within an installation. Their method bodies can change. Independently loaded copies do
 not share script nominal or trait authority merely because names/layouts match.
 Shared native-trait authority requires actual installed native imports, not a
 reference or an empty same-name provider. Dependency-only private-type evidence
 can prove layout/bound validity but grants no public name or private-member access.
 
+### Independent scripts
+
+[Temporary scripts](../architecture.md#temporary-scripts-on-an-actor)
+are a deferred linking feature. An independently bound script and the
+game would remain separate update units. The script uses the selected
+game's already published public contracts and the same actor's game
+objects and cells. Script declarations never enter game coverage.
+A retained script callback keeps its code and ordinary calls into the
+game follow actor adoption. Publication cannot reclaim reachable script
+state or undo completed repairs.
+
 ## Publication boundary
 
 Preparation captures the expected live publication and independently verifies and
-links the candidate against its providers, compatible declarations and retained
-demands. `SharedProgram::publish` serializes the single publication, rechecks the
+links the candidate against its providers, published contracts and retained
+demands. A compatibility failure rejects the update before any execution
+can depend on it. Keep the current image, handles, cells and history intact.
+`SharedProgram::publish` serializes the single publication, rechecks the
 expected base and atomically installs the candidate. A stale or cancelled
 preparation leaves the current code unchanged. Preparation and publication are
 metadata operations and execute no candidate entries, initializers, callbacks or
@@ -241,10 +260,18 @@ values, or active bindings. A candidate carries its originating shared installat
 Compatibility follows the declared applied type's recursive schema closure, not
 just currently stored values or the inventory of every specialization of a nominal
 type. `None` and empty collections do not excuse a changed declared contract.
-Existing declaration, public path, callable, type and implementation contracts
-remain frozen. Additions, including modules, must satisfy complete candidate checking,
-retained application demands and local initializer comparison. Code rollback is another
-checked publication, not state rollback: it cannot remove an introduced static.
+Preserve published concrete contracts and public paths. Additions must
+pass candidate checks, retained application coverage and local initializer
+comparison. Publishing earlier code is another checked update. It cannot
+remove a static introduced since that code was built.
+
+Access includes module versus local scope and the set of permitted
+published body identities for a local cell. Reordering the list or
+renumbering functions preserves access. Granting a sibling named
+function access to an existing local cell changes its contract.
+Image-local closure, resume and helper bodies are checked against
+their own image's grants under [M4](bytecode/records.md#4-program-and-module-records).
+They need not survive publication.
 
 ## Local initializer comparison and body provenance
 
@@ -255,23 +282,23 @@ comments and formatting may change. Changing an import or alias so that the same
 expression binds to a different declaration is incompatible. The rule applies to
 cold, Ready and Failed cells alike, independently of live heap values.
 
-Explicit authored body provenance identifies the initializer's own executable
-recipe and lexically owned generated bodies, such as a closure written directly
-in the initializer. These local bodies and their checked call/type facts remain
-part of comparison. An ordinary named helper and generated bodies owned by that
-helper are not part of the initializer merely because it calls them. There is no
-Hash/Eq protected-root graph, transitive body freeze or installation-wide `Unknown`
-freeze. Dynamic/interface/native calls do not expand local initializer ownership.
+The [publication contract](bytecode/encoding.md#reload-contract) is
+optional for a fresh load. Both the installation and its successor must
+provide a valid contract before publication, even when both lists are
+empty. Missing or invalid contents disable publication. Invalid framing
+rejects the file. Neither failure changes the current installation.
 
-Frozen declarations, signatures, types, layouts and trait relationships remain
-mandatory. MIR/bytecode validation independently reconciles explicit authored
-provenance, preoptimization call requirements, surviving executable instructions
-and checked selections with the executable inventory. Only an initializer and
-its lexically owned children also carry a full preoptimization instruction
-record for comparison. Missing or forged evidence is
-not accepted as an empty record. Source-free evidence declares compiler facts,
-not authenticated original source; removing transitive protection does not remove
-executable verification or [retained-demand coverage](#retained-demand-coverage-and-bounds).
+Each defining cell needs its own nonempty direct commitment and resolved
+bindings, including uses eliminated during compilation. A private constant
+used by that initializer can therefore affect compatibility. The reader
+derives the initializer's executable recipe, lexical children such as a
+closure written in the initializer, and invoked protocol helpers from
+the final instructions. Changing an ordinary named callee or its children
+does not change this recipe. Dynamic, interface and Native calls do not
+extend lexical ownership. No prior MIR listing, historical body graph or
+inventory of unused declarations is needed for this comparison.
+Commitments do not authenticate source or replace independent executable
+verification and [retained-demand coverage](#retained-demand-coverage-and-bounds).
 
 Hash/Eq bodies and their ordinary helpers follow normal compatible body updates.
 Users must preserve stable key hashing/equality while keys remain stored. Publication
@@ -301,7 +328,7 @@ to the current implementation. The retained set owns no executable leases.
 
 Compiler preparation closes concrete function, interface, construction and
 layout demands with checked type and selection evidence. Dynamic receiver coverage includes
-admissible new implementations for new types without changing old relationships.
+admissible new rows without changing old relationships.
 Prepared/source-free reload rejects missing current coverage rather than substituting
 an old specialization, inferring types or compiling source in Runtime. Candidate
 claims do not replace the installation's own history or executable verification.

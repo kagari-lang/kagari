@@ -1,19 +1,14 @@
 use super::{checked, insert, stripped};
 use crate::source::program::lower_program_with_demands;
 use crate::tests::common::compilation;
-use kagari_base::identity::references::DefinitionReferenceError;
-use kagari_bytecode::{
-    program::ModuleRef,
-    verify::{VerifiedCompactProgram, VerifyError},
-};
-use kagari_exec::exec_types::named::correspondence::validate_inventory;
+use kagari_bytecode::{program::ModuleRef, verify::VerifiedCompactProgram};
 use kagari_source::source_database::SourceDatabase;
 
 const TYPES: &str = "pub trait Tag {} pub struct Token {}";
 const PROVIDER: &str = "use pkg::types::{Tag, Token}; impl Tag for Token {}";
 
 #[test]
-fn linked_proofs_use_each_modules_dependency_visibility() {
+fn unused_associated_bounds_do_not_require_executable_dependencies() {
     let mut sources = SourceDatabase::default();
     insert(&mut sources, "types", TYPES);
     insert(&mut sources, "provider", PROVIDER);
@@ -72,26 +67,15 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
     }
     VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
 
-    // The root can still see the provider, but that must not satisfy the
-    // consumer's associated-output bound after its own dependency is removed.
+    // No operand references the provider.
     let mut hidden = program.clone();
     hidden.modules[consumer]
         .dependencies
         .retain(|module| module.index() != provider);
-    let result = VerifiedCompactProgram::new(hidden, &cancel);
-    assert!(
-        matches!(
-            result,
-            Err(VerifyError::InvalidProduct(
-                "associated implementation output bounds"
-            ))
-        ),
-        "{result:?}"
-    );
+    VerifiedCompactProgram::new(hidden, &cancel).unwrap();
 
-    // Add an independently named, otherwise equivalent implementation in a root
-    // sibling. Although the consumer cannot see it, the root must reject two
-    // competing authored headers even before any method requires their proof.
+    // Independent siblings may contain overlapping unused source headers.
+    // Neither introduces a dispatch row or affects the caller's selection.
     let mut sibling = SourceDatabase::default();
     insert(&mut sibling, "types", TYPES);
     let sibling_root = insert(&mut sibling, "competing", PROVIDER);
@@ -118,55 +102,13 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
             ModuleRef::new(index)
         })
         .collect();
-    let id = &competing.identity;
-    if let Some(namespace) = sibling.exports.namespaces.get(id) {
-        program
-            .exports
-            .namespaces
-            .insert(id.clone(), namespace.clone());
-    }
-    program.update_evidence.sources.extend(
-        sibling
-            .update_evidence
-            .sources
-            .iter()
-            .filter(|source| source.declaration.module() == id)
-            .cloned(),
-    );
-    let reference = sibling.source_manifest.as_ref().unwrap();
-    let manifest = program.source_manifest.as_mut().unwrap();
-    for anchor in reference
-        .declarations
-        .iter()
-        .filter(|anchor| anchor.declaration.module() == id)
-    {
-        let mut authored = anchor.clone();
-        authored.document = u32::try_from(manifest.documents.len()).unwrap();
-        manifest
-            .documents
-            .push(reference.documents[anchor.document as usize].clone());
-        manifest.declarations.push(authored);
-    }
+    // The sibling contributes only a module. Its own self export, if
+    // present, is local to the other graph and is not imported here.
+    competing.exports.clear();
     let competing_slot = ModuleRef::new(program.modules.len());
     program.modules[program.root.index()]
         .dependencies
         .push(competing_slot);
     program.modules.push(competing);
-    program.update_evidence.source_manifest = program.source_manifest.clone();
-    let declarations = program
-        .modules
-        .iter()
-        .flat_map(|module| &module.contract.named_declarations);
-    assert_eq!(
-        validate_inventory(declarations, &cancel),
-        Err(DefinitionReferenceError::InvalidContract)
-    );
-    let result = VerifiedCompactProgram::new(program, &cancel);
-    assert!(
-        matches!(
-            result,
-            Err(VerifyError::InvalidProduct("definition references"))
-        ),
-        "{result:?}"
-    );
+    VerifiedCompactProgram::new(program, &cancel).unwrap();
 }

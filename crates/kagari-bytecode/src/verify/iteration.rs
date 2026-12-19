@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     program::CompactFunction,
+    program::contract::BodyRole,
     word::{AggregateMember, DecodedInstruction, MAX_BANK, Opcode, Operands, ResultSlot},
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
@@ -456,7 +457,7 @@ pub(super) fn bind(
     targets: &HashMap<FunctionRef, FunctionRef>,
     cancel: &CancellationToken,
 ) -> Result<Option<Iteration>, Cancelled> {
-    if body.is_async
+    if body.role == BodyRole::Resume
         || !body
             .refs
             .iter()

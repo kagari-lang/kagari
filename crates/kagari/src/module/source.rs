@@ -323,8 +323,7 @@ impl Writer<'_> {
                     .ok_or_else(|| Error::Configuration("unrenderable builtin type".into()))?
                     .name,
             ),
-            TyKind::Host(id) => self.nominal(id)?,
-            TyKind::Struct(t) | TyKind::Enum(t) | TyKind::NativeObject(t) => {
+            TyKind::Host(t) | TyKind::Struct(t) | TyKind::Enum(t) | TyKind::NativeObject(t) => {
                 self.nominal(&t.declaration)?;
                 if !t.arguments.is_empty() {
                     self.sequence("<", &t.arguments, ">")?;

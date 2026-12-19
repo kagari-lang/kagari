@@ -9,7 +9,10 @@ use std::{
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::{CompactProgram, Origin},
+    program::{
+        CompactProgram, Origin,
+        contract::{BodyRole, Native},
+    },
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot},
 };
@@ -29,10 +32,7 @@ use kagari_exec::{
     },
     declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
     decode_limits::MAX_INSTRUCTIONS,
-    exec_types::{
-        ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,
-        named::{NamedContract, NamedDeclaration},
-    },
+    exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
     jit::{
         Home::Scalar,
@@ -40,8 +40,7 @@ use kagari_exec::{
         JitVmCtx, NativeSsa, PollSite, ScalarTerminator,
         working::{InlineScope, WorkingSet},
     },
-    native_import::{NativeImport, binding_id},
-    updates::{BodyClassification, SourceRecord},
+    native_import::binding_id,
 };
 use kagari_mir::passes::OptLevel;
 use kagari_sema::db::SemanticDb;
@@ -138,7 +137,7 @@ unsafe impl JitPreparation for ScalarShim {
         let body = bodies[self.target.index()].as_ref();
         let expected = JitBody {
             // This identity shim is valid on initial link and replacement.
-            scalar_receiver: false,
+            scalar_receiver: body.is_some_and(|b| b.scalar_receiver),
             group_result: None,
             export_leaf: body.and_then(|b| b.export_leaf),
             ssa: NativeSsa {
@@ -213,7 +212,7 @@ fn scalar_fixture() -> (CompactProgram, FunctionRef) {
     let mut draft = empty_product("runtime-jit");
     let int = Ty::builtin(BuiltinType::I32);
     let index = add_body(&mut draft, "identity", int.clone());
-    parameter(&mut draft, index, "value", &int);
+    parameter(&mut draft, index, &int);
     let body = &mut draft.functions[index];
     emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
     (draft, FunctionRef::new(index))
@@ -235,7 +234,7 @@ fn update_fixture(value: i32) -> (CompactProgram, FunctionRef) {
     let int = Ty::builtin(BuiltinType::I32);
     let entry = add_body(&mut draft, "main", int.clone());
     let body = &mut draft.functions[entry];
-    draft.exports.entry = Some(body.identity.declaration.clone());
+    draft.entry = Some(FunctionRef::new(entry));
     body.scalars.push(SlotType::Value(int));
     emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: value });
     emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
@@ -264,7 +263,7 @@ fn jit_update_preparation_and_publication_discard_failed_candidates() {
         let prepare = |value, cancel: &CancellationToken| {
             let (draft, _) = update_fixture(value);
             if verified_builder {
-                program.prepare_update_with(cancel, |_, _| {
+                program.prepare_update_with(cancel, |_| {
                     VerifiedCompactProgram::new(draft, cancel)
                         .map_err(LinkError::CandidateVerification)
                 })
@@ -360,7 +359,7 @@ fn jit_exclusion_fixture(value: i32) -> (CompactProgram, FunctionRef) {
     let int = Ty::builtin(BuiltinType::I32);
     let entry = add_body(&mut draft, "main", int.clone());
     let body = &mut draft.functions[entry];
-    draft.exports.entry = Some(body.identity.declaration.clone());
+    draft.entry = Some(FunctionRef::new(entry));
     body.scalars.push(SlotType::Value(int));
     body.max_out_scalars = 1;
     emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: value });
@@ -880,39 +879,6 @@ impl NativeFn for CallIdentity {
     }
 }
 
-fn make_callback_closure(draft: &mut CompactProgram, target: FunctionRef, main: usize) {
-    let owner = draft.functions[main].identity.clone();
-    let closure = &mut draft.functions[target.index()].identity;
-    let original = closure.declaration.clone();
-    closure.declaration = original.parent().unwrap().clone();
-    closure.generated = Some(
-        GeneratedEntry::Closure {
-            owner: Arc::new(owner.clone()),
-            site: 1,
-            kind: ClosureKind::Sync,
-        }
-        .into(),
-    );
-    draft.modules[0]
-        .contract
-        .named_declarations
-        .retain(|record| record.declaration != original);
-    let evidence = &mut draft.update_evidence;
-    let record = &mut evidence.bodies[target.index()];
-    record.classification = BodyClassification::Closure(owner.clone());
-    record.requirement.origin = closure.clone();
-    evidence
-        .sources
-        .retain(|source| source.declaration != original);
-    evidence
-        .sources
-        .iter_mut()
-        .find(|source| source.declaration == owner.declaration)
-        .unwrap()
-        .bodies
-        .push(closure.clone());
-}
-
 fn add_reentry_fixture(draft: &mut CompactProgram, target: FunctionRef) -> Bindings {
     let int = Ty::builtin(BuiltinType::I32);
     let callback = Ty::new(TyKind::Function {
@@ -920,7 +886,7 @@ fn add_reentry_fixture(draft: &mut CompactProgram, target: FunctionRef) -> Bindi
         result: Box::new(int.clone()),
     });
     let main = add_body(draft, "main", int.clone());
-    make_callback_closure(draft, target, main);
+    draft.functions[target.index()].role = BodyRole::Captured;
     let module = &mut draft.modules[0];
     let binding = binding_id(&module.identity, "call_identity").unwrap();
     let function = FnDecl {
@@ -945,42 +911,23 @@ fn add_reentry_fixture(draft: &mut CompactProgram, target: FunctionRef) -> Bindi
         callable_requirements: vec![],
         concrete_result: None,
     };
-    module.contract.named_declarations.push(NamedDeclaration {
-        declaration: binding.clone(),
-        visibility: Visibility::Private,
-        ambiguous_local_body: None,
-        contract: NamedContract::Function(function),
-    });
-    module
-        .contract
-        .native_declarations
-        .push(declaration.clone());
-    module.native_imports.push(NativeImport {
+    module.native_imports.push(Native {
+        access: Visibility::Private,
         instance: ConcreteFunctionIdentity {
             declaration: binding.clone(),
             arguments: vec![],
             generated: None,
         },
-        binding: binding.clone(),
         signature: Signature {
             params: vec![callback.clone()],
             result: int.clone(),
         },
         receiver_access: None,
         result_adapter: None,
-        requirements: vec![],
-        callables: vec![],
+        callbacks: vec![],
     });
-    draft.update_evidence.sources.push(SourceRecord {
-        declaration: binding,
-        tokens: vec![],
-        inputs: vec![],
-        calls: vec![],
-        bodies: vec![],
-    });
-
     let body = &mut draft.functions[main];
-    draft.exports.entry = Some(body.identity.declaration.clone());
+    draft.entry = Some(FunctionRef::new(main));
     body.refs.push(SlotType::Value(callback));
     body.scalars.push(SlotType::Value(int));
     body.max_out_refs = 1;
@@ -1030,7 +977,7 @@ unsafe impl JitPreparation for BranchIdentityShim {
         assert_eq!(
             projected,
             Some(&JitBody {
-                scalar_receiver: false,
+                scalar_receiver: true,
                 group_result: None,
                 export_leaf: None,
                 ssa: NativeSsa {

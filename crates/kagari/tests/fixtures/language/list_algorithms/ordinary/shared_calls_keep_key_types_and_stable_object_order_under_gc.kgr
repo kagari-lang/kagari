@@ -1,6 +1,6 @@
 use std::cmp::{Ordering};
 
-use std::collections::{List};
+use std::collections::{List, ListExt};
 
 struct Item {
     val key: i32,
@@ -54,7 +54,7 @@ fn main() -> bool {
         ]
     );
     val calls = Counter { calls: 0 };
-    val sorter: Sorter = 0;
+    val sorter = 0;
     val numeric = sorter.order(
         values,
         |item| {

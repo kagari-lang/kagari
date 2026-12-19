@@ -5,8 +5,10 @@ use kagari_base::{
     identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_bytecode::{
-    program::CompactProgram,
-    program::ModuleRef,
+    program::{
+        CompactProgram, ModuleRef,
+        contract::{BodyRole, HostField, Key, Layout, ServiceRole, Shape, nominal},
+    },
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands},
 };
@@ -26,18 +28,21 @@ use kagari_exec::{
             HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
         },
     },
-    exec_types::{GeneratedEntry, PublicItem, named::NamedContract},
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
-use kagari_types::{declaration::Param, scalar::BuiltinType, ty::Ty, visibility::Visibility};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+    visibility::Visibility,
+};
 
 use crate::{
     code::{Bindings, BodyIndex, LinkError, StagedProgram},
     host::{HostBindings, HostFault, HostFieldBinding, HostStore},
 };
 
-use super::{add_body, emit, empty_product, verify, wire_draft};
+use super::{add_body, emit, empty_product, source_free_product, verify};
 
 const ASYNC: &str = include_str!("../../../../kagari-compiler/tests/fixtures/compact-async.kgr");
 
@@ -71,7 +76,9 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
         .program()
         .functions
         .iter()
-        .find(|body| body.identity.declaration.name() == Some("chain") && !body.is_async)
+        .find(|body| {
+            body.identity.declaration.name() == Some("chain") && body.role == BodyRole::Ordinary
+        })
         .unwrap()
         .identity
         .clone();
@@ -90,10 +97,7 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
         .body(BodyIndex::new(make.extension().function_target()))
         .unwrap();
     assert!(resume.is_async);
-    assert!(matches!(
-        resume.symbols.version.function.generated.as_deref(),
-        Some(GeneratedEntry::AsyncResume { factory: owner }) if owner.as_ref() == &factory
-    ));
+    assert_ne!(*resume.symbols.version.function, factory);
     assert!(
         staged
             .bind_named(&resume.symbols.version.function)
@@ -138,26 +142,33 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
 fn host_fields_are_relocated_and_keep_one_installation_on_reload() {
     let cancel = CancellationToken::default();
     let (draft, schema, field) = host_product();
-    let draft = wire_draft(draft);
+    let draft = source_free_product(draft, &cancel).into_parts().program;
     let load = || VerifiedCompactProgram::new(draft.clone(), &cancel).unwrap();
+    let unused = HostFieldRef::new(
+        field
+            .owner()
+            .child(DefinitionKind::Field, "unused", 0)
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         StagedProgram::link(load(), &cancel).unwrap_err(),
-        LinkError::HostSchema {
-            declaration: schema.declaration.clone(),
+        LinkError::HostField {
+            field: unused.field().clone(),
             source: HostFault::MissingSchema,
         }
     );
 
     let mut wrong = HostBindings::default();
     let mut mismatch = schema.clone();
-    mismatch.definition.fields[1].mutable = false;
+    mismatch.definition.fields[0].ty = Ty::builtin(BuiltinType::Bool);
     wrong.install_type::<i32>(mismatch).unwrap();
     assert_eq!(
         StagedProgram::link_with_bindings(load(), Bindings::host(Arc::new(wrong)), &cancel)
             .unwrap_err(),
-        LinkError::HostSchema {
-            declaration: schema.declaration.clone(),
-            source: HostFault::SchemaMismatch,
+        LinkError::HostField {
+            field: unused.field().clone(),
+            source: HostFault::FieldBindingMismatch,
         }
     );
 
@@ -170,7 +181,6 @@ fn host_fields_are_relocated_and_keep_one_installation_on_reload() {
                 .with_setter(|_, next| Ok(move |target: &mut i32| *target = next)),
         )
         .unwrap();
-    let unused = &draft.modules[0].host_fields[0];
     let mut bindings = Arc::new(bindings);
     assert_eq!(
         StagedProgram::link_with_bindings(load(), Bindings::host(bindings.clone()), &cancel)
@@ -183,12 +193,33 @@ fn host_fields_are_relocated_and_keep_one_installation_on_reload() {
     Arc::get_mut(&mut bindings)
         .unwrap()
         .bind_field(
-            unused,
+            &unused,
             HostFieldBinding::<i32, i32>::new(|_| {
                 panic!("linking must not call the unused getter")
             }),
         )
         .unwrap();
+    // T1 admits a second, distinct Host key offline. L3 must not bind it
+    // through the already installed zero-argument Counter schema.
+    let mut applied = draft.clone();
+    let mut extra = applied.modules[1].layouts[0].clone();
+    let Shape::Service { ty, .. } = &mut extra.shape else {
+        panic!("expected Counter service");
+    };
+    *ty = Ty::new(TyKind::Host(nominal(
+        field.owner(),
+        &[Ty::builtin(BuiltinType::I32)],
+    )));
+    applied.modules[1].layouts.push(extra);
+    let applied = source_free_product(applied, &cancel);
+    assert_eq!(
+        StagedProgram::link_with_bindings(applied, Bindings::host(bindings.clone()), &cancel)
+            .unwrap_err(),
+        LinkError::HostSchema {
+            declaration: field.owner().clone(),
+            source: HostFault::SchemaMismatch,
+        }
+    );
     let first =
         StagedProgram::link_with_bindings(load(), Bindings::host(bindings.clone()), &cancel)
             .unwrap();
@@ -257,29 +288,33 @@ fn host_product() -> (CompactProgram, TypeDeclaration, HostFieldRef) {
         declaration: owner.clone(),
         definition: definition.clone(),
     };
-    program.modules[1]
-        .contract
-        .public_items
-        .push(PublicItem::Type(definition));
+    let host = Ty::host(owner.clone());
+    program.modules[1].layouts.push(Layout {
+        access: Visibility::Public,
+        shape: Shape::Service {
+            ty: host.clone(),
+            role: ServiceRole::Host,
+            binding: Key {
+                owner: owner.module().clone(),
+                symbol: "Counter".into(),
+                arguments: vec![],
+            },
+        },
+    });
     let index = add_body(&mut program, "update", i32_ty.clone());
     let client = &mut program.modules[0];
     client.dependencies.push(ModuleRef::new(1));
-    client.external_types.push(schema.clone());
-    client.host_fields = vec![member("unused"), field.clone()];
-    let host = Ty::host(owner);
-    let NamedContract::Function(declaration) = &mut client.contract.named_declarations[0].contract
-    else {
-        unreachable!()
-    };
-    declaration.signature.params.push(Param {
-        name: "counter".into(),
-        ty: host.clone(),
-        mutable: false,
-    });
-    program.update_evidence.bodies[index]
-        .signature
-        .params
-        .push(host.clone());
+    client.host_fields = definition
+        .fields
+        .iter()
+        .map(|f| HostField {
+            owner: host.clone(),
+            binding: f.name.clone(),
+            ty: f.ty.clone(),
+            read: true,
+            write: f.mutable,
+        })
+        .collect();
     let body = &mut program.functions[index];
     body.signature.params.push(host.clone());
     body.refs.push(SlotType::Value(host));

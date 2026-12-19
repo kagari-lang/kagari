@@ -1,0 +1,185 @@
+//! Exact entry results and actor state that a scalar main cannot describe.
+use super::{build, covered, engines, input, load, standard, stripped_route};
+use kagari::engine::source::SourceSession;
+use kagari_base::cancellation::CancellationToken;
+use kagari_runtime::{
+    compact::{DriveStatus, RuntimeLimits},
+    error::RuntimeErrorKind,
+};
+use rstest::rstest;
+
+#[rstest]
+#[case::bytes("bytes", "syntax/byte-literals.kgr")]
+#[case::chars("chars", "syntax/char-literals.kgr")]
+#[case::futures("async", "syntax/async.kgr")]
+#[case::math("math", "language/numeric_methods/float_math_visibility.kgr")]
+fn entry_types(#[case] contract: &str, #[case] path: &str) {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let image = build(&session, &format!("memory://{path}"), &input(path));
+    let bytes = image.to_bytes(&cancel).unwrap();
+    for product in [image.into_parts().0, load(&bytes, &cancel)] {
+        let linked = standard(&cancel).link(product, &cancel).unwrap();
+        let mut actor = linked.runtime(Default::default());
+        match contract {
+            "bytes" => assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(1)),
+            "chars" => assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<()>(), Some(())),
+            "math" => {
+                let main = linked.bind::<(), (f32, f64)>("main").unwrap();
+                let (sine, power) = actor.call(main, ()).unwrap();
+                assert!((sine - 1.0f32.sin()).abs() < 0.00001);
+                assert_eq!(power, 0.25);
+            }
+            "async" => {
+                let blocks = linked.bind_async::<(), i32>("blocks").unwrap();
+                let task = actor.submit(blocks, ()).unwrap();
+                assert!(task.outcome().is_none());
+                assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+                assert_eq!(task.outcome().unwrap().result().unwrap(), 12);
+            }
+            _ => unreachable!(),
+        }
+    }
+    covered(contract, path);
+}
+
+#[test]
+fn live_numeric_results_survive_collection_and_trap_cleanup() {
+    let path = "language/numeric_methods/allocating_result_carriers.kgr";
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let image = build(&session, &format!("memory://{path}"), &input(path));
+    let bytes = image.to_bytes(&cancel).unwrap();
+    for (engine, jit) in engines(|| standard(&cancel)) {
+        let linked = engine.link(load(&bytes, &cancel), &cancel).unwrap();
+        let fail = linked.bind::<(), bool>("fail").unwrap();
+        let after = linked.bind::<(), bool>("after").unwrap();
+        let mut actor = linked.runtime(RuntimeLimits {
+            max_heap_bytes: 4096,
+            ..Default::default()
+        });
+        for _ in 0..64 {
+            let error = actor.call(fail, ()).unwrap_err();
+            assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+            assert_eq!(
+                error.location().unwrap().function().declaration.name(),
+                Some("fail")
+            );
+            assert!(actor.call(after, ()).unwrap());
+        }
+        stripped_route("carriers", path, jit, actor.jit_entries() > 0);
+    }
+    covered("carriers", path);
+}
+
+#[test]
+fn formatter_fault_precedes_later_operands() {
+    let path = "language/string_interpolation/traps/formatter_traps_keep_the_origin_and_release_execution_roots.kgr";
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let image = build(&session, &format!("memory://{path}"), &input(path));
+    let bytes = image.to_bytes(&cancel).unwrap();
+    for (engine, _) in engines(|| standard(&cancel)) {
+        let linked = engine.link(load(&bytes, &cancel), &cancel).unwrap();
+        let healthy = linked.bind::<(), i32>("healthy").unwrap();
+        let mut actor = linked.runtime(RuntimeLimits {
+            max_heap_bytes: 4096,
+            ..Default::default()
+        });
+        for _ in 0..64 {
+            let Err(error) = actor.run_entry(&cancel) else {
+                panic!("expected formatter fault")
+            };
+            assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+            assert_eq!(
+                error.location().unwrap().function().declaration.name(),
+                Some("display")
+            );
+            assert_eq!(actor.call(healthy, ()).unwrap(), 42);
+        }
+    }
+    covered("trap", path);
+}
+
+#[test]
+fn callbacks_preserve_effects_and_leave_the_actor_reusable() {
+    let path = "language/collection_callbacks/content_callbacks.kgr";
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let bytes = build(&session, &format!("memory://{path}"), &input(path))
+        .to_bytes(&cancel)
+        .unwrap();
+    for (engine, jit) in engines(|| standard(&cancel)) {
+        let linked = engine.link(load(&bytes, &cancel), &cancel).unwrap();
+        let mut actor = linked.runtime(RuntimeLimits {
+            bytes: 32 * 1024,
+            max_heap_bytes: 8192,
+        });
+        let make = linked.bind_interface_func::<()>("make").unwrap();
+        for (helper, mode) in (0..=6)
+            .map(|mode| (false, mode))
+            .chain((0..=4).map(|mode| (true, mode)))
+        {
+            let receiver = actor.call_interface_func(&make, (), &cancel).unwrap();
+            let set = linked
+                .bind_interface_method::<(i32,), ()>(&receiver, "mode")
+                .unwrap();
+            actor
+                .call_interface_method(&receiver, &set, (mode,), &cancel)
+                .unwrap();
+            let result = if mode >= 5 {
+                let hash = linked
+                    .bind_interface_method::<(), i64>(&receiver, "hash_items")
+                    .unwrap();
+                actor
+                    .call_interface_method(&receiver, &hash, (), &cancel)
+                    .map(|_| true)
+            } else {
+                let compare = linked
+                    .bind_interface_method::<(bool,), bool>(&receiver, "compare")
+                    .unwrap();
+                actor.call_interface_method(&receiver, &compare, (helper,), &cancel)
+            };
+            match mode {
+                0 | 2 => assert_eq!(result.unwrap(), mode == 0),
+                1 | 5 => {
+                    let error = result.unwrap_err();
+                    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+                    assert_eq!(
+                        error.to_string(),
+                        "native call failed: collection changed during iteration"
+                    );
+                }
+                3 => {
+                    let error = result.unwrap_err();
+                    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+                    assert_eq!(error.to_string(), "integer division by zero");
+                }
+                4 | 6 => assert_eq!(result.unwrap_err().kind(), RuntimeErrorKind::StackOverflow),
+                _ => unreachable!(),
+            }
+            let calls = linked
+                .bind_interface_method::<(), i32>(&receiver, "calls")
+                .unwrap();
+            let calls = actor
+                .call_interface_method(&receiver, &calls, (), &cancel)
+                .unwrap();
+            if matches!(mode, 4 | 6) {
+                assert!(calls > 1);
+            } else {
+                assert_eq!(calls, 1);
+            }
+            let size = linked
+                .bind_interface_method::<(), u64>(&receiver, "size")
+                .unwrap();
+            assert_eq!(
+                actor
+                    .call_interface_method(&receiver, &size, (), &cancel)
+                    .unwrap(),
+                u64::from(!matches!(mode, 1 | 2 | 5))
+            );
+        }
+        stripped_route("callback", path, jit, actor.jit_entries() > 0);
+    }
+    covered("callback", path);
+}

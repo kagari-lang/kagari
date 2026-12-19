@@ -7,11 +7,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::{
-    program::CompactProgram,
-    verify::{VerifiedCompactProgram, VerifyError},
-    word::Opcode,
-};
+use kagari_bytecode::{program::CompactProgram, verify::VerifiedCompactProgram, word::Opcode};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     declarations::{
@@ -31,10 +27,17 @@ use crate::{
     code::{Bindings, LinkError, StagedProgram},
     host::HostError,
     native::{
-        binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef, typed},
+        binding::{
+            NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef,
+            host::{HostDeclaration, HostFn, UniqueHost},
+            typed,
+        },
         bundled::CompactProviders,
     },
-    vm::{Argument, Fault, RuntimeLimits, Value, Vm, native::NativeCtx},
+    vm::{
+        Argument, Fault, RuntimeLimits, Value, Vm,
+        native::{NativeCtx, host::HostCtx},
+    },
 };
 
 use super::{
@@ -171,12 +174,12 @@ impl NativeFn for Plain {
     type Output = ();
 
     fn call(_: &mut NativeCtx<'_, '_>, _: (NativeRef<'_, str>,)) -> Result<(), NativeFault> {
-        panic!("a mismatched plain adapter must not execute")
+        panic!("linking must not execute the plain adapter")
     }
 }
 
 #[test]
-fn host_text_link_requires_the_exact_installed_policy_not_just_the_native_import() {
+fn host_text_policy_is_selected_by_the_installation() {
     let cancel = CancellationToken::default();
     let draft = compile(Some(policy()), &cancel);
     let import = &draft.modules[draft.root.index()].native_imports[0];
@@ -198,11 +201,8 @@ fn host_text_link_requires_the_exact_installed_policy_not_just_the_native_import
     plain
         .bind_operation(write_template(None), typed::<Plain>())
         .unwrap();
-    assert_eq!(
-        StagedProgram::link_with_bindings(verify(&draft, &cancel), installed(plain), &cancel)
-            .unwrap_err(),
-        failure(NativeLinkFault::Mismatch),
-    );
+    // Identical ABI, separately authorized as an ordinary callback here.
+    StagedProgram::link_with_bindings(verify(&draft, &cancel), installed(plain), &cancel).unwrap();
 
     let provider = ExecutableModule {
         identity: authorized.declaration.module().clone(),
@@ -234,16 +234,12 @@ fn host_text_link_requires_the_exact_installed_policy_not_just_the_native_import
                 .as_slice(),
             slice::from_ref(import)
         );
-        assert_eq!(
-            engine.link(verify(&forged, &cancel), &cancel).err(),
-            Some(failure(NativeLinkFault::Mismatch)),
-        );
+        engine.link(verify(&forged, &cancel), &cancel).unwrap();
     }
 }
 
 #[test]
-fn verifier_and_installation_reject_unsupported_host_text_passing_and_effects() {
-    let cancel = CancellationToken::default();
+fn installation_rejects_unsupported_host_text_passing_and_effects() {
     let mut owned = policy();
     owned.passing[0] = HostPassingStyle::Owned;
     let mut allocating = policy();
@@ -253,13 +249,6 @@ fn verifier_and_installation_reject_unsupported_host_text_passing_and_effects() 
     let mut configuration = owned.clone();
     configuration.effects.may_read_immutable_configuration = true;
     for unsupported in [owned, allocating, suspending, configuration] {
-        let invalid = compile(Some(unsupported.clone()), &cancel);
-        assert!(matches!(
-            VerifiedCompactProgram::new(invalid, &cancel),
-            Err(VerifyError::InvalidProduct(
-                "unsupported compact Host call policy or carrier"
-            )),
-        ));
         assert_eq!(
             NativeBindings::default()
                 .bind_host_text(write_template(Some(unsupported)), |_, _| Ok(())),
@@ -314,10 +303,34 @@ fn compact_native_call_rejects_unique_host_loan_without_mutation_effect() {
 
     let cancel = CancellationToken::default();
     let draft = compile_with(URI, SOURCE, provider, &cancel);
-    assert!(matches!(
-        VerifiedCompactProgram::new(draft, &cancel),
-        Err(VerifyError::InvalidProduct(
-            "unsupported compact Host call policy or carrier"
-        )),
-    ));
+    let owner = draft.modules[draft.root.index()].identity.clone();
+    VerifiedCompactProgram::new(draft, &cancel).unwrap();
+
+    struct Sink;
+
+    impl HostDeclaration for Sink {
+        fn declaration() -> DefinitionId {
+            provider(SourceFile::new(URI, SOURCE).module_identity().clone())
+                .host_schemas
+                .remove(0)
+                .declaration
+        }
+    }
+
+    impl HostFn for Sink {
+        type Args = (UniqueHost<Sink, i32>,);
+        type Output = ();
+
+        fn call<'call>(
+            _: &mut HostCtx<'_, 'call, '_>,
+            _: (NativeRef<'call, UniqueHost<Sink, i32>>,),
+        ) -> Result<(), NativeFault> {
+            panic!("installation must reject the missing mutation right");
+        }
+    }
+    let request = provider(owner).native_declarations.remove(0);
+    assert_eq!(
+        NativeBindings::default().bind_host::<Sink>(request, None),
+        Err(NativeLinkFault::Unsupported)
+    );
 }

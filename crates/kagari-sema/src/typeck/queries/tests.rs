@@ -1,9 +1,10 @@
 use super::*;
+use crate::typeck::table::persistent;
 use crate::{analyze_source, typeck::TopLevelTypeIndex};
-use bincode::{DefaultOptions, Options};
 use kagari_base::identity::DefinitionKind;
 use kagari_source::source::SourceFile;
 use kagari_types::ty::NominalTy;
+use postcard::take_from_bytes;
 
 fn with_inputs<T>(source: &str, inspect: impl FnOnce(TypeIndexes<'_>) -> T) -> T {
     let source = SourceFile::new("game.kgr", source);
@@ -68,9 +69,10 @@ fn ordered_reads_recheck_absence_typed_answers_and_complete_candidate_buckets() 
             reads.entries.last(),
             Some((Query::Methods(_), Answer::Present(_)))
         ));
-        DefaultOptions::new().serialize(&reads).unwrap()
+        persistent::encode_part(&reads, 0).unwrap()
     });
-    let reads: Reads = DefaultOptions::new().deserialize(&bytes).unwrap();
+    let (reads, tail) = take_from_bytes::<Reads>(&bytes).unwrap();
+    assert!(tail.is_empty());
     let valid = |source: &str| with_inputs(source, |inputs| reads.validate(inputs).unwrap());
     assert!(valid(&format!(
         "fn unrelated() {{}} {}",

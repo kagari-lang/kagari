@@ -267,7 +267,7 @@ impl Layouts {
             )?;
             match ty.into_kind() {
                 TyKind::Host(id) => {
-                    planner.host_types.insert(id);
+                    planner.host_types.insert(id.declaration);
                 }
                 TyKind::Struct(nominal) => {
                     let template = catalog

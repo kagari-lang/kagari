@@ -1,0 +1,26 @@
+static var ENTRIES: i32 = 0;
+
+pub fn count() -> i32 {
+    ENTRIES
+}
+
+pub fn enter() {
+    ENTRIES += 1;
+}
+
+fn pressure(index: i32) -> i32 {
+    var sum = 0;
+    for i in 1..=64 {
+        val scratch = [i; 256];
+        sum += scratch[i];
+    }
+    [sum][index]
+}
+
+pub fn run(index: i32) -> i32 {
+    val retained = [42];
+    if index < 0 {
+        return 0;
+    }
+    pressure(index) + retained[0]
+}

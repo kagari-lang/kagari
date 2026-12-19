@@ -5,14 +5,11 @@ use crate::{
     decode_limits::MAX_TABLE_RECORDS,
     exec_types::{
         identity::{identity_error, wire_error},
-        named::{
-            NamedContract, NamedDeclaration, verify::validate_impl_coherence,
-            wire::NamedDeclarationRecord,
-        },
+        named::{NamedContract, NamedDeclaration, wire::NamedDeclarationRecord},
     },
-    layout::LayoutValidationError,
 };
 use bincode::{DefaultOptions, Options};
+use blake3::hash;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
@@ -25,34 +22,20 @@ use kagari_base::{
 use normalization::{DefinitionNormalization, NormalizeDefinitions};
 use std::collections::HashMap;
 
-/// Reject overlapping trait impls across the linked inventory, including unused
-/// headers from sibling dependencies, then check members under equivalent headers.
-/// Different inherent blocks may share a header, but not a member identity. Trait
-/// relationships may not be duplicated even when their headers are byte-identical.
+/// Reject collisions in the concrete declaration namespace after rebasing
+/// implementation owners. Sema owns overlap between open implementations.
 pub fn validate_inventory<'a>(
     records: impl IntoIterator<Item = &'a NamedDeclaration>,
     cancel: &CancellationToken,
 ) -> Result<(), DefinitionReferenceError> {
     let mut inventory = Vec::new();
-    let mut text_bytes = 0usize;
     for record in records {
         check_cancel(cancel)?;
         if inventory.len() >= MAX_TABLE_RECORDS {
             return Err(DefinitionReferenceError::LimitExceeded);
         }
-        text_bytes = text_bytes
-            .checked_add(record.ambiguous_local_body.as_ref().map_or(0, String::len))
-            .ok_or(DefinitionReferenceError::LimitExceeded)?;
-        if text_bytes > 64 * 1024 * 1024 {
-            return Err(DefinitionReferenceError::LimitExceeded);
-        }
         inventory.push(record.clone());
     }
-    validate_impl_coherence(&inventory, cancel).map_err(|error| match error {
-        LayoutValidationError::Cancelled => DefinitionReferenceError::Cancelled,
-        LayoutValidationError::Limit { .. } => DefinitionReferenceError::LimitExceeded,
-        LayoutValidationError::Invalid => DefinitionReferenceError::InvalidContract,
-    })?;
     let mapped =
         DeclarationCorrespondence::new().import(&inventory, inventory.iter().cloned(), cancel)?;
     let mut seen = HashMap::new();
@@ -106,33 +89,12 @@ impl DeclarationCorrespondence {
                 continue;
             }
             self.charge()?;
-            let source = &record.declaration;
-            if source.depth() != 1 || source.kind() != Some(DefinitionKind::Impl) {
-                return Err(DefinitionReferenceError::InvalidContract);
-            }
-            let module = source.module().clone();
-            let root = source.parent().expect("checked top-level implementation");
-            let neutral = root
-                .child(DefinitionKind::Impl, "", 0)
-                .map_err(identity_error)?;
-            let normalized = record.normalize_definitions(&mut DefinitionNormalization::new(
-                &mut |id| {
-                    self.charge()?;
-                    if source.contains(id) {
-                        replace_owner(id, &neutral)
-                    } else if id
-                        .segments()
-                        .iter()
-                        .any(|segment| segment.kind == DefinitionKind::Impl)
-                    {
-                        Err(DefinitionReferenceError::InvalidContract)
-                    } else {
-                        Ok(id.clone())
-                    }
-                },
-                cancel,
-            ))?;
-            let key = (module.clone(), self.header_key(&normalized, cancel)?);
+            let module = record.declaration.module().clone();
+            let key = (module.clone(), self.impl_header(&record, cancel)?);
+            let root = record
+                .declaration
+                .parent()
+                .expect("checked top-level implementation");
             let target = if let Some(target) = self.headers.get(&key) {
                 target.clone()
             } else {
@@ -183,6 +145,59 @@ impl DeclarationCorrespondence {
             },
             cancel,
         ))
+    }
+
+    /// Assign an opaque linker name independent of the source order of impls.
+    /// Only the compiler makes this choice. Loaders compare the resulting symbol.
+    pub fn implementation_id(
+        &mut self,
+        record: &NamedDeclaration,
+        cancel: &CancellationToken,
+    ) -> Result<DefinitionId, DefinitionReferenceError> {
+        if !matches!(record.contract, NamedContract::Implementation(_)) {
+            return Err(DefinitionReferenceError::InvalidContract);
+        }
+        let header = self.impl_header(record, cancel)?;
+        let root = record.declaration.parent().expect("checked implementation");
+        root.child(DefinitionKind::Impl, hash(&header).to_hex().as_str(), 0)
+            .map_err(identity_error)
+    }
+
+    fn impl_header(
+        &mut self,
+        record: &NamedDeclaration,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>, DefinitionReferenceError> {
+        let source = &record.declaration;
+        if source.depth() != 1 || source.kind() != Some(DefinitionKind::Impl) {
+            return Err(DefinitionReferenceError::InvalidContract);
+        }
+
+        let root = source.parent().expect("checked top-level implementation");
+        let neutral = root
+            .child(DefinitionKind::Impl, "", 0)
+            .map_err(identity_error)?;
+        let mut normalized = record.normalize_definitions(&mut DefinitionNormalization::new(
+            &mut |id| {
+                self.charge()?;
+                if source.contains(id) {
+                    replace_owner(id, &neutral)
+                } else if id
+                    .segments()
+                    .iter()
+                    .any(|segment| segment.kind == DefinitionKind::Impl)
+                {
+                    Err(DefinitionReferenceError::InvalidContract)
+                } else {
+                    Ok(id.clone())
+                }
+            },
+            cancel,
+        ))?;
+        if let NamedContract::Implementation(header) = &mut normalized.contract {
+            header.bounds.clear();
+        }
+        self.header_key(&normalized, cancel)
     }
 
     fn header_key(

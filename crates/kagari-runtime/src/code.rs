@@ -1,7 +1,7 @@
 //! Private linking of verified KBC2 bodies into immutable execution images.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -16,13 +16,15 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
 };
 use kagari_bytecode::{
-    program::{CompactFunction, CompactModule, CompactProgram, DebugLocal},
+    evidence::Demands,
+    program::{CompactFunction, CompactModule, CompactProgram, DebugLocal, contract::BodyRole},
     verify::{
         ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactParts, VerifiedCompactProgram,
         VerifyError, frame::Frame, groups::Groups, iteration::Iteration, layout::ModuleLayout,
     },
     word::{
         CompactOp, DecodedInstruction, Opcode, Operands,
+        formatting::BuiltinFormat,
         hashing::HashInput,
         read::{Extension, Lanes, PreparedInstruction},
     },
@@ -31,14 +33,14 @@ use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     declarations::collection::CollectionDemand,
     decode_limits::MAX_FUNCTIONS,
-    exec_types::{ConcreteFunctionIdentity, named::NamedDeclaration},
+    exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
     layout::storage::PackedEnums,
     native_bundle::UpdateMode,
     numeric_exec::payload::operation::ScalarOperation,
     roots::LocalRoots,
     statics::StaticDescriptor,
-    updates::{DemandEnvelope, limits::UpdateError},
+    updates::limits::UpdateError,
 };
 use kagari_types::{arithmetic::OverflowPolicy, callable::Signature, ty::Ty};
 use thiserror::Error;
@@ -50,7 +52,6 @@ use self::{
     compiled::{CodePreparation, CompiledCode, ProjectionFacts},
     constants::Constants,
     control::{Projection, StorageSite, StorageSites},
-    demand::{PublicationDemands, RetainedDemands},
     entry::{CollectionBindings, EntryLink},
     fixed::FixedSelection,
     frame::FrameLayout,
@@ -63,7 +64,7 @@ use self::{
         AdmittedNatives, NativeAdmission, NativeDispatch, NativeProviders, NativeSlots,
         NativeTargets,
     },
-    reload::{ReloadFacts, ReloadPlan},
+    reload::ReloadFacts,
     retained::{Retained, Template},
     statics::{StaticReloadEvidence, StaticSlots},
     symbols::{ImageSymbols, MethodSymbols, MethodVersion},
@@ -136,9 +137,6 @@ pub enum LinkError {
     #[error("reload changed the installed library implementation of {0:?}")]
     FixedImplementation(DefinitionId),
 
-    #[error("compact reload cannot establish the indexed body of ambiguous local {0:?}")]
-    AmbiguousLocal(DefinitionId),
-
     #[error("reload removed or changed public declarations of module {0}")]
     IncompatiblePublicContract(ModuleIdentity),
 
@@ -177,6 +175,9 @@ pub enum LinkError {
 
     #[error("compact static slot limit exceeded")]
     StaticSlotLimit,
+
+    #[error("both images must supply a valid reload contract")]
+    MissingReloadContract,
 
     #[error("cannot compare static initializer recipes: {0}")]
     InitializerEvidence(UpdateError),
@@ -457,7 +458,7 @@ impl ProgramImage {
 pub(super) struct LineageReloadState {
     root: ModuleIdentity,
     facts: ReloadFacts,
-    demands: RetainedDemands,
+    demands: Demands,
     slots: FunctionSlots,
     static_slots: StaticSlots,
     static_evidence: StaticReloadEvidence,
@@ -533,7 +534,7 @@ impl StagedProgram {
         cancel: &CancellationToken,
         prepare: impl FnOnce(&ProgramImage) -> Result<CompactProgram, LinkError>,
     ) -> Result<Self, LinkError> {
-        self.prepare_verified_successor(cancel, |_, _| {
+        self.prepare_verified_successor(cancel, |_| {
             let draft = prepare(&self.image)?;
             VerifiedCompactProgram::new(draft, cancel).map_err(|error| match error {
                 VerifyError::Cancelled => LinkError::Cancelled,
@@ -546,7 +547,7 @@ impl StagedProgram {
     pub(super) fn prepare_verified_successor<E: From<LinkError>>(
         &self,
         cancel: &CancellationToken,
-        build: impl FnOnce(&DemandEnvelope, &[NamedDeclaration]) -> Result<VerifiedCompactProgram, E>,
+        build: impl FnOnce(&Demands) -> Result<VerifiedCompactProgram, E>,
     ) -> Result<Self, E> {
         poll(cancel)?;
         let code = match &self.image.code.compiled {
@@ -559,8 +560,7 @@ impl StagedProgram {
             CompiledCode::Aot(_) => CodePreparation::Aot(None),
             _ => CodePreparation::Jit(&self.reload.jit),
         };
-        let (demands, headers) = self.reload.demands.for_lowering();
-        let verified = build(demands, headers)?;
+        let verified = build(&self.reload.demands)?;
         Self::link_against(
             verified,
             Some(self),
@@ -607,32 +607,27 @@ impl StagedProgram {
                 .ok_or(LinkError::IdentityExhausted)?,
             None => 0,
         };
+        // Check the cell schema before comparing its initializer. Retyping
+        // a cell can also change the recipe and its outgoing dependencies.
+        let (static_slots, statics) = StaticSlots::link(program, previous, cancel)?;
         let facts = ReloadFacts::capture(program, cancel)?;
-        let plan = ReloadPlan::new(previous, &facts, &product, cancel)?;
+        let (demands, static_evidence) =
+            demand::capture(&product, previous.map(|base| &base.reload.demands), cancel)?;
         if let Some(base) = previous {
-            plan.check(&base.reload, &facts, &root, cancel)?;
+            static_evidence.check_reload(&base.reload.static_evidence, cancel)?;
+            facts.check(&base.reload.facts, cancel)?;
         }
         let fixed = FixedSelection::admit(
             native_bindings.as_deref(),
             &product,
             code.supports_iteration(),
-            previous.map(|base| (&base.reload.fixed_bodies, &plan)),
+            previous.map(|base| &base.reload.fixed_bodies),
             cancel,
         )?;
-        let publication =
-            PublicationDemands::project(&program.update_evidence, &plan.candidate, cancel)?;
-        let reload = previous.map(|_| &plan);
-        let slots = SlotPlan::new(program, previous, reload, cancel)?;
-        let entry = program.exports.entry.as_ref().map(|declaration| {
-            slots.by_identity[&ConcreteFunctionIdentity {
-                declaration: declaration.clone(),
-                arguments: Vec::new(),
-                generated: None,
-            }]
-        });
-        let wire_entry = entry
-            .and_then(|slot| slots.stable_to_body[slot.index()])
-            .map(|body| FunctionRef::new(body.index() as usize));
+        let slots = SlotPlan::new(program, previous, cancel)?;
+        let wire_entry = program.entry;
+        let entry =
+            wire_entry.map(|id| slots.wire_to_stable[id.index()].expect("verified entry role"));
         let providers = NativeProviders::link(program, native_bindings.as_deref(), cancel)?;
         let mut named = slots.inherited_named(previous, cancel)?;
         let (
@@ -643,7 +638,7 @@ impl StagedProgram {
             },
         ) = code.bind(product, &providers, &fixed, &named, cancel)?;
         let VerifiedCompactParts {
-            mut program,
+            program,
             iterations,
             groups,
             mut frames,
@@ -658,22 +653,9 @@ impl StagedProgram {
             self_tail_calls,
             ..
         } = parts;
-        let fixed_bodies = fixed.take(&mut program, cancel)?;
-        let static_evidence = StaticReloadEvidence::take(&mut program.update_evidence, cancel)?;
-
-        let (static_slots, statics) = StaticSlots::link(&program, previous, reload, cancel)?;
-        if let Some(base) = previous {
-            static_evidence.check_reload(&base.reload.static_evidence, &plan, cancel)?;
-        }
-        let mut interface_link = InterfaceLink::new(
-            &program.modules,
-            &program.functions,
-            &vtable_abis,
-            previous,
-            reload,
-            &slots,
-            cancel,
-        )?;
+        let fixed_bodies = fixed.finish();
+        let mut interface_link =
+            InterfaceLink::new(&program.modules, &vtable_abis, previous, &slots, cancel)?;
         let mut aggregates = AggregateContracts::default();
         let mut literals = previous
             .map(|base| base.image.literals.clone())
@@ -687,14 +669,12 @@ impl StagedProgram {
             cancel,
         )?;
         if let Some(base) = previous {
-            aggregates.check_reload(&base.image.code.aggregates, &plan, cancel)?;
-            plan.check_array_layouts(&base.image.code.packed_enums, &packed_enums, cancel)?;
+            aggregates.check_reload(&base.image.code.aggregates, cancel)?;
         }
         let mut natives = AdmittedNatives::link(
             &program,
             providers,
             previous.map(|base| &base.reload.native_slots),
-            &plan,
             &NativeTargets::new(
                 &program,
                 &slots,
@@ -708,14 +688,6 @@ impl StagedProgram {
         natives.require_calls(&program, &owners, &decoded, cancel)?;
         let mut interfaces =
             interface_link.resolve(&program.modules, &natives.imports, previous, cancel)?;
-        let demands = publication.check(
-            &program,
-            &vtable_abis,
-            &natives.imports,
-            &facts,
-            plan,
-            cancel,
-        )?;
         let documents = symbols::documents(
             program
                 .source_manifest
@@ -906,7 +878,7 @@ struct BodyLink<'a, 'module> {
     named: &'a mut HashSet<FunctionRef>,
     statics: &'a StaticSlots,
     module: &'a CompactModule,
-    linked: &'a mut LinkModule<'module>,
+    linked: &'a mut LinkModule,
     packed_enums: &'a PackedEnums,
     interfaces: &'a mut InterfaceLink<'module>,
     natives: &'a [NativeAdmission],
@@ -967,6 +939,7 @@ pub(super) struct PreparedFunc {
     aggregate_sites: Box<[AggregateSite]>,
     numeric_sites: Box<[ScalarOperation]>,
     hash_plans: Box<[Option<HashPlan>]>,
+    structural_debug: Box<[(u32, Ty)]>,
     /// Sorted by local, excluding ordinary reference arrays. Reads and
     /// writes carry their compact table index in the prepared record.
     storage_sites: Box<[StorageSite]>,
@@ -994,6 +967,7 @@ impl PreparedFunc {
         let mut aggregate_sites = Vec::new();
         let mut numeric_sites = Vec::new();
         let mut hash_plans = Vec::new();
+        let mut structural_debug = BTreeMap::new();
         let mut storage = StorageSites::default();
         let mut closure_sites = Vec::new();
         let interface_calls = body
@@ -1068,7 +1042,7 @@ impl PreparedFunc {
                     let descriptor = &link.module.statics[index as usize];
                     // Each installed supplier static has its own verified
                     // initializer body. No inherited slot can be left vacant.
-                    let slot = link.statics.slot(&descriptor.contract.declaration);
+                    let slot = link.statics.slot(descriptor);
                     *last = Lanes::replace_bx(*last, slot);
                 }
                 Operands::MakeArray { dst, .. } | Operands::Abc { a: dst, .. }
@@ -1123,7 +1097,15 @@ impl PreparedFunc {
                             | Opcode::HostSetFieldRef
                     ) =>
                 {
-                    *last = CompactOp(host_fields.link(field, &mut link.linked.host)?);
+                    *last = CompactOp(host_fields.link(field, &link.linked.host));
+                }
+                Operands::Abc { b, c, .. }
+                    if instruction.opcode == Opcode::FormatBuiltin
+                        && BuiltinFormat::decode(c) == Some(BuiltinFormat::StructuralDebug) =>
+                {
+                    structural_debug
+                        .entry(b)
+                        .or_insert_with(|| body.refs[b as usize].semantic_type().clone());
                 }
                 Operands::Abc { b, c, .. }
                     if instruction.opcode == Opcode::HashValue
@@ -1232,12 +1214,13 @@ impl PreparedFunc {
                 origins: body.debug.origins.into(),
             },
             entry_pc: projection.start(entry_pc),
-            is_async: body.is_async,
+            is_async: body.role == BodyRole::Resume,
             overflow: link.overflow,
             projection,
             aggregate_sites: aggregate_sites.into_boxed_slice(),
             numeric_sites: numeric_sites.into_boxed_slice(),
             hash_plans: hash_plans.into_boxed_slice(),
+            structural_debug: structural_debug.into_iter().collect(),
             storage_sites,
             closure_sites: closure_sites.into_boxed_slice(),
             interface_calls,
@@ -1255,6 +1238,14 @@ impl PreparedFunc {
     /// Allocation provenance belongs to the executing body, even after reload.
     pub(super) fn epoch(&self) -> u64 {
         self.symbols.version.image.epoch
+    }
+
+    pub(super) fn debug_operand(&self, source: u32) -> &Ty {
+        let index = self
+            .structural_debug
+            .binary_search_by_key(&source, |(slot, _)| *slot)
+            .expect("checked structural Debug input");
+        &self.structural_debug[index].1
     }
 
     pub(super) fn hash_plan(&self, source: u32) -> &HashPlan {
@@ -1293,20 +1284,20 @@ impl PreparedFunc {
     }
 }
 
-struct LinkModule<'a> {
+struct LinkModule {
     constants: Arc<Constants>,
     aggregates: ModuleAggregates,
-    host: ModuleHostFields<'a>,
+    host: ModuleHostFields,
 }
 
-fn link_modules<'a>(
-    product_modules: &'a [CompactModule],
+fn link_modules(
+    product_modules: &[CompactModule],
     layouts: Vec<ModuleLayout>,
     aggregates: &mut AggregateContracts,
     literals: &mut StringLiteralPool,
-    host: &'a HostInstallation,
+    host: &HostInstallation,
     cancel: &CancellationToken,
-) -> Result<Vec<LinkModule<'a>>, LinkError> {
+) -> Result<Vec<LinkModule>, LinkError> {
     let mut modules = Vec::with_capacity(product_modules.len());
     for (module, layout) in product_modules.iter().zip(layouts) {
         poll(cancel)?;

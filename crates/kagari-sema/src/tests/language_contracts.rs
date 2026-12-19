@@ -153,7 +153,15 @@ fn iteration_requires_the_selected_receiver_and_matching_cursor_item() {
         }),
         "{errors:#?}"
     );
-    assert_eq!(errors.len(), 10, "{errors:#?}");
+    assert!(
+        errors.contains(&DiagnosticKind::ReturnTypeMismatch {
+            function_name: "wrong_dependent".into(),
+            expected: "Option<bool>".into(),
+            found: "Option<i32>".into(),
+        }),
+        "{errors:#?}"
+    );
+    assert_eq!(errors.len(), 11, "{errors:#?}");
 }
 
 #[test]

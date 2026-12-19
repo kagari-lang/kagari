@@ -3,12 +3,13 @@
 pub mod incremental;
 
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_bytecode::evidence::Demands;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_compiler::{
-    bytecode::compact_emit::emit_with_level,
+    bytecode::compact_emit::emit_with_roots,
     source::{admission::CheckedCompilation, lower::instances::MirLoweringOptions},
 };
-use kagari_exec::{exec_types::named::NamedDeclaration, updates::DemandEnvelope};
+
 use kagari_mir::program::VerifiedMirProgram;
 use kagari_package::snapshot::ProgramInputs;
 use kagari_sema::db::{ProjectView, persistence::BodySession};
@@ -203,6 +204,7 @@ impl<'a> Driver<'a> {
 /// A verified MIR product tied to the inputs that supplied its declarations.
 /// Optional text and executable outputs always refer to this exact lowering.
 pub struct Lowered<'a> {
+    retained: Option<&'a Demands>,
     compilation: CheckedCompilation<'a>,
     mir: VerifiedMirProgram,
     options: &'a MirLoweringOptions,
@@ -221,7 +223,7 @@ impl<'a> Lowered<'a> {
     pub(super) fn new(
         checked: &'a CheckedModule,
         options: &'a MirLoweringOptions,
-        retained: Option<(&DemandEnvelope, &[NamedDeclaration])>,
+        retained: Option<&'a Demands>,
         driver: Driver<'a>,
     ) -> CompileResult<Self> {
         options
@@ -236,6 +238,7 @@ impl<'a> Lowered<'a> {
         let mir = lower_mir(checked, &compilation, options, retained, driver.observer)?;
         Ok(Self {
             compilation,
+            retained,
             mir,
             options,
             driver,
@@ -251,12 +254,12 @@ impl<'a> Lowered<'a> {
 
     /// Emit and verify bytecode without constructing a file.
     pub fn into_program(self) -> CompileResult<VerifiedCompactProgram> {
-        emit(self.mir, self.options, self.driver)
+        emit(self.mir, self.options, self.driver, self.retained)
     }
 
     /// Attach exact source text only when requested by the caller.
     pub fn into_artifact(self, retain_source: bool) -> CompileResult<CompactArtifact> {
-        let verified = emit(self.mir, self.options, self.driver)?;
+        let verified = emit(self.mir, self.options, self.driver, self.retained)?;
         artifact(
             &self.compilation,
             verified,
@@ -270,11 +273,17 @@ fn emit(
     mir: VerifiedMirProgram,
     options: &MirLoweringOptions,
     driver: Driver<'_>,
+    retained: Option<&Demands>,
 ) -> CompileResult<VerifiedCompactProgram> {
     let cancel = &options.cancel;
     driver.stage(CompileStage::BytecodeEmission, cancel)?;
-    let program = emit_with_level(&mir, options.optimization.level, cancel)
-        .map_err(|error| compact_error("emission", error, cancel))?;
+    let program = emit_with_roots(
+        &mir,
+        options.optimization.level,
+        retained.map_or(&[], |d| d.layouts.as_slice()),
+        cancel,
+    )
+    .map_err(|error| compact_error("emission", error, cancel))?;
     drop(mir);
     VerifiedCompactProgram::new(program, cancel)
         .map_err(|error| compact_error("verification", error, cancel))

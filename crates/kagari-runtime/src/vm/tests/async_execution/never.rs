@@ -8,10 +8,7 @@ use kagari_bytecode::{
         numeric::{NumericBinaryOp, NumericOp},
     },
 };
-use kagari_exec::{
-    exec_types::{ConcreteFunctionIdentity, GeneratedEntry},
-    ids::FunctionRef,
-};
+use kagari_exec::{exec_types::ConcreteFunctionIdentity, ids::FunctionRef};
 use kagari_mir::passes::OptLevel;
 use kagari_types::{
     arithmetic::ArithmeticError,
@@ -69,13 +66,7 @@ fn indirect_never_calls_preserve_the_original_trap(#[case] level: OptLevel) {
 fn never_await_preserves_the_producer_trap_across_parking() {
     let cancel = CancellationToken::default();
     let product = compile(URI, SOURCE, OptLevel::Release, &cancel);
-    let resume = |name| {
-        let (_, identity) = function(&product, name);
-        let index = product.program().functions.iter().position(|body| {
-            matches!(body.identity.generated.as_deref(), Some(GeneratedEntry::AsyncResume { factory }) if **factory == identity)
-        }).unwrap();
-        FunctionRef::new(index)
-    };
+    let resume = |name| super::resume_of(&product, name);
     let site = trap_site(&product, resume("stop_after"));
     assert_guard(&product, resume("await_future"), Opcode::Await);
     assert_guard(&product, resume("await_task"), Opcode::Await);

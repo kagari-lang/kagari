@@ -932,7 +932,9 @@ impl TypeTable {
 }
 
 impl SignatureFacts {
-    /// Returns the recorded associated family binders and bounds, or `None` when no such fact was recorded.
+    /// Returns the declared family requirements under this member's binders.
+    /// An implementation inherits the trait requirements even when omitted.
+    /// Its own written bounds remain on the separate definition.
     pub fn associated_type_parameters(
         &self,
         member: &DefinitionId,

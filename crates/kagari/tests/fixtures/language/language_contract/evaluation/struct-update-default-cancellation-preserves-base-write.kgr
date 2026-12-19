@@ -2,6 +2,12 @@ use std::io::print;
 
 use observe as test;
 
+static val MEMORY: [i32] = test::vector();
+
+pub fn committed() -> i32 {
+    MEMORY[0]
+}
+
 struct Pending {
     val ready: Vec<i32>,
     val spare: Vec<i32>
@@ -20,14 +26,14 @@ fn explicit() -> Vec<i32> {
     Vec::from([1])
 }
 
-fn base(a: Vec<i32>) -> Pending {
+fn base(a: [i32]) -> Pending {
     a[0] = 42;
     print("base");
     Default::default()
 }
 
 fn main() {
-    val a = test::vector();
+    val a = MEMORY;
     val pending = Pending { ready: explicit(), ..base(a) };
     print("unreachable");
     pending.ready[0];

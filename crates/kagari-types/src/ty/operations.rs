@@ -49,6 +49,7 @@ impl Ty {
                 params: params.iter().map(&mut map).collect(),
                 result: Box::new(map(result)),
             }),
+            TyKind::Host(ty) => Self::new(TyKind::Host(ty.map_arguments(map))),
             TyKind::NativeObject(ty) => Self::native_object(ty.map_arguments(map)),
             TyKind::Struct(ty) => Self::structure(ty.map_arguments(map)),
             TyKind::Enum(ty) => Self::enumeration(ty.map_arguments(map)),
@@ -144,7 +145,8 @@ impl Ty {
                 params.iter().for_each(&mut visit);
                 visit(result);
             }
-            TyKind::NativeObject(ty)
+            TyKind::Host(ty)
+            | TyKind::NativeObject(ty)
             | TyKind::Struct(ty)
             | TyKind::Enum(ty)
             | TyKind::Trait(ty) => nominal(ty, &mut visit),

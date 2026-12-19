@@ -19,7 +19,7 @@ impl Builder<'_, '_> {
         };
         let field = HostFieldRef::new(field.clone())
             .ok()
-            .filter(|field| field.owner() == owner)
+            .filter(|field| field.owner() == &owner.declaration)
             .ok_or_else(|| self.error(Some(span), "invalid checked Host field selection"))?;
         Ok(Some(HostField { receiver, field }))
     }

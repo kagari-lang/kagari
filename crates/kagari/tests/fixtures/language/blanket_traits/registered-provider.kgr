@@ -8,6 +8,14 @@ pub trait Reverse<D> {
     fn reverse(self) -> D;
 }
 
+pub trait Read {
+    type Value;
+}
+
+pub trait Project {
+    type Item<C: Read<Value = i32>>;
+}
+
 impl<S, D: Forward<S>> Reverse<D> for S {
     fn reverse(self) -> D {
         D::accept(self)

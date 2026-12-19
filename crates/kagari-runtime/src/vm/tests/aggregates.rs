@@ -4,6 +4,7 @@ use kagari_bytecode::{
     word::{AggregateMember, DecodedInstruction, ResultSlot, decode_at, encode},
 };
 use kagari_exec::abi::representation::SlotType;
+use std::assert_matches;
 
 use crate::{
     code::{LinkError, aggregate::AggregateSite},
@@ -427,9 +428,9 @@ fn tuple_verifier_checks_receiver_field_exact_bank_type_and_staged_order() {
                 field,
             },
         );
-        assert_eq!(
+        assert_matches!(
             VerifiedCompactProgram::new(edited, &cancel).unwrap_err(),
-            VerifyError::InvalidProduct(reason)
+            VerifyError::InvalidProduct { reason: actual, .. } if actual == reason
         );
     }
 
@@ -464,9 +465,12 @@ fn tuple_verifier_checks_receiver_field_exact_bank_type_and_staged_order() {
             b: flag,
         },
     );
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(edited, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("uninitialized or mistyped tuple field")
+        VerifyError::InvalidProduct {
+            reason: "uninitialized or mistyped tuple field",
+            ..
+        }
     );
 }
 
@@ -509,7 +513,6 @@ fn verified_enum_tag_reads_ordinal_and_wrong_variant_payload_traps_before_readin
     // added probe has no authored declaration, so verify this edited artifact
     // with synthetic origins rather than an inapplicable source manifest.
     edited.source_manifest = None;
-    edited.update_evidence.source_manifest = None;
     for body in &mut edited.functions {
         for entry in &mut body.debug.origins {
             entry.origin = Origin::Synthetic;
@@ -518,7 +521,7 @@ fn verified_enum_tag_reads_ordinal_and_wrong_variant_payload_traps_before_readin
     let u32_ty = Ty::builtin(BuiltinType::U32);
     let packet_ty = edited.functions[read.index()].signature.params[0].clone();
     let ordinal = add_body(&mut edited, "ordinal_probe", u32_ty.clone());
-    parameter(&mut edited, ordinal, "packet", &packet_ty);
+    parameter(&mut edited, ordinal, &packet_ty);
     let probe = &mut edited.functions[ordinal];
     probe.scalars.push(SlotType::Value(u32_ty));
     emit(
@@ -600,14 +603,13 @@ fn unguarded_projection(
     // A checked unguarded projection must fail at the payload instruction,
     // even when the expected payload is represented by the receiver itself.
     edited.source_manifest = None;
-    edited.update_evidence.source_manifest = None;
     for body in &mut edited.functions {
         for entry in &mut body.debug.origins {
             entry.origin = Origin::Synthetic;
         }
     }
     let ordinal = add_body(&mut edited, "lookup_ordinal", Ty::builtin(BuiltinType::U32));
-    parameter(&mut edited, ordinal, "item", &ty);
+    parameter(&mut edited, ordinal, &ty);
     let probe = &mut edited.functions[ordinal];
     probe
         .scalars

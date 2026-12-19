@@ -244,6 +244,9 @@ same arity. Trait input bounds apply even when omitted from the impl; an impl
 may restate them but cannot add requirements. Inline input bounds and trailing
 `where` predicates are supported. Each definition is checked under those input
 assumptions, including its declared output bounds, even when unused.
+These assumptions also apply inside a type alias and to an outer parameter
+constrained by a member's `where` clause. A projection or type application
+on the left side of a predicate must satisfy its own input requirements.
 
 `T::Item<U>`, `Self::Item<U>` and `<T as Family>::Item<U>` retain both the applied
 trait inputs and member inputs in checked signatures. Inherited families use
@@ -542,6 +545,20 @@ projection can use `F::Element` or `<F as Family>::Element`. An explicit
 equality inside a qualifier must already appear in the receiver's bounds
 at declaration resolution. Constraints on `F::Element` remain available
 on the equal projection in the scope that proves the equality.
+
+The same equalities apply across dependent bounds in a declaration, including
+inherited requirements. For example, `C: Iterable<Iter = ArrayCursor<i32>>`
+and `D: Iterable<Item = C::Item>` imply `D::Item = i32` in either order.
+This applies to an explicit callback parameter as well as a loop binding.
+The receiver, declaring trait, positional arguments, associated declaration
+and any family arguments must match. An equality for one application cannot
+authorize a different application with a same-named output. Conflicting
+requirements cannot justify a projection by choosing one inheritance path.
+The same checks apply to explicit receivers of qualified methods and
+constants. A method implementation is checked under the substituted
+declaration's predicates. It cannot establish agreement by adding a
+stronger predicate of its own. When two method inputs become the same
+type at a call, that type must meet both sets of obligations.
 
 Implementation checking substitutes the concrete receiver for the declaring
 trait's `Self` in output bounds. For `Reader { type Item: Describe<Self>; }`, an

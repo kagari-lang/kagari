@@ -1,22 +1,18 @@
 use crate::code::tests::projection::link_projected;
+use std::assert_matches;
 mod native;
 mod native_impl;
 
 use std::sync::Arc;
 
 use crate::heap::InterfaceReceiver;
-use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::{
-    program::{CompactTarget, CompactVTable},
+    program::{CompactTarget, CompactVTable, Origin},
     verify::{VerifiedCompactProgram, VerifyError},
     word::{decode_at, encode},
 };
-use kagari_exec::{
-    call_contracts::construction::evidence::ConstructionSelection,
-    exec_types::{InterfaceTableApplication, PublicItem},
-    updates::CallRequirement,
-};
-use kagari_types::{scalar::BuiltinType, ty::TyKind};
+use kagari_exec::updates::limits::UpdateError;
+use kagari_types::{scalar::BuiltinType, ty::TyKind, visibility::Visibility};
 
 use super::{
     Argument, CancellationToken, CompactProgram, Fault, LinkError, Opcode, Operands, RuntimeLimits,
@@ -43,61 +39,27 @@ fn closed_bounds_and_proof_only_static_calls_use_distinct_routes() {
     let product = compile_as(PROOFS_URI, PROOFS);
     let program = product.program();
     let module = &program.modules[program.root.index()];
-    let proof = |name| {
-        module.contract.public_items.iter().find_map(|item| match item {
-            PublicItem::InterfaceTable(table)
-                if matches!(table.trait_type.kind(), TyKind::Trait(view) if view.declaration.name() == Some(name)) => Some(table),
-            _ => None,
-        }).unwrap()
-    };
-    let read = proof("Read");
-    let factory = proof("Factory");
-    let count = proof("Count");
-    let permission = proof("Permission");
-    let authorized = proof("Authorized");
     let (_, application) = function(&product, "read");
-    assert_eq!(application.declaration.parent(), read.key.authored());
     assert_eq!(application.arguments.len(), 1);
-    assert_eq!(read.bounds.len(), 1);
-    assert_eq!(count.bounds.len(), 1);
-    assert!(
-        module
-            .vtables
-            .iter()
-            .any(|table| table.application.key == count.key)
-    );
-    assert!(module.vtables.iter().all(|table| {
-        ![&read.key, &factory.key, &permission.key, &authorized.key]
-            .contains(&&table.application.key)
-    }));
-
-    // Even with the real authored script target, a receiver-less proof cannot
-    // masquerade as an executable table.
+    let [CompactVTable::Definition(count)] = &module.vtables[..] else {
+        panic!("only the erased Count needs a row")
+    };
+    assert_eq!(count.view.declaration.name(), Some("Count"));
+    // A static call with no receiver cannot fill that dynamic slot.
     let (fixed, _) = function(&product, "fixed");
     let mut forged = program.clone();
-    forged.modules[program.root.index()]
-        .vtables
-        .push(CompactVTable {
-            application: InterfaceTableApplication {
-                key: factory.key.clone(),
-                arguments: Vec::new(),
-            },
-            targets: vec![CompactTarget::Function(fixed)],
-        });
-    assert_eq!(
+    let CompactVTable::Definition(table) = &mut forged.modules[program.root.index()].vtables[0]
+    else {
+        unreachable!()
+    };
+    table.targets[0] = CompactTarget::Function(fixed);
+    assert_matches!(
         VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("compact interface construction witness")
+        VerifyError::InvalidProduct {
+            reason: "interface implementation signature",
+            ..
+        }
     );
-
-    let mut no_proof = program.clone();
-    no_proof.modules[program.root.index()].contract.public_items.retain(|item| {
-        !matches!(item, PublicItem::InterfaceTable(table) if table.key == authorized.key)
-    });
-    assert_eq!(
-        VerifiedCompactProgram::new(no_proof, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("compact interface construction witness")
-    );
-
     let (_, run) = function(&product, "run");
     let staged = StagedProgram::link(product, &cancel).unwrap();
     let run = staged.bind_named(&run).unwrap();
@@ -117,17 +79,16 @@ fn inherited_defaults_keep_current_impl_selection_and_the_authored_source() {
     let cancel = CancellationToken::default();
     let product = compile_as(DEFAULTS_URI, DEFAULTS);
     let program = product.program();
-    let (_, placement) = function(&product, "adjust");
-    let source = program
-        .update_evidence
-        .sources
-        .iter()
-        .find(|source| source.bodies.contains(&placement))
-        .unwrap();
-    assert_ne!(source.declaration.module(), placement.module());
-    assert_eq!(source.declaration.parent().unwrap().name(), Some("Read"));
-    assert_eq!(source.declaration.name(), Some("adjust"));
-
+    let (adjust, placement) = function(&product, "adjust");
+    assert!(placement.module().path_eq(&["consumer"]));
+    let body = &program.functions[adjust.index()];
+    assert!(
+        body.debug
+            .origins
+            .iter()
+            .any(|item| matches!(&item.origin, Origin::Source{span,..}
+        if DEFAULTS[span.start as usize..span.end as usize].contains("twice")))
+    );
     let [make, direct, bind, invoke] =
         ["make", "direct", "bind", "invoke"].map(|name| function(&product, name).1);
     let staged = StagedProgram::link(product, &cancel).unwrap();
@@ -164,10 +125,8 @@ fn inherited_defaults_keep_current_impl_selection_and_the_authored_source() {
             &cancel,
         ))
     });
-    assert!(
-        matches!(override_default, Err(LinkError::IncompatiblePublicContract(owner))
-        if owner.path_eq(&["consumer"]))
-    );
+    // Replacing an inherited body at the same placement preserves the slot.
+    override_default.unwrap();
 
     let current = shared
         .prepare(&cancel, |_| {
@@ -190,53 +149,11 @@ fn inherited_defaults_keep_current_impl_selection_and_the_authored_source() {
 }
 
 #[test]
-fn inherited_body_proof_rejects_wrong_source_and_placement_scope_calls() {
+fn inherited_body_uses_the_executable_callers_scope() {
     let cancel = CancellationToken::default();
     let verified = compile_as(DEFAULTS_URI, DEFAULTS);
-    let (adjust, placement) = function(&verified, "adjust");
-    let program = verified.program();
-    let mut wrong_default = program.clone();
-    let owner = verified.owner_module(adjust).unwrap().index();
-    let tables = &mut wrong_default.modules[owner].contract.public_items;
-    let origin = tables
-        .iter_mut()
-        .filter_map(|item| match item {
-            PublicItem::InterfaceTable(table) => Some(&mut table.method_origins),
-            _ => None,
-        })
-        .flatten()
-        .find(|origin| origin.placement == placement.declaration)
-        .unwrap();
-    origin.authored = origin
-        .authored
-        .parent()
-        .unwrap()
-        .child(DefinitionKind::Method, "raw", 0)
-        .unwrap();
-    assert_eq!(
-        VerifiedCompactProgram::new(wrong_default, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("interface implementation ABI")
-    );
-
-    let mut wrong_origin = program.clone();
-    let sources = &mut wrong_origin.update_evidence.sources;
-    let source = sources
-        .iter_mut()
-        .find(|source| source.bodies.contains(&placement))
-        .unwrap();
-    source.bodies.retain(|body| body != &placement);
-    sources
-        .iter_mut()
-        .find(|source| source.declaration.name() == Some("read"))
-        .unwrap()
-        .bodies
-        .push(placement);
-    assert_eq!(
-        VerifiedCompactProgram::new(wrong_origin, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("compact source owns a different body")
-    );
-
-    let mut wrong_helper = program.clone();
+    let (adjust, _) = function(&verified, "adjust");
+    let mut alternate_body = verified.program().clone();
     let (alternate, _) = function(&verified, "alternate");
     let op = verified
         .instructions(adjust)
@@ -253,7 +170,7 @@ fn inherited_body_proof_rejects_wrong_source_and_placement_scope_calls() {
     else {
         unreachable!()
     };
-    let body = &mut wrong_helper.functions[adjust.index()];
+    let body = &mut alternate_body.functions[adjust.index()];
     body.words[op.start_pc..op.next_pc].copy_from_slice(
         encode(
             Opcode::CallDirect,
@@ -267,14 +184,23 @@ fn inherited_body_proof_rejects_wrong_source_and_placement_scope_calls() {
         .unwrap()
         .as_words(),
     );
-    assert_eq!(
-        VerifiedCompactProgram::new(wrong_helper, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("direct call target visibility")
+    VerifiedCompactProgram::new(alternate_body, &cancel).unwrap();
+    let mut denied = verified.program().clone();
+    let Operands::CallDirect { target, .. } = op.operands else {
+        unreachable!()
+    };
+    denied.functions[target as usize].access = Visibility::Private;
+    assert_matches!(
+        VerifiedCompactProgram::new(denied, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct {
+            reason: "direct call target visibility",
+            ..
+        }
     );
 }
 
 #[test]
-fn bounded_generic_boxes_require_the_original_proof_and_exact_specialization() {
+fn bounded_generic_boxes_require_the_exact_specialization() {
     let cancel = CancellationToken::default();
     let product = compile_as(GENERIC_URI, GENERIC);
     let program = product.program();
@@ -283,61 +209,34 @@ fn bounded_generic_boxes_require_the_original_proof_and_exact_specialization() {
     let specializations = tables
         .iter()
         .enumerate()
+        .filter_map(|(index,t)|Some((index,t.definition()?)))
         .filter(|(_, table)| {
-            !table.application.arguments.is_empty()
-                && matches!(table.targets.as_slice(), [CompactTarget::Function(target)]
-                if product.function(*target).unwrap().identity.declaration.name() == Some("read"))
+            matches!(table.targets.as_slice(), [CompactTarget::Function(target)]
+                if product.function(*target).unwrap().identity.declaration.name() == Some("read") && matches!(table.receiver.kind(),TyKind::Struct(n) if !n.arguments.is_empty()))
         })
         .collect::<Vec<_>>();
-    let [(first_index, first), (second_index, second)] = specializations.as_slice() else {
+    let [(first_index, first), (_, second)] = specializations.as_slice() else {
         panic!("expected two applied tables of the generic Read implementation");
     };
-    assert_eq!(first.application.key, second.application.key);
-    assert_ne!(first.application.arguments, second.application.arguments);
+    assert_eq!(first.view.declaration, second.view.declaration);
+    assert_ne!(first.receiver, second.receiver);
     let mut wrong_target = program.clone();
-    wrong_target.modules[owner].vtables[*first_index]
-        .targets
-        .clone_from(&tables[*second_index].targets);
-    assert_eq!(
+    let CompactVTable::Definition(row) = &mut wrong_target.modules[owner].vtables[*first_index]
+    else {
+        unreachable!()
+    };
+    row.targets.clone_from(&second.targets);
+    assert_matches!(
         VerifiedCompactProgram::new(wrong_target, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("compact interface target identity or role")
+        VerifyError::InvalidProduct {
+            reason: "interface implementation signature",
+            ..
+        }
     );
 
-    let mut no_bound_proof = program.clone();
-    let evidence = &mut no_bound_proof.update_evidence;
-    let mut changed = false;
-    for call in evidence
-        .bodies
-        .iter_mut()
-        .flat_map(|body| &mut body.requirement.calls)
-        .chain(
-            evidence
-                .sources
-                .iter_mut()
-                .flat_map(|source| &mut source.calls),
-        )
-        .chain(&mut evidence.selections)
-    {
-        if let CallRequirement::Construction(witness) = call
-            && let ConstructionSelection::Declared {
-                implementation,
-                constructions,
-                ..
-            } = &mut witness.selection
-            && implementation == &first.application
-        {
-            changed |= !constructions.is_empty();
-            constructions.clear();
-        }
-    }
-    assert!(
-        changed,
-        "the original box must carry a proved Marker construction"
-    );
-    assert_eq!(
-        VerifiedCompactProgram::new(no_bound_proof, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("compact interface construction witness")
-    );
+    let mut stripped = program.clone();
+    stripped.reload = None;
+    VerifiedCompactProgram::new(stripped, &cancel).unwrap();
 
     let (wire, route) = function(&product, "routed");
     let code = product.instructions(wire).unwrap();
@@ -477,7 +376,7 @@ fn reverse_wire_tables(mut product: CompactProgram) -> CompactProgram {
 fn old_box_and_retained_call_sites_select_current_methods_after_table_renumbering() {
     let cancel = CancellationToken::default();
     let product = compile_as(URI, SOURCE);
-    let original_wire_zero = product.program().modules[0].vtables[0].application.clone();
+    let original_wire_zero = product.program().modules[0].vtables[0].clone();
     let entries = [
         "make",
         "counter",
@@ -519,7 +418,7 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
         panic!("replaced second method was accepted");
     };
     assert!(
-        matches!(&error, LinkError::IncompatibleDeclaration(id) if id.name() == Some("snapshot")),
+        matches!(&error, LinkError::RetainedDemand(UpdateError::MissingTarget(id)) if id.declaration.name() == Some("snapshot")),
         "{error:?}"
     );
 
@@ -533,7 +432,7 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
                 &cancel,
             );
             let draft = reverse_wire_tables(draft);
-            assert_ne!(draft.modules[0].vtables[0].application, original_wire_zero);
+            assert_ne!(draft.modules[0].vtables[0], original_wire_zero);
             Ok(draft)
         })
         .unwrap();
@@ -728,26 +627,53 @@ fn upcast_admission_requires_the_exact_parent_application() {
             .unwrap()
             .as_words(),
     );
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(wrong_source, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("compact interface upcast ancestry"),
+        VerifyError::InvalidProduct {
+            reason: "compact interface upcast ancestry",
+            ..
+        },
     );
 
     let mut missing_parent = verified.program().clone();
     let owner = missing_parent.root.index();
     let tables = &mut missing_parent.modules[owner].vtables;
-    tables.retain(|table| {
-        // Remove only the i32 target. The sibling bool application has the same declaration.
-        let Some(CompactTarget::Function(target)) = table.targets.first() else {
-            return true;
-        };
-        !matches!(
-            verified.function(*target).unwrap().signature.params[1].kind(),
-            TyKind::Builtin(BuiltinType::I32)
-        )
-    });
-    assert_eq!(
+    let wrong = tables
+        .iter()
+        .enumerate()
+        .find_map(|(i, table)| {
+            let table = table.definition()?;
+            let Some(CompactTarget::Function(target)) = table.targets.first() else {
+                return None;
+            };
+            matches!(
+                verified
+                    .function(*target)
+                    .unwrap()
+                    .signature
+                    .params
+                    .get(1)?
+                    .kind(),
+                TyKind::Builtin(BuiltinType::Bool)
+            )
+            .then_some(i as u32)
+        })
+        .unwrap();
+    let parent = tables
+        .iter_mut()
+        .find_map(|t| {
+            let CompactVTable::Definition(t) = t else {
+                return None;
+            };
+            t.parents.first_mut()
+        })
+        .unwrap();
+    parent.index = wrong;
+    assert_matches!(
         VerifiedCompactProgram::new(missing_parent, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("compact interface parent lacks an exact local table"),
+        VerifyError::InvalidProduct {
+            reason: "interface parent row mismatch",
+            ..
+        },
     );
 }

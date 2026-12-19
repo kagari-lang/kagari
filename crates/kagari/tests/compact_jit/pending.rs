@@ -5,7 +5,6 @@ use super::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    evidence::project_evidence,
     verify::VerifiedCompactProgram,
     wire,
     word::{Opcode, Operands, encode},
@@ -240,7 +239,6 @@ fn pending_root_and_scalar_arguments_survive_a_collecting_effect() {
         }
     }
     body.debug.origins.sort_unstable_by_key(|o| o.pc);
-    project_evidence(&mut draft, &cancel).unwrap();
     let product = VerifiedCompactProgram::new(draft, &cancel).unwrap();
     let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();

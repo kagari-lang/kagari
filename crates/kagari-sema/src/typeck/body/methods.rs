@@ -5,16 +5,16 @@
 use crate::{
     aggregates::implementations::ImplementationSearchError,
     typeck::{
-        BodyTypeEnv, applications, associated_consts,
+        BodyTypeEnv, GenericBounds, applications,
+        associated_consts::{self, SelectionError},
         body::{BodyChecker, calls::SelectedParameter},
-        completion, generic_match, members,
+        members,
         queries::SemaQueries,
         table::{
             CallTarget, ResolvedAssociatedConst, ResolvedInterfaceCoercion,
             ResolvedInterfaceImplementation,
         },
         trait_solver::BODY_SEARCH_LIMITS,
-        ty::{self, TypeContext, resolve_type_in},
     },
     typed_imports::types::aliases::resolved_alias,
     types::{TyExt, TypeSubstitution},
@@ -23,7 +23,6 @@ use kagari_base::identity::DefinitionKind;
 use kagari_hir::hir::{
     expr::{ExprKind, ExprList},
     ids::ExprId,
-    ty::TypeKind,
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
@@ -57,8 +56,8 @@ impl<'a> BodyChecker<'a> {
         if let Some(target) = expected
             && matches!(target.kind(), TyKind::Function { .. })
             && !matches!((source).kind(), TyKind::Function { .. })
-            && let Some((interface, signature)) = self.callable_contract(&source, env)
-            && !signature.conflicts_with(target)
+            && let Some((interface, signature)) = self.callable_contract(&source)
+            && !self.conflicts(&signature, target)
         {
             self.constrain_types(target, &signature);
             self.type_table
@@ -74,7 +73,8 @@ impl<'a> BodyChecker<'a> {
         if source == *target {
             return source;
         }
-        let parameters: Vec<_> = env
+        let parameters: Vec<_> = self
+            .context
             .generics
             .iter()
             .filter_map(|param| self.declarations.generic_type(*param))
@@ -95,7 +95,7 @@ impl<'a> BodyChecker<'a> {
             }
             let proof =
                 self.aggregates
-                    .assumed_interfaces(&source, &env.generic_bounds, self.cancel);
+                    .assumed_interfaces(&source, self.scope.assumptions(), self.cancel);
             match proof {
                 Ok(available) => {
                     for mut bound in available {
@@ -156,8 +156,7 @@ impl<'a> BodyChecker<'a> {
                         if parent.declaration != interface.declaration {
                             return false;
                         }
-                        let applied =
-                            self.normalize_applied_type(&Ty::interface(parent), env, expr_id);
+                        let applied = self.semantic_type(&Ty::interface(parent));
                         matches!(applied.kind(), TyKind::Trait(view) if view.satisfies(interface))
                     })
                 })
@@ -175,7 +174,7 @@ impl<'a> BodyChecker<'a> {
         match self.trait_solver.concrete_implementation(
             interface,
             &source,
-            &env.generic_bounds,
+            &self.scope,
             BODY_SEARCH_LIMITS,
         ) {
             Ok(Some((implementation, arguments))) => {
@@ -199,7 +198,7 @@ impl<'a> BodyChecker<'a> {
                 ) && self.aggregates.intrinsic_implementation(
                     interface,
                     &source,
-                    &env.generic_bounds,
+                    self.scope.assumptions(),
                     self.cancel,
                 ) =>
             {
@@ -239,6 +238,9 @@ impl<'a> BodyChecker<'a> {
             return None;
         };
         let receiver_ty = self.infer_expr_type(receiver, env);
+        if self.mode.is_solving() {
+            self.inference.pending_receiver(&receiver_ty);
+        }
         if matches!(
             (receiver_ty).kind(),
             TyKind::Unknown | TyKind::Error | TyKind::Infer(_)
@@ -252,13 +254,15 @@ impl<'a> BodyChecker<'a> {
             .filter(|method| method.function.name == name)
             .filter_map(|method| {
                 let function = method.function.clone();
-                let substitution = members::inherent_method_substitution(
-                    self.aggregates,
-                    method,
-                    &receiver_ty,
-                    self.lowered.source.module_identity(),
-                    self.cancel,
-                )?;
+                let substitution = self
+                    .checked_query(
+                        self.member_query(&receiver_ty)
+                            .inherent_method_substitution(
+                                method,
+                                self.lowered.source.module_identity(),
+                            ),
+                    )
+                    .ok()??;
                 let target = if method.id.unit.matches(self.lowered, &self.names.catalog) {
                     CallTarget::Function(method.id.function().expect("function target"))
                 } else {
@@ -296,24 +300,20 @@ impl<'a> BodyChecker<'a> {
         );
         self.seed_explicit_arguments(callee, &explicit_parameters, &mut substitution);
         if let Some(expected) = expected
-            && generic_match::infer(
-                &function.return_type,
-                expected,
-                &function.generic_params,
-                &mut substitution,
-                self.cancel,
-                Some(generic_match::Context {
-                    aggregates: self.aggregates,
-                    assumptions: &env.generic_bounds,
-                }),
-            )
-            .is_err()
+            && self
+                .infer_substitution(
+                    &function.return_type,
+                    expected,
+                    &function.generic_params,
+                    &mut substitution,
+                )
+                .is_err()
         {
             return Some(Ty::unknown());
         }
         self.type_table
             .insert_call(call_expr, target, Some(receiver));
-        let arg_tys = self.infer_bounded_args(
+        let (arg_tys, terminates) = self.infer_bounded_args(
             args.iter(),
             function
                 .params
@@ -328,7 +328,7 @@ impl<'a> BodyChecker<'a> {
         if self.interrupted() {
             return Some(Ty::unknown());
         }
-        let suppress_missing = arg_tys.iter().any(|(_, ty)| ty.is_unresolved());
+        let suppress_missing = terminates || arg_tys.iter().any(|(_, ty)| ty.is_unresolved());
         let Some(type_arguments) = self.finish_inferred_arguments(
             &mut substitution,
             &function.generic_params,
@@ -340,24 +340,12 @@ impl<'a> BodyChecker<'a> {
         };
         self.type_table
             .insert_type_arguments(call_expr, type_arguments);
-        self.check_generic_call_bounds(
-            &function.generic_params,
-            &function.bounds,
-            &substitution,
-            env,
-            callee,
-        );
+        self.check_generic_call_bounds(&function.bounds, &substitution, callee);
         let mut all_args = Vec::with_capacity(arg_tys.len() + 1);
         all_args.push((receiver, receiver_ty));
         all_args.extend(arg_tys);
-        let signature = self.check_function_arguments(
-            &function,
-            &substitution,
-            call_expr,
-            callee,
-            &all_args,
-            env,
-        );
+        let signature =
+            self.check_function_arguments(&function, &substitution, call_expr, callee, &all_args);
         Some(self.record_applied_signature(call_expr, signature))
     }
 
@@ -365,69 +353,16 @@ impl<'a> BodyChecker<'a> {
         let ExprKind::Name { path } = &self.lowered.module.expr(expr).kind else {
             return None;
         };
-        let context = TypeContext {
-            declarations: self.declarations,
-            generics: &env.generics,
-            self_type: None,
-            implementation: None,
-        };
         let explicit_type = path.explicit_type();
-        let qualified = match explicit_type.map(|id| self.lowered.module.type_ref(id).kind) {
-            Some(TypeKind::Projection {
-                receiver,
-                trait_ref,
-                member,
-                arguments,
-            }) if arguments.is_empty() => Some((receiver, trait_ref, member)),
-
-            _ => None,
-        };
-        let (receiver, member, requested) = if let Some((receiver, trait_ref, member)) = qualified {
-            let receiver = if matches!(&self.lowered.module.type_ref(receiver).kind, TypeKind::Named(path) if path.single_name() == Some("Self"))
-            {
-                env.self_type.clone().unwrap_or(Ty::error())
-            } else {
-                resolve_type_in(
-                    &self.lowered.module,
-                    receiver,
-                    context,
-                    self.type_table,
-                    self.cancel,
-                )
-            };
-            let interface = resolve_type_in(
-                &self.lowered.module,
-                trait_ref,
-                context,
-                self.type_table,
-                self.cancel,
-            );
-            (receiver, member.to_owned(), Some(interface))
-        } else {
-            let (owner, member) = path.names(&self.lowered.module.nodes).owner_and_member()?;
-            let receiver = if let Some(ty) = explicit_type {
-                resolve_type_in(
-                    &self.lowered.module,
-                    ty,
-                    context,
-                    self.type_table,
-                    self.cancel,
-                )
-            } else if owner.single_name() == Some("Self") {
-                env.self_type.clone().unwrap_or(Ty::error())
-            } else {
-                ty::resolve_path_reference(&self.lowered.module, owner, context, true).ty
-            };
-            (receiver, member.to_owned(), None)
-        };
-        if receiver.is_unresolved() {
-            return None;
-        }
+        let site = self.static_member(expr, env)?;
+        let receiver = site.receiver_type;
+        let member = site.name;
+        let requested = site.interface;
         if requested.is_none() && self.names.expr_resolution(expr).is_none() {
             let query = members::MemberQuery {
                 aggregates: self.aggregates,
                 receiver: &receiver,
-                assumptions: &env.generic_bounds,
+                assumptions: self.scope.assumptions(),
                 cancel: self.cancel,
             };
             match associated_consts::select_inherent(
@@ -474,18 +409,20 @@ impl<'a> BodyChecker<'a> {
                         );
                         return Some(Ty::error());
                     }
-                    applications::validate(
-                        applications::ApplicationContext {
-                            declarations: Some(self.declarations),
-                            catalog: query.aggregates,
-                            receiver: None,
-                        },
-                        &receiver,
-                        &env.generic_bounds,
-                        span,
-                        self.diagnostics,
-                        self.cancel,
-                    );
+                    if explicit_type.is_none() {
+                        applications::validate_in_scope(
+                            applications::ApplicationContext {
+                                declarations: Some(self.declarations),
+                                catalog: self.aggregates,
+                                receiver: None,
+                            },
+                            &receiver,
+                            &self.scope,
+                            span,
+                            self.diagnostics,
+                            self.cancel,
+                        );
+                    }
                     let ty = item.ty.clone();
                     self.type_table.insert_associated_const(
                         expr,
@@ -497,7 +434,11 @@ impl<'a> BodyChecker<'a> {
                     );
                     return Some(ty);
                 }
-                Err(reason) => {
+                Err(SelectionError::Search(error)) => {
+                    self.query_error.set(Some(error));
+                    return Some(Ty::error());
+                }
+                Err(SelectionError::Invalid(reason)) => {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::InvalidAssociatedConst {
                             name: member,
@@ -511,8 +452,13 @@ impl<'a> BodyChecker<'a> {
             }
         }
         let mut candidates = Vec::new();
-        for interface in self.trait_bounds_for(&receiver, env) {
-            if requested.as_ref().is_some_and(|requested| !matches!((requested).kind(), TyKind::Trait(required) if interface.satisfies(required))) { continue; }
+        for interface in self.trait_bounds_for(&receiver) {
+            if requested
+                .as_ref()
+                .is_some_and(|required| !interface.satisfies(required))
+            {
+                continue;
+            }
             let Some(id) = self
                 .declarations
                 .member(&interface.declaration, DefinitionKind::Const, &member, 0)
@@ -552,8 +498,23 @@ impl<'a> BodyChecker<'a> {
         None
     }
 
-    pub(super) fn trait_bounds_for(&self, ty: &Ty, env: &BodyTypeEnv) -> Vec<NominalTy> {
-        members::interfaces(self.aggregates, ty, &env.generic_bounds, self.cancel)
+    pub(super) fn member_query<'b>(&'b self, receiver: &'b Ty) -> members::MemberQuery<'b> {
+        members::MemberQuery {
+            aggregates: self.aggregates,
+            receiver,
+            assumptions: self.scope.assumptions(),
+            cancel: self.cancel,
+        }
+    }
+
+    pub(super) fn trait_bounds_for(&self, ty: &Ty) -> Vec<NominalTy> {
+        self.checked_query(members::interfaces(
+            self.aggregates,
+            ty,
+            self.scope.assumptions(),
+            self.cancel,
+        ))
+        .unwrap_or_default()
     }
 
     pub(super) fn infer_trait_method_call_type(
@@ -580,15 +541,13 @@ impl<'a> BodyChecker<'a> {
         let (mut trait_types, scope) = if let Some(requested) = &site.interface {
             (vec![requested.clone()], None)
         } else {
-            let scope = members::MemberQuery {
-                aggregates: self.aggregates,
-                receiver: &site.receiver_type,
-                assumptions: &env.generic_bounds,
-                cancel: self.cancel,
-            }
-            .method_trait_scope(&self.names.imports);
-            let available =
-                self.implicit_method_interfaces(&site, args, expected, env, callee, &scope);
+            let scope = self
+                .checked_query(
+                    self.member_query(&site.receiver_type)
+                        .method_trait_scope(&self.names.imports),
+                )
+                .ok()?;
+            let available = self.implicit_method_interfaces(&site, args, expected, callee, &scope);
             (available, Some(scope))
         };
         let receiver_ty = site.receiver_type;
@@ -614,7 +573,7 @@ impl<'a> BodyChecker<'a> {
                     arguments: vec![input],
                     associated_types: Default::default(),
                 };
-                if let Some((applied, _)) = self.select_operator(&receiver_ty, requested, env) {
+                if let Some((applied, _)) = self.select_operator(&receiver_ty, requested) {
                     trait_types.retain(|available| available.declaration != applied.declaration);
                     trait_types.push(applied);
                 }
@@ -627,7 +586,7 @@ impl<'a> BodyChecker<'a> {
             let protocol = Protocol::Index;
             let mut requested = self.aggregates.language_trait(protocol)?;
             requested.arguments.push(index_ty);
-            if let Some((interface, _)) = self.select_operator(&receiver_ty, requested, env) {
+            if let Some((interface, _)) = self.select_operator(&receiver_ty, requested) {
                 trait_types.retain(|candidate| candidate.declaration != interface.declaration);
                 trait_types.push(interface);
             }
@@ -669,7 +628,7 @@ impl<'a> BodyChecker<'a> {
                     interface
                         .arguments
                         .first()
-                        .is_some_and(|input| !input.conflicts_with(&argument))
+                        .is_some_and(|input| !self.conflicts(input, &argument))
                 })
                 .cloned()
                 .collect();
@@ -694,7 +653,7 @@ impl<'a> BodyChecker<'a> {
         let mut interface = candidates[0].1.clone();
         let proven = if site.interface.is_some() {
             if let Some(applied) =
-                self.select_static_trait_interface(callee, &receiver_ty, &interface, env, name)
+                self.select_static_trait_interface(callee, &receiver_ty, &interface, name)
             {
                 interface = applied;
                 true
@@ -719,26 +678,26 @@ impl<'a> BodyChecker<'a> {
         let self_ty = receiver_ty;
         substitution.insert_receiver(self_owner.clone(), self_ty.clone());
         let method_generics = &method.generic_params[trait_contract.generic_params.len()..];
+        // Apply the selected trait to the declaration while method binders
+        // are still abstract. An explicit recursive call can permute the
+        // caller's own binders. Never substitute its replacements again.
+        let outer = substitution.clone();
+        let pattern = |ty: &Ty| {
+            ty.substitute(&outer)
+                .with_associated_types(interface, &self_ty)
+        };
+        let return_pattern = pattern(&method.return_type);
         self.seed_callable_context(callee, method_generics, &method.bounds, &mut substitution);
         self.seed_explicit_arguments(callee, method_generics, &mut substitution);
-        let return_pattern = method
-            .return_type
-            .with_self(self_owner, &self_ty)
-            .substitute(&substitution)
-            .with_associated_types(interface, &self_ty);
         if let Some(expected) = expected
-            && generic_match::infer(
-                &return_pattern,
-                expected,
-                method_generics,
-                &mut substitution,
-                self.cancel,
-                Some(generic_match::Context {
-                    aggregates: self.aggregates,
-                    assumptions: &env.generic_bounds,
-                }),
-            )
-            .is_err()
+            && self
+                .infer_substitution(
+                    &return_pattern,
+                    expected,
+                    method_generics,
+                    &mut substitution,
+                )
+                .is_err()
         {
             return Some(Ty::unknown());
         }
@@ -763,19 +722,9 @@ impl<'a> BodyChecker<'a> {
             .filter(|(_, param)| param.name != "self");
         let param_types = params
             .clone()
-            .map(|(_, param)| {
-                self.normalize_applied_type(
-                    &param
-                        .ty
-                        .with_self(self_owner, &self_ty)
-                        .substitute(&substitution)
-                        .with_associated_types(interface, &self_ty),
-                    env,
-                    callee,
-                )
-            })
+            .map(|(_, param)| self.semantic_type(&pattern(&param.ty)))
             .collect::<Vec<_>>();
-        let arg_tys = self.infer_bounded_args(
+        let (arg_tys, terminates) = self.infer_bounded_args(
             args.iter(),
             param_types.iter().cloned(),
             method_generics,
@@ -786,19 +735,7 @@ impl<'a> BodyChecker<'a> {
         if self.interrupted() {
             return Some(Ty::unknown());
         }
-        let mut suppress_missing = arg_tys.iter().any(|(_, ty)| ty.is_unresolved());
-        for (argument, _) in &arg_tys {
-            let Ok(completes) = completion::expr_can_complete(
-                &self.lowered.module,
-                self.names,
-                self.type_table,
-                *argument,
-                self.cancel,
-            ) else {
-                return Some(Ty::unknown());
-            };
-            suppress_missing |= !completes;
-        }
+        let suppress_missing = terminates || arg_tys.iter().any(|(_, ty)| ty.is_unresolved());
         let Some(type_arguments) = self.finish_inferred_arguments(
             &mut substitution,
             method_generics,
@@ -812,42 +749,33 @@ impl<'a> BodyChecker<'a> {
             self.type_table
                 .insert_type_arguments(call_expr, type_arguments);
         }
-        let method_bounds = method
-            .bounds
-            .iter()
-            .map(|(ty, constraints)| {
-                (
-                    ty.with_self(self_owner, &self_ty)
-                        .substitute(&substitution)
-                        .with_associated_types(interface, &self_ty),
-                    constraints
-                        .iter()
-                        .map(|bound| {
-                            let TyKind::Trait(bound) = self
-                                .normalize_header(
-                                    &Ty::interface(bound.clone())
-                                        .with_self(self_owner, &self_ty)
-                                        .substitute(&substitution)
-                                        .with_associated_types(interface, &self_ty),
-                                )
-                                .into_kind()
-                            else {
-                                unreachable!("trait method bound");
-                            };
-                            bound
-                        })
-                        .filter(|constraint| {
-                            // Dynamic dispatch already carries the selected interface's
-                            // own receiver evidence; this grants no bound to other values.
-                            !(matches!((self_ty).kind(), TyKind::Trait(_))
-                                && ty == &Ty::self_type(self_owner.clone())
-                                && interface.satisfies(constraint))
-                        })
-                        .collect(),
-                )
-            })
-            .collect();
-        self.check_generic_call_bounds(method_generics, &method_bounds, &substitution, env, callee);
+        let apply = |ty: &Ty| {
+            ty.substitute(&substitution)
+                .with_associated_types(interface, &self_ty)
+        };
+        let mut method_bounds = GenericBounds::default();
+        for (subject, constraints) in &method.bounds {
+            let applied = method_bounds.entry(apply(subject)).or_default();
+            for constraint in constraints {
+                let TyKind::Trait(bound) = self
+                    .semantic_type(&apply(&Ty::interface(constraint.clone())))
+                    .into_kind()
+                else {
+                    unreachable!("trait method bound");
+                };
+                // A dynamic receiver carries its own selected interface.
+                if matches!(self_ty.kind(), TyKind::Trait(_))
+                    && subject == &Ty::self_type(self_owner.clone())
+                    && interface.satisfies(&bound)
+                {
+                    continue;
+                }
+                if !applied.contains(&bound) {
+                    applied.push(bound);
+                }
+            }
+        }
+        self.check_generic_call_bounds(&method_bounds, &TypeSubstitution::default(), callee);
         if param_types.len() != arg_tys.len() {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::CallArityMismatch {
@@ -862,11 +790,7 @@ impl<'a> BodyChecker<'a> {
             if self.interrupted() {
                 return Some(Ty::unknown());
             }
-            let parameter = self.normalize_applied_type(
-                &param_types[index].substitute(&substitution),
-                env,
-                callee,
-            );
+            let parameter = self.semantic_type(&apply(&param.ty));
             self.check_arg_type(
                 name,
                 &param.name,
@@ -880,8 +804,7 @@ impl<'a> BodyChecker<'a> {
             );
         }
 
-        let return_type =
-            self.normalize_applied_type(&return_pattern.substitute(&substitution), env, callee);
+        let return_type = self.semantic_type(&apply(&method.return_type));
         if proven {
             self.record_protocol_application(call_expr, &self_ty, return_type.clone());
         }

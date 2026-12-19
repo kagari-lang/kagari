@@ -1,6 +1,6 @@
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::Opcode;
-use kagari_exec::{exec_types::GeneratedEntry, ids::FunctionRef};
+use kagari_bytecode::word::{Opcode, Operands};
+use kagari_exec::ids::FunctionRef;
 use kagari_runtime::compact::{
     CompactProviders, DebugPoint, DriveStatus, FutureRoot, Location, ReflectionAccessError,
     RuntimeLimits, Step, StepMode, StringRoot,
@@ -19,10 +19,21 @@ fn source_free_facade_steps_and_watches_exact_async_body() {
     let cancel = CancellationToken::default();
     let draft = compile_fixture(SourceFile::new(DEBUG_URI, DEBUG_SOURCE), None, &[], &cancel);
     let product = stripped_product(draft, &cancel);
-    let resume = product.program().functions.iter().position(|body| {
-        matches!(body.identity.generated.as_deref(), Some(GeneratedEntry::AsyncResume { factory })
-            if factory.declaration.name() == Some("delayed"))
-    }).unwrap();
+    let factory = product
+        .program()
+        .functions
+        .iter()
+        .position(|body| body.identity.declaration.name() == Some("delayed"))
+        .unwrap();
+    let resume = product
+        .instructions(FunctionRef::new(factory))
+        .unwrap()
+        .iter()
+        .find_map(|op| match op.operands {
+            Operands::MakeFuture { target, .. } => Some(target as usize),
+            _ => None,
+        })
+        .unwrap();
     let instructions = product.instructions(FunctionRef::new(resume)).unwrap();
     let await_op = instructions
         .iter()
@@ -137,11 +148,7 @@ fn source_free_facade_reflects_a_declared_field_and_replaces_tuple_by_value() {
     assert!(fields.fields.iter().any(|field| field.name == "pair"));
     assert!(!fields.fields.iter().any(|field| field.name == "hidden"));
     assert_eq!(
-        program
-            .function_metadata("fresh")
-            .unwrap()
-            .signature
-            .return_type,
+        program.function_metadata("fresh").unwrap().signature.result,
         fields.ty
     );
     let fresh = program

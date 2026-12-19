@@ -2,7 +2,7 @@ use crate::tests::common;
 use crate::tests::common::lower_root;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::{CompactProgram, ConstantOperand},
+    program::{CompactProgram, ConstantOperand, contract::Shape},
     verify::{VerifiedCompactProgram, VerifyError},
     word::{Opcode, Operands, encode},
 };
@@ -30,6 +30,7 @@ use kagari_types::{
     ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
+use std::assert_matches;
 use std::slice;
 
 fn raw(source: &str) -> MirModule {
@@ -63,7 +64,7 @@ fn integer_constants_must_match_semantic_range_and_representation() {
         assert!(
             matches!(
                 VerifiedCompactProgram::new(product, &Default::default()),
-                Err(VerifyError::InvalidProduct(_))
+                Err(VerifyError::InvalidProduct { .. })
             ),
             "{source}"
         );
@@ -72,9 +73,9 @@ fn integer_constants_must_match_semantic_range_and_representation() {
 
 #[test]
 fn unused_public_enum_templates_validate_parameter_ownership_and_position() {
-    let mut original = common::compact_ok("pub enum Packet<T> { Data(T) } fn main() {}");
-    let module = &mut original.modules[original.root.index()];
-    let PublicItem::Type(template) = &module.contract.public_items[0] else {
+    let mut original = raw("pub enum Packet<T> { Data(T) } fn main() {}");
+    let module = &mut original;
+    let PublicItem::Type(template) = &module.abi.public_items[0] else {
         unreachable!()
     };
     let declaration = template.generic_params[0]
@@ -86,13 +87,10 @@ fn unused_public_enum_templates_validate_parameter_ownership_and_position() {
     module
         .enumerations
         .retain(|layout| layout.declaration != declaration);
-    VerifiedCompactProgram::new(original.clone(), &Default::default()).unwrap();
+    common::verify_edited(original.clone()).unwrap();
     for foreign_owner in [false, true] {
-        let mut bytecode = original.clone();
-        let PublicItem::Type(template) = &mut bytecode.modules[bytecode.root.index()]
-            .contract
-            .public_items[0]
-        else {
+        let mut edited = original.clone();
+        let PublicItem::Type(template) = &mut edited.abi.public_items[0] else {
             unreachable!()
         };
         let mut kind = template.variants[0].payload[0].kind().clone();
@@ -109,10 +107,10 @@ fn unused_public_enum_templates_validate_parameter_ownership_and_position() {
             *position = 1;
         }
         template.variants[0].payload[0] = Ty::new(kind);
-        assert!(matches!(
-            VerifiedCompactProgram::new(bytecode, &Default::default()),
-            Err(VerifyError::InvalidProduct(_))
-        ));
+        assert_eq!(
+            common::verify_edited(edited).unwrap_err().kind,
+            Error::InvalidPublicAbi
+        );
     }
 }
 
@@ -145,7 +143,7 @@ fn layout_templates_require_scoped_instruction_arguments() {
         assert!(
             matches!(
                 VerifiedCompactProgram::new(product, &Default::default()),
-                Err(VerifyError::InvalidProduct(_))
+                Err(VerifyError::InvalidProduct { .. })
             ),
             "{source}"
         );
@@ -202,7 +200,7 @@ fn applied_nominal_abi_preserves_arguments_and_cannot_bind_to_a_bare_layout() {
         .payload[0] = encoded;
     assert!(matches!(
         VerifiedCompactProgram::new(product, &Default::default()),
-        Err(VerifyError::InvalidProduct(_))
+        Err(VerifyError::InvalidProduct { .. })
     ));
 }
 
@@ -210,15 +208,20 @@ fn applied_nominal_abi_preserves_arguments_and_cannot_bind_to_a_bare_layout() {
 fn enum_layouts_and_constructor_operands_are_validated_before_execution() {
     let source = "enum Event { Data(i32), Unused(i32) } fn main() -> Event { Event::Data(7) }";
     let mut public = common::compact_ok(&format!("pub {source}"));
-    let kagari_exec::exec_types::PublicItem::Type(ty) =
-        &mut public.modules[public.root.index()].contract.public_items[0]
-    else {
-        panic!("enum ABI")
-    };
-    ty.variants[0].payload.clear();
+    let layout = public.modules[public.root.index()]
+        .layouts
+        .iter_mut()
+        .find_map(|v| match &mut v.shape {
+            Shape::Enumeration { layout, .. } if layout.declaration.name() == Some("Event") => {
+                Some(layout)
+            }
+            _ => None,
+        })
+        .unwrap();
+    layout.variants[0].payload.clear();
     assert!(matches!(
         VerifiedCompactProgram::new(public, &Default::default()),
-        Err(VerifyError::InvalidProduct(_))
+        Err(VerifyError::InvalidProduct { .. })
     ));
     let mut module = raw(&format!("pub {source}"));
     let enumeration = module
@@ -307,7 +310,7 @@ fn enum_layouts_and_constructor_operands_are_validated_before_execution() {
             .copy_from_slice(code.as_words());
         assert!(matches!(
             VerifiedCompactProgram::new(forged, &cancel),
-            Err(VerifyError::InvalidProduct(_))
+            Err(VerifyError::InvalidProduct { .. })
         ));
     }
 }
@@ -395,9 +398,14 @@ fn check_unread_delivery_arguments(
         root.enumerations.push(extra.clone());
         common::verify_edited(root.clone()).unwrap();
         let mut forged_compact = compact.clone();
-        forged_compact.modules[forged_compact.root.index()]
-            .enumerations
-            .push(extra);
+        let owner = &mut forged_compact.modules[forged_compact.root.index()];
+        let mut shape=owner.layouts.iter().find(|item|matches!(&item.shape,Shape::Enumeration{layout,..} if concrete_delivery(layout))).unwrap().clone();
+        let Shape::Enumeration { layout, .. } = &mut shape.shape else {
+            unreachable!()
+        };
+        *layout = extra.clone();
+        owner.layouts.push(shape);
+        owner.enumerations.push(extra);
         (
             declaration,
             verify_mir_program(forged, cancel)
@@ -406,16 +414,12 @@ fn check_unread_delivery_arguments(
             VerifiedCompactProgram::new(forged_compact, cancel).err(),
         )
     };
-    // bool has the same Family::Item as Tag. Its missing Marker bound
-    // must invalidate an unused application even though its payload fits.
-    let (id, mir_error, compact_error) = extra_application(|extra| {
+    // Both arguments project to the same payload. Marker is source-only.
+    let (_, mir_error, compact_error) = extra_application(|extra| {
         extra.arguments[0] = Ty::builtin(BuiltinType::Bool);
     });
-    assert!(matches!(mir_error, Some(ProgramErrorKind::EnumContract(found)) if found == id));
-    assert_eq!(
-        compact_error,
-        Some(VerifyError::InvalidProduct("layout application bounds"))
-    );
+    assert!(mir_error.is_none(), "{mir_error:?}");
+    assert_eq!(compact_error, None);
 
     // Source is a phantom argument. A missing cursor cannot hide in it.
     let (_, mir_error, compact_error) = extra_application(|extra| {
@@ -430,9 +434,12 @@ fn check_unread_delivery_arguments(
         matches!(mir_error, Some(ProgramErrorKind::InvalidGraph)),
         "unexpected linked errors {mir_error:?} / {compact_error:?}"
     );
-    assert_eq!(
+    assert_matches!(
         compact_error,
-        Some(VerifyError::InvalidProduct("linked type proofs"))
+        Some(VerifyError::InvalidProduct {
+            reason: "missing closed interface view",
+            ..
+        })
     );
 }
 
@@ -463,27 +470,18 @@ fn linked_layouts_prove_unread_projected_fields_and_payloads() {
         .iter_mut()
         .find(|module| module.identity == forged.root)
         .unwrap();
-    let declaration = forge_payload(&mut root.enumerations);
+    forge_payload(&mut root.enumerations);
     common::verify_edited(root.clone()).unwrap();
-    assert!(matches!(
-        verify_mir_program(forged, &cancel).unwrap_err().kind,
-        ProgramErrorKind::EnumContract(id) if id == declaration
-    ));
+    verify_mir_program(forged, &cancel).unwrap();
     let mut forged = compact.clone();
     let root = &mut forged.modules[forged.root.index()];
     forge_payload(&mut root.enumerations);
-    assert!(
-        local_enum_abi_matches(
-            &root.enumerations,
-            &root.identity,
-            &root.contract.public_items,
-            &cancel
-        )
-        .unwrap()
-    );
     assert!(matches!(
         VerifiedCompactProgram::new(forged, &cancel),
-        Err(VerifyError::InvalidProduct("enum layout ABI"))
+        Err(VerifyError::InvalidProduct {
+            reason: "duplicate or inconsistent enum operand",
+            ..
+        })
     ));
 
     let forge = |layouts: &mut [StructLayout]| {
@@ -513,17 +511,17 @@ fn linked_layouts_prove_unread_projected_fields_and_payloads() {
         result: Box::new(Ty::builtin(BuiltinType::I32)),
     });
     assert_eq!(reject(malformed), Error::InvalidStructLayout);
-    let declaration = forge(&mut root.structures);
+    forge(&mut root.structures);
     // A single module cannot resolve a generic projection against the linked impls.
     common::verify_edited(root.clone()).unwrap();
-    assert!(matches!(
-        verify_mir_program(mir, &cancel).unwrap_err().kind,
-        ProgramErrorKind::StructContract(id) if id == declaration
-    ));
+    verify_mir_program(mir, &cancel).unwrap();
     forge(&mut compact.modules[compact.root.index()].structures);
     assert!(matches!(
         VerifiedCompactProgram::new(compact, &cancel),
-        Err(VerifyError::InvalidProduct("structure layout ABI"))
+        Err(VerifyError::InvalidProduct {
+            reason: "duplicate or inconsistent struct operand",
+            ..
+        })
     ));
 }
 
@@ -704,7 +702,8 @@ fn checks_block_termination_targets_and_debug_alignment() {
     let mut module = raw("fn main() {}");
     module.functions[0].blocks[0].terminator = Some(Terminator::Jump(BlockId::new(9)));
     assert_eq!(reject(module), Error::InvalidBlock(BlockId::new(9)));
-    let mut module = raw("fn main() {}");
+    let mut module = raw("fn main() -> i32 { 7 }");
+    assert!(!module.functions[0].blocks[0].instructions.is_empty());
     module.functions[0].blocks[0].instruction_spans.clear();
     assert_eq!(reject(module), Error::InvalidDebugMetadata);
     let mut module = raw("fn main() -> i32 { val value = 1; value }");
@@ -930,11 +929,13 @@ fn unused_public_aggregate_templates_reject_malformed_member_shapes() {
             .enumerations
             .retain(|layout| layout.declaration != declaration);
         common::verify_edited(original.clone()).unwrap();
-        let mut bytecode = common::compact_ok(source);
-        bytecode.modules[bytecode.root.index()]
-            .enumerations
-            .retain(|layout| layout.declaration != declaration);
-        VerifiedCompactProgram::new(bytecode.clone(), &Default::default()).unwrap();
+        let program = common::compact_ok(source);
+        assert!(
+            program.modules[program.root.index()]
+                .layouts
+                .iter()
+                .all(|item| item.declaration() != Some(&declaration))
+        );
         for mutation in 0..5 {
             let mut invalid = original.clone();
             let PublicItem::Type(template) = &mut invalid.abi.public_items[0] else {
@@ -965,18 +966,10 @@ fn unused_public_aggregate_templates_reject_malformed_member_shapes() {
                     invalid.abi.public_items.push(duplicate);
                 }
             }
-            let mut invalid_bytecode = bytecode.clone();
-            invalid_bytecode.modules[invalid_bytecode.root.index()]
-                .contract
-                .public_items = invalid.abi.public_items.clone();
             assert_eq!(
                 common::verify_edited(invalid).unwrap_err().kind,
                 Error::InvalidPublicAbi
             );
-            assert!(matches!(
-                VerifiedCompactProgram::new(invalid_bytecode, &Default::default()),
-                Err(VerifyError::InvalidProduct(_))
-            ));
         }
     }
 }

@@ -35,7 +35,7 @@ use kagari_runtime::{
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
-use std::{fmt::Write, sync::Arc};
+use std::{assert_matches, fmt::Write, sync::Arc};
 
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-branches.kgr");
 
@@ -344,9 +344,12 @@ fn compare_branch_rejects_backwards_bypass_of_poll() {
             offset: -(site.start_pc as i64),
         },
     );
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(product, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("backward transfer requires JumpBack")
+        VerifyError::InvalidProduct {
+            reason: "backward transfer requires JumpBack",
+            ..
+        }
     );
 }
 
@@ -827,7 +830,7 @@ fn induction_update_uses(body: &MirFunction) -> usize {
 }
 
 #[test]
-fn loop_poll_origin_is_owned_and_does_not_make_the_extension_jumpable() {
+fn loop_poll_origin_can_be_remapped_without_making_the_extension_jumpable() {
     let cancel = CancellationToken::default();
     let mir = authored_mir(OptLevel::None, &cancel);
     let program = emit_with_level(&mir, OptLevel::Release, &cancel).unwrap();
@@ -848,20 +851,11 @@ fn loop_poll_origin_is_owned_and_does_not_make_the_extension_jumpable() {
             .origin = invalid;
         program
     };
-    for (invalid, diagnostic) in [
-        (
-            Origin::Synthetic,
-            "synthetic origin for authored instruction",
-        ),
-        (
-            origin(&verified, outside, 0).clone(),
-            "origin outside authored body anchor",
-        ),
-    ] {
-        assert_eq!(
-            VerifiedCompactProgram::new(corrupt_origin(invalid), &cancel).unwrap_err(),
-            VerifyError::InvalidProduct(diagnostic)
-        );
+    // Optional source positions describe final code, with no authored body anchor.
+    for replacement in [Origin::Synthetic, origin(&verified, outside, 0).clone()] {
+        let edited =
+            VerifiedCompactProgram::new(corrupt_origin(replacement.clone()), &cancel).unwrap();
+        assert_eq!(origin(&edited, counted, extension), &replacement);
     }
 
     let mut targeted = program;
@@ -879,9 +873,12 @@ fn loop_poll_origin_is_owned_and_does_not_make_the_extension_jumpable() {
             offset: extension as i64 - jump.start_pc as i64,
         },
     );
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(targeted, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("branch target is not an instruction start")
+        VerifyError::InvalidProduct {
+            reason: "branch target is not an instruction start",
+            ..
+        }
     );
 }
 
@@ -919,9 +916,12 @@ fn reject_forward_loop(
             offset: (site.next_pc - site.start_pc) as i64,
         },
     );
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(product, cancel).unwrap_err(),
-        VerifyError::InvalidProduct("ForLoop requires a backward target")
+        VerifyError::InvalidProduct {
+            reason: "ForLoop requires a backward target",
+            ..
+        }
     );
 }
 

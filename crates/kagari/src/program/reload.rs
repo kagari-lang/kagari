@@ -4,8 +4,9 @@ use super::SharedProgram;
 use crate::engine::source::replay::{Candidate, Replay};
 use crate::{ArtifactInput, Error, Result};
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::evidence::Demands;
 use kagari_bytecode::verify::VerifiedCompactProgram;
-use kagari_exec::{exec_types::named::NamedDeclaration, updates::DemandEnvelope};
+
 use kagari_runtime::compact::Update;
 use std::{
     mem,
@@ -37,22 +38,18 @@ impl SharedProgram {
     fn stage(
         &self,
         cancel: &CancellationToken,
-        build: impl FnOnce(
-            &Baseline,
-            &DemandEnvelope,
-            &[NamedDeclaration],
-        ) -> Result<(VerifiedCompactProgram, Baseline)>,
+        build: impl FnOnce(&Baseline, &Demands) -> Result<(VerifiedCompactProgram, Baseline)>,
     ) -> Result<PreparedUpdate> {
         cancel.check()?;
         let base = self.current().clone();
         let mut next = None;
-        let update = self.inner.prepare_update_with(cancel, |demands, headers| {
+        let update = self.inner.prepare_update_with(cancel, |demands| {
             // Runtime has now pinned its base. The SDK revision must still
             // match before any candidate input is acquired.
             if !Arc::ptr_eq(&base, &self.current()) {
                 return Err(Error::UpdateConflict);
             }
-            let (program, baseline) = build(&base, demands, headers)?;
+            let (program, baseline) = build(&base, demands)?;
             next = Some(Arc::new(baseline));
             Ok(program)
         })?;
@@ -78,7 +75,7 @@ impl SharedProgram {
         input: impl Into<ArtifactInput<'a>>,
         cancel: &CancellationToken,
     ) -> Result<PreparedUpdate> {
-        self.stage(cancel, |_, _, _| {
+        self.stage(cancel, |_, _| {
             Ok((input.into().verify(cancel)?, Baseline::default()))
         })
     }
@@ -153,14 +150,14 @@ impl SharedProgram {
         cancel: &CancellationToken,
         acquire: impl FnOnce(&Replay) -> Result<Candidate>,
     ) -> Result<()> {
-        let draft = self.stage(cancel, |base, demands, headers| {
+        let draft = self.stage(cancel, |base, demands| {
             let candidate = acquire(
                 base.replay
                     .as_ref()
                     .ok_or(Error::MissingCompilationContext)?,
             )?;
             let (program, replay) =
-                candidate.prepare(demands, headers, self.inner.overflow_policy(), cancel)?;
+                candidate.prepare(demands, self.inner.overflow_policy(), cancel)?;
             Ok((
                 program,
                 Baseline {

@@ -1,9 +1,9 @@
 //! Prepare the element bank and result contract for a concrete Core array operation.
 
+use kagari_bytecode::program::{CompactTarget, contract::Native};
 use kagari_exec::{
     declarations::native::{BufferMethod, is_buffer_declaration},
     layout::storage::{ArrayStorage, PackedEnums},
-    native_import::{NativeImport, callables::NativeCallableApplication},
 };
 use kagari_types::{
     scalar::BuiltinType,
@@ -36,7 +36,7 @@ impl ArrayOperation {
         self,
         params: &[Ty],
         result: &Ty,
-        selected: &[NativeCallableApplication],
+        selected: &[CompactTarget],
         packed_enums: &PackedEnums,
     ) -> Option<(PreparedArray, ResultEncoding)> {
         if !selected.is_empty() {
@@ -93,7 +93,7 @@ impl PreparedBuffer {
     /// Read the instantiated element type once at link time.
     pub(crate) fn new(
         operation: BufferMethod,
-        import: &NativeImport,
+        import: &Native,
         packed_enums: &PackedEnums,
     ) -> Option<Self> {
         if BufferMethod::for_id(&import.instance.declaration)? != operation {

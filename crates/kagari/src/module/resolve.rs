@@ -203,7 +203,11 @@ impl Types {
                 }
                 true
             }
-            TyKind::Host(id) => self.0.contains(id),
+            TyKind::Host(host) => {
+                host.arguments.is_empty()
+                    && host.associated_types.is_empty()
+                    && self.0.contains(&host.declaration)
+            }
             TyKind::Struct(nominal) | TyKind::NativeObject(nominal) | TyKind::Enum(nominal) => {
                 for ty in &nominal.arguments {
                     self.validate(ty)?;
@@ -494,7 +498,7 @@ fn check_receiver(
             "Native",
         ),
         (Some(name), None, Some(_), Some(TyKind::Host(id))) => {
-            (name, DefinitionKind::HostType, id, "Host")
+            (name, DefinitionKind::HostType, &id.declaration, "Host")
         }
         _ => {
             return Err(Error::Configuration(format!(

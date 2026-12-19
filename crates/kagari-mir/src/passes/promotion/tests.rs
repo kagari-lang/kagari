@@ -577,6 +577,7 @@ fn capture_snapshot(mut raw: MirModule, snapshot: MirValue) -> MirProgram {
         selections: vec![],
     };
     MirProgram {
+        interface_views: Default::default(),
         overflow: Default::default(),
         root: raw.identity.clone(),
         exports: Default::default(),

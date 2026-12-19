@@ -38,7 +38,7 @@ trait Compare {
 
     fn hashes<T: Eq + Hash>(self, a: T, b: T) -> bool {
         (a, 7).hash() == (b, 7).hash() && hashed((a, (7, a))) == hashed((b, (7, b))) &&
-            hashed(Vec::from([(a, 7)])) == hashed(Vec::from([(b, 7)]))
+            hashed(Vec::from([(a, 7)])[0]) == hashed(Vec::from([(b, 7)])[0])
     }
 }
 

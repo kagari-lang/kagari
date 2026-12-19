@@ -5,9 +5,9 @@ use crate::{
     source,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::artifact::{CompactArtifact, CompactArtifactError, provider};
+use kagari_bytecode::artifact::{CompactArtifact, CompactArtifactError};
 use kagari_core_image::{self as core_image, PAIR as CORE_PAIR};
-use kagari_exec::declarations::executable::ExecutableModule;
+use kagari_exec::declarations::executable::{ExecutableModule, bundled};
 use kagari_runtime::{
     error::RuntimeError,
     native::bundled::{
@@ -45,8 +45,13 @@ pub fn evidence(cancel: &CancellationToken) -> NativeResult<&'static [Executable
                     "bundled Std image must not carry source text",
                 ));
             }
-            let projected = provider::project(artifact.program(), &group.owners(), &cancel)
-                .map_err(|error| RuntimeError::module_validation(error.to_string()))?;
+            let projected = bundled::read(
+                pair(group).1,
+                artifact.executable_fingerprint(),
+                &group.owners(),
+                &cancel,
+            )
+            .map_err(|error| RuntimeError::module_validation(error.to_string()))?;
             evidence.extend(projected);
         }
         Ok(evidence)
@@ -188,7 +193,7 @@ mod tests {
             .find(|binding| matches!(&binding.target, Target::Function(name) if name == "gcd"))
             .expect("std::math::gcd");
         // The closed adapter claims a real callback absent from the checked declaration.
-        gcd.requirements = Some(Box::new(|signature, _| {
+        gcd.requirements = Some(Box::new(|signature| {
             let hash = trait_id("Hash");
             Ok(vec![NativeCallableRequirement {
                 receiver: signature.params[0].ty.clone(),

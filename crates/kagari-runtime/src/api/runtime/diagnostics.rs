@@ -244,7 +244,7 @@ impl ErrorSource {
     }
 
     /// The verified document fingerprint, for matching a host source snapshot.
-    pub fn fingerprint(&self) -> u64 {
+    pub fn fingerprint(&self) -> [u8; 32] {
         self.fingerprint
     }
 

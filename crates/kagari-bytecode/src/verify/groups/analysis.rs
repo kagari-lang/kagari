@@ -5,7 +5,10 @@ use super::{
     windows::Snapshot,
 };
 use crate::{
-    program::{CompactProgram, CompactTarget},
+    program::{
+        CompactProgram, CompactTarget,
+        contract::{BodyRole, ExportTarget},
+    },
     verify::{
         VerifiedCompactProgram,
         flow::VerifiedFlow,
@@ -16,15 +19,9 @@ use crate::{
     },
     word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot},
 };
-use kagari_base::{
-    cancellation::{CancellationToken, Cancelled},
-    identity::definition::DefinitionId,
-};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
-    abi::representation::SlotType,
-    declarations::{callable::CallableImplementation, native::BufferMethod},
-    exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry},
-    ids::FunctionRef,
+    abi::representation::SlotType, declarations::native::BufferMethod, ids::FunctionRef,
     layout::transport::GroupLayout,
 };
 use kagari_types::ty::Ty;
@@ -34,43 +31,39 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// grouped result. Named handles and Native callbacks require managed
 /// transport regardless of the demands of other callers.
 #[derive(Default)]
-struct Ingress<'a> {
-    exports: HashSet<&'a DefinitionId>,
+struct Ingress {
+    external: HashSet<FunctionRef>,
     methods: HashSet<FunctionRef>,
-    callbacks: HashSet<&'a ConcreteFunctionIdentity>,
 }
 
-impl<'a> Ingress<'a> {
-    fn collect(program: &'a CompactProgram, cancel: &CancellationToken) -> Result<Self, Cancelled> {
+impl Ingress {
+    fn collect(program: &CompactProgram, cancel: &CancellationToken) -> Result<Self, Cancelled> {
         let mut ingress = Self::default();
-        ingress.exports.extend(&program.exports.entry);
-        for ns in program.exports.namespaces.values() {
-            cancel.check()?;
-            for target in ns.functions.values() {
-                cancel.check()?;
-                ingress.exports.insert(target);
-            }
-        }
+        ingress.external.extend(program.entry);
         for module in &program.modules {
             cancel.check()?;
-            // Retained boxes and Native calls resolve through the current
-            // publication's tables and admitted imports. Exclude only the
-            // exact instances they select, including ancestor suppliers.
-            for table in &module.vtables {
+            for export in &module.exports {
                 cancel.check()?;
+                // Member handles enter through the typed receiver adapter,
+                // which uses the current target's exact parameter layout.
+                // A standalone function export admits a plain named entry.
+                if let ExportTarget::Function(id) = export.target {
+                    ingress.external.insert(id);
+                }
+            }
+            for table in module.vtables.iter().filter_map(|table| table.definition()) {
                 for target in &table.targets {
                     cancel.check()?;
-                    if let CompactTarget::Function(wire) = target {
-                        ingress.methods.insert(*wire);
+                    if let CompactTarget::Function(id) = target {
+                        ingress.methods.insert(*id);
                     }
                 }
             }
             for import in &module.native_imports {
-                cancel.check()?;
-                for callback in &import.callables {
+                for target in &import.callbacks {
                     cancel.check()?;
-                    if callback.implementation == CallableImplementation::Script {
-                        ingress.callbacks.insert(&callback.instance);
+                    if let CompactTarget::Function(id) = target {
+                        ingress.external.insert(*id);
                     }
                 }
             }
@@ -78,12 +71,8 @@ impl<'a> Ingress<'a> {
         Ok(ingress)
     }
 
-    fn entry(&self, id: FunctionRef, identity: &ConcreteFunctionIdentity) -> Option<EntryDemand> {
-        let key = identity.named_declaration()?;
-        if identity.generated.is_some()
-            || self.exports.contains(key)
-            || self.callbacks.contains(identity)
-        {
+    fn entry(&self, id: FunctionRef, role: BodyRole) -> Option<EntryDemand> {
+        if role != BodyRole::Ordinary || self.external.contains(&id) {
             return None;
         }
         if self.methods.contains(&id) {
@@ -132,20 +121,14 @@ pub(super) fn analyze(
                 shapes[slot] = Some(layout);
             }
         }
-        if !body.is_async {
+        if body.role != BodyRole::Resume {
             // Earlier handles survive publication. Address-taking in this
             // image additionally opens the signature during discovery.
             let entry = ingress
-                .entry(id, &body.identity)
+                .entry(id, body.role)
                 .filter(|_| !named.contains(&id));
             let count = program.flow(id).inputs[0] as usize;
-            let captures = if matches!(
-                body.identity.generated.as_deref(),
-                Some(GeneratedEntry::Closure {
-                    kind: ClosureKind::Sync,
-                    ..
-                })
-            ) {
+            let captures = if body.role == BodyRole::Captured {
                 // Removing capture roots must leave every user root at
                 // its original index. Scalar users relocate as one suffix.
                 program.closure_entry(id).and_then(|entry| {

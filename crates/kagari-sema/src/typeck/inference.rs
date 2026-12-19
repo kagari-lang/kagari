@@ -1,7 +1,7 @@
 //! Body-local inference variables, equality classes, and deferred defaults.
 
 use kagari_hir::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hir::ids::{ExprId, TypeRefId},
 };
 use kagari_types::{
@@ -71,12 +71,13 @@ struct Unbound {
     kind: InferVarKind,
     rank: u8,
     diverging: bool,
+    receiver: bool,
 }
 
 enum VarSlot {
     Unbound(Unbound),
     Link(InferVar),
-    Resolved(Ty),
+    Resolved { value: Ty, from_divergence: bool },
 }
 
 /// Storage for one body across its inference and final checked passes.
@@ -94,6 +95,20 @@ impl InferenceTable {
     /// An expression role always reuses the same variable slot between passes.
     pub(super) fn variable(&mut self, site: ExprId, role: usize) -> Ty {
         self.site_variable(site, role, InferVarKind::General)
+    }
+
+    /// A type supplied solely by a terminating expression is useful for
+    /// expression recovery but supplies no constraint to a call's binders.
+    pub(super) fn defaulted_by_divergence(&self, site: ExprId, role: usize) -> bool {
+        self.site_vars.get(&(site, role)).is_some_and(|id| {
+            matches!(
+                self.slots[self.root(*id).index()],
+                VarSlot::Resolved {
+                    from_divergence: true,
+                    ..
+                }
+            )
+        })
     }
 
     /// Slot 1 is reserved for the numeric literal's own variable.
@@ -125,6 +140,7 @@ impl InferenceTable {
             kind,
             rank: 0,
             diverging: false,
+            receiver: false,
         }));
         id
     }
@@ -133,7 +149,7 @@ impl InferenceTable {
         let root = self.compress(id);
         match &self.slots[root.index()] {
             VarSlot::Unbound(state) => state.ty.clone(),
-            VarSlot::Resolved(ty) => ty.clone(),
+            VarSlot::Resolved { value, .. } => value.clone(),
             VarSlot::Link(_) => unreachable!("representative is not a link"),
         }
     }
@@ -172,6 +188,7 @@ impl InferenceTable {
         };
         let rank = a.rank.max(b.rank) + u8::from(a.rank == b.rank);
         let diverging = a.diverging || b.diverging;
+        let receiver = a.receiver || b.receiver;
         if a.rank < b.rank {
             mem::swap(&mut left, &mut right);
         }
@@ -181,6 +198,7 @@ impl InferenceTable {
         root.kind = kind;
         root.rank = rank;
         root.diverging = diverging;
+        root.receiver = receiver;
         self.slots[right.index()] = VarSlot::Link(left);
         self.revision += 1;
         true
@@ -196,8 +214,32 @@ impl InferenceTable {
         }
     }
 
+    /// A receiver of unknown type can hide the entire signature of a
+    /// pending call. Give it the first defaulting round, so the next round
+    /// can constrain its arguments and uses of the result before fallback.
+    pub(super) fn pending_receiver(&mut self, ty: &Ty) {
+        if !ty.has_infer() || !matches!(ty.kind(), TyKind::Infer(_) | TyKind::Projection { .. }) {
+            return;
+        }
+        // A projection may hide the receiver until its inputs are known.
+        // Shared subtrees only contribute their variables once.
+        let mut pending = vec![ty];
+        let mut seen = HashSet::default();
+        while let Some(part) = pending.pop() {
+            if let Some(id) = InferVar::of(part) {
+                let root = self.compress(id);
+                if let VarSlot::Unbound(state) = &mut self.slots[root.index()] {
+                    state.receiver = true;
+                }
+            } else if part.has_infer() && seen.insert(part) {
+                part.for_each_child(|child| pending.push(child));
+            }
+        }
+    }
+
     pub(super) fn apply_numeric_defaults(&mut self) -> bool {
-        self.apply_defaults(|state| state.kind.fallback())
+        self.apply_defaults(|state| state.kind.fallback().filter(|_| state.receiver))
+            || self.apply_defaults(|state| state.kind.fallback())
     }
 
     pub(super) fn apply_never_defaults(&mut self) -> bool {
@@ -210,7 +252,10 @@ impl InferenceTable {
             if let VarSlot::Unbound(state) = slot
                 && let Some(ty) = fallback(state)
             {
-                *slot = VarSlot::Resolved(Ty::builtin(ty));
+                *slot = VarSlot::Resolved {
+                    value: Ty::builtin(ty),
+                    from_divergence: ty == BuiltinType::Never,
+                };
                 self.revision += 1;
             }
         }

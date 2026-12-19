@@ -202,14 +202,29 @@ def check_web_cancellation_boundaries(output: Path) -> None:
     print("Web source and frontend-free artifact graphs keep cancellation opt-in", flush=True)
 
 
-def check_crate_boundaries(output: Path = OUTPUT) -> None:
-    check_shared_layer_boundaries(output)
-    check_semantic_feature_boundaries(output)
-    check_library_source_boundaries(output)
+def check_executable_boundaries(output: Path = OUTPUT) -> set[str]:
     source = {
         "kagari-core-source", "kagari-std-source", "kagari-source", "kagari-hir", "kagari-sema",
         "kagari-syntax", "kagari-package", "kagari-analyzer", "kagari-syntax-fuzz",
     }
+    # Every production feature of the three executable owners must work
+    # without a frontend. Test fixtures may depend on the source compiler.
+    for crate in ("exec", "bytecode", "runtime"):
+        packages = read_workspace_graph(
+            output, f"{crate}-all-production", f"kagari-{crate}", edges="normal,build",
+            features=("--all-features",), all_targets=True,
+        )
+        leaked = packages & (source | {"kagari-mir", "kagari-compiler", "kagari-format", "kagari-lint"})
+        if leaked:
+            raise RuntimeError(f"{crate} links frontend crates {sorted(leaked)}")
+    return source
+
+
+def check_crate_boundaries(output: Path = OUTPUT) -> None:
+    source = check_executable_boundaries(output)
+    check_shared_layer_boundaries(output)
+    check_semantic_feature_boundaries(output)
+    check_library_source_boundaries(output)
     backends = {"kagari-codegen-cranelift", "kagari-codegen-llvm"}
     compiling = backends | {"kagari-mir", "kagari-compiler", "kagari-codegen"}
     check_sdk_execution_boundaries(output, source, compiling)

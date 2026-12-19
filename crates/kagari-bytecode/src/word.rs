@@ -38,7 +38,7 @@
 //! | `MakeArrayScalar/Ref` | ref dst, element window base in the opcode's bank, 0 | `[0:16][element count:16]` |
 //! | `StringPartsJoin` | ref dst, parts ref, separator ref | — |
 //! | `DisplayString` | ref dst, String source ref, 0 | — |
-//! | `FormatBuiltin` | ref dst, builtin source slot, exact type and Debug flag | — |
+//! | `FormatBuiltin` | ref dst, source slot, exact builtin or structural Debug mode | — |
 //! | `HashValue` | scalar `i64` dst, exact builtin or member-tuple source, hash mode | — |
 //! | `CallHelper` | ref argument base, scalar argument base, result register | `[result kind:8][exact local helper FunctionRef:24]` |
 //! | `IdentityEq/IdentityNotEq` | scalar bool dst, left ref, right ref | — |
@@ -112,6 +112,8 @@
 //! formatting poll for inputs of at least 4096 bytes, and result allocation.
 //! `FormatBuiltin` uses the same result ownership for exact builtin scalars and
 //! Debug(String), requiring the checked Display or Debug declaration.
+//! Structural Debug takes its exact type from the verified reference local.
+//! It traverses tuples and active enum payloads without invoking user code.
 //! `HashValue` visits builtin values or combines already-selected member hashes
 //! in source order. A symbolic variant tag may precede those member hashes.
 //! `CallHelper` uses the caller's code lease for a checked module-owned helper.

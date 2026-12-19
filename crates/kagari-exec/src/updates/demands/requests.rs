@@ -3,8 +3,8 @@ use crate::{
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::{
         CallRequirement, DemandRequests, NativeWitness,
+        accounting::{account_call, account_construction_request},
         limits::{Budget, UpdateError},
-        wire::{account_call, account_construction_request, accounting_encoding},
     },
 };
 use kagari_types::ty::Ty;
@@ -21,18 +21,15 @@ pub(super) enum Request {
 
 impl Request {
     fn account(&self, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
-        // Accounting uses bounded semantic codecs without authenticating the request.
         let call = match self {
             Self::Construction(application) => {
-                let encoding = accounting_encoding([application], budget)?;
-                return account_construction_request(application, &encoding, budget);
+                return account_construction_request(application, budget);
             }
             Self::Function(id) | Self::NativeApplication(id) => CallRequirement::Direct(id.clone()),
             Self::NativeWitness(witness) => CallRequirement::Native(witness.clone()),
             Self::Layout(ty) => CallRequirement::Layout(ty.clone()),
         };
-        let encoding = accounting_encoding([&call], budget)?;
-        account_call(&call, &encoding, budget)
+        account_call(&call, budget)
     }
 }
 

@@ -5,17 +5,18 @@ mod witnesses;
 
 use crate::{
     call_contracts::{construction::ConstructionMethod, interface::InterfaceCallContract},
-    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, proofs::ProofCatalog},
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     native_import::NativeImport,
     updates::{
         BodyClassification, BodyRequirement, CallRequirement, CurrentTarget, DemandEnvelope,
         DemandRequests, UpdateEvidence,
+        accounting::account_call,
         demands::{
             native::NativeIndex,
             requests::{Request, Requests},
         },
         limits::{Budget, UpdateError},
-        wire::{account_call, accounting_encoding, shape::LeafShape},
+        shape::LeafShape,
     },
 };
 use kagari_base::identity::ModuleIdentity;
@@ -101,7 +102,7 @@ pub fn publication_demands(
 ) -> Result<DemandEnvelope, UpdateError> {
     let publication = Publication::verified(evidence);
     let inventory = CandidateIndex::new(&publication, budget)?;
-    inventory.obligations(&DemandEnvelope::default(), &publication, budget)
+    inventory.obligations(&DemandEnvelope::default(), &publication, &[], budget)
 }
 
 /// Resolve every inherited and new obligation against this verified candidate.
@@ -110,15 +111,14 @@ pub fn publication_demands(
 pub fn check_coverage(
     previous: &DemandEnvelope,
     coverage: &Coverage<'_>,
-    catalog: &ProofCatalog<'_>,
     budget: &mut Budget<'_>,
 ) -> Result<DemandEnvelope, UpdateError> {
     if coverage.publication.targets.is_none() {
         return Err(UpdateError::InvalidEvidence);
     }
     let inventory = CandidateIndex::new(&coverage.publication, budget)?;
-    let next = inventory.obligations(previous, &coverage.publication, budget)?;
-    check(inventory, &next, coverage, catalog, false, budget)?;
+    let next = inventory.obligations(previous, &coverage.publication, coverage.layouts, budget)?;
+    check(inventory, &next, coverage, false, budget)?;
     Ok(next)
 }
 
@@ -127,11 +127,10 @@ pub fn check_coverage(
 pub fn expand_requests(
     previous: &DemandEnvelope,
     coverage: &Coverage<'_>,
-    catalog: &ProofCatalog<'_>,
     budget: &mut Budget<'_>,
 ) -> Result<DemandRequests, UpdateError> {
     let inventory = CandidateIndex::new(&coverage.publication, budget)?;
-    check(inventory, previous, coverage, catalog, true, budget)
+    check(inventory, previous, coverage, true, budget)
 }
 
 /// Exact children live in this inventory for one check only. All bodies are
@@ -206,9 +205,16 @@ impl<'a> CandidateIndex<'a> {
         &self,
         previous: &DemandEnvelope,
         publication: &Publication<'_>,
+        layouts: &[Ty],
         budget: &mut Budget<'_>,
     ) -> Result<DemandEnvelope, UpdateError> {
+        // Layouts survive even if optimization removed the last visible
+        // constructor. Source updates must request them before linking.
         let mut targets = Vec::new();
+        for layout in layouts {
+            budget.visit()?;
+            targets.push(CallRequirement::Layout(layout.clone()));
+        }
         for target in publication.targets.ok_or(UpdateError::InvalidEvidence)? {
             budget.visit()?;
             targets.push(CallRequirement::Direct(target.application.clone()));
@@ -234,12 +240,11 @@ impl<'a> CandidateIndex<'a> {
                 calls.push(call);
             }
         }
-        let encoding = accounting_encoding(calls.iter().copied(), budget)?;
         let mut seen = HashSet::new();
         let mut next = DemandEnvelope::default();
         for call in calls {
             budget.visit()?;
-            account_call(call, &encoding, budget)?;
+            account_call(call, budget)?;
             match call {
                 CallRequirement::RetainedBody(body) => self.local(body, budget)?,
                 CallRequirement::Unknown(_) => {}
@@ -270,14 +275,18 @@ fn check<'a>(
     inventory: CandidateIndex<'a>,
     envelope: &DemandEnvelope,
     coverage: &'a Coverage<'a>,
-    catalog: &'a ProofCatalog<'a>,
     collect_requests: bool,
     budget: &mut Budget<'_>,
 ) -> Result<DemandRequests, UpdateError> {
+    let mut layouts = HashSet::new();
+    for ty in coverage.layouts {
+        budget.visit()?;
+        layouts.insert(ty);
+    }
     let mut walker = CoverageCheck {
+        layouts,
         natives: NativeIndex::new(coverage.natives, budget)?,
         coverage,
-        catalog,
         requests: Requests::new(collect_requests),
         depth: 0,
         inventory,
@@ -318,8 +327,8 @@ fn check<'a>(
 }
 
 struct CoverageCheck<'a> {
+    layouts: HashSet<&'a Ty>,
     coverage: &'a Coverage<'a>,
-    catalog: &'a ProofCatalog<'a>,
     requests: Requests,
     depth: usize,
     inventory: CandidateIndex<'a>,
@@ -400,11 +409,8 @@ impl CoverageCheck<'_> {
                     return Err(UpdateError::InvalidEvidence);
                 }
                 ty.check_leaf(budget)?;
-                for layout in self.coverage.layouts {
-                    budget.visit()?;
-                    if layout == ty {
-                        return Ok(());
-                    }
+                if self.layouts.contains(ty) {
+                    return Ok(());
                 }
                 self.requests.missing(Request::Layout(ty.clone()), budget)
             }
@@ -422,18 +428,10 @@ impl CoverageCheck<'_> {
     ) -> Result<(), UpdateError> {
         let interface = &call.interface;
         let ty = Ty::interface(interface.clone());
-        if call.receiver.is_some() || !call.arguments.is_empty() || !ty.is_concrete() {
+        if !ty.is_concrete() {
             return Err(UpdateError::InvalidEvidence);
         }
-        ty.check_leaf(budget)?;
-        // Method targets are checked once for the whole candidate inventory.
-        for operation in &call.operations {
-            self.operation(operation, budget)?;
-        }
-        for construction in &call.constructions {
-            self.witness(construction, budget)?;
-        }
-        Ok(())
+        ty.check_leaf(budget)
     }
 
     fn construction(

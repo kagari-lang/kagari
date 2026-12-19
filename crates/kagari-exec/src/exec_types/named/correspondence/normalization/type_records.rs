@@ -7,7 +7,7 @@ use crate::declarations::{
 use kagari_base::identity::references::DefinitionReferenceError;
 use kagari_types::{
     callable::Signature,
-    declaration::{AssociatedTypeDef, AssociatedTypeFamily, FnSignatureCore, Param, VariantDef},
+    declaration::{AssociatedTypeDef, FnSignatureCore, Param, VariantDef},
     language::{conversion::ConversionAdapter, operation::NativeCallableRequirement},
     ty::{
         GenericBound, GenericParam, NominalTy, Ty, TyKind,
@@ -187,23 +187,6 @@ impl NormalizeDefinitions for AssociatedTypeDef {
     }
 }
 
-impl NormalizeDefinitions for AssociatedTypeFamily {
-    fn normalize_definitions(
-        &self,
-        mapper: &mut DefinitionNormalization<'_>,
-    ) -> Result<Self, DefinitionReferenceError> {
-        mapper.check()?;
-        Ok(AssociatedTypeFamily {
-            declaration: mapper.reference(&self.declaration)?,
-            generic_params: map_sequence(&self.generic_params, |value| {
-                (value).normalize_definitions(mapper)
-            })?,
-            bounds: map_sequence(&self.bounds, |value| (value).normalize_definitions(mapper))?,
-            value: self.value.normalize_definitions(mapper)?,
-        })
-    }
-}
-
 impl NormalizeDefinitions for NativeDeclaration {
     fn normalize_definitions(
         &self,
@@ -377,7 +360,7 @@ impl Types<'_, '_> {
             TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
                 return Err(DefinitionReferenceError::InvalidContract);
             }
-            TyKind::Host(id) => Ty::host(self.normalization.reference(id)?),
+            TyKind::Host(ty) => Ty::new(TyKind::Host(self.nominal(ty, depth)?)),
             TyKind::SelfType(id) => Ty::self_type(self.normalization.reference(id)?),
             TyKind::Parameter(GenericParam { owner, position }) => Ty::parameter(GenericParam {
                 owner: owner.normalize_definitions(self.normalization)?,

@@ -1,6 +1,4 @@
 use crate::{
-    abi::representation::{ValueType, semantic_representation},
-    call_contracts::interface::InterfaceCallContract,
     declarations::{ConstDef, FnDecl, NativeDeclaration, TraitDef, TypeDeclaration, TypeDef},
     exec_types::{
         bridges::InterfaceTableKey, identity::last_segment, inherent::InherentTable,
@@ -20,7 +18,7 @@ use kagari_base::{
 };
 use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::{AssociatedTypeFamily, Param},
+    declaration::Param,
     ty::{
         GenericBound, GenericParam, NominalTy, Ty, substitution::TypeSubstitution,
         validation::types_in_scope,
@@ -34,10 +32,8 @@ pub mod bridges;
 pub mod identity;
 pub mod inherent;
 pub mod key_limits;
-pub mod matching;
 pub mod materialization;
 pub mod named;
-pub mod proofs;
 pub mod verify;
 
 #[doc(hidden)]
@@ -51,11 +47,9 @@ pub struct ModuleContract {
     /// Explicit imported-local executable placement to authored declaration links.
     pub function_origins: Vec<named::FunctionOrigin<ConcreteFunctionIdentity>>,
     pub public_items: Vec<PublicItem>,
-    /// Retained private nominal declarations for linked type and layout proofs.
+    /// Private nominal declarations used to check MIR types and layouts.
     /// These belong to this module and never grant public export authority.
     pub private_types: Vec<TypeDeclaration>,
-    /// Exact foreign source requirements; these do not define or export a trait.
-    pub trait_references: Vec<TraitContract>,
     pub trait_contracts: Vec<TraitContract>,
 }
 
@@ -142,7 +136,6 @@ impl PublicItem {
 pub struct InterfaceTable {
     /// Canonical authored methods supplying omitted implementation members.
     pub method_origins: Vec<named::FunctionOrigin>,
-    pub associated_type_families: Vec<AssociatedTypeFamily>,
     pub associated_consts: Vec<ConstDef>,
     pub key: InterfaceTableKey,
     pub name: String,
@@ -213,18 +206,6 @@ impl InterfaceTable {
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
             method_origins: self.method_origins.clone(),
-            associated_type_families: self
-                .associated_type_families
-                .iter()
-                .map(|family| {
-                    Some(AssociatedTypeFamily {
-                        declaration: family.declaration.clone(),
-                        generic_params: family.generic_params.clone(),
-                        bounds: substitution.apply_bounds(&family.bounds, &cancel).ok()?,
-                        value: substitution.apply(&family.value, &cancel).ok()?,
-                    })
-                })
-                .collect::<Option<_>>()?,
             associated_consts: self.associated_consts.clone(),
             key: self.key.clone(),
             name: self.name.clone(),
@@ -235,58 +216,6 @@ impl InterfaceTable {
             methods,
         })
     }
-}
-
-/// The physical call contract of a method on a concrete applied interface.
-/// The first argument is the boxed receiver; the runtime unwraps it only after
-/// checking the interface identity and selected method slot.
-pub fn interface_method_types(
-    owner: &ModuleIdentity,
-    public_items: &[PublicItem],
-    trait_contracts: &[TraitContract],
-    interface: &NominalTy,
-    slot: usize,
-) -> Option<(Vec<ValueType>, ValueType)> {
-    let (params, result) =
-        interface_method_semantics(owner, public_items, trait_contracts, interface, slot)?;
-    Some((
-        params.iter().map(semantic_representation).collect(),
-        semantic_representation(&result),
-    ))
-}
-
-pub fn interface_method_semantics(
-    owner: &ModuleIdentity,
-    public_items: &[PublicItem],
-    trait_contracts: &[TraitContract],
-    interface: &NominalTy,
-    slot: usize,
-) -> Option<(Vec<Ty>, Ty)> {
-    if (interface.declaration).module() != owner {
-        return None;
-    }
-    let contract = trait_contract(owner, public_items, trait_contracts, &interface.declaration)?;
-    let call = InterfaceCallContract {
-        constructions: vec![],
-        normalizations: vec![],
-        receiver: None,
-        operations: vec![],
-        interface: interface.clone(),
-        method_slot: u32::try_from(slot).ok()?,
-        arguments: vec![],
-    };
-    let signature = call
-        .signature(contract, &CancellationToken::default())
-        .ok()?;
-    if !signature
-        .params
-        .iter()
-        .chain([&signature.result])
-        .all(Ty::is_concrete)
-    {
-        return None;
-    }
-    Some((signature.params, signature.result))
 }
 
 /// Scoped common trait facts. The containing definition/reference list determines
@@ -501,6 +430,12 @@ impl GeneratedEntry {
             Self::AsyncResume { factory } => Some(factory),
             Self::RelocatedLocal { .. } | Self::ProtocolHelper(_) | Self::BridgeWrapper(_) => None,
         }
+    }
+
+    /// Ordinary lexical callables are packaged by their creator with a
+    /// typed capture prefix. An adapter captures its single receiver.
+    pub fn is_lexical_callable(&self) -> bool {
+        self.enclosing().is_some() && !self.is_future_body()
     }
 
     /// Whether this is the body run by a Future, rather than an ordinary callable.

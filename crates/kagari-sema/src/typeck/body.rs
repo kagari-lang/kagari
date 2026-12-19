@@ -3,10 +3,7 @@
 #[cfg(test)]
 use crate::tests::cancellation::{Checkpoint, checkpoint};
 use crate::{
-    aggregates::{
-        CatalogView,
-        implementations::{ImplementationSearchError, search::BoundCheck},
-    },
+    aggregates::{CatalogView, implementations::ImplementationSearchError},
     declarations::Declarations,
     resolver::resolved::{ResolvedName, ResolvedNames},
     typeck::{
@@ -16,8 +13,8 @@ use crate::{
         queries::{BorrowedSema, Recorder},
         scalar::ScalarValue,
         state::TypeCheckState,
-        trait_solver::{BODY_SEARCH_LIMITS, TraitSolver},
-        ty::{TypeContext, resolve_type_in},
+        trait_solver::{BODY_SEARCH_LIMITS, BoundScope, TraitSolver},
+        ty::TypeContext,
     },
     types::TyExt,
 };
@@ -42,6 +39,7 @@ use kagari_base::{
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use smallvec::SmallVec;
+use std::cell::Cell;
 
 mod asynchronous;
 mod calls;
@@ -59,6 +57,7 @@ mod joins;
 mod local_functions;
 mod numeric;
 mod operators;
+mod relations;
 mod solving;
 mod standard;
 
@@ -83,6 +82,38 @@ struct ClosureReturn {
     reported: Option<Ty>,
 }
 
+/// Lexical locals can change while these declaration-owned inputs stay fixed.
+/// Direct checking, inference and nested closures use the same proof scope.
+pub(super) struct BodyContract<'a> {
+    pub(super) name: &'a str,
+    pub(super) result: Ty,
+    pub(super) context: TypeContext<'a>,
+    pub(super) scope: BoundScope,
+    pub(super) span: Span,
+}
+
+impl<'a> BodyContract<'a> {
+    pub(super) fn initializer(
+        declarations: &'a Declarations,
+        name: &'a str,
+        result: Ty,
+        span: Span,
+    ) -> Self {
+        Self {
+            name,
+            result,
+            span,
+            context: TypeContext {
+                declarations,
+                generics: &[],
+                self_type: None,
+                implementation: None,
+            },
+            scope: BoundScope::default(),
+        }
+    }
+}
+
 /// Per-function/constant semantic traversal state borrowing prepared catalogs.
 ///
 /// The checker reads lowered nodes and resolved names, updates the body environment,
@@ -95,6 +126,10 @@ struct ClosureReturn {
 /// must consume the checker with `finish` before accepting its temporary facts.
 pub(crate) struct BodyChecker<'a> {
     aggregates: &'a CatalogView<'a>,
+    context: TypeContext<'a>,
+    scope: BoundScope,
+    body_span: Span,
+    query_error: Cell<Option<ImplementationSearchError>>,
     trait_solver: TraitSolver<'a>,
     queries: BorrowedSema<'a>,
     declarations: &'a Declarations,
@@ -202,10 +237,20 @@ impl<'a> BodyChecker<'a> {
     /// Temporary placeholders produced while unwinding cancellation are not recovery facts.
     pub(crate) fn finish(mut self) -> Result<(), Cancelled> {
         if self.cancelled() {
-            Err(Cancelled)
-        } else {
-            Ok(())
+            return Err(Cancelled);
         }
+        match self.query_error.get() {
+            Some(ImplementationSearchError::Cancelled) => return Err(Cancelled),
+            Some(ImplementationSearchError::LimitExceeded) => self.diagnostics.push(
+                Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
+                    resource: "trait implementation search",
+                    limit: BODY_SEARCH_LIMITS.max_checks,
+                })
+                .with_span(self.body_span),
+            ),
+            None => {}
+        }
+        Ok(())
     }
 
     pub(crate) fn new(
@@ -214,8 +259,7 @@ impl<'a> BodyChecker<'a> {
         indexes: TypeIndexes<'a>,
         diagnostics: &'a mut SmallVec<[Diagnostic; 4]>,
         type_table: &'a mut TypeCheckState,
-        function_name: &'a str,
-        expected_return: Ty,
+        contract: BodyContract<'a>,
     ) -> Self {
         Self {
             queries: BorrowedSema {
@@ -232,8 +276,12 @@ impl<'a> BodyChecker<'a> {
             names,
             diagnostics,
             type_table,
-            function_name,
-            expected_return,
+            function_name: contract.name,
+            expected_return: contract.result,
+            scope: contract.scope,
+            context: contract.context,
+            body_span: contract.span,
+            query_error: Cell::new(None),
             async_body: false,
             loop_depth: 0,
             loop_results: Vec::new(),
@@ -246,52 +294,6 @@ impl<'a> BodyChecker<'a> {
             used_explicit_arguments: Default::default(),
             propagation_defaults: Vec::new(),
         }
-    }
-
-    fn normalize_applied_type(&mut self, ty: &Ty, env: &BodyTypeEnv, site: ExprId) -> Ty {
-        self.normalize_in_scope(ty, env, self.lowered.module.expr_span(site))
-    }
-
-    // After substituting a generic owner, its output can be fixed by the
-    // caller's bounds even when the declaration left the output abstract.
-    fn normalize_in_scope(&mut self, ty: &Ty, env: &BodyTypeEnv, span: Span) -> Ty {
-        if !ty.contains_projection() {
-            return ty.clone();
-        }
-        match self.trait_solver.normalize(
-            ty,
-            BoundCheck::VerifyBounds,
-            Some(&env.generic_bounds),
-            BODY_SEARCH_LIMITS,
-        ) {
-            Ok(ty) => ty,
-            Err(ImplementationSearchError::Cancelled) => {
-                self.stopped = true;
-                Ty::error()
-            }
-            Err(ImplementationSearchError::LimitExceeded) => {
-                self.diagnostics.push(
-                    Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
-                        resource: "trait implementation search",
-                        limit: BODY_SEARCH_LIMITS.max_checks,
-                    })
-                    .with_span(span),
-                );
-                Ty::error()
-            }
-        }
-    }
-
-    fn normalize_header(&self, ty: &Ty) -> Ty {
-        if !ty.contains_projection() {
-            return ty.clone();
-        }
-        // Declaration recovery has an infallible type surface. Checked trait
-        // queries use the fallible root API; finish checks cancellation before
-        // these recovery facts can leave the body checker.
-        self.trait_solver
-            .normalize(ty, BoundCheck::HeaderOnly, None, BODY_SEARCH_LIMITS)
-            .unwrap_or_else(|_| Ty::error())
     }
 
     pub(crate) fn set_async(&mut self, is_async: bool) {
@@ -365,13 +367,16 @@ impl<'a> BodyChecker<'a> {
             return Ty::unknown();
         }
         self.inference_depth += 1;
-        let expected = self.expression_context(expr_id, expected);
+        let expected = self
+            .expression_context(expr_id, expected)
+            .map(|ty| self.semantic_type(&ty));
         self.prepare_call_type_arguments(expr_id, env);
         if self.stop_requested() {
             self.inference_depth -= 1;
             return Ty::unknown();
         }
         let result = self.infer_expr_type_expected_inner(expr_id, env, expected.as_ref());
+        let result = self.semantic_type(&result);
         if self.stop_requested() {
             self.inference_depth -= 1;
             return Ty::unknown();
@@ -393,6 +398,7 @@ impl<'a> BodyChecker<'a> {
             Ty::builtin(BuiltinType::Never)
         };
         let result = self.constrain_expression(expr_id, result, expected.as_ref());
+        let result = self.semantic_type(&result);
         self.check_call_type_arguments_used(expr_id);
         env.exprs.insert(expr_id, result.clone());
         self.type_table.insert_expr(expr_id, result.clone());
@@ -410,7 +416,7 @@ impl<'a> BodyChecker<'a> {
             return ty;
         }
 
-        if let Some(ty) = self.infer_local_function_value(expr_id, env, expected) {
+        if let Some(ty) = self.infer_local_function_value(expr_id, expected) {
             return ty;
         }
         let expr = self.lowered.module.expr(expr_id);
@@ -448,7 +454,7 @@ impl<'a> BodyChecker<'a> {
                         } else {
                             self.queries()
                                 .imported_static(&id)
-                                .map(|item| self.normalize_header(&item.ty))
+                                .map(|item| self.semantic_type(&item.ty))
                         }
                     }
                     ResolvedName::Function(_)
@@ -524,9 +530,7 @@ impl<'a> BodyChecker<'a> {
                     && self
                         .aggregates
                         .language_trait(protocol)
-                        .and_then(|requested| {
-                            self.record_operator(expr_id, *expr, &ty, requested, env)
-                        })
+                        .and_then(|requested| self.record_operator(expr_id, *expr, &ty, requested))
                         .is_none()
                     && !ty.is_unresolved()
                 {
@@ -547,19 +551,7 @@ impl<'a> BodyChecker<'a> {
             ExprKind::Propagate { expr } => self.infer_propagation(expr_id, *expr, env, expected),
             ExprKind::Cast { expr, target } => {
                 let input = self.infer_expr_type(*expr, env);
-                let context = TypeContext {
-                    declarations: self.declarations,
-                    generics: &env.generics,
-                    self_type: None,
-                    implementation: None,
-                };
-                let output = resolve_type_in(
-                    &self.lowered.module,
-                    *target,
-                    context,
-                    self.type_table,
-                    self.cancel,
-                );
+                let output = self.annotation(*target);
                 let completes = completion::expr_can_complete(
                     &self.lowered.module,
                     self.names,
@@ -605,7 +597,7 @@ impl<'a> BodyChecker<'a> {
                 for operand in start.iter().chain(end) {
                     let actual = self.infer_expr_with_coercion(*operand, env, element.as_ref());
                     if let Some(expected) = &mut element {
-                        if expected.conflicts_with(&actual) {
+                        if self.conflicts(expected, &actual) {
                             self.diagnostics.push(
                                 Diagnostic::error(DiagnosticKind::UnaryOperandTypeMismatch {
                                     operator: "range",
@@ -675,7 +667,7 @@ impl<'a> BodyChecker<'a> {
                 } else if !completes {
                     Ty::unknown()
                 } else {
-                    self.checked_member_type(&receiver_ty, name, expr_id, env)
+                    self.checked_member_type(&receiver_ty, name, expr_id)
                 }
             }
             ExprKind::Index { receiver, index } => {
@@ -737,7 +729,7 @@ impl<'a> BodyChecker<'a> {
                 let element = self.infer_expr_with_coercion(*value, env, member);
                 let length_type = Ty::builtin(BuiltinType::U64);
                 let actual = self.infer_expr_with_coercion(*count, env, Some(&length_type));
-                if actual.conflicts_with(&length_type) {
+                if self.conflicts(&actual, &length_type) {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::UnaryOperandTypeMismatch {
                             operator: "array repeat count",
@@ -782,7 +774,7 @@ impl<'a> BodyChecker<'a> {
                         continue;
                     }
                     if let Some(element_ty) = &mut element_ty {
-                        if ty.conflicts_with(element_ty) {
+                        if self.conflicts(&ty, element_ty) {
                             self.diagnostics.push(
                                 Diagnostic::error(DiagnosticKind::ArrayElementTypeMismatch {
                                     expected: self.declarations.display_type(element_ty),
@@ -822,14 +814,14 @@ impl<'a> BodyChecker<'a> {
             ExprKind::Block(block) => self.infer_block_types_expected(*block, env, expected),
         };
 
-        applications::validate(
+        applications::validate_in_scope(
             applications::ApplicationContext {
                 declarations: Some(self.declarations),
                 catalog: self.aggregates,
                 receiver: None,
             },
             &ty,
-            &env.generic_bounds,
+            &self.scope,
             self.lowered.module.expr_span(expr_id),
             self.diagnostics,
             self.cancel,

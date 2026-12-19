@@ -3,19 +3,14 @@
 use crate::{
     aggregates::implementations::ImplementationSearchError,
     typeck::{
-        BodyTypeEnv,
-        body::BodyChecker,
-        generic_match,
-        members::MethodTraitScope,
-        queries::SemaQueries,
-        trait_solver::BODY_SEARCH_LIMITS,
-        ty::{self, TypeContext, resolve_type_in},
+        BodyTypeEnv, body::BodyChecker, generic_match, members::MethodTraitScope,
+        queries::SemaQueries, trait_solver::BODY_SEARCH_LIMITS, ty,
     },
     types::{TyExt, TypeSubstitution},
 };
 use kagari_hir::hir::{
     expr::{ExprKind, ExprList},
-    ids::ExprId,
+    ids::{ExprId, TypeRefId},
     ty::TypeKind,
 };
 use kagari_types::{
@@ -42,11 +37,10 @@ impl BodyChecker<'_> {
         site: &TraitCallSite,
         args: ExprList<'_>,
         expected: Option<&Ty>,
-        env: &BodyTypeEnv,
         callee: ExprId,
         scope: &MethodTraitScope<'_>,
     ) -> Vec<NominalTy> {
-        let mut available = self.trait_bounds_for(&site.receiver_type, env);
+        let mut available = self.trait_bounds_for(&site.receiver_type);
         available.retain(|interface| scope.allows(&interface.declaration));
         if site.receiver_type.is_unresolved() || site.receiver_type.is_never() {
             return available;
@@ -112,7 +106,7 @@ impl BodyChecker<'_> {
             if available.iter().any(|n| n.satisfies(&requested)) {
                 available.retain(|n| n.declaration != contract.id || n.satisfies(&requested));
             } else if let Some(applied) =
-                self.prove_declared_call_interface(callee, &site.receiver_type, &requested, env)
+                self.prove_declared_call_interface(callee, &site.receiver_type, &requested)
             {
                 available.retain(|n| n.declaration != contract.id);
                 available.push(applied);
@@ -127,12 +121,11 @@ impl BodyChecker<'_> {
         callee: ExprId,
         receiver: &Ty,
         requested: &NominalTy,
-        env: &BodyTypeEnv,
     ) -> Option<NominalTy> {
         match self.trait_solver.declared_interface(
             requested,
             receiver,
-            &env.generic_bounds,
+            &self.scope,
             BODY_SEARCH_LIMITS,
         ) {
             Ok(applied) => applied,
@@ -210,7 +203,6 @@ impl BodyChecker<'_> {
         callee: ExprId,
         receiver: &Ty,
         interface: &NominalTy,
-        env: &BodyTypeEnv,
         name: &str,
     ) -> Option<NominalTy> {
         if receiver.is_unresolved() || receiver.is_never() {
@@ -227,10 +219,10 @@ impl BodyChecker<'_> {
         }
         if !matches!((receiver).kind(), TyKind::Trait(_))
             && let Some(applied) = self
-                .trait_bounds_for(receiver, env)
+                .trait_bounds_for(receiver)
                 .into_iter()
                 .find(|bound| bound.satisfies(interface))
-                .or_else(|| self.prove_declared_call_interface(callee, receiver, interface, env))
+                .or_else(|| self.prove_declared_call_interface(callee, receiver, interface))
                 .or_else(|| {
                     let contract = self.queries().trait_signature(&interface.declaration)?;
                     if contract.conversion_adapter.is_none()
@@ -238,7 +230,7 @@ impl BodyChecker<'_> {
                     {
                         return None;
                     }
-                    self.select_operator(receiver, interface.clone(), env)
+                    self.select_operator(receiver, interface.clone())
                         .map(|(applied, _)| applied)
                         .filter(|applied| applied.satisfies(interface))
                 })
@@ -269,71 +261,77 @@ impl BodyChecker<'_> {
                 name: (*name).to_owned(),
                 interface: None,
             }),
-            ExprKind::Name { path } => {
+            ExprKind::Name { .. } => {
                 if self.names.expr_resolution(callee).is_some()
                     || self.associated_owner_shadowed(callee)
                     || self.associated_function(callee).is_some()
                 {
                     return None;
                 }
-                let explicit_type = path.explicit_type();
-                let explicit = explicit_type.map(|id| self.lowered.module.type_ref(id).kind);
-                let context = TypeContext {
-                    declarations: self.declarations,
-                    generics: &env.generics,
-                    self_type: None,
-                    implementation: None,
-                };
-                let resolve = |id, table: &mut _| {
-                    if matches!(&self.lowered.module.type_ref(id).kind, TypeKind::Named(path) if path.single_name() == Some("Self"))
-                    {
-                        env.self_type.clone().unwrap_or(Ty::error())
-                    } else {
-                        resolve_type_in(&self.lowered.module, id, context, table, self.cancel)
-                    }
-                };
-                let (receiver_type, name, interface) = match explicit {
-                    Some(TypeKind::Projection {
-                        receiver,
-                        trait_ref,
-                        member,
-                        arguments,
-                    }) if arguments.is_empty() => {
-                        let receiver = resolve(receiver, self.type_table);
-                        let TyKind::Trait(interface) =
-                            resolve(trait_ref, self.type_table).into_kind()
-                        else {
-                            return None;
-                        };
-                        (receiver, member.to_owned(), Some(interface))
-                    }
-                    _ => {
-                        let (owner, member) =
-                            path.names(&self.lowered.module.nodes).owner_and_member()?;
-                        let receiver = if let Some(id) = explicit_type {
-                            resolve(id, self.type_table)
-                        } else if owner.single_name() == Some("Self") {
-                            env.self_type.clone().unwrap_or(Ty::error())
-                        } else {
-                            ty::resolve_path_reference(&self.lowered.module, owner, context, true)
-                                .ty
-                        };
-                        (receiver, member.to_owned(), None)
-                    }
-                };
-                if receiver_type.is_unresolved()
-                    || (interface.is_some() && matches!((receiver_type).kind(), TyKind::Trait(_)))
+                let site = self.static_member(callee, env)?;
+                if site.interface.is_some() && matches!(site.receiver_type.kind(), TyKind::Trait(_))
                 {
                     return None;
                 }
-                Some(TraitCallSite {
-                    receiver: None,
-                    receiver_type,
-                    name,
-                    interface,
-                })
+                Some(site)
             }
             _ => None,
+        }
+    }
+
+    /// Methods and constants share the same owner and qualifier obligations.
+    pub(super) fn static_member(
+        &mut self,
+        expr: ExprId,
+        env: &BodyTypeEnv,
+    ) -> Option<TraitCallSite> {
+        let ExprKind::Name { path } = &self.lowered.module.expr(expr).kind else {
+            return None;
+        };
+        let explicit = path.explicit_type();
+        let (receiver_type, name, interface) = match explicit
+            .map(|id| self.lowered.module.type_ref(id).kind)
+        {
+            Some(TypeKind::Projection {
+                receiver,
+                trait_ref,
+                member,
+                arguments,
+            }) if arguments.is_empty() => {
+                let receiver = self.static_receiver(receiver, env);
+                let TyKind::Trait(interface) =
+                    self.applied_type(trait_ref, Some(&receiver)).into_kind()
+                else {
+                    return None;
+                };
+                (receiver, member.to_owned(), Some(interface))
+            }
+            _ => {
+                let (owner, member) = path.names(&self.lowered.module.nodes).owner_and_member()?;
+                let receiver = if let Some(id) = explicit {
+                    self.static_receiver(id, env)
+                } else if owner.single_name() == Some("Self") {
+                    env.self_type.clone().unwrap_or(Ty::error())
+                } else {
+                    ty::resolve_path_reference(&self.lowered.module, owner, self.context, true).ty
+                };
+                (receiver, member.to_owned(), None)
+            }
+        };
+        (!receiver_type.is_unresolved()).then_some(TraitCallSite {
+            receiver: None,
+            receiver_type,
+            name,
+            interface,
+        })
+    }
+
+    fn static_receiver(&mut self, id: TypeRefId, env: &BodyTypeEnv) -> Ty {
+        if matches!(&self.lowered.module.type_ref(id).kind, TypeKind::Named(path) if path.single_name() == Some("Self"))
+        {
+            env.self_type.clone().unwrap_or(Ty::error())
+        } else {
+            self.applied_type(id, None)
         }
     }
 }

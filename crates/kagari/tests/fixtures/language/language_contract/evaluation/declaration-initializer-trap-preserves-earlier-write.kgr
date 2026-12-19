@@ -2,13 +2,19 @@ use std::io::print;
 
 use observe as test;
 
+static val MEMORY: [i32] = test::vector();
+
+pub fn committed() -> i32 {
+    MEMORY[0]
+}
+
 struct Pending {
     val ready: fn() -> i32,
     val spare: Vec<i32>
 }
 
 fn main() {
-    val a = test::vector();
+    val a = MEMORY;
     var (count, _) = (0, Vec::from([1]));
     val Pending { ready, .. } = Pending {
         ready: || {

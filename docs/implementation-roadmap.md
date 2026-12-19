@@ -516,15 +516,32 @@ follow in execution order.
    and inherited proof providers in a cold export. The final release
    workers used separately verified products. No R4 investigation
    threshold was crossed.
-4. **P2c — VL3 temporary elimination.** Eliminate private cursors,
+   [P2b-R](native-execution-architecture-design.md#na05-c-p2b-r-type-proofs-and-language-coverage)
+   passed local R0–R6 checks and independent review. P2b-V keeps dependent bounds
+   in source analysis and checks their concrete uses in Compact. The
+   [language inventory](testing.md#executable-language-inventory) checks
+   283 input contracts and 520 stripped execution records in CI. Two
+   string interpolation cases remain interpreted on the JIT engine.
+4. **[P2b-V — Compact verification](native-execution-architecture-design.md#na05-c-p2b-v-compact-verification).**
+   [V0 inventory and controls](native-execution-architecture-design.md#v0-consumer-audit-and-controls)
+   and the initial [V1 specification](spec/bytecode.md) completed
+   [independent review](native-execution-architecture-design.md#v1-specification-review).
+   **V6 acceptance remains open.** [Implementation and controls](native-execution-architecture-design.md#v2-through-v6-implementation)
+   cover independent editing, publication, instrumentation and dependency
+   checks. V3/V5 now use closed views and the single F4–F6 codec. The
+   chapter 14 independent file loads. Finish consumer migration and V6
+   controls, including [published contracts](spec/module-activation.md#compatible-declaration-changes),
+   installed provider authority and source-only diagnostics. Cross-installation
+   linking remains deferred.
+5. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
    remain deferred beyond NA09.
-5. **P2d — [String costs](native-execution-architecture-design.md#na05-e-string-costs), allocation and GC.**
+6. **P2d — [String costs](native-execution-architecture-design.md#na05-e-string-costs), allocation and GC.**
    Separate substring reuse, copies and calls. Measure remaining
    allocations, slow reservations, page reuse and GC costs before
    changing the heap. W6 remains an NA07 study.
-6. **[Resource limits and large programs](native-execution-architecture-design.md#na05-resource-limits-and-large-programs).**
+7. **[Resource limits and large programs](native-execution-architecture-design.md#na05-resource-limits-and-large-programs).**
    Bound compiler work from P0-1 and verify JIT isolation at NA07.
    Track Route B growth and resolve immediate capacity blockers at
    their owners. Schedule full `ProgramLimits`, `kg inspect --stats`,
@@ -670,8 +687,8 @@ separately proposed debug/DAP modes.
 The delivered [offline `kg inspect` contract](spec/toolchain-tools.md#kbc-disassembly)
 provides full instruction rendering, a compact function directory and exact
 name/artifact-slot selection. [Bytecode output](spec/bytecode.md#disassembly-output)
-owns scoped references, entry/physical/semantic facts, recorded nontransitive
-effects and nonauthoritative debug annotations. [Artifact validation](spec/artifacts.md#offline-disassembly-validation)
+owns scoped references, word PCs, exact operands, safe rendering and
+nonauthoritative debug annotations. [Artifact validation](spec/artifacts.md#offline-disassembly-validation)
 and [library ownership](architecture.md#offline-bytecode-inspection) preserve bounded,
 complete current-format verification without source files, runtime construction or
 installed host providers. Paths show retained executable records, not reconstructed
@@ -2260,11 +2277,10 @@ their states; a cold cell retains its original recipe and ordinary calls select
 current implementations. UP03/UP04 removal above remains in force.
 
 The old transitive protected-root/dependency model and installation-wide `Unknown`
-freeze are replaced by static-only local comparison and explicit authored body
-provenance. Recipe-owned generated bodies are distinguished from ordinary callees;
-source-free verification still independently reconciles inventory, provenance and
-executable facts. Frozen declarations/signatures/types/layouts/trait relationships,
-retained executable demands and all host-boundary safety checks remain mandatory.
+freeze are replaced by local static recipe comparison. Derive recipe-owned
+children and invoked helpers from the final instructions. Preserve
+[published contracts](architecture.md#scope-of-compatible-updates),
+retained demands and Host safety.
 Lookup through a host-called Script wrapper follows the same current-call,
 rooting, reentry and cancellation rules as any other Script lookup.
 The former default-foundation freeze is removed; the default-Engine body/source
@@ -2364,9 +2380,13 @@ Remaining host scope stays here or with existing owners, not a replacement HM qu
   neither cancellation nor state reset; business rollback and cross-Actor atomicity
   remain host responsibilities.
 - [Temporary scripts and cross-installation linking](review.md#temporary-scripts-referencing-existing-installations)
-  still need versioned compilation contracts, explicit installation bindings and
-  lifetime validation. Their declarations remain outside the game's compatible-update
-  inventory.
+  are **design only, outside P2b-V**. Follow the [actor boundary](architecture.md#temporary-scripts-on-an-actor).
+  Bind an ordinary independent Program to the host-selected game using its
+  versioned public contract and available concrete applications. No new
+  game specialization, execution mode or wire tag. Before activation test
+  shared objects and statics, rejected mismatches, mutation on failure,
+  retained callbacks and suspended scripts across a game update, and
+  eventual reclamation. Keep script declarations outside game history.
 - [R13](review.md#r13--type-and-layout-provenance-retains-retired-code),
   [SA21 call costs](review.md#call-boundary-cost-follow-up),
   [artifact reachability](review.md#artifact-reachability-follow-up) and

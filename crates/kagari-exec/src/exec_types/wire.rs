@@ -2,7 +2,7 @@
 use crate::exec_types::identity::wire_error;
 use crate::{
     declarations::wire::{
-        declarations::{AssociatedTypeFamilyRecord, ConstDefRecord, TraitDefRecord, TypeDefRecord},
+        declarations::{ConstDefRecord, TraitDefRecord, TypeDefRecord},
         signature::{FnDeclRecord, GenericBoundRecord, GenericParamRecord},
     },
     type_wire::WireType,
@@ -117,11 +117,6 @@ struct InterfaceTableRecord {
         deserialize_with = "decode_limits::nested",
         serialize_with = "decode_limits::write_nested"
     )]
-    associated_type_families: Vec<AssociatedTypeFamilyRecord>,
-    #[serde(
-        deserialize_with = "decode_limits::nested",
-        serialize_with = "decode_limits::write_nested"
-    )]
     associated_consts: Vec<ConstDefRecord>,
     key: InterfaceTableKeyRecord,
     name: String,
@@ -158,11 +153,6 @@ impl InterfaceTableRecord {
                 .method_origins
                 .iter()
                 .map(|origin| FunctionOriginRecord::encode(origin, encoding, cancel))
-                .collect::<Result<_, _>>()?,
-            associated_type_families: value
-                .associated_type_families
-                .iter()
-                .map(|value| AssociatedTypeFamilyRecord::encode(value, encoding, cancel))
                 .collect::<Result<_, _>>()?,
             associated_consts: value
                 .associated_consts
@@ -204,11 +194,6 @@ impl InterfaceTableRecord {
                 .method_origins
                 .into_iter()
                 .map(|origin| origin.decode(decoding, cancel))
-                .collect::<Result<_, _>>()?,
-            associated_type_families: self
-                .associated_type_families
-                .into_iter()
-                .map(|value| value.decode(decoding, cancel))
                 .collect::<Result<_, _>>()?,
             associated_consts: self
                 .associated_consts

@@ -5,14 +5,14 @@ mod ownership;
 mod policy;
 mod reentry;
 
-use std::{cell::Cell, slice, sync::Arc};
+use std::{assert_matches, cell::Cell, slice, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{
-    program::CompactProgram,
+    program::{CompactProgram, contract::Native},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{Opcode, Operands, ResultSlot, encode},
@@ -24,7 +24,7 @@ use kagari_exec::{
         FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
     },
     exec_types::ConcreteFunctionIdentity,
-    native_import::{NativeImport, binding_id},
+    native_import::binding_id,
     updates::limits::UpdateError,
 };
 use kagari_source::source::SourceFile;
@@ -33,6 +33,7 @@ use kagari_types::{
     declaration::{FnSignatureCore, Param},
     scalar::BuiltinType,
     ty::{Ty, TyKind},
+    visibility::Visibility,
 };
 
 use crate::{
@@ -103,24 +104,23 @@ impl NativeFn for Label {
     }
 }
 
-fn native_import(module: &ModuleIdentity, name: &str, params: Vec<Ty>, result: Ty) -> NativeImport {
+fn native_import(module: &ModuleIdentity, name: &str, params: Vec<Ty>, result: Ty) -> Native {
     let declaration: DefinitionId = binding_id(module, name).unwrap();
-    NativeImport {
+    Native {
         instance: ConcreteFunctionIdentity {
             declaration: declaration.clone(),
             arguments: vec![],
             generated: None,
         },
-        binding: declaration,
+        access: Visibility::Private,
         signature: Signature { params, result },
         receiver_access: None,
         result_adapter: None,
-        requirements: vec![],
-        callables: vec![],
+        callbacks: vec![],
     }
 }
 
-fn expected(module: &ModuleIdentity) -> [NativeImport; 2] {
+fn expected(module: &ModuleIdentity) -> [Native; 2] {
     let i32_ty = Ty::builtin(BuiltinType::I32);
     [
         native_import(module, "mix", vec![i32_ty.clone(); 2], i32_ty.clone()),
@@ -159,7 +159,7 @@ fn bound<M: NativeFn>(
     }
 }
 
-fn declaration(import: NativeImport, params: Vec<Param>) -> NativeDeclaration {
+fn declaration(import: Native, params: Vec<Param>) -> NativeDeclaration {
     NativeDeclaration {
         function: FnDecl {
             signature: FnSignatureCore {
@@ -169,7 +169,7 @@ fn declaration(import: NativeImport, params: Vec<Param>) -> NativeDeclaration {
                 bounds: vec![],
                 return_type: import.signature.result,
             },
-            implementation: CallableImplementation::Native(import.binding),
+            implementation: CallableImplementation::Native(import.instance.declaration.clone()),
             host_policy: None,
             method_policy: Default::default(),
         },
@@ -306,7 +306,7 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
             &cancel
         )
         .unwrap_err(),
-        failure(NativeLinkFault::Mismatch),
+        failure(NativeLinkFault::Missing),
     );
     assert_eq!(
         StagedProgram::link_with_bindings(
@@ -423,9 +423,9 @@ fn ordinary_native_words_require_exact_local_import_and_call_carriers() {
     };
     let reject = |forged: CompactProgram, expected| {
         let forged = wire::decode(&wire::encode(&forged, &cancel).unwrap(), &cancel).unwrap();
-        assert_eq!(
+        assert_matches!(
             VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
-            VerifyError::InvalidProduct(expected)
+            VerifyError::InvalidProduct { reason: actual, .. } if actual == expected
         );
     };
     for (import, result, expected) in [
@@ -451,17 +451,6 @@ fn ordinary_native_words_require_exact_local_import_and_call_carriers() {
             .copy_from_slice(words.as_words());
         reject(forged, expected);
     }
-
-    let mut metadata_only = draft.clone();
-    let root = &mut metadata_only.modules[draft.root.index()];
-    let declaration = &root.native_imports[import as usize].instance.declaration;
-    root.contract
-        .named_declarations
-        .retain(|record| &record.declaration != declaration);
-    reject(
-        metadata_only,
-        "ordinary native call visibility or declaration owner",
-    );
 
     let staging = code
         .iter()
@@ -616,7 +605,7 @@ impl NativeFn for Drive {
     }
 }
 
-fn drive_import(owner: &ModuleIdentity) -> NativeImport {
+fn drive_import(owner: &ModuleIdentity) -> Native {
     let int = Ty::builtin(BuiltinType::I32);
     let string = Ty::builtin(BuiltinType::String);
     let callback = Ty::new(TyKind::Function {

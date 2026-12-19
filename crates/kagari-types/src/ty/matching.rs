@@ -53,8 +53,8 @@ pub fn impl_headers_overlap(
 
 /// Compare a substituted template to a concrete slot before linking.
 /// Only projections in the template can stand for an unknown type. An
-/// inconclusive comparison fails closed. The linked verifier must still
-/// normalize the template in its visible evidence and check exact equality.
+/// inconclusive comparison fails closed. Sema owns projection selection.
+/// Executable call sites must still match their concrete target types exactly.
 pub fn matches_except_projections(
     template: &Ty,
     actual: &Ty,

@@ -14,7 +14,6 @@ use crate::{
     typeck::{TypeIndexes, scalar::ScalarValue},
     typed_imports::{functions::SourceFunction, statics::ImportedStatic},
 };
-use bincode::serialized_size;
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     decode_limits::bounded_vec,
@@ -28,6 +27,7 @@ use kagari_hir::{
     hir::ids::{ConstId, FunctionId, StaticId},
 };
 use kagari_types::ty::Ty;
+use postcard::experimental::serialized_size;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::cell::RefCell;
 
@@ -363,12 +363,10 @@ impl Reads {
         let Ok(bytes) = serialized_size(&self.definitions) else {
             return Ok(false);
         };
-        if bytes > MAX_NAME_BYTES as u64
-            || !self.definitions.within_expanded_name_limit(
-                bytes as usize,
-                MAX_NAME_BYTES,
-                inputs.cancel,
-            )?
+        if bytes > MAX_NAME_BYTES
+            || !self
+                .definitions
+                .within_expanded_name_limit(bytes, MAX_NAME_BYTES, inputs.cancel)?
         {
             return Ok(false);
         }

@@ -491,6 +491,11 @@ occurrence reads then formats its value before the next name is read, including
 repeated names and statics with lazy initialization. Primitive formatting is
 language-supplied: explicit `Debug` and `Display` impls for primitive types are
 rejected during checking. Callbacks preserve normal effects and failure behavior.
+For a value with automatic Debug, tuple fields and the active enum payload
+are inspected as data. Formatting a nested member never invokes its custom
+method. An explicit implementation on the outer value takes precedence.
+Object internals, callable state and host addresses remain opaque. Diagnostic
+text for aggregates is unsuitable as a persistent encoding.
 Raw strings never interpolate; both cooked and raw strings support the
 [multiline literal rules](syntax.md#string-literals).
 The optional predecessor query and parse helpers are not implicitly restored.

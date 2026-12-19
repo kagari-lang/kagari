@@ -322,9 +322,9 @@ impl Digest<'_> {
                 self.hash.number(0);
                 self.hash.number(*kind as usize);
             }
-            TyKind::Host(id) => {
+            TyKind::Host(item) => {
                 self.hash.number(1);
-                self.id(id)?;
+                self.nominal(item)?;
             }
             TyKind::SelfType(id) => {
                 self.hash.number(2);

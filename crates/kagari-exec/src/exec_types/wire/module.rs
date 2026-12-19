@@ -1,4 +1,4 @@
-//! File-local module ABI facts, function identities and interface table applications.
+//! File-local compiler library ABI facts and function identities.
 use crate::{
     declarations::wire::{
         declarations::{TraitDefRecord, TypeDeclarationRecord},
@@ -7,7 +7,7 @@ use crate::{
     },
     exec_types::{
         CallableAdapterKey, ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,
-        InterfaceTableApplication, MAX_EXECUTABLE_NESTING, ModuleContract, TraitContract,
+        MAX_EXECUTABLE_NESTING, ModuleContract, TraitContract,
         bridges::{BridgeWrapper, ProtocolHelper},
         identity::wire_error,
         key_limits::{visit_identity_nodes, visit_node_resources},
@@ -61,11 +61,6 @@ pub struct ModuleContractRecord {
         deserialize_with = "crate::decode_limits::nested",
         serialize_with = "crate::decode_limits::write_nested"
     )]
-    trait_references: Vec<TraitContractRecord>,
-    #[serde(
-        deserialize_with = "crate::decode_limits::nested",
-        serialize_with = "crate::decode_limits::write_nested"
-    )]
     trait_contracts: Vec<TraitContractRecord>,
 }
 
@@ -103,11 +98,6 @@ impl ModuleContractRecord {
                 .function_origins
                 .iter()
                 .map(|value| FunctionOriginRecord::encode_local(value, encoding, cancel))
-                .collect::<Result<_, _>>()?,
-            trait_references: value
-                .trait_references
-                .iter()
-                .map(|value| TraitContractRecord::encode(value, encoding, cancel))
                 .collect::<Result<_, _>>()?,
             trait_contracts: value
                 .trait_contracts
@@ -150,11 +140,6 @@ impl ModuleContractRecord {
                 .function_origins
                 .into_iter()
                 .map(|value| value.decode_local(decoding, cancel))
-                .collect::<Result<_, _>>()?,
-            trait_references: self
-                .trait_references
-                .into_iter()
-                .map(|value| value.decode(decoding, cancel))
                 .collect::<Result<_, _>>()?,
             trait_contracts: self
                 .trait_contracts
@@ -469,56 +454,6 @@ fn serialize_identity_nodes<S: Serializer>(
     )
 }
 
-/// File-local interface table application; no verification evidence is serialized.
-#[derive(Serialize, Deserialize)]
-pub struct InterfaceTableApplicationRecord {
-    key: InterfaceTableKeyRecord,
-    #[serde(
-        deserialize_with = "crate::decode_limits::nested",
-        serialize_with = "crate::decode_limits::write_nested"
-    )]
-    arguments: Vec<WireType>,
-}
-
-impl InterfaceTableApplicationRecord {
-    /// Encode the table declaration and arguments using the file's definition table.
-    pub fn encode(
-        value: &InterfaceTableApplication,
-        encoding: &DefinitionEncoding,
-        cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionReferenceError> {
-        Ok(Self {
-            key: InterfaceTableKeyRecord::encode(&value.key, encoding, cancel)?,
-            arguments: value
-                .arguments
-                .iter()
-                .map(|ty| {
-                    WireType::encode(ty, encoding, cancel).map_err(DefinitionReferenceError::from)
-                })
-                .collect::<Result<_, _>>()?,
-        })
-    }
-
-    /// Resolve file-local references. The caller verifies table membership and bounds.
-    pub fn decode(
-        self,
-        decoding: &DefinitionDecoding,
-        cancel: &CancellationToken,
-    ) -> Result<InterfaceTableApplication, DefinitionReferenceError> {
-        Ok(InterfaceTableApplication {
-            key: self.key.decode(decoding, cancel)?,
-            arguments: self
-                .arguments
-                .into_iter()
-                .map(|ty| {
-                    ty.decode(decoding, cancel)
-                        .map_err(DefinitionReferenceError::from)
-                })
-                .collect::<Result<_, _>>()?,
-        })
-    }
-}
-
 fn encode_application(
     declaration: &DefinitionId,
     arguments: &[Ty],
@@ -557,12 +492,12 @@ fn decode_application(
 
 #[cfg(test)]
 mod tests {
-    use super::{ConcreteFunctionIdentityRecord, InterfaceTableApplicationRecord};
+    use super::ConcreteFunctionIdentityRecord;
+    use crate::decode_limits::MAX_NESTED_RECORDS;
     use crate::exec_types::{
         CallableAdapterKey, ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,
-        InterfaceTableApplication, MAX_EXECUTABLE_NESTING,
+        MAX_EXECUTABLE_NESTING,
     };
-    use crate::{decode_limits::MAX_NESTED_RECORDS, exec_types::bridges::InterfaceTableKey};
     use bincode::{DefaultOptions, Options};
     use kagari_base::{
         cancellation::CancellationToken,
@@ -767,24 +702,5 @@ mod tests {
         assert_invalid(record);
 
         assert_invalid(ConcreteFunctionIdentityRecord { nodes: Vec::new() });
-    }
-
-    #[test]
-    fn table_application_round_trips_the_owner_and_ordered_concrete_arguments() {
-        let root = DefinitionId::root(ModuleIdentity::single_file("table-wire.kgr")).unwrap();
-        let owner = root.child(DefinitionKind::Impl, "Read", 0).unwrap();
-        let application = InterfaceTableApplication {
-            key: InterfaceTableKey::Authored(owner.clone()),
-            arguments: vec![Ty::builtin(BuiltinType::I64), Ty::builtin(BuiltinType::I32)],
-        };
-        let encoding = PortableDefinitionTable::encode([&owner]).unwrap();
-        let decoding = encoding.table.decode().unwrap();
-        let cancel = CancellationToken::default();
-        let codec = DefaultOptions::new().with_fixint_encoding();
-        let record =
-            InterfaceTableApplicationRecord::encode(&application, &encoding, &cancel).unwrap();
-        let bytes = codec.serialize(&record).unwrap();
-        let decoded: InterfaceTableApplicationRecord = codec.deserialize(&bytes).unwrap();
-        assert_eq!(decoded.decode(&decoding, &cancel).unwrap(), application);
     }
 }

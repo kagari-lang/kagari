@@ -45,7 +45,6 @@ impl NormalizeDefinitions for NamedDeclaration {
         Ok(Self {
             declaration: mapper.reference(&self.declaration)?,
             visibility: self.visibility,
-            ambiguous_local_body: self.ambiguous_local_body.clone(),
             contract: self.contract.normalize_definitions(mapper)?,
         })
     }

@@ -85,10 +85,12 @@ fn nominal_site(
         return Ok(None);
     };
     let definition = match ty.kind() {
-        TyKind::Struct(ty) | TyKind::Enum(ty) | TyKind::Trait(ty) | TyKind::NativeObject(ty) => {
-            &ty.declaration
-        }
-        TyKind::Host(definition) | TyKind::SelfType(definition) => definition,
+        TyKind::Host(ty)
+        | TyKind::Struct(ty)
+        | TyKind::Enum(ty)
+        | TyKind::Trait(ty)
+        | TyKind::NativeObject(ty) => &ty.declaration,
+        TyKind::SelfType(definition) => definition,
         _ => return Ok(None),
     };
     Ok(view

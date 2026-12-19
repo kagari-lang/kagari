@@ -1,27 +1,20 @@
 # Kagari Examples
 
-These files illustrate language and library contracts. Examples that use `Vec`,
-hash containers, String traversal or array/range iteration await collection
-provider restoration; their expected results below are not current run results.
-For an example independent of those providers, use [expressions.kgr](syntax/expressions.kgr).
-For provider-free generic iteration, see the [Script collection](../crates/kagari/tests/fixtures/embedding/installation/bag.kgr)
+Run a standalone program from the repository root with
+`cargo run -p kagari-cli -- run <path>`. Start with
+[expressions.kgr](syntax/expressions.kgr). For provider-free generic
+iteration see the [Script collection](../crates/kagari/tests/fixtures/embedding/installation/bag.kgr)
 and its [consumer](../crates/kagari/tests/fixtures/embedding/installation/bag-consumer.kgr).
-From the repository root, run a supported standalone `.kgr` file with
-`cargo run -p kagari-cli -- run <path>`. The CLI exits successfully when its
-assertions pass. Ordinary `syntax/*.kgr` programs returning `42` are discovered as
-independent SDK library tests, which check source and encoded-artifact execution.
-Use a filename filter for a focused run, or `--list` to inspect the group:
+
+Each syntax example has one row in the [contract inventory](../crates/kagari/tests/fixtures/language/contracts.txt).
+The [testing guide](../docs/testing.md#executable-language-inventory) describes
+the scalar, asynchronous, grammar and other contracts. Use the first command
+for the scalar syntax family and the second to verify all registered inputs.
 
 ```sh
-cargo test -p kagari --lib -- runtime::tests::language::syntax_examples::source_examples::path_01__UP__UP_examples_syntax_array_operations_kgr
-cargo test -p kagari --lib -- --list runtime::tests::language::syntax_examples::source_examples::
+cargo test -p kagari --features stdlib,jit --test compact_composition -- language::scalar_contracts::case_23_syntax
+uv run python scripts/check_language_coverage.py --execute
 ```
-
-The [testing guide](../docs/testing.md#directory-discovered-syntax-examples) defines
-admission, the five different-contract exclusions and the small explicit group for
-root examples/special execution routes. Add ordinary syntax examples without a
-Rust registration row; do not assume declaration-only, async, grammar-witness or
-different-result files share this execution contract.
 
 Source tools can inspect an example without executing it:
 
@@ -56,7 +49,7 @@ The [error-stack example](error-stack.kgr) intentionally returns Err: running
 | `val`, `var`, `while`, `loop`, `if`, `continue`, `break` and loop values | [control-flow.kgr](syntax/control-flow.kgr) | `42` |
 | Block expressions, independent block statements, and block `match` arms | [blocks.kgr](syntax/blocks.kgr) | `42` |
 | Array initialization, bulk copying, prepared sorting/filtering, lazy chunks and immediate range removal | [array-operations.kgr](syntax/array-operations.kgr) | `42` |
-| Lazy integer ranges, open bounds and range-based copying | [ranges.kgr](syntax/ranges.kgr) | `42` |
+| Lazy bounded integer ranges, once-only endpoints and integer limits | [ranges.kgr](syntax/ranges.kgr) | `42` |
 | `for` over Map entries and Set elements | [for-collections.kgr](syntax/for-collections.kgr) | `42` |
 | Lazy adapters, short-circuit terminals, FromIterator, collect, partition and group_by | [collection-pipelines.kgr](syntax/collection-pipelines.kgr) | `42` |
 | Nested iteration, aggregation, ordered extrema and fallible collection | [iterator-extensions.kgr](syntax/iterator-extensions.kgr) | `42` |

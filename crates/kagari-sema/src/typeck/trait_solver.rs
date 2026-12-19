@@ -4,6 +4,7 @@
 //! output instantiation stay in the search owner and do not consult these maps.
 
 use crate::{
+    DiagnosticBuffer,
     aggregates::{
         CatalogView,
         implementations::{
@@ -16,13 +17,18 @@ use crate::{
     },
     typeck::GenericBounds,
 };
-use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::definition::DefinitionId,
+    span::Span,
+};
 use kagari_hir::collections::HashMap;
+use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
     language::Protocol,
     ty::{NominalTy, Ty},
 };
-use std::{cell::RefCell, hash::Hash, ops::Deref, sync::Arc};
+use std::{cell::RefCell, hash::Hash, sync::Arc};
 
 /// Assumptions are prepared before body checking. Lexical environments can share
 /// the same scope even while their local or expression types are being refined.
@@ -30,15 +36,42 @@ use std::{cell::RefCell, hash::Hash, ops::Deref, sync::Arc};
 pub(crate) struct BoundScope(Arc<GenericBounds>);
 
 impl BoundScope {
-    pub(crate) fn prepare(bounds: GenericBounds) -> Self {
-        Self(Arc::new(bounds))
+    pub(super) fn derive(
+        catalog: &CatalogView<'_>,
+        declared: &GenericBounds,
+        cancel: &CancellationToken,
+    ) -> Result<Self, ImplementationSearchError> {
+        catalog
+            .expanded_bounds(declared, cancel)
+            .map(|bounds| Self(Arc::new(bounds)))
     }
-}
 
-impl Deref for BoundScope {
-    type Target = GenericBounds;
+    /// Freeze declaration-owned parameters and Self after deriving all visible
+    /// facts. Failed expansion cannot fall back to a partial set of assumptions.
+    pub(super) fn prepare(
+        catalog: &CatalogView<'_>,
+        declared: &GenericBounds,
+        cancel: &CancellationToken,
+        span: Span,
+        diagnostics: &mut DiagnosticBuffer,
+    ) -> Result<Option<Self>, Cancelled> {
+        match Self::derive(catalog, declared, cancel) {
+            Ok(scope) => Ok(Some(scope)),
+            Err(ImplementationSearchError::Cancelled) => Err(Cancelled),
+            Err(ImplementationSearchError::LimitExceeded) => {
+                diagnostics.push(
+                    Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
+                        resource: "trait assumption expansion",
+                        limit: BODY_SEARCH_LIMITS.max_checks,
+                    })
+                    .with_span(span),
+                );
+                Ok(None)
+            }
+        }
+    }
 
-    fn deref(&self) -> &Self::Target {
+    pub(super) fn assumptions(&self) -> &GenericBounds {
         &self.0
     }
 }
@@ -81,7 +114,7 @@ struct QueryCaches {
 
 impl QueryCaches {
     fn scope(&mut self, bounds: Option<&BoundScope>) -> Option<ScopeKind> {
-        let Some(bounds) = bounds.filter(|bounds| !bounds.is_empty()) else {
+        let Some(bounds) = bounds.filter(|bounds| !bounds.assumptions().is_empty()) else {
             return Some(ScopeKind::Empty);
         };
         let body = self.scope.get_or_insert_with(|| bounds.clone());
@@ -120,20 +153,19 @@ impl<'a> TraitSolver<'a> {
         receiver: &Ty,
         bounds: Option<&BoundScope>,
         limits: ImplementationSearchLimits,
-    ) -> Result<bool, ImplementationSearchError> {
+    ) -> Result<ProofOutcome, ImplementationSearchError> {
         let empty = GenericBounds::default();
         let mut root = self.root(bounds, &empty, limits)?;
         let mut caches = self.caches.borrow_mut();
         let key =
             TraitGoal::new(caches.scope(bounds), required, receiver).map(ProofGoal::Requirement);
-        let outcome = query(
+        query(
             &mut caches.proofs,
             key,
             &mut root,
             |root| root.proof(required, receiver),
-            |_| true,
-        )?;
-        Ok(outcome == ProofOutcome::Proven)
+            |outcome| matches!(outcome, ProofOutcome::Proven | ProofOutcome::Unsatisfied),
+        )
     }
 
     pub(super) fn standard(
@@ -155,7 +187,7 @@ impl<'a> TraitSolver<'a> {
             key,
             &mut root,
             |root| root.standard(protocol, receiver),
-            |_| true,
+            |outcome| matches!(outcome, ProofOutcome::Proven | ProofOutcome::Unsatisfied),
         )?;
         Ok(outcome == ProofOutcome::Proven)
     }
@@ -231,7 +263,8 @@ impl<'a> TraitSolver<'a> {
                 SelectionOutcome::Unique { substitution, .. } => {
                     substitution.values().all(|ty| !ty.is_unresolved())
                 }
-                _ => true,
+                SelectionOutcome::None => true,
+                SelectionOutcome::Ambiguous => false,
             },
         )
     }
@@ -269,7 +302,7 @@ impl<'a> TraitSolver<'a> {
             |outcome| match outcome {
                 ProjectionOutcome::Rewritten(result) => !result.is_unresolved(),
                 ProjectionOutcome::Unchanged => true,
-                ProjectionOutcome::AmbiguousOrError => false,
+                ProjectionOutcome::Failed(..) | ProjectionOutcome::Deferred(_) => false,
             },
         )
         .map(|outcome| outcome.into_type(ty))
@@ -287,7 +320,7 @@ impl<'a> TraitSolver<'a> {
         RootSearch::new(
             self.catalog,
             ImplementationSearchContext {
-                assumptions: bounds.map_or(empty, |scope| &**scope),
+                assumptions: bounds.map_or(empty, BoundScope::assumptions),
                 limits,
                 cancel: self.cancel,
             },

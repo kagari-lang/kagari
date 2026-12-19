@@ -1,9 +1,9 @@
 use std::{cell::Cell, sync::Arc};
 
-use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::jit::project,
-    program::{CompactProgram, ModuleRef},
+    program::{CompactProgram, contract::BodyRole},
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot},
 };
@@ -12,18 +12,10 @@ use kagari_exec::{
         native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
         representation::{SlotType, ValueType},
     },
-    declarations::{FnDecl, TraitDef, callable::CallableImplementation},
-    exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper},
     ids::FunctionRef,
     jit::{JIT_STATUS_TAIL, JitBody, JitEntry, JitEntryFn, JitImage, JitVmCtx, LeafExport},
-    updates::BodyClassification,
 };
-use kagari_types::{
-    declaration::{FnSignatureCore, Param},
-    language::Protocol,
-    scalar::BuiltinType,
-    ty::Ty,
-};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
     code::{
@@ -250,7 +242,7 @@ fn fixture(retained: bool) -> CompactProgram {
         );
     }
     let caller = add_body(&mut draft, "select", flag.clone());
-    parameter(&mut draft, caller, "value", &int);
+    parameter(&mut draft, caller, &int);
     let body = &mut draft.functions[caller];
     body.scalars.extend([int, flag].map(SlotType::Value));
     body.max_out_scalars = if retained { 2 } else { 0 };
@@ -258,49 +250,10 @@ fn fixture(retained: bool) -> CompactProgram {
     for &(opcode, operands) in code {
         emit(body, opcode, operands);
     }
-    add_equality_contract(&mut draft);
     if retained {
         add_exact_helper(&mut draft);
     }
     draft
-}
-
-fn add_equality_contract(draft: &mut CompactProgram) {
-    let protocol = Protocol::PartialEq;
-    let mut owner = empty_product("comparison-contract").modules.remove(0);
-    owner.identity = protocol.module();
-    owner
-        .contract
-        .public_items
-        .push(PublicItem::Trait(TraitDef {
-            name: protocol.name().into(),
-            associated_consts: vec![],
-            associated_types: vec![],
-            supertraits: vec![],
-            generic_params: vec![],
-            bounds: vec![],
-            methods: vec![FnDecl {
-                signature: FnSignatureCore {
-                    name: "eq".into(),
-                    params: ["self", "other"]
-                        .map(|name| Param {
-                            name: name.into(),
-                            ty: Ty::self_type(protocol.definition()),
-                            mutable: false,
-                        })
-                        .into(),
-                    generic_params: vec![],
-                    bounds: vec![],
-                    return_type: Ty::builtin(BuiltinType::Bool),
-                },
-                implementation: CallableImplementation::Required,
-                host_policy: None,
-                method_policy: Default::default(),
-            }],
-            conversion_adapter: None,
-        }));
-    draft.modules[0].dependencies.push(ModuleRef::new(1));
-    draft.modules.push(owner);
 }
 
 fn add_exact_helper(draft: &mut CompactProgram) {
@@ -308,23 +261,10 @@ fn add_exact_helper(draft: &mut CompactProgram) {
     let flag = Ty::builtin(BuiltinType::Bool);
     let helper = add_body(draft, "equality", flag.clone());
     assert_eq!(helper, EXACT_HELPER);
-    parameter(draft, helper, "left", &int);
-    parameter(draft, helper, "right", &int);
-    draft.modules[0].contract.named_declarations.pop().unwrap();
-    draft.update_evidence.sources.pop().unwrap();
+    parameter(draft, helper, &int);
+    parameter(draft, helper, &int);
     let body = &mut draft.functions[helper];
-    body.identity.declaration = DefinitionId::root(draft.modules[0].identity.clone()).unwrap();
-    body.identity.generated = Some(
-        GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
-            protocol: Protocol::PartialEq,
-            receiver: int,
-            interface: None,
-        })
-        .into(),
-    );
-    let record = &mut draft.update_evidence.bodies[helper];
-    record.requirement.origin = body.identity.clone();
-    record.classification = BodyClassification::IntrinsicAdapter(body.identity.clone());
+    body.role = BodyRole::Helper;
     // The shim leaves this helper interpreted; its reference bank also
     // contributes to the tight logical admission limit.
     body.refs
@@ -407,7 +347,6 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         let backend = RetainedCallShim {
             old: expected(&old, CALLER),
             current: JitBody {
-                scalar_receiver: false,
                 group_result: None,
                 export_leaf: Some(LeafExport::Slot(0)),
                 ..expected(&replacement, CURRENT_CALLER)
@@ -436,7 +375,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         let shared = SharedProgram::new(staged);
         let current = shared
             .committed()
-            .prepare_verified_successor::<LinkError>(&cancel, |_, _| Ok(replacement))
+            .prepare_verified_successor::<LinkError>(&cancel, |_| Ok(replacement))
             .unwrap();
         assert_eq!(current.function_ref(&identity), Some(slot));
         assert_ne!(current.image.body_index(slot).unwrap(), old_body);

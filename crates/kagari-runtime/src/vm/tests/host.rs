@@ -21,7 +21,6 @@ use kagari_exec::{
             HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
         },
     },
-    exec_types::GeneratedEntry,
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
@@ -230,9 +229,9 @@ fn source_free_host_link_distinguishes_missing_adapter_from_wrong_installed_scal
             &cancel
         )
         .unwrap_err(),
-        LinkError::HostSchema {
-            declaration: authored.schema.declaration,
-            source: HostFault::SchemaMismatch,
+        LinkError::HostField {
+            field: authored.field.field().clone(),
+            source: HostFault::FieldBindingMismatch,
         }
     );
 }
@@ -426,16 +425,7 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
     let authored = retention_fixture(&cancel);
     let verified = authored.verify(&cancel);
     let cases = [("watch_only", false), ("watch_program_live", true)].map(|(name, live)| {
-        let factory = function(&verified, name).1;
-        let resume = verified
-            .program()
-            .functions
-            .iter()
-            .position(|body| {
-                matches!(body.identity.generated.as_deref(),
-                Some(GeneratedEntry::AsyncResume { factory: owner }) if owner.as_ref() == &factory)
-            })
-            .unwrap();
+        let resume = super::resume_of(&verified, name).index();
         (BodyIndex::new(u32::try_from(resume).unwrap()), live)
     });
     let (bindings, schema) = authored.install(|_| {}, |_, _| {});

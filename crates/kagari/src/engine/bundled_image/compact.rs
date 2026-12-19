@@ -7,10 +7,7 @@ use crate::{
     error::EmbeddingError,
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::{
-    artifact::{CompactArtifact, provider},
-    verify::VerifiedCompactProgram,
-};
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_compiler::{
     bytecode::compact_emit,
     source::{admission::CheckedCompilation, program::lower_program_with_demands},
@@ -18,7 +15,7 @@ use kagari_compiler::{
 use kagari_core_source::{
     ALLOC_PACKAGE_ID, CORE_PACKAGE_ID, LIBRARY as FOUNDATION, include_foundation, packaged_modules,
 };
-use kagari_exec::declarations::executable::ExecutableModule;
+use kagari_exec::declarations::executable::{ExecutableModule, bundled};
 
 use kagari_runtime::native::bundled::core_modules;
 use kagari_sema::{db::SemanticDb, program::CheckedProgram};
@@ -140,10 +137,11 @@ pub(super) fn image_root<'a>(
     } else {
         text.push_str("fn main() {}\n");
     }
-    Ok(Arc::new(SourceFile::new(
-        format!("memory://compact-{stem}-image.kgr"),
-        text,
-    )))
+    let module = ModuleIdentity::root(stem);
+    let source =
+        SourceFile::new_in_module(format!("memory://compact-{stem}-image.kgr"), text, module)
+            .map_err(source_error)?;
+    Ok(Arc::new(source))
 }
 
 pub(super) struct PreparedImage {
@@ -300,20 +298,12 @@ fn encode<'a>(
             actual.difference(&expected)
         )));
     }
-    if let Some(foundation) = foundation {
-        let embedded = provider::project(product, core_owners(), cancel).map_err(source_error)?;
-        map::check_evidence(&embedded, foundation)?;
-    }
-    // Validate the entire provider closure before narrowing adapter authority
-    // to this group. Shared dependencies have their own image and selector map.
-    let cohort = expected.into_iter().filter(|id| {
-        *id != input.root.module_identity()
-            && (foundation.is_none() || id.package().as_str() == "kagari-std")
-    });
-    let mut evidence = provider::project(product, cohort, cancel).map_err(source_error)?;
-    map::check_evidence(&evidence, sealed)?;
     let owners = owners.into_iter().collect::<BTreeSet<_>>();
-    evidence.retain(|module| owners.contains(&module.identity));
+    let evidence = sealed
+        .iter()
+        .filter(|module| owners.contains(&module.identity))
+        .cloned()
+        .collect::<Vec<_>>();
     let selectors = input
         .sealed
         .targets
@@ -328,7 +318,15 @@ fn encode<'a>(
         &evidence,
         cancel,
     )?;
-    Ok((CompactImage { stem, bytes, map }, evidence))
+    let loaded = bundled::read(
+        &map,
+        decoded.executable_fingerprint(),
+        owners.iter().copied(),
+        cancel,
+    )
+    .map_err(source_error)?;
+    map::check_evidence(&loaded, &evidence)?;
+    Ok((CompactImage { stem, bytes, map }, loaded))
 }
 
 pub(super) fn compile(

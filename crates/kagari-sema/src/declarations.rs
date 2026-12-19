@@ -596,27 +596,6 @@ impl Declarations {
         &self.module.names
     }
 
-    /// Returns the authored enclosing owner when a named local has an ambiguous sibling.
-    pub fn ambiguous_local_owner(&self, name: ResolvedName) -> Option<&DefinitionId> {
-        let id = self.definition(name)?;
-        let owner = id.parent()?;
-        if id.kind() != Some(DefinitionKind::Function)
-            || !matches!(
-                owner.kind(),
-                Some(
-                    DefinitionKind::Function
-                        | DefinitionKind::Method
-                        | DefinitionKind::Const
-                        | DefinitionKind::Static
-                )
-            )
-        {
-            return None;
-        }
-        self.member(owner, DefinitionKind::Function, id.name()?, 1)?;
-        Some(owner)
-    }
-
     /// Resolves a selected name to its canonical definition ID.
     pub fn definition(&self, name: ResolvedName) -> Option<&DefinitionId> {
         match &self.target(name)?.id {

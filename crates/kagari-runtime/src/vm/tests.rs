@@ -47,7 +47,10 @@ use kagari_compiler::{
     },
 };
 
-use kagari_bytecode::program::ModuleRef;
+use kagari_bytecode::program::{
+    ModuleRef,
+    contract::{HostField, Key, Layout, ServiceRole, Shape},
+};
 use kagari_exec::{
     abi::{
         native_call::EXECUTION_CANCELLATION,
@@ -59,13 +62,13 @@ use kagari_exec::{
             HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
         },
     },
-    exec_types::{ConcreteFunctionIdentity, PublicItem, named::NamedContract},
+    exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
 };
 use kagari_mir::passes::OptLevel;
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
-use kagari_types::{declaration::Param, scalar::BuiltinType, ty::Ty, visibility::Visibility};
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 use crate::{
     code::{Bindings, LinkError},
@@ -146,11 +149,24 @@ pub(super) fn function(
         .functions
         .iter()
         .enumerate()
-        .find(|(_, body)| {
-            body.identity.declaration.name() == Some(name) && body.identity.generated.is_none()
-        })
+        .find(|(_, body)| body.identity.declaration.name() == Some(name))
         .unwrap_or_else(|| panic!("missing authored body {name}"));
     (FunctionRef::new(wire), body.identity.clone())
+}
+
+fn resume_of(product: &VerifiedCompactProgram, name: &str) -> FunctionRef {
+    let factory = function(product, name).0;
+    let mut targets = product
+        .instructions(factory)
+        .unwrap()
+        .iter()
+        .filter_map(|op| match op.operands {
+            Operands::MakeFuture { target, .. } => Some(FunctionRef::new(target as usize)),
+            _ => None,
+        });
+    let target = targets.next().expect("factory creates a Future");
+    assert_eq!(targets.next(), None);
+    target
 }
 
 #[test]
@@ -352,7 +368,7 @@ fn actor_entry_can_bypass_a_scratch_with_the_wrong_bank_capacity() {
     ));
 }
 
-fn parameter(program: &mut CompactProgram, function: usize, name: &str, ty: &Ty) {
+fn parameter(program: &mut CompactProgram, function: usize, ty: &Ty) {
     let body = &mut program.functions[function];
     body.signature.params.push(ty.clone());
     match SlotBank::for_value(ty) {
@@ -360,27 +376,6 @@ fn parameter(program: &mut CompactProgram, function: usize, name: &str, ty: &Ty)
         SlotBank::Scalar => &mut body.scalars,
     }
     .push(SlotType::Value(ty.clone()));
-    let declaration = program.modules[0]
-        .contract
-        .named_declarations
-        .iter_mut()
-        .find(|decl| decl.declaration == body.identity.declaration)
-        .unwrap();
-    let NamedContract::Function(declaration) = &mut declaration.contract else {
-        unreachable!()
-    };
-    declaration.signature.params.push(Param {
-        name: name.into(),
-        ty: ty.clone(),
-        mutable: false,
-    });
-    let evidence = program
-        .update_evidence
-        .bodies
-        .iter_mut()
-        .find(|record| record.requirement.origin == body.identity)
-        .unwrap();
-    evidence.signature.params.push(ty.clone());
 }
 
 #[test]
@@ -415,17 +410,30 @@ fn a_verified_host_field_without_a_supported_carrier_fails_linking() {
             mutable: false,
         }],
     };
-    program.modules[1]
-        .contract
-        .public_items
-        .push(PublicItem::Type(definition.clone()));
-    parameter(&mut program, read, "counter", &Ty::host(owner.clone()));
+    program.modules[1].layouts.push(Layout {
+        access: Visibility::Public,
+        shape: Shape::Service {
+            ty: Ty::host(owner.clone()),
+            binding: Key {
+                owner: owner.module().clone(),
+                symbol: "Counter".into(),
+                arguments: vec![],
+            },
+            role: ServiceRole::Host,
+        },
+    });
+    parameter(&mut program, read, &Ty::host(owner.clone()));
     let schema = TypeDeclaration {
         declaration: owner,
         definition,
     };
-    program.modules[0].external_types.push(schema.clone());
-    program.modules[0].host_fields.push(field.clone());
+    program.modules[0].host_fields.push(HostField {
+        owner: Ty::host(schema.declaration.clone()),
+        binding: "value".into(),
+        ty: array.clone(),
+        read: true,
+        write: false,
+    });
     let body = &mut program.functions[read];
     body.refs.push(SlotType::Value(array));
     emit(
@@ -461,9 +469,9 @@ fn window_program() -> CompactProgram {
     let caller = add_body(&mut program, "caller", string.clone());
     let relay = add_body(&mut program, "relay", string.clone());
     let empty = add_body(&mut program, "empty", Ty::builtin(BuiltinType::Unit));
-    parameter(&mut program, caller, "value", &string);
-    parameter(&mut program, relay, "value", &string);
-    parameter(&mut program, relay, "scalar", &i32_ty);
+    parameter(&mut program, caller, &string);
+    parameter(&mut program, relay, &string);
+    parameter(&mut program, relay, &i32_ty);
     let empty_body = &mut program.functions[empty];
     empty_body.refs.push(SlotType::Value(string.clone()));
     empty_body.scalars.push(SlotType::Value(i32_ty.clone()));
@@ -827,7 +835,7 @@ fn unit_argument_is_validated_and_uses_the_scalar_bank() {
     let unit = Ty::builtin(BuiltinType::Unit);
     let mut program = empty_product("unit-argument");
     let slot = add_body(&mut program, "consume", unit.clone());
-    parameter(&mut program, slot, "value", &unit);
+    parameter(&mut program, slot, &unit);
     emit(
         &mut program.functions[slot],
         Opcode::ReturnUnit,

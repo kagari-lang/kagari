@@ -60,7 +60,7 @@ impl BodyChecker<'_> {
                 PrefixOp::Not => Protocol::Not,
             };
             if let Some(requested) = self.aggregates.language_trait(protocol)
-                && let Some(result) = self.record_operator(expr_id, *expr, &inner, requested, env)
+                && let Some(result) = self.record_operator(expr_id, *expr, &inner, requested)
             {
                 return result;
             }
@@ -84,7 +84,7 @@ impl BodyChecker<'_> {
             }
             PrefixOp::Not if completes && inner.is_integer() => inner,
             PrefixOp::Not => {
-                if completes && inner.conflicts_with(&Ty::builtin(BuiltinType::Bool)) {
+                if completes && self.conflicts(&inner, &Ty::builtin(BuiltinType::Bool)) {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::UnaryOperandTypeMismatch {
                             operator: "!",
@@ -143,7 +143,7 @@ impl BodyChecker<'_> {
                     return None;
                 }
                 let inputs: Vec<_> = self
-                    .trait_bounds_for(left, env)
+                    .trait_bounds_for(left)
                     .into_iter()
                     .filter(|bound| Protocol::from_definition(&bound.declaration) == Some(protocol))
                     .filter_map(|bound| bound.arguments.into_iter().next())
@@ -180,7 +180,7 @@ impl BodyChecker<'_> {
             && let Some(mut requested) = self.aggregates.language_trait(protocol)
         {
             requested.arguments.push(rhs_ty.clone());
-            if let Some(result) = self.record_operator(expr_id, *lhs, left, requested, env) {
+            if let Some(result) = self.record_operator(expr_id, *lhs, left, requested) {
                 return result;
             }
         }
@@ -190,15 +190,15 @@ impl BodyChecker<'_> {
         ) && let Some(left) = lhs_ty.as_ref()
             && !matches!((left).kind(), TyKind::Unknown | TyKind::Error)
             && rhs_completes
-            && !left.conflicts_with(&rhs_ty)
+            && !self.conflicts(left, &rhs_ty)
             && let Some(requested) = self.aggregates.language_trait(Protocol::PartialOrd)
             && self
-                .record_operator(expr_id, *lhs, left, requested, env)
+                .record_operator(expr_id, *lhs, left, requested)
                 .is_some()
         {
             Ty::builtin(BuiltinType::Bool)
         } else {
-            self.infer_binary_type(*op, *rhs, lhs_ty, rhs_completes.then_some(rhs_ty), env)
+            self.infer_binary_type(*op, *rhs, lhs_ty, rhs_completes.then_some(rhs_ty))
         }
     }
 
@@ -210,7 +210,7 @@ impl BodyChecker<'_> {
         env: &mut BodyTypeEnv,
     ) -> Ty {
         let receiver_ty = self.infer_expr_type(*receiver, env);
-        let context = self.index_key_context(&receiver_ty, env);
+        let context = self.index_key_context(&receiver_ty);
         let index_ty = self.infer_expr_type_expected(*index, env, context.as_ref());
         let Ok(completes) = completion::expr_can_complete(
             &self.lowered.module,
@@ -236,30 +236,31 @@ impl BodyChecker<'_> {
             if let Some(mut requested) = self.aggregates.language_trait(Protocol::Index) {
                 requested.arguments.push(index_ty.clone());
                 if let Some(result) =
-                    self.record_operator(expr_id, *receiver, &receiver_ty, requested, env)
+                    self.record_operator(expr_id, *receiver, &receiver_ty, requested)
                 {
                     return result;
                 }
             }
-            self.checked_index_type(*index, &receiver_ty, &index_ty, expr_id, env)
+            self.checked_index_type(*index, &receiver_ty, &index_ty, expr_id)
                 .unwrap_or(Ty::error())
         } else {
             Ty::unknown()
         }
     }
 
-    pub(super) fn index_key_context(&self, receiver: &Ty, env: &BodyTypeEnv) -> Option<Ty> {
+    pub(super) fn index_key_context(&mut self, receiver: &Ty) -> Option<Ty> {
         let context = self
-            .trait_bounds_for(receiver, env)
+            .trait_bounds_for(receiver)
             .into_iter()
             .find(|bound| Protocol::from_definition(&bound.declaration) == Some(Protocol::Index))
             .and_then(|bound| bound.arguments.into_iter().next());
         if context.is_some() || !self.mode.is_solving() || !receiver.has_infer() {
             return context;
         }
+        self.inference.pending_receiver(receiver);
         self.aggregates.index_key_for_inference(
             receiver,
-            &env.generic_bounds,
+            self.scope.assumptions(),
             BODY_SEARCH_LIMITS,
             self.cancel,
         )
@@ -267,16 +268,16 @@ impl BodyChecker<'_> {
 }
 
 impl<'a> BodyChecker<'a> {
-    pub(super) fn callable_contract(&self, ty: &Ty, env: &BodyTypeEnv) -> Option<(NominalTy, Ty)> {
+    pub(super) fn callable_contract(&self, ty: &Ty) -> Option<(NominalTy, Ty)> {
         let callable = self.aggregates.language_trait(Protocol::Fn)?;
         let mut candidates = self
-            .trait_bounds_for(ty, env)
+            .trait_bounds_for(ty)
             .into_iter()
             .filter_map(|interface| {
                 if interface.declaration != callable.declaration {
                     return None;
                 }
-                let (mut interface, output) = self.select_operator(ty, interface, env)?;
+                let (mut interface, output) = self.select_operator(ty, interface)?;
                 interface.associated_types.insert(
                     self.declarations
                         .member(
@@ -299,22 +300,17 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    pub(super) fn select_operator(
-        &self,
-        ty: &Ty,
-        requested: NominalTy,
-        env: &BodyTypeEnv,
-    ) -> Option<(NominalTy, Ty)> {
+    pub(super) fn select_operator(&self, ty: &Ty, requested: NominalTy) -> Option<(NominalTy, Ty)> {
         let interface = traits::select_intrinsic_application(
             &requested,
             ty,
             self.aggregates,
-            &env.generic_bounds,
+            self.scope.assumptions(),
             self.cancel,
         )
         .or_else(|| {
             self.cancel.check().ok()?;
-            let mut candidates = self.trait_bounds_for(ty, env).into_iter().filter(|bound| {
+            let mut candidates = self.trait_bounds_for(ty).into_iter().filter(|bound| {
                 bound.declaration == requested.declaration && bound.arguments == requested.arguments
             });
             let selected = candidates.next()?;
@@ -329,7 +325,7 @@ impl<'a> BodyChecker<'a> {
             .zip(interface.arguments.iter().cloned())
             .collect();
         substitution.insert_receiver(contract.id.clone(), ty.clone());
-        let result = self.normalize_header(
+        let result = self.semantic_type(
             &method
                 .return_type
                 .with_self(&contract.id, ty)
@@ -346,9 +342,21 @@ impl<'a> BodyChecker<'a> {
         receiver: ExprId,
         ty: &Ty,
         requested: NominalTy,
-        env: &BodyTypeEnv,
     ) -> Option<Ty> {
-        let (interface, result) = self.select_operator(ty, requested, env)?;
+        let (interface, result) = self.select_operator(ty, requested)?;
+        self.record_selection(site, receiver, ty, interface, result)
+    }
+
+    /// A callable signature already carries its selected output. Re-selecting
+    /// that enriched view would require a symbolic output to prove itself.
+    pub(super) fn record_selection(
+        &mut self,
+        site: ExprId,
+        receiver: ExprId,
+        ty: &Ty,
+        interface: NominalTy,
+        result: Ty,
+    ) -> Option<Ty> {
         let method = self
             .queries()
             .trait_signature(&interface.declaration)?
@@ -371,7 +379,6 @@ impl<'a> BodyChecker<'a> {
         rhs_expr: ExprId,
         lhs_ty: Option<Ty>,
         rhs_ty: Option<Ty>,
-        env: &BodyTypeEnv,
     ) -> Ty {
         let produces_operands = lhs_ty.is_some() && rhs_ty.is_some();
         // An absent operand has no value constraint. Recovery types still retain
@@ -411,7 +418,7 @@ impl<'a> BodyChecker<'a> {
                 if !integer(&lhs_ty)
                     || !integer(&rhs_ty)
                     || (!matches!(op, BinaryOp::Shl | BinaryOp::Shr)
-                        && lhs_ty.conflicts_with(&rhs_ty))
+                        && self.conflicts(&lhs_ty, &rhs_ty))
                 {
                     self.emit_binary_operand_type_mismatch(
                         op,
@@ -449,17 +456,12 @@ impl<'a> BodyChecker<'a> {
                 Ty::builtin(BuiltinType::Bool)
             }
             BinaryOp::Eq | BinaryOp::NotEq => {
-                if lhs_ty.conflicts_with(&rhs_ty)
+                if self.conflicts(&lhs_ty, &rhs_ty)
                     || [&lhs_ty, &rhs_ty].into_iter().any(|ty| {
                         !matches!((ty).kind(), TyKind::Unknown | TyKind::Error)
                             && !self
                                 .trait_solver
-                                .standard(
-                                    Protocol::PartialEq,
-                                    ty,
-                                    &env.generic_bounds,
-                                    BODY_SEARCH_LIMITS,
-                                )
+                                .standard(Protocol::PartialEq, ty, &self.scope, BODY_SEARCH_LIMITS)
                                 .unwrap_or(false)
                     })
                 {
@@ -475,10 +477,10 @@ impl<'a> BodyChecker<'a> {
                         || self
                             .aggregates
                             .language_trait(Protocol::PartialOrd)
-                            .and_then(|requested| self.select_operator(ty, requested, env))
+                            .and_then(|requested| self.select_operator(ty, requested))
                             .is_some()
                 };
-                if lhs_ty.conflicts_with(&rhs_ty)
+                if self.conflicts(&lhs_ty, &rhs_ty)
                     || !supports_ordering(&lhs_ty)
                     || !supports_ordering(&rhs_ty)
                 {
@@ -493,8 +495,8 @@ impl<'a> BodyChecker<'a> {
                 Ty::builtin(BuiltinType::Bool)
             }
             BinaryOp::AndAnd | BinaryOp::OrOr => {
-                if lhs_ty.conflicts_with(&Ty::builtin(BuiltinType::Bool))
-                    || rhs_ty.conflicts_with(&Ty::builtin(BuiltinType::Bool))
+                if self.conflicts(&lhs_ty, &Ty::builtin(BuiltinType::Bool))
+                    || self.conflicts(&rhs_ty, &Ty::builtin(BuiltinType::Bool))
                 {
                     self.emit_binary_operand_type_mismatch(op, "bool", &lhs_ty, &rhs_ty, rhs_expr);
                 }
@@ -573,7 +575,7 @@ impl<'a> BodyChecker<'a> {
             expr_id,
             self.cancel,
         )?;
-        if completes && ty.conflicts_with(&Ty::builtin(BuiltinType::Bool)) {
+        if completes && self.conflicts(&ty, &Ty::builtin(BuiltinType::Bool)) {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::ConditionTypeMismatch {
                     context,

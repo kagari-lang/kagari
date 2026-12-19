@@ -241,10 +241,6 @@ impl Instruction {
                 callee: CallTarget::Native(import),
                 ..
             } => (import.callables.as_slice(), [].as_slice()),
-            Self::Call {
-                callee: CallTarget::InterfaceMethod(call),
-                ..
-            } => (call.operations.as_slice(), call.constructions.as_slice()),
             Self::MakeInterface {
                 target:
                     ConstructionTarget::Declared {

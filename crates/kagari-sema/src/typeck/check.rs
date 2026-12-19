@@ -7,7 +7,7 @@ use crate::semantic::selection::BodySelection;
 use crate::tests::cancellation::body_compute_checkpoint;
 use crate::{
     AnalysisResult,
-    aggregates::{CatalogView, traits::MethodSignature},
+    aggregates::CatalogView,
     declarations::Declarations,
     resolver::resolved::{ResolvedName, ResolvedNames},
     semantic::{
@@ -18,9 +18,9 @@ use crate::{
         },
     },
     typeck::{
-        BodyInputs, BodyTypeEnv, GenericBounds, ModuleSignatures, TopLevelTypeIndex, TypeIndexes,
-        aliases, applications, associated, associated_consts, asynchronous,
-        body::BodyChecker,
+        BodyInputs, BodyTypeEnv, ModuleSignatures, TopLevelTypeIndex, TypeIndexes, aliases,
+        applications, associated, associated_consts, asynchronous,
+        body::{BodyChecker, BodyContract},
         check::{
             body_bounds::function_bounds,
             body_memo::{BodyMemo, DiskBody, project_diagnostics},
@@ -39,15 +39,11 @@ use crate::{
         trait_solver::BoundScope,
         ty::{TypeContext, display_type, resolve_type, resolve_type_in},
     },
-    types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
+    types::TyExt,
 };
-use kagari_base::{
-    cancellation::{CancellationToken, Cancelled},
-    identity::definition::DefinitionId,
-    span::Span,
-};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_hir::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     hir::{
         ids::{BodyOwner, HirOwner},
         item::{
@@ -406,7 +402,8 @@ pub(crate) fn check_signatures(
     })
 }
 
-/// Normalizes declared callable/static types once for the fixed body environment.
+/// Reduce closed declarations once. Generic projections still need the
+/// assumptions of the method body or the concrete calling environment.
 /// Raw signature facts remain available for source queries and incremental rebasing.
 pub(crate) fn prepare_body_signatures(
     signatures: &ModuleSignatures,
@@ -420,9 +417,13 @@ pub(crate) fn prepare_body_signatures(
         cancel.check()?;
         for param in &mut function.params {
             cancel.check()?;
-            param.ty = aggregates.normalize_type(&param.ty);
+            if param.ty.is_closed() {
+                param.ty = aggregates.normalize_type(&param.ty);
+            }
         }
-        function.return_type = aggregates.normalize_type(&function.return_type);
+        if function.return_type.is_closed() {
+            function.return_type = aggregates.normalize_type(&function.return_type);
+        }
     }
     let statics = signatures
         .statics
@@ -554,8 +555,12 @@ pub(crate) fn check_bodies_controlled(
                         },
                         &mut diagnostics,
                         &mut type_table,
-                        "<const>",
-                        Ty::builtin(BuiltinType::Unit),
+                        BodyContract::initializer(
+                            declarations,
+                            "<const>",
+                            Ty::builtin(BuiltinType::Unit),
+                            lowered.module.expr_span(initializer),
+                        ),
                     );
                     let ty = checker.infer_expr_type(initializer, &mut env);
                     checker.finish()?;
@@ -563,6 +568,12 @@ pub(crate) fn check_bodies_controlled(
                 };
                 if const_item.ty.is_some() {
                     let mut env = BodyTypeEnv::default();
+                    let mut contract = BodyContract::initializer(
+                        declarations,
+                        "<const>",
+                        ty.clone(),
+                        lowered.module.expr_span(initializer),
+                    );
                     if let Some(ConstOwner::Impl(id)) = const_item.owner {
                         let header = &lowered.module.headers.impls[id.index()];
                         if header.trait_ref.is_none() {
@@ -570,14 +581,25 @@ pub(crate) fn check_bodies_controlled(
                                 .for_type
                                 .and_then(|ty| type_table.type_ref(ty))
                                 .map(|ty| ty.ty.clone());
-                            env.generics = header.generic_params.clone();
-                            env.generic_bounds =
-                                BoundScope::prepare(constraints::implementation_bounds(
-                                    &lowered.module,
-                                    header,
-                                    declarations,
-                                    type_table.signature_facts(),
-                                ));
+                            contract.context.generics = &header.generic_params;
+                            contract.context.implementation = Some(id);
+                            let declared = constraints::implementation_bounds(
+                                &lowered.module,
+                                header,
+                                declarations,
+                                type_table.signature_facts(),
+                            );
+                            let Some(scope) = BoundScope::prepare(
+                                aggregates,
+                                &declared,
+                                cancel,
+                                lowered.module.expr_span(initializer),
+                                &mut diagnostics,
+                            )?
+                            else {
+                                continue;
+                            };
+                            contract.scope = scope;
                         }
                     }
                     let mut checker = BodyChecker::new(
@@ -594,8 +616,7 @@ pub(crate) fn check_bodies_controlled(
                         },
                         &mut diagnostics,
                         &mut type_table,
-                        "<const>",
-                        Ty::builtin(BuiltinType::Unit),
+                        contract,
                     );
                     let _ = checker.infer_expr_type_expected(initializer, &mut env, Some(&ty));
                     checker.finish()?;
@@ -800,7 +821,6 @@ pub(crate) fn check_bodies_controlled(
             let mut env = BodyTypeEnv::default();
             if let Some(typed_function) = body_signatures.function(function.id) {
                 let before = key.map(|_| type_table.shared_signatures());
-                env.generics = function.generic_params.clone();
                 let context = function_type_context(&lowered.module, function, declarations);
                 env.self_type = if let Some(owner) = context.self_type {
                     declarations
@@ -822,13 +842,18 @@ pub(crate) fn check_bodies_controlled(
                         .and_then(|ty| type_table.type_ref(ty))
                         .map(|ty| ty.ty.clone())
                 };
-                env.generic_bounds = function_bounds(
-                    &lowered.module,
-                    typed_function,
-                    declarations,
+                let declared =
+                    function_bounds(&lowered.module, typed_function, declarations, aggregates);
+                let Some(scope) = BoundScope::prepare(
                     aggregates,
+                    &declared,
                     cancel,
-                );
+                    lowered.module.block_span(body),
+                    &mut diagnostics,
+                )?
+                else {
+                    continue;
+                };
                 let body_output = if function.is_async {
                     asynchronous::future_output(declarations, &typed_function.return_type)
                         .cloned()
@@ -842,13 +867,18 @@ pub(crate) fn check_bodies_controlled(
                     indexes,
                     &mut diagnostics,
                     &mut type_table,
-                    &typed_function.name,
-                    body_output,
+                    BodyContract {
+                        name: &typed_function.name,
+                        result: body_output,
+                        context,
+                        scope: scope.clone(),
+                        span: lowered.module.block_span(body),
+                    },
                 );
                 let recorder = disk.as_ref().map(|_| Recorder::default());
                 checker.record_reads(recorder.as_ref());
                 checker.set_async(function.is_async);
-                let (body_ty, body_output) = checker.solve_body(body, &mut env, typed_function);
+                let mismatch = checker.solve_body(body, &mut env, typed_function);
                 checker.finish()?;
                 let body_span = lowered.module.block_span(body);
                 aliases::AliasValidation {
@@ -865,7 +895,7 @@ pub(crate) fn check_bodies_controlled(
                             && span.end <= body_span.end
                             && reference.owner() == body.owner()
                     },
-                    &env.generic_bounds,
+                    scope.assumptions(),
                     &mut diagnostics,
                 );
                 let Ok(completes) = completion::block_can_complete(
@@ -877,7 +907,7 @@ pub(crate) fn check_bodies_controlled(
                 ) else {
                     break;
                 };
-                if completes && body_ty.conflicts_with(&body_output) {
+                if completes && let Some((body_ty, body_output)) = mismatch {
                     let span = lowered
                         .module
                         .block(body)
@@ -1000,202 +1030,5 @@ pub(crate) fn possibly_overlapping_impls(left: &Ty, right: &Ty) -> bool {
 
         (TyKind::Array(_), TyKind::Array(_)) => true,
         _ => false,
-    }
-}
-
-/// Shared read-only signature contract for comparing source and catalog methods.
-pub(super) trait MethodSignatureView {
-    fn generic_params(&self) -> &[NamedGenericParam];
-
-    fn bounds(&self) -> &super::GenericBounds;
-
-    fn params_len(&self) -> usize;
-
-    fn param(&self, index: usize) -> (&str, Writeability, &Ty);
-
-    fn return_type(&self) -> &Ty;
-}
-
-impl MethodSignatureView for TypedFunction {
-    fn generic_params(&self) -> &[NamedGenericParam] {
-        &self.generic_params
-    }
-
-    fn bounds(&self) -> &super::GenericBounds {
-        &self.bounds
-    }
-
-    fn params_len(&self) -> usize {
-        self.params.len()
-    }
-
-    fn param(&self, index: usize) -> (&str, Writeability, &Ty) {
-        let param = &self.params[index];
-        (&param.name, param.writeability, &param.ty)
-    }
-
-    fn return_type(&self) -> &Ty {
-        &self.return_type
-    }
-}
-
-impl MethodSignatureView for MethodSignature {
-    fn generic_params(&self) -> &[NamedGenericParam] {
-        &self.generic_params
-    }
-
-    fn bounds(&self) -> &super::GenericBounds {
-        &self.bounds
-    }
-
-    fn params_len(&self) -> usize {
-        self.params.len()
-    }
-
-    fn param(&self, index: usize) -> (&str, Writeability, &Ty) {
-        let param = &self.params[index];
-        (&param.name, param.writeability, &param.ty)
-    }
-
-    fn return_type(&self) -> &Ty {
-        &self.return_type
-    }
-}
-
-/// Receiver, owner substitution and diagnostic site used to compare one implementation method.
-pub(super) struct MethodComparison<'a> {
-    pub trait_name: &'a str,
-    pub method_name: &'a str,
-    pub trait_bounds: &'a GenericBounds,
-    pub impl_bounds: &'a GenericBounds,
-    pub trait_generic_count: usize,
-    pub impl_generic_count: usize,
-    pub receiver: &'a Ty,
-    pub trait_owner: &'a DefinitionId,
-    pub trait_arguments: &'a [Ty],
-    pub catalog: &'a CatalogView<'a>,
-    pub span: Span,
-}
-
-pub(super) fn compare_method_contract(
-    expected: &impl MethodSignatureView,
-    actual: &TypedFunction,
-    comparison: &MethodComparison<'_>,
-    diagnostics: &mut SmallVec<[Diagnostic; 4]>,
-) {
-    let mismatch = |reason: String| {
-        Diagnostic::error(DiagnosticKind::TraitMethodMismatch {
-            trait_name: comparison.trait_name.to_string(),
-            method_name: comparison.method_name.to_string(),
-            reason,
-        })
-        .with_span(comparison.span)
-    };
-    if expected.params_len() != actual.params.len() {
-        diagnostics.push(mismatch("parameter count differs".into()));
-        return;
-    }
-    let expected_method_params = expected
-        .generic_params()
-        .iter()
-        .skip(comparison.trait_generic_count)
-        .collect::<Vec<_>>();
-    let actual_method_params = actual
-        .generic_params
-        .iter()
-        .skip(comparison.impl_generic_count)
-        .collect::<Vec<_>>();
-    if expected_method_params.len() != actual_method_params.len() {
-        diagnostics.push(mismatch("generic parameter count differs".into()));
-        return;
-    }
-    let mut substitution: TypeSubstitution = expected
-        .generic_params()
-        .iter()
-        .take(comparison.trait_generic_count)
-        .cloned()
-        .zip(comparison.trait_arguments.iter().cloned())
-        .chain(
-            expected_method_params
-                .into_iter()
-                .zip(actual_method_params)
-                .map(|(expected, actual)| (expected.clone(), actual.as_type())),
-        )
-        .collect();
-    substitution.insert_receiver(comparison.trait_owner.clone(), comparison.receiver.clone());
-    let normalize = |ty: Ty| comparison.catalog.normalize_type(&ty);
-    let display = |ty: &Ty| {
-        ty.display_with(&|binder| {
-            actual
-                .generic_params
-                .iter()
-                .chain(expected.generic_params())
-                .find_map(|param| (&param.identity == binder).then_some(param.name.as_str()))
-        })
-    };
-    // Method contracts exclude the enclosing trait/impl's applicability bounds.
-    // Substitute both halves of each remaining predicate, including constraints
-    // on Self or on an applied type rather than just method-owned binders.
-    let method_bounds =
-        |bounds: &GenericBounds, inherited: &GenericBounds, subst: &TypeSubstitution| {
-            let mut predicates = HashSet::default();
-            for (subject, constraints) in bounds {
-                for constraint in constraints {
-                    if !inherited
-                        .get(subject)
-                        .is_some_and(|outer| outer.contains(constraint))
-                    {
-                        predicates.insert((
-                            normalize(subject.substitute(subst)),
-                            normalize(Ty::interface(constraint.substitute(subst))),
-                        ));
-                    }
-                }
-            }
-            predicates
-        };
-    if method_bounds(expected.bounds(), comparison.trait_bounds, &substitution)
-        != method_bounds(
-            &actual.bounds,
-            comparison.impl_bounds,
-            &TypeSubstitution::default(),
-        )
-    {
-        diagnostics.push(mismatch("generic bound differs".into()));
-        return;
-    }
-    for (index, actual_param) in actual.params.iter().enumerate() {
-        let (name, writeability, ty) = expected.param(index);
-        if index == 0 && (name == "self") != (actual_param.name == "self") {
-            diagnostics.push(mismatch("receiver parameter differs".into()));
-        }
-        if writeability != actual_param.writeability {
-            diagnostics.push(mismatch(format!("parameter `{name}` mutability differs")));
-        }
-        let expected_ty = normalize(
-            ty.with_self(comparison.trait_owner, comparison.receiver)
-                .substitute(&substitution),
-        );
-        if expected_ty != normalize(actual_param.ty.clone()) {
-            diagnostics.push(mismatch(format!(
-                "parameter `{name}` expected `{}`, found `{}`",
-                display(&expected_ty),
-                display(&actual_param.ty)
-            )));
-        }
-    }
-
-    let expected_return = normalize(
-        expected
-            .return_type()
-            .with_self(comparison.trait_owner, comparison.receiver)
-            .substitute(&substitution),
-    );
-    if expected_return != normalize(actual.return_type.clone()) {
-        diagnostics.push(mismatch(format!(
-            "return type expected `{}`, found `{}`",
-            display(&expected_return),
-            display(&actual.return_type)
-        )));
     }
 }

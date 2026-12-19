@@ -38,7 +38,7 @@ use kagari_sema::{
     types::{NamedGenericParam, TyExt},
 };
 use kagari_types::{
-    declaration::{AssociatedTypeFamily, FnSignatureCore, Param},
+    declaration::{FnSignatureCore, Param},
     scalar::IntegerType,
     ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind},
     visibility::Visibility,
@@ -173,7 +173,6 @@ pub(super) fn collect_module_abi(
         named_declarations: named::collect(module, catalog),
         function_origins: Vec::new(),
         // Requirements are linked against checked owners after MIR uses are known.
-        trait_references: Vec::new(),
         native_declarations,
         public_items,
         private_types,
@@ -191,22 +190,9 @@ fn implementation_table(
         .implementation(header.id)
         .expect("checked implementation");
     let interface = input.interface.expect("checked trait implementation");
-    let signature = catalog
-        .implementation_signature(&input.declaration)
-        .expect("admitted trait implementation");
     let trait_type = Ty::interface(interface.clone());
     InterfaceTable {
         method_origins: implementation_origins(module, catalog, header),
-        associated_type_families: signature
-            .associated_type_families
-            .iter()
-            .map(|(id, family)| AssociatedTypeFamily {
-                declaration: id.clone(),
-                generic_params: abi_parameters(&family.inputs.parameters),
-                bounds: checked_bounds(catalog, &family.inputs.bounds),
-                value: abi_type(catalog, &family.value),
-            })
-            .collect(),
         associated_consts: header
             .associated_consts
             .iter()
@@ -308,12 +294,9 @@ fn implementation_methods_abi(
             .chain(own)
             .collect();
         let apply = |ty: &Ty| {
-            ty.with_associated_types(
-                &implementation.trait_type,
-                &Ty::self_type(method.owner.clone()),
-            )
-            .with_self(&method.owner, &implementation.for_type)
-            .substitute(&substitution)
+            ty.with_self(&method.owner, &implementation.for_type)
+                .substitute(&substitution)
+                .with_associated_types(&implementation.trait_type, &implementation.for_type)
         };
         let normalize = |ty: &Ty| abi_type(catalog, &apply(ty));
         let bounds = method

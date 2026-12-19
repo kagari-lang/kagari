@@ -170,7 +170,39 @@ fn head<C: Iterable<Iter = I>, I: Iterator>(source: C) -> Option<C::Item> {
     None
 }
 
+fn dependent<C: Iterable<Iter = core::array::ArrayCursor<i32>>, D: Iterable<Item = C::Item>, E>(
+    left: C, middle: D, right: E
+) -> i32 where E: Iterable<Item = D::Item> {
+    val first: Option<i32> = middle.iter().map(|element: C::Item| element).next();
+    if first != Some(13) || left.iter().chain(middle).next() != Some(11) {
+        return 0;
+    }
+    for value in right {
+        return value;
+    }
+    0
+}
+
+fn explicit<X, Y, Z>(left: X, middle: Y, right: Z) -> i32 where Z: Iterable<
+    Item = <Y as Iterable>::Item
+>,
+Y: Iterable<Item = <X as Iterable>::Item>,
+X: Iterable<Item = i32, Iter = core::array::ArrayCursor<i32>> {
+    val first: Option<i32> = middle.iter().map(|element| element).next();
+    if first != Some(13) || left.iter().chain(middle).next() != Some(11) {
+        return 0;
+    }
+    for value in right {
+        return value;
+    }
+    0
+}
+
 fn main() -> i32 {
+    val inferred = dependent([11], [13], [42]);
+    if inferred != 42 || explicit([11], [13], [42]) != inferred {
+        return 0;
+    }
     if diamond(Values {}) != 42 {
         return 0;
     }

@@ -1,4 +1,4 @@
-use super::source::{function_index, mir_with_level, replace};
+use super::source::{function_index, mir_with_level, replace, snapshot};
 use crate::bytecode::compact_emit::{emit, emit_with_level};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
@@ -8,6 +8,7 @@ use kagari_bytecode::{
 };
 use kagari_exec::ids::FunctionRef;
 use kagari_mir::passes::OptLevel;
+use std::assert_matches;
 
 const FIELD_WRITES: &str = include_str!("../../../../tests/fixtures/compact-field-writes.kgr");
 
@@ -213,15 +214,30 @@ fn field_write_verifier_checks_declared_access_exact_source_and_stable_member() 
             member: AggregateMember::Field(member("hidden")),
         },
     );
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(leaked, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("struct field read access")
+        VerifyError::InvalidProduct {
+            reason: "struct field read access",
+            ..
+        }
     );
+    let mut spare = product.clone();
+    replace(
+        &mut spare.functions[id.index()],
+        store,
+        Operands::StructFieldWrite {
+            receiver,
+            src,
+            layout,
+            field: member("spare"),
+        },
+    );
+    let updated = VerifiedCompactProgram::new(spare, &cancel).unwrap();
+    assert_ne!(snapshot(&updated, id), snapshot(&verified, id));
     let later = dst;
     for (field, src, error) in [
         (member("fixed"), src, "write to immutable struct field"),
         (member("hidden"), src, "struct field write access"),
-        (member("spare"), src, "compact update evidence"),
         (field, 0, "local operand exact type"), // The only scalar parameter is bool.
         (field, later, "read of uninitialized local"),
     ] {
@@ -236,15 +252,15 @@ fn field_write_verifier_checks_declared_access_exact_source_and_stable_member() 
                 field,
             },
         );
-        assert_eq!(
+        assert_matches!(
             VerifiedCompactProgram::new(draft, &cancel).unwrap_err(),
-            VerifyError::InvalidProduct(error)
+            VerifyError::InvalidProduct { reason: actual, .. } if actual == error
         );
     }
 
     let mut forged = product;
     let fixed = member("fixed");
-    // Keep all copies of the layout consistent while falsifying the declaration's mutability.
+    // A local operand may not grant rights absent from the supplying definition.
     for copy in forged
         .modules
         .iter_mut()
@@ -266,6 +282,9 @@ fn field_write_verifier_checks_declared_access_exact_source_and_stable_member() 
     );
     assert!(matches!(
         VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("structure layout ABI" | "foreign layout ABI")
+        VerifyError::InvalidProduct {
+            reason: "duplicate or inconsistent struct operand",
+            ..
+        }
     ));
 }

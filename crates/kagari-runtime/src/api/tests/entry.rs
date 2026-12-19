@@ -36,7 +36,7 @@ fn verified_entry_is_not_a_named_export_and_returns_the_declared_scalar() {
     let engine = Engine::default();
     let draft = compile(SCALAR_URI, SCALAR, &cancel);
     let mut library = draft.clone();
-    library.exports.entry = None;
+    library.entry = None;
     let mut library = engine
         .link(stripped(library, &cancel), &cancel)
         .unwrap()

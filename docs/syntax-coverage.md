@@ -76,7 +76,7 @@ examples. This is parser coverage, not an assertion that every form passes HIR
 checking or has linked runtime behavior. [`grammar-witnesses.kgr`](../examples/syntax/grammar-witnesses.kgr)
 is parser-only because it combines unrelated grammar forms. Inline modules and
 wildcard imports also have executable examples and artifact tests in
-`cargo test -p kagari --lib -- runtime::tests::language::syntax_examples::`
+`cargo test -p kagari --features stdlib,jit --test compact_composition -- language::scalar_contracts::case_23_syntax`
 and `cargo test -p kagari --lib -- engine::tests::source_modules::`.
 
 The tests also extract quoted source terminals from the EBNF and compare them

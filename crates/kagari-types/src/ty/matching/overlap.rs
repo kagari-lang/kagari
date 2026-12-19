@@ -96,7 +96,7 @@ impl<'a> Comparison<'a> {
             |a, b| self.compare(Term { ty: a, ..left }, Term { ty: b, ..right }, depth + 1);
         let (a, b) = match (left.ty.kind(), right.ty.kind()) {
             (TyKind::Builtin(a), TyKind::Builtin(b)) => return Some(a == b),
-            (TyKind::Host(a), TyKind::Host(b)) | (TyKind::SelfType(a), TyKind::SelfType(b)) => {
+            (TyKind::SelfType(a), TyKind::SelfType(b)) => {
                 return Some(a == b);
             }
             (TyKind::Array(a), TyKind::Array(b)) => return child(a, b),
@@ -117,7 +117,8 @@ impl<'a> Comparison<'a> {
                 }
                 (a, b)
             }
-            (TyKind::Struct(a), TyKind::Struct(b))
+            (TyKind::Host(a), TyKind::Host(b))
+            | (TyKind::Struct(a), TyKind::Struct(b))
             | (TyKind::Enum(a), TyKind::Enum(b))
             | (TyKind::Trait(a), TyKind::Trait(b))
             | (TyKind::NativeObject(a), TyKind::NativeObject(b)) => {

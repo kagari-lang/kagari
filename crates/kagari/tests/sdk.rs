@@ -105,7 +105,9 @@ fn static_compound_update_reads_after_rhs_and_keeps_its_effects_on_failure() -> 
         actor.start_backend_observation();
         let error = actor.call(update, (0,)).unwrap_err();
         let counts = actor.take_backend_observation().unwrap();
-        let expected = if native { (2, 0) } else { (0, 2) };
+        // BackendCounts counts Runtime entries. The JIT transfers to rhs
+        // privately, while the interpreter admits both frames through Runtime.
+        let expected = if native { (1, 0) } else { (0, 2) };
         assert_eq!((counts.jit, counts.interpreted), expected);
         assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
         assert_eq!(error.to_string(), "integer division by zero");

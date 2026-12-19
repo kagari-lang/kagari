@@ -5,16 +5,15 @@ use crate::{
         named::{
             ImplementationContract, NamedContract, NamedDeclaration,
             correspondence::validate_inventory,
-            verify::{SignatureScope, signature_matches, validate},
+            verify::{signature_matches, validate},
         },
     },
-    layout::LayoutValidationError,
     slots::SemanticSlots,
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, references::DefinitionReferenceError},
+    identity::{DefinitionKind, ModuleIdentity},
 };
 use kagari_types::{
     declaration::{FnSignatureCore, Param},
@@ -25,7 +24,7 @@ use kagari_types::{
 use std::slice;
 
 #[test]
-fn unused_trait_headers_must_be_coherent_across_the_linked_inventory() {
+fn unused_overlapping_headers_do_not_collide_with_actual_applications() {
     let left = ModuleIdentity::new("coherence", ["left"]).unwrap();
     let right = ModuleIdentity::new("coherence", ["right"]).unwrap();
     let left_root = DefinitionId::root(left.clone()).unwrap();
@@ -41,7 +40,6 @@ fn unused_trait_headers_must_be_coherent_across_the_linked_inventory() {
     let header = |declaration, generic_params, bounds, receiver, argument| NamedDeclaration {
         declaration,
         visibility: Visibility::Private,
-        ambiguous_local_body: None,
         contract: NamedContract::Implementation(ImplementationContract {
             generic_params,
             bounds,
@@ -72,25 +70,20 @@ fn unused_trait_headers_must_be_coherent_across_the_linked_inventory() {
     validate(slice::from_ref(&blanket), &[], &left, &cancel).unwrap();
     validate(slice::from_ref(&conflicting), &[], &right, &cancel).unwrap();
     validate_inventory([&blanket, &disjoint], &cancel).unwrap();
-    assert_eq!(
-        validate_inventory([&blanket, &conflicting], &cancel),
-        Err(DefinitionReferenceError::InvalidContract)
-    );
-    assert_eq!(
-        validate(
-            &[
-                blanket,
-                NamedDeclaration {
-                    declaration: local,
-                    ..conflicting
-                }
-            ],
-            &[],
-            &left,
-            &cancel
-        ),
-        Err(LayoutValidationError::Invalid)
-    );
+    validate_inventory([&blanket, &conflicting], &cancel).unwrap();
+    validate(
+        &[
+            blanket,
+            NamedDeclaration {
+                declaration: local,
+                ..conflicting
+            },
+        ],
+        &[],
+        &left,
+        &cancel,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -121,7 +114,6 @@ fn signature_substitution_applies_receiver_and_method_parameters_in_order() {
     let record = NamedDeclaration {
         declaration: method.clone(),
         visibility: Visibility::Private,
-        ambiguous_local_body: None,
         contract: NamedContract::Function(FnDecl {
             implementation: CallableImplementation::Script,
             host_policy: None,
@@ -179,7 +171,6 @@ fn signature_substitution_applies_receiver_and_method_parameters_in_order() {
         };
         let matches = |semantic: &SemanticSlots| {
             signature_matches(
-                SignatureScope::Local,
                 slice::from_ref(&record),
                 &identity,
                 semantic,
@@ -207,7 +198,6 @@ fn signature_substitution_applies_receiver_and_method_parameters_in_order() {
             .arguments
             .push(Ty::builtin(BuiltinType::Bool));
         assert!(!signature_matches(
-            SignatureScope::Local,
             slice::from_ref(&record),
             &extra_identity_argument,
             &semantic,
@@ -216,7 +206,6 @@ fn signature_substitution_applies_receiver_and_method_parameters_in_order() {
         let mut reordered = identity.clone();
         reordered.arguments.swap(0, 1);
         assert!(!signature_matches(
-            SignatureScope::Local,
             slice::from_ref(&record),
             &reordered,
             &semantic,
@@ -225,7 +214,6 @@ fn signature_substitution_applies_receiver_and_method_parameters_in_order() {
         let mut missing = identity;
         missing.arguments.pop();
         assert!(!signature_matches(
-            SignatureScope::Local,
             slice::from_ref(&record),
             &missing,
             &semantic,

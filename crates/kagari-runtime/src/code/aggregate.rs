@@ -7,11 +7,7 @@ use std::{
 
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        definition::DefinitionId,
-        references::{DefinitionReferenceError, DefinitionReferences},
-    },
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_bytecode::{
     program::CompactModule,
@@ -20,9 +16,6 @@ use kagari_bytecode::{
 };
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
-    exec_types::named::correspondence::normalization::{
-        DefinitionNormalization, NormalizeDefinitions,
-    },
     layout::{EnumVariantLayout, StructFieldLayout, storage::PackedEnum, transport::WideEnum},
 };
 use kagari_types::{
@@ -33,7 +26,7 @@ use kagari_types::{
 
 use crate::native::binding::NativeLinkFault;
 
-use super::{LinkError, poll, reload::ReloadPlan};
+use super::{LinkError, poll};
 
 #[derive(Debug, Clone)]
 pub(crate) enum AggregateSite {
@@ -215,58 +208,6 @@ pub(crate) struct EnumContract {
 /// wire numbering or the module in which an application was used.
 #[derive(Debug, Default)]
 pub(crate) struct AggregateContracts(HashMap<LayoutKey, LayoutContract>);
-
-impl DefinitionReferences for AggregateContracts {
-    fn visit_definition_ids(
-        &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
-        cancel: &CancellationToken,
-    ) -> Result<(), DefinitionReferenceError> {
-        for (key, layout) in &self.0 {
-            cancel
-                .check()
-                .map_err(|_| DefinitionReferenceError::Cancelled)?;
-            visit(&key.declaration)?;
-            key.arguments.visit_definition_ids(visit, cancel)?;
-            match layout {
-                LayoutContract::Struct(fields, _) => fields.visit_definition_ids(visit, cancel)?,
-                LayoutContract::Enum(layout) => {
-                    layout.variants.visit_definition_ids(visit, cancel)?
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-impl NormalizeDefinitions for LayoutKey {
-    fn normalize_definitions(
-        &self,
-        mapper: &mut DefinitionNormalization<'_>,
-    ) -> Result<Self, DefinitionReferenceError> {
-        Ok(Self {
-            declaration: mapper.reference(&self.declaration)?,
-            arguments: self.arguments.normalize_definitions(mapper)?,
-        })
-    }
-}
-
-impl NormalizeDefinitions for LayoutContract {
-    fn normalize_definitions(
-        &self,
-        mapper: &mut DefinitionNormalization<'_>,
-    ) -> Result<Self, DefinitionReferenceError> {
-        Ok(match self {
-            Self::Struct(fields, storage) => {
-                Self::Struct(fields.normalize_definitions(mapper)?, storage.clone())
-            }
-            Self::Enum(layout) => Self::Enum(EnumContract {
-                variants: layout.variants.normalize_definitions(mapper)?,
-                storage: layout.storage,
-            }),
-        })
-    }
-}
 
 impl AggregateContracts {
     pub(super) fn module(
@@ -484,28 +425,11 @@ impl AggregateContracts {
     pub(super) fn check_reload(
         &self,
         previous: &Self,
-        plan: &ReloadPlan,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
-        let mut next = HashMap::with_capacity(self.0.len());
-        for (key, layout) in &self.0 {
+        for (key, layout) in &previous.0 {
             poll(cancel)?;
-            let normalized = plan.candidate.normalize(key, cancel)?;
-            if next.insert(normalized, layout).is_some() {
-                return Err(LinkError::IncompatibleAggregateLayout(
-                    key.declaration.clone(),
-                ));
-            }
-        }
-        for (key, old) in &previous.0 {
-            poll(cancel)?;
-            // An escaped object may survive any number of publications. Don't
-            // allow a missing layout to drop the baseline for a later reload.
-            let normalized = plan.previous.normalize(key, cancel)?;
-            let preserved = match next.get(&normalized) {
-                Some(candidate) => plan.equivalent(old, *candidate, cancel)?,
-                None => false,
-            };
+            let preserved = self.0.get(key) == Some(layout);
             if !preserved {
                 return Err(LinkError::IncompatibleAggregateLayout(
                     key.declaration.clone(),

@@ -1,21 +1,30 @@
-//! `KBCE`, two little-endian `u32` section lengths, an indexed delivery and optional
-//! fixed-integer source records. A zero source length means stripped. Neither
-//! framing nor source records are part of the executable fingerprint.
+//! The outer partition is mandatory. Only the optional attachment is lost
+//! when the contents of a correctly framed SourceTail fail validation.
 
-use super::{
-    CompactArtifactError, check_cancel,
-    source::{self, Inventory},
+use crate::{
+    program::sections::Diagnostics,
+    source_package::{SourceDocument, SourcePackage},
+    wire::{
+        CompactCodecError, MAX_FILE_BYTES,
+        io::{Budget, Input, Output, length_bytes},
+    },
 };
-use crate::wire::{CompactCodecError, MAX_FILE_BYTES};
-use bincode::{DefaultOptions, Error as BinError, ErrorKind as BinErrorKind, Options};
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::source::{SourcePackage, wire::SourcePackageRecord};
-use std::io::{self, Error as IoError, ErrorKind, Read, Write};
 
 const MAGIC: [u8; 4] = *b"KBCE";
 const HEADER_BYTES: usize = 12;
 
-pub(super) fn check_size(executable: usize, source: usize) -> Result<(), CompactCodecError> {
+pub(super) fn source_size(source: &SourcePackage) -> usize {
+    source
+        .documents
+        .iter()
+        .fold(length_bytes(source.documents.len()), |size, doc| {
+            size.saturating_add(length_bytes(doc.text.len()))
+                .saturating_add(doc.text.len())
+        })
+}
+
+fn check_size(executable: usize, source: usize) -> Result<(), CompactCodecError> {
     if HEADER_BYTES
         .saturating_add(executable)
         .saturating_add(source)
@@ -26,40 +35,32 @@ pub(super) fn check_size(executable: usize, source: usize) -> Result<(), Compact
     Ok(())
 }
 
-pub(super) fn encode(
+pub(crate) fn encode(
     executable: &[u8],
     package: Option<&SourcePackage>,
     cancel: &CancellationToken,
-) -> Result<Vec<u8>, CompactArtifactError> {
+) -> Result<Vec<u8>, CompactCodecError> {
     check_size(executable.len(), 0)?;
-    let mut out = Writer {
-        bytes: Vec::with_capacity(HEADER_BYTES + executable.len()),
-        cancel,
-    };
-    check_cancel(cancel)?;
-    out.bytes.extend_from_slice(&MAGIC);
-    out.bytes
-        .extend_from_slice(&(executable.len() as u32).to_le_bytes());
-    out.bytes.extend_from_slice(&0u32.to_le_bytes());
-    for chunk in executable.chunks(16 * 1024) {
-        out.write_all(chunk)
-            .map_err(|e| io_error(e.into(), cancel))?;
-    }
+    let budget = Budget::default();
+    let mut out = Output::new(cancel, &budget);
+    out.bytes(&MAGIC)?;
+    out.w(executable.len() as u32)?;
+    out.w(0)?;
+    out.bytes(executable)?;
     if let Some(package) = package {
-        let encoding = source::encoding(&package.declarations, &package.executables, cancel)?;
-        let record = SourcePackageRecord::encode(package, &encoding, cancel)?;
         let start = out.bytes.len();
-        codec()
-            .serialize_into(&mut out, &record)
-            .map_err(|e| io_error(e, cancel))?;
+        out.count(package.documents.len())?;
+        for doc in &package.documents {
+            out.blob(doc.text.as_bytes())?;
+        }
         let length = (out.bytes.len() - start) as u32;
         out.bytes[8..HEADER_BYTES].copy_from_slice(&length.to_le_bytes());
     }
-    check_cancel(cancel)?;
+    cancel.check().map_err(|_| CompactCodecError::Cancelled)?;
     Ok(out.bytes)
 }
 
-pub(super) fn decode(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), CompactCodecError> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), CompactCodecError> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(CompactCodecError::Limit("artifact bytes"));
     }
@@ -90,80 +91,28 @@ fn length(bytes: &[u8]) -> Result<(usize, &[u8]), CompactCodecError> {
 
 pub(super) fn decode_source(
     bytes: &[u8],
-    inventory: &Inventory<'_>,
+    manifest: &Diagnostics,
+    fingerprint: u64,
     cancel: &CancellationToken,
-) -> Result<SourcePackage, CompactArtifactError> {
-    let mut input = Reader { bytes, cancel };
-    let record: SourcePackageRecord = codec()
-        .with_limit(bytes.len() as u64)
-        .deserialize_from(&mut input)
-        .map_err(|e| io_error(e, cancel))?;
-    if !input.bytes.is_empty() {
-        return Err(CompactCodecError::TrailingBytes.into());
+) -> Result<SourcePackage, CompactCodecError> {
+    let budget = Budget::default();
+    let mut input = Input::new(bytes, cancel, &budget);
+    if input.count(manifest.documents.len())? != manifest.documents.len() {
+        return Err(CompactCodecError::Invalid("source document count"));
     }
-    let encoding = source::encoding(
-        &inventory.manifest.declarations,
-        &inventory.executables,
-        cancel,
-    )?;
-    let decoding = encoding.table.decode().map_err(source::definition_error)?;
-    Ok(record.decode(&decoding, cancel)?)
-}
-
-fn codec() -> impl Options {
-    DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_little_endian()
-}
-
-struct Reader<'a, 'c> {
-    bytes: &'a [u8],
-    cancel: &'c CancellationToken,
-}
-
-impl Read for Reader<'_, '_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        poll_io(self.cancel)?;
-        self.bytes.read(buf)
+    let mut documents = Vec::new();
+    for anchor in &manifest.documents {
+        cancel.check().map_err(|_| CompactCodecError::Cancelled)?;
+        let text = input.text()?;
+        budget.owned(anchor.uri.len() + text.len())?;
+        documents.push(SourceDocument {
+            uri: anchor.uri.clone(),
+            text: text.to_owned(),
+        });
     }
-
-    fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
-        poll_io(self.cancel)?;
-        self.bytes.read_exact(buf)
-    }
-}
-
-struct Writer<'a> {
-    bytes: Vec<u8>,
-    cancel: &'a CancellationToken,
-}
-
-impl Write for Writer<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        poll_io(self.cancel)?;
-        if bytes.len() > MAX_FILE_BYTES - self.bytes.len() {
-            return Err(ErrorKind::FileTooLarge.into());
-        }
-        self.bytes.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-fn io_error(error: BinError, cancel: &CancellationToken) -> CompactCodecError {
-    if let Err(cancelled) = check_cancel(cancel) {
-        return cancelled;
-    }
-    if matches!(&*error, BinErrorKind::Io(io) if io.kind() == ErrorKind::FileTooLarge) {
-        return CompactCodecError::Limit("artifact bytes");
-    }
-    error.into()
-}
-
-fn poll_io(cancel: &CancellationToken) -> io::Result<()> {
-    // Interrupted would be retried by Read/Write instead of cancelling.
-    check_cancel(cancel).map_err(IoError::other)
+    input.finish()?;
+    Ok(SourcePackage {
+        executable_fingerprint: fingerprint,
+        documents,
+    })
 }

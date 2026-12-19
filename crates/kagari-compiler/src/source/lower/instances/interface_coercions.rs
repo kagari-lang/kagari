@@ -148,50 +148,53 @@ impl InstancePlanner<'_> {
         };
         // Boxing changes representation; retain the checked input type
         // before replacing the expression's register with the interface.
-        self.require_parent_interfaces(&types[0], interface, &Default::default(), span)?;
-        let (implementation, arguments, constructed, operations, constructions) =
-            match coercion.implementation {
-                ResolvedInterfaceImplementation::Upcast => unreachable!("upcast handled above"),
-                ResolvedInterfaceImplementation::Bound { .. } => {
-                    unreachable!("bound construction selected above")
-                }
-                ResolvedInterfaceImplementation::Intrinsic => (
+        let (implementation, arguments, constructed, operations, constructions) = match coercion
+            .implementation
+        {
+            ResolvedInterfaceImplementation::Upcast => unreachable!("upcast handled above"),
+            ResolvedInterfaceImplementation::Bound { .. } => {
+                unreachable!("bound construction selected above")
+            }
+            ResolvedInterfaceImplementation::Intrinsic => {
+                self.require_parent_interfaces(&types[0], interface, &Default::default(), span)?;
+                (
                     self.intrinsic_interface_bridge(&types[0], interface, span)?,
                     Vec::new(),
                     interface.clone(),
                     Vec::new(),
                     Vec::new(),
-                ),
-                ResolvedInterfaceImplementation::Declared {
-                    declaration,
-                    arguments,
-                } => {
-                    let arguments = if selected_from_bound {
-                        arguments
-                    } else {
-                        self.arguments(&arguments, substitution, span)?
-                    };
-                    let evidence = self.implementation_evidence(&declaration, &arguments, span)?;
-                    self.record_interface(&declaration, &arguments, span)?;
-                    let contract = self.catalog.implementation_signature(&declaration).ok_or(
-                        MirLoweringError::MissingBinding("interface construction contract"),
-                    )?;
-                    let substitution: TypeSubstitution = contract
-                        .generic_params
-                        .iter()
-                        .cloned()
-                        .zip(arguments.iter().cloned())
-                        .collect();
-                    let constructed = contract.trait_type.substitute(&substitution);
-                    (
-                        declaration.into(),
-                        arguments.iter().map(|ty| self.encode_type(ty)).collect(),
-                        constructed,
-                        evidence.operations,
-                        evidence.constructions,
-                    )
-                }
-            };
+                )
+            }
+            ResolvedInterfaceImplementation::Declared {
+                declaration,
+                arguments,
+            } => {
+                let arguments = if selected_from_bound {
+                    arguments
+                } else {
+                    self.arguments(&arguments, substitution, span)?
+                };
+                let evidence = self.implementation_evidence(&declaration, &arguments, span)?;
+                self.record_interface(&declaration, &arguments, span)?;
+                let contract = self.catalog.implementation_signature(&declaration).ok_or(
+                    MirLoweringError::MissingBinding("interface construction contract"),
+                )?;
+                let substitution: TypeSubstitution = contract
+                    .generic_params
+                    .iter()
+                    .cloned()
+                    .zip(arguments.iter().cloned())
+                    .collect();
+                let constructed = contract.trait_type.substitute(&substitution);
+                (
+                    declaration.into(),
+                    arguments.iter().map(|ty| self.encode_type(ty)).collect(),
+                    constructed,
+                    evidence.operations,
+                    evidence.constructions,
+                )
+            }
+        };
         let source = self.interface_value(&constructed)?;
         let target = self.interface_value(interface)?;
         Ok(InterfacePlan {

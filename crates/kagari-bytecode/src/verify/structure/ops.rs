@@ -1,12 +1,12 @@
 //! Instruction admission and translation to forward-flow effects.
 
 use super::{Checker, is_never, is_unit};
+use crate::program::contract::{BodyRole, ServiceRole};
 use crate::{
     catalog::{callee, helper, ordinary_native},
     verify::{
-        Budget, VerifyError,
+        Budget, Rule, VerifyError,
         flow::{Control, Effect, Step, Window},
-        require,
     },
     word::{
         DecodedInstruction, Opcode, Operands, formatting::BuiltinFormat, hashing::HashInput,
@@ -20,11 +20,8 @@ use Opcode::{
     LtI32, LtI64, MakeFuture, MoveRef, MoveScalar, MoveToOutRef, MoveToOutScalar, MulI32,
     MulI32Imm, ReturnRef, ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Switch, Trap,
 };
-use kagari_base::identity::DefinitionKind;
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
-    declarations::native::NativeStorageLayout,
-    exec_types::GeneratedEntry,
     operations::object_identity_type,
 };
 use kagari_types::{
@@ -38,10 +35,9 @@ impl Checker<'_, '_> {
         instruction: &DecodedInstruction,
         next: Option<Opcode>,
         budget: &mut Budget<'_>,
-    ) -> Result<(Step, bool), VerifyError> {
+    ) -> Result<Step, VerifyError> {
         let mut effect = Effect::default();
         let mut control = Control::Next;
-        let mut origin = false;
         let layout = self.layout;
         let result = &layout.function.signature.result;
         let pc = instruction.start_pc;
@@ -51,7 +47,7 @@ impl Checker<'_, '_> {
                 let (local, ty) = layout.local(SlotBank::Scalar, dst)?;
                 let fits = matches!(ty, SlotType::Value(ty) if matches!(ty.kind(), TyKind::Builtin(ty)
                     if ty.integer_bounds().is_some_and(|(lo, hi)| (lo..=hi).contains(&i128::from(imm)))));
-                require(fits, "integer immediate does not fit destination type")?;
+                Rule::Word.require(fits, "integer immediate does not fit destination type")?;
                 effect.write = Some(local);
             }
             (LoadConst | LoadConstWide, Operands::Index { reg, index }) => {
@@ -60,8 +56,8 @@ impl Checker<'_, '_> {
                     .module(self.owner)
                     .constants
                     .get(index as usize)
-                    .ok_or(VerifyError::InvalidProduct("constant index"))?;
-                require(value.is_canonical(), "typed constant payload")?;
+                    .ok_or(Rule::Word.invalid("constant index"))?;
+                Rule::Type.require(value.is_canonical(), "typed constant payload")?;
                 effect.write = Some(layout.scalar(reg, value.ty)?);
             }
             (Opcode::LoadString | Opcode::LoadStringWide, Operands::Index { reg, index }) => {
@@ -77,7 +73,6 @@ impl Checker<'_, '_> {
                     SlotBank::Ref
                 };
                 effect = self.make_array(bank, dst, base, count as usize, budget)?;
-                origin = true;
             }
             (Opcode::ArrayRepeatScalar | Opcode::ArrayRepeatRef, Operands::Abc { a, b, c }) => {
                 let bank = if opcode == Opcode::ArrayRepeatScalar {
@@ -86,29 +81,25 @@ impl Checker<'_, '_> {
                     SlotBank::Ref
                 };
                 effect = self.array_repeat(bank, a, b, c)?;
-                origin = true;
             }
             (Opcode::DisplayString, Operands::Ab { a, b }) => {
                 effect = self.format_builtin(
                     a,
                     b,
-                    BuiltinFormat {
+                    BuiltinFormat::Builtin {
                         ty: BuiltinType::String,
                         debug: false,
                     },
                 )?;
-                origin = true;
             }
             (Opcode::FormatBuiltin, Operands::Abc { a, b, c }) => {
-                let format = BuiltinFormat::decode(c).ok_or(VerifyError::InvalidProduct(
-                    "invalid builtin formatting mode",
-                ))?;
+                let format = BuiltinFormat::decode(c)
+                    .ok_or(Rule::Word.invalid("invalid builtin formatting mode"))?;
                 effect = self.format_builtin(a, b, format)?;
-                origin = true;
             }
             (Opcode::HashValue, Operands::Abc { a, b, c }) => {
-                let mode = HashInput::decode(c)
-                    .ok_or(VerifyError::InvalidProduct("invalid compact hash mode"))?;
+                let mode =
+                    HashInput::decode(c).ok_or(Rule::Word.invalid("invalid compact hash mode"))?;
                 let source = match mode {
                     HashInput::Scalar(ty) => layout.scalar(b, ty)?,
                     HashInput::String => {
@@ -117,17 +108,16 @@ impl Checker<'_, '_> {
                     HashInput::Tuple => {
                         let (local, ty) = layout.local(SlotBank::Ref, b)?;
                         let SlotType::Value(ty) = ty else {
-                            return Err(VerifyError::InvalidProduct("compact hash tuple type"));
+                            return Err(Rule::Word.invalid("compact hash tuple type"));
                         };
                         let parts = HashInput::tuple_parts(ty)
-                            .ok_or(VerifyError::InvalidProduct("compact hash tuple type"))?;
+                            .ok_or(Rule::Word.invalid("compact hash tuple type"))?;
                         budget.work(parts)?;
                         local
                     }
                 };
                 effect.reads[0] = Some(source);
                 effect.write = Some(layout.scalar(a, BuiltinType::I64)?);
-                origin = true;
             }
             (Opcode::StringEq | Opcode::StringNotEq, Operands::Abc { a, b, c }) => {
                 let string = Ty::builtin(BuiltinType::String);
@@ -137,12 +127,11 @@ impl Checker<'_, '_> {
                     None,
                 ];
                 effect.write = Some(layout.scalar(a, BuiltinType::Bool)?);
-                origin = true;
             }
             (Opcode::IdentityEq | Opcode::IdentityNotEq, Operands::Abc { a, b, c }) => {
                 let reference = |slot| -> Result<u32, VerifyError> {
                     let (local, ty) = layout.local(SlotBank::Ref, slot)?;
-                    require(
+                    Rule::Word.require(
                         matches!(ty, SlotType::Value(ty) if object_identity_type(ty)),
                         "identity comparison requires object references",
                     )?;
@@ -161,11 +150,9 @@ impl Checker<'_, '_> {
                 },
             ) => {
                 effect = self.str_concat(dst, base, array, count as usize, budget)?;
-                origin = true;
             }
             (Opcode::StringPartsJoin, Operands::Abc { a, b, c }) => {
                 effect = self.string_parts_join(a, b, c)?;
-                origin = true;
             }
             (
                 Opcode::ArrayGetScalar
@@ -175,11 +162,9 @@ impl Checker<'_, '_> {
                 Operands::Abc { a, b, c },
             ) => {
                 effect = self.array_access(opcode, a, b, c)?;
-                origin = true;
             }
             (opcode, Operands::Index { reg, index }) if opcode.is_static_access() => {
                 effect = self.static_access(opcode, reg, index)?;
-                origin = true;
             }
             (MoveRef | MoveScalar | MoveToOutRef | MoveToOutScalar, Operands::Ab { a, b }) => {
                 let bank = if matches!(opcode, MoveRef | MoveToOutRef) {
@@ -197,7 +182,7 @@ impl Checker<'_, '_> {
                     };
                 } else {
                     let (dest, expected) = layout.local(bank, a)?;
-                    require(expected == ty, "move source and destination exact type")?;
+                    Rule::Word.require(expected == ty, "move source and destination exact type")?;
                     effect.write = Some(dest);
                 }
             }
@@ -221,15 +206,13 @@ impl Checker<'_, '_> {
                     None,
                 ];
                 effect.write = Some(layout.scalar(a, output)?);
-                origin = !matches!(opcode, EqI32 | LtI32 | LtI64);
             }
             (Opcode::NumericBinaryImm, Operands::NumericImm { dst, lhs, imm, op }) => {
                 let contract = op
                     .immediate_contract(imm)
-                    .ok_or(VerifyError::InvalidProduct("numeric immediate contract"))?;
+                    .ok_or(Rule::Word.invalid("numeric immediate contract"))?;
                 effect.reads[0] = Some(layout.scalar(lhs, contract.input)?);
                 effect.write = Some(layout.scalar(dst, contract.output)?);
-                origin = contract.can_trap;
             }
             (
                 Opcode::NumericUnary | Opcode::NumericConvert | Opcode::NumericBinary,
@@ -237,13 +220,12 @@ impl Checker<'_, '_> {
             ) => {
                 let contract = op
                     .contract()
-                    .ok_or(VerifyError::InvalidProduct("numeric operation contract"))?;
+                    .ok_or(Rule::Word.invalid("numeric operation contract"))?;
                 effect.reads[0] = Some(layout.scalar(lhs, contract.input)?);
                 if let Some((rhs, ty)) = rhs.zip(contract.rhs) {
                     effect.reads[1] = Some(layout.scalar(rhs, ty)?);
                 }
                 effect.write = Some(layout.scalar(dst, contract.output)?);
-                origin = contract.can_trap;
             }
             (
                 AddI32Imm | SubI32Imm | MulI32Imm | Opcode::RemI32Imm,
@@ -251,12 +233,11 @@ impl Checker<'_, '_> {
             ) => {
                 effect.reads[0] = Some(layout.scalar(lhs, BuiltinType::I32)?);
                 effect.write = Some(layout.scalar(dst, BuiltinType::I32)?);
-                origin = true;
             }
             (Jump | JumpLong | JumpBack | JumpBackLong, Operands::Jump { offset }) => {
                 let back = matches!(opcode, JumpBack | JumpBackLong);
                 let target = self.starts.target(pc, offset)?;
-                require(
+                Rule::Edge.require(
                     back == is_back_edge_offset(offset),
                     "jump direction does not match opcode",
                 )?;
@@ -268,7 +249,6 @@ impl Checker<'_, '_> {
                 } else {
                     Control::Jump(target)
                 };
-                origin = back;
             }
             (
                 JumpIfTrue | JumpIfFalse | JumpIfTrueLong | JumpIfFalseLong,
@@ -300,14 +280,14 @@ impl Checker<'_, '_> {
                     ..
                 },
             ) => {
-                require(
+                Rule::Word.require(
                     index != limit,
                     "ForLoop requires distinct index and limit slots",
                 )?;
-                require(offset < 0, "ForLoop requires a backward target")?;
+                Rule::Edge.require(offset < 0, "ForLoop requires a backward target")?;
                 let (ty, _) = opcode
                     .loop_control()
-                    .ok_or(VerifyError::InvalidProduct("invalid loop opcode"))?;
+                    .ok_or(Rule::Word.invalid("invalid loop opcode"))?;
                 let index = layout.scalar(index, ty)?;
                 effect.reads[0] = Some(index);
                 effect.reads[1] = Some(layout.scalar(limit, ty)?);
@@ -316,7 +296,6 @@ impl Checker<'_, '_> {
                     target: self.starts.target(pc, offset)?,
                     fallthrough: true,
                 };
-                origin = true;
             }
             (Switch, Operands::Index { reg, index }) => {
                 let (selector, targets) = self.switch(pc, reg, index, budget)?;
@@ -335,12 +314,7 @@ impl Checker<'_, '_> {
                 let callee = if opcode == Opcode::CallHelper {
                     helper(self.product.graph(), self.owner, target)?
                 } else {
-                    callee(
-                        self.product.graph(),
-                        &layout.function.identity,
-                        self.owner,
-                        target,
-                    )?
+                    callee(self.product.graph(), self.owner, target)?
                 };
                 effect.write = layout.guarded_result_slot(
                     &callee.signature.result,
@@ -356,7 +330,6 @@ impl Checker<'_, '_> {
                     )?,
                     mismatch: "uninitialized or mistyped call argument",
                 };
-                origin = true;
             }
             (
                 Opcode::CallNative,
@@ -383,7 +356,6 @@ impl Checker<'_, '_> {
                     )?,
                     mismatch: "uninitialized or mistyped native call argument",
                 };
-                origin = true;
             }
             (
                 MakeFuture,
@@ -395,7 +367,6 @@ impl Checker<'_, '_> {
                 },
             ) => {
                 effect = self.make_future(dst, target, [ref_base, scalar_base], budget)?;
-                origin = true;
             }
             (Opcode::CaptureRef | Opcode::CaptureScalar, Operands::A { .. })
                 if self.starts.before_entry(pc) => {}
@@ -409,7 +380,6 @@ impl Checker<'_, '_> {
                 },
             ) => {
                 effect = self.make_closure(dst, target, [ref_base, scalar_base], budget)?;
-                origin = true;
             }
             (
                 Opcode::CallClosure,
@@ -422,7 +392,6 @@ impl Checker<'_, '_> {
             ) => {
                 effect =
                     self.call_closure(receiver, result, [ref_base, scalar_base], next, budget)?;
-                origin = true;
             }
             (
                 Opcode::MakeCellScalar
@@ -434,24 +403,18 @@ impl Checker<'_, '_> {
                 Operands::Ab { a, b },
             ) => {
                 effect = self.cell_access(opcode, a, b)?;
-                origin = true;
             }
             (Await, Operands::Await { future, result }) => {
-                require(layout.function.is_async, "Await outside a Future body")?;
+                Rule::Word.require(
+                    layout.function.role == BodyRole::Resume,
+                    "Await outside a Future body",
+                )?;
                 let (local, ty) = layout.local(SlotBank::Ref, future)?;
-                let payload = match storage_payload(ty) {
-                    Some((NativeStorageLayout::Future, payload)) => payload,
-                    Some((NativeStorageLayout::Task, payload))
-                        if self.product.has_task_storage(self.owner) =>
-                    {
-                        payload
-                    }
-                    _ => {
-                        return Err(VerifyError::InvalidProduct(
-                            "Await operand must be exact Future or Task",
-                        ));
-                    }
-                };
+                let payload = storage_payload(ty, |value| {
+                    self.product.graph().service(value, ServiceRole::Future)
+                        || self.product.graph().service(value, ServiceRole::Task)
+                })
+                .ok_or(Rule::Word.invalid("Await operand must be exact Future or Task"))?;
                 effect.reads[0] = Some(local);
                 effect.write = layout.guarded_result_slot(
                     payload,
@@ -460,7 +423,6 @@ impl Checker<'_, '_> {
                     "Await result does not match awaitable payload",
                 )?;
                 effect.window = Window::Clean("dirty outgoing window at Await");
-                origin = true;
             }
             (
                 HostGetFieldScalar | HostGetFieldRef | HostSetFieldScalar | HostSetFieldRef,
@@ -476,18 +438,19 @@ impl Checker<'_, '_> {
                     SlotBank::Ref
                 };
                 let write_field = matches!(opcode, HostSetFieldScalar | HostSetFieldRef);
-                let (id, field) = self.product.field(self.owner, field, budget)?;
-                require(
-                    field.host_policy.is_some_and(|policy| policy.readable)
-                        && (!write_field || field.mutable)
-                        && field
-                            .visibility
-                            .allows(id.owner().module(), self.accessor.module()),
+                let field = self
+                    .product
+                    .module(self.owner)
+                    .host_fields
+                    .get(field as usize)
+                    .ok_or(Rule::Link.invalid("host field descriptor"))?;
+                Rule::Link.require(
+                    if write_field { field.write } else { field.read },
                     "host field access",
                 )?;
                 let (local, ty) = layout.local(SlotBank::Ref, receiver)?;
-                require(
-                    matches!(ty, SlotType::Value(ty) if matches!(ty.kind(), TyKind::Host(owner) if owner == id.owner())),
+                Rule::Link.require(
+                    matches!(ty, SlotType::Value(ty) if ty == &field.owner),
                     "host field receiver exact type",
                 )?;
                 effect.reads[0] = Some(local);
@@ -497,7 +460,6 @@ impl Checker<'_, '_> {
                 } else {
                     effect.write = Some(value);
                 }
-                origin = true;
             }
             (
                 Opcode::MakeStruct | Opcode::MakeEnum,
@@ -510,7 +472,6 @@ impl Checker<'_, '_> {
                 },
             ) => {
                 effect = self.construct(dst, layout, variant, [ref_base, scalar_base], budget)?;
-                origin = true;
             }
             (
                 Opcode::MakeRange,
@@ -522,7 +483,6 @@ impl Checker<'_, '_> {
                 },
             ) => {
                 effect = self.make_range(dst, [start, end], kind)?;
-                origin = true;
             }
             (
                 Opcode::RangeBound,
@@ -535,7 +495,6 @@ impl Checker<'_, '_> {
                 },
             ) => {
                 effect = self.range_bound(dst, range, upper, import, layout)?;
-                origin = true;
             }
             (
                 Opcode::MakeTuple,
@@ -546,7 +505,6 @@ impl Checker<'_, '_> {
                 },
             ) => {
                 effect = self.make_tuple(dst, [ref_base, scalar_base], budget)?;
-                origin = true;
             }
             (
                 Opcode::GetTupleFieldScalar | Opcode::GetTupleFieldRef,
@@ -562,7 +520,6 @@ impl Checker<'_, '_> {
                     SlotBank::Scalar
                 };
                 effect = self.tuple_read(bank, receiver, dst, field)?;
-                origin = true;
             }
             (
                 Opcode::SetStructFieldScalar | Opcode::SetStructFieldRef,
@@ -574,7 +531,6 @@ impl Checker<'_, '_> {
                 },
             ) => {
                 effect = self.struct_field_write(opcode, receiver, src, layout, field)?;
-                origin = true;
             }
             (
                 _,
@@ -586,7 +542,6 @@ impl Checker<'_, '_> {
                 },
             ) => {
                 effect = self.aggregate_read(opcode, receiver, dst, layout, member)?;
-                origin = true;
             }
             (
                 Opcode::MakeInterface,
@@ -598,11 +553,9 @@ impl Checker<'_, '_> {
                 },
             ) => {
                 effect = self.make_interface(dst, receiver, bank, table)?;
-                origin = true;
             }
             (Opcode::UpcastInterface, Operands::Ab { a, b }) => {
                 effect = self.upcast_interface(a, b, budget)?;
-                origin = true;
             }
             (
                 Opcode::CallInterface,
@@ -622,15 +575,13 @@ impl Checker<'_, '_> {
                     next,
                     budget,
                 )?;
-                origin = true;
             }
             (ReturnUnit, Operands::None) => {
-                require(is_unit(result), "return does not match signature")?;
+                Rule::Word.require(is_unit(result), "return does not match signature")?;
                 control = Control::Stop;
-                origin = true;
             }
             (ReturnRef | ReturnScalar, Operands::A { a }) => {
-                require(
+                Rule::Word.require(
                     !is_unit(result) && !is_never(result),
                     "return does not match signature",
                 )?;
@@ -641,30 +592,24 @@ impl Checker<'_, '_> {
                 };
                 effect.reads[0] = Some(layout.value(bank, a, result)?);
                 control = Control::Stop;
-                origin = true;
             }
             (Trap, Operands::None) => {
                 control = Control::Stop;
-                origin = true;
             }
             _ => {
-                return Err(VerifyError::InvalidProduct(
-                    "unsupported compact instruction",
-                ));
+                return Err(Rule::Word.invalid("unsupported compact instruction"));
             }
         }
         // A taken back edge can collect or cancel, so every arrival must be clean.
         if matches!(control, Control::BackEdge { .. }) {
             effect.window = Window::Clean("dirty outgoing window at back edge");
         }
-        Ok((
-            Step {
-                effect,
-                control,
-                watch: 0,
-            },
-            origin,
-        ))
+        Ok(Step {
+            pc: pc as u32,
+            effect,
+            control,
+            watch: 0,
+        })
     }
 
     fn static_access(&self, opcode: Opcode, reg: u32, index: u32) -> Result<Effect, VerifyError> {
@@ -673,9 +618,11 @@ impl Checker<'_, '_> {
             .module(self.owner)
             .statics
             .get(index as usize)
-            .ok_or(VerifyError::InvalidProduct("static descriptor index"))?;
-        require(
-            slot.contract.permits_body(self.accessor),
+            .ok_or(Rule::Word.invalid("static descriptor index"))?;
+        Rule::Link.require(
+            slot.permitted
+                .as_ref()
+                .is_none_or(|grant| grant.iter().any(|id| id.index() == self.id)),
             "function-local static access",
         )?;
         let bank = if matches!(opcode, Opcode::LoadStaticRef | Opcode::StoreStaticRef) {
@@ -689,7 +636,7 @@ impl Checker<'_, '_> {
             ..Effect::default()
         };
         if matches!(opcode, Opcode::StoreStaticScalar | Opcode::StoreStaticRef) {
-            require(slot.contract.mutable, "store to immutable static")?;
+            Rule::Link.require(slot.contract.mutable, "store to immutable static")?;
             effect.reads[0] = Some(local);
         } else {
             effect.write = Some(local);
@@ -706,30 +653,15 @@ impl Checker<'_, '_> {
         bases: [u32; 2],
         budget: &mut Budget<'_>,
     ) -> Result<Effect, VerifyError> {
-        let creator = &self.layout.function.identity;
-        require(
-            creator.declaration.kind() != Some(DefinitionKind::Static),
-            "MakeFuture in static initializer",
-        )?;
-        let body = self.product.future_body(creator, target)?;
+        let body = self.product.future_body(self.owner, target)?;
         let (local, ty) = self.layout.local(SlotBank::Ref, dst)?;
-        require(
-            storage_payload(ty) == Some((NativeStorageLayout::Future, &body.signature.result)),
+        Rule::Word.require(
+            storage_payload(ty, |value| {
+                self.product.graph().service(value, ServiceRole::Future)
+            }) == Some(&body.signature.result),
             "MakeFuture destination must be exact Future of body result",
         )?;
         let captures = self.product.closure(target as usize);
-        if matches!(
-            body.identity.generated.as_deref(),
-            Some(GeneratedEntry::AsyncResume { .. })
-        ) {
-            // The factory and its resume must agree on lexical capture order
-            // and carrier, independently of their matching user signatures.
-            budget.work(captures.map_or(0, |entry| entry.captures().len()))?;
-            require(
-                captures.map(|entry| entry.captures()) == self.entry.map(|entry| entry.captures()),
-                "MakeFuture resume capture prefix differs from its factory",
-            )?;
-        }
         let captures = captures.map_or(&[][..], |entry| entry.captures());
         let params = &body.signature.params;
         let carriers = (0..captures.len() + params.len()).map(|index| {
@@ -749,18 +681,12 @@ impl Checker<'_, '_> {
     }
 }
 
-fn storage_payload(slot: &SlotType) -> Option<(NativeStorageLayout, &Ty)> {
+fn storage_payload(slot: &SlotType, allowed: impl FnOnce(&Ty) -> bool) -> Option<&Ty> {
     let SlotType::Value(value) = slot else {
         return None;
     };
     let TyKind::NativeObject(nominal) = value.kind() else {
         return None;
     };
-    let output = nominal
-        .single_argument()
-        .filter(|_| nominal.associated_types.is_empty())?;
-    Some((
-        NativeStorageLayout::from_definition(&nominal.declaration),
-        output,
-    ))
+    nominal.single_argument().filter(|_| allowed(value))
 }

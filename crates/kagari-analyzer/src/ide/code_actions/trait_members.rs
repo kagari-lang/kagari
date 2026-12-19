@@ -302,8 +302,8 @@ impl TypeRenderer<'_> {
                 self.types(params, method)?,
                 self.ty(result, method)?
             )),
-            TyKind::Host(owner) => self.path(owner),
-            TyKind::Struct(ty)
+            TyKind::Host(ty)
+            | TyKind::Struct(ty)
             | TyKind::NativeObject(ty)
             | TyKind::Enum(ty)
             | TyKind::Trait(ty) => self.nominal(ty, method),

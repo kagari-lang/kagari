@@ -1,7 +1,7 @@
 //! Exact selector correspondence for one independently verified bundled image.
 use crate::{
     error::RuntimeError,
-    native::bundled::{Binding, CompactBinding, NativeResult, RequirementCatalog, Target},
+    native::bundled::{Binding, CompactBinding, NativeResult, Target},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -33,6 +33,12 @@ impl ImageMap {
             .and_then(|(_, line)| line.strip_prefix("image\t"))
             .and_then(|hash| u64::from_str_radix(hash, 16).ok())
             .ok_or_else(|| conflict("missing binding map image fingerprint"))?;
+        if !lines
+            .next()
+            .is_some_and(|(_, line)| line.starts_with("registrar\t"))
+        {
+            return Err(conflict("missing installed registrar"));
+        }
         let mut map = Self::default();
         for (index, line) in lines {
             let invalid = || {
@@ -121,7 +127,6 @@ impl ImageMap {
         mut self,
         adapters: impl IntoIterator<Item = (ModuleIdentity, Vec<Binding>)>,
         mut targets: BTreeMap<DefinitionId, NativeDeclaration>,
-        catalog: &RequirementCatalog,
         cancel: &CancellationToken,
     ) -> NativeResult<Vec<SelectedBinding>> {
         let mut bindings = Vec::new();
@@ -152,7 +157,7 @@ impl ImageMap {
                 }
                 let matches_requirements = match requirements {
                     Some(configure) => {
-                        configure(&declaration.function.signature, catalog)?
+                        configure(&declaration.function.signature)?
                             == declaration.callable_requirements
                     }
                     None => declaration.callable_requirements.is_empty(),

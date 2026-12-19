@@ -1,5 +1,5 @@
 //! Shared hard admission and fixed-point work limits. Requests may only tighten them.
-use crate::{exec_types::ConcreteFunctionIdentity, updates::wire::shape::LeafShape};
+use crate::{exec_types::ConcreteFunctionIdentity, updates::shape::LeafShape};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{definition::DefinitionId, references::DefinitionReferenceError},
@@ -95,6 +95,17 @@ impl<'a> Budget<'a> {
     #[cfg(test)]
     pub(super) fn remaining(&self) -> Limits {
         self.remaining
+    }
+
+    /// Charge two logical words for each structural item, plus text and
+    /// opaque payloads counted by the walk. No host layout or file codec.
+    pub(super) fn measure(
+        &mut self,
+        visit: impl FnOnce(&mut Self) -> Result<(), UpdateError>,
+    ) -> Result<(), UpdateError> {
+        let start = self.remaining.records;
+        visit(self)?;
+        self.bytes((start - self.remaining.records) * 16)
     }
 
     pub fn new(limits: Limits, cancel: &'a CancellationToken) -> Result<Self, UpdateError> {

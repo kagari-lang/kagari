@@ -33,13 +33,19 @@ use kagari_mir::{
     passes::{OptLevel, PassOptions},
 };
 use kagari_sema::{
-    aggregates::{CatalogView, implementations::ImplementationSearchLimits, traits::MethodDefault},
+    aggregates::{
+        CatalogView,
+        implementations::{
+            ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
+        },
+        traits::MethodDefault,
+    },
     db::persistence::DerivedQueries,
     declarations::DeclarationId,
     resolver::resolved::ResolvedName,
     semantic::signatures::{FunctionImplementation, TypedFunction},
     typeck::GenericBounds,
-    types::{NominalTyExt, TyExt, TypeSubstitution},
+    types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
@@ -85,6 +91,48 @@ pub struct MirLoweringOptions {
     pub max_type_depth: usize,
     pub max_instructions: usize,
     pub cancel: CancellationToken,
+}
+
+impl MirLoweringOptions {
+    pub(crate) fn check_application(
+        &self,
+        catalog: &CatalogView<'_>,
+        parameters: &[NamedGenericParam],
+        bounds: &GenericBounds,
+        arguments: &[Ty],
+    ) -> Result<(), MirLoweringError> {
+        let limits = ImplementationSearchLimits {
+            max_checks: self.max_type_nodes,
+            max_depth: self.max_type_depth,
+        };
+        if !catalog.closed_application_valid(parameters, bounds, arguments, limits, &self.cancel)? {
+            return Err(MirLoweringError::MissingBinding(
+                "retained application no longer satisfies source bounds",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn resolve_application(
+        &self,
+        catalog: &CatalogView<'_>,
+        ty: &Ty,
+    ) -> Result<Ty, ImplementationSearchError> {
+        if !ty.contains_projection() {
+            return Ok(ty.clone());
+        }
+        catalog.normalize_application(
+            ty,
+            ImplementationSearchContext {
+                assumptions: &GenericBounds::default(),
+                limits: ImplementationSearchLimits {
+                    max_checks: self.max_type_nodes,
+                    max_depth: self.max_type_depth,
+                },
+                cancel: &self.cancel,
+            },
+        )
+    }
 }
 
 impl Default for MirLoweringOptions {
@@ -552,6 +600,25 @@ impl<'a> InstancePlanner<'a> {
             )
             .collect();
         substitution.insert_receiver(contract.id.clone(), receiver);
+        let limits = ImplementationSearchLimits {
+            max_checks: self.options.max_type_nodes,
+            max_depth: self.options.max_type_depth,
+        };
+        if !self.catalog.closed_bounds_valid(
+            &implementation.bounds,
+            &impl_substitution,
+            limits,
+            &self.options.cancel,
+        )? || !self.catalog.closed_bounds_valid(
+            &method.bounds,
+            &substitution,
+            limits,
+            &self.options.cancel,
+        )? {
+            return Err(MirLoweringError::MissingBinding(
+                "unsatisfied default method application",
+            ));
+        }
         let origin =
             self.declaration_module(&method.id)
                 .ok_or(MirLoweringError::MissingBinding(
@@ -689,6 +756,11 @@ impl<'a> InstancePlanner<'a> {
                 arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
             });
 
+            // An importer requests the application. Only its supplier selects
+            // and emits the ancestor rows, including owner-local wrappers.
+            if !self.owns(declaration) {
+                return Ok(());
+            }
             if let Some(contract) = self.catalog.implementation_signature(declaration) {
                 let substitution = contract
                     .generic_params
@@ -712,10 +784,6 @@ impl<'a> InstancePlanner<'a> {
                     })
                     .collect();
                 self.require_parent_interfaces(&receiver, &interface, &assumptions, span)?;
-            }
-            if self.owns(declaration)
-                && let Some(contract) = self.catalog.implementation_signature(declaration)
-            {
                 for method in self.catalog.implementation_methods(contract) {
                     self.enqueue_interface_method(&method, arguments, span)?;
                 }

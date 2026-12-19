@@ -316,7 +316,7 @@ macro_rules! variants {
     };
 }
 
-record!(UpdateEvidence { source_manifest, sources, bodies, initializers, targets, selections; } guard evidence_guard);
+record!(UpdateEvidence { source_manifest, sources, bodies, initializers, targets, selections; reloadable } guard evidence_guard);
 record!(SourceRecord { declaration, inputs, calls, bodies; tokens } guard source_guard);
 
 record!(BodyRecord { requirement, classification, signature, captures, initializer_code, actual_instructions; actual_format } guard body_guard);

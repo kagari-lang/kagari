@@ -5,6 +5,7 @@ use crate::{
     word::{Opcode, Operands, encode},
 };
 use kagari_types::scalar::BuiltinType;
+use std::assert_matches;
 
 #[test]
 fn taken_back_edges_require_a_clean_window_at_a_partial_write_join() {
@@ -50,11 +51,12 @@ fn taken_back_edges_require_a_clean_window_at_a_partial_write_join() {
             });
         }
         with_origin(body, Opcode::ReturnUnit, Operands::None);
-        assert_eq!(
+        assert_matches!(
             check(&program),
-            Err(VerifyError::InvalidProduct(
-                "dirty outgoing window at back edge"
-            )),
+            Err(VerifyError::InvalidProduct {
+                reason: "dirty outgoing window at back edge",
+                ..
+            }),
             "{opcode:?}"
         );
 

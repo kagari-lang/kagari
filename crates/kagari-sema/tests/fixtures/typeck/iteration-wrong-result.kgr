@@ -49,3 +49,9 @@ fn ambiguous_output<C: Via<[i32]> + Via<[bool]>>(cursor: C::Iter) {}
 fn wrong_receiver<C: Iterable, D: Iterable<Item = i32>>(source: D) -> C::Iter {
     source.iter()
 }
+
+fn wrong_dependent<C: Iterable<Iter = core::array::ArrayCursor<i32>>, D: Iterable<Item = C::Item>>(
+    source: D
+) -> Option<bool> {
+    source.iter().next()
+}

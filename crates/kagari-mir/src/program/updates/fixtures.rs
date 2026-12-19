@@ -58,7 +58,6 @@ pub(crate) fn evidence(modules: &mut [MirModule]) -> Result<UpdateEvidence, Upda
                     module.abi.named_declarations.push(NamedDeclaration {
                         declaration: function.instance.declaration.clone(),
                         visibility: Visibility::Private,
-                        ambiguous_local_body: None,
                         contract: NamedContract::Function(FnDecl {
                             implementation: CallableImplementation::Script,
                             host_policy: None,

@@ -445,6 +445,9 @@ fn check_fixture(name: &str) {
 #[case::inline_modules("inline-modules.kgr")]
 fn representative_grammar_preserves_structure_and_is_idempotent(#[case] name: &str) {
     check_fixture(name);
+    if name == "grammar-witnesses.kgr" {
+        println!("KAGARI-COVERED grammar syntax/{name}");
+    }
 }
 
 #[rstest]

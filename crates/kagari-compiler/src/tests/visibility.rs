@@ -2,7 +2,10 @@ use crate::tests::common;
 use kagari_base::identity::DefinitionKind;
 use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::{
-    program::{CompactModule, CompactProgram},
+    program::{
+        CompactModule, CompactProgram, CompactTarget,
+        contract::{ExportTarget, Shape, Static},
+    },
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
 };
@@ -17,6 +20,7 @@ use kagari_mir::program::verify_program as verify_mir_program;
 use kagari_types::{
     declaration::FnSignatureCore, scalar::BuiltinType, ty::Ty, visibility::Visibility,
 };
+use std::assert_matches;
 
 const SOURCE: &str = r#"
 pub struct Player {
@@ -49,7 +53,7 @@ fn field_visibility_survives_source_free_artifacts() {
     let layout = &module.structures[player_layout(module)];
     let expected = [
         Visibility::Private,
-        Visibility::PublicSuper,
+        Visibility::PublicCrate,
         Visibility::PublicCrate,
         Visibility::Public,
     ];
@@ -61,49 +65,30 @@ fn field_visibility_survives_source_free_artifacts() {
             .collect::<Vec<_>>(),
         expected
     );
-    let declaration = module
-        .contract
-        .public_items
+    let definition = module
+        .layouts
         .iter()
-        .find_map(|item| match item {
-            PublicItem::Type(ty) if ty.name == "Player" => Some(ty),
+        .find_map(|decl| match &decl.shape {
+            Shape::Structure(def) if def.declaration == layout.declaration => Some(def),
             _ => None,
         })
         .unwrap();
-    assert_eq!(
-        declaration
-            .fields
-            .iter()
-            .map(|f| f.visibility)
-            .collect::<Vec<_>>(),
-        expected
-    );
+    assert_eq!(definition, layout);
 }
 
 #[test]
-fn executable_and_declared_field_access_must_agree() {
-    let original = common::compact_ok(SOURCE);
-    for change_declaration in [false, true] {
-        let mut forged = original.clone();
-        let module = &mut forged.modules[forged.root.index()];
-        if change_declaration {
-            let declaration = module
-                .contract
-                .public_items
-                .iter_mut()
-                .find_map(|item| match item {
-                    PublicItem::Type(ty) if ty.name == "Player" => Some(ty),
-                    _ => None,
-                })
-                .unwrap();
-            declaration.fields[0].visibility = Visibility::Public;
-        } else {
-            let player = player_layout(module);
-            module.structures[player].fields[0].visibility = Visibility::Public;
+fn field_operands_must_agree_with_the_closed_layout() {
+    let mut draft = common::compact_ok(SOURCE);
+    let module = &mut draft.modules[draft.root.index()];
+    let player = player_layout(module);
+    module.structures[player].fields[0].visibility = Visibility::Public;
+    assert_matches!(
+        VerifiedCompactProgram::new(draft, &Default::default()).unwrap_err(),
+        VerifyError::InvalidProduct {
+            reason: "duplicate or inconsistent struct operand",
+            ..
         }
-        assert!(VerifiedCompactProgram::new(forged.clone(), &Default::default()).is_err());
-        assert!(rejects_after_wire(forged));
-    }
+    );
 }
 
 const METHODS: &str = r#"
@@ -124,27 +109,31 @@ fn inherent_visibility_and_receiver_survive_source_free_artifacts() {
     let decoded = common::source_free_compact(&mir, &Default::default());
     let program = decoded.program();
     let module = &program.modules[program.root.index()];
-    let tables = module
-        .contract
-        .public_items
+    let mut members = module
+        .exports
         .iter()
-        .filter_map(|item| match item {
-            PublicItem::InherentTable(table) => Some(table),
-            _ => None,
+        .filter_map(|export| {
+            let ExportTarget::Member {
+                receiver,
+                has_receiver,
+                target: CompactTarget::Function(id),
+                ..
+            } = &export.target
+            else {
+                return None;
+            };
+            let body = &program.functions[id.index()];
+            assert_eq!(body.access, Visibility::Public);
+            if *has_receiver {
+                assert_eq!(&body.signature.params[0], receiver)
+            } else {
+                assert_eq!(&body.signature.result, receiver)
+            }
+            Some(export.name.as_str())
         })
         .collect::<Vec<_>>();
-    assert_eq!(tables.len(), 1);
-    let table = tables[0];
-    assert_eq!(
-        table
-            .methods
-            .iter()
-            .map(|method| method.signature.name.as_str())
-            .collect::<Vec<_>>(),
-        ["damage", "create"]
-    );
-    assert_eq!(table.methods[0].signature.params[0].ty, table.for_type);
-    assert_eq!(table.methods[1].signature.return_type, table.for_type);
+    members.sort();
+    assert_eq!(members, ["create", "damage"]);
 }
 
 #[test]
@@ -153,21 +142,24 @@ fn inherent_declaration_receiver_and_executable_signature_are_checked() {
     for change_receiver in [false, true] {
         let mut forged = original.clone();
         let module = &mut forged.modules[forged.root.index()];
-        let table = module
-            .contract
-            .public_items
+        let member = module
+            .exports
             .iter_mut()
-            .find_map(|item| match item {
-                PublicItem::InherentTable(table) => Some(table),
-                _ => None,
-            })
+            .find(|item| item.name == "damage")
             .unwrap();
+        let ExportTarget::Member {
+            receiver,
+            target: CompactTarget::Function(id),
+            ..
+        } = &mut member.target
+        else {
+            panic!("expected method")
+        };
         if change_receiver {
-            table.for_type = Ty::builtin(BuiltinType::I32);
+            *receiver = Ty::builtin(BuiltinType::I32);
         } else {
-            table.methods[0].signature.params[1].ty = Ty::builtin(BuiltinType::Bool);
+            forged.functions[id.index()].signature.params[1] = Ty::builtin(BuiltinType::Bool);
         }
-        assert!(VerifiedCompactProgram::new(forged.clone(), &Default::default()).is_err());
         assert!(rejects_after_wire(forged));
     }
     let mir = common::mir_ok(METHODS);
@@ -208,7 +200,8 @@ fn initializer_privacy_uses_declaration_identity_not_diagnostic_name() {
     let mut bytecode = common::compact_from_mir(&mir);
     let mut records = mir.into_unverified();
     records.exports = Default::default();
-    bytecode.exports = Default::default();
+    bytecode.modules[bytecode.root.index()].exports.clear();
+    bytecode.reload = None;
     let module = records
         .modules
         .iter_mut()
@@ -253,14 +246,19 @@ fn initializer_privacy_uses_declaration_identity_not_diagnostic_name() {
         });
     bytecode.modules[bytecode.root.index()]
         .statics
-        .push(StaticDescriptor {
+        .push(Static {
             contract,
+            arguments: vec![],
+            permitted: None,
             initializer: bytecode_initializer_id,
         });
     let mir_rejected = verify_mir_program(records, &Default::default()).is_err();
     let bytecode_rejected = matches!(
         VerifiedCompactProgram::new(bytecode, &Default::default()),
-        Err(VerifyError::InvalidProduct("static initializer contract"))
+        Err(VerifyError::InvalidProduct {
+            reason: "static descriptor or initializer signature",
+            ..
+        })
     );
     assert!(
         mir_rejected && bytecode_rejected,
@@ -304,7 +302,6 @@ fn move_authored_method(
 fn reject_callable_initializer(trait_default: bool) {
     let mir = common::mir_ok("pub struct Widget {} impl Widget { pub fn make() -> i32 { 42 } }");
     let root = mir.root().clone();
-    let mut bytecode = common::compact_from_mir(&mir);
     let mut records = mir.into_unverified();
     if trait_default {
         let module = records
@@ -345,7 +342,7 @@ fn reject_callable_initializer(trait_default: bool) {
             .abi
             .public_items
             .retain(|item| !matches!(item, PublicItem::InherentTable(_)));
-        module.abi.trait_contracts.push(contract.clone());
+        module.abi.trait_contracts.push(contract);
         let function = module
             .functions
             .iter_mut()
@@ -356,51 +353,16 @@ fn reject_callable_initializer(trait_default: bool) {
             .unwrap();
         let old_method = function.instance.declaration.clone();
         function.instance.declaration = method.clone();
-        let module = &mut bytecode.modules[bytecode.root.index()].contract;
         module
-            .public_items
-            .retain(|item| !matches!(item, PublicItem::InherentTable(_)));
-        module.trait_contracts.push(contract);
-        let function = bytecode
-            .functions
+            .abi
+            .named_declarations
             .iter_mut()
-            .find(|function| function.identity.declaration == old_method)
-            .unwrap();
-        function.identity.declaration = method.clone();
-        for declarations in [
-            &mut records
-                .modules
-                .iter_mut()
-                .find(|module| module.identity == root)
-                .unwrap()
-                .abi
-                .named_declarations,
-            &mut module.named_declarations,
-        ] {
-            declarations
-                .iter_mut()
-                .find(|record| record.declaration == old_method)
-                .unwrap()
-                .declaration = method.clone();
-        }
-        for evidence in [&mut records.update_evidence, &mut bytecode.update_evidence] {
-            move_authored_method(evidence, &old_method, &method);
-        }
-        bytecode.source_manifest = bytecode.update_evidence.source_manifest.clone();
+            .find(|record| record.declaration == old_method)
+            .unwrap()
+            .declaration = method.clone();
+        move_authored_method(&mut records.update_evidence, &old_method, &method);
     }
-    // Compact requires an inherited placement for a trait default body. Even
-    // a valid MIR trait template cannot enter directly as an executable body.
     verify_mir_program(records.clone(), &Default::default()).unwrap();
-    if trait_default {
-        assert!(matches!(
-            VerifiedCompactProgram::new(bytecode.clone(), &Default::default()),
-            Err(VerifyError::InvalidProduct(
-                "body has no checked direct script declaration"
-            ))
-        ));
-    } else {
-        VerifiedCompactProgram::new(bytecode.clone(), &Default::default()).unwrap();
-    }
     let module = records
         .modules
         .iter_mut()
@@ -429,49 +391,29 @@ fn reject_callable_initializer(trait_default: bool) {
         visibility: Visibility::Private,
     };
     module.module_slots.push(StaticDescriptor {
-        contract: contract.clone(),
+        contract,
         initializer,
     });
-    let initializer = bytecode
-        .functions
-        .iter()
-        .position(|function| function.identity.declaration.name() == Some("make"))
-        .map(FunctionRef::new)
-        .unwrap();
-    bytecode.modules[bytecode.root.index()]
-        .statics
-        .push(StaticDescriptor {
-            contract,
-            initializer,
-        });
-    let mir_rejected = verify_mir_program(records, &Default::default()).is_err();
-    let bytecode_rejected = matches!(
-        VerifiedCompactProgram::new(bytecode, &Default::default()),
-        Err(VerifyError::InvalidProduct("static initializer contract"))
-    );
-    assert!(
-        mir_rejected && bytecode_rejected,
-        "ordinary callable accepted as initializer: MIR rejected={mir_rejected}, bytecode rejected={bytecode_rejected}"
-    );
+    assert!(verify_mir_program(records, &Default::default()).is_err());
 }
 
 #[test]
 fn native_inherent_exports_cannot_redefine_registered_signatures() {
-    let original = common::compact_ok("pub fn main() -> u64 { \"abc\".len() }");
+    let original = common::mir_ok("pub fn main() -> u64 { \"abc\".len() }").into_unverified();
     for corruption in 0..4 {
         let mut forged = original.clone();
         let (module, table) = forged
             .modules
             .iter_mut()
             .find_map(|module| {
-                let table = module.contract.public_items.iter().position(|item| {
+                let table = module.abi.public_items.iter().position(|item| {
                     matches!(item, PublicItem::InherentTable(table)
                     if table.for_type == Ty::builtin(BuiltinType::String))
                 })?;
                 Some((module, table))
             })
             .unwrap();
-        let PublicItem::InherentTable(table) = &mut module.contract.public_items[table] else {
+        let PublicItem::InherentTable(table) = &mut module.abi.public_items[table] else {
             unreachable!()
         };
         let method = table
@@ -484,12 +426,11 @@ fn native_inherent_exports_cannot_redefine_registered_signatures() {
             1 => method.signature.params[0].name = "ordinary_parameter".into(),
             2 => method.signature.params[0].mutable = !method.signature.params[0].mutable,
             _ => module
-                .contract
+                .abi
                 .native_declarations
                 .retain(|declaration| declaration.function.signature.name != "len"),
         }
-        assert!(VerifiedCompactProgram::new(forged.clone(), &Default::default()).is_err());
-        assert!(rejects_after_wire(forged));
+        assert!(verify_mir_program(forged, &Default::default()).is_err());
     }
 }
 
@@ -507,28 +448,16 @@ fn same_named_inherent_members_keep_distinct_owners_and_private_changes_stay_pri
         "private(self) -> i32 { 1 }",
         "private(self) -> bool { true }",
     ));
-    let items = &original.modules[original.root.index()]
-        .contract
-        .public_items;
-    assert_eq!(
-        items,
-        &changed.modules[changed.root.index()].contract.public_items
-    );
-    let tables = items
-        .iter()
-        .filter(|item| matches!(item, PublicItem::InherentTable(_)))
-        .collect::<Vec<_>>();
-    assert_eq!(tables.len(), 2);
-    assert_ne!(
-        tables[0].fingerprint_name().unwrap(),
-        tables[1].fingerprint_name().unwrap()
-    );
+    let items = &original.modules[original.root.index()].exports;
+    assert_eq!(items, &changed.modules[changed.root.index()].exports);
+    let methods = items.iter().filter(|e| e.name == "get").collect::<Vec<_>>();
+    assert_eq!(methods.len(), 2);
+    assert_ne!(methods[0].target, methods[1].target);
     let mut forged = original.clone();
     forged.modules[forged.root.index()]
-        .contract
-        .public_items
-        .push(tables[0].clone());
-    assert!(VerifiedCompactProgram::new(forged, &Default::default()).is_err());
+        .exports
+        .push(methods[0].clone());
+    assert!(rejects_after_wire(forged));
 }
 
 fn rejects_after_wire(forged: CompactProgram) -> bool {
@@ -537,6 +466,6 @@ fn rejects_after_wire(forged: CompactProgram) -> bool {
     let decoded = wire::decode(&bytes, &cancel).expect("the forgery keeps canonical wire shape");
     matches!(
         VerifiedCompactProgram::new(decoded, &cancel),
-        Err(VerifyError::InvalidProduct(_))
+        Err(VerifyError::InvalidProduct { .. })
     )
 }

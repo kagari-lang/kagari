@@ -148,24 +148,34 @@ impl Protocol {
         matches!(self, Self::Iterator | Self::Iterable)
     }
 
+    /// Selector and optional argument name of the reserved operator declaration.
+    fn operator_method(self) -> Option<(&'static str, Option<&'static str>)> {
+        Some(match self {
+            Self::Add => ("add", Some("rhs")),
+            Self::Sub => ("sub", Some("rhs")),
+            Self::Mul => ("mul", Some("rhs")),
+            Self::Div => ("div", Some("divisor")),
+            Self::Rem => ("rem", Some("divisor")),
+            Self::BitAnd => ("bitand", Some("rhs")),
+            Self::BitOr => ("bitor", Some("rhs")),
+            Self::BitXor => ("bitxor", Some("rhs")),
+            Self::Shl => ("shl", Some("count")),
+            Self::Shr => ("shr", Some("count")),
+            Self::Neg => ("neg", None),
+            Self::Not => ("not", None),
+            Self::Index => ("index", Some("key")),
+            Self::Fn => ("call", Some("args")),
+            _ => return None,
+        })
+    }
+
     pub fn binary_operator(self) -> bool {
-        matches!(
-            self,
-            Self::Add
-                | Self::Sub
-                | Self::Mul
-                | Self::Div
-                | Self::Rem
-                | Self::BitAnd
-                | Self::BitOr
-                | Self::BitXor
-                | Self::Shl
-                | Self::Shr
-        )
+        !matches!(self, Self::Index | Self::Fn)
+            && self.operator_method().is_some_and(|(_, arg)| arg.is_some())
     }
 
     pub fn operator(self) -> bool {
-        self.binary_operator() || matches!(self, Self::Neg | Self::Not | Self::Index | Self::Fn)
+        self.operator_method().is_some()
     }
 
     pub fn source_operation(self) -> bool {

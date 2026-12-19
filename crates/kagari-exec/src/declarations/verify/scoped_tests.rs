@@ -643,7 +643,6 @@ fn trait_members_require_records_and_exact_parents() {
         bounds: vec![],
         methods: vec![method],
         method_origins: vec![],
-        associated_type_families: vec![],
         associated_consts: vec![],
     };
     assert!(interface_contract_matches(&table, &contract, &cancel));

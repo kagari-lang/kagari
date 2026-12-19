@@ -6,8 +6,7 @@ use kagari_base::{
 };
 use kagari_types::{
     conversion as numeric,
-    language::Protocol,
-    scalar::BuiltinType,
+    language::{Protocol, operation::operator_output},
     ty::{
         GenericBound, NominalTy, Ty, TyKind,
         substitution::{TypeSubstitution, TypeTransformError},
@@ -76,50 +75,4 @@ pub fn associated_output(
             None
         },
     )
-}
-
-fn operator_output(interface: &NominalTy, receiver: &Ty) -> Option<Ty> {
-    let kind = Protocol::from_definition(&interface.declaration)?;
-    if kind == Protocol::Fn
-        && let TyKind::Function { params, result } = receiver.kind()
-    {
-        let arguments = if params.is_empty() {
-            Ty::builtin(BuiltinType::Unit)
-        } else {
-            Ty::tuple(params.clone())
-        };
-        return (interface.arguments == [arguments]).then(|| result.as_ref().clone());
-    }
-    if kind == Protocol::Index
-        && let TyKind::Array(element) = receiver.kind()
-    {
-        return matches!(interface.single_argument().map(Ty::kind), Some(TyKind::Builtin(ty)) if ty.integer_layout().is_some()).then(|| element.as_ref().clone());
-    }
-    let TyKind::Builtin(lhs) = receiver.kind() else {
-        return None;
-    };
-    if interface.arguments.is_empty() {
-        let unary = match kind {
-            Protocol::Not => *lhs == BuiltinType::Bool || lhs.integer_layout().is_some(),
-            Protocol::Neg => {
-                lhs.integer_layout().is_some_and(|(_, signed)| signed)
-                    || matches!(lhs, BuiltinType::F32 | BuiltinType::F64)
-            }
-            _ => false,
-        };
-        return unary.then(|| receiver.clone());
-    }
-    let Some(TyKind::Builtin(rhs)) = interface.single_argument().map(Ty::kind) else {
-        return None;
-    };
-    let binary = match kind {
-        Protocol::Shl | Protocol::Shr => {
-            lhs.integer_layout().is_some() && rhs.integer_layout().is_some()
-        }
-        Protocol::BitAnd | Protocol::BitOr | Protocol::BitXor => {
-            lhs == rhs && lhs.integer_layout().is_some()
-        }
-        _ => kind.binary_operator() && lhs == rhs && lhs.number_type().is_some(),
-    };
-    binary.then(|| receiver.clone())
 }

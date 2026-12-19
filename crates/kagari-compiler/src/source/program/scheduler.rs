@@ -12,6 +12,7 @@ use crate::source::{
     },
 };
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_bytecode::evidence::Demands;
 use kagari_exec::{
     call_contracts::construction::ConstructionMethod,
     exec_types::ConcreteFunctionIdentity,
@@ -22,10 +23,12 @@ use kagari_exec::{
 };
 use kagari_mir::{
     function::MirModule,
-    program::{ProgramError, ProgramErrorKind},
+    program::{ProgramError, ProgramErrorKind, records::InterfaceView},
 };
 
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
+use kagari_types::ty::NominalTy;
+use std::collections::BTreeMap;
 
 #[cfg(test)]
 mod tests;
@@ -37,6 +40,7 @@ pub(super) struct ScheduledModule<'a> {
 }
 
 pub(super) struct FrozenProgram {
+    pub interface_views: BTreeMap<NominalTy, InterfaceView>,
     pub modules: Vec<MirModule>,
     pub boxing_proofs: Vec<BoxingProofs>,
     pub classifications: Vec<(ConcreteFunctionIdentity, BodyClassification)>,
@@ -80,13 +84,17 @@ impl<'a> Scheduler<'a> {
     /// Close both the current products and all historical requests before freezing.
     pub fn close_demands(
         &mut self,
+        published: Option<&Demands>,
         retained: &DemandEnvelope,
         budget: &mut Budget<'_>,
     ) -> Result<(), SourceProgramError> {
+        if let Some(published) = published {
+            self.discovery.views.retained(published);
+        }
         let mut summaries = DemandSummaries::default();
         loop {
             let methods = self.close()?;
-            let batch = summaries.expand(&self.states, &methods, retained, self.options, budget)?;
+            let batch = summaries.expand(&self.states, &methods, retained, budget)?;
             if batch.is_empty() {
                 return Ok(());
             }
@@ -117,6 +125,16 @@ impl<'a> Scheduler<'a> {
                 self.root,
                 self.options,
             )?;
+            self.discovery
+                .views
+                .close(
+                    self.compilation,
+                    self.inputs.catalog(),
+                    self.options,
+                    &mut self.requirements,
+                    &mut self.requests,
+                )
+                .map_err(|e| lowering_error(self.root, e, self.options))?;
             let newly_required = self.states.iter().any(|module| {
                 module.usage.is_none() && !self.requirements.dormant(module.identity)
             });
@@ -202,6 +220,7 @@ impl<'a> Scheduler<'a> {
     pub fn finish(mut self) -> Result<FrozenProgram, SourceProgramError> {
         let mut available = self.options.clone();
         let mut frozen = FrozenProgram {
+            interface_views: self.discovery.views.closed,
             modules: Vec::new(),
             boxing_proofs: Vec::new(),
             classifications: Vec::new(),

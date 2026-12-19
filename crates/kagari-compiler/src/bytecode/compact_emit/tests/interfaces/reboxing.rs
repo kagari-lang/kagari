@@ -2,17 +2,15 @@ use super::{function_id, mir_with_level};
 use crate::bytecode::compact_emit::emit;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::CompactTarget,
+    program::{CompactTarget, CompactVTable, contract::Row},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::Operands,
 };
 use kagari_mir::passes::OptLevel;
 use kagari_runtime::native::bundled::CompactProviders;
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
-};
+use kagari_types::ty::TyKind;
+use std::assert_matches;
 
 const SOURCE: &str = include_str!("../../../../../tests/fixtures/compact-interface-reboxing.kgr");
 
@@ -28,7 +26,7 @@ fn foreign_boxed_receivers_share_the_supplier_table_and_keep_inner_dispatch() {
         .function(function_id(program, "inspect"))
         .unwrap()
         .identity;
-    let [_, (owner, index, targets)] = ["erase", "convert"].map(|name| {
+    let [_, (owner, index, supplied)] = ["erase", "convert"].map(|name| {
         let body = function_id(program, name);
         let owner = verified.owner_module(body).unwrap().index();
         let (receiver, table) = verified
@@ -46,32 +44,38 @@ fn foreign_boxed_receivers_share_the_supplier_table_and_keep_inner_dispatch() {
         assert!(
             matches!(receiver_ty.kind(), TyKind::Trait(view) if view.declaration.name() == Some("Read"))
         );
-        let (supplied, declaration) = verified.interface_vtable(body, table).unwrap();
-        let local = &program.modules[owner].vtables[table as usize];
-        assert!(local.targets.is_empty());
-        assert_eq!(local.application, supplied.application);
-        assert_eq!(supplied.application.key, declaration.key);
-        assert_eq!(supplied.application.key.module(), inspect.module());
-        assert_ne!(
-            supplied.application.key.module(),
-            &program.modules[owner].identity
-        );
+        let supplied=verified.interface_vtable(body,table).unwrap();
+        let local=&program.modules[owner].vtables[table as usize];
+        assert!(matches!(local,CompactVTable::Alias(_)));
+        let (supplier,row)=program.dispatch(Row::new(verified.owner_module(body).unwrap(),table as usize)).unwrap();
+        assert_eq!(supplied,row);
+        assert_eq!(supplier,inspect.module());
+        assert_ne!(supplier,&program.modules[owner].identity);
         assert!(supplied.targets.iter().any(|target| matches!(target,
             CompactTarget::Function(target) if &verified.function(*target).unwrap().identity == inspect
         )));
-        (owner, table as usize, supplied.targets.clone())
+        (owner, table as usize, supplied.clone())
     });
     let mut forged = program.clone();
-    forged.modules[owner].vtables[index].targets = targets;
-    assert_eq!(
+    forged.modules[owner].vtables[index] = CompactVTable::Definition(supplied);
+    assert_matches!(
         VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("foreign compact interface table supplies targets"),
+        VerifyError::InvalidProduct {
+            reason: "duplicate receiver and interface definition",
+            ..
+        },
     );
     let mut missing = program.clone();
-    missing.modules[owner].vtables[index].application.arguments[0] = Ty::builtin(BuiltinType::I64);
-    assert_eq!(
+    let CompactVTable::Alias(reference) = &mut missing.modules[owner].vtables[index] else {
+        unreachable!()
+    };
+    reference.index = u32::MAX;
+    assert_matches!(
         VerifiedCompactProgram::new(missing, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("missing supplier compact interface table"),
+        VerifyError::InvalidProduct {
+            reason: "expected dispatch definition",
+            ..
+        },
     );
 
     CompactProviders::default()

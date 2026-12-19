@@ -800,6 +800,13 @@ determines the error type of `Ok`. An unambiguous implementation can supply
 structural equalities; multiple candidates remain deferred until more information
 is available. Associated projections are normalized through their selected
 implementation or declared bounds, never assumed to be injective.
+An explicit callback annotation is checked under the enclosing declaration's
+assumptions, including [dependent bounds](traits.md#ordinary-associated-types).
+When a pending receiver prevents method selection, unresolved numeric
+inputs to that receiver can take their ordinary defaults first. The body
+then uses the available signature before defaulting unrelated literals.
+For example, a subscript may still receive its required `u64` type from
+the collection returned by the pending method.
 Constructor field and payload checks use the same finalized recovery types as
 result queries; unresolved positions do not hide conflicts in known siblings.
 Member lookup likewise uses a known nominal declaration even if some of its type
@@ -1146,6 +1153,9 @@ Script function, trait method and standard-library parameter type comparisons
 share this completion rule. This includes concrete standard parameters such as
 the bool condition and String message of debug assertions; arity remains checked
 even when argument evaluation will exit the enclosing function.
+An explicit type argument still has to satisfy its declared bounds. A
+fallback to `!` caused solely by a terminating operand supplies no such
+type argument.
 Math min/max/clamp and abs constrain only operands that can produce values;
 debug assert_eq likewise compares only produced operand types. Other operands
 still receive their own constraint diagnostics. A call terminated while evaluating

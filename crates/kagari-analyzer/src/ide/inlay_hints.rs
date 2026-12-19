@@ -167,10 +167,12 @@ fn label(view: &ProjectView, body: &BodyView<'_>, offset: usize, ty: &Ty) -> Opt
         return None;
     }
     let id = match ty.kind() {
-        TyKind::Struct(ty) | TyKind::NativeObject(ty) | TyKind::Enum(ty) | TyKind::Trait(ty) => {
-            Some(DeclarationId::Definition(ty.declaration.clone()))
-        }
-        TyKind::Host(id) | TyKind::SelfType(id) | TyKind::Projection { member: id, .. } => {
+        TyKind::Host(ty)
+        | TyKind::Struct(ty)
+        | TyKind::NativeObject(ty)
+        | TyKind::Enum(ty)
+        | TyKind::Trait(ty) => Some(DeclarationId::Definition(ty.declaration.clone())),
+        TyKind::SelfType(id) | TyKind::Projection { member: id, .. } => {
             Some(DeclarationId::Definition(id.clone()))
         }
         TyKind::Parameter(parameter) => {

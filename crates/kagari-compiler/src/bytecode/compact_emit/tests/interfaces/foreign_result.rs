@@ -98,22 +98,16 @@ fn foreign_native_result_request_materializes_once_in_the_authored_owner() {
             _ => None,
         })
         .unwrap();
-    let adapter = import.result_adapter.as_ref().unwrap();
-    assert_ne!(
-        adapter.implementation.key.module(),
-        &program.modules[program.root.index()].identity
-    );
-    assert_eq!(adapter.implementation.key.module(), &owner);
-    let owners: Vec<_> = program
+    let (supplier, adapter) = program.dispatch(import.result_adapter.unwrap()).unwrap();
+    assert_eq!(supplier, &owner);
+    assert_ne!(supplier, &program.modules[program.root.index()].identity);
+    assert_eq!(adapter.view.declaration.module(), &owner);
+    let rows = program
         .modules
         .iter()
-        .flat_map(|module| {
-            module
-                .vtables
-                .iter()
-                .filter(|table| table.application == adapter.implementation)
-                .map(|_| &module.identity)
-        })
-        .collect();
-    assert_eq!(owners, [&owner]);
+        .flat_map(|module| &module.vtables)
+        .filter_map(|row| row.definition())
+        .filter(|row| row.receiver == adapter.receiver && row.view == adapter.view)
+        .count();
+    assert_eq!(rows, 1);
 }

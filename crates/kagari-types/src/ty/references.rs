@@ -32,11 +32,12 @@ impl DefinitionReferences for Ty {
         while let Some(ty) = pending.pop() {
             check_cancel(cancel)?;
             match ty.kind() {
-                TyKind::Host(id) | TyKind::SelfType(id) => visit(id)?,
+                TyKind::SelfType(id) => visit(id)?,
                 TyKind::Parameter(parameter) => {
                     parameter.owner.visit_definition_ids(visit, cancel)?
                 }
                 TyKind::Struct(ty)
+                | TyKind::Host(ty)
                 | TyKind::NativeObject(ty)
                 | TyKind::Enum(ty)
                 | TyKind::Trait(ty) => {

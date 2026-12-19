@@ -2,33 +2,26 @@
 
 mod inherent;
 
-use std::collections::HashSet;
-
-use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::verify::layout::{StoredField, stored_field};
-use kagari_exec::{
-    declarations::TypeDefKind,
-    exec_types::{PublicItem, named::NamedContract},
-    exports::{
-        TypeExport,
-        path::{PublicPathError, PublicPathKind, PublicPathTarget},
-    },
-    layout::StructFieldLayout,
-};
+use kagari_exec::{exports::path::PublicPathError, layout::StructFieldLayout};
 use kagari_types::{
-    declaration::FnSignatureCore,
-    ty::{NominalTy, Ty, TyKind},
+    callable::Signature,
+    ty::{Ty, TyKind},
     visibility::Visibility,
 };
 use thiserror::Error;
 
 use super::StagedProgram;
 
-/// The authored target and signature, not the spelling of the public path or a call slot.
+/// One exported application. Descriptive labels may be absent after stripping.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionMetadata {
     pub declaration: DefinitionId,
-    pub signature: FnSignatureCore,
+    pub arguments: Vec<Ty>,
+    pub name: Option<String>,
+    pub parameters: Vec<Option<String>>,
+    pub signature: Signature,
 }
 
 /// The normalized application and instantiated public fields. Field mutability
@@ -46,9 +39,6 @@ pub enum TypeMetadataError {
 
     #[error("public type is not a script struct")]
     NotStruct,
-
-    #[error("open type aliases are not supported by Compact metadata")]
-    OpenAlias,
 
     #[error("expected {expected} type arguments, got {actual}")]
     Arity { expected: usize, actual: usize },
@@ -107,30 +97,13 @@ impl StagedProgram {
     pub(crate) fn function_metadata(
         &self,
         path: &str,
+        arguments: &[Ty],
     ) -> Result<FunctionMetadata, PublicPathError> {
-        let PublicPathTarget::Function(id) = self.public_path(path, PublicPathKind::Function)?
-        else {
-            return Err(PublicPathError::InvalidGraph);
-        };
-        let owner = self
-            .reload
+        self.reload
             .facts
-            .module_contract(id.module())
-            .ok_or(PublicPathError::InvalidGraph)?;
-        let signature = owner
-            .named_declarations
-            .iter()
-            .find_map(|record| match &record.contract {
-                NamedContract::Function(function) if &record.declaration == id => {
-                    Some(function.signature.clone())
-                }
-                _ => None,
-            })
-            .ok_or(PublicPathError::InvalidGraph)?;
-        Ok(FunctionMetadata {
-            declaration: id.clone(),
-            signature,
-        })
+            .exports
+            .function(&self.reload.root, path, arguments)
+            .cloned()
     }
 
     pub(crate) fn public_type(
@@ -162,25 +135,11 @@ impl StagedProgram {
         let TyKind::Struct(application) = ty.kind() else {
             return None;
         };
-        let graph = self.reload.facts.exports();
-        let mut pending = vec![&self.reload.root];
-        let mut visited = HashSet::new();
-        while let Some(module) = pending.pop() {
-            if !visited.insert(module) {
-                continue;
-            }
-            let namespace = graph.namespaces.get(module)?;
-            if namespace.types.values().any(|export| match export {
-                TypeExport::Declaration(id) => id == &application.declaration,
-                TypeExport::Closed(target) => target == ty,
-                TypeExport::OpenAlias { .. } => false,
-            }) {
-                let fields = self.image.code.aggregates.struct_fields(application)?;
-                return Some(self.reflected_layout(ty.clone(), fields));
-            }
-            pending.extend(namespace.modules.values());
+        if !self.reload.facts.exports.exposes(ty) {
+            return None;
         }
-        None
+        let fields = self.image.code.aggregates.struct_fields(application)?;
+        Some(self.reflected_layout(ty.clone(), fields))
     }
 
     fn reflected_layout(&self, ty: Ty, fields: &[StructFieldLayout]) -> ReflectedStruct {
@@ -210,36 +169,33 @@ impl StagedProgram {
         path: &str,
         arguments: &[Ty],
     ) -> Result<(Ty, &[StructFieldLayout]), TypeMetadataError> {
-        let invalid = TypeMetadataError::Path(PublicPathError::InvalidGraph);
-        let PublicPathTarget::Type(export) = self
-            .public_path(path, PublicPathKind::Type)
-            .map_err(TypeMetadataError::Path)?
-        else {
-            return Err(invalid);
-        };
-        let ty = match export {
-            TypeExport::Declaration(id) => {
-                check_arity(self.struct_arity(id)?, arguments.len())?;
-                if arguments.iter().any(|ty| !ty.is_concrete()) {
-                    return Err(TypeMetadataError::NonConcrete);
-                }
-                Ty::structure(NominalTy {
-                    declaration: id.clone(),
-                    arguments: arguments.to_vec(),
-                    associated_types: Default::default(),
-                })
-            }
-            TypeExport::Closed(ty) => {
-                check_arity(0, arguments.len())?;
-                ty.clone()
-            }
-            TypeExport::OpenAlias { .. } => return Err(TypeMetadataError::OpenAlias),
-        };
+        let types = self
+            .reload
+            .facts
+            .exports
+            .types(&self.reload.root, path)
+            .map_err(TypeMetadataError::Path)?;
+        if !types.keys().any(|args| args.len() == arguments.len()) {
+            let expected = types
+                .keys()
+                .next()
+                .ok_or(TypeMetadataError::MissingApplication)?
+                .len();
+            return Err(TypeMetadataError::Arity {
+                expected,
+                actual: arguments.len(),
+            });
+        }
+        if arguments.iter().any(|ty| !ty.is_concrete()) {
+            return Err(TypeMetadataError::NonConcrete);
+        }
+        let ty = types
+            .get(arguments)
+            .ok_or(TypeMetadataError::MissingApplication)?
+            .clone();
         let TyKind::Struct(application) = ty.kind() else {
             return Err(TypeMetadataError::NotStruct);
         };
-        // Exact cache membership proves the argument vector and its bounds were
-        // verified for this application. An open declaration is not a layout.
         let fields = self
             .image
             .code
@@ -247,45 +203,5 @@ impl StagedProgram {
             .struct_fields(application)
             .ok_or(TypeMetadataError::MissingApplication)?;
         Ok((ty, fields))
-    }
-
-    fn public_path(
-        &self,
-        path: &str,
-        kind: PublicPathKind,
-    ) -> Result<PublicPathTarget<'_>, PublicPathError> {
-        self.reload
-            .facts
-            .exports()
-            .resolve_public_path(&self.reload.root, path, kind)
-    }
-
-    fn struct_arity(&self, id: &DefinitionId) -> Result<usize, TypeMetadataError> {
-        if id.kind() != Some(DefinitionKind::Struct) {
-            return Err(TypeMetadataError::NotStruct);
-        }
-        self.reload
-            .facts
-            .module_contract(id.module())
-            .and_then(|contract| {
-                contract.public_items.iter().find_map(|item| match item {
-                    PublicItem::Type(record)
-                        if record.kind == TypeDefKind::Struct
-                            && id.name() == Some(record.name.as_str()) =>
-                    {
-                        Some(record.generic_params.len())
-                    }
-                    _ => None,
-                })
-            })
-            .ok_or(TypeMetadataError::Path(PublicPathError::InvalidGraph))
-    }
-}
-
-fn check_arity(expected: usize, actual: usize) -> Result<(), TypeMetadataError> {
-    if expected == actual {
-        Ok(())
-    } else {
-        Err(TypeMetadataError::Arity { expected, actual })
     }
 }

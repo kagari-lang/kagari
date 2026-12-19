@@ -1,16 +1,22 @@
 use demo;
 
+static val MEMORY: [i32] = demo::memory();
+
+pub fn snapshot() -> [i32] {
+    MEMORY
+}
+
 fn index(log: [i32]) -> u64 {
     log[1] = 1;
     0u64
 }
 
-fn count(log: [i32]) -> u16 {
+fn count(log: [i32]) -> i16 {
     log[2] = 2;
-    32u16
+    -1i16
 }
 
 fn main() {
-    val memory = demo::memory();
+    val memory = MEMORY;
     memory[index(memory)] <<= count(memory);
 }

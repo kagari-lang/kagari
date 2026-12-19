@@ -6,6 +6,7 @@ use crate::source::{
 use crate::tests::{common::source_free_compact, provider};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
+    program::contract::HostField,
     verify::{VerifiedCompactProgram, VerifyError},
     word::{Opcode, Operands, encode},
 };
@@ -32,6 +33,7 @@ use kagari_types::{
     ty::{NominalTy, Ty},
     visibility::Visibility,
 };
+use std::assert_matches;
 
 #[test]
 fn sealed_host_type_does_not_authorize_a_new_native_entry() {
@@ -235,11 +237,16 @@ fn host_field_lowering_preserves_current_location_and_external_schema() {
     let root = decoded.root;
     let caller_bytecode = &decoded.modules[root.index()];
     assert_eq!(caller_bytecode.host_fields.len(), 3);
-    assert!(
-        [&baseline, &hp, &boxed]
-            .into_iter()
-            .all(|field| caller_bytecode.host_fields.contains(field))
-    );
+    let refers = |request: &HostField, id: &HostFieldRef| {
+        request.owner == Ty::host(id.owner().clone())
+            && Some(request.binding.as_str()) == id.field().name()
+    };
+    assert!([&baseline, &hp, &boxed].into_iter().all(|field| {
+        caller_bytecode
+            .host_fields
+            .iter()
+            .any(|item| refers(item, field))
+    }));
     let caller_body = |name| {
         decoded
             .functions
@@ -258,7 +265,7 @@ fn host_field_lowering_preserves_current_location_and_external_schema() {
     for instruction in bytecode.instructions(update).unwrap() {
         match (instruction.opcode, instruction.operands) {
             (Opcode::HostGetFieldRef, Operands::Field { field, .. }) => {
-                assert_eq!(caller_bytecode.host_fields[field as usize], boxed);
+                assert!(refers(&caller_bytecode.host_fields[field as usize], &boxed));
                 operations.push("get boxed");
             }
             (Opcode::SetStructFieldScalar, _) => operations.push("write count"),
@@ -270,20 +277,6 @@ fn host_field_lowering_preserves_current_location_and_external_schema() {
     }
     assert_eq!(operations, ["get boxed", "write count", "get boxed"]);
 
-    // A caller's copied field policy must agree with the defining module.
-    let mut wrong_schema = decoded.clone();
-    wrong_schema.modules[root.index()]
-        .external_types
-        .iter_mut()
-        .find(|schema| schema.declaration == child)
-        .unwrap()
-        .definition
-        .fields[0]
-        .mutable = false;
-    assert_eq!(
-        VerifiedCompactProgram::new(wrong_schema, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("external type differs from its owner")
-    );
     let relay = caller_body("relay");
     let invalid = u32::try_from(caller_bytecode.host_fields.len()).unwrap();
     let setter = bytecode
@@ -300,7 +293,16 @@ fn host_field_lowering_preserves_current_location_and_external_schema() {
     else {
         panic!("Host setter requires a field operand");
     };
-    assert_eq!(caller_bytecode.host_fields[field as usize], hp);
+    assert!(refers(&caller_bytecode.host_fields[field as usize], &hp));
+    let mut read_only = decoded.clone();
+    read_only.modules[root.index()].host_fields[field as usize].write = false;
+    assert_matches!(
+        VerifiedCompactProgram::new(read_only, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct {
+            reason: "host field access",
+            ..
+        }
+    );
     let replacement = encode(
         setter.opcode,
         Operands::Field {
@@ -313,9 +315,12 @@ fn host_field_lowering_preserves_current_location_and_external_schema() {
     let mut wrong_field = decoded.clone();
     wrong_field.functions[relay.index()].words[setter.start_pc..setter.next_pc]
         .copy_from_slice(replacement.as_words());
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(wrong_field, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("host field descriptor")
+        VerifyError::InvalidProduct {
+            reason: "host field descriptor",
+            ..
+        }
     );
 
     let mut forged = caller.clone().into_unverified();

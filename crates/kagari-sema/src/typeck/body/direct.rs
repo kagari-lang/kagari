@@ -1,6 +1,6 @@
 //! Try body checking without non-local inference, then commit or retry as a unit.
 
-use super::{BodyChecker, CheckingMode, solving::InferenceRoot};
+use super::{BodyChecker, BodyContract, CheckingMode, solving::InferenceRoot};
 use crate::typeck::{BodyTypeEnv, state::TypeCheckState};
 use kagari_types::ty::Ty;
 use smallvec::SmallVec;
@@ -63,8 +63,13 @@ impl BodyChecker<'_> {
             self.queries.inputs,
             &mut diagnostics,
             &mut work,
-            self.function_name,
-            self.expected_return.clone(),
+            BodyContract {
+                name: self.function_name,
+                result: self.expected_return.clone(),
+                context: self.context,
+                scope: self.scope.clone(),
+                span: self.body_span,
+            },
         );
         trial.record_reads(self.queries.recorder);
         trial.mode = CheckingMode::Direct;
@@ -76,8 +81,12 @@ impl BodyChecker<'_> {
         }
         self.stopped = trial.cancelled();
         let commit = !self.stopped && !trial.needs_inference;
+        let query_error = trial.query_error.get();
         drop(trial);
         if commit && self.type_table.commit_trial_body(owner, work.into_facts()) {
+            if let Some(error) = query_error {
+                self.query_error.set(Some(error));
+            }
             *env = working_env;
             self.diagnostics.extend(diagnostics);
             Some(ty)

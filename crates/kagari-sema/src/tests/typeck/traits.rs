@@ -1204,3 +1204,42 @@ fn main() {{}}
         }
     }
 }
+
+#[test]
+fn method_and_call_obligations_require_independent_evidence() {
+    let source = SourceFile::new(
+        "generic-requirements.kgr",
+        include_str!("../../../tests/fixtures/typeck/traits/generic-requirements.kgr"),
+    );
+    let analysis = analyze_with_standard(&source).unwrap();
+    let diagnostics = analysis.diagnostics();
+    assert_eq!(diagnostics.len(), 5, "{diagnostics:?}");
+    for (receiver, missing) in [("Exact", "Other"), ("Narrow", "Marker")] {
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| matches!(&diagnostic.kind,
+                    DiagnosticKind::GenericBoundNotSatisfied { type_name, trait_name }
+                        if type_name == receiver && trait_name == missing
+                )),
+            "{diagnostics:?}"
+        );
+    }
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|diagnostic| matches!(&diagnostic.kind,
+                DiagnosticKind::GenericBoundNotSatisfied { type_name, trait_name }
+                    if type_name == "!" && trait_name == "Marker"
+            ))
+            .count(),
+        2,
+        "{diagnostics:?}"
+    );
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        &diagnostic.kind,
+        DiagnosticKind::TraitMethodMismatch { trait_name, method_name, reason }
+            if trait_name == "Service" && method_name == "consume" && reason == "generic bound differs"
+    )), "{diagnostics:?}");
+    assert!(analysis.into_codegen().is_err());
+}

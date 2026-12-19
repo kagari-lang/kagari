@@ -249,7 +249,7 @@ ProjectionAnswer = Known(Ty) | Deferred
   framework is implied by this review.
 - **Preserve the checked handoff.** The compiler consumes checked calls and specializes them
   under retained assumptions; it does not repeat name lookup or body inference. The independent
-  [source-free proof path](../crates/kagari-exec/src/exec_types/proofs/normalize.rs) continues
+  [source-free binding path](../crates/kagari-exec/src/exec_types/bindings/normalize.rs) continues
   to validate contracts without HIR. Compare behavior at that boundary rather than introduce
   an executable-to-frontend dependency. No performance claim or new cache is proposed.
 

@@ -132,17 +132,6 @@ pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), Mir
     if !native_signatures_match(&module.abi.public_items, &module.abi.native_declarations) {
         return Err(context.error(Error::InvalidPublicAbi));
     }
-    abi_verify::validate_trait_references(
-        &module.abi.trait_references,
-        &module.identity,
-        context.cancel,
-    )
-    .map_err(|error| {
-        context.error(match error {
-            LayoutValidationError::Cancelled => Error::Cancelled,
-            _ => Error::InvalidPublicAbi,
-        })
-    })?;
     abi_verify::validate_trait_contracts(
         &module.abi.trait_contracts,
         &module.abi.public_items,

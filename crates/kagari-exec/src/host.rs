@@ -75,8 +75,9 @@ pub fn type_references<'ty>(
     while let Some(ty) = pending.pop() {
         cancel.check()?;
         match ty.kind() {
-            TyKind::Host(id) => {
-                result.insert(id.clone());
+            TyKind::Host(host) => {
+                result.insert(host.declaration.clone());
+                pending.extend(&host.arguments);
             }
             TyKind::Tuple(types) => pending.extend(types),
             TyKind::Function { params, result } => {

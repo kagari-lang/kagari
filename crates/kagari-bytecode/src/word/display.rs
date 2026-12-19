@@ -5,7 +5,6 @@ use kagari_exec::abi::representation::SlotBank;
 use super::{
     AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot, formatting::BuiltinFormat,
 };
-use kagari_types::scalar::BuiltinType;
 
 impl fmt::Display for DecodedInstruction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -18,16 +17,15 @@ impl fmt::Display for DecodedInstruction {
                 let Some(format) = BuiltinFormat::decode(c) else {
                     return write!(f, " dst=ref[{a}], src={b}, invalid_format={c}");
                 };
-                let bank = if format.ty == BuiltinType::String {
-                    "ref"
-                } else {
-                    "scalar"
+                let BuiltinFormat::Builtin { ty, .. } = format else {
+                    return write!(f, " dst=ref[{a}], src=ref[{b}], Debug(aggregate)");
                 };
+                let bank = if format.scalar() { "scalar" } else { "ref" };
                 write!(
                     f,
                     " dst=ref[{a}], src={bank}[{b}], {:?}({:?})",
                     format.protocol(),
-                    format.ty,
+                    ty,
                 )
             }
             Operands::Abc { a, b, c }

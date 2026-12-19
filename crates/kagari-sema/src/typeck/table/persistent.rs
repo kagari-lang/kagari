@@ -11,7 +11,6 @@ use crate::{
     semantic::body_slots::BodyNode,
     typeck::scalar::ScalarValue,
 };
-use bincode::{DefaultOptions, Options};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     decode_limits::bounded_vec,
@@ -36,17 +35,21 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty, TyKind},
 };
+use postcard::{experimental::serialized_size, take_from_bytes, to_slice};
 use serde::{Deserialize, Deserializer, Serialize};
 
 const MAX_BYTES: usize = 256 * 1024;
 const MAX_ROWS: usize = 2048;
 const MAX_ARGUMENTS: usize = 64;
 
-fn codec() -> impl Options {
-    DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_limit(MAX_BYTES as u64)
-        .reject_trailing_bytes()
+/// Size before allocating. The entire reads + facts record shares one cap.
+pub(crate) fn encode_part(value: &impl Serialize, used: usize) -> Option<Vec<u8>> {
+    let n = serialized_size(value).ok()?;
+    if used.checked_add(n)? > MAX_BYTES {
+        return None;
+    }
+    let mut bytes = vec![0; n];
+    (to_slice(value, &mut bytes).ok()?.len() == n).then_some(bytes)
 }
 
 pub(crate) fn encode(
@@ -64,7 +67,7 @@ pub(crate) fn encode(
         if body.bind(&record)? != *facts {
             return None;
         }
-        codec().serialize(&record).ok()
+        encode_part(&record, 0)
     })();
     cancel.check()?;
     Ok(bytes)
@@ -84,10 +87,13 @@ pub(crate) fn decode(
             return None;
         }
         let body = Body::new(lowered, owner, cancel)?;
-        let record = codec().deserialize(bytes).ok()?;
+        let (record, tail) = take_from_bytes(bytes).ok()?;
+        if !tail.is_empty() {
+            return None;
+        }
         let facts = body.bind(&record)?;
         body.check_bindings(&facts, names, declarations)?;
-        let canonical = codec().serialize(&body.capture(&facts)?).ok()?;
+        let canonical = encode_part(&body.capture(&facts)?, 0)?;
         (canonical == bytes).then_some(facts)
     })();
     cancel.check()?;
@@ -344,7 +350,7 @@ impl<'a> Body<'a> {
     }
 
     fn bind(&self, record: &Record) -> Option<BodyCheckResult> {
-        let size = codec().serialized_size(&record.definitions).ok()? as usize;
+        let size = serialized_size(&record.definitions).ok()?;
         if !record
             .definitions
             .within_expanded_name_limit(size, 4 * MAX_BYTES, self.cancel)

@@ -24,15 +24,14 @@ use crate::bytecode::compact_emit::{
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_bytecode::{
-    program::ConstantOperand,
-    program::{CompactFunction, FuncDebugInfo, TypedConstant},
+    program::{CompactFunction, ConstantOperand, FuncDebugInfo, TypedConstant, contract::Call},
     word::{AggregateMember, MAX_BANK, Opcode, Operands, numeric::NumericOp},
 };
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     builtin_bridges::RuntimePrimitive,
     call_contracts::interface::InterfaceCallContract,
-    exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, bridges::ProtocolHelper},
+    exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry},
     operations::BinaryOp,
 };
 use kagari_mir::{
@@ -45,7 +44,6 @@ use kagari_mir::{
     program::ProgramFunctionRef,
 };
 use kagari_types::{
-    language::Protocol,
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
@@ -83,16 +81,15 @@ pub(super) fn lower<'p>(
     }
     signature.params.drain(..count);
     if signature.result.is_never()
-        && !matches!(
+        && matches!(
             function.instance.generated.as_deref(),
-            None | Some(GeneratedEntry::AsyncResume { .. } | GeneratedEntry::RelocatedLocal { .. })
-                | Some(GeneratedEntry::Closure {
-                    kind: ClosureKind::Sync | ClosureKind::AsyncBlock,
-                    ..
-                })
+            Some(GeneratedEntry::Closure {
+                kind: ClosureKind::AsyncFactory,
+                ..
+            })
         )
     {
-        return Err(unsupported("never-returning generated body"));
+        return Err(unsupported("async factory must return a Future"));
     }
     let mut fusions = Fusions::default();
     let ranges = match optimization {
@@ -221,21 +218,30 @@ pub(super) fn lower<'p>(
     );
     let Assembled {
         words,
-        origins,
+        mut origins,
         switches,
         pcs,
     } = assembled;
+    // Capture declarations describe the frame prefix, not executable PCs.
+    origins.drain(..count);
     Ok(CompactFunction {
-        identity: function.instance.clone(),
+        identity: links.symbol(&function.instance, cancel)?,
         signature,
         refs: slots.refs,
         scalars: slots.scalars,
         max_out_refs: max_out.refs as u16,
         max_out_scalars: max_out.scalars as u16,
-        is_async: function.effects.may_suspend,
+        role: links.role(&function.instance),
+        access: links.body_access(&function.instance),
         words,
         switches,
-        interface_calls,
+        interface_calls: interface_calls
+            .into_iter()
+            .map(|call| Call {
+                interface: call.interface,
+                method_slot: call.method_slot,
+            })
+            .collect(),
         debug: FuncDebugInfo {
             origins,
             locals: watches.finish(&pcs, cancel)?,
@@ -612,11 +618,7 @@ impl Lowering<'_, '_> {
             span,
         )?;
         let opcode = match callee.instance.generated.as_deref() {
-            Some(GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
-                protocol: Protocol::Hash | Protocol::PartialEq | Protocol::Debug,
-                interface: None,
-                ..
-            })) => Opcode::CallHelper,
+            Some(GeneratedEntry::ProtocolHelper(_)) => Opcode::CallHelper,
             _ => Opcode::CallDirect,
         };
         let target = self

@@ -90,7 +90,7 @@ impl BodyChecker<'_> {
                 } else {
                     if !then_completes {
                         then_ty = else_ty;
-                    } else if else_completes && then_ty.conflicts_with(&else_ty) {
+                    } else if else_completes && self.conflicts(&then_ty, &else_ty) {
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::IfBranchTypeMismatch {
                                 expected: self.declarations.display_type(&then_ty),
@@ -195,7 +195,7 @@ impl BodyChecker<'_> {
 
         let mut established = None;
         for (expr, found, mut arm_env) in completing {
-            if found.conflicts_with(&result) {
+            if self.conflicts(&found, &result) {
                 let mut diagnostic = Diagnostic::error(DiagnosticKind::MatchArmTypeMismatch {
                     expected: self.declarations.display_type(&result),
                     found: self.declarations.display_type(&found),

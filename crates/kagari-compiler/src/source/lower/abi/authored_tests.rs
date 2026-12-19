@@ -9,7 +9,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_bytecode::verify::{VerifiedCompactProgram, VerifyError};
+use kagari_bytecode::evidence::Target;
 use kagari_exec::declarations::{
     FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
     callable::CallableImplementation,
@@ -228,37 +228,44 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
     let decoded = source_free_compact(&mir, &cancel);
     let program = decoded.program();
     let caller = &program.modules[program.root.index()];
-    assert_eq!(caller.host_fields, [field]);
+    let [request] = caller.host_fields.as_slice() else {
+        panic!("one Host field")
+    };
+    assert_eq!(request.owner, Ty::host(field.owner().clone()));
+    assert_eq!(Some(request.binding.as_str()), field.field().name());
     let get_import = |binding: &DefinitionId| {
         caller
             .native_imports
             .iter()
-            .find(|import| &import.binding == binding)
+            .find(|import| &import.instance.declaration == binding)
             .unwrap()
     };
     assert!(
         caller
             .native_imports
             .iter()
-            .all(|import| import.binding != default)
+            .all(|import| import.instance.declaration != default)
     );
-    for direct in [overridden, inherent, read_hp] {
+    for direct in [overridden.clone(), inherent, read_hp] {
         assert_eq!(get_import(&direct).instance.declaration, direct);
     }
     let adapted = get_import(&produce);
-    assert_eq!(
-        adapted
-            .callables
-            .iter()
-            .map(|call| call.requirement.member.clone())
-            .collect::<Vec<_>>(),
-        [default.clone(), baseline, default]
+    let [first, second, third] = adapted.callbacks.as_slice() else {
+        panic!("three selected callbacks")
+    };
+    assert!(
+        matches!(program.target(*first),Some(Target::Native(key)) if key.instance.declaration==overridden)
     );
-    let result = adapted.result_adapter.as_ref().unwrap();
+    assert!(
+        matches!(program.target(*second),Some(Target::Script(key)) if key.declaration.name()==baseline.name())
+    );
+    assert_eq!(
+        third, first,
+        "repeated selections keep their order and target"
+    );
+    let (_, result) = program.dispatch(adapted.result_adapter.unwrap()).unwrap();
     assert!(adapted.instance.arguments.is_empty());
     assert_eq!(result.receiver, override_type);
-    assert_eq!(result.receiver, adapted.callables[0].requirement.receiver);
-
     let snapshot = get_import(&snapshot_method);
     assert_eq!(snapshot.receiver_access, None);
     assert_eq!(snapshot.signature.result, override_type);
@@ -269,18 +276,14 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
             Ty::array(Box::new(Ty::builtin(BuiltinType::I32))),
         ]
     );
-    let mut forged = decoded.into_parts().program;
-    let declaration = forged
-        .modules
-        .iter_mut()
-        .flat_map(|module| &mut module.contract.native_declarations)
+    let policy = provider
+        .native_declarations
+        .iter()
         .find(|native| native.declaration == snapshot_method)
+        .unwrap()
+        .function
+        .host_policy
+        .as_ref()
         .unwrap();
-    let policy = declaration.function.host_policy.as_mut().unwrap();
     assert_eq!(policy.passing[0], HostPassingStyle::SharedBorrow);
-    policy.passing[0] = HostPassingStyle::UniqueBorrow;
-    assert!(matches!(
-        VerifiedCompactProgram::new(forged, &cancel),
-        Err(VerifyError::InvalidProduct("native inherent declaration"))
-    ));
 }

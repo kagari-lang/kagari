@@ -17,11 +17,10 @@ use self::{
     metadata::{Links, ModuleTables, Origins},
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_bytecode::{
-    evidence::project_evidence, program::CompactProgram, verify::VerifyError, word::EncodeError,
-};
+use kagari_bytecode::{program::CompactProgram, word::EncodeError};
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 use kagari_mir::{function::MirFunction, passes::OptLevel, program::VerifiedMirProgram};
+use kagari_types::ty::Ty;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -38,8 +37,6 @@ pub enum EmitError {
     UnsupportedMetadata(&'static str),
     #[error(transparent)]
     Limit(#[from] EncodeError),
-    #[error(transparent)]
-    Evidence(VerifyError),
 }
 
 #[derive(Debug, Error)]
@@ -80,6 +77,17 @@ pub fn emit_with_level(
     level: OptLevel,
     cancel: &CancellationToken,
 ) -> Result<CompactProgram, EmitError> {
+    emit_with_roots(mir, level, &[], cancel)
+}
+
+/// Retain closed types required by a live installation even if they have
+/// no current operand. Resolve all layouts from the new compilation.
+pub fn emit_with_roots(
+    mir: &VerifiedMirProgram,
+    level: OptLevel,
+    roots: &[Ty],
+    cancel: &CancellationToken,
+) -> Result<CompactProgram, EmitError> {
     check_cancel(cancel)?;
     let links = Links::new(mir, cancel)?;
     let origins = Origins::new(mir.update_evidence().source_manifest.as_ref(), cancel)?;
@@ -89,6 +97,10 @@ pub fn emit_with_level(
         check_cancel(cancel)?;
         let mut tables = ModuleTables::new(module, cancel)?;
         for function in &module.functions {
+            check_cancel(cancel)?;
+            if links.function_ref(index, function.id).index() < functions.len() {
+                continue;
+            }
             let optimization = match level {
                 OptLevel::None => Optimization::None,
                 OptLevel::Debug | OptLevel::Release => Optimization::Reuse {
@@ -112,14 +124,12 @@ pub fn emit_with_level(
         root: links.module_ref(mir.root()),
         modules,
         functions,
-        exports: mir.exports().clone(),
-        source_manifest: mir.update_evidence().source_manifest.clone(),
-        update_evidence: mir.update_evidence().clone(),
+        entry: None,
+        source_manifest: links.diagnostics()?,
+        reflection: None,
+        reload: None,
     };
-    project_evidence(&mut program, cancel).map_err(|error| match error {
-        VerifyError::Cancelled => EmitError::Cancelled,
-        error => EmitError::Evidence(error),
-    })?;
+    links.close(&mut program, roots, cancel)?;
     Ok(program)
 }
 

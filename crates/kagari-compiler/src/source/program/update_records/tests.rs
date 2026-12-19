@@ -12,18 +12,11 @@ use crate::{
     },
 };
 use kagari_base::span::Span;
-use kagari_bytecode::verify::VerifiedCompactProgram;
+use kagari_bytecode::{verify::VerifiedCompactProgram, word::Operands};
 use kagari_exec::{
-    exec_types::{
-        ClosureKind, GeneratedEntry,
-        named::{NamedDeclaration, correspondence::DeclarationCorrespondence},
-    },
-    updates::{
-        BodyClassification, CallRequirement, UpdateEvidence,
-        correspondence::import_verified_evidence,
-        initializers::compare_initializers,
-        limits::{Budget, UpdateError},
-    },
+    exec_types::{ClosureKind, GeneratedEntry},
+    ids::FunctionRef,
+    updates::{BodyClassification, CallRequirement, UpdateEvidence, limits::UpdateError},
 };
 use kagari_mir::{
     function::MirModule,
@@ -31,8 +24,10 @@ use kagari_mir::{
     program::{ProgramErrorKind, VerifiedMirProgram, verify_program as verify_mir_program},
     verify::verify_mir,
 };
+use kagari_runtime::compact::LinkError;
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_stdlib::portable;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -175,52 +170,7 @@ fn lexical_program(text: &str) -> VerifiedMirProgram {
 
 fn initializer_program(text: &str) -> VerifiedCompactProgram {
     let mir = lexical_program(text);
-    // The loaded artifact carries both the preserved MIR recipes and the
-    // independently checked bytecode recipes used for update comparison.
     source_free_compact(&mir, &Default::default())
-}
-
-fn compare_compact_initializers(
-    previous: &VerifiedCompactProgram,
-    candidate: &VerifiedCompactProgram,
-) -> Result<(), UpdateError> {
-    compare_static_programs([previous, candidate].map(|program| {
-        let program = program.program();
-        let inventory = program
-            .modules
-            .iter()
-            .flat_map(|module| module.contract.named_declarations.iter().cloned())
-            .collect();
-        (&program.update_evidence, inventory)
-    }))
-}
-
-fn compare_mir_initializers(
-    previous: &VerifiedMirProgram,
-    candidate: &VerifiedMirProgram,
-) -> Result<(), UpdateError> {
-    compare_static_programs([previous, candidate].map(|program| {
-        let inventory = program
-            .modules()
-            .iter()
-            .flat_map(|module| module.abi.named_declarations.iter().cloned())
-            .collect();
-        (program.update_evidence(), inventory)
-    }))
-}
-
-fn compare_static_programs(
-    [previous, candidate]: [(&UpdateEvidence, Vec<NamedDeclaration>); 2],
-) -> Result<(), UpdateError> {
-    let cancel = CancellationToken::default();
-    let mut budget = Budget::new(Default::default(), &cancel).unwrap();
-    let mut correspondence = DeclarationCorrespondence::new();
-    let mut import = |(evidence, inventory): (_, Vec<_>)| {
-        import_verified_evidence(&mut correspondence, evidence, &inventory, &mut budget).unwrap()
-    };
-    let old = import(previous);
-    let new = import(candidate);
-    compare_initializers(&old, &new, &mut budget)
 }
 
 #[test]
@@ -236,7 +186,13 @@ static val SIBLINGS: fn() -> i32 = {
 };
 static val ASYNC: fn() -> Future<i32> = async || { (async { helper() }).await };
 "#;
-    let previous = initializer_program(source);
+    let cancel = CancellationToken::default();
+    let previous = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine()
+        .link(initializer_program(source), &cancel)
+        .unwrap()
+        .into_shared();
     for candidate in [
         source.replace("{ 1 }", "{ 1 + 1 }"),
         format!("\n/* preceding trivia */\n{source}"),
@@ -249,12 +205,16 @@ static val ASYNC: fn() -> Future<i32> = async || { (async { helper() }).await };
         ),
     ] {
         let candidate = initializer_program(&candidate);
-        assert_eq!(compare_compact_initializers(&previous, &candidate), Ok(()));
+        previous
+            .prepare_update_with::<LinkError>(&cancel, |_| Ok(candidate))
+            .unwrap();
     }
     let changed = initializer_program(&source.replace("(|| helper())", "(|| helper() + 0)"));
     assert!(matches!(
-        compare_compact_initializers(&previous, &changed),
-        Err(UpdateError::InitializerChange { .. })
+        previous.prepare_update_with::<LinkError>(&cancel, |_| Ok(changed)),
+        Err(LinkError::InitializerEvidence(
+            UpdateError::InitializerChange { .. }
+        ))
     ));
 }
 
@@ -274,7 +234,13 @@ static val SIBLINGS: fn(i32) -> i32 = {
     |value: i32| first(value) + second(value)
 };
 "#;
-    let previous = lexical_program(source);
+    let cancel = CancellationToken::default();
+    let previous = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine()
+        .link(initializer_program(source), &cancel)
+        .unwrap()
+        .into_shared();
     for candidate in [
         format!("/* preceding trivia */{source}"),
         source.replace("self.value + args[0]", "self.value + args[0] + 1"),
@@ -282,13 +248,17 @@ static val SIBLINGS: fn(i32) -> i32 = {
             .replace("(Number", "( /* π adapter trivia */ Number")
             .replace("value: 3", "value: /* local trivia */ 3"),
     ] {
-        let candidate = lexical_program(&candidate);
-        assert_eq!(compare_mir_initializers(&previous, &candidate), Ok(()));
+        let candidate = initializer_program(&candidate);
+        previous
+            .prepare_update_with::<LinkError>(&cancel, |_| Ok(candidate))
+            .unwrap();
     }
-    let changed = lexical_program(&source.replace("value: 3", "value: 4"));
+    let changed = initializer_program(&source.replace("value: 3", "value: 4"));
     assert!(matches!(
-        compare_mir_initializers(&previous, &changed),
-        Err(UpdateError::InitializerChange { .. })
+        previous.prepare_update_with::<LinkError>(&cancel, |_| Ok(changed)),
+        Err(LinkError::InitializerEvidence(
+            UpdateError::InitializerChange { .. }
+        ))
     ));
 }
 
@@ -608,7 +578,28 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
     let mir = lower_program_with_demands(&input, &options, None).unwrap();
 
     let loaded = source_free_compact(&mir, cancel);
-    for evidence in [mir.update_evidence(), &loaded.program().update_evidence] {
+    let mut current = loaded
+        .program()
+        .functions
+        .iter()
+        .position(|f| &f.identity == chain[0])
+        .map(FunctionRef::new)
+        .unwrap();
+    for _ in &chain[1..] {
+        current = loaded
+            .instructions(current)
+            .unwrap()
+            .iter()
+            .find_map(|word| match word.operands {
+                Operands::MakeClosure { target, .. } | Operands::MakeFuture { target, .. } => {
+                    Some(FunctionRef::new(target as usize))
+                }
+                _ => None,
+            })
+            .expect("nested body creation");
+    }
+    {
+        let evidence = mir.update_evidence();
         for pair in chain.windows(2) {
             let creator = evidence
                 .bodies

@@ -1,6 +1,24 @@
+use core::fmt::Debug;
+
+use pkg::provider::Combine;
+
 use pkg::provider::Forward;
 
 use pkg::provider::Reverse;
+
+struct Pair<T> {
+    val first: T
+}
+
+impl<T> Combine<T, T> for Pair<T> {
+    fn combine(self, other: T) -> T where T: Debug + PartialOrd {
+        if self.first < other {
+            other
+        } else {
+            self.first
+        }
+    }
+}
 
 fn open<S, D: Forward<S>>(source: S) -> D {
     val result: D = source.reverse(false, 17);
@@ -12,7 +30,7 @@ fn main() -> i32 {
     val concrete: i32 = source.reverse(false, 19);
     val generic: i32 = open(8u64);
     if concrete == 22 {
-        concrete + generic
+        Pair { first: concrete }.combine(generic) + generic
     } else {
         0
     }

@@ -75,11 +75,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 let field = self.resolve_field(&base_ty, name)?;
                 let id = field.id;
-                let ty = self.normalize_in_scope(
-                    &field.ty,
-                    env,
-                    self.lowered.module.place_span(place_id),
-                );
+                let ty = self.semantic_type(&field.ty);
                 let writable = field.writeability.is_var();
                 self.type_table.insert_place_field(place_id, id);
                 self.type_table.insert_place(place_id, ty.clone());
@@ -89,7 +85,7 @@ impl<'a> BodyChecker<'a> {
                 let base_ty = self
                     .resolve_readable_place_type(*base, env)
                     .unwrap_or(Ty::error());
-                let context = self.index_key_context(&base_ty, env);
+                let context = self.index_key_context(&base_ty);
                 let index_ty = self.infer_expr_type_expected(*index, env, context.as_ref());
                 if base_ty.is_never() {
                     self.type_table.insert_place(place_id, base_ty.clone());
@@ -98,11 +94,10 @@ impl<'a> BodyChecker<'a> {
                 if !matches!((base_ty).kind(), TyKind::Array(_) | TyKind::Tuple(_)) {
                     let mut requested = self.aggregates.language_trait(Protocol::Index)?;
                     requested.arguments.push(index_ty.clone());
-                    let (read, item) = self.select_operator(&base_ty, requested, env)?;
+                    let (read, item) = self.select_operator(&base_ty, requested)?;
                     self.type_table.insert_place_index(place_id, read);
                     self.type_table.insert_place(place_id, item.clone());
-                    let (write, method) =
-                        self.select_index_write(&base_ty, &index_ty, &item, env)?;
+                    let (write, method) = self.select_index_write(&base_ty, &index_ty, &item)?;
                     self.type_table
                         .insert_place_index_write(place_id, write, method);
                     return Some(item);
@@ -137,7 +132,6 @@ impl<'a> BodyChecker<'a> {
         receiver: &Ty,
         index: &Ty,
         item: &Ty,
-        env: &BodyTypeEnv,
     ) -> Option<(NominalTy, DefinitionId)> {
         static MODULE: LazyLock<ModuleIdentity> = LazyLock::new(|| {
             ModuleIdentity::new("kagari-std", ["collections"]).expect("fixed collections module")
@@ -148,12 +142,9 @@ impl<'a> BodyChecker<'a> {
         let member = self
             .declarations
             .member(owner, DefinitionKind::Method, "set", 0)?;
-        let mut candidates = self
-            .trait_bounds_for(receiver, env)
-            .into_iter()
-            .filter(|bound| {
-                &bound.declaration == owner && bound.arguments.as_slice() == [item.clone()]
-            });
+        let mut candidates = self.trait_bounds_for(receiver).into_iter().filter(|bound| {
+            &bound.declaration == owner && bound.arguments.as_slice() == [item.clone()]
+        });
         let interface = candidates.next()?;
         if candidates.next().is_some() {
             return None;
@@ -173,7 +164,7 @@ impl<'a> BodyChecker<'a> {
             .collect();
         substitution.insert_receiver(owner.clone(), receiver.clone());
         let apply = |ty: &Ty| {
-            self.normalize_header(
+            self.semantic_type(
                 &ty.substitute(&substitution)
                     .with_associated_types(&interface, receiver),
             )
@@ -207,7 +198,7 @@ impl<'a> BodyChecker<'a> {
                         ResolvedName::Definition(id) => self
                             .queries()
                             .imported_static(&id)
-                            .map(|item| self.normalize_header(&item.ty)),
+                            .map(|item| self.semantic_type(&item.ty)),
                         ResolvedName::Function(_)
                         | ResolvedName::Namespace(_)
                         | ResolvedName::Module(_)
@@ -226,17 +217,13 @@ impl<'a> BodyChecker<'a> {
                 }
                 let field = self.resolve_field(&base_ty, name)?;
                 self.type_table.insert_place_field(place_id, field.id);
-                Some(self.normalize_in_scope(
-                    &field.ty,
-                    env,
-                    self.lowered.module.place_span(place_id),
-                ))
+                Some(self.semantic_type(&field.ty))
             }
             PlaceKind::Index { base, index } => {
                 let base_ty = self
                     .resolve_readable_place_type(*base, env)
                     .unwrap_or(Ty::error());
-                let context = self.index_key_context(&base_ty, env);
+                let context = self.index_key_context(&base_ty);
                 let index_ty = self.infer_expr_type_expected(*index, env, context.as_ref());
                 if !matches!((base_ty).kind(), TyKind::Array(_) | TyKind::Tuple(_))
                     && let Some(requested) =
@@ -246,13 +233,12 @@ impl<'a> BodyChecker<'a> {
                                 requested.arguments.push(index_ty.clone());
                                 requested
                             })
-                    && let Some((interface, result)) =
-                        self.select_operator(&base_ty, requested, env)
+                    && let Some((interface, result)) = self.select_operator(&base_ty, requested)
                 {
                     self.type_table.insert_place_index(place_id, interface);
                     Some(result)
                 } else {
-                    self.checked_index_type(*index, &base_ty, &index_ty, *index, env)
+                    self.checked_index_type(*index, &base_ty, &index_ty, *index)
                 }
             }
         };
@@ -353,16 +339,10 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    pub(super) fn checked_member_type(
-        &mut self,
-        receiver: &Ty,
-        name: &str,
-        site: ExprId,
-        env: &BodyTypeEnv,
-    ) -> Ty {
+    pub(super) fn checked_member_type(&mut self, receiver: &Ty, name: &str, site: ExprId) -> Ty {
         if let Some(field) = self.resolve_field(receiver, name) {
             self.type_table.insert_expr_field(site, field.id);
-            return self.normalize_applied_type(&field.ty, env, site);
+            return self.semantic_type(&field.ty);
         }
         if !matches!((receiver).kind(), TyKind::Unknown | TyKind::Error) {
             let site = self.lowered.module.expr_span(site);
@@ -408,17 +388,13 @@ impl<'a> BodyChecker<'a> {
                     &owner.fields,
                 )
             }
-            TyKind::NativeObject(id) => {
+            TyKind::Host(id) | TyKind::NativeObject(id) => {
                 let owner = self.queries().native_type(&id.declaration)?;
                 (
                     id.arguments.as_slice(),
                     &owner.generic_params,
                     &owner.fields,
                 )
-            }
-            TyKind::Host(id) => {
-                let owner = self.queries().native_type(id)?;
-                (&[][..], &owner.generic_params, &owner.fields)
             }
             _ => return None,
         };
@@ -500,7 +476,6 @@ impl<'a> BodyChecker<'a> {
         receiver: &Ty,
         index_ty: &Ty,
         site: ExprId,
-        env: &BodyTypeEnv,
     ) -> Option<Ty> {
         let result = self.resolve_index_type(index, receiver);
         if result.is_none()
@@ -522,10 +497,10 @@ impl<'a> BodyChecker<'a> {
             _ => {
                 let index = self.aggregates.protocol(Protocol::Index)?;
                 let mut outputs = self
-                    .trait_bounds_for(receiver, env)
+                    .trait_bounds_for(receiver)
                     .into_iter()
                     .filter(|interface| &interface.declaration == index)
-                    .filter_map(|interface| self.select_operator(receiver, interface, env))
+                    .filter_map(|interface| self.select_operator(receiver, interface))
                     .map(|(_, output)| output);
                 let output = outputs.next()?;
                 outputs.next().is_none().then_some(output)

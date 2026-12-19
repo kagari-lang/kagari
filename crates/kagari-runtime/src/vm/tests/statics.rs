@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity,
-    updates::limits::UpdateError,
+    ids::FunctionRef, updates::limits::UpdateError,
 };
 
 use crate::{
@@ -12,8 +12,8 @@ use crate::{
 
 use super::{
     CallFrame, CancellationToken, CompactProgram, Execution, ExecutionError, Fault, GcHeap, Opcode,
-    RuntimeLimits, Scratch, SharedProgram, StagedProgram, Value, Vm, assert_idle, compile_as,
-    compile_draft,
+    RuntimeLimits, Scratch, SharedProgram, StagedProgram, Value, VerifiedCompactProgram, Vm,
+    assert_idle, compile_as, compile_draft,
 };
 
 const RELOAD: &str = include_str!("../../../tests/fixtures/compact-kernel-static-reload.kgr");
@@ -73,6 +73,14 @@ fn skipped_initializer_uses_b_recipe_and_c_calls_releasing_b_on_ready_or_failed(
     let cancel = CancellationToken::default();
     let (initial, _) = RELOAD.split_once("// Introduced in B.").unwrap();
     let a = StagedProgram::link(compile_as(RELOAD_URI, initial), &cancel).unwrap();
+    let mut uncommitted = compile_draft(RELOAD_URI, RELOAD, &cancel);
+    uncommitted.reload = None;
+    let fresh = VerifiedCompactProgram::new(uncommitted.clone(), &cancel).unwrap();
+    StagedProgram::link(fresh, &cancel).unwrap();
+    assert!(matches!(
+        a.prepare_successor(&cancel, |_| Ok(uncommitted)),
+        Err(LinkError::MissingReloadContract)
+    ));
     for (replacement, succeeds) in [("30", true), ("2147483647", false)] {
         let shared = Arc::new(SharedProgram::new(a.clone()));
         let mut identities = None;
@@ -182,6 +190,43 @@ fn reload_rejects_direct_initializer_or_storage_contract_changes() {
         Err(LinkError::InitializerEvidence(UpdateError::InitializerChange { declaration }))
         if declaration.name() == Some("COUNT"))
     );
+    let mut scoped = compile_draft(RELOAD_URI, RELOAD, &cancel);
+    let cell = &mut scoped.modules[scoped.root.index()].statics[0];
+    let reader = scoped
+        .functions
+        .iter()
+        .position(|body| body.identity.declaration.name() == Some("read_count"))
+        .unwrap();
+    cell.permitted = Some(vec![cell.initializer, FunctionRef::new(reader)]);
+    let local = StagedProgram::link(
+        VerifiedCompactProgram::new(scoped.clone(), &cancel).unwrap(),
+        &cancel,
+    )
+    .unwrap();
+    assert!(
+        matches!(b.prepare_successor(&cancel, |_| Ok(scoped.clone())),
+        Err(LinkError::IncompatibleStatic(declaration)) if declaration.name() == Some("COUNT"))
+    );
+    let allowed = scoped.modules[scoped.root.index()].statics[0]
+        .permitted
+        .as_mut()
+        .unwrap();
+    allowed.reverse();
+    local
+        .prepare_successor(&cancel, |_| Ok(scoped.clone()))
+        .unwrap();
+    let other = scoped
+        .functions
+        .iter()
+        .position(|body| body.identity.declaration.name() == Some("seed"))
+        .unwrap();
+    scoped.modules[scoped.root.index()].statics[0]
+        .permitted
+        .as_mut()
+        .unwrap()
+        .push(FunctionRef::new(other));
+    assert!(matches!(local.prepare_successor(&cancel, |_| Ok(scoped)),
+        Err(LinkError::IncompatibleStatic(declaration)) if declaration.name() == Some("COUNT")));
     let changed_contract = RELOAD.replace("static val COUNT", "static var COUNT");
     assert!(
         matches!(b.prepare_successor(&cancel, |_| Ok(compile_draft(RELOAD_URI, &changed_contract, &cancel))),

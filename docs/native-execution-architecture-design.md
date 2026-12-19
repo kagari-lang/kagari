@@ -6601,7 +6601,12 @@ concurrent builds or tracing. Keep historical Windows results separate.
    found two managed objects per successful map pull on JIT and zero
    on VM. The measured chains fit the unchanged compiler limits. Keep
    the dynamic opening, proof walk and code growth costs visible.
-10. **P2c — [VL3 temporary elimination](value-layout-design.md#delivery-sequence).**
+   [P2b-R](#na05-c-p2b-r-type-proofs-and-language-coverage) closes the
+   dependent type and executable coverage gaps exposed by Route B.
+10. **[P2b-V — Compact verification](#na05-c-p2b-v-compact-verification).**
+    Remove source proof search from executable consumers. Accept safe
+    transformed programs and check update compatibility separately.
+11. **P2c — [VL3 temporary elimination](value-layout-design.md#delivery-sequence).**
    Eliminate private cursors, adapters and temporary aggregates after
    Route B. Keep an escaping and a genuinely dynamic control. Preserve
    existing VL4 array, Buffer and enum storage. [Compact scalar fields in
@@ -6665,14 +6670,14 @@ concurrent builds or tracing. Keep historical Windows results separate.
    and warm-page reuse in P2. After Route B, separate residual dynamic
    dispatch from direct result transport above and apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
-11. **P2d — strings, remaining allocations and GC.** Run the [string
+12. **P2d — strings, remaining allocations and GC.** Run the [string
     controls](#na05-e-string-costs) before changing string representation.
     Recount necessary allocations, slow reservations, collections, page
     reuse and retained bytes after elimination. Include the 512→520 B
     transition to individual blocks. Apply the [shared allocation review](#deferred-review-of-shared-small-allocations)
     before changing constructors. Keep W3 settings until matched evidence
     justifies a change. W6 remains an NA07 generational GC study.
-12. **Independent [resource limits and large programs](#na05-resource-limits-and-large-programs).**
+13. **Independent [resource limits and large programs](#na05-resource-limits-and-large-programs).**
     Bound optional compiler work from P0-1 and verify isolation at NA07.
     Schedule full `ProgramLimits` migration, `kg inspect --stats` and
     million-word admission and million-line scale probes after NA07.
@@ -10732,6 +10737,684 @@ alias, reload, negative, stack, GC transition and guarded call paths.
 Fixture formatting, structure, Rust formatting, workspace Clippy and
 diff checks passed locally. CI, other platforms and integrated
 scorecards remain open.
+
+##### NA05-C P2b-R Type proofs and language coverage
+
+**R0–R6 locally accepted on 2026-12-18.** This work preserves the
+[trait contract](spec/traits.md#ordinary-associated-types), [body inference](spec/syntax.md#types),
+Compact authority and reload semantics. It adds no new protocol roles,
+general type equations, higher ranks, backend recognizers or VL3 work.
+
+For `C: Iterable<Iter = ArrayCursor<i32>>`, the declaration implies
+`C::Item = i32`. Both a second bound `D: Iterable<Item = C::Item>` and an
+explicit map callback parameter must see that equality. At `a71e084f4`
+the two uses failed with E0304 and E0204 respectively. Writing the item
+explicitly worked. Source acceptance alone also hid later failures. Of
+eight associated family examples and nine callable examples that passed
+source checks, only four reached execution.
+
+**R0 coverage.** The [contract inventory](../crates/kagari/tests/fixtures/language/contracts.txt)
+covers 233 SDK inputs and 50 syntax examples. The old list selected 91 of
+244 ordinary scalar cases. Of the other 153, a cold survey reached 112
+expected results, 17 source failures, three MIR failures, twelve emission
+failures and nine independent admission failures. Separate owners supply
+the non-scalar setup, diagnostics, lifecycle and grammar assertions.
+
+**Design evidence.** The [Rust 1.90 solver](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_next_trait_solver/src/solve/alias_relate.rs)
+relates aliases by reducing their outer types in the goal's environment.
+The [compiler guide](https://rustc-dev-guide.rust-lang.org/typing-parameter-envs.html)
+documents the circular dependency in normalizing assumptions using only
+their original form. The [Swift 6.2 requirement machine](https://github.com/swiftlang/swift/blob/swift-6.2-RELEASE/lib/AST/RequirementMachine/RequirementMachine.cpp)
+uses generic signatures to query reduced types and conformance together.
+Local rustc 1.100 and 1.102 nightly 5f4effd57 with the global next solver
+rejected both analogous Range examples without an explicit Item. Apple
+Swift 6.4 reduced the dependent Element to Int. Keep Kagari's direct sibling
+rule, bounded proof search and body-local caches. Do not import Rust region
+solving or unrestricted term rewrite completion. A projection is identified
+by receiver, declaring trait, positional inputs, member and member inputs.
+Its other equalities remain obligations. Declarations retain binders.
+Inference can wait on unknowns. Independent executable admission must
+prove closed applications without Sema or body-local state.
+
+**R1–R4 scoped type checking.** The [proof scope](../crates/kagari-sema/src/typeck/trait_solver.rs)
+owns the expanded assumptions of a body, constant or associated family.
+The solver charges parent applications, dependent requirements and
+projection searches against one budget. Simultaneous rounds propagate
+equalities under the exact receiver and positional inputs. Competing
+outputs remain separate until proven equal. Replaying a determinate
+answer costs the original work. Ambiguity, recovery, unresolved variables,
+cancellation and exhaustion cannot seed the cache.
+
+Direct checking and inference check written applications before reducing
+them. Calls, callback annotations, constructors, patterns, joins, operators
+and completion share the resulting facts. A pending receiver can take its
+ordinary numeric defaults before a subscript is given its newly available
+`u64` context. A terminating argument supplies no value constraint. An
+explicit `!` still needs its own proof. Implementation methods must match
+under the declaration's predicates. Recursive calls substitute once, and
+two inputs that become the same type retain both sets of obligations.
+
+**R5 independent execution.** The former loader also checked unused
+families and method predicates. P2b-V returns those obligations to Sema.
+Each parent interface points to a visible supplier and exact table
+row. An importer emits an alias only for a construction instruction it owns.
+A mere upcast cannot establish an intrinsic helper. Actual dynamic forwarding
+remains available where the protocol provides it.
+
+The source and retained call paths use the same construction selection
+for user implementations, intrinsic operations and interface upcasts.
+Generated helpers, lexical closures, async entries and adapters keep
+distinct placement and lifetime checks. The existing formatting operation
+implements [automatic Debug](spec/builtins.md#primitive-operations-and-formatting) with the retained aggregate
+layout, bounded output and cancellation. An explicit outer method wins.
+Object internals and host addresses stay opaque. Outdated examples now
+use current imports, ranges, default construction and immutable hash keys.
+
+**R6 regression checks.** The [executable inventory](testing.md#executable-language-inventory)
+compares discovered inputs, declared contracts and successful test output
+in [CI](../.github/workflows/ci.yml). Run
+`uv run python scripts/check_language_coverage.py --execute`.
+Eight negative controls check missing, duplicate, misclassified, interpreted
+and repeated line-ending evidence. The seeded proof checks compare small
+graphs with a concrete oracle, exercising binder identity, order, duplicate
+constraints, repeated expansion and cold and warm costs. Equivalent source
+programs rename parameters, reverse requirements and vary the written item
+and callback types.
+
+All 283 contracts passed locally. Of these, 258 paths require execution
+routes. Two also require a second line ending. The resulting 260 stripped
+VM and JIT pairs account for 520 route records. Paired modules share their
+program's result. Of 260 JIT records, 258 observed a native entry. The
+two string interpolation programs classified as `format` ran interpreted.
+Entry counts alone cannot establish which calls ran natively. Separate
+dispatch tests assert the selected call sites and typed evidence.
+
+On an Apple M1 Max with rustc 1.100.0, the final incremental run used
+the workspace test profile, default parallelism and SDK features
+`stdlib,jit,cancellation`. The SDK suites took 0.60 s and 30.07 s after
+1.41 s of builds. The formatter took 0.01 s after 0.05 s of builds.
+These are local test durations, including source preparation.
+
+Independent read-only review covered the source solver, portable checks
+and test inventory. Follow-up confirmed repairs to inherited member bounds,
+merged predicates, recursive substitution, ambiguity handling, implicit
+helpers, async identity, open interface results and execution evidence.
+A stripped adapter remains the only root of a captured receiver across GC
+and publication. Its ordinary calls select current methods. Source and
+stripped reload tests now use the same lowering profile. Existing fixed
+library controls continue to reject changed instructions.
+
+Local checks covered both proof seeds, 87 semantic and five analyzer cases,
+portable proof failures, 18 compiler and 14 runtime interface and lowering
+checks, seven generic reloads, two fixed library and eight native boundary
+tests with cancellation, and 32 selected SDK checks without cancellation.
+Three linked LLVM 22.1.8 checks passed in both modes using the separate
+pinned LLD path. Fixture formatting, structure, Rust formatting, workspace
+Clippy and diff checks passed. CI owns workspace tests and the remaining
+platform and feature combinations. This checkpoint makes no performance
+claim. P2c remains separate.
+
+##### NA05-C P2b-V Compact verification
+
+**V0 and V1 were reviewed.** The user authorized V2 through V6. Enforce the
+[Compact verification boundary](architecture.md#compact-verification-boundary).
+P2b-R established the source rules and regression controls. Retire its
+parallel executable solver along with the older proof searches it extended.
+Keep the [current file contract](spec/artifacts.md#current-executable-contract)
+documented until each replacement lands. This phase changes what can be
+loaded as independent bytecode. Preserve source legality and Host
+authority. Apply the [revised update contract](spec/module-activation.md#compatible-declaration-changes)
+at V4. See [implementation notes](#v2-through-v6-implementation) for current coverage.
+
+**User review after V1.** Favor body fixes and compatible additions.
+Preserve published concrete identities and their obligations for the
+installation's lifetime. This avoids heap walks, caller liveness tracking
+and state migration. Remove restrictions needing a parallel inventory of
+unused source declarations. The [initial audit](#v1-specification-review)
+predates this change. Include the revised F6 and B3 in V6 review.
+
+[Java SE 25 class redefinition](https://docs.oracle.com/en/java/javase/25/docs/api/java.instrument/java/lang/instrument/Instrumentation.html#redefineClasses(java.lang.instrument.ClassDefinition...))
+keeps active frames on the old code and existing static values in place.
+Kagari also retains cold Futures, actor-local lazy recipes and explicit
+application identities. The installation owns coverage across updates.
+[Temporary scripts](architecture.md#temporary-scripts-on-an-actor) will
+consume already published concrete game exports. They remain independent
+publication units. Keep cross-installation linking, APIs and file format
+extensions outside P2b-V.
+
+**Why duplication arose.** Sema can reason about unknown types in a
+partially checked body. The former portable catalog
+was given open implementation headers and asked to reconstruct decisions
+from them. The [source solver](../crates/kagari-sema/src/aggregates/refinements.rs)
+and the former executable solver ran separate rounds for sibling equalities. The editor already
+uses Sema. Sharing a second search algorithm with the loader would still
+force every producer to supply its inputs.
+
+For `C: Iterable<Iter = ArrayCursor<i32>>`, Sema establishes `C::Item = i32`.
+The compiler selects the concrete cursor, operations and any dynamic
+views. A consumer checks the actual receiver, representations, return
+contract and callable slots. It has no reason to derive `C::Item` from
+the original clause. A slot returning an incompatible payload must fail
+even if every optional declaration and digest claims it returns an integer.
+
+**Reference.** Java SE 25 specifies [bytecode verification](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-4.html#jvms-4.10)
+and [method selection](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-5.html#jvms-5.4.6)
+separately. Oracle's JVM leaves [generic Signature checks](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-4.html#jvms-4.7.9)
+to consumers of that metadata. A [transformer](https://docs.oracle.com/en/java/javase/25/docs/api/java.instrument/java/lang/instrument/ClassFileTransformer.html)
+can edit bytes before verification. The [JDK class-file API](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/classfile/ClassFile.StackMapsOption.html)
+regenerates incompatible stack maps. Adopt that separation. Kagari has
+concrete type applications, precise GC roots, installed Rust services and
+retained callers across publication. Keep those checks at their consumers.
+Neither Java erasure nor a general linear-time bound is assumed.
+
+**Migration and required deletions.** Use the same reader for every
+producer. Each step replaces its consumers and removes the superseded
+path together. Do not add a trusted compiler bypass, a second loader,
+a new certificate language or a fallback to source search.
+
+1. **V0. Inventory actual consumers and freeze controls.** Trace
+   `ProofCatalog`, `ProgramProofs`, `TraitDef`, `TraitContract`, bounds,
+   source anchors and update records from compiler and MIR through wire,
+   verification, installation, reflection and publication. Record the
+   unsafe operation each rejection prevents, or the separate feature that
+   needs it. Distinguish a syntax node, a language declaration, a wire
+   encoding and an execution record by use. Mark data with no consumer
+   for deletion at its owning step. Measure the baseline on this tree.
+   Start with the [stripped rewrite helper](../crates/kagari/tests/compact_composition/stripped.rs)
+   and [interface target control](../crates/kagari-compiler/src/bytecode/compact_emit/tests/interfaces.rs).
+   Establish which edits currently require source or producer-only facts.
+2. **V1. Specify Compact before changing code.** Maintain the
+   [bytecode specification](spec/bytecode.md) and its linked chapters.
+   Define concrete records, word forms, safety checks, file encoding,
+   conformance vectors and edit rules. Require independent read-only review
+   of V0 and V1. Resolve findings and stop before implementation.
+3. **V2. Give Sema sole ownership of source proofs.** Keep the scoped
+   solver, inference, negative diagnostics and editor queries. Route
+   specialization and [retained requests](../crates/kagari-compiler/src/source/program/update_requests.rs)
+   through the same checked decisions, including closed substitutions
+   discovered later. Emit concrete call identities, type arguments used
+   as keys, layouts, effects, interface slots, parent views and suppliers.
+   Keep result and operand checks on actual MIR. Remove its
+   former catalog builder, source
+   replay through Exec and duplicated selection in MIR application,
+   Native and update validation. Compiler-only records stay with the
+   compiler. No new dependency on Sema in MIR core or the loader.
+4. **V3. Replace executable search with concrete checks.** Migrate
+   [catalog admission](../crates/kagari-bytecode/src/catalog.rs),
+   [product verification](../crates/kagari-bytecode/src/verify/product.rs)
+   and Exec call, layout, export and Native users. For each concrete
+   application check the referenced owner, accessible supplier, slot
+   order, receiver, arguments, result, effects and calling convention.
+   Validate parent mappings against concrete views. Check Host capability,
+   intrinsic and storage facts against independent installed definitions.
+   Never authorize a privileged operation from a script label or matching
+   bit width. Remove open family validation, method predicate comparison,
+   blanket candidate search, source coherence and generic ancestry
+   expansion here. Move malformed source-only cases to Sema. Preserve
+   negative tests for malformed concrete operations and forged authority.
+   Keep constructor, helper and async role checks only where the execution
+   protocol depends on them. When an edited body loses eligibility for
+   an intrinsic, use ordinary execution. An installed fixed provider
+   retains its own independent [binding checks](../crates/kagari-runtime/src/code/fixed.rs).
+5. **V4. Separate executable edits from publication.** Rebuild flow,
+   roots, safepoints, dependencies and executable identity from final
+   instructions. Remove source correspondence and prior call selections
+   from [ordinary verification](../crates/kagari-bytecode/src/evidence.rs).
+   Preserve every published named application and concrete dependency,
+   even private ones, through the installation's cumulative requirements.
+   Compare stable identities, actual layouts, dispatch, public paths,
+   installed access and per-cell recipes. Replace the second
+   [Runtime catalog](../crates/kagari-runtime/src/code/demand/coverage.rs)
+   and Exec update proof search with indexed concrete coverage against
+   the installation's own history. Remove separate comparisons of source
+   predicates, implementation headers, unused declarations and private
+   constants. Keep checks on concrete uses and exported constants.
+   Keep source-only diagnostics at Sema and retain direct initializer
+   commitments. Reject missing concrete coverage during preparation,
+   without mutating the base. A fresh load needs no reload section.
+   Retire `ProofCatalog`, `ProgramProofs` and their search modules after
+   the last consumer moves. Keep necessary bounded record lookup at its
+   actual owner.
+6. **V5. Remove redundant payloads and make rewriting practical.** Delete
+   unused generic templates, copied proof declarations, search inventories
+   and compiler-only evidence from executable records and codecs. Keep
+   bounded optional descriptive data for reflection and debugging, the
+   [per-static recipes and additional demands](spec/bytecode/encoding.md#reload-contract)
+   for reload and actual binding requirements for Host imports. Emit no
+   declaration freeze table or auxiliary declaration links.
+   Access checks always apply. Preserve framing, relocation, pool integrity
+   and cache invalidation. The writer rebuilds dependent indices, branch
+   offsets, origins where supplied and commitments after edits. Drop stale
+   diagnostic attachments. Reuse the existing Compact reader and writer.
+   Rebuild affected unpublished images, caches and AOT inputs together.
+   Keep ISA and ABI identifiers. Leave the existing compiler-only
+   [library units](spec/toolchain-tools.md#library-units) unchanged.
+7. **V6. Enforce the boundary.** Run the controls below. Require a final
+   independent read-only audit of the implementation. Ensure artifact-only
+   builds remain independent of source crates. Add an automated dependency
+   check for production edges from Exec, Bytecode and Runtime to the
+   frontend, excluding development dependencies. Run the non-source
+   producer and instrumentation controls in existing CI. A new source-only
+   trait rule must require no loader change unless it introduces a concrete
+   execution invariant. Review the diff for renamed
+   searches, producer-only requirements, unverified JIT assumptions and
+   remaining payloads without consumers. Report deletions, net lines and
+   measured changes. Stop before P2c.
+
+**Acceptance cases**
+
+- Construct a small valid program without Sema, source files or compilation
+  history. Instrument a stripped package with a counter across a branch and
+  a collecting call. Rewrite a call to an accessible, compatible helper.
+  Verify, encode, reload and check changed results and exact effects in VM
+  and actual JIT. Exercise a packaged application and existing LLVM path.
+  Source and untouched stripped products still agree. Edited products use
+  the edited behavior as their oracle.
+- Exercise the same-signature `snapshot_raw` case in two forms. A direct
+  call rewritten to the helper must work. An interface call must follow
+  the slot declared by the final image. Changing a method's implementation
+  consistently in a fresh image is legal even when the original producer
+  chose a different body. Reject a dangling reference, an
+  invalid receiver or ABI, forged Native identity, invalid parent row,
+  uninitialized slot, bad branch or unsafe GC edge. Recompute digests in
+  negative tests so failures reach their intended layer. Retain checks for
+  async resume, cancellation, faults and Host reentry. Treat untrusted
+  optimization hints as disposable unless independently established.
+- Pair a valid fresh load with an incompatible update of the same bytes.
+  Accept changed unused private declarations and additional nonconflicting
+  rows. Keep failures for invalid source, changed published contracts and
+  missing private applications distinct. Check atomic rejection, old
+  closures and Futures, and ordinary calls to current methods. Exercise
+  fixed installed providers independently. Keep the P2b-R invalid family
+  and method predicates as source diagnostics. A safe concrete program
+  with no family or predicate records must load. Giving it contradictory
+  optional debug text must never grant access or alter execution.
+- Use the [language inventory](testing.md#executable-language-inventory),
+  focused owner checks and the repository engineering checks. Keep full
+  workspace tests and platform matrices in CI. Compare the same Core,
+  Full and reload inputs before and after, reporting wire bytes by section,
+  decode, verification, initial linking and staging separately. Record the
+  machine, toolchain, profile, features, parallelism and cache state. The
+  [historical review](toolchain-and-frontend-architecture-review.md)
+  measured whole stages and aggregate image data. It supplies no guaranteed
+  saving from removing proof search.
+
+**Generated checks in V6.** The
+[quick and continuous runs](testing.md#generated-compact-checks) share a
+bounded generator, source-independent scalar model and reload state model.
+The word owner compares all 256 tag choices with chapter 6. The producer
+owner checks rewritten branch displacements, decoded words, arithmetic
+results and fault PCs in both engines. For example, seed 2 traps at word
+46 in the package and 54 after inserting copies. An independent history
+model checks static state and retained closures and Futures against current
+helper selection after rejection and publication. The synchronous probe
+witnesses JIT entry. Async execution has no per-operation native claim.
+
+Local selection used an Apple M1 Max, aarch64 macOS, rustc 1.100.0,
+the workspace test profile, default parallelism, warm dependencies and
+`--no-default-features --features source,stdlib,jit-entry-counts`. Eight
+fixed seeds took 0.16 s in the initial Rust test. With failure capture
+enabled the driver measured 0.83 s for the sample, excluding Cargo build
+and snapshot setup. Separate launches passed [8, 72) and [72, 136) with
+one checkpoint. A temporary incorrect expected fault PC reproduced on
+the copied build and reduced from ten branches to three. Both recipes
+passed after restoring the oracle. The failed range stayed uncredited.
+
+Focused producer, tag inventory, malformed word and driver controls
+passed, along with structure, formatting, workspace and feature-specific
+Clippy checks. Scope excludes arbitrary instruction graphs, broad reload
+compatibility classes, LLVM and full platform matrices. Existing owner
+tests, V6 measurements, independent final review and CI requirements
+remain in force. The separate machine can run continuously without a
+minimum duration or case count for acceptance. Save original failures
+before reduction, replay on the current tree and turn confirmed defects
+into focused regressions. Continue independent work while investigating.
+A known contract failure still blocks acceptance of that contract.
+
+###### V2 through V6 implementation
+
+**2026-12-19. Migration in progress.** Replace the current reader and
+writer together. No format probe, fallback or embedded declaration stream.
+The independent chapter 14 file and its mutation controls are acceptance
+inputs, including the previously observed invalid root failure.
+
+1. Separate bundled Native signatures and storage definitions from the
+   portable executable. The offline sealer writes only those trusted
+   installation inputs into the existing selector map. Compiler and
+   installer consume the same selected records, with independent image
+   identity, owner, schema, selector, callback and binding checks. No
+   application file can populate that inventory. Keep arbitrary Host
+   registrations separate. This follows the installed authority rule in L3.
+2. Close views, row references, layout definitions, body roles and exports
+   in the compiler. Consume the same concrete program in both source and
+   file admission, including B3 history, reflection and native projection.
+3. Replace the payload and optional sections under F1–F7. Rebuild all
+   installed images and mapped selectors, exercise direct production and
+   rewriting, then rerun the local checks, controls and measurements.
+   Require a new independent read-only review after acceptance.
+
+**First pass.** The initial tree, workload and
+measurement procedure are recorded [below](#v0-consumer-audit-and-controls).
+
+- **V2.** Removed the MIR proof cache and retained-request catalog. The
+  compiler [collects dependencies](../crates/kagari-compiler/src/source/program/dependencies.rs)
+  from emitted uses and asks Sema to check late concrete applications,
+  including layouts demanded by prior publications. Tightening a bound
+  on a previously instantiated private function or type can therefore
+  fail source preparation after its last source caller disappears.
+- **V3.** The producer [closes MIR applications](../crates/kagari-compiler/src/bytecode/compact_emit/metadata/definitions.rs).
+  The [executable catalog](../crates/kagari-bytecode/src/catalog.rs)
+  checks concrete scopes, definitions, targets, views and parent edges.
+  For example, when two modules box an i32 as Hash, MIR may own two
+  intrinsic wrappers. Compact emits one wrapper and one definition.
+  Aliases refer directly to that definition. Changing a same-signature
+  script or installed Native target is a valid edit. Publication must
+  still preserve a previously assigned dispatch slot.
+- **V4.** Derive the executable inventory, current targets and outgoing
+  requirements from final instructions. Keep all published layouts,
+  applications and dispatch slots, including views without instances.
+  Compare direct static commitments, lexical children and reachable
+  protocol helpers. Skip unused private declarations and source bounds.
+  Installed providers retain independent checks. Require valid reload
+  sections on both sides of an update, including the explicit empty case.
+- **V5.** A single [reader and writer](../crates/kagari-bytecode/src/wire.rs)
+  share the closed type table and record grammar. [Separate sections](../crates/kagari-bytecode/src/program/sections.rs)
+  describe debug locations, reflection and publication commitments.
+  The [trusted registrar](../crates/kagari-exec/src/declarations/executable/bundled.rs)
+  supplies Native signatures and storage schemas separately. A compiler
+  session may still need a source library unit. The loader never reads
+  such a unit. [Logical edits](../crates/kagari-bytecode/src/edit.rs)
+  relocate jumps, switches, poll locations and watches.
+- **V6 controls.** The [producer](../crates/kagari/tests/compact_composition/producer.rs)
+  builds a private entry and helpers without declarations or source.
+  Package and application results change from 20 to 42. Script and
+  vtable retargeting change 4041 to 4241 then 4242. A counter observes
+  each attempted invocation including a fault under collection pressure.
+  Check actual JIT entry separately from reading the counter. CI runs
+  these controls and the production dependency check.
+
+**First-pass review.** Repaired missing historical views, private
+applications and layout requests, self versus ordinary parameter names,
+sibling function identities, nested initializer helpers, missing versus
+empty reload sections, duplicate demands, descriptive function labels,
+new unmapped bodies in mapped programs and attachment invalidation by
+publication metadata. Added assertions for both sibling branches across
+three versions, the table index used by each rewritten Switch and JIT
+entry during the collecting call itself.
+
+**Integration in progress.** The [independent chapter 14 file](spec/bytecode/conformance.md)
+now loads through the regular artifact reader. The initial invalid root
+came from reading the former per-record dictionaries. The new loader
+has no fallback. SDK producer and rewrite controls and the two directions
+of retained map cursor handoff pass. A concrete dispatch still required
+after the last MakeInterface disappeared must be rematerialized by
+source lowering. A closure's capture prefix has no executable PC.
+The producer now omits its location records. A member call enters
+through the typed receiver adapter. Treating it as an untyped export
+forced an Option wrapper and broke the existing 16-byte allocation
+test. The original quota now passes.
+
+**Second pass.** The active acceptance scope remains V3, V5 and V6.
+The following observations use the actual format in chapters 1–14.
+
+- T1 and L3 preserve closed Host arguments even in offline readers.
+  Two Player applications formerly failed to decode or collapsed to
+  one definition. Fields now name the whole application. A registrar
+  with only the zero-argument type rejects either specialization at B2.
+- M1 member lookup is global by receiver, name and method arguments.
+  Reject competing module definitions before building Runtime's index.
+  For example, toggling the receiver bit on a public Native echo method
+  leaves the ABI unchanged. B2 checks the independent registration's
+  receiver mode and method arity before publishing any callable handle.
+- F7 charges expanded Blocks and all record lengths, including borrowed
+  data. The six graph prefix bytes belong to framing. C1 capture banks
+  and T1 type expansion have distinct limits. The focused reproductions
+  failed at the inclusive block boundary and at 4,096 scalar captures
+  plus one parameter. Both now pass. M2 checks distinct Switch choices
+  once per table, including unused tables. V-EDGE resolves every use.
+- Verification reports the rule, owning graph record and logical PC
+  where known. Mutations of the hand-authored package exercise the
+  corresponding errors after recomputing its digest.
+
+**Final integration.** The chapter 14 file executes without the source
+feature. Its rewritten return value changes from 42 to 43 in VM and
+actual JIT. Both files omit the F6 reload section. The [SDK regression](../crates/kagari/tests/artifact_features.rs)
+checks `MissingReloadContract` and runs the same entry again after rejection.
+It shares the [independent input](../crates/kagari-bytecode/tests/support/chapter_14.rs)
+with the wire and archive tests. A separate edit of a sparse F6 map previously invented
+locations for capture words and unmapped moves, invalidating an unrelated
+watch. Relocate only the mapped executable instructions and poll edges
+that survive the edit.
+
+**Offline scalar calls.** A public or private function with a scalar first
+argument can also occupy a dispatch slot. Rejecting every such receiver
+from the [offline schedule](../crates/kagari-codegen/src/compact/physical/call.rs)
+sent `thrice(i32::MAX, 0)` through a Runtime callback before `checked`
+could report overflow. For a root-free direct call without captures, the
+offline caller and adapter now pass the first scalar at its declared width.
+The JIT receiver convention and calls requiring Runtime remain unchanged.
+The [LLVM private-call control](llvm-aot-design.md#la03-direct-scalar-calls-in-a-static-image)
+passed with cancellation off and on, including the original trap and call
+PCs. The producer checks the pinned LLVM 22.1.8 tools explicitly.
+On the Homebrew host with a separate linker, run the following with
+and without `--features kagari-codegen-llvm/cancellation` before `--`.
+
+```sh
+KAGARI_LLVM_BIN="$(brew --prefix llvm@22)/bin" \
+KAGARI_LLD_LINK="$(brew --prefix lld@22)/bin/lld-link" \
+cargo test --locked -p kagari-bench --example llvm_ir -- --ignored \
+  admitted_scalar_restarts private_scalar_calls stripped_scalar_execution
+```
+
+The source-free SDK case and seven wire and archive checks passed locally.
+The language inventory retained 283 contracts and 520 stripped routes.
+The restart and stripped scalar controls passed in both cancellation modes.
+Rooted calls and tuple replies covered the adjacent LLVM paths. Structure
+checks passed with the locked dependencies cached for offline use. Full
+workspace tests and platform matrices remain with CI.
+
+The second Exec `Bindings` index and linked-only callers are gone.
+MIR checks the surrounding type shape, selected operands, Native
+application and dispatch contracts. Sema supplies the projected type.
+For example, choosing `i32` for `T.Item` still leaves the `bool` in
+`(T.Item, bool)` subject to exact checking.
+
+The same separation applies to a child calling an inherited slot. Given
+`Child<T>: Parent<T.Item>` and a selected output of `i32`, substituting
+the parent again in MIR used to accept any output in that position.
+The emitter also derived slot signatures from whichever implementation
+it saw first. Instead, source lowering owns the immediate closed parents
+and ordered signatures of each value view. MIR checks the actual receiver
+path, arguments and result against those views. The writer consumes the
+same signatures even when no object has been boxed. A dynamic call carries
+only the view and slot. This applies the method-selection boundary above
+while retaining Kagari's exact type arguments. The source-independent
+reader still validates the entire concrete graph and every target.
+
+**V6 review repairs.** Six failing witnesses reached the affected owners
+before the fixes. These changes use the existing V2–V5 split and F4, F6,
+M1, M4 and B3 contracts. The wire grammar and ISA identifiers are unchanged.
+
+- [Source view closure](../crates/kagari-compiler/src/source/program/views.rs)
+  requests aggregate layouts for slot parameters and results even without
+  a projection. A `Holder<i32>` return can hide an `Item<i32>` field.
+  Sema's closed application check also covers a retained `View<i32>`
+  after the last closure using it disappears. A new bound must hold
+  before source publication. The loader has no source predicate input.
+- [MIR](../crates/kagari-mir/src/program/views.rs) checks each parent
+  against the substituted declaration, preserving the shape around
+  projections. For `Child<T>: Parent<T> + Parent<i32>` at `T = i32`,
+  the emitter uses the first occurrence of each distinct closed parent
+  in both the view and the table. The stripped upcast returns 42.
+  Optimized-out constructions still require a selected table. The
+  compiler omits the redundant Dispatch demand, and the reader continues
+  to validate independently supplied demands.
+- [F4](spec/bytecode/encoding.md#manifest-and-relocation) determines
+  package access independently of an installed binding namespace.
+  Source emission assigns realizations before verification. On decode
+  `CompactModule.realization_of` retains the directory package only
+  when it differs from the binding namespace. Repacking and publication
+  preserve this distinction. A call to a package-visible sibling named
+  `@1:q` now works in P0 and fails when the supplier belongs to package
+  `q`. Changed fingerprints invalidated the bundled binding maps.
+  Regenerating Core and then Std restored the provider pairs.
+- [Reload capture](../crates/kagari-runtime/src/code/demand.rs) discards
+  all publication evidence on first-load budget exhaustion. The entry
+  remains executable and staging fails. Cancellation propagates.
+  [Cell compatibility](spec/module-activation.md#static-publication-compatibility)
+  compares scope and grants by published identity. Changing a `char`
+  cell to `u32` also changed the initializer and initially masked the
+  storage error. Checking schema first restores `IncompatibleStatic`
+  for source and decoded updates while preserving the actor's old value.
+
+Local checks passed for 37 distinct tests across the repair and affected
+reruns, including nine SDK integration cases. They sample closed slots,
+inherited dispatch, retained source constraints, package and application
+delivery, Host fingerprints, static state, optional evidence limits and
+stripped execution. The eight quick seeds, bundled image consistency,
+production dependencies, fixture formatting, structure, Rust formatting,
+workspace Clippy and diff checks passed. The independent publication
+review was interrupted. Finish it, remeasure
+the repaired tree and complete final independent review before closing
+V6. Full workspace and platform matrices remain with CI. The numbers
+below describe the first pass only.
+
+**Local controls.** Against the V0 working tree, Rust files under
+`crates/` changed by +4,051 / −8,139 lines (net −4,088, rename-aware).
+The owner selection covered Bytecode, Compiler, Exec, MIR and Runtime
+(320 passed including the corrected mapped-async assertion rerun, one
+ignored). SDK controls passed (22 integration, 8 retained-generic and
+3 cancellation-disabled producer cases). The language inventory passed
+283 contracts and 520 stripped routes. Two interpolation inputs still
+use the interpreter on the JIT engine. LLVM 22.1.8 passed the three
+explicit restart, private-call and stripped execution controls. The
+artifact-only build, new execution dependency check, structure, formatting,
+workspace Clippy and diff checks passed. The broader
+`scripts/check_features.py --boundaries-only` now passes, including
+the Sema production dependency check. Full workspace and platform
+matrices remain CI-only.
+
+**Post-change measurements.** Same V0 host, toolchain, profile, inputs,
+cache state, feature set and five serial rounds. Both handles returned
+42 before publication and 43 afterwards. Module, function and instruction
+counts stayed constant. These are stage observations, not estimates of
+the cost of any one change.
+
+| Root | Framing and ID / packed manifest / packed local pool | Total bytes → successor | Raw graph bytes |
+| --- | ---: | ---: | ---: |
+| Core | 108 / 188 / 256 | 552 → 551 | 1,257 |
+| Full | 108 / 30,462 / 6,380 | 36,950 → 36,956 | 621,968 |
+
+| Median µs | Initial artifact read | Initial link | Successor read | Stage | Raw decode | Raw verify |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Core | 212 | 86 | 71 | 47 | 27 | 29 |
+| Full | 30,444 | 7,132 | 28,907 | 18,650 | 5,078 | 18,508 |
+
+###### V0 consumer audit and controls
+
+**2026-12-18.** Baseline `a71e084f4` plus the P2b-R working tree. Both
+[source emission](../crates/kagari/src/engine/source/driver.rs) and
+[delivery](../crates/kagari-bytecode/src/artifact.rs) enter
+[one verifier](../crates/kagari-bytecode/src/verify.rs). The split lies
+inside the proof inputs. Sema imports the declaration model from
+`kagari-types` and also reads HIR syntax nodes. These serve distinct
+purposes. The editor consumes Sema. A duplicate spelling of `TraitDef`
+alone is insufficient reason to merge syntax with an executable record.
+
+| Current path and consumer | Concrete risk or other owner | Decision and deletion point |
+| --- | --- | --- |
+| [Sema](../crates/kagari-sema/src/typeck/trait_solver.rs), [retained compiler requests](../crates/kagari-compiler/src/source/program/update_requests.rs), former MIR proof scopes | Only the source compiler needs to choose a candidate under a binder. Invalid MIR must still fail before emission. | V2 uses the checked source environment for late demands. Remove the compiler catalog builder, MIR scope cache and search in applications, native and updates. Keep operand, effect and control-flow checks. |
+| [ModuleContract and InterfaceTable](../crates/kagari-exec/src/exec_types.rs), [declarations](../crates/kagari-bytecode/src/catalog/declarations.rs), former family solver | Open predicates and unused associated families are source diagnostics. A type used to access storage must resolve independently. | V3 remove expansion, normalization, overrides and impl search from admission. V5 remove duplicate trait definitions, references, templates, private proof-only types and generic inputs from executable records. Preserve nominal identity and applied keys. |
+| [Storage](../crates/kagari-bytecode/src/catalog/storage.rs), [layouts](../crates/kagari-exec/src/layout/definition.rs), [product](../crates/kagari-bytecode/src/verify/product.rs), [strings](../crates/kagari-bytecode/src/catalog/strings.rs) | Wrong banks, tag, field or payload can yield an invalid root. Debug traversal must stay within a concrete payload. | V3 validate exact types, layout ownership and operations once. Delete bound proofs for unread types and the Debug candidate search. Source override selection ends in a call or explicit builtin. |
+| [Interface tables](../crates/kagari-bytecode/src/catalog/interfaces.rs), [call contracts](../crates/kagari-exec/src/call_contracts/interface.rs), [construction](../crates/kagari-exec/src/call_contracts/construction/evidence.rs) | Wrong receiver, target mode or parent row can break dispatch. Symbol spelling and source origin alone have no authority. | V3 replace `InterfaceTableApplication`, `TypeNormalization`, construction proofs and method-origin walks with exact views and checked target references. Keep one definition for foreign aliases. |
+| [Native imports](../crates/kagari-exec/src/native_import.rs), [Host calls](../crates/kagari-bytecode/src/catalog/host_calls.rs), [fixed libraries](../crates/kagari-runtime/src/code/fixed.rs) | An import cannot invent a capability, callback, private helper, layout or borrow. A substituted provider can invalidate a fast path. | V3 check closed callback and result adapters, owner, field access and installed provider schema. Replace generic requirements and source tokens as authority. Drop any optimization lacking independent evidence. V4 replaces fixed selection's dependency on authored body inventories with installed owner checks for relocated defaults, specialized and generated bodies and their resolved dependencies, including cycles. |
+| [Exports](../crates/kagari-bytecode/src/catalog/exports.rs), [reflection](../crates/kagari-runtime/src/code/reflection.rs), [export comparison](../crates/kagari-runtime/src/code/reload/exports.rs) | Access, alias resolution and binding need actual exports. The current loader also retains otherwise unused declarations. | V3 look up exact exported instances. V4 compare public paths and published concrete identities without replaying source predicates. V5 remove executable copies of descriptive metadata. |
+| [Evidence](../crates/kagari-bytecode/src/evidence.rs), [inventory](../crates/kagari-bytecode/src/evidence/inventory.rs), [semantic admission](../crates/kagari-exec/src/updates/admission/semantic.rs), [retained coverage](../crates/kagari-runtime/src/code/demand/coverage.rs) | Old callers need current targets. Existing cells need stable recipes. No installed history exists for an ordinary fresh load. | V4 replace `SourceRecord`, `BodyRecord`, original edges and second catalog with final-code facts plus reload-only commitments. Remove `ProgramProofs`, `ProofCatalog` and remaining demand searches. V5 drop corresponding codecs. The reader currently restores some canonical instructions from words, so deleting an in-memory field alone saves no proven wire bytes. |
+| [Origins](../crates/kagari-bytecode/src/verify/origins.rs), [flow and roots](../crates/kagari-bytecode/src/verify/roots.rs), [delivery](../crates/kagari-bytecode/src/wire/archive.rs) | Fault PCs and live roots are necessary. Source spans are diagnostic. Pool references must bind the intended bytes. | V4 compute PCs and execution facts from final words. V5 make source maps independent and optional. Keep bounded framing, supplier checks and integrity. Never serialize machine addresses, liveness or backend choices. |
+
+**Observed controls.** The [hand-built VM test](../crates/kagari-runtime/src/vm/tests.rs)
+already executes direct calls without any text. Its [builder](../crates/kagari-runtime/src/code/tests.rs)
+inserts declarations, synthetic origins, source and body rows and projects
+evidence. Five evidence tests, two compiler tests (unused family and
+same-signature interface substitution) and the VM bank/root case passed
+locally. The interface control currently rejects redirecting a slot to
+`snapshot_raw` by authored identity. Preserve dispatch and access checks
+while adding the legal redirected-call control below. The six unused
+family mutations move to source diagnostics or concrete operation tests.
+
+On the stripped Core product below there was no text attachment, but
+there were a manifest, two source rows and two body rows. Clearing the
+body rows failed verification with `compact update evidence` and failed
+`project_evidence` with `preserved compact body inventory`. Changing
+`main`'s `LoadImmI` from 1 to 2 alone failed the former check. Rebuilding
+evidence with the old rows allowed the VM to return 2. This isolates
+producer bookkeeping from instruction safety. V6 must repeat the edit
+without those rows or a source session.
+
+**Measurement baseline.** Apple M1 Max, macOS 26.6.2 arm64, rustc 1.100.0
+`0ef1bc386`, workspace dev O1, default Cargo parallelism, warm filesystem,
+no JIT or cancellation. Build with `cargo build --locked --offline -p kagari --no-default-features --features source,stdlib`.
+Use a single-threaded O1 SDK driver. Export once outside timing at
+`memory:///main.kgr` with default options and Core or standard source
+providers. The text is `PRE\npub fn probe() -> u64 { EXPR }\nfn main() -> i32 { probe(); 1 }\n`
+where `\n` denotes LF. Core uses empty PRE and `42u64`. Full uses
+`use std::math::gcd;` plus LF and the unchanged [Random fixture](../crates/kagari/tests/fixtures/sdk/random.kgr)
+for PRE, and `count() + gcd(78i64,39i64)` for EXPR. Append ` + 1u64`
+to EXPR in the successor. Use the same standard portable installation
+for both loads. Five serial rounds alternated Core then Full, one fresh
+process per input. Exclude file I/O, startup and engine construction.
+
+| Root | Modules / functions | Instruction bytes | Framing and ID / packed manifest / packed local pool | Total bytes → successor | Raw graph bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Core | 1 / 2 | 24 | 108 / 267 / 258 | 633 → 632 | 2,273 |
+| Full | 23 / 155 | 15,236 | 108 / 39,096 / 6,384 | 45,588 → 45,792 | 939,274 |
+
+| Median µs | Initial artifact read | Initial link | Successor read | Stage | Raw decode | Raw verify |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Core | 240 | 91 | 86 | 53 | 40 | 32 |
+| Full | 38,746 | 8,839 | 37,460 | 20,576 | 8,047 | 23,482 |
+
+Time `CompactArtifact::from_bytes` including delivery verification, then
+`Engine::link` through `into_shared`. Bind and assert 42. Read the successor
+separately, stage the verified result with `prepare_update_with`, publish
+and assert 43 through the same handle. The last two columns are a separate
+in-process control on `wire::encode` of the original linked graph. Time
+`wire::decode` then `VerifiedCompactProgram::new`. These times cannot be
+added to, or subtracted from, the packed read. Borrowed platform records
+explain why instruction bytes may exceed the local pool. Compare V6 on the
+same inputs. No estimate of isolated solver savings follows from these totals.
+
+###### V1 specification review
+
+**2026-12-18. V0 and V1 reviewed before implementation.**
+The [14 chapters](spec/bytecode.md) describe the target. They keep the
+existing ISA assignments and envelope identifiers. The ordered records,
+relocation maps, block format and optional sections in the
+[file chapter](spec/bytecode/encoding.md) are design choices for the
+unpublished replacement payload. Their size and load time remain
+unmeasured. Do not treat the V0 numbers as estimates for this layout.
+
+Three independent read-only reviews covered wire encoding and editing,
+instruction semantics, and execution and publication boundaries. The
+revised rules and [counterexamples](spec/bytecode/conformance.md) cover
+shared switch relocation, private and local static access, reserved
+operations, clean loop windows, RangeFull and dedicated Native imports.
+Installed platform bindings are checked after relocation. Offline tools
+do not invoke providers. Publication preserves each initializer's own
+children and direct bindings while retained ordinary closures keep their
+old captures. The reviewers checked the corrections. The source spelling
+of the explicit application entry is clarified in the delivery guide.
+
+Checked the 105 primary assignments and Wide against the current word
+grammar, including register lanes, mode restrictions and extension sizes.
+Tags 25 and 26 remain unsupported. Twelve word fragments were decoded
+with the existing codec. This checks word parsing only. Independently
+parsed the 162-byte example, verified offsets, type maps and both pool
+digests, including the edit from 42 to 43. These are specification
+checks. Running this target file, exercising invalid and valid edits
+through admission, and checking active native execution remain V2–V6
+implementation work. No implementation change or target compatibility
+claim is part of this review.
 
 ##### NA05-C Concrete iterator types through adapters
 

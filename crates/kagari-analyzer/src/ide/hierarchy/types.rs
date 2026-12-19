@@ -131,8 +131,10 @@ impl Neighbors<'_> {
 
 fn receiver(implementation: &ImplementationSignature) -> Option<&DefinitionId> {
     match implementation.for_type.kind() {
-        TyKind::Struct(ty) | TyKind::Enum(ty) | TyKind::NativeObject(ty) => Some(&ty.declaration),
-        TyKind::Host(id) => Some(id),
+        TyKind::Host(ty) | TyKind::Struct(ty) | TyKind::Enum(ty) | TyKind::NativeObject(ty) => {
+            Some(&ty.declaration)
+        }
+
         _ => None,
     }
 }

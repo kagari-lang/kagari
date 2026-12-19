@@ -8,6 +8,7 @@ use crate::{
     typeck::{
         GenericBounds,
         applications::{self, ApplicationContext},
+        trait_solver::BoundScope,
     },
     types::{NominalTyExt, TyExt, TypeSubstitution},
 };
@@ -93,14 +94,14 @@ fn validate_type_access(
                 pending.push(receiver);
                 pending.extend(arguments);
             }
-            TyKind::Host(id) => type_head(id)?,
             TyKind::Array(target) | TyKind::Range(target, _) => pending.push(target),
             TyKind::Tuple(items) => pending.extend(items),
             TyKind::Function { params, result } => {
                 pending.extend(params);
                 pending.push(result);
             }
-            TyKind::Struct(_)
+            TyKind::Host(_)
+            | TyKind::Struct(_)
             | TyKind::Enum(_)
             | TyKind::NativeObject(_)
             | TyKind::Trait(_)
@@ -110,7 +111,8 @@ fn validate_type_access(
         }
         let nominal = match ty.kind() {
             TyKind::Projection { interface, .. } => Some(interface.as_ref()),
-            TyKind::Struct(nominal)
+            TyKind::Host(nominal)
+            | TyKind::Struct(nominal)
             | TyKind::Enum(nominal)
             | TyKind::NativeObject(nominal)
             | TyKind::Trait(nominal) => Some(nominal),
@@ -226,7 +228,7 @@ pub struct NativeProofs<'a> {
     self_owner: Option<&'a DefinitionId>,
     params: HashSet<(DefinitionId, usize)>,
     self_identity: TypeSubstitution,
-    available: GenericBounds,
+    available: BoundScope,
     span: Span,
     cancel: &'a CancellationToken,
 }
@@ -246,7 +248,12 @@ impl<'a> NativeProofs<'a> {
         let self_owner = catalog
             .trait_method(declaration)
             .map(|method| &method.owner);
-        let (self_identity, available) = proof_scope(&catalog, signature, self_owner);
+        let (self_identity, declared) = proof_scope(&catalog, signature, self_owner);
+        let available =
+            BoundScope::derive(&catalog, &declared, cancel).map_err(|error| match error {
+                ImplementationSearchError::Cancelled => NativeProofError::Cancelled,
+                ImplementationSearchError::LimitExceeded => NativeProofError::LimitExceeded,
+            })?;
         let params = signature
             .generic_params
             .iter()
@@ -386,7 +393,7 @@ impl<'a> NativeProofs<'a> {
         let ty = (ty).clone();
         let receiver = receiver.map(|ty| ty.substitute(&self.self_identity));
         let mut diagnostics = DiagnosticBuffer::new();
-        applications::validate(
+        applications::validate_in_scope(
             ApplicationContext {
                 declarations: Some(&self.module.declarations),
                 catalog,

@@ -1,25 +1,16 @@
-use kagari_base::identity::wire::PortableDefinitionTable;
 use kagari_types::{
     callable::Signature,
-    declaration::FnSignatureCore,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
 };
-mod correspondence;
-mod initializers;
 mod native;
 mod repairs;
 
-use crate::declarations::{
-    FnDecl, NativeDeclaration,
-    callable::{CallableImplementation, MethodPolicy},
-};
 use crate::{
     call_contracts::{construction::ConstructionMethod, interface::InterfaceCallContract},
     exec_types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, MAX_EXECUTABLE_NESTING,
-        named::correspondence::DeclarationCorrespondence, proofs::ProofCatalog,
-        wire::module::ConcreteFunctionIdentityRecord,
+        named::correspondence::DeclarationCorrespondence,
     },
     ids::FunctionRef,
     native_import::NativeImport,
@@ -29,20 +20,15 @@ use crate::{
             Coverage, NativeClosure, Publication, check_coverage, expand_requests,
             publication_demands,
         },
-        initializers::compare_initializers,
         limits::{Budget, Limits, UpdateError},
-        wire::{DemandEnvelopeRecord, UpdateEvidenceRecord},
         *,
     },
 };
-use bincode::{DefaultOptions, Options};
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity, definition::DefinitionId, references::DefinitionReferences,
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use std::{collections::HashSet, sync::Arc};
+use std::sync::Arc;
 
 struct Fixture {
     root: DefinitionId,
@@ -115,6 +101,7 @@ impl Fixture {
             })
             .collect();
         UpdateEvidence {
+            reloadable: true,
             source_manifest: None,
             sources,
             bodies,
@@ -151,16 +138,6 @@ impl Fixture {
         Self::preserve_initializer(&mut evidence.bodies[0]);
         evidence.targets.remove(0);
         evidence
-    }
-
-    fn direct_declarations(&self) -> HashSet<DefinitionId> {
-        ["hash", "helper", "handler"]
-            .map(|name| self.identity(name).declaration)
-            .into()
-    }
-
-    fn catalog(&self) -> ProofCatalog<'static> {
-        ProofCatalog::new(vec![], [], [], [], &self.cancel).unwrap()
     }
 
     fn budget(&self) -> Budget<'_> {
@@ -233,6 +210,7 @@ fn retained_keys_are_bounded_before_application_and_coverage_hashes() {
         requirements: vec![CallRequirement::Direct(body.clone())],
     };
     let empty = UpdateEvidence {
+        reloadable: true,
         source_manifest: None,
         sources: vec![],
         bodies: vec![],
@@ -241,9 +219,8 @@ fn retained_keys_are_bounded_before_application_and_coverage_hashes() {
         selections: vec![],
     };
     let coverage = coverage(&empty);
-    let catalog = f.catalog();
     assert_eq!(
-        check_coverage(&envelope, &coverage, &catalog, &mut f.budget()),
+        check_coverage(&envelope, &coverage, &mut f.budget()),
         Err(UpdateError::LimitExceeded)
     );
     let mut candidate = f.evidence();
@@ -252,99 +229,6 @@ fn retained_keys_are_bounded_before_application_and_coverage_hashes() {
         publication_demands(&candidate, &mut f.budget()),
         Err(UpdateError::LimitExceeded)
     );
-}
-
-#[test]
-fn retained_target_wire_preserves_exact_specialization() {
-    let f = Fixture::new();
-    let body = ConcreteFunctionIdentity {
-        arguments: vec![Ty::builtin(BuiltinType::I32)],
-        ..f.identity("specialize")
-    };
-    let envelope = DemandEnvelope {
-        requirements: vec![CallRequirement::Direct(body.clone())],
-    };
-    let encoding = PortableDefinitionTable::encode([&body.declaration]).unwrap();
-    let decoding = encoding.table.decode().unwrap();
-    let codec = DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_little_endian();
-    let encoded = DemandEnvelopeRecord::encode(&envelope, &encoding, &mut f.budget()).unwrap();
-    let bytes = codec.serialize(&encoded).unwrap();
-
-    let identity = ConcreteFunctionIdentityRecord::encode(&body, &encoding, &f.cancel).unwrap();
-    let expected = vec![(0_u32, identity)];
-    assert_eq!(bytes, codec.serialize(&expected).unwrap());
-    let decoded: DemandEnvelopeRecord = codec.deserialize(&bytes).unwrap();
-    assert_eq!(
-        decoded.decode(&decoding, &mut f.budget()).unwrap(),
-        envelope
-    );
-}
-
-#[test]
-fn initializer_references_stay_fixed_but_ordinary_callees_can_change() {
-    let f = Fixture::new();
-    let mut old = f.initializer_evidence();
-    old.bodies[1]
-        .requirement
-        .calls
-        .push(CallRequirement::Direct(f.identity("handler")));
-    let mut candidate = old.clone();
-    candidate.bodies[2].actual_instructions[0].opcode = 2;
-    candidate.bodies[1].actual_instructions[0].opcode = 3;
-    compare_initializers(&old, &candidate, &mut f.budget()).unwrap();
-    candidate.sources[0].inputs[0] = CanonicalOperand::Declaration(f.identity("other").declaration);
-    assert!(matches!(
-        compare_initializers(&old, &candidate, &mut f.budget()),
-        Err(UpdateError::InitializerChange { .. })
-    ));
-}
-
-#[test]
-fn initializer_tokens_remain_frozen_even_when_instructions_are_identical() {
-    let f = Fixture::new();
-    let mut old = f.initializer_evidence();
-    old.sources[0].tokens = vec![
-        SourceToken {
-            kind: 2,
-            text: "1".into(),
-        },
-        SourceToken {
-            kind: 3,
-            text: "+".into(),
-        },
-        SourceToken {
-            kind: 2,
-            text: "2".into(),
-        },
-    ];
-    let mut candidate = old.clone();
-    candidate.sources[0].tokens = vec![SourceToken {
-        kind: 2,
-        text: "3".into(),
-    }];
-    assert_eq!(old.bodies, candidate.bodies);
-    assert!(compare_initializers(&old, &candidate, &mut f.budget()).is_err());
-}
-
-#[test]
-fn unknown_calls_do_not_freeze_unrelated_code_inventory_or_placement() {
-    let f = Fixture::new();
-    let mut old = f.initializer_evidence();
-    old.bodies[0].requirement.calls.extend([
-        CallRequirement::Unknown(UnknownReason::FunctionValue),
-        CallRequirement::Unknown(UnknownReason::InterfaceDispatch),
-        CallRequirement::Unknown(UnknownReason::NativeReentry),
-    ]);
-    let mut candidate = old.clone();
-    candidate.targets[0].function = FunctionRef::new(9);
-    candidate.bodies[2].actual_instructions[0].opcode = 9;
-    candidate.bodies.push(f.body("added", vec![]));
-    candidate
-        .selections
-        .push(CallRequirement::Layout(Ty::builtin(BuiltinType::I32)));
-    compare_initializers(&old, &candidate, &mut f.budget()).unwrap();
 }
 
 #[test]
@@ -419,7 +303,7 @@ fn discarded_closure_keeps_its_outgoing_obligations_without_its_body() {
     let mut reordered = coverage(&old);
     reordered.layouts = &layouts;
     assert_eq!(
-        check_coverage(&history, &reordered, &f.catalog(), &mut f.budget()).unwrap(),
+        check_coverage(&history, &reordered, &mut f.budget()).unwrap(),
         history
     );
 
@@ -428,73 +312,37 @@ fn discarded_closure_keeps_its_outgoing_obligations_without_its_body() {
     candidate.bodies[0].requirement.calls.clear();
     candidate.bodies[2].requirement.calls.clear();
     assert_eq!(
-        expand_requests(
-            &history,
-            &coverage(&candidate),
-            &f.catalog(),
-            &mut f.budget()
-        )
-        .unwrap()
-        .layouts,
+        expand_requests(&history, &coverage(&candidate), &mut f.budget())
+            .unwrap()
+            .layouts,
         [layout]
     );
     assert_eq!(
-        check_coverage(
-            &history,
-            &coverage(&candidate),
-            &f.catalog(),
-            &mut f.budget()
-        ),
+        check_coverage(&history, &coverage(&candidate), &mut f.budget()),
         Err(UpdateError::MissingCoverage)
     );
     let mut available = coverage(&candidate);
     available.layouts = &layouts;
-    let union = check_coverage(&history, &available, &f.catalog(), &mut f.budget()).unwrap();
+    let union = check_coverage(&history, &available, &mut f.budget()).unwrap();
     assert_eq!(union, history);
     let missing = candidate.targets.remove(1).application;
     assert_eq!(
-        check_coverage(&union, &coverage(&candidate), &f.catalog(), &mut f.budget()),
+        check_coverage(&union, &coverage(&candidate), &mut f.budget()),
         Err(UpdateError::MissingTarget(missing))
     );
 }
 
 #[test]
-fn bounded_wire_roundtrip_and_correspondence_do_not_depend_on_process_ids() {
+fn structural_costs_reject_partial_evidence() {
     let f = Fixture::new();
     let original = f.initializer_evidence();
-    let mut references = vec![];
-    original
-        .visit_definition_ids(
-            &mut |id| {
-                references.push(id.clone());
-                Ok(())
-            },
-            &f.cancel,
-        )
-        .unwrap();
-    let encoding = PortableDefinitionTable::encode(&references).unwrap();
-    let mut materialized = f.budget();
-    let record = UpdateEvidenceRecord::encode(&original, &encoding, &mut materialized).unwrap();
-    let codec = DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_little_endian()
-        .with_limit(64 * 1024 * 1024);
-    let bytes = codec.serialize(&record).unwrap();
-    let mut streamed = Vec::new();
-    let mut charged = f.budget();
-    UpdateEvidenceRecord::write_canonical(&original, &encoding, &mut charged, &mut streamed)
-        .unwrap();
-    assert_eq!(streamed, bytes);
-    assert_eq!(charged.remaining().bytes, materialized.remaining().bytes);
-    assert_eq!(
-        charged.remaining().records,
-        materialized.remaining().records
-    );
-    assert_eq!(charged.remaining().visits, materialized.remaining().visits);
+    let mut session = f.budget();
+    admission::charge_evidence(&original, &mut session).unwrap();
+    let remaining = session.remaining();
     let exact = Limits {
-        bytes: bytes.len(),
-        records: Limits::default().records - materialized.remaining().records,
-        visits: Limits::default().visits - materialized.remaining().visits + references.len(),
+        bytes: Limits::default().bytes - remaining.bytes,
+        records: Limits::default().records - remaining.records,
+        visits: Limits::default().visits - remaining.visits,
         applications: 0,
     };
     let account = |limits| {
@@ -517,16 +365,6 @@ fn bounded_wire_roundtrip_and_correspondence_do_not_depend_on_process_ids() {
     ] {
         assert_eq!(account(short), Err(UpdateError::LimitExceeded));
     }
-    let record: UpdateEvidenceRecord = codec.deserialize(&bytes).unwrap();
-    let decoding = encoding.table.decode().unwrap();
-    let decoded = record.decode(&decoding, &mut f.budget()).unwrap();
-    let mut correspondence = DeclarationCorrespondence::new();
-    let old = correspondence.import(&original, [], &f.cancel).unwrap();
-    let new = correspondence.import(&decoded, [], &f.cancel).unwrap();
-    assert_eq!(old, new);
-    compare_initializers(&old, &new, &mut f.budget()).unwrap();
-    let invalid = u64::MAX.to_le_bytes();
-    assert!(codec.deserialize::<UpdateEvidenceRecord>(&invalid).is_err());
 }
 
 #[test]
@@ -539,13 +377,8 @@ fn dynamic_coverage_includes_each_candidate_receiver_and_never_uses_old_bodies()
         associated_types: Default::default(),
     };
     let call = CallRequirement::Interface(Box::new(InterfaceCallContract {
-        constructions: vec![],
-        normalizations: vec![],
-        receiver: None,
-        operations: vec![],
         interface: interface.clone(),
         method_slot: 0,
-        arguments: vec![],
     }));
     let methods = [
         ConstructionMethod {
@@ -569,13 +402,13 @@ fn dynamic_coverage_includes_each_candidate_receiver_and_never_uses_old_bodies()
     envelope.requirements.push(call);
     let mut available = coverage(&candidate);
     available.methods = &methods;
-    check_coverage(&envelope, &available, &f.catalog(), &mut f.budget()).unwrap();
+    check_coverage(&envelope, &available, &mut f.budget()).unwrap();
     let removed = candidate.bodies.pop().unwrap().requirement.origin;
     candidate.targets.pop();
     let mut available = coverage(&candidate);
     available.methods = &methods;
     assert_eq!(
-        check_coverage(&envelope, &available, &f.catalog(), &mut f.budget()),
+        check_coverage(&envelope, &available, &mut f.budget()),
         Err(UpdateError::MissingTarget(removed))
     );
 }
@@ -604,28 +437,10 @@ fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
             f.root.module(),
             native.clone(),
         ))));
-    let declaration = NativeDeclaration {
-        concrete_result: None,
-        declaration: native.instance.declaration.clone(),
-        function: FnDecl {
-            host_policy: None,
-            method_policy: MethodPolicy::default(),
-            implementation: CallableImplementation::Native(native.binding.clone()),
-            signature: FnSignatureCore {
-                name: "native".into(),
-                generic_params: vec![],
-                bounds: vec![],
-                params: vec![],
-                return_type: native.signature.result.clone(),
-            },
-        },
-        callable_requirements: vec![],
-    };
-    let catalog = ProofCatalog::new(vec![], [], [], [&declaration], &f.cancel).unwrap();
     let unproved = [NativeClosure::borrowed(f.root.module(), &native)];
     let mut available = coverage(&candidate);
     available.natives = &unproved;
-    check_coverage(&envelope, &available, &catalog, &mut f.budget()).unwrap();
+    check_coverage(&envelope, &available, &mut f.budget()).unwrap();
 
     // Same import, no adapter to infer ownership from: the other module still
     // cannot cover the exact witness of this importer.
@@ -633,11 +448,11 @@ fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
     let misplaced = [NativeClosure::borrowed(&other, &native)];
     available.natives = &misplaced;
     assert_eq!(
-        check_coverage(&envelope, &available, &catalog, &mut f.budget()),
+        check_coverage(&envelope, &available, &mut f.budget()),
         Err(UpdateError::InvalidEvidence)
     );
     assert_eq!(
-        expand_requests(&envelope, &available, &catalog, &mut f.budget()).unwrap(),
+        expand_requests(&envelope, &available, &mut f.budget()).unwrap(),
         DemandRequests {
             native_witnesses: vec![NativeWitness::new(f.root.module(), native.clone())],
             ..Default::default()
@@ -660,13 +475,13 @@ fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
         &f.cancel,
     )
     .unwrap();
-    check_coverage(&repeated, &available, &catalog, &mut linear).unwrap();
+    check_coverage(&repeated, &available, &mut linear).unwrap();
     let sealed = [NativeClosure {
         callbacks: Some(&[]),
         ..NativeClosure::borrowed(f.root.module(), &native)
     }];
     available.natives = &sealed;
-    check_coverage(&envelope, &available, &catalog, &mut f.budget()).unwrap();
+    check_coverage(&envelope, &available, &mut f.budget()).unwrap();
     let callbacks = [CallRequirement::Direct(f.identity("absent_callback"))];
     let trusted = [NativeClosure {
         callbacks: Some(&callbacks),
@@ -674,7 +489,7 @@ fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
     }];
     available.natives = &trusted;
     assert_eq!(
-        check_coverage(&envelope, &available, &catalog, &mut f.budget()),
+        check_coverage(&envelope, &available, &mut f.budget()),
         Err(UpdateError::MissingTarget(f.identity("absent_callback")))
     );
 }
@@ -692,7 +507,7 @@ fn limits_and_cancellation_fail_instead_of_truncating() {
     )
     .unwrap();
     assert_eq!(
-        compare_initializers(&evidence, &evidence, &mut budget),
+        admission::charge_evidence(&evidence, &mut budget),
         Err(UpdateError::LimitExceeded)
     );
     let mut budget = Budget::new(
@@ -707,12 +522,6 @@ fn limits_and_cancellation_fail_instead_of_truncating() {
         publication_demands(&evidence, &mut budget),
         Err(UpdateError::LimitExceeded)
     );
-    let encoding = PortableDefinitionTable::encode(&[
-        f.identity("hash").declaration,
-        f.identity("helper").declaration,
-        f.identity("handler").declaration,
-    ])
-    .unwrap();
     let mut budget = Budget::new(
         Limits {
             bytes: 1,
@@ -722,7 +531,7 @@ fn limits_and_cancellation_fail_instead_of_truncating() {
     )
     .unwrap();
     assert!(matches!(
-        UpdateEvidenceRecord::encode(&evidence, &encoding, &mut budget),
+        admission::charge_evidence(&evidence, &mut budget),
         Err(UpdateError::LimitExceeded)
     ));
     let envelope = publication_demands(&evidence, &mut f.budget()).unwrap();
@@ -735,13 +544,13 @@ fn limits_and_cancellation_fail_instead_of_truncating() {
     )
     .unwrap();
     assert_eq!(
-        check_coverage(&envelope, &coverage(&evidence), &f.catalog(), &mut budget),
+        check_coverage(&envelope, &coverage(&evidence), &mut budget),
         Err(UpdateError::LimitExceeded)
     );
     let mut too_wide = evidence.clone();
     too_wide.bodies[0].actual_instructions[0].operands = vec![CanonicalOperand::Local(0); 4097];
     assert!(matches!(
-        UpdateEvidenceRecord::encode(&too_wide, &encoding, &mut f.budget()),
+        admission::charge_evidence(&too_wide, &mut f.budget()),
         Err(UpdateError::LimitExceeded)
     ));
     let mut distinct = Budget::new(
@@ -758,10 +567,6 @@ fn limits_and_cancellation_fail_instead_of_truncating() {
     f.cancel.cancel();
     assert_eq!(
         admission::charge_evidence(&evidence, &mut budget),
-        Err(UpdateError::Cancelled)
-    );
-    assert_eq!(
-        compare_initializers(&evidence, &evidence, &mut budget),
         Err(UpdateError::Cancelled)
     );
 }

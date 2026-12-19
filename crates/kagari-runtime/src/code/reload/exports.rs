@@ -1,100 +1,359 @@
-//! Compact public-namespace inclusion, independent of executable indices.
+//! Public names resolve to exact closed applications. Alias cycles consume one
+//! path segment per step. Publication compares pairs of namespaces only once.
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity, definition::DefinitionId,
-        references::DefinitionReferenceError,
-    },
+    identity::{ModuleIdentity, PackageId},
+};
+use kagari_bytecode::{
+    evidence::{Cell, Import, Target},
+    program::{CompactProgram, TypedConstant, contract::ExportTarget, sections::Subject},
 };
 use kagari_exec::{
-    declarations::{FnDecl, TypeDefKind},
     decode_limits::MAX_TABLE_RECORDS,
-    exec_types::{
-        ModuleContract, PublicItem,
-        named::{
-            NamedContract,
-            correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
-        },
-    },
-    exports::{ProgramExports, TypeExport},
+    exec_types::ConcreteFunctionIdentity,
+    exports::path::{PublicPathError, validate_path},
 };
-use kagari_types::{
-    callable::Signature,
-    language::constructors::NativeTypeConstructor,
-    range::RangeKind,
-    scalar::BuiltinType,
-    ty::{GenericBound, NominalTy, Ty},
-};
+use kagari_types::{callable::Signature, ty::Ty};
 
-use crate::code::{LinkError, poll};
+use crate::code::{LinkError, poll, reflection::FunctionMetadata};
 
-type Modules<'a> = HashMap<&'a ModuleIdentity, &'a ModuleContract>;
+#[derive(Debug, Default)]
+pub(in crate::code) struct Exports {
+    entry: Option<(ConcreteFunctionIdentity, Signature)>,
+    names: HashMap<ModuleIdentity, Namespace>,
+    members: HashMap<(Ty, String, Vec<Ty>), Member>,
+}
 
-pub(super) fn check(
-    root: &ModuleIdentity,
-    old: &ProgramExports,
-    new: &ProgramExports,
-    old_modules: &Modules<'_>,
-    new_modules: &Modules<'_>,
-    cancel: &CancellationToken,
-) -> Result<(), LinkError> {
-    let binder = DefinitionId::root(ModuleIdentity::single_file("compact-reload-export-binder"))
-        .and_then(|root| root.child(DefinitionKind::Function, "binder", 0))
-        .map_err(|_| DefinitionReferenceError::InvalidContract)?;
-    let old_symbols = Symbols::new(old, old_modules, &binder, cancel)?;
-    let new_symbols = Symbols::new(new, new_modules, &binder, cancel)?;
-    if let Some(old_entry) = &old.entry {
-        let new_entry = new.entry.as_ref().ok_or(LinkError::IncompatibleExports)?;
-        if old_symbols.functions[old_entry] != new_symbols.functions[new_entry] {
-            return Err(LinkError::IncompatibleExports);
+#[derive(Debug, Default)]
+struct Namespace {
+    realization_of: Option<PackageId>,
+    reachable: bool,
+    modules: BTreeMap<String, ModuleIdentity>,
+    types: HashMap<String, BTreeMap<Vec<Ty>, Ty>>,
+    values: HashMap<String, BTreeMap<Vec<Ty>, Value>>,
+}
+
+#[derive(Debug)]
+enum Value {
+    Function(Arc<FunctionMetadata>),
+    Native(Import),
+    Constant(Arc<TypedConstant>),
+    Static(Cell),
+}
+
+impl Value {
+    fn compatible(&self, candidate: &Value) -> bool {
+        match (self, candidate) {
+            (Self::Function(old), Self::Function(new)) => old.signature == new.signature,
+            (Self::Native(a), Self::Native(b)) => a == b,
+            (Self::Constant(a), Self::Constant(b)) => a == b,
+            (Self::Static(a), Self::Static(b)) => a == b,
+            _ => false,
         }
     }
-    if old.namespaces.is_empty() {
-        return Ok(());
-    }
-    let mut walk = Walk {
-        remaining: MAX_TABLE_RECORDS,
-        seen: HashSet::new(),
-        pending: Vec::new(),
-        cancel,
-    };
-    walk.enqueue(root, root)?;
-    // Old canonical namespaces must remain query starts even when aliases now
-    // lead somewhere else. Directional inclusion is bounded in cyclic graphs.
-    for identity in old.namespaces.keys() {
-        walk.enqueue(identity, identity)?;
-    }
-    while let Some((left, right)) = walk.pending.pop() {
-        let a = &old.namespaces[left];
-        let b = new
-            .namespaces
-            .get(right)
-            .ok_or(LinkError::IncompatibleExports)?;
-        for (name, target) in &a.functions {
-            walk.charge()?;
-            let next = b
-                .functions
-                .get(name)
-                .ok_or(LinkError::IncompatibleExports)?;
-            if old_symbols.functions[target] != new_symbols.functions[next] {
-                return Err(LinkError::IncompatibleExports);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::code) struct Member {
+    pub(in crate::code) target: Target,
+    pub(in crate::code) has_receiver: bool,
+}
+
+impl Exports {
+    pub(super) fn capture(
+        program: &CompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<Self, LinkError> {
+        let entry = program.entry.map(|id| {
+            let body = &program.functions[id.index()];
+            (body.identity.clone(), body.signature.clone())
+        });
+        let mut result = Self {
+            entry,
+            ..Self::default()
+        };
+        let mut functions = HashMap::new();
+        let mut constants = HashMap::new();
+        let mut names = HashMap::new();
+        for item in program.reflection.iter().flatten() {
+            poll(cancel)?;
+            names.insert(&item.subject, item.name.as_str());
+        }
+        for module in &program.modules {
+            poll(cancel)?;
+            let ns = result.names.entry(module.identity.clone()).or_default();
+            ns.realization_of.clone_from(&module.realization_of);
+            for export in &module.exports {
+                poll(cancel)?;
+                let name = &export.name;
+                let (arguments, value) = match &export.target {
+                    ExportTarget::Module(id) => {
+                        ns.modules
+                            .insert(name.clone(), program.modules[id.index()].identity.clone());
+                        continue;
+                    }
+                    ExportTarget::Type { ty, inputs } => {
+                        ns.types
+                            .entry(name.clone())
+                            .or_default()
+                            .insert(inputs.clone(), ty.clone());
+                        continue;
+                    }
+                    ExportTarget::Function(id) => {
+                        let body = &program.functions[id.index()];
+                        let meta = functions.entry(*id).or_insert_with(|| {
+                            let label = |subject: Subject| {
+                                names.get(&subject).map(|name| (*name).to_owned())
+                            };
+                            Arc::new(FunctionMetadata {
+                                declaration: body.identity.declaration.clone(),
+                                arguments: body.identity.arguments.clone(),
+                                name: label(Subject::Function(*id)),
+                                parameters: (0..body.signature.params.len())
+                                    .map(|i| label(Subject::Parameter(*id, i as u32)))
+                                    .collect(),
+                                signature: body.signature.clone(),
+                            })
+                        });
+                        (
+                            body.identity.arguments.clone(),
+                            Value::Function(Arc::clone(meta)),
+                        )
+                    }
+                    ExportTarget::Native(row) => {
+                        let key = program.import(*row).ok_or(LinkError::IncompatibleExports)?;
+                        (key.instance.arguments.clone(), Value::Native(key))
+                    }
+                    ExportTarget::Constant(row) => {
+                        let value = constants.entry(*row).or_insert_with(|| {
+                            Arc::new(
+                                program.modules[row.owner.index()].constants[row.index as usize]
+                                    .clone(),
+                            )
+                        });
+                        (vec![], Value::Constant(Arc::clone(value)))
+                    }
+                    ExportTarget::Static(row) => {
+                        let item = &program.modules[row.owner.index()].statics[row.index as usize];
+                        (item.arguments.clone(), Value::Static(item.into()))
+                    }
+                    ExportTarget::Member {
+                        receiver,
+                        arguments,
+                        has_receiver,
+                        target,
+                    } => {
+                        let key = (receiver.clone(), name.clone(), arguments.clone());
+                        let target = program
+                            .target(*target)
+                            .ok_or(LinkError::IncompatibleExports)?;
+                        // A Native member selects its supplying application. An
+                        // importer's separate slot proves the right to invoke it.
+                        result.members.insert(
+                            key,
+                            Member {
+                                target,
+                                has_receiver: *has_receiver,
+                            },
+                        );
+                        continue;
+                    }
+                };
+                ns.values
+                    .entry(name.clone())
+                    .or_default()
+                    .insert(arguments, value);
             }
         }
-        for (name, target) in &a.types {
-            walk.charge()?;
-            let next = b.types.get(name).ok_or(LinkError::IncompatibleExports)?;
-            if old_symbols.normalize_type(target)? != new_symbols.normalize_type(next)? {
-                return Err(LinkError::IncompatibleExports);
+        // A dependency can supply definitions without being a public query
+        // start. Only export edges from this publication's root grant that.
+        let mut pending = vec![program.root];
+        while let Some(id) = pending.pop() {
+            poll(cancel)?;
+            let module = &program.modules[id.index()];
+            let ns = result
+                .names
+                .get_mut(&module.identity)
+                .expect("captured module");
+            if ns.reachable {
+                continue;
+            }
+            ns.reachable = true;
+            for item in &module.exports {
+                poll(cancel)?;
+                if let ExportTarget::Module(target) = item.target {
+                    pending.push(target);
+                }
             }
         }
-        for (name, left) in &a.modules {
-            let right = b.modules.get(name).ok_or(LinkError::IncompatibleExports)?;
-            walk.enqueue(left, right)?;
+        Ok(result)
+    }
+
+    pub(in crate::code) fn bindings(&self) -> impl Iterator<Item = ConcreteFunctionIdentity> + '_ {
+        self.entry.iter().map(|(id, _)| id.clone()).chain(
+            self.names
+                .values()
+                .flat_map(|ns| ns.values.values())
+                .filter_map(|values| {
+                    let Value::Function(meta) = values.get(&[] as &[Ty])? else {
+                        return None;
+                    };
+                    Some(ConcreteFunctionIdentity {
+                        declaration: meta.declaration.clone(),
+                        arguments: vec![],
+                        generated: None,
+                    })
+                }),
+        )
+    }
+
+    pub(in crate::code) fn member(
+        &self,
+        receiver: &Ty,
+        name: &str,
+        args: &[Ty],
+    ) -> Option<&Member> {
+        self.members
+            .get(&(receiver.clone(), name.to_owned(), args.to_vec()))
+    }
+
+    pub(in crate::code) fn members(
+        &self,
+    ) -> impl Iterator<Item = (&(Ty, String, Vec<Ty>), &Member)> {
+        self.members.iter()
+    }
+
+    fn resolve<'a>(
+        &self,
+        start: &ModuleIdentity,
+        path: &'a str,
+    ) -> Result<(&Namespace, &'a str), PublicPathError> {
+        validate_path(path)?;
+        let mut ns = self.names.get(start).ok_or(PublicPathError::InvalidGraph)?;
+        let mut parts = path.split("::").peekable();
+        while let Some(name) = parts.next() {
+            if parts.peek().is_none() {
+                return Ok((ns, name));
+            }
+            let next = ns.modules.get(name).ok_or(PublicPathError::NotFound)?;
+            ns = self.names.get(next).ok_or(PublicPathError::InvalidGraph)?;
+        }
+        Err(PublicPathError::InvalidPath)
+    }
+
+    pub(in crate::code) fn function(
+        &self,
+        root: &ModuleIdentity,
+        path: &str,
+        arguments: &[Ty],
+    ) -> Result<&FunctionMetadata, PublicPathError> {
+        let (ns, name) = self.resolve(root, path)?;
+        if let Some(values) = ns.values.get(name) {
+            return match values.get(arguments) {
+                Some(Value::Function(meta)) => Ok(meta),
+                Some(_) => Err(PublicPathError::WrongTargetKind),
+                None => Err(PublicPathError::NotFound),
+            };
+        }
+        Err(ns.missing(name))
+    }
+
+    pub(in crate::code) fn types(
+        &self,
+        root: &ModuleIdentity,
+        path: &str,
+    ) -> Result<&BTreeMap<Vec<Ty>, Ty>, PublicPathError> {
+        let (ns, name) = self.resolve(root, path)?;
+        ns.types.get(name).ok_or_else(|| ns.missing(name))
+    }
+
+    pub(in crate::code) fn exposes(&self, ty: &Ty) -> bool {
+        self.names.values().any(|ns| {
+            ns.reachable
+                && ns
+                    .types
+                    .values()
+                    .any(|items| items.values().any(|value| value == ty))
+        })
+    }
+
+    pub(super) fn check(&self, old: &Self, cancel: &CancellationToken) -> Result<(), LinkError> {
+        let error = || LinkError::IncompatibleExports;
+        if old.entry.is_some() && old.entry != self.entry {
+            return Err(error());
+        }
+        for (key, item) in &old.members {
+            poll(cancel)?;
+            let next = self.members.get(key).ok_or_else(error)?;
+            let equal = match (&item.target, &next.target) {
+                (Target::Native(a), Target::Native(b)) => a.instance == b.instance,
+                _ => item.target == next.target,
+            };
+            if !equal || item.has_receiver != next.has_receiver {
+                return Err(error());
+            }
+        }
+        let mut walk = Walk {
+            remaining: MAX_TABLE_RECORDS,
+            seen: HashSet::new(),
+            pending: Vec::new(),
+            cancel,
+        };
+        for (id, namespace) in &old.names {
+            let Some(current) = self.names.get(id) else {
+                return Err(LinkError::MissingModule(id.clone()));
+            };
+            if namespace.realization_of != current.realization_of {
+                return Err(LinkError::MissingModule(id.clone()));
+            }
+            if namespace.reachable && !current.reachable {
+                return Err(error());
+            }
+            walk.enqueue(id, id)?;
+        }
+        while let Some((left, right)) = walk.pending.pop() {
+            let a = &old.names[left];
+            let b = self.names.get(right).ok_or_else(error)?;
+            for (name, items) in &a.values {
+                let candidates = b.values.get(name).ok_or_else(error)?;
+                for (args, old) in items {
+                    walk.charge()?;
+                    if !old.compatible(candidates.get(args).ok_or_else(error)?) {
+                        return Err(error());
+                    }
+                }
+            }
+            for (name, items) in &a.types {
+                let candidates = b.types.get(name).ok_or_else(error)?;
+                for (args, old) in items {
+                    walk.charge()?;
+                    if candidates.get(args) != Some(old) {
+                        return Err(error());
+                    }
+                }
+            }
+            for (name, left) in &a.modules {
+                walk.enqueue(left, b.modules.get(name).ok_or_else(error)?)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Namespace {
+    fn missing(&self, name: &str) -> PublicPathError {
+        if self.modules.contains_key(name)
+            || self.types.contains_key(name)
+            || self.values.contains_key(name)
+        {
+            PublicPathError::WrongTargetKind
+        } else {
+            PublicPathError::NotFound
         }
     }
-    Ok(())
 }
 
 struct Walk<'a> {
@@ -125,131 +384,4 @@ impl<'a> Walk<'a> {
         }
         Ok(())
     }
-}
-
-#[derive(PartialEq, Eq)]
-struct FunctionContract {
-    signature: Signature,
-    generic_count: usize,
-    bounds: Vec<GenericBound>,
-}
-
-struct Symbols<'a> {
-    functions: HashMap<&'a DefinitionId, FunctionContract>,
-    types: HashMap<(&'a ModuleIdentity, DefinitionKind, &'a str), &'a PublicItem>,
-}
-
-impl<'a> Symbols<'a> {
-    fn new(
-        exports: &'a ProgramExports,
-        modules: &Modules<'a>,
-        binder: &DefinitionId,
-        cancel: &CancellationToken,
-    ) -> Result<Self, LinkError> {
-        let mut declarations = HashMap::new();
-        let mut types = HashMap::new();
-        for (&identity, &module) in modules {
-            for record in &module.named_declarations {
-                poll(cancel)?;
-                if let NamedContract::Function(function) = &record.contract {
-                    declarations.insert(&record.declaration, function);
-                }
-            }
-            for item in &module.public_items {
-                poll(cancel)?;
-                let kind = match item {
-                    PublicItem::Type(record) => record.kind.definition_kind(),
-                    PublicItem::Trait(_) => DefinitionKind::Trait,
-                    _ => continue,
-                };
-                types.insert((identity, kind, item.name()), item);
-            }
-        }
-        let mut functions = HashMap::new();
-        for id in exports
-            .namespaces
-            .values()
-            .flat_map(|namespace| namespace.functions.values())
-            .chain(&exports.entry)
-        {
-            poll(cancel)?;
-            if !functions.contains_key(id) {
-                let declaration = declarations.get(id).ok_or(LinkError::IncompatibleExports)?;
-                functions.insert(id, function_contract(declaration, binder, cancel)?);
-            }
-        }
-        Ok(Self { functions, types })
-    }
-
-    fn normalize_type(&self, export: &TypeExport) -> Result<TypeExport, LinkError> {
-        let TypeExport::Declaration(id) = export else {
-            return Ok(export.clone());
-        };
-        let name = id.name().ok_or(LinkError::IncompatibleExports)?;
-        let kind = id.kind().ok_or(LinkError::IncompatibleExports)?;
-        let item = self
-            .types
-            .get(&(id.module(), kind, name))
-            .ok_or(LinkError::IncompatibleExports)?;
-        let nominal = NominalTy {
-            declaration: id.clone(),
-            arguments: Vec::new(),
-            associated_types: BTreeMap::new(),
-        };
-        let ty = match item {
-            PublicItem::Type(record) if record.generic_params.is_empty() => match record.kind {
-                TypeDefKind::Struct => Ty::structure(nominal),
-                TypeDefKind::Enum => Ty::enumeration(nominal),
-                TypeDefKind::NativeStorage(_) => Ty::native_object(nominal),
-                TypeDefKind::Host(_) => Ty::host(id.clone()),
-                TypeDefKind::Native(NativeTypeConstructor::String) => {
-                    Ty::builtin(BuiltinType::String)
-                }
-                TypeDefKind::Native(NativeTypeConstructor::Range(RangeKind::Full)) => {
-                    Ty::range(Box::new(Ty::builtin(BuiltinType::Unit)), RangeKind::Full)
-                }
-                TypeDefKind::Native(_) => return Err(LinkError::IncompatibleExports),
-            },
-            PublicItem::Trait(record) if record.generic_params.is_empty() => Ty::interface(nominal),
-            PublicItem::Type(_) | PublicItem::Trait(_) => return Ok(export.clone()),
-            _ => return Err(LinkError::IncompatibleExports),
-        };
-        Ok(TypeExport::Closed(ty))
-    }
-}
-
-fn function_contract(
-    function: &FnDecl,
-    binder: &DefinitionId,
-    cancel: &CancellationToken,
-) -> Result<FunctionContract, LinkError> {
-    let owners = function
-        .signature
-        .generic_params
-        .iter()
-        .map(|parameter| {
-            parameter
-                .owner
-                .authored()
-                .ok_or(LinkError::IncompatibleExports)
-        })
-        .collect::<Result<HashSet<_>, _>>()?;
-    let signature = if owners.is_empty() {
-        function.signature.clone()
-    } else {
-        function
-            .normalize_definitions(&mut DefinitionNormalization::new(
-                &mut |id| Ok(if owners.contains(id) { binder } else { id }.clone()),
-                cancel,
-            ))?
-            .signature
-    };
-    Ok(FunctionContract {
-        generic_count: signature.generic_params.len(),
-        signature: Signature {
-            params: signature.params.into_iter().map(|param| param.ty).collect(),
-            result: signature.return_type,
-        },
-        bounds: signature.bounds,
-    })
 }

@@ -258,7 +258,7 @@ fn wide_long_branch_and_wide_call_resume_at_logical_word_boundaries() {
     let bool_ty = Ty::builtin(BuiltinType::Bool);
     let caller = add_body(&mut program, "caller", i32_ty.clone());
     let callee = add_body(&mut program, "callee", i32_ty.clone());
-    parameter(&mut program, caller, "take", &bool_ty);
+    parameter(&mut program, caller, &bool_ty);
     let body = &mut program.functions[callee];
     body.scalars.resize(257, SlotType::Value(i32_ty.clone()));
     // A three-word latch targets the preceding two-word move. The saved
@@ -343,13 +343,8 @@ fn shared_switch_offsets_are_relative_to_each_site_across_wide_words() {
     let mut program = empty_product("shared-switch");
     let int = Ty::builtin(BuiltinType::I32);
     let entry = add_body(&mut program, "select", int.clone());
-    parameter(
-        &mut program,
-        entry,
-        "second",
-        &Ty::builtin(BuiltinType::Bool),
-    );
-    parameter(&mut program, entry, "key", &int);
+    parameter(&mut program, entry, &Ty::builtin(BuiltinType::Bool));
+    parameter(&mut program, entry, &int);
     let body = &mut program.functions[entry];
     body.scalars.resize(257, SlotType::Value(int));
     body.switches.push(SwitchTable {

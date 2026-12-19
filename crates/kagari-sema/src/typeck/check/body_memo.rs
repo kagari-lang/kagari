@@ -15,7 +15,6 @@ use crate::{
         table::{BodyCheckResult, TypeTable, persistent},
     },
 };
-use bincode::{DefaultOptions, Options};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_hir::{
     collections::HashMap,
@@ -26,6 +25,7 @@ use kagari_hir::{
     lower::LoweredModule,
 };
 use kagari_source::diagnostic::Diagnostic;
+use postcard::take_from_bytes;
 use std::sync::Arc;
 
 pub(super) struct BodyMemo<'a> {
@@ -222,13 +222,10 @@ impl<'a> DiskBody<'a> {
         names: &ResolvedNames,
         table: &mut TypeTable,
     ) -> Result<bool, Cancelled> {
-        let Some(mut bytes) = self.session.candidate(&self.key) else {
+        let Some(bytes) = self.session.candidate(&self.key) else {
             return Ok(false);
         };
-        let Ok(reads) = DefaultOptions::new()
-            .with_limit(bytes.len() as u64)
-            .deserialize_from::<_, Reads>(&mut bytes)
-        else {
+        let Ok((reads, bytes)) = take_from_bytes::<Reads>(bytes) else {
             return Ok(false);
         };
         if !reads.validate(indexes)? {
@@ -273,10 +270,7 @@ impl<'a> DiskBody<'a> {
         let Some(facts) = persistent::encode(body, self.lowered, self.owner, cancel)? else {
             return Ok(());
         };
-        let Ok(mut bytes) = DefaultOptions::new()
-            .with_limit(256 * 1024)
-            .serialize(&reads)
-        else {
+        let Some(mut bytes) = persistent::encode_part(&reads, facts.len()) else {
             return Ok(());
         };
         bytes.extend_from_slice(&facts);

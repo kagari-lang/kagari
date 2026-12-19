@@ -7,9 +7,14 @@ use std::{
 };
 
 use kagari_base::identity::definition::DefinitionId;
-use kagari_bytecode::verify::host_handle_call;
-use kagari_exec::declarations::{NativeDeclaration, host::HostPassingStyle};
-use kagari_types::ty::{Ty, TyKind};
+use kagari_exec::declarations::{
+    NativeDeclaration,
+    host::{HostFunctionEffects, HostPassingStyle},
+};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 use crate::{
     api::value::RegisteredHost,
@@ -248,6 +253,66 @@ impl HostAdapter {
     }
 }
 
+// Only the installation can authorize a loan or an allocating tuple result.
+fn host_handle_call(native: &NativeDeclaration) -> bool {
+    let function = &native.function;
+    let signature = &function.signature;
+    let Some(policy) = &function.host_policy else {
+        return false;
+    };
+    let mut has_host = false;
+    signature.generic_params.is_empty()
+        && signature.bounds.is_empty()
+        && function.method_policy.receiver_access.is_none()
+        && native.callable_requirements.is_empty()
+        && native.concrete_result.is_none()
+        && policy.passing.len() == signature.params.len()
+        && policy
+            .passing
+            .iter()
+            .zip(&signature.params)
+            .all(|(style, param)| match style {
+                HostPassingStyle::Owned => true,
+                HostPassingStyle::SharedBorrow => matches!(param.ty.kind(), TyKind::Host(_)),
+                HostPassingStyle::UniqueBorrow => {
+                    matches!(param.ty.kind(), TyKind::Host(_))
+                        && policy.effects.may_mutate_host_state
+                }
+            })
+        && matches!(
+            policy.effects,
+            HostFunctionEffects {
+                may_read_immutable_configuration: false,
+                may_suspend: false,
+                ..
+            }
+        )
+        && signature
+            .params
+            .iter()
+            .all(|param| host_carrier(&param.ty, false, &mut has_host))
+        && host_carrier(
+            &signature.return_type,
+            policy.effects.may_allocate,
+            &mut has_host,
+        )
+        && has_host
+}
+
+fn host_carrier(ty: &Ty, tuples: bool, has_host: &mut bool) -> bool {
+    match ty.kind() {
+        TyKind::Host(_) => {
+            *has_host = true;
+            true
+        }
+        TyKind::Builtin(kind) => !matches!(kind, BuiltinType::Never | BuiltinType::String),
+        TyKind::Tuple(fields) if tuples => fields
+            .iter()
+            .all(|field| host_carrier(field, tuples, has_host)),
+        _ => false,
+    }
+}
+
 impl NativeBindings {
     pub(crate) fn bind_host<N: HostFn>(
         &mut self,
@@ -295,7 +360,7 @@ impl NativeBindings {
             let borrow = if let Some((kind, payload)) = passing.loan() {
                 bindings
                     .ok_or(NativeLinkFault::Missing)?
-                    .check_payload(id, payload)
+                    .check_payload(&id.declaration, payload)
                     .map_err(|_| NativeLinkFault::Mismatch)?;
                 loans += 1;
                 Some(kind)
@@ -313,6 +378,7 @@ impl NativeBindings {
         self.insert(
             authorized,
             Adapter::Exact {
+                callbacks: Box::default(),
                 signature: typed,
                 receiver_access: None,
                 invoker: NativeInvoker::HostHandles(HostAdapter::Handles {

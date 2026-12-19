@@ -6,7 +6,7 @@ use crate::{
     resolver::resolved::ResolvedNames,
     typeck::{
         BodyTypeEnv, TypeIndexes,
-        body::BodyChecker,
+        body::{BodyChecker, BodyContract},
         completion,
         state::TypeCheckState,
         ty::{display_type, resolve_type},
@@ -104,8 +104,12 @@ pub(super) fn initializers(
             indexes,
             diagnostics,
             table,
-            &item.name,
-            expected.clone(),
+            BodyContract::initializer(
+                indexes.declarations,
+                &item.name,
+                expected.clone(),
+                lowered.module.expr_span(initializer),
+            ),
         );
         let actual =
             checker.solve_initializer(initializer, &mut BodyTypeEnv::default(), Some(&expected));

@@ -3,7 +3,10 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_bytecode::{
+    artifact::{CompactArtifact, PackageBytes},
+    verify::VerifiedCompactProgram,
+};
 use kagari_exec::declarations::{
     FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
     callable::CallableImplementation,
@@ -86,7 +89,7 @@ pub fn emit(
     client: &str,
     evidence: ExecutableModule,
     cancel: &CancellationToken,
-) -> Vec<u8> {
+) -> Vec<PackageBytes> {
     let interfaces = ModuleIdentity::new("interfaces", interface_path).unwrap();
     let client_owner = ModuleIdentity::root("host-interface");
     let demo = &evidence.identity;
@@ -132,12 +135,15 @@ pub fn emit(
     let checked = session.compile_snapshot(sources, entry, cancel).unwrap();
     export(&checked, Default::default())
         .unwrap()
-        .to_bytes(cancel)
+        .to_packages(cancel)
         .unwrap()
 }
 
-pub fn decode(bytes: &[u8], cancel: &CancellationToken) -> VerifiedCompactProgram {
-    let artifact = CompactArtifact::from_bytes(bytes, cancel).unwrap();
+pub fn decode(files: &[PackageBytes], cancel: &CancellationToken) -> VerifiedCompactProgram {
+    let (root, rest) = files.split_first().unwrap();
+    let dependencies: Vec<_> = rest.iter().map(|file| file.bytes.as_slice()).collect();
+    let artifact =
+        CompactArtifact::from_bytes_with_dependencies(&root.bytes, &dependencies, cancel).unwrap();
     assert!(artifact.source_package().is_none());
     artifact.into_parts().0
 }

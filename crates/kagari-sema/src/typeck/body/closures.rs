@@ -5,7 +5,6 @@ use crate::{
         BodyTypeEnv, asynchronous as async_types,
         body::{BodyChecker, ClosureReturn},
         completion,
-        ty::{TypeContext, resolve_type_in},
     },
     types::TyExt,
 };
@@ -63,19 +62,7 @@ impl BodyChecker<'_> {
         let mut param_types = Vec::with_capacity(params.len());
         for (index, param) in params.iter().enumerate() {
             let ty = if let Some(annotation) = param.ty {
-                self.prepare_annotation_holes(annotation);
-                resolve_type_in(
-                    &self.lowered.module,
-                    annotation,
-                    TypeContext {
-                        declarations: self.declarations,
-                        generics: &env.generics,
-                        self_type: None,
-                        implementation: None,
-                    },
-                    self.type_table,
-                    self.cancel,
-                )
+                self.annotation(annotation)
             } else if let Some(ty) = expected_params.and_then(|types| types.get(index)) {
                 if self.is_direct() && ty.is_unresolved() {
                     self.require_inference();
@@ -149,7 +136,7 @@ impl BodyChecker<'_> {
             reported,
         } in returns
         {
-            if result.conflicts_with(&returned) {
+            if self.conflicts(&result, &returned) {
                 // Contextual checking may already have reported this exact
                 // conflict. Enrich that report in its original order. Traverse
                 // in return order since constructor refinement can remove earlier

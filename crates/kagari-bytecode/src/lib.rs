@@ -6,6 +6,7 @@
 pub mod artifact;
 mod catalog;
 pub mod disassembly;
+pub mod edit;
 pub mod evidence;
 pub mod native;
 pub mod program;

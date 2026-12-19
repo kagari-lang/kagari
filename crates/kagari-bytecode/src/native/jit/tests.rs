@@ -2,7 +2,7 @@ mod arrays;
 
 use super::{effect, frame_effect, project};
 use crate::{
-    evidence::project_evidence,
+    program::contract::{BodyRole, Native},
     program::{
         CompactFunction, CompactModule, CompactProgram, ConstantOperand, ModuleRef, Origin,
         PcOrigin, SwitchCase, SwitchTable, TypedConstant,
@@ -22,24 +22,17 @@ use kagari_base::{
 };
 use kagari_exec::{
     abi::representation::{SlotType, ValueType},
-    declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
-    exec_types::{
-        ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,
-        named::{NamedContract, NamedDeclaration},
-    },
+    exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
     jit::{
         BlockParams, CallArgs, CallSite, CallTarget, ClosureInputs, Constructor, ConstructorKind,
         DirectCall, Home, JitBody, JitInstruction, JitSlot, JumpKind, ScalarCondition,
         ScalarOperand, ScalarSnapshot, ScalarTerminator,
     },
-    native_import::NativeImport,
     roots::Point,
-    updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
 };
 use kagari_types::{
     callable::Signature,
-    declaration::{FnSignatureCore, Param},
     scalar::BuiltinType::{Bool, I32, I64, String},
     ty::{Ty, TyKind},
     visibility::Visibility,
@@ -99,7 +92,7 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
     }
     for mut body in [caller, small, large] {
         body.emit(Opcode::ReturnScalar, Operands::A { a: 0 });
-        fixture.body(body, vec![]);
+        fixture.body(body);
     }
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
@@ -193,7 +186,7 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
         },
     );
     body.emit(Opcode::ReturnScalar, Operands::A { a: 0 });
-    fixture.body(body, vec![]);
+    fixture.body(body);
 
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
@@ -297,8 +290,8 @@ fn pending_calls_preserve_loop_inputs_and_drop_replaced_destinations() {
     caller.emit(Opcode::JumpBack, Operands::Jump { offset });
     let last = call(&mut caller, 65, 1);
     caller.emit(Opcode::ReturnRef, Operands::A { a: 1 });
-    fixture.body(caller, vec![]);
-    fixture.body(identity, vec![]);
+    fixture.body(caller);
+    fixture.body(identity);
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
     let projected = project(&sealed, FunctionRef::new(0), &cancel)
@@ -341,7 +334,6 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
         arg.clone(),
     );
     let owner = creator.identity.clone();
-    let captures = vec![text.clone(), capture.clone()];
     let signature = Signature {
         params: vec![arg.clone()],
         result: arg.clone(),
@@ -391,19 +383,15 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
     ] {
         creator.emit(opcode, operands);
     }
-    fixture.body(creator, vec![]);
+    fixture.body(creator);
 
     let mut closure = CompactFunction {
         identity: ConcreteFunctionIdentity {
-            declaration: DefinitionId::root(owner.declaration.module().clone()).unwrap(),
-            generated: Some(
-                GeneratedEntry::Closure {
-                    owner: owner.into(),
-                    site: 0,
-                    kind: ClosureKind::Sync,
-                }
-                .into(),
-            ),
+            declaration: DefinitionId::root(owner.declaration.module().clone())
+                .unwrap()
+                .child(DefinitionKind::Function, "closure", 0)
+                .unwrap(),
+            generated: None,
             arguments: vec![],
         },
         signature,
@@ -411,7 +399,8 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
         scalars: [capture, arg].map(SlotType::Value).into(),
         max_out_refs: 0,
         max_out_scalars: 0,
-        is_async: false,
+        access: Visibility::Private,
+        role: BodyRole::Captured,
         words: vec![],
         switches: vec![],
         interface_calls: vec![],
@@ -433,7 +422,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
     closure.emit(Opcode::LoadImmI, Operands::Imm { dst: 0, imm: -1 });
     closure.emit(Opcode::JumpBack, Operands::Jump { offset: -3 });
     closure.emit(Opcode::ReturnScalar, Operands::A { a: 1 });
-    fixture.body(closure, captures);
+    fixture.body(closure);
 
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
@@ -671,7 +660,7 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
     ] {
         body.emit(opcode, operands);
     }
-    fixture.body(body, vec![]);
+    fixture.body(body);
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
     let body = project(&sealed, FunctionRef::new(0), &cancel)
@@ -811,7 +800,7 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
         },
     );
     body.emit(Opcode::ReturnScalar, Operands::A { a: 0 });
-    fixture.body(body, vec![]);
+    fixture.body(body);
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
     let projected = project(&sealed, FunctionRef::new(0), &cancel)
@@ -1047,10 +1036,12 @@ struct Fixture(CompactProgram);
 impl Fixture {
     fn new() -> Self {
         let mut modules = ["root", "owner"].map(|name| CompactModule {
+            realization_of: None,
             identity: ModuleIdentity::single_file(name),
             dependencies: vec![],
-            contract: Default::default(),
-            external_types: vec![],
+            exports: vec![],
+            layouts: vec![],
+            interfaces: vec![],
             structures: vec![],
             enumerations: vec![],
             constants: vec![],
@@ -1065,96 +1056,35 @@ impl Fixture {
             root: ModuleRef::new(0),
             modules: modules.into(),
             functions: vec![],
-            exports: Default::default(),
+            entry: None,
+            reflection: None,
             source_manifest: None,
-            update_evidence: UpdateEvidence {
-                source_manifest: None,
-                sources: vec![],
-                bodies: vec![],
-                initializers: vec![],
-                targets: vec![],
-                selections: vec![],
-            },
+            reload: None,
         })
     }
 
-    fn declare(
-        &mut self,
-        module: usize,
-        name: &str,
-        signature: &Signature,
-        native: bool,
-    ) -> ConcreteFunctionIdentity {
-        let module = &mut self.0.modules[module];
-        let declaration = DefinitionId::root(module.identity.clone())
+    fn instance(&self, module: usize, name: &str) -> ConcreteFunctionIdentity {
+        let declaration = DefinitionId::root(self.0.modules[module].identity.clone())
             .unwrap()
             .child(DefinitionKind::Function, name, 0)
             .unwrap();
-        let function = FnDecl {
-            signature: FnSignatureCore {
-                name: name.into(),
-                generic_params: vec![],
-                bounds: vec![],
-                params: signature
-                    .params
-                    .iter()
-                    .enumerate()
-                    .map(|(index, ty)| Param {
-                        name: format!("arg{index}"),
-                        ty: ty.clone(),
-                        mutable: false,
-                    })
-                    .collect(),
-                return_type: signature.result.clone(),
-            },
-            implementation: if native {
-                CallableImplementation::Native(declaration.clone())
-            } else {
-                CallableImplementation::Script
-            },
-            host_policy: None,
-            method_policy: Default::default(),
-        };
-        module.contract.named_declarations.push(NamedDeclaration {
-            declaration: declaration.clone(),
-            visibility: Visibility::Private,
-            ambiguous_local_body: None,
-            contract: NamedContract::Function(function.clone()),
-        });
-        let instance = ConcreteFunctionIdentity {
-            declaration: declaration.clone(),
+        ConcreteFunctionIdentity {
+            declaration,
             arguments: vec![],
             generated: None,
-        };
-        if native {
-            module.contract.native_declarations.push(NativeDeclaration {
-                declaration: declaration.clone(),
-                function,
-                callable_requirements: vec![],
-                concrete_result: None,
-            });
-            module.native_imports.push(NativeImport {
-                instance: instance.clone(),
-                binding: declaration.clone(),
-                signature: signature.clone(),
-                receiver_access: None,
-                result_adapter: None,
-                requirements: vec![],
-                callables: vec![],
-            });
         }
-        self.0.update_evidence.sources.push(SourceRecord {
-            declaration,
-            tokens: vec![],
-            inputs: vec![],
-            calls: vec![],
-            bodies: vec![],
-        });
-        instance
     }
 
     fn native(&mut self, module: usize, name: &str, params: Vec<Ty>, result: Ty) {
-        self.declare(module, name, &Signature { params, result }, true);
+        let instance = self.instance(module, name);
+        self.0.modules[module].native_imports.push(Native {
+            instance,
+            signature: Signature { params, result },
+            access: Visibility::Private,
+            receiver_access: None,
+            callbacks: vec![],
+            result_adapter: None,
+        })
     }
 
     fn script(
@@ -1166,13 +1096,14 @@ impl Fixture {
     ) -> CompactFunction {
         let signature = Signature { params, result };
         CompactFunction {
-            identity: self.declare(module, name, &signature, false),
+            identity: self.instance(module, name),
             signature,
             refs: vec![],
             scalars: vec![],
             max_out_refs: 0,
             max_out_scalars: 0,
-            is_async: false,
+            access: Visibility::Private,
+            role: BodyRole::Ordinary,
             words: vec![],
             switches: vec![],
             interface_calls: vec![],
@@ -1180,39 +1111,11 @@ impl Fixture {
         }
     }
 
-    fn body(&mut self, body: CompactFunction, captures: Vec<Ty>) {
-        let evidence = &mut self.0.update_evidence;
-        let origin = &body.identity;
-        let owner = origin.enclosing().unwrap_or(origin);
-        evidence
-            .sources
-            .iter_mut()
-            .find(|source| source.declaration == owner.declaration)
-            .unwrap()
-            .bodies
-            .push(origin.clone());
-        let mut signature = body.signature.clone();
-        signature.params.splice(..0, captures.iter().cloned());
-        evidence.bodies.push(BodyRecord {
-            requirement: BodyRequirement {
-                origin: origin.clone(),
-                calls: vec![],
-            },
-            classification: origin.enclosing().map_or_else(
-                || BodyClassification::Named(origin.declaration.clone()),
-                |owner| BodyClassification::Closure(owner.clone()),
-            ),
-            signature,
-            captures,
-            initializer_code: None,
-            actual_format: 0,
-            actual_instructions: vec![],
-        });
+    fn body(&mut self, body: CompactFunction) {
         self.0.functions.push(body);
     }
 
-    fn seal(mut self, cancel: &CancellationToken) -> VerifiedCompactProgram {
-        project_evidence(&mut self.0, cancel).unwrap();
+    fn seal(self, cancel: &CancellationToken) -> VerifiedCompactProgram {
         VerifiedCompactProgram::new(self.0, cancel).unwrap()
     }
 }

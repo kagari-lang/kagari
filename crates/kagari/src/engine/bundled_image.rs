@@ -28,7 +28,7 @@ use kagari_exec::{
     },
     native_import::foundation::FoundationNative,
 };
-use kagari_runtime::native::bundled::{NativeModule, RequirementCatalog, Target};
+use kagari_runtime::native::bundled::{NativeModule, Target};
 use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
 use kagari_source::source_database::SourceSnapshot;
 use kagari_types::{declaration::TypeKind, language::binding::future_declaration};
@@ -107,7 +107,6 @@ fn seal_image_providers<'a>(
         project_provider_modules(&signatures, files, cancel).map_err(provider_projection_error)?;
 
     let mut evidence = BTreeMap::new();
-    let mut trait_headers = Vec::new();
     let mut native_signatures = BTreeMap::new();
     let task_owner = ModuleIdentity::new("kagari-core", ["task"]).expect("bundled task owner");
     let task_root = DefinitionId::root(task_owner).map_err(source_error)?;
@@ -132,13 +131,6 @@ fn seal_image_providers<'a>(
     for module in modules {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         let root = DefinitionId::root(module.identity).map_err(source_error)?;
-        for header in module.traits {
-            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-            let id = root
-                .child(DefinitionKind::Trait, &header.name, 0)
-                .map_err(source_error)?;
-            trait_headers.push((id, header));
-        }
         for (id, header) in module.native_signatures {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
             if FoundationNative::for_id(&id).is_none()
@@ -203,8 +195,6 @@ fn seal_image_providers<'a>(
             EmbeddingError::Registration { error }
         }
     };
-    let requirements =
-        RequirementCatalog::new(trait_headers, cancel).map_err(registration_error)?;
     let bindings = inventory
         .into_iter()
         .flat_map(|(_, module)| module.bindings);
@@ -219,9 +209,7 @@ fn seal_image_providers<'a>(
             )));
         }
         let callable_requirements = match binding.requirements {
-            Some(configure) => {
-                configure(&selected.signature, &requirements).map_err(registration_error)?
-            }
+            Some(configure) => configure(&selected.signature).map_err(registration_error)?,
             None => Vec::new(),
         };
         targets.push((binding.target, id.clone()));

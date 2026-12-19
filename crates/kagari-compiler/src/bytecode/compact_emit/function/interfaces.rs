@@ -35,10 +35,7 @@ impl Lowering<'_, '_> {
         let dst = self.slots.value(dst);
         let receiver = self.slots.value(value);
         if !matches!(self.slots.ty(dst), SlotType::Value(ty) if matches!(ty.kind(), TyKind::Trait(_)))
-            || !matches!(self.slots.ty(receiver), SlotType::Value(ty)
-                if !ty.is_never() && matches!(ty.kind(), TyKind::Builtin(_) | TyKind::Struct(_)
-                    | TyKind::Array(_) | TyKind::Range(..) | TyKind::Host(_) | TyKind::NativeObject(_) | TyKind::Trait(_)
-                    | TyKind::Tuple(_)))
+            || !matches!(self.slots.ty(receiver), SlotType::Value(ty) if ty.is_concrete() && !ty.is_never())
         {
             return Err(self.unsupported(span, "compact interface receiver or result"));
         }
@@ -79,27 +76,19 @@ impl Lowering<'_, '_> {
         args: &[MirValue],
         span: Span,
     ) -> Result<(), EmitError> {
-        if contract.receiver.is_some()
-            || !contract.arguments.is_empty()
-            || !contract.operations.is_empty()
-            || !contract.constructions.is_empty()
-        {
-            return Err(self.unsupported(span, "compact interface call contract"));
-        }
-        let abi = self
+        let signature = self
             .links
-            .interface_trait(&contract.interface.declaration)
-            .ok_or_else(|| self.unsupported(span, "interface declaration"))?;
-        let signature = contract
-            .signature(abi, self.cancel)
-            .map_err(|_| self.unsupported(span, "interface signature"))?;
-        let ([receiver, args @ ..], [_, params @ ..]) = (args, signature.params.as_slice()) else {
+            .mir
+            .interface_view(&contract.interface)
+            .and_then(|view| view.slots.get(contract.method_slot as usize))
+            .ok_or_else(|| self.unsupported(span, "interface slot"))?;
+        let [receiver, args @ ..] = args else {
             return Err(self.unsupported(span, "compact interface call receiver"));
         };
+        let params = &signature.params;
         let receiver = self.slots.value(*receiver);
         if receiver.bank != SlotBank::Ref
             || !matches!(self.slots.ty(receiver), SlotType::Value(ty) if matches!(ty.kind(), TyKind::Trait(_)))
-            || !signature.has_receiver
             || params.len() != args.len()
         {
             return Err(self.unsupported(span, "compact interface call signature"));

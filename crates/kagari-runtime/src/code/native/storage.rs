@@ -2,20 +2,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_bytecode::program::CompactProgram;
-use kagari_exec::{
-    declarations::{
-        TypeDef, TypeDefKind,
-        native::{BufferMethod, is_buffer_declaration},
-    },
-    exec_types::PublicItem,
-    layout::definition::{FieldProof, struct_matches},
-    native_import::NativeImport,
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::program::{
+    CompactProgram,
+    contract::{Layout, Native, ServiceRole, Shape},
 };
+use kagari_exec::declarations::native::{BufferMethod, NativeStorageLayout, is_buffer_declaration};
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty, TyKind},
+    ty::{Ty, TyKind},
     visibility::Visibility,
 };
 
@@ -41,30 +36,63 @@ pub(super) fn link(
 ) -> Result<ManagedStorage, LinkError> {
     poll(cancel)?;
     let mut linked = ManagedStorage::default();
-    let Some(installed) = installed.filter(|storage| !storage.is_empty()) else {
-        return Ok(linked);
-    };
     let mut elements = BufferElements::default();
-    link_declarations(&mut linked, program, installed, &mut elements, cancel)?;
-    if installed.has_buffer() {
-        let mut guard_checked = false;
-        for import in program
-            .modules
-            .iter()
-            .flat_map(|module| &module.native_imports)
-        {
-            poll(cancel)?;
-            if !guard_checked
-                && [
-                    GuardOperation::Probe,
-                    GuardOperation::Exclusive,
-                    GuardOperation::Leave,
-                ]
-                .iter()
-                .any(|operation| operation.matches(import))
+    for layout in program.modules.iter().flat_map(|m| &m.layouts) {
+        poll(cancel)?;
+        match &layout.shape {
+            Shape::Service { ty, binding, role } if *role != ServiceRole::Host => {
+                let TyKind::NativeObject(item) = ty.kind() else {
+                    unreachable!("verified service")
+                };
+                let id = &item.declaration;
+                let fault = || LinkError::NativeStorage(id.clone());
+                let storage = NativeStorageLayout::from_definition(id);
+                if !storage.valid_for(id, item.arguments.len())
+                    || binding.owner != *id.module()
+                    || id.name() != Some(binding.symbol.as_str())
+                    || binding.arguments != item.arguments
+                {
+                    return Err(fault());
+                }
+                let expected = match storage {
+                    NativeStorageLayout::Future => ServiceRole::Future,
+                    NativeStorageLayout::Task => ServiceRole::Task,
+                    NativeStorageLayout::TaskScope => ServiceRole::Traced,
+                    NativeStorageLayout::Opaque => {
+                        linked
+                            .link_type(installed.ok_or_else(fault)?, id.clone())
+                            .map_err(|_| fault())?;
+                        if is_buffer_declaration(id) {
+                            ServiceRole::Storage
+                        } else {
+                            ServiceRole::Traced
+                        }
+                    }
+                };
+                if *role != expected {
+                    return Err(fault());
+                }
+            }
+            Shape::Structure(_) | Shape::Enumeration { .. }
+                if installed.is_some_and(ManagedStorage::has_buffer) =>
             {
-                check_guard(program, import, cancel)?;
-                guard_checked = true;
+                elements.definitions.insert(layout.ty(), layout);
+            }
+            _ => {}
+        }
+    }
+    if installed.is_some_and(ManagedStorage::has_buffer) {
+        for import in program.modules.iter().flat_map(|m| &m.native_imports) {
+            poll(cancel)?;
+            if [
+                GuardOperation::Probe,
+                GuardOperation::Exclusive,
+                GuardOperation::Leave,
+            ]
+            .iter()
+            .any(|operation| operation.matches(import))
+            {
+                elements.check_guard(import)?;
             }
             if linked.has_buffer() && BufferMethod::for_id(&import.instance.declaration).is_some() {
                 elements.check_application(import, cancel)?;
@@ -74,129 +102,37 @@ pub(super) fn link(
     Ok(linked)
 }
 
-fn link_declarations<'a>(
-    storage: &mut ManagedStorage,
-    program: &'a CompactProgram,
-    installed: &ManagedStorage,
-    elements: &mut BufferElements<'a>,
-    cancel: &CancellationToken,
-) -> Result<(), LinkError> {
-    let mut link_type = |id: DefinitionId, definition: &'a TypeDef| {
-        match definition.kind {
-            TypeDefKind::NativeStorage(_) => storage
-                .link_type(installed, id.clone(), definition)
-                .map_err(|_| LinkError::NativeStorage(id))?,
-            TypeDefKind::Struct | TypeDefKind::Enum if installed.has_buffer() => {
-                elements.definitions.insert(
-                    id,
-                    Aggregate {
-                        definition,
-                        visited: false,
-                    },
-                );
-            }
-            _ => {}
-        }
-        Ok::<_, LinkError>(())
-    };
-    for module in &program.modules {
-        poll(cancel)?;
-        for item in &module.contract.public_items {
-            poll(cancel)?;
-            if let PublicItem::Type(definition) = item
-                && (matches!(definition.kind, TypeDefKind::NativeStorage(_))
-                    || installed.has_buffer()
-                        && matches!(definition.kind, TypeDefKind::Struct | TypeDefKind::Enum))
-            {
-                let id = DefinitionId::root(module.identity.clone())
-                    .and_then(|owner| {
-                        owner.child(definition.kind.definition_kind(), &definition.name, 0)
-                    })
-                    .expect("verified public type identity");
-                link_type(id, definition)?;
-            }
-        }
-        for ty in &module.contract.private_types {
-            poll(cancel)?;
-            link_type(ty.declaration.clone(), &ty.definition)?;
-        }
-    }
-    Ok(())
-}
-
-/// The adapter accesses scalar zero directly. A matching receiver alone proves
-/// neither public ownership nor the existence of this exact physical layout.
-fn check_guard(
-    program: &CompactProgram,
-    import: &NativeImport,
-    cancel: &CancellationToken,
-) -> Result<(), LinkError> {
-    let TyKind::Struct(receiver) = import.signature.params[0].kind() else {
-        unreachable!("matched Guard operation")
-    };
-    let id = &receiver.declaration;
-    let invalid = || LinkError::NativeStorage(id.clone());
-    let mut declaration = None;
-    let mut layout = None;
-    for module in &program.modules {
-        poll(cancel)?;
-        if &module.identity == id.module() {
-            for item in &module.contract.public_items {
-                poll(cancel)?;
-                if let PublicItem::Type(ty) = item
-                    && ty.name == "Guard"
-                {
-                    declaration = Some(ty);
-                }
-            }
-        }
-        for candidate in &module.structures {
-            poll(cancel)?;
-            if &candidate.declaration == id && candidate.arguments.is_empty() {
-                layout = Some(candidate);
-            }
-        }
-    }
-    let definition = declaration.ok_or_else(invalid)?;
-    let layout = layout.ok_or_else(invalid)?;
-    if !definition.generic_params.is_empty()
-        || !matches!(definition.fields.as_slice(), [field] if field.name == "state"
-            && field.mutable && field.visibility == Visibility::Private
-            && field.ty == Ty::builtin(BuiltinType::U64))
-        || !struct_matches(layout, definition, FieldProof::Exact, cancel).unwrap_or(false)
-    {
-        poll(cancel)?;
-        return Err(invalid());
-    }
-    Ok(())
-}
-
-/// Only paths that physically store a parameter propagate Host containment.
-/// Index declarations, not just emitted layouts: an empty Buffer<Row<T>> may
-/// be constructed in a program that never constructs a Row.
+/// Walk only physically stored components in the closed graph. A phantom
+/// type argument does not introduce a Host edge into the array.
 #[derive(Default)]
 struct BufferElements<'a> {
-    definitions: HashMap<DefinitionId, Aggregate<'a>>,
+    definitions: HashMap<Ty, &'a Layout>,
     pending: Vec<&'a Ty>,
     reached: HashSet<&'a Ty>,
-    parameters: HashMap<&'a GenericParam, ParameterUses<'a>>,
-}
-
-struct Aggregate<'a> {
-    definition: &'a TypeDef,
-    visited: bool,
-}
-
-#[derive(Default)]
-struct ParameterUses<'a> {
-    stored: bool,
-    arguments: Vec<&'a Ty>,
 }
 
 impl<'a> BufferElements<'a> {
+    /// The sealed adapter addresses scalar zero directly.
+    fn check_guard(&self, import: &Native) -> Result<(), LinkError> {
+        let receiver = &import.signature.params[0];
+        let TyKind::Struct(ty) = receiver.kind() else {
+            unreachable!("matched Guard operation")
+        };
+        if let Some(Layout {
+            access: Visibility::Public,
+            shape: Shape::Structure(layout),
+        }) = self.definitions.get(receiver).copied()
+            && matches!(layout.fields.as_slice(), [field] if field.name=="state" && field.mutable
+                && field.visibility==Visibility::Private && field.ty==Ty::builtin(BuiltinType::U64))
+        {
+            return Ok(());
+        }
+        Err(LinkError::NativeStorage(ty.declaration.clone()))
+    }
+
     fn check_application(
         &mut self,
-        import: &'a NativeImport,
+        import: &'a Native,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
         let fault = |source| LinkError::NativeImport {
@@ -224,55 +160,18 @@ impl<'a> BufferElements<'a> {
                         .ok_or_else(|| fault(NativeStorageFault::Mismatch))?;
                     self.pending.push(item);
                 }
-                TyKind::Struct(nominal) | TyKind::Enum(nominal) => {
-                    self.follow_aggregate(nominal, &import.instance.declaration, cancel)?;
-                }
-                TyKind::Parameter(parameter) => {
-                    let uses = self.parameters.entry(parameter).or_default();
-                    uses.stored = true;
-                    self.pending.append(&mut uses.arguments);
+                TyKind::Struct(_) | TyKind::Enum(_) => {
+                    match self.definitions.get(ty).map(|layout| &layout.shape) {
+                        Some(Shape::Structure(s)) => {
+                            self.pending.extend(s.fields.iter().map(|f| &f.ty))
+                        }
+                        Some(Shape::Enumeration { layout, .. }) => self
+                            .pending
+                            .extend(layout.variants.iter().flat_map(|v| &v.payload)),
+                        _ => return Err(fault(NativeStorageFault::Mismatch)),
+                    }
                 }
                 _ => {}
-            }
-        }
-        Ok(())
-    }
-
-    fn follow_aggregate(
-        &mut self,
-        nominal: &'a NominalTy,
-        import: &DefinitionId,
-        cancel: &CancellationToken,
-    ) -> Result<(), LinkError> {
-        let aggregate = self
-            .definitions
-            .get_mut(&nominal.declaration)
-            .filter(|entry| entry.definition.generic_params.len() == nominal.arguments.len())
-            .ok_or_else(|| LinkError::NativeImport {
-                declaration: import.clone(),
-                source: NativeLinkFault::Storage(NativeStorageFault::Mismatch),
-            })?;
-        let definition = aggregate.definition;
-        // Record each application, but walk the declaration only once. Expanding
-        // recursive fields such as Node<(T, T)> by substitution need not terminate.
-        for (param, arg) in definition.generic_params.iter().zip(&nominal.arguments) {
-            poll(cancel)?;
-            let uses = self.parameters.entry(param).or_default();
-            if uses.stored {
-                self.pending.push(arg);
-            } else {
-                uses.arguments.push(arg);
-            }
-        }
-        if !aggregate.visited {
-            aggregate.visited = true;
-            for field in &definition.fields {
-                poll(cancel)?;
-                self.pending.push(&field.ty);
-            }
-            for variant in &definition.variants {
-                poll(cancel)?;
-                self.pending.extend(&variant.payload);
             }
         }
         Ok(())
@@ -281,15 +180,18 @@ impl<'a> BufferElements<'a> {
 
 #[cfg(test)]
 mod tests {
-    use kagari_base::identity::DefinitionKind;
-    #[cfg(target_pointer_width = "64")]
-    use kagari_exec::layout::storage::PackedEnums;
+    use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+    use kagari_bytecode::program::contract::Key;
     use kagari_exec::{
-        declarations::{FieldDef, TypeDeclaration, native::NativeStorageLayout},
+        declarations::{TypeDeclaration, TypeDef, TypeDefKind, native::NativeStorageLayout},
         exec_types::ConcreteFunctionIdentity,
-        layout::{StructFieldLayout, StructLayout},
+        layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
     };
-    use kagari_types::{callable::Signature, declaration::VariantDef, scalar::BuiltinType};
+    use kagari_types::{
+        callable::Signature,
+        scalar::BuiltinType,
+        ty::{GenericParam, NominalTy},
+    };
 
     use crate::{
         code::tests::empty_product,
@@ -316,6 +218,22 @@ mod tests {
 
     impl ManagedType for Absent {
         const TARGET: NativeTarget = NativeTarget::new("storage-link", &[], "Absent");
+    }
+
+    fn service(declaration: &DefinitionId, arguments: Vec<Ty>, role: ServiceRole) -> Layout {
+        let binding = Key {
+            owner: declaration.module().clone(),
+            symbol: declaration.name().unwrap().into(),
+            arguments: arguments.clone(),
+        };
+        Layout {
+            access: Visibility::Public,
+            shape: Shape::Service {
+                ty: Ty::native_object(nominal(declaration, arguments)),
+                binding,
+                role,
+            },
+        }
     }
 
     fn opaque(declaration: DefinitionId) -> TypeDeclaration {
@@ -384,7 +302,9 @@ mod tests {
         let mut program = empty_product("storage-link");
         let module = &mut program.modules[0];
         module.identity = closed.declaration.module().clone();
-        module.contract.private_types.push(closed);
+        module
+            .layouts
+            .push(service(&closed.declaration, vec![], ServiceRole::Traced));
         let installed = Some(bindings.storage());
         let linked = link(&program, installed, &cancel).unwrap();
         assert!(!linked.has_buffer());
@@ -398,10 +318,11 @@ mod tests {
         assert_eq!(linked.tag::<Closed>(&Closed::ty()), Ok(1));
         let mut alloc = empty_product("buffer").modules.remove(0);
         alloc.identity = buffer.declaration.module().clone();
-        alloc
-            .contract
-            .public_items
-            .push(PublicItem::Type(buffer.definition.clone()));
+        alloc.layouts.push(service(
+            &buffer.declaration,
+            vec![Ty::builtin(BuiltinType::String)],
+            ServiceRole::Storage,
+        ));
         program.modules.push(alloc);
         let linked = link(&program, installed, &cancel).unwrap();
         assert!(linked.has_buffer());
@@ -416,8 +337,8 @@ mod tests {
         );
     }
 
-    fn import(id: DefinitionId, params: Vec<Ty>, result: Ty) -> NativeImport {
-        NativeImport {
+    fn import(id: DefinitionId, params: Vec<Ty>, result: Ty) -> Native {
+        Native {
             receiver_access: None,
             result_adapter: None,
             instance: ConcreteFunctionIdentity {
@@ -425,20 +346,26 @@ mod tests {
                 arguments: vec![],
                 generated: None,
             },
-            binding: id,
+            access: Visibility::Public,
             signature: Signature { params, result },
-            requirements: vec![],
-            callables: vec![],
+            callbacks: vec![],
         }
     }
 
-    fn field(name: &str, ty: Ty) -> FieldDef {
-        FieldDef {
-            name: name.into(),
-            ty,
-            mutable: true,
-            visibility: Visibility::Private,
-            host_policy: None,
+    fn structure(id: &DefinitionId, args: Vec<Ty>, name: &str, ty: Ty) -> Layout {
+        Layout {
+            access: Visibility::Public,
+            shape: Shape::Structure(StructLayout {
+                declaration: id.clone(),
+                arguments: args,
+                fields: vec![StructFieldLayout {
+                    declaration: id.child(DefinitionKind::Field, name, 0).unwrap(),
+                    name: name.into(),
+                    ty,
+                    mutable: true,
+                    visibility: Visibility::Private,
+                }],
+            }),
         }
     }
 
@@ -473,33 +400,26 @@ mod tests {
             vec![Ty::structure(nominal(&guard, vec![]))],
             Ty::builtin(BuiltinType::Unit),
         ));
-        let state = field("state", Ty::builtin(BuiltinType::U64));
         let check = |program: &CompactProgram| link(program, Some(bindings.storage()), &cancel);
         let invalid = || Some(LinkError::NativeStorage(guard.clone()));
-        let mut contract = opaque(guard.clone()).definition;
-        contract.kind = TypeDefKind::Struct;
-        contract.fields.push(state.clone());
-        module
-            .contract
-            .public_items
-            .push(PublicItem::Type(contract));
         assert_eq!(check(&program).err(), invalid());
-        program.modules[0].structures.push(StructLayout {
-            declaration: guard.clone(),
-            arguments: vec![],
-            fields: vec![StructFieldLayout {
-                declaration: guard.child(DefinitionKind::Field, "state", 0).unwrap(),
-                name: state.name,
-                ty: state.ty,
-                mutable: state.mutable,
-                visibility: state.visibility,
-            }],
-        });
+        program.modules[0].layouts.push(structure(
+            &guard,
+            vec![],
+            "state",
+            Ty::builtin(BuiltinType::U64),
+        ));
         check(&program).unwrap();
-        program.modules[0].structures[0].fields[0].mutable = false;
+        let Shape::Structure(layout) = &mut program.modules[0].layouts[0].shape else {
+            unreachable!()
+        };
+        layout.fields[0].mutable = false;
         assert_eq!(check(&program).err(), invalid());
-        program.modules[0].structures[0].fields[0].mutable = true;
-        program.modules[0].contract.public_items.clear();
+        let Shape::Structure(layout) = &mut program.modules[0].layouts[0].shape else {
+            unreachable!()
+        };
+        layout.fields[0].mutable = true;
+        program.modules[0].layouts[0].access = Visibility::Private;
         assert_eq!(check(&program).err(), invalid());
     }
 
@@ -514,10 +434,6 @@ mod tests {
         let mut program = empty_product("buffer");
         let module = &mut program.modules[0];
         module.identity = buffer.declaration.module().clone();
-        module
-            .contract
-            .public_items
-            .push(PublicItem::Type(buffer.definition.clone()));
         let root = DefinitionId::root(module.identity.clone()).unwrap();
         let host = Ty::host(root.child(DefinitionKind::HostType, "Ticket", 0).unwrap());
         let id = root
@@ -535,53 +451,47 @@ mod tests {
             call
         };
         let marker = root.child(DefinitionKind::Struct, "Marker", 0).unwrap();
-        let mut phantom = opaque(marker.clone());
-        phantom.definition.kind = TypeDefKind::Struct;
-        phantom.definition.generic_params.push(GenericParam {
-            owner: marker.clone().into(),
-            position: 0,
-        });
-        phantom
-            .definition
-            .fields
-            .push(field("value", Ty::builtin(BuiltinType::U32)));
-        module.contract.private_types.push(phantom);
-        let choice = root.child(DefinitionKind::Enum, "Choice", 0).unwrap();
-        let mut recursive = opaque(choice.clone());
-        recursive.definition.kind = TypeDefKind::Enum;
-        let parameter = GenericParam {
-            owner: choice.clone().into(),
-            position: 0,
-        };
-        let item = parameter.as_type();
-        recursive.definition.generic_params.push(parameter);
-        // The second payload rules out packing. Admission must still
-        // check the stored parameter for Host values.
-        recursive.definition.variants = vec![
-            VariantDef {
-                shape: Default::default(),
-                name: "Next".into(),
-                payload: vec![Ty::enumeration(nominal(&choice, vec![item.clone()]))],
-            },
-            VariantDef {
-                shape: Default::default(),
-                name: "Leaf".into(),
-                payload: vec![item],
-            },
-        ];
-        module.contract.private_types.push(recursive);
-        let row = root.child(DefinitionKind::Struct, "Row", 0).unwrap();
-        let mut wrapper = opaque(row.clone());
-        wrapper.definition.kind = TypeDefKind::Struct;
-        wrapper.definition.fields.push(field(
-            "stored",
-            Ty::enumeration(nominal(&choice, vec![Ty::tuple(vec![host.clone()])])),
-        ));
-        module.contract.private_types.push(wrapper);
         let unused = Ty::tuple(vec![host.clone(), application(&buffer, host.clone())]);
-        let marker = Ty::structure(nominal(&marker, vec![unused]));
-        let safe = Ty::enumeration(nominal(&choice, vec![marker]));
-        module.native_imports.push(new_buffer(safe));
+        let phantom = structure(
+            &marker,
+            vec![unused],
+            "value",
+            Ty::builtin(BuiltinType::U32),
+        );
+        let choice = root.child(DefinitionKind::Enum, "Choice", 0).unwrap();
+        let recursive = |item: Ty| {
+            let ty = Ty::enumeration(nominal(&choice, vec![item.clone()]));
+            let variants = [("Next", ty), ("Leaf", item.clone())]
+                .map(|(name, t)| EnumVariantLayout {
+                    shape: Default::default(),
+                    declaration: choice.child(DefinitionKind::Variant, name, 0).unwrap(),
+                    payload: vec![t],
+                })
+                .into();
+            Layout {
+                access: Visibility::Public,
+                shape: Shape::Enumeration {
+                    layout: EnumLayout {
+                        declaration: choice.clone(),
+                        arguments: vec![item],
+                        variants,
+                    },
+                    units: vec![false, false],
+                },
+            }
+        };
+        let safe = recursive(phantom.ty());
+        let stored = recursive(Ty::tuple(vec![host.clone()]));
+        let row = root.child(DefinitionKind::Struct, "Row", 0).unwrap();
+        let wrapper = structure(&row, vec![], "stored", stored.ty());
+        module.native_imports.push(new_buffer(safe.ty()));
+        module.layouts.extend([
+            service(&buffer.declaration, vec![safe.ty()], ServiceRole::Storage),
+            phantom,
+            safe,
+            stored,
+            wrapper,
+        ]);
         let installed = Some(bindings.storage());
         link(&program, installed, &cancel).unwrap();
         for item in [
@@ -598,33 +508,6 @@ mod tests {
                 }) if declaration == id
             ));
             program.modules[0].native_imports.pop();
-        }
-
-        // No concrete enum layouts or constructors are present. After
-        // replacing the recursive case by an empty one, the same generic
-        // declaration has both managed and packed applications.
-        #[cfg(target_pointer_width = "64")]
-        {
-            let module = &mut program.modules[0];
-            let template = module
-                .contract
-                .private_types
-                .iter_mut()
-                .find(|ty| ty.declaration == choice)
-                .unwrap();
-            template.definition.variants[0].payload.clear();
-            let layouts =
-                PackedEnums::derive([(&choice, &template.definition)].into_iter(), &cancel)
-                    .unwrap();
-            let [string, flag, rune] = [BuiltinType::String, BuiltinType::Bool, BuiltinType::Char]
-                .map(|ty| Ty::enumeration(nominal(&choice, vec![Ty::builtin(ty)])));
-            for item in [&string, &flag, &rune] {
-                module.native_imports.push(new_buffer(item.clone()));
-            }
-            link(&program, installed, &cancel).unwrap();
-            assert!(layouts.array(&string).packed().is_none());
-            assert_eq!(layouts.array(&flag).physical().width(), 1);
-            assert_eq!(layouts.array(&rune).physical().width(), 4);
         }
     }
 }

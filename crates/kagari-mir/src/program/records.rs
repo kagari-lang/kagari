@@ -10,7 +10,28 @@ use kagari_base::{
     },
 };
 use kagari_exec::{exports::ProgramExports, updates::UpdateEvidence};
-use kagari_types::arithmetic::OverflowPolicy;
+use kagari_types::{arithmetic::OverflowPolicy, callable::Signature, ty::NominalTy};
+use std::collections::{BTreeMap, HashSet};
+
+/// One applied value interface, including views used only in exported types.
+/// Parents are direct edges in declaration order. Slots exclude the boxed
+/// receiver, whose exact source view is checked at each call or upcast.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceView {
+    pub parents: Vec<NominalTy>,
+    pub slots: Vec<Signature>,
+}
+
+impl InterfaceView {
+    /// Concrete parent edges in first declaration order, shared by the
+    /// Compact view and every table that implements it.
+    pub fn distinct_parents(&self) -> impl Iterator<Item = &NominalTy> {
+        let mut seen = HashSet::new();
+        self.parents
+            .iter()
+            .filter(move |&parent| seen.insert(parent))
+    }
+}
 
 /// Whole-program MIR facts without verification evidence.
 #[derive(Debug, Clone)]
@@ -20,6 +41,8 @@ pub struct MirProgram {
     pub root: ModuleIdentity,
     pub modules: Vec<MirModule>,
     pub exports: ProgramExports,
+    /// Sema's closed choices for dynamic values, keyed by the whole application.
+    pub interface_views: BTreeMap<NominalTy, InterfaceView>,
     pub update_evidence: UpdateEvidence,
 }
 
@@ -32,6 +55,16 @@ impl DefinitionReferences for MirProgram {
         check_cancel(cancel)?;
         for module in &self.modules {
             module.visit_definition_ids(visit, cancel)?;
+        }
+        for (application, view) in &self.interface_views {
+            check_cancel(cancel)?;
+            application.visit_definition_ids(visit, cancel)?;
+            for parent in &view.parents {
+                parent.visit_definition_ids(visit, cancel)?;
+            }
+            for signature in &view.slots {
+                signature.visit_definition_ids(visit, cancel)?;
+            }
         }
         self.exports.visit_definition_ids(visit, cancel)?;
         self.update_evidence.visit_definition_ids(visit, cancel)

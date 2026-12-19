@@ -44,7 +44,7 @@ fn kbc_origins_preserve_utf8_positions_after_dropping_source() {
             Origin::Source { file, span }
                 if span.contains(&source_span)
                     && documents[*file as usize].uri == expected_uri
-                    && documents[*file as usize].byte_length == text.len() as u64
+                    && documents[*file as usize].byte_length == text.len() as u32
         )));
     }
 }
@@ -130,11 +130,6 @@ fn origin_free_mir_keeps_spans_but_does_not_invent_source_coordinates() {
         .iter()
         .find(|body| body.identity.declaration.name() == Some("main"))
         .unwrap();
-    assert!(!body.debug.origins.is_empty());
-    assert!(
-        body.debug
-            .origins
-            .iter()
-            .all(|origin| origin.origin == Origin::Synthetic)
-    );
+    assert!(body.debug.origins.is_empty());
+    assert!(bytecode.program().source_manifest.is_none());
 }

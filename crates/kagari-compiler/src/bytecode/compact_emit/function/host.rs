@@ -31,7 +31,7 @@ impl Lowering<'_, '_> {
             return Err(self.unsupported(span, "inaccessible Host field"));
         }
         let (receiver, value) = (self.slots.value(receiver), self.slots.value(value));
-        if !matches!(self.slots.ty(receiver), SlotType::Value(ty) if matches!(ty.kind(), TyKind::Host(owner) if owner == reference.owner()))
+        if !matches!(self.slots.ty(receiver), SlotType::Value(ty) if matches!(ty.kind(), TyKind::Host(host) if host.arguments.is_empty() && &host.declaration == reference.owner()))
             || !matches!(self.slots.ty(value), SlotType::Value(ty) if ty == &field.ty && !ty.is_never())
         {
             return Err(self.unsupported(span, "Host field exact operand types"));

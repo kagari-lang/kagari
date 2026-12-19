@@ -109,29 +109,54 @@ fn walk<'a>(
         {
             return Err(TypeTransformError::LimitExceeded);
         }
-        let mut parameters = TypeSubstitution::default();
-        for (parameter, argument) in contract.generic_params.iter().zip(&applied.arguments) {
-            parameters.bind(&parameter.owner, parameter.position, argument);
-        }
-        let mut receivers = TypeSubstitution::default();
-        receivers.bind_receiver(&applied.declaration, &receiver);
         path.push(applied.declaration.clone());
-        for parent in contract.supertraits.iter().rev() {
-            let parent = Ty::interface(empty.apply_nominal(parent, cancel)?);
-            let parent = resolve_associated_outputs(
-                &parent,
-                &applied,
-                &Ty::self_type(applied.declaration.clone()),
-                cancel,
-            )?;
-            let parent = receivers.apply(&parent, cancel)?;
-            let parent = parameters.apply(&parent, cancel)?;
-            let TyKind::Trait(parent) = parent.into_kind() else {
-                return Err(TypeTransformError::InvalidContract);
-            };
+        for parent in immediate_parents(&applied, contract, &receiver, cancel)?
+            .into_iter()
+            .rev()
+        {
             pending.push((parent, path.clone()));
         }
         result.push(applied);
     }
     Ok(result)
+}
+
+/// Apply one declaration's ordered direct edges. Used both by source ancestry
+/// and when emitting explicit parent rows for a closed dispatch view.
+pub fn immediate_parents(
+    applied: &NominalTy,
+    contract: TraitAncestry<'_>,
+    receiver: &Ty,
+    cancel: &CancellationToken,
+) -> Result<Vec<NominalTy>, TypeTransformError> {
+    if contract.generic_params.len() != applied.arguments.len()
+        || contract.supertraits.len() > MAX_EDGES
+    {
+        return Err(TypeTransformError::InvalidContract);
+    }
+    let empty = TypeSubstitution::default();
+    let mut parameters = TypeSubstitution::default();
+    for (parameter, argument) in contract.generic_params.iter().zip(&applied.arguments) {
+        parameters.bind(&parameter.owner, parameter.position, argument);
+    }
+    let mut receivers = TypeSubstitution::default();
+    receivers.bind_receiver(&applied.declaration, receiver);
+    let mut output = Vec::with_capacity(contract.supertraits.len());
+    for parent in contract.supertraits {
+        let parent = Ty::interface(empty.apply_nominal(parent, cancel)?);
+        // Match projections against the applied view, including its arguments.
+        let parent = parameters.apply(&parent, cancel)?;
+        let parent = resolve_associated_outputs(
+            &parent,
+            applied,
+            &Ty::self_type(applied.declaration.clone()),
+            cancel,
+        )?;
+        let parent = receivers.apply(&parent, cancel)?;
+        let TyKind::Trait(parent) = parent.into_kind() else {
+            return Err(TypeTransformError::InvalidContract);
+        };
+        output.push(parent);
+    }
+    Ok(output)
 }

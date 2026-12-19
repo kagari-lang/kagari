@@ -12,18 +12,17 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::artifact::CompactArtifact;
-use kagari_exec::{
-    declarations::{
-        FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
-        callable::CallableImplementation,
-        executable::ExecutableModule,
-        host::{
-            HostCallPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
-            HostTypePolicy,
-        },
+use kagari_bytecode::{
+    artifact::{CompactArtifact, PackageBytes},
+    program::contract::View,
+};
+use kagari_exec::declarations::{
+    FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+    callable::CallableImplementation,
+    executable::ExecutableModule,
+    host::{
+        HostCallPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
     },
-    exec_types::PublicItem,
 };
 use kagari_runtime::{
     compact::{
@@ -163,7 +162,7 @@ fn emit(
     script: &str,
     packages: PackageEnvironment,
     cancel: &CancellationToken,
-) -> Vec<u8> {
+) -> Vec<PackageBytes> {
     let file = SourceFile::new_in_module(
         format!("memory://host-interfaces/{root}.kgr"),
         script,
@@ -175,17 +174,20 @@ fn emit(
     let checked = session.compile_snapshot(source, entry, cancel).unwrap();
     export(&checked, Default::default())
         .unwrap()
-        .to_bytes(cancel)
+        .to_packages(cancel)
         .unwrap()
 }
 
-fn decode(bytes: &[u8], cancel: &CancellationToken) -> CompactArtifact {
-    let artifact = CompactArtifact::from_bytes(bytes, cancel).unwrap();
+fn decode(files: &[PackageBytes], cancel: &CancellationToken) -> CompactArtifact {
+    let (root, rest) = files.split_first().unwrap();
+    let dependencies: Vec<_> = rest.iter().map(|file| file.bytes.as_slice()).collect();
+    let artifact =
+        CompactArtifact::from_bytes_with_dependencies(&root.bytes, &dependencies, cancel).unwrap();
     assert!(artifact.source_package().is_none());
     artifact
 }
 
-fn reader_contract<'a>(artifact: &'a CompactArtifact, owner: &ModuleIdentity) -> &'a PublicItem {
+fn reader_contract<'a>(artifact: &'a CompactArtifact, owner: &ModuleIdentity) -> &'a View {
     artifact
         .program()
         .program()
@@ -193,10 +195,9 @@ fn reader_contract<'a>(artifact: &'a CompactArtifact, owner: &ModuleIdentity) ->
         .iter()
         .find(|module| &module.identity == owner)
         .unwrap()
-        .contract
-        .public_items
+        .interfaces
         .iter()
-        .find(|item| matches!(item, PublicItem::Trait(trait_) if trait_.name == "Reader"))
+        .find(|v| v.interface.declaration.name() == Some("Reader"))
         .unwrap()
 }
 
@@ -225,7 +226,7 @@ fn main() {
     )
     .unwrap();
     let (pinned, bytes) = {
-        // Compile the checked trait before providing any Host declaration.
+        // Pin the closed Reader<Item = i32> view before providing any Host declaration.
         let author = SourceSession::standard(None, &cancel).unwrap();
         let pinned = emit(
             &author,

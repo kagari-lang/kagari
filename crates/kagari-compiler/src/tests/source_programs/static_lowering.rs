@@ -2,7 +2,10 @@ use super::{checked, insert, stripped};
 use crate::source::{lower::module_contract, program::lower_program_with_demands};
 use crate::tests::common::compilation;
 use kagari_base::identity::DefinitionKind;
-use kagari_bytecode::verify::{VerifiedCompactProgram, VerifyError};
+use kagari_bytecode::{
+    program::contract::BodyRole,
+    verify::{VerifiedCompactProgram, VerifyError},
+};
 use kagari_exec::{
     abi::representation::ValueType, builtin_bridges::RuntimePrimitive, exec_types::PublicItem,
 };
@@ -254,20 +257,20 @@ fn static_descriptors_preserve_suppliers_hidden_initializers_and_source_free_pro
     for slot in &supplier.statics {
         let initializer = &program.functions[slot.initializer.index()];
         assert!(initializer.signature.params.is_empty());
-        let identity = &initializer.identity;
-        assert_eq!(identity.declaration, slot.contract.declaration);
-        assert!(identity.arguments.is_empty());
-        assert!(identity.generated.is_none());
+        assert_eq!(initializer.role, BodyRole::Initializer);
+        assert_eq!(initializer.identity.module(), &slot.contract.supplier);
+        assert_eq!(initializer.signature.result, slot.contract.ty);
     }
+    // An importing descriptor cannot choose a different recipe, even when
+    // both private initializers have the same result type.
     let mut swapped = program.clone();
-    let first = supplier.statics[0].initializer.index();
-    let second = supplier.statics[1].initializer.index();
-    let first_key = swapped.functions[first].identity.clone();
-    swapped.functions[first].identity = swapped.functions[second].identity.clone();
-    swapped.functions[second].identity = first_key;
+    swapped.modules[program.root.index()].statics[0].initializer = supplier.statics[0].initializer;
     assert!(matches!(
         VerifiedCompactProgram::new(swapped, &cancel),
-        Err(VerifyError::InvalidProduct("static initializer contract"))
+        Err(VerifyError::InvalidProduct {
+            reason: "imported static contract",
+            ..
+        })
     ));
 }
 

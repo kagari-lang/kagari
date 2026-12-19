@@ -3,13 +3,13 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_exec::updates::limits::UpdateError;
-use kagari_runtime::compact::{LinkError, SharedProgram, Update};
+use kagari_runtime::compact::{LinkError, RuntimeLimits, SharedProgram, Update};
 use kagari_source::source::SourceFile;
 use rstest::rstest;
 
 use crate::engine::{
     core_engine,
-    source::{CheckedModule, SourceSession, SourceUpdateError, export, prepare},
+    source::{ArtifactOptions, CheckedModule, SourceSession, SourceUpdateError, export, prepare},
 };
 
 const URI: &str = "memory:///generic-reload.kgr";
@@ -29,13 +29,13 @@ impl Preparation {
         checked: &CheckedModule,
         cancel: &CancellationToken,
     ) -> VerifiedCompactProgram {
+        // Source and stripped replacements must agree on optimization. A
+        // different instruction stream for an installed Core body is immutable.
+        let options = ArtifactOptions::default();
         match self {
-            Self::CapturedSource => prepare(checked, &Default::default()).unwrap(),
+            Self::CapturedSource => prepare(checked, &options.lowering).unwrap(),
             Self::StrippedArtifact => {
-                let bytes = export(checked, Default::default())
-                    .unwrap()
-                    .to_bytes(cancel)
-                    .unwrap();
+                let bytes = export(checked, options).unwrap().to_bytes(cancel).unwrap();
                 let (product, source) = CompactArtifact::from_bytes(&bytes, cancel)
                     .unwrap()
                     .into_parts();
@@ -58,10 +58,10 @@ impl Preparation {
             .unwrap();
         match self {
             Self::CapturedSource => {
-                session.prepare_update(program, &candidate, &Default::default())
+                session.prepare_update(program, &candidate, &ArtifactOptions::default().lowering)
             }
             Self::StrippedArtifact => {
-                program.prepare_update_with(cancel, |_, _| Ok(self.product(&candidate, cancel)))
+                program.prepare_update_with(cancel, |_| Ok(self.product(&candidate, cancel)))
             }
         }
     }
@@ -199,6 +199,46 @@ fn retained_generic_default_and_override_closures_use_current_operations_after_r
 }
 
 #[test]
+fn retained_callable_adapter_roots_the_receiver_and_calls_the_current_method() {
+    const BEFORE: &str =
+        include_str!("../../../tests/fixtures/embedding/reload/retained-adapter.kgr");
+    let mut after = BEFORE.to_owned();
+    for (old, new) in [
+        ("self.value += args[0];", "self.value += args[0] * 10;"),
+        ("Counter { value: 0 }", "Counter { value: 100 }"),
+    ] {
+        assert_eq!(after.matches(old).count(), 1, "{old}");
+        after = after.replace(old, new);
+    }
+    let cancel = CancellationToken::default();
+    let (session, checked, program) = setup(BEFORE, Preparation::StrippedArtifact, &cancel);
+    let mut actor = program.runtime(RuntimeLimits {
+        max_heap_bytes: 4096,
+        ..Default::default()
+    });
+    let save = program.bind::<(), ()>("save").unwrap();
+    let invoke = program.bind::<(i32,), i32>("invoke").unwrap();
+    let pressure = program.bind::<(), ()>("pressure").unwrap();
+    let release = program.bind::<(), ()>("release").unwrap();
+    actor.call_with_cancel(save, (), &cancel).unwrap();
+    assert_eq!(actor.call_with_cancel(invoke, (2,), &cancel).unwrap(), 2);
+    let update = Preparation::CapturedSource
+        .stage(&program, &session, &checked, &after, &cancel)
+        .unwrap();
+    program.publish(update).unwrap();
+
+    // Multiple heaps' worth of transient objects. Only the saved adapter
+    // retains the original, mutated Counter across publication and collection.
+    actor.call_with_cancel(pressure, (), &cancel).unwrap();
+    assert_eq!(actor.call_with_cancel(invoke, (2,), &cancel).unwrap(), 22);
+    actor.call_with_cancel(release, (), &cancel).unwrap();
+    actor.call_with_cancel(pressure, (), &cancel).unwrap();
+    assert_eq!(actor.call_with_cancel(invoke, (2,), &cancel).unwrap(), -1);
+    actor.call_with_cancel(save, (), &cancel).unwrap();
+    assert_eq!(actor.call_with_cancel(invoke, (2,), &cancel).unwrap(), 120);
+}
+
+#[test]
 fn retained_generic_try_calls_use_current_carrier_operations() {
     const BEFORE: &str =
         include_str!("../../../tests/fixtures/embedding/reload/try-carrier-v1.kgr");
@@ -280,4 +320,55 @@ fn retained_factory_and_probe_select_current_operations() {
         actor.call_with_cancel(evaluate, (false,), &cancel).unwrap(),
         -1
     );
+}
+
+#[test]
+fn a_retained_application_must_satisfy_the_replacement_source() {
+    const SOURCE: &str =
+        include_str!("../../../tests/fixtures/embedding/reload/retained-bound.kgr");
+    let cancel = CancellationToken::default();
+    let prepare = Preparation::CapturedSource;
+    let (session, checked, program) = setup(SOURCE, prepare, &cancel);
+    let score = program.bind::<(), i32>("score").unwrap();
+    let mut actor = program.runtime(Default::default());
+    assert_eq!(actor.call(score, ()).unwrap(), 42);
+    // None of the three applications occurs in the new caller. Only
+    // installation history requires checking their tightened bounds.
+    let without_caller = SOURCE
+        .replace("    val unused = |x: View<i32>| x.get();\n", "")
+        .replace("Wrap { value: process(1) }.value", "7");
+    let view = without_caller.replace("View<T>", "View<T: Eligible>");
+    assert!(matches!(
+        prepare.stage(&program, &session, &checked, &view, &cancel),
+        Err(SourceUpdateError::Source(_))
+    ));
+    let layout = without_caller.replace("Wrap<T>", "Wrap<T: Eligible>");
+    let rejection = prepare
+        .stage(&program, &session, &checked, &layout, &cancel)
+        .err();
+    assert!(
+        matches!(rejection, Some(SourceUpdateError::Source(_))),
+        "{rejection:?}"
+    );
+    let next = without_caller.replace("process<T>", "process<T: Eligible>");
+    assert!(matches!(
+        prepare.stage(&program, &session, &checked, &next, &cancel),
+        Err(SourceUpdateError::Source(_))
+    ));
+    assert_eq!(actor.call(score, ()).unwrap(), 42);
+    let valid = next
+        .replace("View<T>", "View<T: Eligible>")
+        .replace("Wrap<T>", "Wrap<T: Eligible>")
+        .replace(
+            "trait Eligible {}",
+            "trait Eligible {} impl Eligible for i32 {}",
+        );
+    program
+        .publish(
+            prepare
+                .stage(&program, &session, &checked, &valid, &cancel)
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(actor.call(score, ()).unwrap(), 7);
 }

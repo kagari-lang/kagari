@@ -15,6 +15,7 @@ use kagari_base::{
         references::DefinitionReferenceError,
     },
 };
+use kagari_bytecode::evidence::Dispatch;
 use kagari_exec::{
     call_contracts::construction::evidence::ConstructionWitness,
     declarations::{NativeDeclaration, collection::CollectionDemand},
@@ -281,17 +282,23 @@ pub fn module_contract(
 #[derive(Default)]
 pub(crate) struct LoweringRequests {
     pub products: DemandRequests,
+    pub imports: Vec<ConcreteFunctionIdentity>,
+    pub dispatch: Vec<Dispatch>,
     pub boxes: Vec<InterfaceTableApplication>,
 }
 
 impl LoweringRequests {
     pub fn is_empty(&self) -> bool {
-        self.products.is_empty() && self.boxes.is_empty()
+        self.products.is_empty()
+            && self.boxes.is_empty()
+            && self.imports.is_empty()
+            && self.dispatch.is_empty()
     }
 }
 
 /// Owner-selected witnesses for a boxed application and its exact dynamic ancestors.
 pub(crate) struct BoxingProofs {
+    pub retained: bool,
     pub application: InterfaceTableApplication,
     pub witnesses: Vec<ConstructionWitness>,
 }

@@ -11,9 +11,10 @@ use crate::{
 };
 use kagari_exec::{
     abi::representation::{ValueType, semantic_representation},
+    call_contracts::interface::slot_template,
     contracts::{self, ContractError},
     declarations::{FieldDef, TypeDefKind, host::HostFieldRef, native::NativeStorageLayout},
-    exec_types::{PublicItem, type_contract},
+    exec_types::{PublicItem, trait_contract, type_contract},
     native_import::foundation::FoundationNative,
     numeric_exec::NumericSignature,
     operations::{self, BinaryOp, UnaryOp, range_operands_valid},
@@ -339,40 +340,61 @@ pub(super) fn verify(
                 }
                 context.expect(dst.representation(), callee.return_type, "call dst")?;
             }
-            CallTarget::InterfaceMethod(interface_call) => {
-                let boxed = interface_call.receiver.is_none();
-                if boxed {
-                    // A child view may dispatch a parent method without an upcast.
-                    // Linked verification checks the exact applied ancestry.
-                    let receiver = args
-                        .first()
-                        .ok_or_else(|| context.error(Error::InvalidInterfaceTable))?;
-                    if !matches!(value_ty(*receiver)?.kind(), TyKind::Trait(_)) {
-                        return Err(invalid_type(context, "interface receiver"));
-                    }
+            CallTarget::InterfaceMethod(call) => {
+                let invalid = || context.error(Error::InvalidInterfaceTable);
+                let [receiver, operands @ ..] = args.as_slice() else {
+                    return Err(invalid());
+                };
+                if !matches!(value_ty(*receiver)?.kind(), TyKind::Trait(_)) {
+                    return Err(invalid_type(context, "interface receiver"));
                 }
-                if interface_call.interface.declaration.module() == &module.identity {
-                    let signature = interface_call
-                        .signature_in(
-                            &module.identity,
-                            &module.abi.public_items,
-                            &module.abi.trait_contracts,
-                            context.cancel,
-                        )
-                        .ok()
-                        .filter(|signature| signature.value_types_valid(&[], context.cancel))
-                        .ok_or_else(|| context.error(Error::InvalidInterfaceTable))?;
-                    let params = signature.params;
-                    if args.len() != params.len() {
+                // The linked check has the selected view, including all projected
+                // outputs and the exact path from a child to a parent slot.
+                if call.interface.declaration.module() == &module.identity {
+                    let contract = trait_contract(
+                        &module.identity,
+                        &module.abi.public_items,
+                        &module.abi.trait_contracts,
+                        &call.interface.declaration,
+                    )
+                    .ok_or_else(invalid)?;
+                    let template = slot_template(
+                        &call.interface,
+                        contract,
+                        call.method_slot as usize,
+                        context.cancel,
+                    )
+                    .map_err(|_| invalid())?;
+                    if operands.len() != template.params.len() {
                         return Err(context.error(Error::CallArity {
-                            expected: params.len(),
+                            expected: template.params.len() + 1,
                             found: args.len(),
                         }));
                     }
-                    for (arg, param) in args.iter().zip(params).skip(usize::from(boxed)) {
-                        exact(*arg, &param, "interface call argument")?;
+                    for (arg, param) in operands.iter().zip(&template.params) {
+                        let actual = value_ty(*arg)?;
+                        if !matches_except_projections(param, actual, context.cancel)
+                            .unwrap_or(false)
+                        {
+                            return Err(invalid_type(context, "interface call argument"));
+                        }
+                        exact(*arg, actual, "interface call argument")?;
                     }
-                    call_dst(*dst, &signature.result)?;
+                    if template.result.contains_projection() {
+                        let actual = match *dst {
+                            OperationResult::Value(value) => value_ty(value)?,
+                            OperationResult::DiscardUnit => &Ty::builtin(BuiltinType::Unit),
+                            OperationResult::Diverges => &Ty::builtin(BuiltinType::Never),
+                        };
+                        if !matches_except_projections(&template.result, actual, context.cancel)
+                            .unwrap_or(false)
+                        {
+                            return Err(invalid_type(context, "interface call result"));
+                        }
+                        call_dst(*dst, actual)?;
+                    } else {
+                        call_dst(*dst, &template.result)?;
+                    }
                 }
             }
             CallTarget::RuntimePrimitive(intrinsic) => {
@@ -792,7 +814,7 @@ fn resolve_host_field<'m>(
 ) -> Result<&'m FieldDef, MirVerificationError> {
     let owner = field.owner();
     if !matches!(function.temp_type(receiver.temp), Some(MirTy::Value(ty))
-        if matches!(ty.kind(), TyKind::Host(id) if id == owner))
+        if matches!(ty.kind(), TyKind::Host(host) if host.arguments.is_empty() && &host.declaration == owner))
     {
         return Err(context.error(Error::InvalidHostInterface));
     }

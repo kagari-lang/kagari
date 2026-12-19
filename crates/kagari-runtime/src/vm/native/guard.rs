@@ -5,7 +5,7 @@
 mod tests;
 
 use kagari_base::identity::DefinitionKind;
-use kagari_exec::native_import::NativeImport;
+use kagari_bytecode::program::contract::Native;
 use kagari_types::{scalar::BuiltinType, ty::TyKind};
 
 use crate::{
@@ -22,7 +22,7 @@ pub(crate) enum GuardOperation {
 }
 
 impl GuardOperation {
-    pub(crate) fn matches(self, import: &NativeImport) -> bool {
+    pub(crate) fn matches(self, import: &Native) -> bool {
         let [receiver] = import.signature.params.as_slice() else {
             return false;
         };

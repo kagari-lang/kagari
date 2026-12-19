@@ -18,7 +18,7 @@ use kagari_base::{
     },
 };
 use kagari_types::{
-    declaration::{AssociatedTypeDef, AssociatedTypeFamily, FnSignatureCore, Param, VariantDef},
+    declaration::{AssociatedTypeDef, FnSignatureCore, Param, VariantDef},
     language::{binding, conversion::ConversionAdapter},
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
@@ -188,12 +188,6 @@ fn items(reverse: bool) -> Vec<PublicItem> {
         PublicItem::Trait(trait_def),
         PublicItem::InterfaceTable(Box::new(InterfaceTable {
             method_origins: Vec::new(),
-            associated_type_families: vec![AssociatedTypeFamily {
-                declaration: item,
-                generic_params: vec![],
-                bounds: vec![],
-                value: integer.clone(),
-            }],
             associated_consts: vec![value],
             key: ids["Impl"].clone().into(),
             name: "Impl".into(),

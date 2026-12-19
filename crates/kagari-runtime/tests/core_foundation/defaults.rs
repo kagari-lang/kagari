@@ -3,10 +3,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
-use kagari_core_image::PAIR as CORE_PAIR;
 use kagari_core_source::include_foundation;
-use kagari_exec::{declarations::callable::CallableImplementation, exec_types::PublicItem};
 use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
 use kagari_types::{
     callable::CallableKind,
@@ -20,14 +17,6 @@ fn default_declaration() -> DefinitionId {
         .unwrap()
         .child(DefinitionKind::Trait, "Default", 0)
         .unwrap()
-}
-
-fn bundled_core(cancel: &CancellationToken) -> VerifiedCompactProgram {
-    let (program, source) = CompactArtifact::from_bytes(CORE_PAIR.0, cancel)
-        .unwrap()
-        .into_parts();
-    assert!(source.is_none());
-    program
 }
 
 #[test]
@@ -45,9 +34,11 @@ fn core_default_inventory_has_owned_bindings_and_unbounded_elements() {
             .unwrap()
             .id()
     });
+    let option_id = option_declaration();
+    let path = default_declaration();
+    let ids = [option_id.module(), path.module()].map(|owner| input.module(owner).unwrap().id());
     let signatures = SemanticDb::default().snapshot(input, &cancel).unwrap();
     let providers = project_provider_modules(&signatures, files, &cancel).unwrap();
-    let path = default_declaration();
     let mut inventory = BTreeSet::new();
     for provider in providers {
         for (owner, implementation) in provider.implementations {
@@ -101,18 +92,20 @@ fn core_default_inventory_has_owned_bindings_and_unbounded_elements() {
         .collect()
     );
     // Option<T> has an unbounded Script default in core, not a native binding.
-    let core = bundled_core(&cancel);
-    let option_id = option_declaration();
-    let option = core
-        .program()
-        .modules
+    let declarations = project_provider_modules(&signatures, ids, &cancel).unwrap();
+    let [option, default] = declarations.as_slice() else {
+        panic!("expected Default and Option declarations")
+    };
+    let (_, table) = option
+        .implementations
         .iter()
-        .find(|m| &m.identity == option_id.module())
+        .find(|(_, implementation)| {
+            implementation
+                .trait_type
+                .as_ref()
+                .is_some_and(|tr| tr.declaration == path)
+        })
         .unwrap();
-    let table = option.contract.public_items.iter().find_map(|item| match item {
-        PublicItem::InterfaceTable(table) if matches!((table.trait_type).kind(), TyKind::Trait(tr) if tr.declaration == path) => Some(table),
-        _ => None,
-    }).unwrap();
     let [element] = table.generic_params.as_slice() else {
         panic!("one element parameter")
     };
@@ -125,21 +118,10 @@ fn core_default_inventory_has_owned_bindings_and_unbounded_elements() {
     let [method] = table.methods.as_slice() else {
         panic!("one default method")
     };
-    assert_eq!(method.implementation, CallableImplementation::Script);
+    assert_eq!(method.kind, CallableKind::Script);
     assert_eq!(method.signature.return_type, table.for_type);
-}
 
-#[test]
-fn core_default_is_one_required_static_method() {
-    let core = bundled_core(&CancellationToken::default());
-    let path = default_declaration();
-    let owner = core
-        .program()
-        .modules
-        .iter()
-        .find(|m| &m.identity == path.module())
-        .unwrap();
-    let [PublicItem::Trait(contract)] = owner.contract.public_items.as_slice() else {
+    let [contract] = default.traits.as_slice() else {
         panic!("one authored Default trait")
     };
     assert_eq!(contract.name, "Default");
@@ -153,7 +135,7 @@ fn core_default_is_one_required_static_method() {
         panic!("Default must have exactly one required static method");
     };
     assert_eq!(method.signature.name, "default");
-    assert_eq!(method.implementation, CallableImplementation::Required);
+    assert_eq!(method.kind, CallableKind::Required);
     assert!(method.signature.params.is_empty());
     assert!(method.signature.generic_params.is_empty());
     assert!(method.signature.bounds.is_empty());

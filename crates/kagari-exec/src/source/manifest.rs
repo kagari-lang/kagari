@@ -4,7 +4,7 @@
 //! Replacing both executable evidence and text is outside this consistency guarantee.
 use crate::{
     decode_limits::{MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
-    source::{AuthoredDeclaration, MAX_SOURCE_BYTES, SourceDocument},
+    source::{AuthoredDeclaration, MAX_SOURCE_BYTES},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -13,29 +13,16 @@ use kagari_base::{
         references::{DefinitionReferenceError, check_cancel},
     },
 };
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 /// Physical origin and exact content captured before executable verification.
 /// Display URI and content alone cannot identify a document across packages.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceDocumentAnchor {
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
     pub modules: Vec<ModuleIdentity>,
     pub uri: String,
     pub byte_length: u64,
-    pub fingerprint: u64,
-}
-
-impl SourceDocumentAnchor {
-    pub fn from_document(document: &SourceDocument) -> Self {
-        Self {
-            modules: document.modules.clone(),
-            uri: document.uri.clone(),
-            byte_length: document.text.len() as u64,
-            fingerprint: document.fingerprint,
-        }
-    }
+    pub fingerprint: [u8; 32],
 }
 
 /// Complete authored inventory collected once by the compiler, independent of bodies,

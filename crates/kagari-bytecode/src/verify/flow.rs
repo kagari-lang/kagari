@@ -1,8 +1,7 @@
 use super::{
-    Budget, VerifyError, charge,
+    Budget, Rule, VerifyError, charge,
     operands::Operands,
     origins::{WatchWord, Watches},
-    require,
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use std::{collections::VecDeque, mem::size_of, ops::Range};
@@ -100,6 +99,7 @@ impl Control {
 }
 
 pub(super) struct Step {
+    pub pc: u32,
     pub effect: Effect,
     pub control: Control,
     pub watch: u32,
@@ -128,13 +128,13 @@ impl State {
     ) -> Result<(), VerifyError> {
         budget.work(1 + watched.len())?;
         for &(word, bits) in watched {
-            require(
+            Rule::Metadata.require(
                 bits & !self.initialized[word] == 0,
                 "watch of uninitialized local",
             )?;
         }
         for local in effect.local_reads(budget)? {
-            require(
+            Rule::Flow.require(
                 self.initialized[local as usize / 64] & (1 << (local % 64)) != 0,
                 "read of uninitialized local",
             )?;
@@ -154,16 +154,16 @@ impl State {
             Window::Consume { inputs, mismatch } => {
                 budget.work(inputs.slots.len() + self.window.len())?;
                 for &(slot, ty) in &inputs.slots {
-                    require(self.window[slot as usize] == ty, mismatch)?;
+                    Rule::Flow.require(self.window[slot as usize] == ty, mismatch)?;
                 }
                 self.window.fill(0);
                 self.staged_refs = None;
             }
-            Window::LocalRefs(_) => require(
+            Window::LocalRefs(_) => Rule::Flow.require(
                 self.staged_refs.is_none(),
                 "dirty window at local array construction",
             )?,
-            Window::Clean(reason) => require(self.staged_refs.is_none(), reason)?,
+            Window::Clean(reason) => Rule::Flow.require(self.staged_refs.is_none(), reason)?,
         }
         for local in [effect.write, effect.temporary_write].into_iter().flatten() {
             self.initialize(local);
@@ -238,7 +238,9 @@ pub(super) fn verify(
         let mut state = incoming.clone();
         let range = entry.range.clone();
         for step in &steps[range.clone()] {
-            state.apply(&step.effect, watches.words(step.watch), budget)?;
+            state
+                .apply(&step.effect, watches.words(step.watch), budget)
+                .map_err(|error| error.at_pc(step.pc as usize))?;
         }
         for successor in steps[range.end - 1].control.successors(range.end) {
             cfg.propagate(cfg.indices[successor], &state, budget)?;

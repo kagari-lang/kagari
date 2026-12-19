@@ -10,7 +10,7 @@ use crate::source::{
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_exec::{
     builtin_bridges::RuntimePrimitive,
-    call_contracts::interface::{InterfaceCallContract, TypeNormalization},
+    call_contracts::interface::InterfaceCallContract,
     numeric_exec::{NumericConversion, NumericOperation},
     operations::{BinaryOp, UnaryOp},
 };
@@ -118,51 +118,6 @@ impl InstancePlanner<'_> {
             self.enqueue_declaration(declaration, arguments.to_vec(), span)?;
         }
         Ok(())
-    }
-
-    /// Preserve associated projections that disappear while applying a method's
-    /// checked signature. Executable verification rechecks these equalities.
-    fn method_normalizations(
-        &self,
-        method: &DefinitionId,
-        interface: &NominalTy,
-        receiver: &Ty,
-        arguments: &[Ty],
-    ) -> Result<Vec<TypeNormalization>, MirLoweringError> {
-        let invalid = || MirLoweringError::MissingBinding("interface signature normalization");
-        let signature = self.catalog.trait_method(method).ok_or_else(invalid)?;
-        if signature.generic_params.len() != interface.arguments.len() + arguments.len() {
-            return Err(invalid());
-        }
-        let mut substitution: TypeSubstitution = signature
-            .generic_params
-            .iter()
-            .cloned()
-            .zip(interface.arguments.iter().chain(arguments).cloned())
-            .collect();
-        substitution.insert_receiver(interface.declaration.clone(), receiver.clone());
-        let mut facts = Vec::new();
-        for ty in signature
-            .params
-            .iter()
-            .filter(|param| param.name != "self")
-            .map(|param| &param.ty)
-            .chain([&signature.return_type])
-        {
-            let source = ty
-                .substitute(&substitution)
-                .with_associated_types(interface, receiver);
-            let result = self.encode_type(&self.normalize_instance(&source)?);
-            let source = self.encode_type(&source);
-            if source != result
-                && !facts
-                    .iter()
-                    .any(|fact: &TypeNormalization| fact.source == source)
-            {
-                facts.push(TypeNormalization { source, result });
-            }
-        }
-        Ok(facts)
     }
 
     pub(crate) fn method_plan(
@@ -282,18 +237,10 @@ impl InstancePlanner<'_> {
                     "fixed interface method slot",
                 ));
             }
-            let normalizations =
-                self.method_normalizations(method, &interface, &receiver, arguments)?;
             return Ok(MethodPlan {
                 result,
                 operation: MethodOperation::Call(CallTarget::InterfaceMethod(Box::new(
                     InterfaceCallContract {
-                        // The concrete dispatch slot owns its bound obligations.
-                        constructions: vec![],
-                        normalizations,
-                        receiver: None,
-                        operations: vec![],
-                        arguments: vec![],
                         interface: self.encode_nominal(&interface),
                         method_slot: signature.slot as u32,
                     },

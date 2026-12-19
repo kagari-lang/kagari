@@ -1,11 +1,14 @@
 use super::{CompactArtifact, CompactArtifactError, encode_unverified, framing};
 use crate::{
     disassembly::{DisassemblyError, PreparedDisassembly},
-    evidence::project_evidence,
     program::ConstantOperand,
     program::ModuleRef,
     program::{CompactFunction, CompactModule, CompactProgram, Origin, PcOrigin, TypedConstant},
-    source_package::SourcePackageError,
+    program::{
+        contract::BodyRole,
+        sections::{Diagnostics, Document},
+    },
+    source_package::{SourceDocument, SourcePackage, SourcePackageError},
     verify::{VerifiedCompactProgram, VerifyError},
     wire::{
         CompactCodecError,
@@ -16,27 +19,13 @@ use crate::{
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
-    span::Span,
 };
 use kagari_exec::{
-    abi::representation::SlotType,
-    declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
-    exec_types::{
-        ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,
-        named::{NamedContract, NamedDeclaration},
-    },
-    native_import::NativeImport,
-    source::{
-        AuthoredDeclaration, AuthoredKind, ExecutableOrigin, ExecutableSource, SourceDocument,
-        SourcePackage,
-        manifest::{SourceDocumentAnchor, SourceManifest},
-        text_fingerprint,
-    },
-    updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
+    abi::representation::SlotType, exec_types::ConcreteFunctionIdentity, ids::FunctionRef,
+    source::text_fingerprint,
 };
 use kagari_types::{
     callable::Signature,
-    declaration::FnSignatureCore,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
     visibility::Visibility,
@@ -62,20 +51,7 @@ fn fixture_in(
         generated: None,
     };
     let run = named("run");
-    let native = named("native");
-    let binding = named("host_native").declaration;
-    let closure = ConcreteFunctionIdentity {
-        declaration: root.clone(),
-        arguments: vec![],
-        generated: Some(
-            GeneratedEntry::Closure {
-                owner: run.clone().into(),
-                site: 1,
-                kind: ClosureKind::Sync,
-            }
-            .into(),
-        ),
-    };
+    let closure = named("closure");
     let i32_ty = Ty::builtin(BuiltinType::I32);
     let unit = Ty::builtin(BuiltinType::Unit);
     let closure_ty = Ty::new(TyKind::Function {
@@ -86,40 +62,25 @@ fn fixture_in(
         params: vec![],
         result,
     };
-    let declaration = |name: &str, return_type, implementation| FnDecl {
-        host_policy: None,
-        method_policy: Default::default(),
-        implementation,
-        signature: FnSignatureCore {
-            name: name.into(),
-            params: vec![],
-            generic_params: vec![],
-            bounds: vec![],
-            return_type,
-        },
-    };
     let syntax = TEXT.trim_end().find("fn").unwrap()..TEXT.trim_end().len();
-    let document = SourceDocument::new(
-        vec![module.clone()],
-        "archive://exact-source.kgr".into(),
-        TEXT.into(),
-    );
-    let authored = AuthoredDeclaration {
-        declaration: run.declaration.clone(),
-        kind: AuthoredKind::Function,
-        document: 0,
-        fingerprint: text_fingerprint(&TEXT[syntax.clone()]),
-        range: Span::new(syntax.start, syntax.end),
+    let document = SourceDocument {
+        uri: "archive://exact-source.kgr".into(),
+        text: TEXT.into(),
     };
-    let manifest = SourceManifest {
-        documents: vec![SourceDocumentAnchor::from_document(&document)],
-        declarations: vec![authored.clone()],
+    let manifest = Diagnostics {
+        documents: vec![Document {
+            uri: document.uri.clone(),
+            byte_length: TEXT.len() as u32,
+            fingerprint: text_fingerprint(TEXT),
+        }],
     };
-    let mut module = CompactModule {
+    let module = CompactModule {
+        realization_of: None,
         identity: module,
         dependencies: vec![],
-        contract: Default::default(),
-        external_types: vec![],
+        layouts: vec![],
+        interfaces: vec![],
+        exports: vec![],
         structures: vec![],
         enumerations: vec![],
         constants: vec![TypedConstant {
@@ -128,64 +89,24 @@ fn fixture_in(
         }],
         statics: vec![],
         vtables: vec![],
-        native_imports: vec![NativeImport {
-            instance: native.clone(),
-            binding: binding.clone(),
-            signature: signature(unit.clone()),
-            receiver_access: None,
-            result_adapter: None,
-            requirements: vec![],
-            callables: vec![],
-        }],
+        native_imports: vec![],
         host_fields: vec![],
     };
-    module.contract.named_declarations.push(NamedDeclaration {
-        declaration: run.declaration.clone(),
-        visibility: Visibility::Private,
-        ambiguous_local_body: None,
-        contract: NamedContract::Function(declaration(
-            "run",
-            i32_ty.clone(),
-            CallableImplementation::Script,
-        )),
-    });
-    module.contract.native_declarations.push(NativeDeclaration {
-        declaration: native.declaration.clone(),
-        function: declaration(
-            "native",
-            unit.clone(),
-            CallableImplementation::Native(binding.clone()),
-        ),
-        concrete_result: None,
-        callable_requirements: vec![],
-    });
     let mut program = CompactProgram {
         overflow: Default::default(),
         root: ModuleRef::new(0),
+        entry: None,
         modules: vec![module],
         functions: vec![],
-        exports: Default::default(),
-        source_manifest: Some(manifest.clone()),
-        update_evidence: UpdateEvidence {
-            source_manifest: Some(manifest),
-            sources: vec![SourceRecord {
-                declaration: run.declaration.clone(),
-                bodies: vec![run.clone(), closure.clone()],
-                tokens: vec![],
-                inputs: vec![],
-                calls: vec![],
-            }],
-            bodies: vec![],
-            initializers: vec![],
-            targets: vec![],
-            selections: vec![],
-        },
+        source_manifest: Some(manifest),
+        reflection: None,
+        reload: Some(Default::default()),
     };
-    for (identity, signature, classification, code) in [
+    for (identity, signature, role, code) in [
         (
             run.clone(),
             signature(i32_ty.clone()),
-            BodyClassification::Named(run.declaration.clone()),
+            BodyRole::Ordinary,
             vec![
                 (
                     Opcode::MakeClosure,
@@ -203,7 +124,7 @@ fn fixture_in(
         (
             closure.clone(),
             signature(unit),
-            BodyClassification::Closure(run.clone()),
+            BodyRole::Captured,
             vec![(Opcode::ReturnUnit, Operands::None)],
         ),
     ] {
@@ -223,7 +144,8 @@ fn fixture_in(
             },
             max_out_refs: 0,
             max_out_scalars: 0,
-            is_async: false,
+            access: Visibility::Private,
+            role,
             words: vec![],
             switches: vec![],
             interface_calls: vec![],
@@ -241,46 +163,15 @@ fn fixture_in(
                 .extend_from_slice(encode(opcode, operands).unwrap().as_words());
         }
         program.functions.push(body);
-        program.update_evidence.bodies.push(BodyRecord {
-            requirement: BodyRequirement {
-                origin: identity,
-                calls: vec![],
-            },
-            classification,
-            signature,
-            captures: vec![],
-            initializer_code: None,
-            actual_format: 0,
-            actual_instructions: vec![],
-        });
     }
-    project_evidence(&mut program, cancel).unwrap();
-    let package = SourcePackage {
-        executable_fingerprint: 0,
-        documents: vec![document],
-        declarations: vec![authored],
-        executables: vec![
-            ExecutableSource {
-                target: run.clone(),
-                authored: Some(run.declaration.clone()),
-                native_binding: None,
-                origin: ExecutableOrigin::Named,
-            },
-            ExecutableSource {
-                target: closure,
-                authored: Some(run.declaration),
-                native_binding: None,
-                origin: ExecutableOrigin::Closure,
-            },
-            ExecutableSource {
-                target: native,
-                authored: None,
-                native_binding: Some(binding),
-                origin: ExecutableOrigin::Native,
-            },
-        ],
-    };
-    (program, package)
+    cancel.check().unwrap();
+    (
+        program,
+        SourcePackage {
+            executable_fingerprint: 0,
+            documents: vec![document],
+        },
+    )
 }
 
 fn export(program: CompactProgram, cancel: &CancellationToken) -> CompactArtifact {
@@ -299,7 +190,6 @@ fn closure_relocation_follows_the_target_after_reordering() {
     program.functions.swap(0, 1);
     // The extension word of MakeClosure names the original target.
     program.functions[1].words[1].0 = 0;
-    project_evidence(&mut program, &cancel).unwrap();
     let after = export(program, &cancel).to_bytes(&cancel).unwrap();
     for (bytes, caller, target) in [(&before, 0, 1), (&after, 1, 0)] {
         let loaded = CompactArtifact::from_bytes(bytes, &cancel).unwrap();
@@ -307,6 +197,54 @@ fn closure_relocation_follows_the_target_after_reordering() {
         assert!(matches!(decode_at(words,0).unwrap().operands,
             Operands::MakeClosure{target: actual,..} if actual == target));
         assert_eq!(loaded.to_bytes(&cancel).unwrap(), *bytes);
+    }
+}
+
+#[test]
+fn package_and_application_preserve_opaque_owners_and_quoted_symbols() {
+    let cancel = CancellationToken::default();
+    let (mut program, _) = fixture_in(ModuleIdentity::root("p"), &cancel);
+    let foreign = ModuleIdentity::new("vendor", ["private::data"]).unwrap();
+    let (mut dep, _) = fixture_in(foreign.clone(), &cancel);
+    program.modules[0].dependencies.push(ModuleRef::new(1));
+    program.modules.push(dep.modules.remove(0));
+    program.entry = Some(FunctionRef::new(0));
+    // "run" with occurrence one and a literal spelling of its qualified
+    // key are independent symbols. Neither may silently shadow the other.
+    let root = DefinitionId::root(program.modules[0].identity.clone()).unwrap();
+    program.functions[0].identity.declaration =
+        root.child(DefinitionKind::Function, "run", 1).unwrap();
+    program.functions[1].identity.declaration = root
+        .child(DefinitionKind::Function, "@0:1:3:run", 0)
+        .unwrap();
+    let artifact = export(program, &cancel);
+    let parts = artifact.to_packages(&cancel).unwrap();
+    let [root, library] = parts.as_slice() else {
+        panic!("missing companion")
+    };
+    assert_eq!(library.id, "vendor");
+    assert!(matches!(CompactArtifact::from_bytes(&root.bytes, &cancel),
+        Err(CompactArtifactError::Codec(CompactCodecError::Dependency(message))) if message.contains("vendor")));
+    let linked =
+        CompactArtifact::from_bytes_with_dependencies(&root.bytes, &[&library.bytes], &cancel)
+            .unwrap();
+    let application = artifact.to_application_bytes(&cancel).unwrap();
+    let packed = CompactArtifact::from_bytes(&application, &cancel).unwrap();
+    for image in [&linked, &packed] {
+        let decoded = image.program().program();
+        assert_eq!(decoded.modules[1].identity, foreign);
+        assert_eq!(
+            decoded.functions[0].identity.declaration.occurrence(),
+            Some(1)
+        );
+        assert_eq!(
+            decoded.functions[1].identity.declaration.name(),
+            Some("@0:1:3:run")
+        );
+        assert_eq!(
+            image.executable_fingerprint(),
+            artifact.executable_fingerprint()
+        );
     }
 }
 
@@ -323,17 +261,13 @@ fn platform_checks_never_cover_a_changed_realization_under_the_same_contract() {
     let supplier = || Catalog::new(&[("core", &image)]);
     let warm = supplier();
     let encode = |graph: &CompactProgram| {
-        let files = archive::encode(graph, Delivery::Package, &warm, &cancel).unwrap();
+        let files = archive::encode(graph, Delivery::Package, &warm, 0, &cancel).unwrap();
         framing::encode(&files[0].bytes, None, &cancel).unwrap()
     };
     let original = encode(&program);
     CompactArtifact::load(&original, &[], &warm, &cancel).unwrap();
-    let linked =
-        archive::decode(framing::decode(&original).unwrap().0, &[], &warm, &cancel).unwrap();
-    assert!(linked.checks.reusable(0));
-
-    // The same body still loads slot zero. Its changed type violates the
-    // scalar load contract even though the declarations have a warm seal.
+    // A matching body record in a trusted image cannot prove the type of
+    // slot zero after the consumer replaces the local constant table.
     program.modules[0].constants[0] = TypedConstant {
         ty: BuiltinType::F64,
         value: ConstantOperand::F64(1.0),
@@ -348,9 +282,6 @@ fn platform_checks_never_cover_a_changed_realization_under_the_same_contract() {
             "{error:?}"
         );
     }
-    let linked =
-        archive::decode(framing::decode(&original).unwrap().0, &[], &fresh, &cancel).unwrap();
-    assert!(!linked.checks.reusable(0));
 }
 
 #[test]
@@ -396,10 +327,6 @@ fn source_is_explicit_and_keeps_the_exact_executable_payload() {
     let executable = framing::decode(&raw).unwrap().0;
     let artifact = export(program, &cancel);
     package.executable_fingerprint = artifact.executable_fingerprint();
-    assert_eq!(
-        artifact.executable_sources(&cancel).unwrap(),
-        package.executables
-    );
     let stripped = artifact.to_bytes(&cancel).unwrap();
     assert_eq!(framing::decode(&stripped).unwrap(), (executable, None));
     let stripped_artifact = CompactArtifact::from_bytes(&stripped, &cancel).unwrap();
@@ -415,6 +342,15 @@ fn source_is_explicit_and_keeps_the_exact_executable_payload() {
         .to_bytes(&cancel)
         .unwrap();
     assert_eq!(framing::decode(&attached).unwrap().0, executable);
+    let mut standalone = stripped_artifact.program().program().clone();
+    standalone.reload = None;
+    let standalone = export(standalone, &cancel)
+        .with_source_package(package.clone(), &cancel)
+        .unwrap();
+    let read =
+        CompactArtifact::from_bytes(&standalone.to_bytes(&cancel).unwrap(), &cancel).unwrap();
+    assert_eq!(read.source_package(), Some(&package));
+    assert!(read.program().program().reload.is_none());
     let loaded = CompactArtifact::from_bytes(&attached, &cancel).unwrap();
     assert_eq!(
         loaded.executable_fingerprint(),
@@ -428,13 +364,12 @@ fn source_is_explicit_and_keeps_the_exact_executable_payload() {
 }
 
 #[test]
-fn transplant_between_valid_executables_with_identical_anchors_is_rejected() {
+fn attaching_text_checks_the_product_but_wire_text_binds_only_document_digests() {
     let cancel = CancellationToken::default();
     let (mut program, mut package) = fixture(&cancel);
     let original = export(program.clone(), &cancel);
     package.executable_fingerprint = original.executable_fingerprint();
     program.modules[0].constants[0].value = ConstantOperand::I32(8);
-    project_evidence(&mut program, &cancel).unwrap();
     let replacement = export(program, &cancel);
     assert_ne!(
         replacement.executable_fingerprint(),
@@ -444,10 +379,7 @@ fn transplant_between_valid_executables_with_identical_anchors_is_rejected() {
         replacement.program().program().source_manifest,
         original.program().program().source_manifest
     );
-    assert_eq!(
-        replacement.executable_sources(&cancel).unwrap(),
-        package.executables
-    );
+    let replacement_id = replacement.executable_fingerprint();
     let clean = replacement.to_bytes(&cancel).unwrap();
     let attached = original
         .with_source_package(package.clone(), &cancel)
@@ -470,13 +402,13 @@ fn transplant_between_valid_executables_with_identical_anchors_is_rejected() {
             .with_source_package(package, &cancel)
             .unwrap_err()
     ));
-    assert!(mismatch(
-        CompactArtifact::from_bytes(&transplanted, &cancel).unwrap_err()
-    ));
+    let loaded = CompactArtifact::from_bytes(&transplanted, &cancel).unwrap();
+    assert_eq!(loaded.source_package().unwrap().documents[0].text, TEXT);
+    assert_eq!(loaded.executable_fingerprint(), replacement_id);
 }
 
 #[test]
-fn attachment_must_match_anchors_and_generated_and_native_associations() {
+fn wrong_source_digest_or_extent_discards_only_the_attachment() {
     let cancel = CancellationToken::default();
     let (program, mut package) = fixture(&cancel);
     let artifact = export(program.clone(), &cancel);
@@ -485,38 +417,29 @@ fn attachment_must_match_anchors_and_generated_and_native_associations() {
     let executable = framing::decode(&raw).unwrap().0;
     let mut rewritten = package.clone();
     rewritten.documents[0].text.replace_range(3..5, "μ");
-    rewritten.documents[0].fingerprint = text_fingerprint(&rewritten.documents[0].text);
     let mut truncated = package.clone();
-    truncated.declarations[0].range.end -= 1;
-    let extent = truncated.declarations[0].range;
-    truncated.declarations[0].fingerprint = text_fingerprint(&TEXT[extent.start..extent.end]);
-    let mut misclassified = package.clone();
-    misclassified.executables[1].origin = ExecutableOrigin::Named;
-    let mut forged_binding = package;
-    forged_binding.executables[2].native_binding = forged_binding.executables[0].authored.clone();
-    for (candidate, expected) in [
-        (rewritten, SourcePackageError::InvalidDocument),
-        (truncated, SourcePackageError::DeclarationMismatch),
-        (misclassified, SourcePackageError::OriginMismatch),
-    ] {
+    truncated.documents[0].text.pop();
+    for candidate in [rewritten, truncated] {
+        let expected = SourcePackageError::InvalidDocument;
         let bytes = framing::encode(executable, Some(&candidate), &cancel).unwrap();
         assert!(
-            matches!(CompactArtifact::from_bytes(&bytes, &cancel), Err(CompactArtifactError::Source(error)) if error == expected)
+            matches!(export(program.clone(), &cancel).with_source_package(candidate, &cancel),
+            Err(CompactArtifactError::Source(error)) if error == expected)
+        );
+        let loaded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+        assert!(loaded.source_package().is_none());
+        assert_eq!(
+            loaded.executable_fingerprint(),
+            artifact.executable_fingerprint()
         );
     }
-    assert!(matches!(
-        artifact.with_source_package(forged_binding, &cancel),
-        Err(CompactArtifactError::Source(
-            SourcePackageError::OriginMismatch
-        ))
-    ));
 }
 
 #[test]
 fn compact_inspection_selects_by_global_body_and_prints_word_pcs() {
     let cancel = CancellationToken::default();
     let (program, _) = fixture(&cancel);
-    let package = program.modules[0].identity.package().as_str();
+    let package = program.modules[0].identity.package().as_str().to_owned();
     let name = format!("{package}::run");
     let displayed_name = format!("\"{package}\"::run");
     let bytes = export(program, &cancel).to_bytes(&cancel).unwrap();
@@ -530,7 +453,7 @@ fn compact_inspection_selects_by_global_body_and_prints_word_pcs() {
         "{directory}"
     );
     assert!(
-        directory.contains(&format!("fn @1 {displayed_name}::Sync@1")),
+        directory.contains(&format!("fn @1 \"{package}\"::closure")),
         "{directory}"
     );
     assert!(!directory.contains("origin @"));
@@ -589,22 +512,37 @@ fn load_keeps_wire_bounds_and_independent_verification() {
     let source_length = u32::from_le_bytes(trailing[8..12].try_into().unwrap());
     trailing[8..12].copy_from_slice(&(source_length + 1).to_le_bytes());
     trailing.push(0);
-    assert!(matches!(
-        CompactArtifact::from_bytes(&trailing, &cancel),
-        Err(CompactArtifactError::Codec(
-            CompactCodecError::TrailingBytes
-        ))
-    ));
+    assert!(
+        CompactArtifact::from_bytes(&trailing, &cancel)
+            .unwrap()
+            .source_package()
+            .is_none()
+    );
 
-    // An executable with wire-valid words but no required return origin is not verified.
+    // Omission is per body, even if another function retains source spans.
     program.functions[1].debug.origins.clear();
+    let raw = encode_unverified(&program, &cancel).unwrap();
+    let loaded = CompactArtifact::from_bytes(&raw, &cancel).unwrap();
+    assert!(
+        loaded.program().program().functions[1]
+            .debug
+            .origins
+            .is_empty()
+    );
+    // A malformed instruction still prevents all entry and disassembly.
+    program.functions[1].words[0] = encode(Opcode::ReturnScalar, Operands::A { a: 7 })
+        .unwrap()
+        .as_words()[0];
     let raw = encode_unverified(&program, &cancel).unwrap();
     let executable = framing::decode(&raw).unwrap().0;
     let invalid = framing::encode(executable, Some(&package), &cancel).unwrap();
     assert!(matches!(
         CompactArtifact::from_bytes(&invalid, &cancel),
         Err(CompactArtifactError::Verification(
-            VerifyError::InvalidProduct("missing required instruction origin")
+            VerifyError::InvalidProduct {
+                reason: "return does not match signature",
+                ..
+            }
         ))
     ));
     // The directory and selection of the intact body are both unavailable.
@@ -612,9 +550,10 @@ fn load_keeps_wire_bounds_and_independent_verification() {
     assert!(matches!(
         PreparedDisassembly::from_bytes(&invalid, &cancel),
         Err(DisassemblyError::Artifact(
-            CompactArtifactError::Verification(VerifyError::InvalidProduct(
-                "missing required instruction origin"
-            ))
+            CompactArtifactError::Verification(VerifyError::InvalidProduct {
+                reason: "return does not match signature",
+                ..
+            })
         ))
     ));
     cancel.cancel();

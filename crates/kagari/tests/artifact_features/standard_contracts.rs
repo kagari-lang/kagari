@@ -2,17 +2,11 @@
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     artifact::CompactArtifact,
-    evidence::project_evidence,
     program::{CompactFunction, CompactTarget},
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot},
 };
-use kagari_exec::{
-    declarations::callable::CallableImplementation,
-    exec_types::{PublicItem, named::NamedContract, trait_contract},
-    ids::FunctionRef,
-    updates::CallRequirement,
-};
+use kagari_exec::{ids::FunctionRef,declarations::reference::ReferenceAccess};
 use kagari_runtime::{
     compact::{LinkError, NativeLinkFault, RuntimeLimits},
     error::RuntimeErrorKind,
@@ -29,7 +23,7 @@ fn fixture(cancel: &CancellationToken) -> VerifiedCompactProgram {
     artifact.into_parts().0
 }
 
-fn assert_vec_script_routes(verified: &VerifiedCompactProgram, cancel: &CancellationToken) {
+fn assert_vec_script_routes(verified: &VerifiedCompactProgram) {
     let program = verified.program();
     let owner = ModuleIdentity::new("kagari-std", ["collections"]).unwrap();
     let collections = program
@@ -53,13 +47,6 @@ fn assert_vec_script_routes(verified: &VerifiedCompactProgram, cancel: &Cancella
         .unwrap();
     let caller = FunctionRef::new(index);
     let code = verified.instructions(caller).unwrap();
-    let body = program
-        .update_evidence
-        .bodies
-        .iter()
-        .find(|body| body.requirement.origin == program.functions[index].identity)
-        .unwrap();
-    let calls = &body.requirement.calls;
     let direct = |name| {
         let target = code
             .iter()
@@ -75,7 +62,6 @@ fn assert_vec_script_routes(verified: &VerifiedCompactProgram, cancel: &Cancella
                 .then_some(function)
             })
             .unwrap_or_else(|| panic!("missing direct Script Vec::{name} call"));
-        assert!(calls.contains(&CallRequirement::Direct(target.identity.clone())));
         target
     };
     let opened = direct("iter");
@@ -109,50 +95,20 @@ fn assert_vec_script_routes(verified: &VerifiedCompactProgram, cancel: &Cancella
                 if id.name() != Some(interface) {
                     return None;
                 }
-                let abi = trait_contract(
-                    &owner,
-                    &collections.contract.public_items,
-                    &collections.contract.trait_contracts,
-                    id,
-                )?;
-                (abi.methods[call.method_slot as usize].signature.name == name)
-                    .then(|| (call, result, call.signature(abi, cancel).unwrap()))
+                let view=collections.interfaces.iter().find(|v|v.interface==call.interface)?;
+                let method=&view.methods[call.method_slot as usize];
+                (method.symbol==name).then_some((call,result,&method.signature))
             })
             .unwrap_or_else(|| panic!("missing {interface}::{name} dispatch"));
-        assert!(
-            calls
-                .iter()
-                .any(|edge| matches!(edge, CallRequirement::Interface(c) if c.as_ref() == call))
-        );
-        let table = implementation
-            .vtables
-            .iter()
-            .find(|table| {
-                let app = &table.application;
-                implementation.contract.public_items.iter().any(|item| {
-                    let PublicItem::InterfaceTable(template) = item else {
-                        return false;
-                    };
-                    template.key == app.key
-                        && template
-                            .instantiate(&app.arguments, &[])
-                            .is_some_and(|applied| {
-                                &applied.for_type == receiver
-                                    && applied.trait_type == signature.params[0]
-                            })
-                })
-            })
+        let table=implementation.vtables.iter().filter_map(|e|e.definition())
+            .find(|t|&t.receiver==receiver && t.view==call.interface)
             .unwrap_or_else(|| panic!("missing Vec table for {interface}"));
         let CompactTarget::Function(target) = table.targets[call.method_slot as usize] else {
             panic!("expected Script target for {interface}::{name}");
         };
         let function = verified.function(target).unwrap();
         assert_eq!(function.identity.declaration.name(), Some(name));
-        assert_eq!(
-            function.identity.declaration.parent(),
-            table.application.key.authored()
-        );
-        assert_eq!(function.identity.arguments, table.application.arguments);
+        assert_eq!(&function.signature.params[1..],signature.params);
         assert_eq!(&function.signature.params[0], receiver);
         assert_eq!(function.signature.result, signature.result);
         (function, result)
@@ -175,7 +131,7 @@ fn source_free_native_bindings_execute_and_release_scopes() {
         .unwrap()
         .into_engine();
     let verified = fixture(&cancel);
-    assert_vec_script_routes(&verified, &cancel);
+    assert_vec_script_routes(&verified);
     let program = engine.link(verified, &cancel).unwrap();
     let methods = program.bind::<(), i32>("required_methods").unwrap();
     let vector = program.bind::<(), i32>("required_vec").unwrap();
@@ -278,80 +234,14 @@ fn structurally_valid_library_binding_mismatch_is_rejected_on_load() {
         .unwrap()
         .into_engine();
     let mut forged = fixture(&cancel).into_parts().program;
-    let imports = forged
-        .modules
-        .iter()
-        .flat_map(|module| &module.native_imports);
     let string = ModuleIdentity::new("kagari-alloc", ["string"]).unwrap();
-    let method = |name| {
-        imports
-            .clone()
-            .find(|import| {
-                import.instance.module() == &string
-                    && import.instance.declaration.name() == Some(name)
-            })
-            .unwrap()
-    };
-    let trim = method("trim");
-    let trim_start = method("trim_start");
-    assert_eq!(
-        trim.instance.declaration.parent(),
-        trim_start.instance.declaration.parent()
-    );
-    assert_eq!(trim.signature.params.len(), 1);
-    assert_eq!(trim.signature, trim_start.signature);
-    assert_ne!(trim.binding, trim_start.binding);
-    let declaration = trim.instance.declaration.clone();
-    let original_binding = CallableImplementation::Native(trim.binding.clone());
-    let wrong_binding = trim_start.binding.clone();
-    let replacement = CallableImplementation::Native(wrong_binding.clone());
-
-    // Keep trim's declaration and identical Rust signature. Only the binding
-    // identity differs, consistently across executable and historical evidence.
-    for module in &mut forged.modules {
-        for import in &mut module.native_imports {
-            if import.instance.declaration == declaration {
-                import.binding.clone_from(&wrong_binding);
-            }
-        }
-        if &module.identity != declaration.module() {
-            continue;
-        }
-        let native = module
-            .contract
-            .native_declarations
-            .iter_mut()
-            .find(|native| native.declaration == declaration)
-            .unwrap();
-        assert_eq!(native.function.implementation, original_binding);
-        native.function.implementation = replacement.clone();
-        for named in &mut module.contract.named_declarations {
-            if named.declaration == declaration
-                && let NamedContract::Function(function) = &mut named.contract
-            {
-                function.implementation = replacement.clone();
-            }
-        }
-        for item in &mut module.contract.public_items {
-            if let PublicItem::InherentTable(table) = item {
-                for method in &mut table.methods {
-                    if method.implementation == original_binding {
-                        method.implementation = replacement.clone();
-                    }
-                }
-            }
-        }
-    }
-    for body in &mut forged.update_evidence.bodies {
-        for call in &mut body.requirement.calls {
-            if let CallRequirement::Native(witness) = call
-                && witness.import.instance.declaration == declaration
-            {
-                witness.import.binding.clone_from(&wrong_binding);
-            }
-        }
-    }
-    project_evidence(&mut forged, &cancel).unwrap();
+    let trim=forged.modules.iter_mut().flat_map(|m|&mut m.native_imports)
+        .find(|import|import.instance.module()==&string&&import.instance.declaration.name()==Some("trim")).unwrap();
+    assert_eq!(trim.signature.params.len(),1);
+    assert_eq!(trim.receiver_access,None);
+    let declaration=trim.instance.declaration.clone();
+    // A package cannot grant an additional receiver loan to a service.
+    trim.receiver_access=Some(ReferenceAccess::Mutable);
     let verified = VerifiedCompactProgram::new(forged, &cancel).unwrap();
     let forged_bytes = CompactArtifact::from_verified(verified, &cancel)
         .unwrap()

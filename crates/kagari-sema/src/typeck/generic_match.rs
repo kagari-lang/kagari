@@ -3,11 +3,14 @@
 //! applied signature and repeated occurrences after collecting substitutions.
 
 use crate::{
-    aggregates::{CatalogView, implementations::ImplementationSearchLimits},
+    aggregates::{
+        CatalogView,
+        implementations::{ImplementationSearchError, ImplementationSearchLimits},
+    },
     typeck::{GenericBounds, members},
     types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
 };
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::CancellationToken;
 use kagari_types::ty::{NominalTy, Ty, TyKind};
 
 /// Available implementation evidence at the inference site. Header matching
@@ -27,7 +30,7 @@ pub(crate) fn infer(
     substitution: &mut TypeSubstitution,
     cancel: &CancellationToken,
     context: Option<Context<'_>>,
-) -> Result<(), Cancelled> {
+) -> Result<(), ImplementationSearchError> {
     if let (Some(context), TyKind::Trait(expected_interface)) = (context, expected.kind())
         && !matches!((actual).kind(), TyKind::Trait(actual) if expected_interface.declaration == actual.declaration)
     {
@@ -49,7 +52,9 @@ pub(crate) fn infer(
     }
     let mut pending = vec![(expected, actual)];
     while let Some((expected, actual)) = pending.pop() {
-        cancel.check()?;
+        cancel
+            .check()
+            .map_err(|_| ImplementationSearchError::Cancelled)?;
         if matches!((actual).kind(), TyKind::Unknown | TyKind::Error) {
             continue;
         }
@@ -114,10 +119,12 @@ impl Context<'_> {
         parameters: &[NamedGenericParam],
         substitution: &mut TypeSubstitution,
         cancel: &CancellationToken,
-    ) -> Result<(), Cancelled> {
+    ) -> Result<(), ImplementationSearchError> {
         let mut selected = None;
-        for available in members::interfaces(self.aggregates, actual, self.assumptions, cancel) {
-            cancel.check()?;
+        for available in members::interfaces(self.aggregates, actual, self.assumptions, cancel)? {
+            cancel
+                .check()
+                .map_err(|_| ImplementationSearchError::Cancelled)?;
             if available.declaration != expected_interface.declaration {
                 continue;
             }
@@ -148,7 +155,9 @@ impl Context<'_> {
             }
             selected = Some(candidate);
         }
-        cancel.check()?;
+        cancel
+            .check()
+            .map_err(|_| ImplementationSearchError::Cancelled)?;
         if let Some(selected) = selected {
             *substitution = selected;
         }
@@ -162,10 +171,12 @@ impl Context<'_> {
         parameters: &[NamedGenericParam],
         substitution: &mut TypeSubstitution,
         cancel: &CancellationToken,
-    ) -> Result<(), Cancelled> {
+    ) -> Result<(), ImplementationSearchError> {
         let mut selected = None;
         for implementation in self.aggregates.implementations() {
-            cancel.check()?;
+            cancel
+                .check()
+                .map_err(|_| ImplementationSearchError::Cancelled)?;
             if implementation.trait_type.declaration != target.declaration {
                 continue;
             }
@@ -191,19 +202,20 @@ impl Context<'_> {
             // Contextual return inference can start with unknown receiver arguments.
             // Discharge the implementation bounds only after solving those slots.
             let receiver = expected.substitute(&candidate);
-            if !matches!(
-                self.aggregates.concrete_interface_implementation(
+            if self
+                .aggregates
+                .concrete_interface_implementation(
                     target,
                     &receiver,
                     self.assumptions,
                     ImplementationSearchLimits {
                         max_checks: 100_000,
-                        max_depth: 64
+                        max_depth: 64,
                     },
                     cancel,
-                ),
-                Ok(Some(_))
-            ) {
+                )?
+                .is_none()
+            {
                 continue;
             }
             if selected
@@ -214,7 +226,9 @@ impl Context<'_> {
             }
             selected = Some(candidate);
         }
-        cancel.check()?;
+        cancel
+            .check()
+            .map_err(|_| ImplementationSearchError::Cancelled)?;
         if let Some(selected) = selected {
             *substitution = selected;
         }

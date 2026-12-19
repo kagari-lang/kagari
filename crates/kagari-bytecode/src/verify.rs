@@ -20,106 +20,31 @@ mod tail;
 mod tests;
 
 use self::{
-    iteration::Iteration, layout::ModuleLayout, product::Product, structure::verify_function,
+    iteration::Iteration,
+    layout::ModuleLayout,
+    product::Product,
+    structure::{VerifiedBody, verify_function},
 };
 use crate::{
-    catalog, evidence,
-    program::{
-        CompactFunction, CompactModule, CompactProgram, CompactVTable, ModuleRef, Origin,
-        SwitchTable,
-    },
-    wire::archive::IntrinsicChecks,
+    catalog,
+    program::contract::{Call, Native, Shape, Static, Table},
+    program::{CompactFunction, CompactProgram, CompactVTable, ModuleRef, Origin, SwitchTable},
     word::DecodedInstruction,
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     abi::representation::SlotType,
-    call_contracts::interface::InterfaceCallContract,
-    declarations::{
-        NativeDeclaration,
-        host::{HostFunctionEffects, HostPassingStyle},
-    },
     decode_limits::MAX_INSTRUCTIONS,
-    exec_types::{InterfaceTable, PublicItem},
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout, logical::Applications, storage::PackedEnums},
-    native_import::NativeImport,
-    statics::StaticDescriptor,
 };
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
-};
+use kagari_types::ty::Ty;
 use std::{
     collections::{HashMap, HashSet},
-    mem,
+    fmt,
     sync::Arc,
 };
 use thiserror::Error;
-
-/// A synchronous Host call admits direct Host handles and scalars as parameters,
-/// with payload loans only for direct handles.
-/// Tuple results are admitted only for allocating Host adapters. Both Compact
-/// admission and the Rust installer check this executable subset.
-#[doc(hidden)]
-pub fn host_handle_call(native: &NativeDeclaration) -> bool {
-    let function = &native.function;
-    let signature = &function.signature;
-    let Some(policy) = &function.host_policy else {
-        return false;
-    };
-    let mut has_host = false;
-    signature.generic_params.is_empty()
-        && signature.bounds.is_empty()
-        && function.method_policy.receiver_access.is_none()
-        && native.callable_requirements.is_empty()
-        && native.concrete_result.is_none()
-        && policy.passing.len() == signature.params.len()
-        && policy
-            .passing
-            .iter()
-            .zip(&signature.params)
-            .all(|(style, param)| match style {
-                HostPassingStyle::Owned => true,
-                HostPassingStyle::SharedBorrow => matches!(param.ty.kind(), TyKind::Host(_)),
-                HostPassingStyle::UniqueBorrow => {
-                    matches!(param.ty.kind(), TyKind::Host(_))
-                        && policy.effects.may_mutate_host_state
-                }
-            })
-        && matches!(
-            policy.effects,
-            HostFunctionEffects {
-                may_read_immutable_configuration: false,
-                may_suspend: false,
-                ..
-            }
-        )
-        && signature
-            .params
-            .iter()
-            .all(|param| host_carrier(&param.ty, false, &mut has_host))
-        && host_carrier(
-            &signature.return_type,
-            policy.effects.may_allocate,
-            &mut has_host,
-        )
-        && has_host
-}
-
-fn host_carrier(ty: &Ty, tuples: bool, has_host: &mut bool) -> bool {
-    match ty.kind() {
-        TyKind::Host(_) => {
-            *has_host = true;
-            true
-        }
-        TyKind::Builtin(kind) => !matches!(kind, BuiltinType::Never | BuiltinType::String),
-        TyKind::Tuple(fields) if tuples => fields
-            .iter()
-            .all(|field| host_carrier(field, tuples, has_host)),
-        _ => false,
-    }
-}
 
 /// Reference-local liveness while a verified `Await` is pending.
 #[derive(Debug, PartialEq, Eq)]
@@ -150,15 +75,113 @@ impl ParkLiveness {
     }
 }
 
+/// Chapter 11 rule for a failed executable or diagnostic check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    Type,
+    Link,
+    Word,
+    Edge,
+    Flow,
+    Root,
+    Metadata,
+    Relocation,
+}
+
+impl fmt::Display for Rule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Type => "V-TYPE",
+            Self::Link => "V-LINK",
+            Self::Word => "V-WORD",
+            Self::Edge => "V-EDGE",
+            Self::Flow => "V-FLOW",
+            Self::Root => "V-ROOT",
+            Self::Metadata => "V-META",
+            Self::Relocation => "F5",
+        })
+    }
+}
+
+/// Graph directory entry containing the rejected contract or operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Record {
+    Program,
+    Module(usize),
+    Function(usize),
+}
+
+/// Offsets refer to final words, independent of any optional source map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Site {
+    pub record: Record,
+    pub pc: Option<u32>,
+}
+
+impl fmt::Display for Site {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.record {
+            Record::Program => f.write_str("program")?,
+            Record::Module(index) => write!(f, "M{index}")?,
+            Record::Function(index) => write!(f, "F{index}")?,
+        }
+        if let Some(pc) = self.pc {
+            write!(f, " PC {pc}")?;
+        }
+        Ok(())
+    }
+}
+
 /// A compact product failed admission. No partial verification seal is returned.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyError {
-    #[error("invalid compact product: {0}")]
-    InvalidProduct(&'static str),
-    #[error("compact verification limit exceeded: {0}")]
+    #[error("invalid compact product [{rule} {site}] {reason}")]
+    InvalidProduct {
+        rule: Rule,
+        site: Site,
+        reason: &'static str,
+    },
+    #[error("compact verification limit exceeded [F7] {0}")]
     Limit(&'static str),
     #[error("compact verification cancelled")]
     Cancelled,
+}
+
+impl Rule {
+    pub(crate) const fn invalid(self, reason: &'static str) -> VerifyError {
+        VerifyError::InvalidProduct {
+            rule: self,
+            site: Site {
+                record: Record::Program,
+                pc: None,
+            },
+            reason,
+        }
+    }
+
+    pub(crate) fn require(self, valid: bool, reason: &'static str) -> Result<(), VerifyError> {
+        if valid {
+            Ok(())
+        } else {
+            Err(self.invalid(reason))
+        }
+    }
+}
+
+impl VerifyError {
+    pub(crate) fn at(mut self, record: Record) -> Self {
+        if let Self::InvalidProduct { site, .. } = &mut self {
+            site.record = record;
+        }
+        self
+    }
+
+    pub(crate) fn at_pc(mut self, pc: usize) -> Self {
+        if let Self::InvalidProduct { site, .. } = &mut self {
+            site.pc = Some(pc as u32);
+        }
+        self
+    }
 }
 
 /// A generated body's verified lexical capture prefix.
@@ -277,32 +300,65 @@ pub struct VerifiedCompactParts {
 pub struct VerifiedVTableAbi {
     /// For a foreign alias, the verified supplier module and physical table index.
     pub supplier: Option<(ModuleRef, usize)>,
-    /// Index of the authored implementation template in the supplier's public items.
-    pub declaration: usize,
     /// The closed concrete receiver.
     pub receiver: Ty,
-    /// Supplier-local physical tables in verified applied ancestry order,
-    /// excluding self. Foreign aliases use their supplier's sequence.
-    pub ancestors: Box<[u32]>,
+    /// Exact physical supplier and row of each applied parent, excluding
+    /// self. An imported operand uses its supplier's sequence.
+    pub ancestors: Box<[(ModuleRef, usize)]>,
     /// The closed interface view, including associated outputs.
     pub interface: Ty,
 }
 
-/// Physical supplier of a checked box, including its local ancestry.
+/// Physical supplier of a checked box, including its applied ancestry.
 #[derive(Clone, Copy)]
 pub(crate) struct Supplier<'a> {
-    module: &'a CompactModule,
+    program: &'a VerifiedCompactProgram,
+    owner: ModuleRef,
     index: usize,
     pub(crate) abi: &'a VerifiedVTableAbi,
 }
 
 impl<'a> Supplier<'a> {
-    pub(crate) fn table(self, ancestor: u16) -> Option<&'a CompactVTable> {
-        let index = match ancestor {
-            0 => self.index,
-            n => *self.abi.ancestors.get(usize::from(n) - 1)? as usize,
+    pub(crate) fn table(self, ancestor: u16) -> Option<&'a Table> {
+        let (module, row) = match ancestor {
+            0 => (self.owner, self.index),
+            n => *self.abi.ancestors.get(usize::from(n) - 1)?,
         };
-        self.module.vtables.get(index)
+        self.program.program.modules[module.index()]
+            .vtables
+            .get(row)
+            .and_then(CompactVTable::definition)
+    }
+}
+
+struct Admission {
+    vtable_abis: Vec<Vec<VerifiedVTableAbi>>,
+    closures: Vec<Option<ClosureEntry>>,
+    bodies: Vec<VerifiedBody>,
+}
+
+impl Admission {
+    fn collect(program: &CompactProgram, cancel: &CancellationToken) -> Result<Self, VerifyError> {
+        let catalog::AdmittedCatalog {
+            graph,
+            vtables: vtable_abis,
+        } = catalog::verify_product(program, cancel)?;
+        let closures = closures::collect(program, cancel)?;
+        let mut budget = Budget::new(cancel);
+        let mut product = Product::new(graph, &closures, &vtable_abis);
+        let mut bodies = Vec::with_capacity(program.functions.len());
+        for index in 0..program.functions.len() {
+            budget.check()?;
+            bodies.push(
+                verify_function(&mut product, index, &mut budget)
+                    .map_err(|error| error.at(Record::Function(index)))?,
+            );
+        }
+        Ok(Self {
+            vtable_abis,
+            closures,
+            bodies,
+        })
     }
 }
 
@@ -310,38 +366,39 @@ impl VerifiedCompactProgram {
     /// Verify the complete product, its supported instructions, and its reload
     /// evidence. Returns an error for invalid or unsupported products, exhausted
     /// verification limits, or cancellation.
-    pub fn new(program: CompactProgram, cancel: &CancellationToken) -> Result<Self, VerifyError> {
-        Self::verify(program, None, &IntrinsicChecks::default(), cancel)
-    }
-
-    /// Delivery retains a producer commitment instead of a second copy of the
-    /// emitted instructions. Only a successful verification restores the seal.
-    pub(crate) fn from_delivery(
-        program: CompactProgram,
-        evidence_digest: [u8; 32],
-        checks: &IntrinsicChecks,
-        cancel: &CancellationToken,
-    ) -> Result<Self, VerifyError> {
-        Self::verify(program, Some(evidence_digest), checks, cancel)
-    }
-
-    fn verify(
+    pub fn new(
         mut program: CompactProgram,
-        evidence_digest: Option<[u8; 32]>,
-        checks: &IntrinsicChecks,
         cancel: &CancellationToken,
     ) -> Result<Self, VerifyError> {
-        // The graph borrows the executable while reconciliation fills in the
-        // omitted streams. Keep the evidence separately owned during admission.
-        let mut evidence = mem::take(&mut program.update_evidence);
-        let catalog::AdmittedCatalog {
-            graph,
-            proofs,
-            vtables: vtable_abis,
-        } = catalog::verify_product(&program, &evidence, checks, cancel)?;
-        let closures = closures::collect(&program, cancel)?;
-        let mut budget = Budget::new(cancel);
-        let mut product = Product::new(graph, &proofs, &closures, &vtable_abis, &budget)?;
+        program.admit_sections(cancel)?;
+        // A structurally well-formed watch can still observe an uninitialized
+        // slot at a join or exceed the dataflow budget. Discard only watches
+        // and verify the full executable again, at most once, from fresh state.
+        let Admission {
+            vtable_abis,
+            closures,
+            bodies,
+        } = match Admission::collect(&program, cancel) {
+            Err(VerifyError::Cancelled) => return Err(VerifyError::Cancelled),
+            Err(
+                VerifyError::InvalidProduct {
+                    rule: Rule::Metadata,
+                    ..
+                }
+                | VerifyError::Limit(_),
+            ) if program
+                .functions
+                .iter()
+                .any(|body| !body.debug.locals.is_empty()) =>
+            {
+                for body in &mut program.functions {
+                    cancel.check().map_err(|_| VerifyError::Cancelled)?;
+                    body.debug.locals.clear();
+                }
+                Admission::collect(&program, cancel)?
+            }
+            result => result?,
+        };
         let mut decoded = Vec::with_capacity(program.functions.len());
         let mut known_receivers = Vec::new();
         let mut length_bindings = Vec::new();
@@ -349,9 +406,8 @@ impl VerifiedCompactProgram {
         let mut owners = Vec::with_capacity(program.functions.len());
         let mut park_liveness = Vec::with_capacity(program.functions.len());
         let mut self_tail_calls = Vec::with_capacity(program.functions.len());
-        for index in 0..program.functions.len() {
-            budget.check()?;
-            let verified = verify_function(&mut product, index, &mut budget)?;
+        for (index, verified) in bodies.into_iter().enumerate() {
+            cancel.check().map_err(|_| VerifyError::Cancelled)?;
             known_receivers.extend(verified.calls);
             length_bindings.extend(
                 verified
@@ -365,18 +421,20 @@ impl VerifiedCompactProgram {
             park_liveness.push(verified.park_liveness);
             self_tail_calls.push(verified.self_tail_calls);
         }
-        evidence::verify_evidence(
-            product.graph(),
-            &proofs[program.root.index()],
-            &decoded,
-            &closures,
-            &mut evidence,
-            evidence_digest,
-            cancel,
-        )?;
+        let enumerations = program
+            .modules
+            .iter()
+            .flat_map(|m| &m.layouts)
+            .filter_map(|item| {
+                if let Shape::Enumeration { layout, .. } = &item.shape {
+                    Some(layout)
+                } else {
+                    None
+                }
+            });
         let applications = Arc::new(
             Applications::derive(
-                program.modules.iter().flat_map(|m| &m.enumerations),
+                enumerations.clone(),
                 program.functions.iter().flat_map(|body| {
                     body.refs
                         .iter()
@@ -387,9 +445,8 @@ impl VerifiedCompactProgram {
             )
             .map_err(|_| VerifyError::Cancelled)?,
         );
-        let packed_enums = PackedEnums::derive(product.graph().definitions(), cancel)
-            .map_err(|_| VerifyError::Cancelled)?;
-        program.update_evidence = evidence;
+        let packed_enums =
+            PackedEnums::derive(enumerations, cancel).map_err(|_| VerifyError::Cancelled)?;
 
         let layouts = program
             .modules
@@ -397,8 +454,7 @@ impl VerifiedCompactProgram {
             .map(|m| ModuleLayout::derive(m, &applications, &packed_enums, cancel))
             .collect::<Result<_, _>>()
             .map_err(|_| VerifyError::Cancelled)?;
-        budget.check()?;
-        checks.commit();
+        cancel.check().map_err(|_| VerifyError::Cancelled)?;
         Ok(Self {
             iterations: HashMap::new(),
             groups: HashMap::new(),
@@ -633,18 +689,14 @@ impl VerifiedCompactProgram {
 
     /// Resolve a static operand in the module owning `function`.
     /// The initializer is a program-wide body ID, not an ordinary call target.
-    pub fn static_descriptor(
-        &self,
-        function: FunctionRef,
-        index: u32,
-    ) -> Option<&StaticDescriptor<FunctionRef>> {
+    pub fn static_descriptor(&self, function: FunctionRef, index: u32) -> Option<&Static> {
         let owner = self.owner_module(function)?.index();
         self.program.modules[owner].statics.get(index as usize)
     }
 
     /// Resolve a verified native import in the module owning `function`.
     /// Ordinary calls and reserved Result transfers admit distinct import kinds.
-    pub fn native_import(&self, function: FunctionRef, index: u32) -> Option<&NativeImport> {
+    pub fn native_import(&self, function: FunctionRef, index: u32) -> Option<&Native> {
         let owner = self.owner_module(function)?.index();
         self.program.modules[owner]
             .native_imports
@@ -657,34 +709,26 @@ impl VerifiedCompactProgram {
         let abi = self.vtable_abis[owner.index()].get(index)?;
         let (owner, index) = abi.supplier.unwrap_or((owner, index));
         Some(Supplier {
-            module: &self.program.modules[owner.index()],
+            program: self,
+            owner,
             index,
             abi: &self.vtable_abis[owner.index()][index],
         })
     }
 
-    /// Resolve a `MakeInterface` operand to its supplier's table and declaration.
-    /// Use the application as stable witness identity, not the local index.
-    pub fn interface_vtable(
-        &self,
-        function: FunctionRef,
-        index: u32,
-    ) -> Option<(&CompactVTable, &InterfaceTable)> {
-        let supplier = self.supplier(function, index)?;
-        let table = supplier.table(0)?;
-        match &supplier.module.contract.public_items[supplier.abi.declaration] {
-            PublicItem::InterfaceTable(abi) => Some((table, abi)),
-            _ => unreachable!("verified interface table ABI"),
-        }
+    /// Resolve a local MakeInterface operand to the actual supplier definition.
+    pub fn interface_vtable(&self, function: FunctionRef, index: u32) -> Option<&Table> {
+        self.supplier(function, index)?.table(0)
+    }
+
+    /// Closed table ABI including resolved aliases and parent positions.
+    pub fn tables(&self, module: ModuleRef) -> Option<&[VerifiedVTableAbi]> {
+        self.vtable_abis.get(module.index()).map(Vec::as_slice)
     }
 
     /// Resolve the checked contract addressed by a `CallInterface` operand.
     /// The index is local to the executing function, not the module or vtable.
-    pub fn interface_call(
-        &self,
-        function: FunctionRef,
-        index: u32,
-    ) -> Option<&InterfaceCallContract> {
+    pub fn interface_call(&self, function: FunctionRef, index: u32) -> Option<&Call> {
         self.function(function)?.interface_calls.get(index as usize)
     }
 
@@ -745,12 +789,4 @@ fn charge(remaining: &mut usize, count: usize, limit: &'static str) -> Result<()
         .checked_sub(count)
         .ok_or(VerifyError::Limit(limit))?;
     Ok(())
-}
-
-fn require(valid: bool, reason: &'static str) -> Result<(), VerifyError> {
-    if valid {
-        Ok(())
-    } else {
-        Err(VerifyError::InvalidProduct(reason))
-    }
 }

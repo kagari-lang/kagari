@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 struct NoDefault {
     val value: i32
 }
@@ -31,18 +33,21 @@ fn main() -> i32 {
     if !(1f32 / single > 0f32) || !(1f64 / double > 0f64) {
         return 0;
     }
-    val first: Vec<NoDefault> = Default::default();
-    val second = Vec<NoDefault>::default();
+    val first: VecDeque<NoDefault> = Default::default();
+    val second = VecDeque<NoDefault>::default();
     if first === second || first.len() != 0u64 || second.len() != 0u64 {
         return 0;
     }
-    first.push(NoDefault { value: 42 });
+    first.push_back(NoDefault { value: 42 });
     if second.len() != 0u64 {
         return 0;
     }
     val empty: Option<NoDefault> = make();
     match empty {
-        None => first[0].value,
+        None => match first.front() {
+            Some(item) => item.value,
+            None => 0
+        },
         Some(_) => 0
     }
 }

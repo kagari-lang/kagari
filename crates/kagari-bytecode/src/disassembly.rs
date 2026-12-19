@@ -13,14 +13,13 @@ use std::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
-    exec_types::GeneratedEntry,
     ids::FunctionRef,
 };
 use thiserror::Error;
 
 use crate::{
     artifact::{CompactArtifact, CompactArtifactError},
-    program::{CompactFunction, Origin},
+    program::{CompactFunction, Origin, contract::BodyRole},
     verify::VerifiedCompactProgram,
     word::{DecodedInstruction, Opcode, Operands},
 };
@@ -128,7 +127,7 @@ impl PreparedDisassembly {
                 .ok_or_else(invalid);
         }
         let mut named = functions.iter().enumerate().filter(|(_, body)| {
-            body.identity.generated.is_none()
+            body.role == BodyRole::Ordinary
                 && definition_name(&body.identity.declaration) == selector
         });
         let Some((first, _)) = named.next() else {
@@ -173,11 +172,10 @@ impl PreparedDisassembly {
         writeln!(
             writer,
             "entry: {}",
-            program
-                .exports
-                .entry
-                .as_ref()
-                .map_or_else(|| "none".into(), |id| context.definition(id))
+            program.entry.as_ref().map_or_else(
+                || "none".into(),
+                |id| context.definition(&program.functions[id.index()].identity.declaration)
+            )
         )?;
         for module in &program.modules {
             writeln!(writer, "module: {}", context.module(&module.identity))?;
@@ -194,21 +192,7 @@ impl PreparedDisassembly {
         let context = DisplayContext;
         let body = &self.program.program().functions[index];
         let identity = &body.identity;
-        let name = context
-            .protocol_helper(identity)
-            .or_else(|| context.relocated_local(identity))
-            .unwrap_or_else(|| {
-                if let Some(GeneratedEntry::Closure { owner, site, kind }) =
-                    identity.generated.as_deref()
-                {
-                    format!(
-                        "{}::{kind:?}@{site}",
-                        context.definition(&owner.declaration)
-                    )
-                } else {
-                    context.definition(&identity.declaration)
-                }
-            });
+        let name = context.definition(&identity.declaration);
         let arguments = if identity.arguments.is_empty() {
             String::new()
         } else {
@@ -219,11 +203,17 @@ impl PreparedDisassembly {
             .instructions(FunctionRef::new(index))
             .expect("verified body index")
             .len();
-        let prefix = if body.is_async { "async " } else { "" };
-        let role = if identity.initializes_static(&identity.declaration) {
-            " role=static-initializer"
+        let prefix = if body.role == BodyRole::Resume {
+            "async "
         } else {
             ""
+        };
+        let role = match body.role {
+            BodyRole::Ordinary => "",
+            BodyRole::Captured => " role=captured",
+            BodyRole::Resume => " role=resume",
+            BodyRole::Helper => " role=helper",
+            BodyRole::Initializer => " role=static-initializer",
         };
         format!(
             "{prefix}fn @{index} {name}{arguments}({}) -> {} ; instructions={instructions} words={}{role}",

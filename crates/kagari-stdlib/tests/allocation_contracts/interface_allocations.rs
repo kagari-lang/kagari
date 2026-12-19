@@ -7,7 +7,6 @@ use kagari_compiler::{
     source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_core_source::include_foundation;
-use kagari_exec::ids::FunctionRef;
 use kagari_runtime::compact::{CompactProviders, RuntimeLimits};
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -35,16 +34,10 @@ fn repeated_dispatch_cost(source: String, expected: i32) -> (usize, usize) {
         .unwrap()
         .into_parts();
     assert!(attachment.is_none());
-    let entry = verified.program().exports.entry.as_ref().unwrap();
-    let body = verified
-        .program()
-        .functions
-        .iter()
-        .position(|body| body.identity.named_declaration() == Some(entry))
-        .unwrap();
+    let entry = verified.program().entry.unwrap();
     assert!(
         verified
-            .instructions(FunctionRef::new(body))
+            .instructions(entry)
             .unwrap()
             .iter()
             .any(|word| word.opcode == Opcode::CallInterface)

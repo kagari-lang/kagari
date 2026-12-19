@@ -3,7 +3,7 @@ use crate::{
     aggregates::{AggregateCatalog, CatalogBuilder, ModuleBuilder},
     db::SemanticDb,
     tests::{common, with_foundation_sources},
-    typeck::trait_solver::tests::assert_replayed_unsatisfied,
+    typeck::trait_solver::tests::{assert_ambiguity_is_not_replayed, assert_replayed_unsatisfied},
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -234,6 +234,7 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
         &fresh_cancel,
     );
     let ambiguous = ambiguous.scope(&fresh_cancel).unwrap();
+    assert_ambiguity_is_not_replayed(&ambiguous, &required, &actual, &fresh_cancel);
     for (checks, count) in [
         (1, Err(ImplementationSearchError::LimitExceeded)),
         (2, Ok(2)),

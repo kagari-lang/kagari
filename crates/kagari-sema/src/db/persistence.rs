@@ -247,7 +247,7 @@ fn seal(
     bytes: &[u8],
     cancel: &CancellationToken,
 ) -> Result<Fingerprint, Cancelled> {
-    let mut hash = Hasher::new_derive_key("kagari checked body session v1");
+    let mut hash = Hasher::new_derive_key("kagari checked body session postcard");
     hash.update(domain);
     for chunk in bytes.chunks(64 * 1024) {
         cancel.check()?;

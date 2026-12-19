@@ -1,14 +1,15 @@
-use super::source::{function_index, mir_with_level, replace};
+use super::source::{function_index, mir_with_level, replace, snapshot};
 use crate::bytecode::compact_emit::{emit, emit_with_level};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::{CompactModule, CompactProgram},
+    program::{CompactModule, CompactProgram, contract::BodyRole},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{DecodedInstruction, Opcode, Operands, ResultSlot, encode},
 };
-use kagari_exec::{ids::FunctionRef, updates::BodyClassification};
+use kagari_exec::ids::FunctionRef;
 use kagari_mir::passes::OptLevel;
+use std::assert_matches;
 
 const STATICS: &str = include_str!("../../../../tests/fixtures/compact-statics.kgr");
 
@@ -37,24 +38,9 @@ fn static_assignment_preserves_initialization_and_the_post_rhs_operand() {
                 verified.function(id).unwrap().identity.module()
             );
             let recipe = verified.function(descriptor.initializer).unwrap();
-            assert!(
-                descriptor
-                    .contract
-                    .accepts_initializer_identity(&recipe.identity)
-            );
+            assert_eq!(recipe.role, BodyRole::Initializer);
             assert!(recipe.signature.params.is_empty());
             assert_eq!(recipe.signature.result, descriptor.contract.ty);
-            assert!(program.update_evidence.bodies.iter().any(|record| {
-                record.requirement.origin == recipe.identity
-                    && matches!(&record.classification, BodyClassification::StaticInitializer(id) if id == &descriptor.contract.declaration)
-            }));
-            assert!(
-                !program
-                    .update_evidence
-                    .targets
-                    .iter()
-                    .any(|target| target.function == descriptor.initializer)
-            );
             let Operands::CallDirect {
                 result: ResultSlot::Scalar(rhs),
                 target,
@@ -95,7 +81,7 @@ fn static_assignment_preserves_initialization_and_the_post_rhs_operand() {
             assert!(rereads.next().is_none());
         }
 
-        assert_recipe_ownership(program);
+        assert_recipe_ownership(&verified);
 
         let exchange = FunctionRef::new(function_index(&program.functions, "exchange"));
         let code = verified.instructions(exchange).unwrap();
@@ -132,12 +118,20 @@ fn static_admission_checks_access_and_canonicalizes_the_declaration_not_the_slot
     let (reg, count) = index_operand(store);
     let fixed = static_index(module, "FIXED");
     let other = static_index(module, "OTHER");
+    let mut redirected = program.clone();
+    replace(
+        &mut redirected.functions[plain],
+        store,
+        Operands::Index { reg, index: other },
+    );
+    let updated = VerifiedCompactProgram::new(redirected, &cancel).unwrap();
+    let id = FunctionRef::new(plain);
+    assert_ne!(snapshot(&updated, id), snapshot(&verified, id));
     let admission_error =
         |program: CompactProgram| VerifiedCompactProgram::new(program, &cancel).unwrap_err();
 
     for (index, error) in [
         (fixed, "store to immutable static"),
-        (other, "compact update evidence"),
         (
             static_index(module, "position"),
             "function-local static access",
@@ -150,7 +144,7 @@ fn static_admission_checks_access_and_canonicalizes_the_declaration_not_the_slot
             store,
             Operands::Index { reg, index },
         );
-        assert_eq!(admission_error(corrupt), VerifyError::InvalidProduct(error));
+        assert_matches!(admission_error(corrupt), VerifyError::InvalidProduct { reason: actual, .. } if actual == error);
     }
 
     let mut wrong_type = program.clone();
@@ -163,9 +157,12 @@ fn static_admission_checks_access_and_canonicalizes_the_declaration_not_the_slot
             index: count,
         },
     );
-    assert_eq!(
+    assert_matches!(
         admission_error(wrong_type),
-        VerifyError::InvalidProduct("local operand exact type")
+        VerifyError::InvalidProduct {
+            reason: "local operand exact type",
+            ..
+        }
     );
 
     let mut dirty_window = program.clone();
@@ -189,9 +186,12 @@ fn static_admission_checks_access_and_canonicalizes_the_declaration_not_the_slot
         local.pcs.start += prefix.len() as u32;
         local.pcs.end += prefix.len() as u32;
     }
-    assert_eq!(
+    assert_matches!(
         admission_error(dirty_window),
-        VerifyError::InvalidProduct("dirty outgoing window at static access")
+        VerifyError::InvalidProduct {
+            reason: "dirty outgoing window at static access",
+            ..
+        }
     );
 
     let mut ordinary_recipe_call = program.clone();
@@ -214,9 +214,12 @@ fn static_admission_checks_access_and_canonicalizes_the_declaration_not_the_slot
             target: module.statics[count as usize].initializer.index() as u32,
         },
     );
-    assert_eq!(
+    assert_matches!(
         admission_error(ordinary_recipe_call),
-        VerifyError::InvalidProduct("direct call target must be a synchronous named script body")
+        VerifyError::InvalidProduct {
+            reason: "direct call requires an ordinary body",
+            ..
+        }
     );
 
     let mut relocated = program.clone();
@@ -252,32 +255,37 @@ fn static_admission_checks_access_and_canonicalizes_the_declaration_not_the_slot
         .expect("local descriptor renumbering should preserve evidence");
 }
 
-fn assert_recipe_ownership(program: &CompactProgram) {
-    // The initializer owns its generated closure. Its named local callee
-    // has a separate script identity and a separate nested recipe.
+fn assert_recipe_ownership(verified: &VerifiedCompactProgram) {
+    let program = verified.program();
     let module = &program.modules[program.root.index()];
-    let declaration = |name| {
-        &module.statics[static_index(module, name) as usize]
-            .contract
-            .declaration
-    };
-    let answer = declaration("answer");
-    let increment = declaration("increment");
-    let nested = increment.parent().unwrap();
-    assert_eq!(nested.parent(), Some(answer));
-    let records = &program.update_evidence.bodies;
-    let body = |id| {
-        records
-            .iter()
-            .find(|body| &body.requirement.origin.declaration == id)
-            .unwrap()
-    };
-    assert!(body(nested).initializer_code.is_none());
-    assert!(body(increment).initializer_code.is_some());
-    assert!(records.iter().any(|body| {
-        matches!(&body.classification, BodyClassification::Closure(parent) if &parent.declaration == answer)
-            && body.initializer_code.is_some()
+    let descriptor = |name| &module.statics[static_index(module, name) as usize];
+    let answer = descriptor("answer");
+    let increment = descriptor("increment");
+    assert_ne!(answer.initializer, increment.initializer);
+    assert!(increment.permitted.as_ref().unwrap().iter().any(|id| {
+        let body = verified.function(*id).unwrap();
+        body.role == BodyRole::Ordinary && body.identity.declaration.name() == Some("nested")
     }));
+    let op = instruction(
+        verified.instructions(answer.initializer).unwrap(),
+        Opcode::MakeClosure,
+    );
+    let Operands::MakeClosure { target, .. } = op.operands else {
+        unreachable!()
+    };
+    assert_eq!(program.functions[target as usize].role, BodyRole::Captured);
+    for descriptor in [answer, increment] {
+        assert!(
+            program
+                .reload
+                .as_ref()
+                .unwrap()
+                .recipes
+                .iter()
+                .any(|r| r.cell.owner == program.root
+                    && module.statics[r.cell.index as usize].initializer == descriptor.initializer)
+        );
+    }
 }
 
 fn static_index(module: &CompactModule, name: &str) -> u32 {

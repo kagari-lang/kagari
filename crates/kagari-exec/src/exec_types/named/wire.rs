@@ -85,7 +85,6 @@ impl FunctionOriginRecord<ConcreteFunctionIdentityRecord> {
 pub struct NamedDeclarationRecord {
     declaration: PortableDefinitionRef,
     visibility: Visibility,
-    ambiguous_local_body: Option<String>,
     contract: ContractRecord,
 }
 
@@ -174,7 +173,6 @@ impl NamedDeclarationRecord {
         Ok(Self {
             declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             visibility: value.visibility,
-            ambiguous_local_body: value.ambiguous_local_body.clone(),
             contract,
         })
     }
@@ -235,7 +233,6 @@ impl NamedDeclarationRecord {
         Ok(NamedDeclaration {
             declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             visibility: self.visibility,
-            ambiguous_local_body: self.ambiguous_local_body,
             contract,
         })
     }

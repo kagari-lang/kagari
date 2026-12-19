@@ -10,6 +10,8 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_bytecode::program::contract::HostField;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_exec::declarations::{
     FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
     host::{
@@ -58,6 +60,17 @@ pub(super) fn declaration(
     (schema, field)
 }
 
+fn request(decl: &TypeDeclaration) -> HostField {
+    let field = &decl.definition.fields[0];
+    HostField {
+        owner: Ty::host(decl.declaration.clone()),
+        binding: field.name.clone(),
+        ty: field.ty.clone(),
+        read: true,
+        write: field.mutable,
+    }
+}
+
 fn counter() -> (HostBindings, Arc<HostSchema>, Arc<BoundHostField>) {
     let mut bindings = HostBindings::default();
     let (decl, field) = declaration("Counter", BuiltinType::I32, true);
@@ -69,7 +82,9 @@ fn counter() -> (HostBindings, Arc<HostSchema>, Arc<BoundHostField>) {
                 .with_setter(|_, next| Ok(move |target: &mut i32| *target = next)),
         )
         .unwrap();
-    let linked = bindings.link_field(&field, &decl).unwrap();
+    let linked = bindings
+        .link_field(&field, decl.declaration.module(), &request(&decl))
+        .unwrap();
     (bindings, schema, linked)
 }
 
@@ -77,18 +92,24 @@ fn counter() -> (HostBindings, Arc<HostSchema>, Arc<BoundHostField>) {
 fn linking_requires_exact_installed_schema_and_typed_adapter_without_running_it() {
     let mut bindings = HostBindings::default();
     let (decl, field) = declaration("Counter", BuiltinType::I32, true);
-    let (_, foreign_field) = declaration("Other", BuiltinType::I32, true);
+    let (foreign, _) = declaration("Other", BuiltinType::I32, true);
     assert_eq!(
-        bindings.link_field(&field, &decl).err(),
+        bindings
+            .link_field(&field, decl.declaration.module(), &request(&decl))
+            .err(),
         Some(HostFault::MissingSchema)
     );
     bindings.install_type::<i32>(decl.clone()).unwrap();
     assert_eq!(
-        bindings.link_field(&field, &decl).err(),
+        bindings
+            .link_field(&field, decl.declaration.module(), &request(&decl))
+            .err(),
         Some(HostFault::MissingFieldBinding)
     );
     assert_eq!(
-        bindings.link_field(&foreign_field, &decl).err(),
+        bindings
+            .link_field(&field, decl.declaration.module(), &request(&foreign))
+            .err(),
         Some(HostFault::InvalidField)
     );
     assert_eq!(
@@ -129,26 +150,44 @@ fn linking_requires_exact_installed_schema_and_typed_adapter_without_running_it(
         Err(HostFault::DuplicateFieldBinding)
     );
     assert_eq!(
-        bindings.link_field(&field, &decl).unwrap().ty(),
+        bindings
+            .link_field(&field, decl.declaration.module(), &request(&decl))
+            .unwrap()
+            .ty(),
         &Ty::builtin(BuiltinType::I32)
     );
-    let mut hidden = decl.clone();
-    hidden.definition.fields[0].host_policy = Some(HostFieldPolicy { readable: false });
+    let mut changed = request(&decl);
+    changed.ty = Ty::builtin(BuiltinType::U32);
     assert_eq!(
-        bindings.link_field(&field, &hidden).err(),
-        Some(HostFault::SchemaMismatch)
+        bindings
+            .link_field(&field, decl.declaration.module(), &changed)
+            .err(),
+        Some(HostFault::FieldBindingMismatch)
     );
-    let mut changed = decl;
-    changed.definition.fields[0].mutable = false;
+    let mut subset = request(&decl);
+    subset.write = false;
     assert_eq!(
-        bindings.link_field(&field, &changed).err(),
-        Some(HostFault::SchemaMismatch)
+        bindings
+            .link_field(&field, decl.declaration.module(), &subset)
+            .unwrap()
+            .ty(),
+        &Ty::builtin(BuiltinType::I32)
     );
 
     let (reference, field) = declaration("Name", BuiltinType::String, false);
     bindings.install_type::<String>(reference.clone()).unwrap();
+    let mut increased = request(&reference);
+    increased.write = true;
     assert_eq!(
-        bindings.link_field(&field, &reference).err(),
+        bindings
+            .link_field(&field, reference.declaration.module(), &increased)
+            .err(),
+        Some(HostFault::FieldBindingMismatch)
+    );
+    assert_eq!(
+        bindings
+            .link_field(&field, reference.declaration.module(), &request(&reference))
+            .err(),
         Some(HostFault::MissingFieldBinding)
     );
 }
@@ -196,7 +235,9 @@ fn setter_validates_before_preparation_and_only_commits_after_cancel_check() {
             }),
         )
         .unwrap();
-    let field = bindings.link_field(&id, &decl).unwrap();
+    let field = bindings
+        .link_field(&id, decl.declaration.module(), &request(&decl))
+        .unwrap();
     let mut store = HostStore::new(&bindings);
     let handle = store.insert_host(&schema, 8).unwrap();
     let alias = handle.readonly();
@@ -212,12 +253,19 @@ fn setter_validates_before_preparation_and_only_commits_after_cancel_check() {
     assert_eq!(prepared.load(Ordering::Relaxed), 0);
     assert_eq!(
         access.set_scalar(handle, &field, 42, &cancel),
-        Err(HostFault::Cancelled)
+        if EXECUTION_CANCELLATION {
+            Err(HostFault::Cancelled)
+        } else {
+            Ok(())
+        }
     );
     assert_eq!(prepared.load(Ordering::Relaxed), 1);
     assert_eq!(released.load(Ordering::Relaxed), 1);
     assert_eq!(getters.load(Ordering::Relaxed), 0);
-    assert_eq!(access.get_scalar(alias, &field), Ok(8));
+    assert_eq!(
+        access.get_scalar(alias, &field),
+        Ok(if EXECUTION_CANCELLATION { 8 } else { 42 })
+    );
     assert_eq!(
         access.set_scalar(
             handle,

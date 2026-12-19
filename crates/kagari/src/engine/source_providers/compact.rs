@@ -9,9 +9,12 @@ use crate::{
     error::EmbeddingError,
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::artifact::{CompactArtifact, provider};
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_core_image as core_image;
-use kagari_exec::{declarations::executable::ExecutableModule, source::checked_text_fingerprint};
+use kagari_exec::{
+    declarations::executable::{ExecutableModule, bundled},
+    source::checked_text_fingerprint,
+};
 #[cfg(feature = "std-modules")]
 use kagari_runtime::native::bundled::installation::compact::dependency_matches;
 use kagari_source::{package::PackageEnvironment, source_database::SourceSnapshot};
@@ -24,7 +27,7 @@ use std::{collections::BTreeSet, fmt::Display, sync::Arc};
 
 impl SourceProviders {
     pub(in crate::engine) fn load_core(cancel: &CancellationToken) -> CompileResult<Arc<Self>> {
-        let (source, evidence) = project_core(embedded_core(cancel)?, cancel)?;
+        let (source, evidence) = project_core(embedded_core(cancel)?, core_image::PAIR.1, cancel)?;
         let bundle = InstalledBundle {
             owners: source.package_ids(),
             generated: Default::default(),
@@ -51,31 +54,37 @@ impl SourceProviders {
             return Self::load_core(cancel);
         }
         Self::capture_standard(
-            embedded_core(cancel)?,
+            (embedded_core(cancel)?, core_image::PAIR.1),
             selection,
-            |group| portable::verified(group, cancel).map_err(|error| staging_error(error, cancel)),
+            |group| {
+                Ok((
+                    portable::verified(group, cancel)
+                        .map_err(|error| staging_error(error, cancel))?,
+                    portable::pair(group).1,
+                ))
+            },
             cancel,
         )
     }
 
     #[cfg(feature = "std-modules")]
     fn capture_standard<'a>(
-        core: &CompactArtifact,
+        (core, map): (&CompactArtifact, &str),
         selection: Selection,
-        lookup: impl Fn(StdModule) -> CompileResult<&'a CompactArtifact>,
+        lookup: impl Fn(StdModule) -> CompileResult<(&'a CompactArtifact, &'a str)>,
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
-        let (foundation, mut evidence) = project_core(core, cancel)?;
+        let (foundation, mut evidence) = project_core(core, map, cancel)?;
         let source = standard_sources(&foundation, selection, cancel)?;
         for group in selection.iter() {
-            let standard = lookup(group)?;
+            let (standard, map) = lookup(group)?;
             let members = group.selection();
             let expected = core_owners().chain(members.iter().flat_map(documents::owners));
             check_owners(standard, expected, cancel)?;
             check_shared_contracts(core, standard, core_owners(), cancel)?;
             for dependency in members.iter().filter(|&other| other != group) {
                 check_shared_contracts(
-                    lookup(dependency)?,
+                    lookup(dependency)?.0,
                     standard,
                     documents::owners(dependency),
                     cancel,
@@ -83,6 +92,7 @@ impl SourceProviders {
             }
             evidence.extend(project(
                 standard,
+                map,
                 documents::owners(group),
                 &source,
                 cancel,
@@ -126,11 +136,12 @@ fn embedded_core(cancel: &CancellationToken) -> CompileResult<&'static CompactAr
 
 fn project_core(
     artifact: &CompactArtifact,
+    map: &str,
     cancel: &CancellationToken,
 ) -> CompileResult<(SourceSnapshot, Vec<ExecutableModule>)> {
     check_owners(artifact, core_owners(), cancel)?;
     let source = core_sources(cancel)?;
-    let evidence = project(artifact, core_owners(), &source, cancel)?;
+    let evidence = project(artifact, map, core_owners(), &source, cancel)?;
     Ok((source, evidence))
 }
 
@@ -175,13 +186,19 @@ fn check_owners<'a>(
 
 fn project<'a>(
     artifact: &CompactArtifact,
+    map: &str,
     owners: impl Iterator<Item = &'a ModuleIdentity>,
     source: &SourceSnapshot,
     cancel: &CancellationToken,
 ) -> CompileResult<Vec<ExecutableModule>> {
     let owners: Vec<_> = owners.collect();
-    let evidence = provider::project(artifact.program(), owners.iter().copied(), cancel)
-        .map_err(|error| staging_error(error, cancel))?;
+    let evidence = bundled::read(
+        map,
+        artifact.executable_fingerprint(),
+        owners.iter().copied(),
+        cancel,
+    )
+    .map_err(|error| staging_error(error, cancel))?;
     let manifest = artifact
         .program()
         .program()
@@ -196,7 +213,7 @@ fn project<'a>(
         let mut anchors = manifest
             .documents
             .iter()
-            .filter(|anchor| anchor.modules.contains(owner));
+            .filter(|anchor| anchor.uri == document.name());
         let Some(anchor) = anchors.next() else {
             // A re-export-only module can have no authored declaration to anchor.
             if evidence.iter().any(|record| &record.identity == owner) {
@@ -211,7 +228,7 @@ fn project<'a>(
             .map_err(|error| staging_error(error, cancel))?;
         if anchors.next().is_some()
             || anchor.uri != document.name()
-            || anchor.byte_length != document.text().len() as u64
+            || anchor.byte_length != document.text().len() as u32
             || anchor.fingerprint != fingerprint
         {
             return Err(staging_error(
@@ -299,6 +316,7 @@ mod tests {
             .collect::<Vec<_>>();
         let task_owner = ModuleIdentity::new("kagari-core", ["task"]).unwrap();
         let bytes = {
+            let core_map = core.map.as_str();
             let core = CompactArtifact::from_bytes(&core.bytes, &cancel).unwrap();
             let standard = pairs
                 .iter()
@@ -307,18 +325,21 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             assert!(matches!(
-                SourceProviders::capture_standard(&core, Selection::all(), |_| Ok(&core), &cancel),
+                SourceProviders::capture_standard((&core,core_map), Selection::all(), |_| Ok((&core,core_map)), &cancel),
                 Err(EmbeddingError::Source { message }) if message.contains("missing library image owner")
             ));
             let providers = SourceProviders::capture_standard(
-                &core,
+                (&core, core_map),
                 Selection::all(),
                 |group| {
-                    Ok(&standard
-                        .iter()
-                        .find(|(other, _)| *other == group)
-                        .unwrap()
-                        .1)
+                    Ok((
+                        &standard
+                            .iter()
+                            .find(|(other, _)| *other == group)
+                            .unwrap()
+                            .1,
+                        pairs.iter().find(|(other, _)| *other == group).unwrap().1.1,
+                    ))
                 },
                 &cancel,
             )
@@ -342,7 +363,7 @@ mod tests {
                     .include_files([Arc::new(impostor)], &cancel)
                     .unwrap();
                 assert!(matches!(
-                    project(&core, [&task_owner].into_iter(), &substituted, &cancel),
+                    project(&core,core_map,super::core_owners(), &substituted, &cancel),
                     Err(EmbeddingError::Source { message }) if message.contains("source anchor mismatch")
                 ));
                 assert!(matches!(

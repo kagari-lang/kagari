@@ -1,21 +1,14 @@
-//! Bounded publication evidence, independent of source analysis and executable storage.
-//!
-//! Producers supply complete authored provenance, canonical static initializer facts,
-//! checked selections and complete emitted bodies. Executable verifiers must
-//! reconcile these records with their own inventory and surviving instructions; wire
-//! records never certify their own completeness. Import publications and retained
-//! demands through one `DeclarationCorrespondence` before comparing them.
+//! MIR-only capture and bounded planning for current and retained applications.
+//! Executable publication uses the closed Compact graph, never this inventory.
 
 use crate::native_import::callables::NativeCallableApplication;
 
+mod accounting;
 pub mod admission;
-pub mod correspondence;
 pub mod demands;
-pub mod initializers;
 pub mod limits;
 mod references;
-#[doc(hidden)]
-pub mod wire;
+mod shape;
 
 use crate::{
     abi::representation::ValueType,
@@ -34,19 +27,21 @@ use kagari_types::{callable::Signature, ty::Ty};
 use serde::{Deserialize, Serialize};
 use std::iter;
 
-/// Mandatory publication record. An empty record is valid only for an actually empty
-/// installation, as established by `admission::validate_inventory`, not by a flag.
+/// Executable inventory plus the optional publication contract. The verifier
+/// derives bodies and targets even for images that cannot be updated.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UpdateEvidence {
-    /// Compiler-captured complete source anchors. None forbids source attachment.
-    /// Part of canonical executable identity even when the text package is stripped.
+    /// Presence of the reload section. An explicit empty section opts in
+    /// when there are no cells or additional demands.
+    pub reloadable: bool,
+    /// Optional diagnostic attachment.
     pub source_manifest: Option<SourceManifest>,
     pub sources: Vec<SourceRecord>,
     pub bodies: Vec<BodyRecord>,
     pub initializers: Vec<StaticInitializer>,
     pub targets: Vec<CurrentTarget>,
-    /// Retained construction demands without a current source or body edge.
-    /// Each needs an independently inventoried table and a valid linked proof.
+    /// Additional concrete applications required independently of current calls.
+    /// Each must exist in the checked product.
     pub selections: Vec<CallRequirement>,
 }
 

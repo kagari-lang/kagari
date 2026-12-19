@@ -14,8 +14,9 @@ use crate::{
     typeck::{
         GenericBounds, ModuleSignatures,
         aliases::{self, AliasValidation},
-        check::{self, MethodComparison},
+        applications::methods::MethodComparison,
         constraints, families, interfaces,
+        trait_solver::BoundScope,
     },
     types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
 };
@@ -30,6 +31,7 @@ use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 
 mod dependencies;
+mod methods;
 mod predicates;
 
 const REQUIREMENT_LIMITS: ImplementationSearchLimits = ImplementationSearchLimits {
@@ -59,6 +61,20 @@ pub(super) fn validate(
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) {
+    if let Ok(Some(scope)) = BoundScope::prepare(context.catalog, bounds, cancel, span, diagnostics)
+    {
+        validate_in_scope(context, ty, &scope, span, diagnostics, cancel);
+    }
+}
+
+pub(super) fn validate_in_scope(
+    context: ApplicationContext<'_>,
+    ty: &Ty,
+    scope: &BoundScope,
+    span: Span,
+    diagnostics: &mut DiagnosticBuffer,
+    cancel: &CancellationToken,
+) {
     if let Err(reason) = validate_shape(context.catalog, ty, cancel) {
         if cancel.check().is_ok() {
             diagnostics.push(
@@ -75,7 +91,7 @@ pub(super) fn validate(
     // Signature completion and body-query publication recheck this same token;
     // cancellation is returned there, not converted into a semantic diagnostic here.
     if let Err(ImplementationSearchError::LimitExceeded) =
-        validate_inner(context, ty, bounds, span, diagnostics, cancel)
+        validate_inner(context, ty, scope, span, diagnostics, cancel)
     {
         diagnostics.push(
             Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
@@ -170,10 +186,14 @@ fn validate_shape(
                 pending.extend(arguments);
                 Some(interface.as_ref())
             }
-            TyKind::Host(id) => {
-                if !catalog
-                    .native_type(id)
-                    .is_some_and(|contract| contract.generic_params.is_empty() && contract.is_host)
+            TyKind::Host(host) => {
+                if !host.arguments.is_empty()
+                    || !host.associated_types.is_empty()
+                    || !catalog
+                        .native_type(&host.declaration)
+                        .is_some_and(|contract| {
+                            contract.generic_params.is_empty() && contract.is_host
+                        })
                 {
                     return Err("host type is missing its declared Host representation");
                 }
@@ -208,14 +228,12 @@ pub(super) fn validate_requirements(
     context: ApplicationContext<'_>,
     required: &GenericBounds,
     substitution: &TypeSubstitution,
-    bounds: &GenericBounds,
+    scope: &BoundScope,
     span: Span,
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) -> Result<(), ImplementationSearchError> {
-    let ApplicationContext { catalog, .. } = context;
-    let expanded = catalog.expanded_bounds(bounds, cancel)?;
-    let bounds = &expanded;
+    let bounds = scope.assumptions();
     let search = ImplementationSearchContext {
         assumptions: bounds,
         limits: REQUIREMENT_LIMITS,
@@ -385,7 +403,7 @@ fn application_contract<'a>(
 fn validate_inner(
     context: ApplicationContext<'_>,
     ty: &Ty,
-    bounds: &GenericBounds,
+    scope: &BoundScope,
     span: Span,
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
@@ -395,8 +413,7 @@ fn validate_inner(
         receiver,
         declarations,
     } = context;
-    let expanded = catalog.expanded_bounds(bounds, cancel)?;
-    let bounds = &expanded;
+    let bounds = scope.assumptions();
     let search = ImplementationSearchContext {
         assumptions: bounds,
         limits: ImplementationSearchLimits {
@@ -450,7 +467,7 @@ fn validate_inner(
                     },
                     &contract.bounds,
                     &substitution,
-                    bounds,
+                    scope,
                     span,
                     diagnostics,
                     cancel,
@@ -545,7 +562,7 @@ fn validate_inner(
                         },
                         required,
                         &substitution,
-                        bounds,
+                        scope,
                         span,
                         diagnostics,
                         cancel,
@@ -657,6 +674,12 @@ pub(crate) fn validate_signatures(
         {
             diagnostics.push(error);
         }
+        let span = lowered.module.item_site(Item::Function(function.id)).full;
+        let Ok(Some(scope)) =
+            BoundScope::prepare(catalog, &function.bounds, cancel, span, diagnostics)
+        else {
+            continue;
+        };
         for parameter in &function.params {
             interfaces::validate_type(
                 &parameter.ty,
@@ -666,14 +689,14 @@ pub(crate) fn validate_signatures(
                 diagnostics,
                 cancel,
             );
-            validate(
+            validate_in_scope(
                 ApplicationContext {
                     declarations: Some(declarations),
                     catalog,
                     receiver: None,
                 },
                 &parameter.ty,
-                &function.bounds,
+                &scope,
                 lowered.module.parameter_site(parameter.id).name_or_full(),
                 diagnostics,
                 cancel,
@@ -687,14 +710,14 @@ pub(crate) fn validate_signatures(
             diagnostics,
             cancel,
         );
-        validate(
+        validate_in_scope(
             ApplicationContext {
                 declarations: Some(declarations),
                 catalog,
                 receiver: None,
             },
             &function.return_type,
-            &function.bounds,
+            &scope,
             lowered.module.item_site(Item::Function(function.id)).full,
             diagnostics,
             cancel,
@@ -765,7 +788,7 @@ pub(crate) fn validate_signatures(
             else {
                 continue;
             };
-            check::compare_method_contract(
+            methods::compare(
                 method,
                 actual,
                 &MethodComparison {
@@ -778,6 +801,7 @@ pub(crate) fn validate_signatures(
                     receiver,
                     trait_owner: &contract.id,
                     trait_arguments: &instance.arguments,
+                    cancel,
                     catalog,
                     span,
                 },

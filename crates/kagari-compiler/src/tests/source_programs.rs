@@ -3,6 +3,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
+use std::assert_matches;
 mod hash_interface;
 mod limits;
 mod proof_visibility;
@@ -23,7 +24,10 @@ use crate::{
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     artifact::CompactArtifact,
-    program::{CompactProgram, Origin},
+    program::{
+        CompactProgram, CompactTarget, Origin,
+        contract::{BodyRole, Shape},
+    },
     verify::{VerifiedCompactProgram, VerifyError},
     word::{Opcode, Operands, encode},
 };
@@ -350,26 +354,28 @@ fn public_abi_distinguishes_same_named_imported_types_and_constraints() {
             None,
         )
         .unwrap();
-        artifacts.push(stripped(&ir, &Default::default()));
+        artifacts.push(ir);
     }
     let roots = artifacts
         .iter()
-        .map(|artifact| {
-            let program = artifact.program();
-            &program.modules[program.root.index()]
+        .map(|ir| {
+            ir.modules()
+                .iter()
+                .find(|m| &m.identity == ir.root())
+                .unwrap()
         })
         .collect::<Vec<_>>();
     assert_eq!(roots[0].identity, roots[1].identity);
     assert_eq!(roots[0].dependencies, roots[1].dependencies);
     for name in ["Wrap", "expose", "Api"] {
         let a = roots[0]
-            .contract
+            .abi
             .public_items
             .iter()
             .find(|item| item.name() == name)
             .unwrap();
         let b = roots[1]
-            .contract
+            .abi
             .public_items
             .iter()
             .find(|item| item.name() == name)
@@ -377,7 +383,7 @@ fn public_abi_distinguishes_same_named_imported_types_and_constraints() {
         assert_ne!(a, b, "{name}");
     }
     let PublicItem::Trait(interface) = roots[0]
-        .contract
+        .abi
         .public_items
         .iter()
         .find(|item| item.name() == "Api")
@@ -406,11 +412,12 @@ fn public_generic_abi_ignores_binder_spelling_and_constraint_source_order() {
             None,
         )
         .unwrap();
-        let verified = stripped(&ir, &Default::default());
-        let program = verified.program();
         items.push(
-            program.modules[program.root.index()]
-                .contract
+            ir.modules()
+                .iter()
+                .find(|m| &m.identity == ir.root())
+                .unwrap()
+                .abi
                 .public_items
                 .clone(),
         );
@@ -497,28 +504,34 @@ fn generic_layouts_keep_arguments_across_facades_and_share_program_limits() {
         .iter_mut()
         .find(|module| module.identity.path_eq(&["types"]))
         .unwrap();
-    let PublicItem::Type(template) = owner
-        .contract
-        .public_items
-        .iter_mut()
-        .find(|item| item.name() == "Packet")
-        .unwrap()
-    else {
-        unreachable!()
-    };
-    assert_eq!(template.generic_params.len(), 1);
+    // Only the importer has a Packet operand. Its owner defines the exact
+    // application without retaining a generic template in Compact.
     assert!(
         !owner
             .enumerations
             .iter()
             .any(|layout| layout.declaration.name() == Some("Packet"))
     );
-    // Only the importer has a concrete Packet<i32> body layout.
-    template.variants[0].payload[0] = Ty::builtin(BuiltinType::Bool);
-    assert!(matches!(
-        VerifiedCompactProgram::new(program, &cancel),
-        Err(VerifyError::InvalidProduct("foreign layout ABI"))
-    ));
+    let packet = owner
+        .layouts
+        .iter_mut()
+        .find_map(|item| match &mut item.shape {
+            Shape::Enumeration { layout, .. } if layout.declaration.name() == Some("Packet") => {
+                Some(layout)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(packet.arguments, [Ty::builtin(BuiltinType::I32)]);
+    packet.variants[0].payload[0] = Ty::builtin(BuiltinType::Bool);
+    assert_matches!(
+        VerifiedCompactProgram::new(program, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct {
+            reason: "duplicate or inconsistent enum operand",
+            ..
+        }
+    );
+
     let limit = options.max_generic_instances - 1;
     let error = lower_program_with_demands(
         &compilation(&checked),
@@ -875,32 +888,35 @@ fn portable_default_method_origins_remain_with_the_definition_module() {
     let cancel = CancellationToken::default();
     let artifact = stripped(&ir, &cancel);
     let executable = artifact.program();
-    for bridge in [false, true] {
-        let generated = executable
-            .functions
-            .iter()
-            .find(|f| {
-                f.identity.module().path_eq(&["root"])
-                    && matches!(
-                        (f.identity.generated.as_deref(), bridge),
-                        (Some(GeneratedEntry::ProtocolHelper(_)), false)
-                            | (Some(GeneratedEntry::BridgeWrapper(_)), true)
-                    )
-            })
-            .expect("the default converts a scalar to Hash");
-        assert!(!generated.debug.origins.is_empty());
+    let module = &executable.modules[executable.root.index()];
+    let wrapper = module
+        .vtables
+        .iter()
+        .filter_map(|row| row.definition())
+        .find(|row| row.view.declaration.name() == Some("Hash"))
+        .expect("the default converts a scalar to Hash");
+    let CompactTarget::Function(id) = wrapper.targets[0] else {
+        panic!("Hash bridge")
+    };
+    let wrapper = &executable.functions[id.index()];
+    let helper = executable
+        .functions
+        .iter()
+        .find(|body| body.role == BodyRole::Helper && body.identity.module() == &module.identity)
+        .unwrap();
+    for generated in [wrapper, helper] {
         assert!(
-            generated
-                .debug
-                .origins
-                .iter()
-                .all(|entry| matches!(entry.origin, Origin::Synthetic))
+            generated.debug.origins.is_empty(),
+            "synthetic positions carry no document"
         );
     }
     let debug = &executable
         .functions
         .iter()
-        .find(|body| body.identity == inherited.instance)
+        .find(|body| {
+            body.identity.module() == inherited.instance.module()
+                && body.identity.declaration.name() == Some("again")
+        })
         .unwrap()
         .debug;
     let manifest = executable.source_manifest.as_ref().unwrap();
@@ -911,12 +927,6 @@ fn portable_default_method_origins_remain_with_the_definition_module() {
             panic!("authored default body should retain its source range");
         };
         let document = &manifest.documents[*file as usize];
-        assert!(
-            document
-                .modules
-                .iter()
-                .any(|module| module.path_eq(&["model"]))
-        );
         assert_eq!(document.uri, "mem://model");
         assert!(
             source
@@ -992,12 +1002,6 @@ fn portable_inline_module_origins_keep_physical_offsets() {
             Origin::Source { file, span } if span.start as usize == value => {
                 let document = &manifest.documents[*file as usize];
                 assert_eq!(document.uri, "mem://root");
-                assert!(
-                    document
-                        .modules
-                        .iter()
-                        .any(|module| module.path_eq(&["root", "child"]))
-                );
                 Some(span)
             }
             _ => None,
@@ -1064,7 +1068,12 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
     let restored = verified.program();
 
     let receiving = &restored.modules[restored.root.index()];
-    let [origin] = receiving.contract.function_origins.as_slice() else {
+    let source_owner = ir
+        .modules()
+        .iter()
+        .find(|m| m.identity == receiving.identity)
+        .unwrap();
+    let [origin] = source_owner.abi.function_origins.as_slice() else {
         panic!("expected one relocated application");
     };
     let identity = &origin.placement;
@@ -1084,8 +1093,8 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
     assert!(origin.authored.module().path_eq(&["api"]));
     assert_eq!(origin.authored.name(), Some("identity"));
     assert!(
-        !receiving
-            .contract
+        !source_owner
+            .abi
             .named_declarations
             .iter()
             .any(|record| record.declaration == origin.authored)
@@ -1095,43 +1104,45 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
         .functions
         .iter()
         .enumerate()
-        .find(|(_, function)| &function.identity == identity)
+        .find(|(_, function)| {
+            function.identity.module() == identity.module()
+                && function.identity.arguments == identity.arguments
+                && function.signature.params == identity.arguments
+        })
         .unwrap();
     let manifest = restored.source_manifest.as_ref().unwrap();
     let Origin::Source { file, .. } = &local.debug.origins[0].origin else {
         panic!("relocated local must retain its authored origin");
     };
     assert_eq!(manifest.documents[*file as usize].uri, "mem://api");
-    let (recursive, _) = restored
-        .functions
+    let recursive = verified
+        .instructions(FunctionRef::new(local_index))
+        .unwrap()
         .iter()
-        .enumerate()
-        .find(|(_, function)| function.identity.enclosing() == Some(identity))
-        .unwrap();
+        .find_map(|op| match op.operands {
+            Operands::MakeClosure { target, .. } => Some(target as usize),
+            _ => None,
+        })
+        .expect("relocated local creates a nested closure");
     let instructions = verified.instructions(FunctionRef::new(recursive)).unwrap();
     assert!(instructions.iter().any(|instruction| {
         matches!(instruction.operands, Operands::MakeClosure { target, .. }
             if target as usize == local_index)
     }));
-    assert!(restored.update_evidence.bodies.iter().any(|body| {
+    assert!(ir.update_evidence().bodies.iter().any(|body| {
         body.requirement.origin.enclosing() == Some(identity) && body.captures.is_empty()
     }));
-    assert!(restored.update_evidence.targets.iter().any(|target| {
+    assert!(ir.update_evidence().targets.iter().any(|target| {
         target.body == *identity
             && target.application.generated.is_none()
             && target.application.declaration == origin.authored
             && target.application.arguments == identity.arguments
     }));
-    assert!(restored.update_evidence.sources.iter().any(|source| {
+    assert!(ir.update_evidence().sources.iter().any(|source| {
         source.declaration == origin.authored && source.bodies.contains(identity)
     }));
 
-    let main = restored.exports.entry.as_ref().unwrap();
-    let main = restored
-        .functions
-        .iter()
-        .position(|body| &body.identity.declaration == main)
-        .unwrap();
+    let main = restored.entry.unwrap().index();
     let boxing = verified
         .instructions(FunctionRef::new(main))
         .unwrap()
@@ -1160,16 +1171,19 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
     let mut forged = restored.clone();
     forged.functions[main].words[boxing.start_pc..boxing.next_pc]
         .copy_from_slice(wrong_bank.as_words());
-    assert_eq!(
+    assert_matches!(
         VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("compact interface receiver bank"),
+        VerifyError::InvalidProduct {
+            reason: "compact interface receiver bank",
+            ..
+        },
     );
 
-    // A reachable sibling with the same signature cannot stand in for this local.
-    let wrong = restored
-        .modules
+    // Authoring a placement with a different sibling is invalid in MIR.
+    let wrong = ir
+        .modules()
         .iter()
-        .flat_map(|module| &module.contract.named_declarations)
+        .flat_map(|module| &module.abi.named_declarations)
         .find(|record| {
             record.declaration.parent() == origin.authored.parent()
                 && record.declaration.name() == Some("other")
@@ -1177,16 +1191,6 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
         .unwrap()
         .declaration
         .clone();
-    let mut forged = restored.clone();
-    forged.modules[restored.root.index()]
-        .contract
-        .function_origins[0]
-        .authored = wrong.clone();
-    assert!(matches!(
-        VerifiedCompactProgram::new(forged, &cancel),
-        Err(VerifyError::InvalidProduct("linked type proofs"))
-    ));
-
     let mut forged = ir.into_unverified();
     forged
         .modules

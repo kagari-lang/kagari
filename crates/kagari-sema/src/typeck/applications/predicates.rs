@@ -8,7 +8,7 @@ use crate::{
     },
     declarations::Declarations,
     resolver::resolved::ResolvedName,
-    typeck::{GenericBounds, ModuleSignatures, constraints, table::SignatureFacts},
+    typeck::{GenericBounds, ModuleSignatures, associated, constraints, table::SignatureFacts},
     types::TyExt,
 };
 use kagari_base::cancellation::CancellationToken;
@@ -144,13 +144,10 @@ impl Checker<'_> {
                 }
                 continue;
             }
-            let mut available = constraints::owner_bounds(
-                self.module,
-                &member.generic_params,
-                &member.parameter_bounds,
-                self.declarations,
-                self.table,
-            );
+            let mut available =
+                associated::member_requirements(member, self.declarations, self.table)
+                    .map(|inputs| inputs.bounds.clone())
+                    .unwrap_or_default();
             for (ty, requirements) in inherited {
                 available
                     .entry(ty.clone())
@@ -191,6 +188,24 @@ impl Checker<'_> {
                 return;
             }
             let subject = self.table.type_ref(predicate.target_ref).map(|r| &r.ty);
+            // Assuming membership does not establish that the subject
+            // itself is a legal type application.
+            if let Some(ty) = subject
+                && !ty.is_unresolved()
+            {
+                validate(
+                    ApplicationContext {
+                        declarations: Some(self.declarations),
+                        catalog: self.catalog,
+                        receiver: None,
+                    },
+                    ty,
+                    available,
+                    self.module.type_ref_span(predicate.target_ref),
+                    self.diagnostics,
+                    self.cancel,
+                );
+            }
             for reference in &predicate.traits {
                 self.predicate(subject, reference, available);
             }

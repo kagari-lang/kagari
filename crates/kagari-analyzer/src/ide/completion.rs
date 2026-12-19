@@ -116,13 +116,9 @@ impl SnapshotQueries<'_> {
                 .structure(&ty.declaration)
                 .filter(|owner| owner.generic_params.len() == ty.arguments.len())
                 .map(|owner| owner.fields.as_slice()),
-            TyKind::NativeObject(ty) => catalog
+            TyKind::Host(ty) | TyKind::NativeObject(ty) => catalog
                 .native_type(&ty.declaration)
                 .filter(|owner| owner.generic_params.len() == ty.arguments.len())
-                .map(|owner| owner.fields.as_slice()),
-            TyKind::Host(id) => catalog
-                .native_type(id)
-                .filter(|owner| owner.generic_params.is_empty())
                 .map(|owner| owner.fields.as_slice()),
             _ => None,
         };

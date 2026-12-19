@@ -24,6 +24,8 @@ pub(crate) enum BoundCheck {
 pub(crate) enum ProofOutcome {
     Proven,
     Unsatisfied,
+    Deferred,
+    Conflict,
     Ambiguous,
 }
 
@@ -41,15 +43,23 @@ pub(crate) enum SelectionOutcome {
 pub(crate) enum ProjectionOutcome {
     Rewritten(Ty),
     Unchanged,
-    AmbiguousOrError,
+    Deferred(Ty),
+    Failed(ProjectionFailure, Ty),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProjectionFailure {
+    Conflict,
+    Ambiguous,
+    Recovery,
 }
 
 impl ProjectionOutcome {
     pub(crate) fn into_type(self, original: &Ty) -> Ty {
         match self {
-            Self::Rewritten(ty) => ty,
+            Self::Rewritten(ty) | Self::Deferred(ty) => ty,
             Self::Unchanged => original.clone(),
-            Self::AmbiguousOrError => Ty::error(),
+            Self::Failed(_, recovery) => recovery,
         }
     }
 }
@@ -129,16 +139,35 @@ impl<'view, 'catalog, 'context> RootSearch<'view, 'catalog, 'context> {
         self.budget.check_cancel()?;
         self.budget.observe_application(required);
         self.budget.observe_type(actual);
+        if actual.is_unresolved() || required.is_unresolved() {
+            self.budget.exclude_replay();
+            return Ok(
+                if actual.has_error() || Ty::interface(required.clone()).has_error() {
+                    ProofOutcome::Unsatisfied
+                } else {
+                    ProofOutcome::Deferred
+                },
+            );
+        }
         if self.budget.assumes(required, actual) {
             self.budget.check_cancel()?;
             return Ok(ProofOutcome::Proven);
         }
-        let actual = self
-            .normalize(actual, BoundCheck::VerifyBounds)?
-            .into_type(actual);
+        let actual = match self.normalize(actual, BoundCheck::VerifyBounds)? {
+            ProjectionOutcome::Failed(ProjectionFailure::Ambiguous, _) => {
+                return Ok(ProofOutcome::Ambiguous);
+            }
+            ProjectionOutcome::Failed(..) => return Ok(ProofOutcome::Conflict),
+            ProjectionOutcome::Deferred(_) => return Ok(ProofOutcome::Deferred),
+            outcome => outcome.into_type(actual),
+        };
         self.run(|catalog, budget| {
             let required =
                 catalog.normalize_requirement(required.clone(), &mut HashSet::default(), budget)?;
+            if required.is_unresolved() {
+                budget.exclude_replay();
+                return Ok(ProofOutcome::Conflict);
+            }
             if budget.assumes(&required, &actual)
                 || Self::receiver_bound_holds(catalog, &actual, &required, budget)?
             {
@@ -235,8 +264,16 @@ impl<'view, 'catalog, 'context> RootSearch<'view, 'catalog, 'context> {
                 BoundCheck::HeaderOnly => catalog.normalize_header(ty, budget)?,
             };
             budget.observe_type(&normalized);
-            Ok(if matches!(normalized.kind(), TyKind::Error) {
-                ProjectionOutcome::AmbiguousOrError
+            Ok(if normalized.has_error() {
+                budget.exclude_replay();
+                ProjectionOutcome::Failed(
+                    budget
+                        .projection_failure
+                        .unwrap_or(ProjectionFailure::Recovery),
+                    normalized,
+                )
+            } else if normalized.has_infer() || normalized.has_unknown() {
+                ProjectionOutcome::Deferred(normalized)
             } else if normalized == *ty {
                 ProjectionOutcome::Unchanged
             } else {
@@ -244,6 +281,13 @@ impl<'view, 'catalog, 'context> RootSearch<'view, 'catalog, 'context> {
                 ProjectionOutcome::Rewritten(normalized)
             })
         })
+    }
+
+    /// Charge one derived requirement to the same budget as the projections
+    /// needed to establish it. A new round inherits only the remaining work.
+    pub(crate) fn charge_requirement(&mut self) -> Result<(), ImplementationSearchError> {
+        self.budget.check_cancel()?;
+        self.budget.charge_check()
     }
 
     pub(crate) fn cost(&self) -> SearchCost {

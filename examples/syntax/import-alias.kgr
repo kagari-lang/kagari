@@ -1,4 +1,4 @@
-use alloc::vec as algorithms;
+use std::collections as algorithms;
 
 fn main() -> i32 {
     val values = algorithms::Vec::from([22, 20]);

@@ -7,13 +7,9 @@ use kagari_compiler::{
     bytecode::compact_emit,
     source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
-use kagari_exec::exec_types::PublicItem;
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
-};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 fn main() {
     let cancel = Default::default();
@@ -40,23 +36,18 @@ fn main() {
     let decoded = CompactArtifact::from_bytes(&bytes, &cancel).expect("loadable artifact");
     let program = decoded.program().program();
     let owner = &program.modules[program.root.index()];
-    let table = owner
-        .contract
-        .public_items
-        .iter()
-        .find_map(|item| match item {
-            PublicItem::InterfaceTable(table) => Some(table),
-            _ => None,
-        })
-        .expect("implementation ABI");
-    assert!(matches!(table.trait_type.kind(), TyKind::Trait(ty)
-        if ty.arguments == [Ty::builtin(BuiltinType::I32)]));
     let executable = owner
         .vtables
         .iter()
-        .find(|executable| executable.application.key == table.key)
-        .expect("selected implementation table");
-    assert_eq!(executable.application.key.authored(), table.key.authored());
+        .filter_map(|item| item.definition())
+        .find(|item| item.view.arguments == [Ty::builtin(BuiltinType::I32)])
+        .expect("selected closed implementation");
+    let view = owner
+        .interfaces
+        .iter()
+        .find(|view| view.interface == executable.view)
+        .expect("closed view");
+    assert_eq!(view.methods.len(), executable.targets.len());
     let [CompactTarget::Function(function)] = executable.targets.as_slice() else {
         panic!("one script implementation")
     };
@@ -69,7 +60,7 @@ fn main() {
     );
     println!(
         "{} has {} verified method slot",
-        table.name,
+        view.interface.declaration.name().unwrap(),
         executable.targets.len()
     );
 }

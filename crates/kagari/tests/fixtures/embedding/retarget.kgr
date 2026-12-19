@@ -1,0 +1,34 @@
+struct Counter {
+    val value: i32
+}
+
+trait Read {
+    fn snapshot(self) -> i32;
+}
+
+impl Read for Counter {
+    fn snapshot(self) -> i32 {
+        self.value + 1
+    }
+}
+
+fn original(counter: Counter) -> i32 {
+    counter.value
+}
+
+fn snapshot_raw(counter: Counter) -> i32 {
+    counter.value + 2
+}
+
+fn invoke(view: Read) -> i32 {
+    view.snapshot()
+}
+
+pub fn score() -> i32 {
+    val counter = Counter { value: 40 };
+    original(counter) * 100 + invoke(counter)
+}
+
+pub fn alternate() -> i32 {
+    snapshot_raw(Counter { value: 1 })
+}

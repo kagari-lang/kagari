@@ -16,7 +16,7 @@ use kagari_base::{
 };
 use kagari_types::{
     callable::receiver_type_valid,
-    language::{Protocol, constructors::NativeTypeConstructor, schema::CoreEnum},
+    language::{constructors::NativeTypeConstructor, schema::CoreEnum},
     scalar::BuiltinType,
     ty::{
         Ty, TyKind,
@@ -170,28 +170,6 @@ pub fn validate_native_declarations(
         }
     }
     Ok(())
-}
-
-/// Check an exact source-trait expectation without granting native adapter authority.
-/// The referenced owner is foreign to the registering module; its required and
-/// script-default members still obey the ordinary bounded trait declaration rules.
-pub fn trait_reference_valid(
-    contract: &TraitDef,
-    owner: &DefinitionId,
-    registering_module: &ModuleIdentity,
-    cancel: &CancellationToken,
-) -> bool {
-    trait_valid(contract, owner, cancel)
-        && owner.module() != registering_module
-        && Protocol::from_definition(owner).is_none()
-        && contract.conversion_adapter.is_none()
-        && contract.methods.iter().all(|method| {
-            method.host_policy.is_none()
-                && matches!(
-                    method.implementation,
-                    CallableImplementation::Required | CallableImplementation::Script
-                )
-        })
 }
 
 pub fn trait_valid(ty: &TraitDef, owner: &DefinitionId, cancel: &CancellationToken) -> bool {

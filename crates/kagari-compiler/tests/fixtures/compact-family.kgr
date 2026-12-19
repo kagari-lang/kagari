@@ -1,0 +1,31 @@
+trait Read {}
+
+trait Child: Read {}
+
+pub trait Other {
+    type Output;
+}
+
+pub trait Constrained {
+    type Value: Read;
+}
+
+pub struct Restricted<T: Other> {
+    val item: T
+}
+
+trait Project {
+    type Item<T: Child>: Read;
+    type Unbounded<T>;
+}
+
+struct Maker {}
+
+impl Project for Maker {
+    type Item<U> = U;
+    type Unbounded<V> = V;
+}
+
+fn main() -> i32 {
+    42
+}

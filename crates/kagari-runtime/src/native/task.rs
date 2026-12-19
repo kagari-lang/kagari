@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_bytecode::program::CompactModule;
-use kagari_exec::{
-    declarations::{NativeDeclaration, TypeDefKind, native::NativeStorageLayout},
-    exec_types::PublicItem,
+use kagari_bytecode::program::{
+    CompactModule,
+    contract::{ServiceRole, Shape},
 };
+use kagari_exec::declarations::NativeDeclaration;
 use kagari_types::{
     callable::Signature,
     language::binding,
@@ -116,39 +116,37 @@ impl TaskOperation {
     }
 }
 
-/// Prove the actual declarations, independently of the signature identities.
-/// The verified Result owner fixes Ok/Err to tags 0/1; the SpawnError provider
-/// fixes the three empty error tags even when a caller never matches them.
+/// Generic Task and Future applications are authorized per service row.
+/// Spawn writes the three empty error tags directly.
 pub(crate) fn valid_task_storage(module: &CompactModule) -> bool {
     if module.identity != *TASK_MODULE {
         return false;
     }
-    let [mut task, mut scope, mut error] = [false; 3];
-    for item in &module.contract.public_items {
-        let PublicItem::Type(ty) = item else { continue };
-        match ty.name.as_str() {
-            "Task" => {
-                task = ty.kind == TypeDefKind::NativeStorage(NativeStorageLayout::Task)
-                    && ty.generic_params.len() == 1
+    let scope = scope_type();
+    let error = spawn_error_type();
+    let mut found_scope = false;
+    let mut found_error = false;
+    for item in &module.layouts {
+        match &item.shape {
+            Shape::Service {
+                ty,
+                role: ServiceRole::Traced,
+                binding,
+            } if ty == &scope => {
+                found_scope = binding.owner == module.identity
+                    && binding.symbol == "TaskScope"
+                    && binding.arguments.is_empty();
             }
-            "TaskScope" => {
-                scope = ty.kind == TypeDefKind::NativeStorage(NativeStorageLayout::TaskScope)
-                    && ty.generic_params.is_empty()
-            }
-            "SpawnError" => {
-                error = ty.kind == TypeDefKind::Enum
-                    && ty.generic_params.is_empty()
-                    && ty
+            Shape::Enumeration { layout, units } if item.ty() == error => {
+                found_error = units.iter().all(|unit| *unit)
+                    && layout
                         .variants
                         .iter()
-                        .map(|variant| variant.name.as_str())
-                        .eq(SpawnError::VARIANTS.iter().copied())
-                    && ty.variants.iter().all(|variant| {
-                        variant.payload.is_empty() && variant.shape.labels().is_none()
-                    })
+                        .map(|v| v.declaration.name())
+                        .eq(SpawnError::VARIANTS.iter().copied().map(Some));
             }
             _ => {}
         }
     }
-    task && scope && error
+    found_scope && found_error
 }

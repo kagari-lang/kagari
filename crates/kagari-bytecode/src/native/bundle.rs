@@ -250,7 +250,7 @@ mod tests {
     };
     use crate::{
         artifact::CompactArtifact,
-        evidence::project_evidence,
+        program::contract::{BodyRole, Export, ExportTarget},
         program::{CompactFunction, CompactModule, CompactProgram, ModuleRef, Origin, PcOrigin},
         verify::VerifiedCompactProgram,
         word::{Opcode, Operands, ResultSlot, encode, formatting::BuiltinFormat},
@@ -262,21 +262,14 @@ mod tests {
     };
     use kagari_exec::{
         abi::representation::SlotType,
-        declarations::{FnDecl, TraitDef, TypeDef, TypeDefKind, callable::CallableImplementation},
-        exec_types::{
-            ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, PublicItem,
-            named::{NamedContract, NamedDeclaration},
-        },
-        exports::ExportNamespace,
+        exec_types::ConcreteFunctionIdentity,
+        ids::FunctionRef,
         native_bundle::{
             MAX_IMAGE_BYTES, MAX_STACK_BYTES, NativeBody, NativeBundleManifest, UpdateMode, symbol,
         },
-        updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
     };
     use kagari_types::{
         callable::Signature,
-        declaration::{FnSignatureCore, Param},
-        language::{Protocol, constructors::NativeTypeConstructor},
         scalar::BuiltinType,
         ty::{Ty, TyKind},
         visibility::Visibility,
@@ -412,9 +405,12 @@ mod tests {
         let cancel = CancellationToken::default();
         let artifact = artifact(false, &cancel);
         let program = artifact.program();
-        let root = &program.program().modules[0].identity;
-        assert!(program.program().exports.function(root, "run").is_some());
-        assert!(program.program().exports.entry.is_none());
+        let [export] = program.program().modules[0].exports.as_slice() else {
+            panic!("expected run binding")
+        };
+        assert_eq!(export.name, "run");
+        assert_eq!(export.target, ExportTarget::Function(FunctionRef::new(0)));
+        assert!(program.program().entry.is_none());
         assert!(artifact.source_package().is_none());
 
         let mut manifest = manifest();
@@ -468,87 +464,16 @@ mod tests {
     }
 
     fn artifact(unsupported_callee: bool, cancel: &CancellationToken) -> CompactArtifact {
-        let protocol = Protocol::Display;
         let mut root = module(ModuleIdentity::single_file("root"));
-        let mut display = module(protocol.module());
-        let string = NativeTypeConstructor::String;
-        let mut text = module(string.declaration().module().clone());
-        text.contract.public_items.push(PublicItem::Type(TypeDef {
-            name: "String".into(),
-            kind: TypeDefKind::Native(string),
-            generic_params: vec![],
-            bounds: vec![],
-            fields: vec![],
-            variants: vec![],
-        }));
-        display.dependencies.push(ModuleRef::new(2));
         let owner = DefinitionId::root(root.identity.clone()).unwrap();
-        let run = owner.child(DefinitionKind::Function, "run", 0).unwrap();
-        let i64_ty = Ty::builtin(BuiltinType::I64);
-        let declaration = FnDecl {
-            signature: FnSignatureCore {
-                name: "run".into(),
-                params: vec![param("x", i64_ty.clone())],
-                return_type: i64_ty.clone(),
-                generic_params: vec![],
-                bounds: vec![],
-            },
-            implementation: CallableImplementation::Script,
-            host_policy: None,
-            method_policy: Default::default(),
-        };
-        root.contract
-            .public_items
-            .push(PublicItem::Function(declaration.clone()));
-        root.contract.named_declarations.push(NamedDeclaration {
-            declaration: run.clone(),
-            visibility: Visibility::Public,
-            contract: NamedContract::Function(declaration),
-            ambiguous_local_body: None,
-        });
-        root.dependencies.push(ModuleRef::new(1));
-        display
-            .contract
-            .public_items
-            .push(PublicItem::Trait(TraitDef {
-                name: protocol.name().into(),
-                methods: vec![FnDecl {
-                    signature: FnSignatureCore {
-                        name: "display".into(),
-                        params: vec![param("self", Ty::self_type(protocol.definition()))],
-                        return_type: Ty::builtin(BuiltinType::String),
-                        generic_params: vec![],
-                        bounds: vec![],
-                    },
-                    implementation: CallableImplementation::Required,
-                    host_policy: None,
-                    method_policy: Default::default(),
-                }],
-                associated_consts: vec![],
-                associated_types: vec![],
-                supertraits: vec![],
-                generic_params: vec![],
-                bounds: vec![],
-                conversion_adapter: None,
-            }));
-
-        let caller_id = ConcreteFunctionIdentity {
-            declaration: run.clone(),
+        let id = |name| ConcreteFunctionIdentity {
+            declaration: owner.child(DefinitionKind::Function, name, 0).unwrap(),
             arguments: vec![],
             generated: None,
         };
-        let closure_id = ConcreteFunctionIdentity {
-            declaration: owner,
-            arguments: vec![],
-            generated: Some(
-                GeneratedEntry::Closure {
-                    owner: caller_id.clone().into(),
-                    site: 0,
-                    kind: ClosureKind::Sync,
-                }
-                .into(),
-            ),
-        };
+        let caller_id = id("run");
+        let closure_id = id("closure");
+        let i64_ty = Ty::builtin(BuiltinType::I64);
         let mut caller = function(caller_id, vec![i64_ty.clone()], i64_ty.clone());
         caller.refs.push(SlotType::Value(Ty::new(TyKind::Function {
             params: vec![],
@@ -582,6 +507,7 @@ mod tests {
         );
         emit(&mut caller, Opcode::ReturnScalar, Operands::A { a: 0 });
         let mut closure = function(closure_id, vec![], i64_ty.clone());
+        closure.role = BodyRole::Captured;
         emit(&mut closure, Opcode::CaptureScalar, Operands::A { a: 0 });
         if unsupported_callee {
             closure
@@ -593,7 +519,7 @@ mod tests {
                 Operands::Abc {
                     a: 0,
                     b: 0,
-                    c: BuiltinFormat {
+                    c: BuiltinFormat::Builtin {
                         ty: BuiltinType::I64,
                         debug: false,
                     }
@@ -610,45 +536,21 @@ mod tests {
         }
         emit(&mut closure, Opcode::ReturnScalar, Operands::A { a: 0 });
 
-        let bodies = vec![
-            record(&caller, BodyClassification::Named(run.clone()), vec![]),
-            record(
-                &closure,
-                BodyClassification::Closure(caller.identity.clone()),
-                vec![i64_ty],
-            ),
-        ];
-        let source = SourceRecord {
-            declaration: run.clone(),
-            tokens: vec![],
-            inputs: vec![],
-            calls: vec![],
-            bodies: vec![caller.identity.clone(), closure.identity.clone()],
-        };
-        let mut program = CompactProgram {
+        caller.access = Visibility::Public;
+        root.exports.push(Export {
+            name: "run".into(),
+            target: ExportTarget::Function(FunctionRef::new(0)),
+        });
+        let program = CompactProgram {
             overflow: Default::default(),
             root: ModuleRef::new(0),
-            modules: vec![root, display, text],
+            modules: vec![root],
             functions: vec![caller, closure],
-            exports: Default::default(),
+            entry: None,
+            reflection: None,
+            reload: None,
             source_manifest: None,
-            update_evidence: UpdateEvidence {
-                source_manifest: None,
-                sources: vec![source],
-                bodies,
-                initializers: vec![],
-                targets: vec![],
-                selections: vec![],
-            },
         };
-        program.exports.namespaces.insert(
-            program.modules[0].identity.clone(),
-            ExportNamespace {
-                functions: [("run".into(), run)].into(),
-                ..Default::default()
-            },
-        );
-        project_evidence(&mut program, cancel).unwrap();
         let sealed = VerifiedCompactProgram::new(program, cancel).unwrap();
         let bytes = CompactArtifact::from_verified(sealed, cancel)
             .unwrap()
@@ -659,10 +561,12 @@ mod tests {
 
     fn module(identity: ModuleIdentity) -> CompactModule {
         CompactModule {
+            realization_of: None,
             identity,
             dependencies: vec![],
-            contract: Default::default(),
-            external_types: vec![],
+            layouts: vec![],
+            interfaces: vec![],
+            exports: vec![],
             structures: vec![],
             enumerations: vec![],
             constants: vec![],
@@ -670,14 +574,6 @@ mod tests {
             vtables: vec![],
             native_imports: vec![],
             host_fields: vec![],
-        }
-    }
-
-    fn param(name: &str, ty: Ty) -> Param {
-        Param {
-            name: name.into(),
-            ty,
-            mutable: false,
         }
     }
 
@@ -693,7 +589,8 @@ mod tests {
             refs: vec![],
             max_out_refs: 0,
             max_out_scalars: 0,
-            is_async: false,
+            access: Visibility::Private,
+            role: BodyRole::Ordinary,
             words: vec![],
             switches: vec![],
             interface_calls: vec![],
@@ -709,26 +606,5 @@ mod tests {
             pc,
             origin: Origin::Synthetic,
         });
-    }
-
-    fn record(
-        body: &CompactFunction,
-        classification: BodyClassification,
-        captures: Vec<Ty>,
-    ) -> BodyRecord {
-        let mut signature = body.signature.clone();
-        signature.params.splice(..0, captures.iter().cloned());
-        BodyRecord {
-            requirement: BodyRequirement {
-                origin: body.identity.clone(),
-                calls: vec![],
-            },
-            classification,
-            signature,
-            captures,
-            initializer_code: None,
-            actual_format: 0,
-            actual_instructions: vec![],
-        }
     }
 }

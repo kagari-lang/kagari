@@ -22,6 +22,7 @@ impl Eq for Number {}
 
 impl CoreAdd<Number> for Number {
     type Output = Number;
+
     fn add(self, other: Number) -> Number {
         Number { value: self.value + other.value }
     }
@@ -42,9 +43,9 @@ fn hash<T: StdHash>(value: T) -> i64 {
 }
 
 fn main() -> i32 {
-    val values: std::vec::Vec<i32> = alloc::vec::Vec::new();
+    val values: std::collections::Vec<i32> = Vec::new();
     values.push(20);
-    val other: alloc::vec::Vec<i32> = Vec::new();
+    val other: Vec<i32> = std::collections::Vec::new();
     other.push(22);
     val text: std::string::String = "hello";
     val result: core::option::Option<i32> = std::option::Option::Some(

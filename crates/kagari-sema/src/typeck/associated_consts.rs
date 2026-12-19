@@ -2,7 +2,7 @@
 
 use crate::{
     DiagnosticBuffer,
-    aggregates::{CatalogView, InherentConstSignature},
+    aggregates::{CatalogView, InherentConstSignature, implementations::ImplementationSearchError},
     declarations::Declarations,
     typeck::{
         generic_match,
@@ -135,17 +135,23 @@ pub(super) fn prepare(
     }
 }
 
+pub(super) enum SelectionError {
+    Search(ImplementationSearchError),
+    Invalid(&'static str),
+}
+
 /// Select a direct definition only after checking its typed receiver, requirements and visibility.
 pub(super) fn select_inherent<'a>(
     query: &MemberQuery<'a>,
     candidates: impl SemaQueries<'a>,
     name: &str,
     importer: &ModuleIdentity,
-) -> Result<Option<(DefinitionId, &'a InherentConstSignature)>, &'static str> {
+) -> Result<Option<(DefinitionId, &'a InherentConstSignature)>, SelectionError> {
     let mut selected = None;
     let mut hidden = false;
     for candidate in candidates.inherent_consts(query.receiver, query.cancel) {
-        let (id, item) = candidate.map_err(|_| "selection cancelled")?;
+        let (id, item) =
+            candidate.map_err(|_| SelectionError::Search(ImplementationSearchError::Cancelled))?;
         if item.site.name != name {
             continue;
         }
@@ -158,13 +164,15 @@ pub(super) fn select_inherent<'a>(
             query.cancel,
             None,
         )
-        .map_err(|_| "selection cancelled")?;
+        .map_err(SelectionError::Search)?;
         if item.owner.substitute(&substitution) != *query.receiver
             || !item
                 .generic_params
                 .iter()
                 .all(|p| substitution.contains_key(p))
-            || !query.bounds_allow(&item.bounds, &substitution, None, false)
+            || !query
+                .bounds_allow(&item.bounds, &substitution, None, false)
+                .map_err(SelectionError::Search)?
         {
             continue;
         }
@@ -173,12 +181,14 @@ pub(super) fn select_inherent<'a>(
             continue;
         }
         if selected.is_some() {
-            return Err("ambiguous inherent constant");
+            return Err(SelectionError::Invalid("ambiguous inherent constant"));
         }
         selected = Some((id.clone(), item));
     }
     if selected.is_none() && hidden {
-        Err("constant is not visible in this module")
+        Err(SelectionError::Invalid(
+            "constant is not visible in this module",
+        ))
     } else {
         Ok(selected)
     }

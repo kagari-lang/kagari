@@ -124,6 +124,7 @@ fn direct_and_fallback_match_forced_solving_before_body_publication() {
             ("hole", Route::Fallback),
             ("callback", Route::Fallback),
             ("sibling", Route::Fallback),
+            ("projected", Route::Fallback),
             ("propagated", Route::Direct),
             ("SEED", Route::Direct),
         ] {
@@ -148,10 +149,14 @@ fn direct_and_fallback_match_forced_solving_before_body_publication() {
                 .type_table()
                 .body(BodyOwner::Static(old_seed)),
         );
-        assert!(matches!(
-            direct.diagnostics()[0].kind,
-            DiagnosticKind::ReturnTypeMismatch { .. }
-        ));
+        assert!(
+            matches!(
+                direct.diagnostics()[0].kind,
+                DiagnosticKind::ReturnTypeMismatch { .. }
+            ),
+            "{:#?}",
+            direct.diagnostics()
+        );
         let tail = direct.diagnostics()[0].span.unwrap();
         let annotation = direct.diagnostics()[0].related().unwrap();
         assert_eq!(&source.text()[tail.start..tail.end], "true");
@@ -194,6 +199,9 @@ fn direct_and_fallback_match_forced_solving_before_body_publication() {
                 .body(BodyOwner::Function(function.id));
             if function.name == "mismatch" {
                 assert!(!actual.unwrap().is_valid());
+            }
+            if function.name == "projected" && limit == usize::MAX {
+                assert!(actual.unwrap().is_valid(), "{:#?}", direct.diagnostics());
             }
             let expected = legacy
                 .facts()

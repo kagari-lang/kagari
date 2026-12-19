@@ -1,7 +1,7 @@
 //! Extract concrete construction demands from MIR's checked callable structure.
 use crate::{
     function::{MirFunction, MirModule},
-    instruction::{CallTarget, ConstructionTarget as MirConstruction, Instruction},
+    instruction::{ConstructionTarget as MirConstruction, Instruction},
     program::construction::methods::{ConstructionModule, construction_methods},
 };
 use kagari_base::cancellation::CancellationToken;
@@ -11,10 +11,12 @@ use kagari_exec::{
         native_construction,
     },
     decode_limits::MAX_TABLE_RECORDS,
-    exec_types::{InterfaceTableApplication, PublicItem},
+    exec_types::{InterfaceTable, InterfaceTableApplication, PublicItem},
     updates::demands::NativeClosure,
 };
-use kagari_types::ty::{NominalTy, Ty, substitution::TypeTransformError};
+use kagari_types::ty::{
+    NominalTy, Ty, matching::matches_except_projections, substitution::TypeTransformError,
+};
 use std::{fmt, sync::Arc};
 
 pub mod methods;
@@ -36,6 +38,24 @@ impl fmt::Debug for UpdateCoverage {
             .field("native_count", &self.natives.len())
             .finish()
     }
+}
+
+/// Match the actual receiver and destination of a declared boxing instruction.
+/// The caller has already resolved the table key within the module's dependencies.
+pub(super) fn matches_operands(
+    table: &InterfaceTable,
+    arguments: &[Ty],
+    receiver: &Ty,
+    view: &Ty,
+    cancel: &CancellationToken,
+) -> bool {
+    let Some(table) = table.instantiate(arguments, &[]) else {
+        return false;
+    };
+    receiver.is_concrete()
+        && view.is_concrete()
+        && matches_except_projections(&table.trait_type, view, cancel).unwrap_or(false)
+        && matches_except_projections(&table.for_type, receiver, cancel).unwrap_or(false)
 }
 
 /// Extract the construction-relevant graph of one completed body.
@@ -69,16 +89,6 @@ pub fn function_construction(
                     key: implementation.clone(),
                     arguments: arguments.clone(),
                 }));
-            }
-            Instruction::Call {
-                callee: CallTarget::InterfaceMethod(call),
-                ..
-            } => {
-                steps.push(ConstructionStep::Evidence {
-                    operations: call.operations.clone(),
-                    constructions: call.constructions.clone(),
-                });
-                steps.push(ConstructionStep::Dispatch(call.as_ref().clone()));
             }
             Instruction::MakeClosure {
                 function: target, ..

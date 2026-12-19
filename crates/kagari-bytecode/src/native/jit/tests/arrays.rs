@@ -86,7 +86,7 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     // A dead write must not disqualify r2.
     body.emit(Opcode::MoveRef, Operands::Ab { a: 2, b: 4 });
     body.emit(Opcode::ReturnRef, Operands::A { a: 1 });
-    fixture.body(body, vec![]);
+    fixture.body(body);
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
     let code = sealed.instructions(FunctionRef::new(0)).unwrap();
@@ -347,7 +347,7 @@ fn jit_projection_proves_only_indices_below_every_incoming_length() {
         },
     );
     body.emit(Opcode::ReturnScalar, Operands::A { a: 5 });
-    fixture.body(body, vec![]);
+    fixture.body(body);
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
     let body = project(&sealed, FunctionRef::new(0), &cancel)

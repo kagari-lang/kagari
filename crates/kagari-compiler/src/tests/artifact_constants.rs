@@ -108,6 +108,6 @@ fn char_payloads_cannot_be_replaced_by_the_same_numeric_code_point() {
     ));
     assert!(matches!(
         VerifiedCompactProgram::new(product, &cancel),
-        Err(VerifyError::InvalidProduct(_))
+        Err(VerifyError::InvalidProduct { .. })
     ));
 }

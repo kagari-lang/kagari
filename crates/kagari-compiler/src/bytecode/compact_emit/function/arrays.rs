@@ -138,19 +138,15 @@ impl Lowering<'_, '_> {
         let SlotType::Value(ty) = self.slots.ty(source) else {
             return Err(unsupported());
         };
-        let TyKind::Builtin(ty) = *ty.kind() else {
-            return Err(unsupported());
-        };
+        let format = BuiltinFormat::of(ty, debug).ok_or_else(unsupported)?;
         let a = dst.index;
         let b = source.index;
-        if ty == BuiltinType::String && !debug {
+        if matches!(ty.kind(), TyKind::Builtin(BuiltinType::String)) && !debug {
             return self
                 .asm
                 .op(Opcode::DisplayString, Operands::Ab { a, b }, span);
         }
-        let c = BuiltinFormat { ty, debug }
-            .encode()
-            .ok_or_else(unsupported)?;
+        let c = format.encode().ok_or_else(unsupported)?;
         self.asm
             .op(Opcode::FormatBuiltin, Operands::Abc { a, b, c }, span)
     }

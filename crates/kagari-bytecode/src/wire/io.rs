@@ -1,326 +1,248 @@
-//! Bounded streaming of the compact framing and shared bincode records.
+//! F1 primitive fields. Each expanded executable shares one vector and word
+//! budget. Bounded optional sections start with their own independent budgets.
 
-mod read;
-mod write;
+use super::{Error, MAX_FILE_BYTES, check_cancel, limit, require};
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::decode_limits::{MAX_INSTRUCTIONS, MAX_TABLE_RECORDS};
+use std::{cell::Cell, str};
 
-use super::{Error, MAX_FILE_BYTES, bounds::Bounds, check_cancel};
-use bincode::{
-    DefaultOptions, ErrorKind::InvalidUtf8Encoding, Options, Result as BinResult,
-    de::read::BincodeRead,
-};
-use kagari_base::{cancellation::CancellationToken, identity::wire::PortableDefinitionTable};
-use serde::{
-    Serialize,
-    de::{DeserializeOwned, Visitor},
-};
-use std::io::{Error as IoError, ErrorKind, Read, Result as IoResult, Write};
-
-fn codec() -> impl Options {
-    DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_little_endian()
+/// Byte count of a minimally encoded vector length (F1).
+pub(crate) fn length_bytes(n: usize) -> usize {
+    (usize::BITS - n.leading_zeros()).max(1).div_ceil(7) as usize
 }
 
-pub(super) struct Input<'a, 'c> {
-    packed: bool,
-    pub(super) bytes: &'a [u8],
-    pub(super) cancel: &'c CancellationToken,
+#[derive(Default)]
+pub(crate) struct Budget {
+    elements: Cell<usize>,
+    words: Cell<usize>,
+    owned: Cell<usize>,
+}
+
+impl Budget {
+    fn charge(used: &Cell<usize>, n: usize, max: usize, what: &'static str) -> Result<(), Error> {
+        let total = used.get().saturating_add(n);
+        limit(total, max, what)?;
+        used.set(total);
+        Ok(())
+    }
+
+    pub(crate) fn owned(&self, bytes: usize) -> Result<(), Error> {
+        // A short table reference can otherwise clone large strings, signatures
+        // and layouts into every referring record.
+        Self::charge(
+            &self.owned,
+            bytes,
+            MAX_FILE_BYTES * 4,
+            "expanded record storage",
+        )
+    }
+
+    fn elements(&self, n: usize) -> Result<(), Error> {
+        Self::charge(&self.elements, n, MAX_TABLE_RECORDS, "vector elements")
+    }
+
+    fn words(&self, n: usize) -> Result<(), Error> {
+        Self::charge(&self.words, n, MAX_INSTRUCTIONS, "instruction words")
+    }
+}
+
+pub(crate) struct Input<'a, 'c> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) cancel: &'c CancellationToken,
+    pub(crate) budget: &'c Budget,
 }
 
 impl<'a, 'c> Input<'a, 'c> {
-    pub(super) fn new(bytes: &'a [u8], cancel: &'c CancellationToken) -> Self {
+    pub(crate) fn new(bytes: &'a [u8], cancel: &'c CancellationToken, budget: &'c Budget) -> Self {
         Self {
             bytes,
             cancel,
-            packed: false,
+            budget,
         }
     }
 
-    pub(super) fn packed(bytes: &'a [u8], cancel: &'c CancellationToken) -> Self {
-        Self {
-            bytes,
-            cancel,
-            packed: true,
+    pub(crate) fn finish(&self) -> Result<(), Error> {
+        if self.bytes.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::TrailingBytes)
         }
     }
 
-    pub(super) fn is_packed(&self) -> bool {
-        self.packed
-    }
-
-    pub(super) fn definitions(&mut self) -> Result<PortableDefinitionTable, Error> {
-        let start = self.bytes.len();
-        let table = self.record()?;
-        check_expanded_names(&table, start - self.bytes.len(), self.cancel)?;
-        Ok(table)
-    }
-
-    pub(super) fn bytes(&mut self, count: usize) -> Result<&'a [u8], Error> {
-        let result = self.take_bytes(count);
-        check_cancel(self.cancel)?;
-        Ok(result?)
-    }
-
-    fn take_bytes(&mut self, count: usize) -> IoResult<&'a [u8]> {
-        poll(self.cancel)?;
-        let (taken, rest) = self
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
+        let (head, tail) = self
             .bytes
-            .split_at_checked(count)
-            .ok_or(ErrorKind::UnexpectedEof)?;
+            .split_at_checked(n)
+            .ok_or(Error::Invalid("truncated field"))?;
+        self.bytes = tail;
+        Ok(head)
+    }
+
+    pub(crate) fn fixed<const N: usize>(&mut self) -> Result<[u8; N], Error> {
+        let (bytes, rest) = self
+            .bytes
+            .split_first_chunk()
+            .ok_or(Error::Invalid("truncated fixed field"))?;
         self.bytes = rest;
-        Ok(taken)
+        Ok(*bytes)
     }
 
-    pub(super) fn count(
-        &mut self,
-        bounds: &mut Bounds,
-        max: usize,
-        label: &'static str,
-    ) -> Result<usize, Error> {
-        let count = self.record::<u32>()? as usize;
-        bounds.records(count, max, label)?;
-        Ok(count)
+    pub(crate) fn b(&mut self) -> Result<u8, Error> {
+        Ok(self.fixed::<1>()?[0])
     }
 
-    pub(super) fn records<T>(
+    pub(crate) fn flag(&mut self) -> Result<bool, Error> {
+        match self.b()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Error::Invalid("invalid flag")),
+        }
+    }
+
+    pub(crate) fn w(&mut self) -> Result<u32, Error> {
+        Ok(u32::from_le_bytes(self.fixed()?))
+    }
+
+    pub(crate) fn q(&mut self) -> Result<u64, Error> {
+        Ok(u64::from_le_bytes(self.fixed()?))
+    }
+
+    pub(crate) fn u(&mut self) -> Result<u32, Error> {
+        let mut result = 0;
+        for shift in [0, 7, 14, 21, 28] {
+            let b = self.b()?;
+            require(shift < 28 || b <= 0x0f, "overflowing unsigned LEB128")?;
+            result |= u32::from(b & 0x7f) << shift;
+            if b < 0x80 {
+                require(shift == 0 || b != 0, "nonminimal unsigned LEB128")?;
+                return Ok(result);
+            }
+        }
+        Err(Error::Invalid("unterminated unsigned LEB128"))
+    }
+
+    pub(crate) fn short(&mut self) -> Result<u16, Error> {
+        u16::try_from(self.u()?).map_err(|_| Error::Limit("16-bit operand"))
+    }
+
+    pub(crate) fn blob(&mut self) -> Result<&'a [u8], Error> {
+        let n = self.u()? as usize;
+        self.take(n)
+    }
+
+    pub(crate) fn text(&mut self) -> Result<&'a str, Error> {
+        str::from_utf8(self.blob()?).map_err(|_| Error::Invalid("invalid UTF-8"))
+    }
+
+    pub(crate) fn count(&mut self, max: usize) -> Result<usize, Error> {
+        check_cancel(self.cancel)?;
+        let n = self.u()? as usize;
+        limit(n, max, "vector length")?;
+        require(n <= self.bytes.len(), "truncated vector")?;
+        self.budget.elements(n)?;
+        Ok(n)
+    }
+
+    pub(crate) fn word_count(&mut self) -> Result<usize, Error> {
+        let n = self.u()? as usize;
+        self.budget.words(n)?;
+        require(n <= self.bytes.len() / 4, "truncated words")?;
+        Ok(n)
+    }
+
+    pub(crate) fn list<T>(
         &mut self,
-        bounds: &mut Bounds,
         max: usize,
-        label: &'static str,
         mut read: impl FnMut(&mut Self) -> Result<T, Error>,
     ) -> Result<Vec<T>, Error> {
-        let count = self.count(bounds, max, label)?;
-        let mut values = Vec::new();
-        for _ in 0..count {
-            values.push(read(self)?);
+        let n = self.count(max)?;
+        self.budget.owned(n.saturating_mul(size_of::<T>()))?;
+        let mut items = Vec::with_capacity(n.min(4096));
+        for i in 0..n {
+            if i % 256 == 0 {
+                check_cancel(self.cancel)?;
+            }
+            items.push(read(self)?);
         }
-        Ok(values)
-    }
-
-    pub(super) fn record<T: DeserializeOwned>(&mut self) -> Result<T, Error> {
-        let result = if self.packed {
-            T::deserialize(&mut *self)
-        } else {
-            codec()
-                .with_limit(self.bytes.len() as u64)
-                .deserialize_from_custom(&mut *self)
-        };
-        check_cancel(self.cancel)?;
-        Ok(result?)
+        Ok(items)
     }
 }
 
-impl Read for Input<'_, '_> {
-    fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
-        let count = buf.len().min(self.bytes.len());
-        self.read_exact(&mut buf[..count])?;
-        Ok(count)
-    }
-
-    fn read_exact(&mut self, buf: &mut [u8]) -> IoResult<()> {
-        buf.copy_from_slice(self.take_bytes(buf.len())?);
-        Ok(())
-    }
-}
-
-impl<'a> BincodeRead<'a> for &mut Input<'a, '_> {
-    fn forward_read_str<V: Visitor<'a>>(&mut self, len: usize, visitor: V) -> BinResult<V::Value> {
-        let text = str::from_utf8(self.take_bytes(len)?).map_err(InvalidUtf8Encoding)?;
-        visitor.visit_borrowed_str(text)
-    }
-
-    fn get_byte_buffer(&mut self, len: usize) -> BinResult<Vec<u8>> {
-        Ok(self.take_bytes(len)?.to_vec())
-    }
-
-    fn forward_read_bytes<V: Visitor<'a>>(
-        &mut self,
-        len: usize,
-        visitor: V,
-    ) -> BinResult<V::Value> {
-        visitor.visit_borrowed_bytes(self.take_bytes(len)?)
-    }
-}
-
-pub(super) struct Output<'c> {
-    packed: bool,
-    hash: Option<(u64, usize)>,
-    pub(super) bytes: Vec<u8>,
-    pub(super) cancel: &'c CancellationToken,
+pub(crate) struct Output<'c> {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) cancel: &'c CancellationToken,
+    budget: &'c Budget,
 }
 
 impl<'c> Output<'c> {
-    pub(super) fn new(cancel: &'c CancellationToken) -> Self {
+    pub(crate) fn new(cancel: &'c CancellationToken, budget: &'c Budget) -> Self {
         Self {
             bytes: Vec::new(),
             cancel,
-            packed: false,
-            hash: None,
+            budget,
         }
     }
 
-    pub(super) fn packed(cancel: &'c CancellationToken) -> Self {
-        Self {
-            packed: true,
-            ..Self::new(cancel)
-        }
-    }
-
-    pub(super) fn fingerprint(cancel: &'c CancellationToken) -> Self {
-        Self {
-            hash: Some((
-                hash_bytes(0xcbf29ce484222325, b"kagari-compact-executable-v2\0"),
-                0,
-            )),
-            ..Self::new(cancel)
-        }
-    }
-
-    pub(super) fn digest(&self) -> (u64, usize) {
-        self.hash.expect("fingerprint writer")
-    }
-
-    pub(super) fn is_packed(&self) -> bool {
-        self.packed
-    }
-
-    fn position(&self) -> usize {
-        self.hash.map_or(self.bytes.len(), |(_, len)| len)
-    }
-
-    pub(super) fn bytes(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        let result = self.write_all(bytes);
-        check_cancel(self.cancel)?;
-        Ok(result?)
-    }
-
-    pub(super) fn record(&mut self, value: &impl Serialize) -> Result<(), Error> {
-        let result = value.serialize(&mut *self);
-        check_cancel(self.cancel)?;
-        Ok(result?)
-    }
-
-    pub(super) fn records<T>(
-        &mut self,
-        values: &[T],
-        mut write: impl FnMut(&mut Self, &T) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        self.record(&(values.len() as u32))?;
-        for value in values {
-            write(self, value)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn definitions(&mut self, value: &PortableDefinitionTable) -> Result<(), Error> {
-        let start = self.position();
-        self.record(value)?;
-        check_expanded_names(value, self.position() - start, self.cancel)
-    }
-}
-
-fn check_expanded_names(
-    table: &PortableDefinitionTable,
-    encoded_bytes: usize,
-    cancel: &CancellationToken,
-) -> Result<(), Error> {
-    if !table
-        .within_expanded_name_limit(encoded_bytes, MAX_FILE_BYTES, cancel)
-        .map_err(|_| Error::Cancelled)?
-    {
-        return Err(Error::Limit("expanded definition names"));
-    }
-    Ok(())
-}
-
-impl Write for Output<'_> {
-    fn write(&mut self, bytes: &[u8]) -> IoResult<usize> {
-        poll(self.cancel)?;
-        if bytes.len() > MAX_FILE_BYTES - self.position() {
-            return Err(ErrorKind::FileTooLarge.into());
-        }
-        if let Some((hash, len)) = &mut self.hash {
-            for chunk in bytes.chunks(65536) {
-                poll(self.cancel)?;
-                *hash = hash_bytes(*hash, chunk);
+    pub(crate) fn bytes(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        limit(
+            self.bytes.len().saturating_add(bytes.len()),
+            MAX_FILE_BYTES,
+            "encoded bytes",
+        )?;
+        for chunk in bytes.chunks(65536) {
+            if chunk.len() >= 4096 {
+                check_cancel(self.cancel)?;
             }
-            *len += bytes.len();
-        } else {
-            self.bytes.extend_from_slice(bytes);
+            self.bytes.extend_from_slice(chunk);
         }
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> IoResult<()> {
         Ok(())
     }
-}
 
-fn poll(cancel: &CancellationToken) -> IoResult<()> {
-    // Interrupted is retried by Read/Write; cancellation must not be retried.
-    cancel
-        .check()
-        .map_err(|_| IoError::other("compact codec cancelled"))
-}
-
-fn hash_bytes(seed: u64, bytes: &[u8]) -> u64 {
-    bytes.iter().fold(seed, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn packed_fields_require_the_shortest_representation_in_their_declared_width() {
-        let cancel = CancellationToken::default();
-        let mut writer = Output::packed(&cancel);
-        for n in [0, 127, 128, 16383, 16384, u32::MAX] {
-            writer.record(&n).unwrap();
+    pub(crate) fn b(&mut self, b: u8) -> Result<(), Error> {
+        if self.bytes.len() >= MAX_FILE_BYTES {
+            return Err(Error::Limit("encoded bytes"));
         }
-        assert_eq!(
-            writer.bytes,
-            [
-                0, 127, 128, 1, 255, 127, 128, 128, 1, 255, 255, 255, 255, 15
-            ]
-        );
-        let mut input = Input::packed(&writer.bytes, &cancel);
-        for n in [0, 127, 128, 16383, 16384, u32::MAX] {
-            assert_eq!(input.record::<u32>().unwrap(), n);
-        }
-        assert!(input.bytes.is_empty());
-        for bad in [&[0x80][..], &[0xff, 0], &[128, 128, 4], &[128, 128, 128, 1]] {
-            assert!(Input::packed(bad, &cancel).record::<u16>().is_err());
-        }
-        assert!(Input::packed(&[2], &cancel).record::<Option<()>>().is_err());
-        assert!(
-            Input::packed(&[0xff, 0x7f], &cancel)
-                .record::<Vec<u32>>()
-                .is_err()
-        );
+        self.bytes.push(b);
+        Ok(())
     }
 
-    #[test]
-    fn dense_writer_follows_the_fixed_little_endian_schema() {
-        let cancel = CancellationToken::default();
-        let sample = (
-            vec![i64::MIN, -1, 0, 42, i64::MAX],
-            Some(("λ", true, u128::MAX)),
-            f64::NEG_INFINITY,
-        );
-        let encoded = codec().serialize(&sample).unwrap();
-        let mut out = Output::new(&cancel);
-        out.record(&sample).unwrap();
-        assert_eq!(out.bytes, encoded);
-        let mut packed = Output::packed(&cancel);
-        packed.record(&sample).unwrap();
-        type Sample = (Vec<i64>, Option<(String, bool, u128)>, f64);
-        let restored: Sample = Input::packed(&packed.bytes, &cancel).record().unwrap();
-        assert_eq!(
-            restored,
-            (sample.0, Some(("λ".into(), true, u128::MAX)), sample.2)
-        );
+    pub(crate) fn flag(&mut self, value: bool) -> Result<(), Error> {
+        self.b(u8::from(value))
+    }
+
+    pub(crate) fn w(&mut self, w: u32) -> Result<(), Error> {
+        self.bytes(&w.to_le_bytes())
+    }
+
+    pub(crate) fn q(&mut self, q: u64) -> Result<(), Error> {
+        self.bytes(&q.to_le_bytes())
+    }
+
+    pub(crate) fn u(&mut self, mut n: u32) -> Result<(), Error> {
+        while n >= 128 {
+            self.b((n as u8) | 0x80)?;
+            n >>= 7;
+        }
+        self.b(n as u8)
+    }
+
+    pub(crate) fn index(&mut self, n: usize) -> Result<(), Error> {
+        self.u(u32::try_from(n).map_err(|_| Error::Limit("32-bit index"))?)
+    }
+
+    pub(crate) fn blob(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.index(data.len())?;
+        self.bytes(data)
+    }
+
+    pub(crate) fn count(&mut self, n: usize) -> Result<(), Error> {
+        check_cancel(self.cancel)?;
+        self.budget.elements(n)?;
+        self.index(n)
+    }
+
+    pub(crate) fn word_count(&mut self, n: usize) -> Result<(), Error> {
+        self.budget.words(n)?;
+        self.index(n)
     }
 }

@@ -27,8 +27,6 @@ macro_rules! bounded_sequence_writers {
 }
 
 bounded_sequence_writers!(
-    (write_functions, MAX_FUNCTIONS, "function"),
-    (write_instructions, MAX_INSTRUCTIONS, "instruction"),
     (write_table, MAX_TABLE_RECORDS, "artifact table"),
     (write_nested, MAX_NESTED_RECORDS, "nested declaration"),
 );
