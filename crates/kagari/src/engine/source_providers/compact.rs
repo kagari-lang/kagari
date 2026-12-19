@@ -292,6 +292,7 @@ mod tests {
     use kagari_bytecode::artifact::CompactArtifact;
     use kagari_core_source::packaged_modules;
     use kagari_source::source::SourceFile;
+    use kagari_source::source_database::SourceSnapshot;
     use kagari_stdlib::{io, portable::compact_installation, selection::Selection};
     use kagari_types::{language::binding::future_declaration, ty::TyKind};
     use std::sync::{Arc, Mutex};
@@ -357,15 +358,41 @@ mod tests {
                     task_owner.clone(),
                 )
                 .unwrap();
+                // A renamed or edited provider document cannot pass staging:
+                // the bundled map requires the full owner selection, and the
+                // anchor comparison runs against the packaged documents.
+                let edited = SourceFile::new_in_module(
+                    task_source.name(),
+                    format!("{}\n// staged substitution probe", task_source.text()),
+                    task_owner.clone(),
+                )
+                .unwrap();
+                let impostor = Arc::new(impostor);
+                for (replacement, reason) in [
+                    (Arc::new(edited), "source anchor mismatch"),
+                    (Arc::clone(&impostor), "missing source anchor"),
+                ] {
+                    let mut assembly = SourceSnapshot::default().assembly();
+                    for file in packaged_modules() {
+                        if file.module_identity() != &task_owner {
+                            assembly.add_files([Arc::clone(file)]);
+                        }
+                    }
+                    assembly.add_files([replacement]);
+                    let staged = assembly.finish(&cancel).unwrap();
+                    let error = project(&core, core_map, super::core_owners(), &staged, &cancel)
+                        .unwrap_err();
+                    let EmbeddingError::Source { message } = error else {
+                        panic!("unexpected staging failure: {error:?}");
+                    };
+                    assert_eq!(
+                        message,
+                        format!("bundled source providers: {reason} for {task_owner}")
+                    );
+                }
                 let snapshot = engine.source_snapshot();
                 let root = snapshot.module(checked.module_identity()).unwrap().id();
-                let substituted = snapshot
-                    .include_files([Arc::new(impostor)], &cancel)
-                    .unwrap();
-                assert!(matches!(
-                    project(&core,core_map,super::core_owners(), &substituted, &cancel),
-                    Err(EmbeddingError::Source { message }) if message.contains("source anchor mismatch")
-                ));
+                let substituted = snapshot.include_files([impostor], &cancel).unwrap();
                 assert!(matches!(
                     engine.compile_snapshot(substituted, root, &cancel),
                     Err(EmbeddingError::ProviderBinding(error))

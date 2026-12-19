@@ -2,10 +2,10 @@ pub type Number = i32;
 
 pub native fn number(input: Number) -> Number;
 
-pub trait Marker {}
-
 pub trait Read {
-    native fn read(self) -> Number;
+    fn read(self) -> Number {
+        0
+    }
 }
 
 pub trait Other {
@@ -24,7 +24,7 @@ pub struct Fallback {}
 
 impl Read for Fallback {}
 
-impl<T> Read for Packet<T> where T: Marker {
+impl Read for Packet<i32> {
     native fn read(self) -> Number;
 }
 

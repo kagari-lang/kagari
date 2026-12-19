@@ -1,20 +1,26 @@
 # Shared program publication
 
+This walkthrough describes the implemented complete successor. The
+[incremental design](../../simplified-hot-reload-design.md#ownership-and-execution)
+keeps the actor protocol and changes how code and directories are owned.
+
 `Engine::link` validates a verified code image against the selected sealed providers.
 `Program::into_shared` exposes a shared installation for independent actors.
 `SharedProgram::prepare_update` stages a candidate against one base publication.
-The source SDK lowers a checked candidate against the installation's cumulative
-concrete requests. Exec checks candidate-local body references and visits every
-body's outgoing requirements once per admission. Named targets and checked
-selections remain required even if no current call site mentions them. The
-linker checks every candidate method table, including new receivers. Each
-interface call retains its own typed operation and construction proofs.
+The [source scheduler](../../../crates/kagari-compiler/src/source/program/scheduler.rs)
+uses the base's concrete requests when lowering a checked candidate. A stripped
+candidate supplies its own complete graph. Bytecode checks closed views,
+slots and targets. Neither path asks Runtime to repeat trait selection.
 
-Runtime projects requirements, classifications, targets and selections into
-the comparison scope. It keeps the deduplicated obligations and implementation
-headers alongside the staged image. No historical body inventory is replayed.
-`publish` checks the exact base under the publication lock and commits the
-already checked image and its requirements together.
+[Runtime](../../../crates/kagari-runtime/src/code.rs) checks published contracts,
+stable slots, cells, providers and [coverage](../../../crates/kagari-runtime/src/code/demand.rs).
+The installation keeps concrete keys including private applications that
+may have lost their last source caller. A successor covers its immediate
+base, which already covers earlier publications. The current `CodeLease`
+owns the image's body array and compiled code. A single old closure can
+therefore retain unrelated bodies. `publish` checks the exact base under
+the publication lock and commits the checked image and its requirements
+together.
 
 ## Actor entry and the published epoch
 

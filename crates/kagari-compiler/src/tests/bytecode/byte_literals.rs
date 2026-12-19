@@ -1,9 +1,11 @@
 //! Mutable byte literal arrays preserve the decoded bytes and allocation site.
 
-use crate::tests::common::{mir_ok, source_free_compact};
+use crate::tests::{
+    common::{mir_ok, source_free_compact},
+    standard,
+};
 use kagari_bytecode::word::Opcode;
 use kagari_exec::ids::FunctionRef;
-use kagari_runtime::compact::CompactProviders;
 
 #[test]
 fn byte_literals_keep_fresh_allocations_and_exact_bytes_after_decode() {
@@ -44,11 +46,9 @@ fn byte_literals_keep_fresh_allocations_and_exact_bytes_after_decode() {
             .count(),
         5
     );
-    let linked = CompactProviders::core(&cancel)
-        .unwrap()
-        .into_engine()
-        .link(verified, &cancel)
-        .unwrap();
+    // The standard capture compiles the whole Core, Alloc and Std closure,
+    // so the product links against the standard installation.
+    let linked = standard::engine(&cancel).link(verified, &cancel).unwrap();
     let result = linked
         .runtime(Default::default())
         .run_entry(&cancel)

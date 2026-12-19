@@ -17,7 +17,15 @@ resembling Rust does not require its ownership/lifetime model.
 3. Hot reload that preserves live state and selected computation bodies, isolates
    failed publication and makes new ordinary calls use current implementations.
 4. Recoverable analysis, diagnostics, navigation and interpreter-first debugging.
-5. Maintainable boundaries and measured performance across actual workloads.
+5. [Large project scalability](architecture.md#large-project-scalability),
+   maintainable boundaries and measured performance across actual workloads.
+
+An application should be able to grow through ordinary modules, generic
+use and additional business rules without splitting deployments to evade
+arbitrary compiler or loader totals. A small live fix should cost work
+proportional to the affected code and its dependencies. The
+[scale plan](native-execution-architecture-design.md#large-project-acceptance)
+defines how to demonstrate these goals.
 
 Generics and nominal traits are ordinary modeling tools, not optional advanced
 features. Structs, enums, matching, closures, associated outputs and interface
@@ -50,12 +58,17 @@ borrow scope while retaining once-only evaluation and completed effects.
 
 ## Reload and executable boundaries
 
-[Prepared call tables](architecture/runtime/reload.md#exact-old-bodies-current-ordinary-calls)
-preserve these selection semantics with independent immutable Program preparation
-and Runtime-local publication. New code uses normal final links; retained
-computations keep exact bodies and shared whole-version ownership. The
-[roadmap](implementation-roadmap.md#runtime-execution-model-review) owns remaining
-slot/Native-adapter, finer reclamation and native expansion work.
+Hot reload repairs logic in a long-lived installation. Replace implementations,
+append compatible definitions and preserve installed contracts and live state.
+Reuse unchanged code. Aim to make preparation, delivery and retirement costs
+follow actual changes and affected dependencies. The host owns deployment of
+structural changes and any application data migration.
+
+[Current publication](architecture/runtime/reload.md) still prepares whole
+successors and leases whole code images. The [incremental reload plan](simplified-hot-reload-design.md)
+separates installed facts, shared dispatch and the lifetime of selected code.
+The [roadmap](implementation-roadmap.md#runtime-execution-model-review) owns
+remaining slot, Native adapter and native expansion work.
 
 Compile and validate candidates before atomic publication at the host/Actor
 top-level scheduling boundary, with no active synchronous execution, callback or

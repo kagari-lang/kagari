@@ -3,7 +3,7 @@ use kagari_bytecode::{
     verify::VerifyError,
     word::{AggregateMember, DecodedInstruction, ResultSlot, decode_at, encode},
 };
-use kagari_exec::abi::representation::SlotType;
+use kagari_exec::{abi::representation::SlotType, updates::limits::UpdateError};
 use std::assert_matches;
 
 use crate::{
@@ -912,9 +912,13 @@ fn reload_accepts_layout_renumbering_but_rejects_same_size_member_reordering() {
         "val last: i32,\n    val child: Leaf<i32>,\n    val first: i32",
     );
     assert_ne!(changed, source);
+    // Same-size member reordering changes the published layout itself.
+    let error = shared
+        .prepare(&cancel, |_| Ok(compile_draft(URI, &changed, &cancel)))
+        .unwrap_err();
     assert!(
-        matches!(shared.prepare(&cancel, |_| Ok(compile_draft(URI, &changed, &cancel))),
-        Err(LinkError::IncompatibleDeclaration(declaration)) if declaration.name() == Some("Pair"))
+        matches!(&error, LinkError::IncompatibleAggregateLayout(declaration) if declaration.name() == Some("Pair")),
+        "{error:?}"
     );
     assert_eq!(shared.snapshot().image_id(), next.image.image_id());
 }
@@ -931,8 +935,13 @@ fn keeping_a_generic_declaration_does_not_replace_its_lost_closed_layout() {
     let error = before
         .prepare_successor(&cancel, |_| Ok(compile_draft(URI, AGGREGATES, &cancel)))
         .unwrap_err();
+    // The successor drops the closed Leaf<u64> application, so the
+    // installation's accumulated layout demand loses coverage.
     assert!(
-        matches!(&error, LinkError::IncompatibleAggregateLayout(id) if id.name() == Some("Leaf")),
+        matches!(
+            &error,
+            LinkError::RetainedDemand(UpdateError::MissingCoverage)
+        ),
         "{error:?}"
     );
 }

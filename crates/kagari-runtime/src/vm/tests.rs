@@ -385,6 +385,9 @@ fn a_verified_host_field_without_a_supported_carrier_fails_linking() {
     program
         .modules
         .extend(empty_product("kernel-host-provider").modules);
+    // A standalone package delivery ships one business package; keep the
+    // provider as a root-child module so the single-file wire roundtrip applies.
+    program.modules[1].identity = program.modules[0].identity.child("provider").unwrap();
     program.modules[0].dependencies.push(ModuleRef::new(1));
     let array = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
     let read = add_body(&mut program, "read", array.clone());

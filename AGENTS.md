@@ -64,6 +64,48 @@ reviewable, with explicit ownership and the plan's migration/build boundaries.
 - Avoid speculative abstractions, empty future-use crates and unrelated rewrites.
   Keep material decisions in the existing plan and migrations finite.
 
+### Architecture Simplification
+
+- Start with the smallest model that preserves the observable contract. Prefer
+  deleting unnecessary work, reusing an existing index or sharing an immutable
+  definition before adding a layer, cache, policy or configuration surface.
+  Remove unused producers, copies, validators and counters with their last consumer.
+- Give each fact one authoritative representation. Derive dependent facts from
+  the final input. Reuse checked results only for the same inputs, assumptions
+  and lifetime. Revalidate affected facts after edits and check independent
+  inputs at their trust boundary. Keep execution, publication and tooling separate.
+- Before adding a limit, identify the resource, the operation that can exhaust
+  it and the gap in existing protection. Fix repeated scans, unnecessary expansion
+  and excessive retention first. Bound unavoidable work at its owner. Avoid
+  feature-specific quotas, duplicated accounting and speculative policy hierarchies.
+- Keep checked arithmetic, representation bounds, safe allocation, cancellation,
+  Host authority and GC invariants. Optional work may fall back safely before
+  entry. Required checks must fail explicitly. Remove a guard only when the work
+  disappears or another check demonstrably covers the same resource and scope.
+- In the existing plan distinguish direct deletions, changes requiring consumer
+  migration and checks that must remain. Use a focused before/after case to
+  confirm preserved behavior and actual work removed.
+
+### Large Project Scalability
+
+- Treat large projects as an ordinary workload. Do not make arbitrary
+  whole-program counts of modules, functions, specializations, instructions,
+  records or bytes a condition of validity. Never turn a benchmark size into
+  a new ceiling. Prefer local representation bounds and checked allocation.
+- Separate many independent valid items from runaway expansion of one input.
+  Preserve protections against recursive specialization, unbounded decoding,
+  pathological analysis, stack exhaustion and overflow. Honor explicit Host
+  limits. Replace an obsolete guard at its owner before removing it.
+- Keep work proportional to the input and affected dependencies. Share
+  immutable facts, use existing indexes and release scratch after its last use.
+  A small edit should not rescan unrelated bodies or accumulate revisions.
+- For a capacity change, trace the narrowest index, conversion and allocation
+  from producer through loader, linker, Runtime and backends. Check the same
+  program through source and independent bytecode, including split packages.
+  Exercise realistic growth and true boundaries. Report the first blocker,
+  peak memory and stage costs before claiming support. Follow the
+  [active scale plan](docs/native-execution-architecture-design.md#large-project-acceptance).
+
 ### Explaining Problems and Design Changes
 
 - Explain context and causality for readers unfamiliar with the source. Use a small

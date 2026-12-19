@@ -334,9 +334,24 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
     program.functions.push(body);
     add_cell_closure(&mut program, &resume, &output);
 
-    let bytes = wire::encode(&program, &cancel).unwrap();
-    let verified =
-        VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap();
+    // The hand-built Future module matches the installed core image, so a
+    // standalone delivery borrows its record and emits the platform file
+    // separately. Roundtrip the root with that dependency.
+    let catalog = wire::archive::installed();
+    let files = wire::archive::encode(
+        &program,
+        wire::archive::Delivery::Package,
+        catalog,
+        0,
+        &cancel,
+    )
+    .unwrap();
+    let payloads: Vec<&[u8]> = files[1..]
+        .iter()
+        .map(|file| file.bytes.as_slice())
+        .collect();
+    let decoded = wire::archive::decode(&files[0].bytes, &payloads, catalog, 0, &cancel).unwrap();
+    let verified = VerifiedCompactProgram::new(decoded.program, &cancel).unwrap();
     let resume_id = FunctionRef::new(1);
     assert_eq!(
         verified.function(resume_id).unwrap().refs[1],
@@ -381,10 +396,32 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
     let extra = anchored.functions.last_mut().unwrap();
     emit(extra, Opcode::ReturnUnit, Operands::None);
     extra.debug.origins.clear();
-    let bytes = wire::encode(&anchored, &cancel).unwrap();
-    VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap();
-    let delivery = encode_unverified(&anchored, &cancel).unwrap();
-    let loaded = CompactArtifact::from_bytes(&delivery, &cancel).unwrap();
+    let files = wire::archive::encode(
+        &anchored,
+        wire::archive::Delivery::Package,
+        catalog,
+        0,
+        &cancel,
+    )
+    .unwrap();
+    let payloads: Vec<&[u8]> = files[1..]
+        .iter()
+        .map(|file| file.bytes.as_slice())
+        .collect();
+    let decoded = wire::archive::decode(&files[0].bytes, &payloads, catalog, 0, &cancel).unwrap();
+    VerifiedCompactProgram::new(decoded.program, &cancel).unwrap();
+    let artifact = CompactArtifact::from_verified(
+        VerifiedCompactProgram::new(anchored.clone(), &cancel).unwrap(),
+        &cancel,
+    )
+    .unwrap();
+    let parts = artifact.to_packages(&cancel).unwrap();
+    let deps: Vec<&[u8]> = parts[1..]
+        .iter()
+        .map(|part| part.bytes.as_slice())
+        .collect();
+    let loaded =
+        CompactArtifact::from_bytes_with_dependencies(&parts[0].bytes, &deps, &cancel).unwrap();
     let result = loaded.program().program();
     assert_eq!(result.source_manifest, anchored.source_manifest);
     assert!(result.reload.is_some());

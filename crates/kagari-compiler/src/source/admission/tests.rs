@@ -519,7 +519,7 @@ fn buffer_contract_survives_source_admission_and_portable_verification() {
             }
         }
     }
-    assert_eq!(foundation, 9);
+    assert_eq!(foundation, 10);
     guard_methods.sort_unstable();
     assert_eq!(guard_methods, ["exclusive", "leave", "probe"]);
     let mut named = abi.named_declarations.clone();

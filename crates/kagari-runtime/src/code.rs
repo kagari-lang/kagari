@@ -137,9 +137,6 @@ pub enum LinkError {
     #[error("reload changed the installed library implementation of {0:?}")]
     FixedImplementation(DefinitionId),
 
-    #[error("reload removed or changed public declarations of module {0}")]
-    IncompatiblePublicContract(ModuleIdentity),
-
     #[error("reload did not preserve a public namespace, path contract, or entry")]
     IncompatibleExports,
 
@@ -190,9 +187,6 @@ pub enum LinkError {
 
     #[error("reload removed or changed the interface application at stable slot {slot}")]
     IncompatibleInterface { slot: u32 },
-
-    #[error("inconsistent erased interface signature at method slot {slot}")]
-    InterfaceSignature { slot: u32 },
 
     #[error("compact lineage interface slot limit exceeded")]
     InterfaceSlotLimit,

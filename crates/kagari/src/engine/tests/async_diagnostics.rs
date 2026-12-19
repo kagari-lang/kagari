@@ -4,8 +4,8 @@ use crate::engine::{
     source::{ArtifactOptions, SourceSession, export},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::artifact::CompactArtifact;
-use kagari_exec::exec_types::GeneratedEntry;
+use kagari_bytecode::{artifact::CompactArtifact, program::contract::BodyRole, word::Operands};
+use kagari_exec::{exec_types::ConcreteFunctionIdentity, ids::FunctionRef};
 use kagari_runtime::{
     compact::{
         AsyncBoundary, DriveStatus, FutureRoot, Location, Program, TaskCancellation, TaskEvent,
@@ -26,7 +26,11 @@ fn source_expression(location: &Location) -> &'static str {
     &SOURCE[span.start as usize..span.end as usize]
 }
 
-fn linked(retain_source: bool, cancel: &CancellationToken) -> Program {
+fn linked<const N: usize>(
+    retain_source: bool,
+    cancel: &CancellationToken,
+    factories: [&str; N],
+) -> (Program, [ConcreteFunctionIdentity; N]) {
     let session = SourceSession::core(None, cancel).unwrap();
     let checked = session
         .compile_source(SourceFile::new("async-diagnostic.kgr", SOURCE))
@@ -40,7 +44,37 @@ fn linked(retain_source: bool, cancel: &CancellationToken) -> Program {
         .unwrap()
         .into_parts();
     assert_eq!(source.is_some(), retain_source);
-    core_engine(cancel).unwrap().link(product, cancel).unwrap()
+    // Resolve each expected resume body from its factory in the delivered graph.
+    // The observers have identical await expressions but distinct targets.
+    let graph = product.program();
+    let root = &graph.modules[graph.root.index()].identity;
+    let resumes = factories.map(|name| {
+        let factory = graph
+            .functions
+            .iter()
+            .position(|body| {
+                body.role == BodyRole::Ordinary
+                    && body.identity.declaration.module() == root
+                    && body.identity.declaration.name() == Some(name)
+            })
+            .unwrap();
+        let target = product
+            .instructions(FunctionRef::new(factory))
+            .unwrap()
+            .iter()
+            .find_map(|op| match op.operands {
+                Operands::MakeFuture { target, .. } => Some(target),
+                _ => None,
+            })
+            .unwrap();
+        let resume = &graph.functions[target as usize];
+        assert_eq!(resume.role, BodyRole::Resume);
+        resume.identity.clone()
+    });
+    (
+        core_engine(cancel).unwrap().link(product, cancel).unwrap(),
+        resumes,
+    )
 }
 
 #[rstest]
@@ -48,7 +82,9 @@ fn linked(retain_source: bool, cancel: &CancellationToken) -> Program {
 #[case::attached(true)]
 fn compact_task_dependents_keep_the_cached_producer_failure(#[case] retain_source: bool) {
     let cancel = CancellationToken::default();
-    let program = linked(retain_source, &cancel);
+    let (program, [crash, observe_body, other_body]) =
+        linked(retain_source, &cancel, ["crash", "observe", "other"]);
+    assert_ne!(observe_body, other_body);
     let mut actor = program.runtime(Default::default());
     let submit = program
         .bind::<(TaskScopeRoot, FutureRoot<i32>), bool>("submit")
@@ -75,16 +111,17 @@ fn compact_task_dependents_keep_the_cached_producer_failure(#[case] retain_sourc
 
     let mut producer_site = None;
     let mut source_task = None;
-    for (waiter, observer) in [(left, "observe"), (right, "other"), (late, "observe")] {
+    for (waiter, observer) in [
+        (left, &observe_body),
+        (right, &other_body),
+        (late, &observe_body),
+    ] {
         let outcome = waiter.outcome().unwrap();
         let error = outcome.result().unwrap_err();
         assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
         assert!(error.to_string().contains("Task dependency terminated"));
         let location = error.location().unwrap();
-        assert!(matches!(
-            location.function().generated.as_deref(),
-            Some(GeneratedEntry::AsyncResume { factory }) if factory.declaration.name() == Some("crash")
-        ));
+        assert_eq!(location.function(), &crash);
         assert_eq!(source_expression(location), "10 / (value - 4)");
         let site = (
             location.image_id(),
@@ -109,10 +146,7 @@ fn compact_task_dependents_keep_the_cached_producer_failure(#[case] retain_sourc
         assert_eq!(producer, task);
         assert_eq!(source_expression(spawn), "scope.spawn(crash(input))");
         assert_eq!(source_expression(wait), "task.await");
-        assert!(matches!(
-            wait.function().generated.as_deref(),
-            Some(GeneratedEntry::AsyncResume { factory }) if factory.declaration.name() == Some(observer)
-        ));
+        assert_eq!(wait.function(), observer);
         assert_eq!(error.omitted_async_boundaries(), 0);
     }
     let Some(TaskEvent::Failed(reported)) = actor.take_task_event() else {
@@ -196,10 +230,7 @@ fn compact_task_dependents_keep_the_cached_producer_failure(#[case] retain_sourc
         assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
         assert_eq!(error.source_cancellation(), Some(cause));
         assert_eq!(error.async_boundaries().len(), 4);
-        assert!(matches!(
-            error.location().unwrap().function().generated.as_deref(),
-            Some(GeneratedEntry::AsyncResume { factory }) if factory.declaration.name() == Some("observe")
-        ));
+        assert_eq!(error.location().unwrap().function(), &observe_body);
         // The cancelled producer never entered its frame to claim this
         // separate cold input. Completing the input cannot restart the Task.
         assert!(complete.complete(4).unwrap());
@@ -210,7 +241,7 @@ fn compact_task_dependents_keep_the_cached_producer_failure(#[case] retain_sourc
 #[test]
 fn compact_task_event_overflow_releases_capacity_and_scope_teardown_publishes_once() {
     let cancel = CancellationToken::default();
-    let program = linked(false, &cancel);
+    let (program, [crash]) = linked(false, &cancel, ["crash"]);
     let mut actor = program.runtime(Default::default());
     let submit = program
         .bind::<(TaskScopeRoot, FutureRoot<i32>), bool>("submit")
@@ -246,10 +277,7 @@ fn compact_task_event_overflow_releases_capacity_and_scope_teardown_publishes_on
         panic!("an unawaited producer failure must be reported");
     };
     let origin = first.origin.as_ref().unwrap();
-    assert!(matches!(
-        origin.callable.generated.as_deref(),
-        Some(GeneratedEntry::AsyncResume { factory }) if factory.declaration.name() == Some("crash")
-    ));
+    assert_eq!(origin.callable.as_ref(), &crash);
     assert_eq!(origin.image_id, first.site.as_ref().unwrap().image_id());
     assert_eq!(first.scope, scope.id());
     for offset in 1..256 {

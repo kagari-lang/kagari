@@ -38,6 +38,72 @@ retain their code while ordinary calls select current implementations.
   complete roots, not on pure loops, calls, copies or returns. Low-level allocation
   and root registration never collect.
 
+## Simpler ownership and resource limits
+
+**Design rule.** Each contract has one owner. A consumer should reference
+the checked definition or derive the facts it needs from the current input.
+Retain a second representation only for a specific consumer with a defined
+lifetime. Keep independently editable inputs verifiable without compiler
+history. Changing an input invalidates the decisions that depend on it.
+
+For example, a struct operand already names its type in the file. Today
+[decoding](../crates/kagari-bytecode/src/wire/decode.rs) clones its layout
+and [catalog validation](../crates/kagari-bytecode/src/catalog/definitions.rs)
+compares that copy with the definition. The target resolves the operand to
+one checked definition and shares it. Unknown types, wrong kinds, duplicate
+operands and unauthorized uses still fail. The copy and the comparison
+disappear together.
+
+| Boundary | Retained responsibility |
+| --- | --- |
+| Source and MIR | Check language rules and the actual IR consumed by each pass. Preserve concrete dependencies lost to optimization. Ordinary bodies need no parallel instruction transcript. |
+| Compact | Verify the final program regardless of producer. Derive control flow, initialized slots, roots and call facts. Reuse those results for optional tools where valid. |
+| Installation and publication | Check actual provider authority, linked capacity and publication compatibility. Share unchanged definitions. Retain selected code and static recipes for their actual lifetimes. |
+| Resource owners | Check representation and allocation before growth. Bound recursion, expansion and algorithms whose cost can exceed the input size. Keep actor stack, heap, Native stack, Host conversion and cancellation at their existing owners. |
+
+Do not impose one policy hierarchy across these domains. For example,
+file bytes cannot bound the memory of expanded references. Once references
+share layouts, remove the charge for eliminated clones and keep bounds on
+the remaining expansion. A declined optional optimization leaves a valid
+execution path where permitted. Failure of a required check blocks the
+operation. Performance targets guide measurement and never determine
+executable validity.
+
+The [implementation plan](native-execution-architecture-design.md#na05-resource-limits-and-large-programs)
+and [reload cutover](simplified-hot-reload-design.md#reuse-and-removal-decisions)
+own the migration. Current specifications and limits apply until their
+respective changes land.
+
+## Large project scalability
+
+**P2b-S target, implementation pending.** An ordinary program can grow by
+adding independent definitions. Its size alone should never exhaust a
+fixed allowance shared by all unrelated functions. Apply hard bounds to
+the field or operation that requires them. Check actual representation,
+available storage and explicit Host limits before committing growth.
+Keep the same rules for direct compilation, independent bytecode, linked
+packages, applications and live additions.
+
+For example, 50,000 functions averaging 40 Compact words occupy 2,000,000
+words. The [current F7 rule](spec/bytecode/encoding.md#limits-and-invalidation)
+rejects this graph even if each function fits and its call targets are
+representable. The target accepts it when all execution, resource and
+binding checks pass. Verify each body and release its scratch. Retain
+only the facts required by later consumers. Changing the package split
+must preserve the outcome for the same resolved graph and Host policy.
+
+| Owner | Scalability rule |
+| --- | --- |
+| Source and compiler | Index definitions and deduplicate concrete instances. Bound recursive growth along an instantiation chain. Many independent applications remain valid. |
+| MIR and verifier | Separate live scratch, retained results and work caused by expansion. Use bounded worklists and checked storage. Avoid reserving every function's worst case at once. |
+| Codec and linker | Validate lengths against framing, remaining input and representable destinations. Bound decompression and reference expansion before materialization. Share definitions across packages. |
+| Runtime and backends | Check actual slot and operand ranges before narrowing. Keep actor and Native protections. Isolate optional compilation failure to its affected work. Reuse stable slots for replacements. |
+
+The [P2b-S scale plan](native-execution-architecture-design.md#large-project-acceptance)
+owns removal of artificial totals and cross-layer validation. Existing
+limits remain in effect until the specified cutover. Scale measurements
+are acceptance evidence, never runtime quotas.
+
 ## Compact verification boundary
 
 **Architectural rule, effective immediately.** Accept a well-formed program
@@ -712,13 +778,21 @@ may require another candidate; it resumes the same lowering state rather than
 regenerating bodies. Uncovered non-progressing demands fail. State is discarded
 on completion, cancellation or error, and incomplete candidates cannot publish.
 
-Compilation limits retain two distinct accounting rules: persistent module-local
+**Current compiler.** Compilation uses persistent module-local
 admission/instruction charges and emitted-product debits against deterministic
 module-prefix allowances. Earlier module growth rechecks later allowances. Closed
 generated bridge tables retain their post-module output debit and do not introduce
 new module-local layout roots; explicit layout demands still do. Type traversal
-and update/proof budgets retain their separate scopes. No output is charged again
-for a duplicate request or candidate copy.
+and proof work retain their separate scopes. The current complete successor
+also uses a dedicated update budget.
+No output is charged again for a duplicate request or candidate copy.
+
+**P2b-S target.** [Large project scalability](#large-project-scalability)
+removes the fixed program totals and prefix debits. Keep deterministic
+ordering and the distinction between generated bridges and explicit
+layout demands. Eliminate evidence ceilings that would reimpose those
+totals. The [incremental cutover](#incremental-hot-reload-target) retires
+the remaining whole-successor machinery.
 
 This follows the operation-owned root/use graph and visited-state principles of
 [Rust 1.90's mono collector](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_monomorphize/src/collector.rs),
@@ -1620,6 +1694,34 @@ can still call `process<Player>`, the successor must provide that exact
 application. Its absence fails preparation even when new code has no
 such call. The Runtime never specializes missing code.
 
+### Incremental hot reload target
+
+**Queued after P2b-S.** The [reload plan](simplified-hot-reload-design.md)
+replaces complete successor preparation with explicit changes to the same
+installation. Keep complete verification for initial loading. Publish an
+immutable revision that shares unchanged code and directories. Replacing a
+body changes its stable slot's target. Append checked functions, types,
+relationships for new receivers, nonconflicting exports and lazy module or
+function-local statics. Preserve installed definitions and existing paths.
+The host deploys a new installation for structural changes.
+
+The compiler selects affected source owners and concrete instances. Bytecode
+checks changed bodies and affected invariants against the resolved base plus
+additions. Runtime owns the exact base transaction, backend dependency
+invalidation and actor adoption. Selected computations retain their code
+units independently of unrelated implementations. See the
+[reuse and removal decisions](simplified-hot-reload-design.md#reuse-and-removal-decisions)
+before changing ownership or deleting current checks. The current activation
+rules above apply until the corresponding implementation and spec cutover.
+
+Hot reload has no dedicated budget in the target. Apply ordinary
+[resource limits](simplified-hot-reload-design.md#resource-limits) to the
+input, work performed and resulting installed program. A replacement
+reuses its slot. Check any change in code size and all additions against
+the same capacities as a fresh installation. Retained computations keep
+their actual allocations alive until release. No separate evidence quota
+can disable patching of an otherwise eligible installation.
+
 ### Temporary scripts on an actor
 
 **Deferred design.** A host may eventually run an independent ordinary
@@ -1722,6 +1824,41 @@ lock, publishes through Runtime and swaps the prebuilt replay state. The
 retired capture is released after unlocking. Actors never take this lock.
 Dropping the last program handle releases replay inputs independently of live
 actors and their provider leases.
+
+### User-facing resource settings
+
+**Target SDK.** Ordinary users can run with defaults or set just two
+per-actor limits on `RuntimeLimits`. Both fields are `usize` byte counts.
+The [current SDK](spec/embedding-api.md#synchronous-callbacks-and-typed-calls)
+still spells the stack field `bytes` until the
+[planned rename](native-execution-architecture-design.md#runtime-limits-api-migration).
+
+| Target field | Default | Scope |
+| --- | --- | --- |
+| `max_stack_bytes` | 8 MiB | Committed VM execution storage, including frame records, value banks, code leases and cleanup records. Synchronous reentry shares it. |
+| `max_heap_bytes` | `usize::MAX` | Live GC-managed storage, including checked backing growth. The default imposes no additional heap quota. |
+
+Use [`EngineBuilder::with_runtime_limits`](../crates/kagari/src/engine/builder.rs)
+to set defaults. On both `Program` and `SharedProgram`,
+[`actor()`](../crates/kagari/src/program.rs) inherits them and
+`actor_with_limits(limits)` overrides them for that actor alone. For
+example, a host can set a 256 MiB heap on one actor and inherit the
+default stack via `..RuntimeLimits::default()`. A larger application or
+a hot fix needs no extra program, compiler or reload settings.
+
+These fields do not bound process RSS, arbitrary Rust allocations or the
+embedding thread's machine stack. Keep [Native stack checks](spec/security.md#execution-control)
+independent. Expose no logical frame count, instruction allowance, program
+size preset, verifier counter, JIT work limit or patch quota in this API.
+
+**Specialized controls stay separate.** Hosts that exchange owned values
+can opt into `ConversionLimits` for depth, nodes and string bytes. Hosts
+using the JSON adapter can set `JsonLimits` for input and output bytes.
+Keep parser, constant evaluation and diagnostic settings on source tooling.
+The optional [cancellation feature](spec/execution.md#opt-in-execution-cancellation)
+supports host-driven interruption and watchdogs. JIT selection, arithmetic
+overflow behavior, libraries, output, async scheduling and module registration
+remain independent choices. None adds a required resource setting.
 
 ## Debugger and Tooling
 

@@ -1,321 +1,489 @@
-# Hot reload by body replacement and compatible additions
+# Incremental hot reload for a live installation
 
-The [activation contract](spec/module-activation.md) defines the observable
-rules. [Shared program publication](architecture/runtime/reload.md) describes
-the installation and actor protocol. This note explains why the compiler,
-linker and execution owners need different information.
+**Design and implementation plan, queued after P2b-S.** No patch reader,
+public API or wire change has shipped under this plan. The
+[activation contract](spec/module-activation.md) and
+[Runtime walkthrough](architecture/runtime/reload.md) describe today's
+complete successor. The [roadmap](implementation-roadmap.md#host-api-and-update-execution)
+tracks sequencing. This document owns the target and H0–H7 acceptance.
 
 ## Decision
 
-Publish a **complete, independently verified successor** to one installation.
-Keep the installation's named call slots stable. Store their targets in an
-immutable image adopted by each actor. Existing computations keep their exact
-code. Carry forward the concrete targets they can still call.
+**Replace script implementations, append definitions and preserve every
+installed contract.** A patch names only its changes and the dependencies
+needed to check them. Everything else remains installed. A host deploys a
+new installation for structural changes and coordinates any state migration.
+Patching changes the shared installation for all its actors. A
+[temporary script](transient-script-design.md) has a separate lifetime and
+cannot publish a patch implicitly.
 
-Apply [one reload boundary](spec/module-activation.md#reload-scope) to the
-whole graph. The installation fixes infrastructure. First-party and
-third-party script edits use the same compatibility rules below.
+Consider a correction to `damage` in a program with 50,000 functions.
+Today the [SDK](../crates/kagari/src/program/reload.rs) stages a complete
+product. [Bytecode](../crates/kagari-bytecode/src/verify.rs) admits the
+whole graph and [Runtime](../crates/kagari-runtime/src/code.rs) rebuilds the
+image and compares it with its base. An old closure can keep that image's
+entire code allocation alive. The number is illustrative.
 
-Use the same prepare/publish transaction for checked source and stripped KBC.
-A source edit can touch a single function. The compiler and linker still have
-to close its dependencies and present one coherent program to the runtime.
-No patch language, partial bytecode loader or second dispatch engine is needed.
-
-Keep the existing host workflow. A host edits a source snapshot and uses
-`SourceSession::prepare_update`, or passes a decoded `CompactProgram` to
-`SharedProgram::prepare_update` for verification and linking. Both paths
-produce an unpublished update for
-`SharedProgram::publish`. A caller bound to an existing function keeps its
-handle. A host can bind a newly exported function after commit. A rollback
-uses the same checks and must preserve declarations already added.
+Under this design a compatible edit replaces the implementation in the
+existing `damage` slot. A caller using that slot keeps its code. A caller
+that folded the old result needs a new optimization decision. Neither
+case requires resubmitting the other 49,999 functions. A patch affecting
+many generic instances or optimized callers can still be expensive.
+Measure the affected set and actual work separately.
 
 ### What a source edit means
 
-| Edit | Publication rule |
+| Operation | Target rule |
 | --- | --- |
-| Change a script function or method body | Accept, including private functions, generic functions, existing trait implementations and async bodies. Locals, branches, capture shapes and suspension points may change. |
-| Add a function | Accept checked free functions and inherent methods on existing or new types. Add stable slots for new concrete applications. A new generic declaration may have no executable instance yet. |
-| Remove or rename a named function, move its semantic owner, change its contract | Reject, even for an unused private declaration. Preserve receiver, parameter passing, result, generic binders and bounds, visibility, sync/async mode and Host policy. |
-| Add a module, struct, enum or trait | Accept after normal checks, preserving existing public paths and contracts. |
-| Implement a trait for a newly introduced nominal type | Accept in the same publication, including a generic new outer type. Check coherence, method targets, associated outputs and dispatch coverage. |
-| Add a trait implementation for an existing type | Reject, including a new trait on an old type. A different generic argument or alias does not introduce a new outer declaration. |
-| Add a module or function-local static | Accept a new actor-local cell with a closed type and lazy initializer. No initialization during staging or publication. |
-| Change existing fields, enum variants, trait members, implementation relationships, constants, static recipes or provider contracts | Reject. Preserve existing stored values and object identity. No automatic state migration. |
-| Reorder declarations or change comments | Accept if checked identities, bindings and contracts remain equivalent. |
+| Replace a function or method body | Allow private and public script functions, existing trait methods, generic and async bodies. Preserve owner, callable identity, access, receiver, parameters, result, effects required by the caller, calling convention and Host obligations. |
+| Replace generated code | Locals, branches, closure captures and suspension points can change with their enclosing implementation. An existing computation retains its original code and environment. |
+| Append functions and types | Allow private or public functions, helpers, structs and enums in existing script modules. Add fresh identities, checked layouts and nonconflicting exports together. An existing type alias or path cannot be redirected. |
+| Append a relationship | A fresh outer nominal type can implement existing traits. Check coherence, closed parent rows and slot targets. Preserve all prior selections. Allow new concrete applications of existing valid generics. |
+| Append state | Add module statics, including public ones, and function-local statics. Allocate new slots, initialize lazily and retain their defining recipes. |
+| Change the installed contract | Reject removal, renaming, identity reuse, changed published signatures, fields, variants, trait surfaces, existing implementation relationships, static contracts, public constants, paths or entry. Reject changes to fixed infrastructure, provider authorizations or overflow policy. |
+| Deploy structural changes | A fresh installation owns changed schemas, dependency topology, new modules or trait declarations, new Host services and migration. A corrective patch can restore a former body while preserving intervening additions. |
 
-Keep [namespace continuity](spec/module-activation.md#public-namespace-continuity),
-including its distinct rules for retained bindings and fresh lookups. New
-declarations become subject to the same preservation rules at commit. A
-failed candidate cannot reserve their names or publish their metadata.
+This deliberately narrows the existing [alias rule](spec/module-activation.md#public-namespace-continuity).
+Today a compatible function alias may retarget. The target permits new
+paths only. Freeze the source binder and bound contracts of installed
+declarations in source editing. Sema still checks edits to unpublished
+source and their consequences. Compact has no source-level predicate
+inventory. Runtime protects concrete contracts only. H0 must revise the
+owning clauses and examples before the corresponding behavior changes.
 
-Keep the existing rule for named block-local functions. Match using checked
-lexical ownership. Reject ambiguous changes when correspondence cannot be
-proved. Anonymous closures and generated resume bodies are owned by the
-creating body and can change freely in its replacement. A source candidate
-is a full result of editing the project. Omission of an existing declaration
-in that result is deletion. Omitting an unchanged file from an editor edit
-does not remove it from the project.
+An omitted patch entry means reuse. A source edit that explicitly removes
+an installed declaration or a local static is an error. Compare changed
+source owners with their checked baseline before emitting the patch.
+Reordering or editing trivia preserves identity. Match named block-local
+functions by lexical owner and checked key. Reject ambiguous matches.
 
 ### Adding a type to a live interface
 
-A ships `DamageRule` and code that accepts a `DamageRule`. B adds
-`FixedDamageRule`, its `impl DamageRule for FixedDamageRule` and a factory.
-B can pass a new object through the existing interface. Existing objects
-keep their concrete types and layouts. Existing collections acquire a new
-object only through normal program actions. C cannot add a field or a
-second trait relationship to `FixedDamageRule`, which is now an old type.
-If an existing type needs a new role, a new wrapper can hold that type and
-implement the role without changing the wrapped object's contracts.
+A game already accepts a list of `DamageRule` values. A patch introduces
+`ArmorRule`, its `DamageRule` implementation and a change to the rule
+factory. Keep `ArmorRule` private when only the factory constructs it.
+Export the type and an accessible constructor if other modules need to
+name and construct it. Existing consumers keep the same interface. The
+patch never inserts objects into an existing list or reruns its initializer.
 
-[Runtime compatibility](../crates/kagari-runtime/src/code/reload.rs#L294-L317)
-checks the outer receiver declaration. A new `Rule<T>` qualifies.
-An existing `Rule<NewType>` with a previously unseen argument still has
-the old outer declaration. A new application of an already admitted generic
-implementation remains legal. Recheck historical dynamic call requirements
-against new admissible concrete receivers before publication.
+Publish the new layout, methods, closed views, tables and optional exports
+atomically. Check all reached parent and associated outputs, including
+diamond consistency. An existing interface call must work for the new
+receiver. Invalidate optimizations that assumed a closed receiver set.
+
+For source, a new `Rule<T>` qualifies as a new outer type. Instantiating
+an old `Rule<NewType>` does not license a new impl on `Rule`. Use a new
+wrapper to give an old value another role. Disallow new blanket rules
+affecting installed types. Sema owns that distinction. For stripped input
+check actual receiver/view keys, existing rows, installation authority
+and targets. A new row for an old receiver needs an independently
+established right to extend that relationship. A producer's assertion
+that a generic impl existed is insufficient. H0 must specify when that
+right is available and reject unrepresentable additions explicitly.
 
 ### Function-local statics
 
-The [language](spec/modules.md#function-local-statics) gives each local
-static a named owner. Resolution enforces block scope. The checked owner
-and static name determine a persistent declaration. Its initializer is
-a separate closed computation. [Artifact admission](../crates/kagari-exec/src/statics.rs)
-checks the declaration and its lexical owner, including relocated method
-bodies. A function can start using a new local static without changing its
-call signature. Replacing the function later preserves the cell.
+Follow [function-local statics](spec/modules.md#function-local-statics).
+The named owner and static name identify one cell per actor, shared by
+all specializations and recursive calls. A closure may use its enclosing
+cell. Anonymous closures and async blocks cannot declare one. The closed
+type and initializer cannot depend on the owner's arguments or captures.
 
-## Why signatures alone are insufficient
+For example, patch `next<T>` to introduce `static var count: i32 = 0` and
+increment by one. A later patch changes the increment to two. The
+[SDK scenario](../crates/kagari/tests/compact_composition.rs) observes
+1 then 3 across two specializations on one actor and 2 on an idle actor.
+Removing the cell fails and the first actor can still reach 5.
 
-The SDK [before](../crates/kagari/tests/fixtures/compact-source-reload-before.kgr)
-and [after](../crates/kagari/tests/fixtures/compact-source-reload-after.kgr)
-fixtures combine an old async caller with a new concrete receiver.
-The following sketch omits the constructor that keeps the original table
-available in both standalone products.
-
-```text
-A    retained<T>(value: T) -> Read { initial() }    work() { 10 + retained(7i32).read() }
-B    retained<T>(value: T) -> Read { Updated {} }   work() { 100 }
-```
-
-A's `Initial.read` returns 1. B adds `Updated` implementing the same trait
-with a method returning 32. Submit the async work under A and drive it
-after adopting B. The old task must produce **42**, the new task **100**.
-B's standalone build has no reason to emit `retained<i32>`. It is valid
-by itself and insufficient as an update. Using the old callee produces 11.
-Redirecting the already selected work body produces 100. Both violate
-[the SDK test](../crates/kagari/tests/compact_composition.rs#L289-L350).
-
-This also explains why an update needs a base. Source preparation seeds
-specialization from the installation. An offline producer needs the equivalent
-portable requirements to build a sufficient KBC. A standalone artifact that
-already covers them is admissible. A missing target rejects the whole update.
-Runtime never compiles source, guesses a type or falls back to a stale callee.
+Preserve type, recursive schema, mutability, scope, permitted named
+bodies, direct initializer and its resolved bindings. Check grants for
+generated children in their own code unit. No sibling gains access by
+naming a slot. Keep direct source comparison for touched owners. A binary
+patch can refer to an old cell but cannot supply another initializer for
+it. Its original recipe and lexical children belong to the installation.
+Ordinary helpers called by the recipe remain replaceable.
 
 ## Ownership and execution
 
+The names in this sketch describe responsibilities. They do not prescribe
+new Rust types or a second execution engine.
+
 ```text
-Installation
-  current publication -> immutable image + checked declarations and requirements
-  stable named keys   -> installation slots, preserved across successors
+Host selects one installation
+  fixed policy, providers, Core / Alloc / Std authority
+  committed root for revision R
+    append-only directories of contracts, slots, layouts, exports and cells
+    immutable dispatch snapshot   slot -> current code unit
+    valid backend entries and their dependencies
 Actor
-  adopted image       -> slot -> current body, provider and backend entry
-  own state           -> heap, roots, static cells, tasks, Host capabilities
+  one adopted root per outer entry or drive
+  heap, roots, static values, tasks and scoped Host capabilities
 Selected computation
-  exact lease         -> body index, constants, captures, type environment, origins
-  ordinary inner call -> stable slot in the actor's adopted image
+  exact code unit + environment, captures, provider and execution position
+  ordinary call -> slot in the actor's adopted snapshot
 ```
 
-Keep the existing [slot planner](../crates/kagari-runtime/src/code.rs#L806-L905)
-and [call split](../crates/kagari-runtime/src/vm/call.rs#L45-L98). Normalize
-semantic owners and type arguments once during staging. An installation slot
-is local to that installation. A wire index, declaration spelling, equal
-signature or implementation occurrence cannot establish identity. Retain
-the introduction identity on handles so a losing candidate cannot authorize
-a winner's new slot. Published slots are never recycled within an installation.
-
-| Operation | Selection |
+| Owner | Responsibility and lifetime |
 | --- | --- |
-| Direct or recursive call, named function value, retained typed binding, ordinary method or Native callback into script | Current implementation of the checked application in the actor's adopted image. Private visibility makes no exception. |
-| Created closure, cold Future, parked resume, active frame, admitted queued work | Original body, type environment and selected provider. A closure created later by an old resumed frame still comes from that frame. |
-| Generated exact helper | Same verified body family as its caller. Preserve the narrow helper admission rule. |
-| Static access | Existing actor-local cell. Cold runs its original recipe once. Ordinary helper calls from it use current code. Ready and Failed survive. |
+| Installation | Preserve stable declaration and application keys, slot introduction identity, type and storage contracts, static recipes, module and package access, authorized imports and fixed providers. Additions become visible with the root that introduces them. |
+| Dispatch snapshot | Select one coherent set of targets and backend eligibility. Share immutable unchanged data between revisions. Old snapshots live while actors or explicit snapshot owners use them. |
+| Code unit | Own one named implementation and its exact lexical family, including captures, resume bodies, helpers, constants, mappings, GC and fault information. A shared exact child needs an explicit shared owner. A recipe has its own unit so replacing a method cannot replace the initializer. |
+| Actor | Own all live state. Never write actor heaps or invoke callbacks during staging. Keep the existing generation, root, cancellation, depth, borrow and reentry checks. |
+| Compiler and SDK | Own checked source revisions, dependency queries and the declaration-to-application index for specialization. Runtime takes concrete checked inputs and resolves installation facts independently. |
 
-Compiled call sites follow the same rule. Keep frame admission, roots, fault
-PCs, cancellation, reentry and provider validation. An optimization that
-embeds a replaceable body must preserve selection for **old** callers too.
-Updating a global JIT pointer halfway through an activation would violate
-the actor snapshot. The JIT must respect the same activation boundary.
+Keep [stable named slots](../crates/kagari-runtime/src/code/slots.rs) and
+the Named/Exact split. A wire ordinal, matching signature or machine address
+cannot identify a published function. Reuse no committed slot. Preserve
+introduction identity so a handle from a losing draft cannot bind the
+winner's addition. Keep ordinary edges as slots, including recursive calls,
+to avoid strong cycles across code units. Exact child offsets stay local
+to their owner.
 
-[Background compilation](architecture/runtime.md#background-compilation-and-activation-snapshots)
-adds a separate visibility cutoff. Each job owns its projected inputs
-and a weak reference to one exact lease's compilation state. A late
-result may serve a still-live older installation. It cannot publish to
-the successor, even with identical function indices. A fresh drive
-acquires one generation, including for reentry. New batches become
-visible only in subsequent drives. [Same-image calls](architecture/runtime/calls.md#same-image-machine-calls)
-also require the active installation. Retained code uses ordinary
-selection for its inner calls. No actor pins an old batch merely by
-having once used it.
-
-A [linked scalar substitution](architecture/runtime.md#program-product-installation-and-publication)
-keeps its ordinary slot and exact argument/result coordinates. In A,
-a closure computing `10 + value()` can use the proof for `value() = 1`.
-After B changes the closure to `100 + value()` and the helper to return
-2, an actor finishing A still gets 11. On adoption an A closure runs
-its own addition, declines its old site proof and selects B through
-the ordinary slot, giving 12. A B closure can use B's newly linked
-proof and gets 102. The same retained-body rule applies after an await.
-For a chain of calls the proof embeds only the final expression and
-maximum logical stack requirements. A retained native caller receives
-zero inline headroom. It maps the miss through its own original word
-PC to a current callee, which can use its own new proof. No
-mutable entry cell, dependency graph, on-stack replacement or separate
-retirement queue. If future expansion can cross an effect, fault or
-suspension, it needs explicit origin, continuation and root information
-before it can replace that call. The [integrated timing and lifetime probe](performance-baseline.md#oc10-reload-and-retirement)
-measures whole-image preparation and owner release. See also
-[earlier controls](performance-baseline.md#ie16ie18-reload-and-reselection).
+Start with copy-on-write pages of slot bindings and a shared indexed
+directory. Copy only changed pages and affected index paths. Avoid cloning
+all directory heads or following one link per prior patch. Page fanout is
+a measurement choice. Compare lookup cost and memory with current dense
+tables. A global mutable pointer per function cannot publish several
+related changes atomically for independently adopting actors.
 
 ### Publication and adoption
 
-1. Capture the installation and exact committed base. Prepare and link the
-   entire candidate privately, with bounded work and cancellation. Resolve
-   declarations, check frozen contracts and coverage, and build the successor
-   tables. No initializers, user callbacks or live state writes.
-2. Under the [publication lock](../crates/kagari-runtime/src/vm/publication.rs),
-   check authority and base again. Replace the committed image and its
-   requirements together, then publish the epoch. Drop retired owners outside
-   the lock. Rejection, cancellation before commit or a stale base changes no
-   live slots, roots, cells or history.
-3. On outer entry or scheduler drive, adopt one complete publication. Synchronous
-   reentry uses the same snapshot. A running actor may finish its turn on A
-   while another actor uses B. An idle actor can advance directly from A to C.
-   An adoption allocation failure leaves the actor retryable on its old view.
+1. The host chooses an installation. Pin its exact committed revision,
+   provider environment and source baseline where available. Decode or
+   compile against this base. Resolve mutual additions in a private
+   directory, then validate every change and affected dependency.
+2. Prepare code, append records, static introductions, affected optimized
+   entries and the next lookup root privately. Poll cancellation and reserve
+   publication resources before commit. Run no script or Host callbacks.
+3. Under the [publication lock](../crates/kagari-runtime/src/vm/publication.rs)
+   recheck installation authority, base and cancellation. Commit directories,
+   dispatch, metadata, introduction history and the coordinated SDK baseline
+   as one observable revision. Publish the epoch last. Reject stale or
+   foreign drafts. Failure leaves no new names, reserved live slots or
+   changed cells. Drop retired owners outside the lock.
+4. Adopt one snapshot on outer entry or scheduler drive. Synchronous Host
+   reentry shares it. An actor can finish A while another uses B. Reserve
+   actor storage before switching. Allocation failure preserves the old
+   view and allows retry. No partial adoption or retry after script effects.
 
-Keep the [static introduction history](../crates/kagari-runtime/src/vm/publication.rs)
-while actors may skip versions. If B introduces an unread cell and an actor
-moves directly from A to C, the cell still needs B's original recipe and
-origins. Its ordinary helper call selects C. The [existing test](../crates/kagari-runtime/src/vm/tests/statics.rs#L71-L173)
-checks both success and failure and release of B. Only actors that missed an
-introduction need to catch up. Release introduction batches when no subscriber
-needs them, independently of live recipe leases. Function-local statics
-use the same path. Hash and equality bodies remain replaceable under the
-[stored-key contract](spec/collection-access.md#stored-key-protocols-across-reload).
+Keep [static introduction history](../crates/kagari-runtime/src/vm/publication.rs)
+for actors that skip revisions. If B adds a cell and an actor goes from A
+to C, the first read still enters B's exact recipe and selects C's ordinary
+helper. Ready and Failed persist. Release introduction batches once every
+subscriber has caught up. Keep the recipe available for future actors.
+See [skipped initialization](../crates/kagari-runtime/src/vm/tests/statics.rs).
 
 ### Retirement
 
-Use absolute image ownership and the existing `CodeLease`. Keep one selected
-publication per installation and one adopted view per actor. The number of
-leased old code images depends on live owners. Do not force a two-generation
-limit, rewrite a parked frame, cancel an old task or purge a closure.
-A [three-version test](../crates/kagari-runtime/src/vm/tests/async_execution.rs#L745-L845)
-already checks that a v1 computation can call v3 and release its original code.
+Replace whole-image `CodeLease` ownership with exact code-unit ownership.
+Created closures, cold Futures, admitted queued invocations, frames and
+parked continuations retain their selected implementation, environments
+and providers. A closure created by a resumed old frame belongs to that
+frame's family. Named function values, typed handles and ordinary interface
+calls select the current slot on the adopted snapshot.
 
-Keep escaped literal backing alive independently of the publishing actor.
-Keep type, layout and Native storage identity valid across adoption. A list
-of historical needs must never own machine code. Separating remaining
-type-only owners from executable payloads belongs to
-[R13](review.md#r13--type-and-layout-provenance-retains-retired-code).
-Long-lived closures or cold recipes can retain old images. Expose and measure
-those owners before considering any explicit resource policy.
+Retire old units when the last actual owner releases them. Keep native
+code allocations alive through the last executing entry. Metadata, escaped
+literal backing, allocation provenance and type layouts must outlive code
+when needed without retaining unrelated executable payloads. Measure
+[R13](review.md#r13--type-and-layout-provenance-retains-retired-code)
+separately. Verify that one parked body cannot pin its old dispatch root
+or an unrelated retired unit. Do not purge a surviving task, scan the heap
+to permit deletion or impose a two-revision limit.
 
 ## What crosses a publication
 
-| Question | Authority | Retention |
-| --- | --- | --- |
-| Can this artifact execute? | Independent MIR and Bytecode verifiers and the linker with the actual providers | Verified executable and checked facts |
-| Is this a compatible successor? | Installation declarations, namespace, static recipes and concrete obligations | One cumulative set and implementation headers |
-| What can still execute old code? | Actors, selected computations, recipes and backend owners | Exact leases until their last owner releases them |
-
 ### Concrete obligations
 
-[Exec](../crates/kagari-exec/src/updates/demands.rs) indexes only the
-candidate's targets and exact bodies. Every body contributes outgoing
-requirements, including generated code that may escape through unknown
-reentry. Local child references must resolve in the candidate. Native
-witnesses must match the importing module before their caller's context
-is discarded. The independently checked selections include calls eliminated
-by optional optimization.
+Keep one Compact execution model. A complete package or application still
+supports fresh installation and independent verification. A patch requires
+a specific base and cannot run alone. It extends one installation. This
+introduces no cross-installation import, transient-script overlay, script
+mutation API or new instruction set.
 
-Suppose the same body directly calls `f` then `g` in A and `g` then `f`
-in B. Both sequences require the same two targets. Their order matters for
-execution and initializer comparison. Keeping the original sequences in
-the installation's demand set would add no information for the next update.
-An old closure still executes its original sequence through its lease.
+| Input | Producer and purpose | Independent admission and omission |
+| --- | --- | --- |
+| Base reference | SDK or offline builder identifies the expected program and revision. | Host selects the actual installation. Check exact base again at commit. Reject absent, stale or mismatched bases. Portable identity alone cannot choose a live instance. |
+| Replacement keys and bodies | Producer names exact ordinary script applications and supplies new Compact bodies with their exact children. | Resolve against the base. Reject duplicate writes, undeclared targets, changed contracts or fixed bodies. Unmentioned applications remain installed. |
+| Appended definitions | Producer supplies new concrete definitions, layouts, tables, methods, exports, static grants and recipes as needed. | Resolve references against the union. Reject collisions, missing suppliers, invalid grants, rewrites of existing records and incomplete mutually dependent groups. |
+| Referenced dependencies | Local operands identify new records or stable installed keys. Derive dependencies from the final graph wherever possible. | Check declared edges, package ownership, access, exact types, ABI, importer-specific service authorization and installed authority. Missing required dependencies fail preparation. |
+| Optional tools | Producer may include valid source origins, diagnostic or reflection data for the changed units. | Check separately. Omission affects only the tool. Metadata grants no executable access or publication rights. |
 
-The [Runtime projection](../crates/kagari-runtime/src/code/demand.rs)
-maps classifications, requirements, targets and selections into a shared
-comparison scope. Typed equality after correspondence deduplicates obligations
-in first-publication order. The [wire codec](../crates/kagari-exec/src/updates/wire.rs)
-charges bounded semantic records and sizes before hashing. There are no
-serialized membership keys or origin-to-version lists. Genuinely distinct
-dependencies can grow the set until the admission bounds reject an update.
+H0 specifies the precise representation and examples **before implementation**.
+Reuse the Compact grammar and local relocation rules where applicable.
+Do not encode physical slots, backend addresses, old source selections
+or an inventory of unaffected functions. Document any stored fact that
+cannot be derived, its consumer and the result of omission. Preserve ISA
+and ABI identifiers under the unpublished development policy.
 
-```text
-base obligations + source roots
-    -> compiler closes concrete requests and checked selections
-    -> independently verify and link the complete product
-    -> validate inherited and new obligations against the candidate
-    -> commit the image and deduplicated obligations together
-```
+The [verifier](../crates/kagari-bytecode/src/verify/product.rs) should read
+one resolved directory view backed by either a fresh graph or an immutable
+base plus checked additions. Run the same operand, control-flow, initialization,
+capture, suspension, GC, access and limit rules on every new body. Recheck
+affected global invariants such as export uniqueness, parent mappings,
+call effects and receiver assumptions. Reuse an old result only while its
+inputs remain valid. Reject a candidate if the affected set cannot be
+established within the verifier's work limits. No compiler trust flag or
+silent whole program rebuild. Preserve independent source-free production
+and editing.
 
-The [compiler](../crates/kagari-compiler/src/source/program/scheduler.rs)
-retains its dependency fixed point. A missing function, construction, layout
-or exact Native witness can lead to a compilation request. The same coverage
-check rejects missing products at installation. The compiler's input never
-authorizes a publication. [An old closure](../crates/kagari-runtime/src/code/demand/tests.rs)
-can require A's import in C even if B has no instructions mentioning it.
+### Source preparation and specialization
 
-Every checked candidate table contributes its method targets. Checking this
-inventory once per coverage pass includes new receivers, even with no
-current dynamic call site. Each dynamic call still carries its own typed
-operation and construction obligations. Associated outputs and exact method
-bindings remain independently verified.
+Use the [checked source baseline](../crates/kagari/src/engine/source/replay.rs)
+and semantic dependencies to identify changed owners and affected lookups.
+An addition can affect resolution outside the edited file. Recheck those
+dependencies, including imported names and defaults. Sema owns inference,
+coherence, predicates and projection reduction. MIR validates concrete
+operands and shape. Keep frontend dependencies out of executable crates.
 
-### Evidence and function scale
+Index published concrete applications by stable declaration, including
+private applications whose last source caller disappeared. When the source
+body of `clamp<T>` changes, seed the [planner](../crates/kagari-compiler/src/source/program/scheduler.rs)
+with every installed `clamp` instance and close only the new requirements.
+Unrelated generic functions keep their existing implementations. A future
+specialization uses the latest checked source. A binary patch targets
+explicit concrete applications. An offline source compiler needs the
+matching base application inventory to implement a declaration-wide edit.
+A binary publication invalidates unmatched source replay. Never compile
+against a stale baseline or infer missing code in Runtime.
 
-All bodies keep checked provenance, call requirements and independently
-reconciled emitted instructions. Only static recipes and their lexically
-owned children also keep full preoptimization instructions. Their
-[comparison](../crates/kagari-exec/src/updates/initializers.rs) includes the
-direct expression, bindings and owned computation. Ordinary callees can change.
+The [before](../crates/kagari/tests/fixtures/compact-source-reload-before.kgr)
+and [after](../crates/kagari/tests/fixtures/compact-source-reload-after.kgr)
+fixtures change `work` and `retained<T>`. The new `work` no longer calls
+`retained<i32>`. The old submitted work still computes `10 + retained(7i32).read()`.
+Replacing the installed specialization and adding the new receiver gives
+**42** for the old task and **100** for new work. Leaving the old ordinary
+callee in place would give 11. A patch changing only `work` would intentionally
+keep that callee. Distinguish these two edits in the regression.
 
-[MIR frame records](../crates/kagari-mir/src/program/updates/canonical/frame.rs)
-separate the entry and result, parameter bindings, locals and temporaries.
-Ordered typed records keep positions, representations and carriers explicit.
-A function's entire frame no longer shares one 4,096-byte operand. Nested
-limits still apply to individual operands. Initializer input facts use an
-ordered table with bounded individual facts. Total work, byte and record
-limits remain enforced. [The scale regression](../crates/kagari-compiler/src/tests/source_programs/update_demands.rs)
-runs a large initializer and an ordinary function from stripped bytecode.
+### Backend dependencies
+
+Track each specialization's assumptions about exact implementations,
+inlined results, receiver sets, transport, purity, writes, allocation,
+safepoints and root maps. Index optimized consumers by the facts they
+depend on, including transitive assumptions. Keep this index with the
+backend that produced the optimization. Remove entries with their code.
+Cover VM substitutions and known method targets as well as machine code.
+
+If `damage` changes from pure arithmetic to a collecting Host call, a
+slot-based caller with conservative effects can stay unchanged. An inlined
+caller or one that omitted roots must lose eligibility in the new snapshot
+before adoption. Preserve old optimized code for actors completing the old
+turn. A retained body executing under new bindings needs a valid general
+entry or a specialization checked against those bindings. Discard late
+compilation results for invalid dependencies. Preserve the separate
+[background compilation cutoff](architecture/runtime.md#background-compilation-and-activation-snapshots).
+
+Use safe fallback only before entry where the execution policy permits it.
+Never repeat effects. Static AOT rejects patches. Reloadable AOT must have
+valid entries or adapters for affected calls, including retained callers,
+or reject the patch before commit. Preserve the existing
+[native acceptance criteria](native-execution-architecture-design.md#hot-reload-acceptance).
+
+### Resource limits
+
+**Use the same resource limits as ordinary compilation, loading and
+execution.** Remove the separate reload allowance for evidence bytes,
+records, visits and applications. Do not introduce a patch quota, a
+revision count limit or a second host setting for the same resource.
+Reuse the [P2b-S capacity changes](native-execution-architecture-design.md#whole-program-limits-to-remove)
+for initial loads and patches. Never restore removed ceilings through a
+patch reader, retained-demand check or stable slot table.
+
+| Owner | What to check |
+| --- | --- |
+| Sema, MIR and [Compiler](../crates/kagari-compiler/src/source/program/scheduler.rs) | Deduplicate concrete work and guard recursive type and specialization growth. Preserve cancellation and real allocation checks across retries. |
+| Artifact and [Compact](../crates/kagari-exec/src/decode_limits.rs) | Check supplied bytes, record counts, nested lengths and representation bounds before allocation or expansion. Apply equivalent structural checks to in-memory inputs. |
+| [Verifier](../crates/kagari-bytecode/src/verify.rs) and linker | Bound traversal, expanded operands and scratch for changed bodies and affected dependencies under ordinary verification rules. Include required evidence and transitive checks. |
+| Installed program | Check the resulting graph against actual index widths, addressable storage and explicit Host limits. Count shared definitions once. Use checked deltas where totals are needed, including across successive additions. |
+| Runtime and backends | Keep existing allocation checks, actor heap and stack limits, JIT scheduling and code ownership. Account for overlapping staged, current and pinned allocations until release. Preserve required native entry checks. |
+
+For example, replacing `damage` 10,000 times leaves 50,000 function slots.
+Adding three concrete functions then gives 50,003 slots. A larger body can
+still exceed its own encoding range or fail allocation. A closure can keep
+an older body in memory without consuming another installed slot. Reuse checked totals
+for unchanged parts of the exact base. Never replay the publication history
+to decide whether a small edit fits.
+
+Poll cancellation during long operations. On a required check failure,
+reject before publication, release staged resources and leave the base
+and its callers intact. Report the owning phase, resource, observed value
+and limit when available. Keep cancellation and allocation failure distinct.
+Never truncate obligations or evict live owners to fit.
+
+Today's [admission rules](spec/module-activation.md#retained-demand-coverage-and-bounds)
+and [first-load fallback](../crates/kagari-runtime/src/code/demand.rs)
+apply until their P2b-S replacements land. In the target, a valid base
+with complete metadata
+cannot lose patch support through exhaustion of a separate evidence
+allowance. Missing or unusable optional metadata remains a distinct
+eligibility decision. Report execution-only status to the host and fail
+installation if the host requires patch support. Never infer missing
+publication evidence from source.
 
 ### Keep the observable boundaries
 
-Immutable layouts alone do not make field bindings interchangeable. The
-[reflection API](../crates/kagari-runtime/src/api/runtime/reflection.rs)
-requires the allocation generation. The [reflection test](../crates/kagari-runtime/src/api/runtime/reflection/tests.rs)
-rejects an old field on a new struct and a new field on a reacquired old
-struct. The heap tracks post-publication struct origins separately from
-executable leases.
+Preserve [allocation-generation checks](../crates/kagari-runtime/src/api/runtime/reflection/tests.rs)
+even when layouts are shared. Retain origin and fault PCs, evaluation order,
+completed writes, Host borrow and reentry rules, cancellation, cleanup,
+stored [Hash/Eq obligations](spec/collection-access.md#stored-key-protocols-across-reload)
+and active execution limits. Preserve installed library provenance and
+the [fixed provider checks](native-execution-architecture-design.md#fixed-infrastructure-across-updates)
+for any new concrete use. A new generic application of a fixed definition
+cannot replace the definition or authorize a new service.
+
+## Reuse and removal decisions
+
+**Reuse directly.** Keep `DefinitionId`, `ConcreteFunctionIdentity`, closed
+views, [slot identity](../crates/kagari-runtime/src/code/slots.rs), checked
+access and package membership, Native and Host binding, actor storage,
+the prepare/publish transaction, stale-base checks, epoch adoption, static
+introduction history and independent Compact validation. Keep full initial
+loading, artifact inspection and ordinary deployment.
+
+**Delete directly at H6.** Remove the SDK's whole-package and application
+update entrypoints, their file and byte convenience wrappers, and the
+same-signature alias retargeting branch. Keep normal file and byte loading
+for initial installation. Give these obsolete update operations no patch
+equivalent, compatibility reader or forwarding API. An omitted key always
+retains its binding. A patch cannot submit a replacement for a fixed provider.
+Keep the current checks until the new path enforces these rules.
+
+**Replace the following work at its consumer boundary.** Each row names
+the latest removal checkpoint. Delete the old path when its final consumer
+moves. No permanent dual mode.
+
+| Owner and current cost | Keep or move | Delete at cutover |
+| --- | --- | --- |
+| [Runtime image](../crates/kagari-runtime/src/code.rs) and [slots](../crates/kagari-runtime/src/code/slots.rs) | H1 separates code units, descriptors and slot bindings. H3 shares unchanged pages. | H5 removes image-wide executable leases and whole-table reconstruction after retained native consumers move. |
+| [Reload facts](../crates/kagari-runtime/src/code/reload.rs) and [exports](../crates/kagari-runtime/src/code/reload/exports.rs) | Keep namespace resolution, public lookup, identity, access and addition collision checks in installation indexes. | H6 removes pairwise whole-namespace traversal and recapture/comparison of all installed contracts. |
+| [Layouts](../crates/kagari-runtime/src/code/aggregate.rs), [interfaces](../crates/kagari-runtime/src/code/interfaces.rs) and [Native slots](../crates/kagari-runtime/src/code/native.rs) | H3 shares installed descriptors and relationships. Append new applications with exact access and importer checks. H5 tracks direct method bindings and derived layouts. | H6 drops whole-map layout comparison and full table relinking. Keep per-addition checks and invalidation of dependent entries. |
+| [Cells](../crates/kagari-runtime/src/code/statics.rs) and [fixed bodies](../crates/kagari-runtime/src/code/fixed.rs) | Keep stable cells, lazy recipes, scope grants, source checks for touched declarations and installed authority for first use. | H6 removes successor-wide recipe and fixed-code comparisons when existing records cannot be written. |
+| [Demand collection](../crates/kagari-runtime/src/code/demand.rs), [projection](../crates/kagari-bytecode/src/evidence.rs) and [source requests](../crates/kagari-compiler/src/source/program/update_requests.rs) | Keep concrete keys, importer checks, affected-instance lookup, compiler work queues and coverage for escaped and optimized-out uses. | H6 deletes historical full-set reconstruction, candidate superset scans and global re-requesting of unchanged products. |
+| [Reload limits](../crates/kagari-exec/src/updates/limits.rs) and [accounting](../crates/kagari-exec/src/updates/accounting.rs) | Move surviving checks to their [resource owners](#resource-limits). Preserve cancellation, checked arithmetic and semantic validation. | H6 removes `updates::limits::{Budget, Limits}`, reload-only constants, counter plumbing and exhaustion fallback after the last consumer moves. Delete accounting for eliminated work outright. |
+| [SDK](../crates/kagari/src/program/reload.rs) and [source replay](../crates/kagari/src/engine/source/replay.rs) | H4 routes checked edits and independent patches through one transaction. Keep revision conflict and cancellation behavior. | H6 removes the old staging path and temporary comparison adapters. Migrate callers and examples together. |
+| [Compiler publication records](../crates/kagari-compiler/src/bytecode/compact_emit/metadata/publication.rs) and [F6 section 03](spec/bytecode/encoding.md#reload-contract) | H0 inventories each consumer of Recipe and Demand, including source-free eligibility, optimized-out requirements and direct static bindings. | H6 deletes only redundant fields after their last consumer moves. Remove section 03 only if all obligations are independently covered. Keep debug and reflection separate. |
+
+### Compiler and bytecode removals
+
+**H0 specifies patch contracts first.** P2b-S owns earlier changes required
+for large programs, including the matching specification changes. Use its
+delivered result as the H0 baseline. Retain remaining MIR and F6
+checks until the corresponding producers and consumers change together.
+Keep full verification of the final executable, including source-free
+edits. Never use an old seal to admit an edited body.
+
+| Current mechanism | Action and last consumer |
+| --- | --- |
+| [Ordinary MIR body records](../crates/kagari-exec/src/updates.rs) | H4 derives surviving calls and contracts from checked MIR. Keep necessary selections lost during optimization. Remove ordinary `actual_format` and `actual_instructions`, [repeated extraction](../crates/kagari-mir/src/program/updates.rs) and [transcript comparison](../crates/kagari-exec/src/updates/admission.rs) by H6. Verify MIR after edits and preserve signature, captures, role and callable identity. |
+| [Source provenance](../crates/kagari-compiler/src/source/provenance/update.rs) | H4 uses existing signature indexes and checked source owners. Remove reload-only collection. Retire `SourceBudget` only after ordinary source and [library template collection](../crates/kagari-compiler/src/source/provenance/update/library.rs) have equivalent input and traversal checks. Preserve static initializer identities, direct bindings and lexical children. |
+| F6 `Body`, `Dispatch`, `Import` and `Static` demands | H2 resolves each obligation from the installed directories plus additions. H4 stops emitting redundant references. H6 removes their tags, readers, writers and validators together. Preserve independent producer coverage for ordinary bodies, dispatch, importer-specific authority and static grants. |
+| F6 `Layout` and `Recipe` | Keep extra structural types without a definition row and any required initializer commitments that cannot be derived. Remove duplicate layout references. Preserve cold cells, fixed providers and optimized-out uses. Delete the section only if no independent obligation or eligibility signal remains. |
+
+For example, [projection](../crates/kagari-bytecode/src/evidence.rs)
+already includes every ordinary function. A second reference to the same
+body adds no obligation. A structural type without a directory entry can
+still add one. Compare both cases with independently authored inputs.
+For a body with many distinct callees, eliminate the nested comparison
+of extracted and declared call lists. Check required targets by identity
+and retain exact operand bindings. Compare work as fan-out grows.
+
+## Implementation plan
+
+**Queued, no implementation started.** H0 follows the
+[P2b-S capacity migration and scale checks](native-execution-architecture-design.md#large-project-acceptance).
+Carry forward both the [V6 Compact baseline](native-execution-architecture-design.md#v2-through-v6-implementation)
+and the P2b-S workloads for comparison.
+Keep each intermediate build usable. The current
+complete product can serve as a temporary comparison oracle through H5.
+Never publish a partial result to an unsupported backend.
+
+| Phase | Owner and deliverable | Exit evidence |
+| --- | --- | --- |
+| H0 | Spec, SDK and Bytecode. Freeze baseline inputs and record existing work. Specify patch keys, base matching, additions, old-receiver extension evidence, access, optional metadata, limits and rejection rules. Revise affected activation, embedding, artifact and Compact clauses with independent examples. | Resolve the source versus stripped boundary and F6 consumer inventory. Review the target before changing readers. No speculative tag, extension or ABI bump. |
+| H1 | Runtime and GC. Split installed facts, immutable dispatch and exact code units. Migrate VM ownership first. | A retained closure and a cold recipe survive three publications while unrelated retired code is released. Old object metadata stays readable. |
+| H2 | Bytecode and linker. Resolve target keys and additions against one base. Apply the P2b-V verifier with [P2b-S shared layouts and diagnostic analysis](native-execution-architecture-design.md#ownership-and-accounting) to patch bodies and affected graph invariants. | Test valid and malformed independent inputs. Reject conflicts, missing dependencies and unauthorized access. A bad watch cannot restart unrelated bodies or suppress a required check. |
+| H3 | Runtime. Publish shared pages, new types, dispatch rows, names and static introductions transactionally. | Two actors observe coherent changes, including skipped adoption. Stale drafts, cancellation and failed allocation leave the original state usable. |
+| H4 | Sema, Compiler and SDK. Compile changed owners and their concrete dependencies. Update source baselines only on commit. | Source and stripped results agree. Cover a removed last generic caller, added public and private receivers, a local static and rejected source changes. |
+| H5 | VM, JIT and AOT. Invalidate dependent optimizations and rebind retained calls. Release obsolete backend owners. | Witness actual native entry, old and current calls, changed GC effects, devirtualization, late compilation and required-entry rejection. Preserve unrelated hot paths. |
+| H6 | All consumers. Perform the removals above, switch the public workflow and invalidate affected unpublished products together. | No old update reader or hidden full rebuild. Migrate fixtures and examples. Retain fresh installation and the independent source-free, provider, cancellation and lifecycle controls. |
+| H7 | Integration and independent review. Compare correctness, work, retention and latency with H0. | Review all three execution routes, caller selection, scope, removals and measured limits. Report local checks and outstanding CI separately. |
+
+H0 must specify and H2 must test a source-free base with no optional reload
+section, an unusable section and a valid section. Until eligibility is
+specified and enforced, keep the current F6 behavior for all three.
+Removing redundant demands must preserve optimized-out selections used
+by [interface emission](../crates/kagari-compiler/src/bytecode/compact_emit/metadata/interfaces.rs).
+Keep the mandatory checks for direct initializer bindings, published static
+grants and installed providers. Never delete a mixed-purpose module solely
+because one comparison disappears.
+
+H0 maps each remaining
+counter to a deleted operation or an ordinary resource check and revises
+the activation and optional-section rules before implementation. H2 covers
+decoding, evidence, verification and linked totals. H3 checks those totals
+against the exact base at commit and moves static recipes, fixed providers
+and [range analysis](../crates/kagari-runtime/src/code/fixed/ranges.rs) off
+the shared reload counter. H4 covers source discovery, MIR and emission.
+H5 verifies native fallback, retention and release under existing policies.
+If a surviving operation lacks a bound, cover it at its ordinary owner
+before removing its guard. H6 checks for remaining direct constant uses
+and budget-only error paths across all crates.
+
+### Acceptance and measurement
+
+Use the existing [SDK scenarios](../crates/kagari/tests/compact_composition.rs),
+[generic reload cases](../crates/kagari/src/engine/tests/generic_reload.rs),
+[producer controls](../crates/kagari/tests/compact_composition/producer.rs)
+and [generated histories](testing.md#generated-compact-checks). Extend
+owner assertions where the new lifetime or patch operation differs.
+Preserve independent oracles. Do not require a complete replacement
+fixture solely to test an API that has been removed.
+
+- Hold one small change constant in graphs of 1,000, 10,000, 50,000 and
+  100,000 functions. Reuse the [P2b-S scale inputs](native-execution-architecture-design.md#large-project-acceptance).
+  Count emitted and verified
+  bodies, rebindings, copied pages, invalidated optimizations and bytes.
+  Unrelated bodies must retain identity and receive no repeated preparation.
+  Compare a high-fanout edit and a generic with 100 installed instances.
+- Repeat a single-slot correction 10,000 times on the large base. Measure live and retired
+  bytes with no retained computation, then one old closure and a parked
+  Future. Verify stable contract counts and actual release on dropping
+  owners. Report directory growth separately for genuine appends.
+- Cross the former 65,536-function ceiling with a valid append. Use a
+  focused boundary case for the last representable index, where replacing
+  a body still succeeds and a further unrepresentable addition fails.
+  Exercise body growth and verifier work independently.
+  Compare source and source-free outcomes, including an eligible base
+  that previously exhausted only the evidence allowance. Check rollback
+  and diagnostics at the owning layer. Retire the old-counter comparison
+  after migration.
+- Check the same two-function patch before and after adoption. Include
+  an actor completing its old turn, reentry, a stale competing draft and
+  a failed patch that would have added a name and a cell. Keep exact
+  results and cleanup assertions, including the 42/100 and 1/3/2 cases.
+- Follow the [measurement protocol](native-execution-architecture-design.md#scorecard).
+  Separate compilation, encoding, verification, linking, commit, adoption,
+  first use and warm execution. Compare source and stripped inputs under
+  matching conditions. Diagnose any graph-wide work before optimizing.
+  These sizes are planned controls, not measured results or new limits.
+
+Use focused local cases and the [repository checks](../AGENTS.md) at
+implementation checkpoints. Keep full workspace tests and exhaustive
+feature, platform and backend matrices in CI. At completion move durable
+rules to the architecture and specification owners and retire this plan.
 
 ## Reference mechanisms and differences
 
-- [JVM Specification 21, class derivation](https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-5.html#jvms-5.3.5)
-  resolves a new class's direct superinterfaces. JVMTI redefinition rejects
-  a changed direct interface set on an existing class. Kagari checks the
-  new outer declaration and the selected interface methods at publication.
-- [Rust Reference, statics and generics](https://doc.rust-lang.org/reference/items/static-items.html)
-  gives one static per declaration across specializations. The
-  Kagari cell belongs to an actor and initializes lazily.
-- [JVMTI 21, RedefineClasses](https://docs.oracle.com/en/java/javase/21/docs/specs/jvmti.html#RedefineClasses)
-  keeps active method versions for their frames and uses replacements for
-  new invocations. Kagari additionally supports adding functions, explicit
-  actor adoption and script-owned suspended computations.
-- [Erlang system documentation 29.2, code loading](https://www.erlang.org/doc/system/code_loading.html)
-  separates current calls from executing old code. Its third-version purge
-  can terminate lingering processes. Kagari must preserve parked work and
-  cannot use that retirement policy.
-- [Rust 1.90.0 monomorphization collector](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_monomorphize/src/collector.rs)
-  discovers concrete uses from roots through MIR. Kagari adds roots from
-  previous successful publications and checks them again at installation,
-  including when only KBC is available.
+- [Java SE 25 method redefinition](https://docs.oracle.com/en/java/javase/25/docs/api/java.instrument/java/lang/instrument/Instrumentation.html#redefineClasses(java.lang.instrument.ClassDefinition...))
+  separates active frames from new invocations. Kagari extends that
+  separation to actor adoption, cold Futures, closures and queued calls.
+- [OpenJDK 25 HotSpot](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/prims/jvmtiRedefineClasses.cpp)
+  invalidates dependent compiled code during redefinition. Kagari must
+  let another actor finish on its old snapshot and preserve parked code.
+  Restrict optimization selection per snapshot and lease executing code.
+- [Rust 1.90.0 monomorphization](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_monomorphize/src/collector.rs)
+  discovers uses from roots through MIR. Kagari adds installed instances
+  of changed declarations as roots. [Rust incremental queries](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+  illustrate result-based reuse. Compiler query evidence stays in the
+  compiler and cannot authorize an installation.

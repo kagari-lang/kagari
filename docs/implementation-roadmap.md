@@ -526,30 +526,49 @@ follow in execution order.
    [V0 inventory and controls](native-execution-architecture-design.md#v0-consumer-audit-and-controls)
    and the initial [V1 specification](spec/bytecode.md) completed
    [independent review](native-execution-architecture-design.md#v1-specification-review).
-   **V6 acceptance remains open.** [Implementation and controls](native-execution-architecture-design.md#v2-through-v6-implementation)
+   **V6 passed local checks. Full workspace and platform CI remain pending.**
+   [Implementation and controls](native-execution-architecture-design.md#v2-through-v6-implementation)
    cover independent editing, publication, instrumentation and dependency
-   checks. V3/V5 now use closed views and the single F4–F6 codec. The
-   chapter 14 independent file loads. Finish consumer migration and V6
-   controls, including [published contracts](spec/module-activation.md#compatible-declaration-changes),
-   installed provider authority and source-only diagnostics. Cross-installation
-   linking remains deferred.
-5. **P2c — VL3 temporary elimination.** Eliminate private cursors,
+   checks. V3/V5 use closed views and the single F4–F6 codec. The
+   chapter 14 independent file loads. The [review repairs](native-execution-architecture-design.md#v2-through-v6-implementation)
+   landed at `f31bf05df`; the interrupted publication review, the
+   consumer migration checks, the repaired-tree measurements and the
+   independent final review all completed in the
+   [closeout record](native-execution-architecture-design.md#v2-through-v6-implementation).
+   Follow-up checks cover exact async origins, installed Host schemas,
+   provider anchors and closed Native selectors. Preserve the
+   [published contracts](spec/module-activation.md#compatible-declaration-changes),
+   installed provider authority and source-only diagnostics in P2b-S.
+   Cross-installation linking remains deferred.
+5. **[P2b-S — Large project scalability](native-execution-architecture-design.md#na05-resource-limits-and-large-programs).**
+   Queued immediately after V6. Preserve the repaired Compact baseline.
+   Reproduce the first capacity blockers and update the affected specifications.
+   Remove [arbitrary program totals](native-execution-architecture-design.md#whole-program-limits-to-remove)
+   through lowering, MIR, evidence, Compact, linking and installed slots.
+   Share layout definitions, reuse verification for diagnostics and complete
+   the [RuntimeLimits migration](#rust-embedding-sdk). Run the
+   [scale cases](native-execution-architecture-design.md#large-project-acceptance)
+   and repeat affected V6 controls before H0.
+6. **[Incremental hot reload](simplified-hot-reload-design.md#implementation-plan).**
+   H0–H7 are queued after P2b-S, before P2c. Settle the ownership and
+   invalidation rules before further optimization. H0 specifies the
+   [redundant records to retire](simplified-hot-reload-design.md#compiler-and-bytecode-removals).
+   H2 reuses the scalable Compact path. H4–H6 finish removing any remaining
+   instruction copies, duplicated publication records and reload-only
+   accounting. H7 checks small patches on the P2b-S large base. See
+   [scope and status](#host-api-and-update-execution).
+7. **P2c — VL3 temporary elimination.** Eliminate private cursors,
    adapters and aggregates after Route B. Keep VL4 array, Buffer and
    enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
    remain deferred beyond NA09.
-6. **P2d — [String costs](native-execution-architecture-design.md#na05-e-string-costs), allocation and GC.**
+8. **P2d — [String costs](native-execution-architecture-design.md#na05-e-string-costs), allocation and GC.**
    Separate substring reuse, copies and calls. Measure remaining
    allocations, slow reservations, page reuse and GC costs before
    changing the heap. W6 remains an NA07 study.
-7. **[Resource limits and large programs](native-execution-architecture-design.md#na05-resource-limits-and-large-programs).**
-   Bound compiler work from P0-1 and verify JIT isolation at NA07.
-   Track Route B growth and resolve immediate capacity blockers at
-   their owners. Schedule full `ProgramLimits`, `kg inspect --stats`,
-   million-word admission and million-line preparation checks after NA07.
-   Complete them before NA09 or large library and project expansion,
-   whichever comes first.
-   NA09 checks integrated execution and reload on the same inputs.
-   Proposed capacities still require measurement and review.
+9. **[Integrated scale follow-up](native-execution-architecture-design.md#na05-resource-limits-and-large-programs).**
+   Keep optional work bounded from P0-1. Verify JIT isolation at NA07
+   and sustained execution and reload at NA09 using the P2b-S inputs.
+   No separate resource policy hierarchy or configuration migration.
 
 Apply [NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance)
 at every step. Keep Compact authoritative. Classify [information loss](native-execution-architecture-design.md#compact-and-ssa-reconstruction)
@@ -1044,8 +1063,9 @@ budgets remain independent of polling. The [HIR ownership guide](architecture/hi
 owns these contracts; shared identity/token APIs, runtime cancellation and executable
 product conversion policy remain unchanged.
 
-The previous compiler-lowering/update-budget integration proposal remains deferred,
-not an automatic follow-up. Full workspace and complete feature/backend/platform
+The [reload plan](simplified-hot-reload-design.md#resource-limits) supersedes
+the earlier proposal to integrate the update budget into compiler lowering.
+Full workspace and complete feature/backend/platform
 validation remain CI-only and were not run locally.
 The [performance report](performance-baseline.md#coarse-syntax-cancellation-first-version)
 records matched normal-path measurements and current-version response diagnostics;
@@ -2212,7 +2232,27 @@ remain outside this delivered scope.
 
 ## Host API and update execution
 
-The [publication architecture](architecture/runtime/reload.md) owns concrete
+**Queued design, no implementation yet.** The
+[existing reload plan](simplified-hot-reload-design.md#implementation-plan)
+owns H0–H7, validation and [removal checkpoints](simplified-hot-reload-design.md#reuse-and-removal-decisions).
+Preserve the installation and actor state. Replace implementations and
+append checked definitions, including public or private types implementing
+existing traits and lazy function-local statics. Reuse unrelated code.
+The host deploys structural changes separately. Keep whole-program loading
+for new installations. Retire whole-program update input at H6 after
+source and independent binary patches share one transaction. This leaves
+state migration and cross-installation linking outside the plan.
+
+Reuse the [ordinary resource limits](simplified-hot-reload-design.md#resource-limits)
+for compilation, input, verification, installed capacity and execution.
+P2b-S removes evidence ceilings that block large installations. H0 maps
+remaining guards, H2–H5 move surviving checks to their owners and H6
+finishes deleting the dedicated reload machinery.
+H7 checks that repeated replacements reuse slots and successive additions
+respect cumulative capacity. Use the existing resource owners without
+adding a host quota.
+
+**Current baseline.** The [publication architecture](architecture/runtime/reload.md) owns concrete
 coverage, exact leases and actor adoption. [Function-local statics](spec/modules.md#function-local-statics)
 share the existing actor cells. The [activation contract](spec/module-activation.md#retained-demand-coverage-and-bounds)
 defines the bounds and compatibility rules. The [frame representation](runtime-architecture-review.md#71-new-findings)
@@ -2394,6 +2434,13 @@ Remaining host scope stays here or with existing owners, not a replacement HM qu
   live lookup/current calls do not complete them or establish a speedup.
 
 ## Rust embedding SDK
+
+**P2b-S, pending.** Expose only the [stack and heap limits](architecture.md#user-facing-resource-settings)
+as ordinary resource settings. Rename `RuntimeLimits.bytes` to
+`max_stack_bytes` and keep `max_heap_bytes`. Preserve defaults, per-actor
+overrides and advanced Host options. The [migration and acceptance checks](native-execution-architecture-design.md#runtime-limits-api-migration)
+cover all consumers and the specification cutover. The current SDK still
+uses `bytes`.
 
 The [embedding guide](spec/embedding-api.md) owns the SDK surface and
 the [architecture](architecture.md) defines publication ownership. The

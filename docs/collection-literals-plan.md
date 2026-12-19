@@ -10,8 +10,7 @@ The feature can use ordinary checked calls today. It neither gates
 NA00–NA09, VL or W nor requires their completion. [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
 concerns traversal and collection from an existing source. Explicit
 items need no synthesized iterator. Use available [resource accounting](native-execution-architecture-design.md#na05-resource-limits-and-large-programs)
-for scale studies without waiting for new presets. Keep official
-performance workloads unchanged.
+for scale studies. Keep official performance workloads unchanged.
 
 ## Phase 1. Decide syntax and observable behavior
 

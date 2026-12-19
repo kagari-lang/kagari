@@ -8,13 +8,13 @@ use kagari_source::{
 };
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{GenericParam, Ty, TyKind},
+    ty::{Ty, TyKind},
 };
 use std::{slice, sync::Arc};
 
 const TARGETS: &str = include_str!("../../../tests/fixtures/source_bindings/targets.kgr");
 const OVERRIDE: NativeTarget<'_> = NativeTarget::ImplMethod {
-    header: "impl/* comment */<T> Read for Packet<T> where T : Marker",
+    header: "impl/* comment */ Read for Packet < i32 >",
     method: "read",
 };
 
@@ -37,16 +37,12 @@ fn capture(declaration: &ModuleDecl) -> SourceSnapshot {
 }
 
 #[test]
-fn checked_signatures_keep_default_override_and_inherent_targets_distinct() {
+fn checked_signatures_keep_closed_override_and_inherent_targets_distinct() {
     let declaration = declaration(TARGETS);
     let source = capture(&declaration);
     let mut pending = NativeSelectors::new(&declaration);
     for target in [
         NativeTarget::Function { name: "number" },
-        NativeTarget::TraitDefault {
-            trait_name: "Read",
-            method: "read",
-        },
         OVERRIDE,
         NativeTarget::ImplMethod {
             header: "impl Packet<i32>",
@@ -57,7 +53,7 @@ fn checked_signatures_keep_default_override_and_inherent_targets_distinct() {
     }
     assert!(matches!(
         pending.push(NativeTarget::ImplMethod {
-            header: "impl<T> Read for Packet<T> where T: Marker",
+            header: "impl Read for Packet<i32>",
             method: "read"
         },),
         Err(BindingError::DuplicateTarget { .. })
@@ -71,43 +67,27 @@ fn checked_signatures_keep_default_override_and_inherent_targets_distinct() {
     )
     .unwrap();
     assert_eq!(providers.revision(), source.revision());
-    assert_eq!(checked.len(), 4);
-
-    let signature = |index: usize| &checked[index].signature;
+    let [number, implementation, inherent] = checked.as_slice() else {
+        panic!("expected one function and two methods");
+    };
     let i32_ty = Ty::builtin(BuiltinType::I32);
-    assert_eq!(signature(0).params[0].ty, i32_ty);
+    assert_eq!(number.signature.params[0].ty, i32_ty);
     for binding in &checked {
         assert_eq!(binding.signature.return_type, i32_ty);
+        assert!(binding.signature.generic_params.is_empty());
     }
-    let trait_id = checked[1].id.parent().unwrap();
-    assert_eq!(trait_id.name().unwrap(), "Read");
-    assert_eq!(signature(1).params[0].ty, Ty::self_type(trait_id.clone()));
-
-    let override_impl = checked[2].id.parent().unwrap();
-    let inherent_impl = checked[3].id.parent().unwrap();
-    assert_ne!(override_impl, inherent_impl);
-    assert_eq!(signature(2).generic_params.len(), 1);
-    assert_eq!(
-        signature(2).generic_params[0].owner.authored(),
-        Some(override_impl)
-    );
-    let TyKind::Struct(receiver) = signature(2).params[0].ty.kind() else {
-        panic!("expected Packet<T>")
-    };
-    let parameter = Ty::parameter(GenericParam {
-        owner: override_impl.into(),
-        position: 0,
-    });
-    assert_eq!(receiver.arguments.as_slice(), slice::from_ref(&parameter));
-    assert_eq!(signature(2).bounds[0].ty, parameter);
-    let constraint = &signature(2).bounds[0].constraints[0].declaration;
-    assert_eq!(constraint.name().unwrap(), "Marker");
-
-    let TyKind::Struct(receiver) = signature(3).params[0].ty.kind() else {
+    // Even identical names and closed receiver types have distinct owners.
+    let receiver = &implementation.signature.params[0].ty;
+    let TyKind::Struct(packet) = receiver.kind() else {
         panic!("expected Packet<i32>")
     };
-    assert_eq!(receiver.arguments, [i32_ty]);
-    assert!(signature(3).generic_params.is_empty());
+    assert_eq!(packet.declaration.name(), Some("Packet"));
+    assert_eq!(packet.arguments.as_slice(), slice::from_ref(&i32_ty));
+    assert_eq!(&inherent.signature.params[0].ty, receiver);
+    assert_ne!(
+        implementation.id.parent().unwrap(),
+        inherent.id.parent().unwrap()
+    );
 }
 
 #[test]
@@ -139,7 +119,7 @@ fn missing_member_and_non_native_body_are_not_binding_targets() {
         ),
         (
             NativeTarget::ImplMethod {
-                header: "impl<T> Read for Packet<T>",
+                header: "impl Read for Packet<u32>",
                 method: "read",
             },
             false,
@@ -236,12 +216,7 @@ fn checked_selectors_cannot_repeat_an_authored_target_across_groups() {
     let source = capture(&declaration);
     let selectors = || {
         let mut bindings = NativeSelectors::new(&declaration);
-        bindings
-            .push(NativeTarget::TraitDefault {
-                trait_name: "Read",
-                method: "read",
-            })
-            .unwrap();
+        bindings.push(OVERRIDE).unwrap();
         bindings
     };
     assert!(matches!(

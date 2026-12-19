@@ -1,9 +1,10 @@
-use std::slice;
+use std::{slice, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_exec::declarations::{
     FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
     executable::ExecutableModule,
@@ -19,7 +20,7 @@ use crate::{
         engine::registration::{HostPackage, InstallError},
         program::BindError,
     },
-    code::LinkError,
+    code::reflection::TypeMetadataError,
     host::{HostFault, HostFieldBinding},
     vm::{Fault, RuntimeLimits},
 };
@@ -41,29 +42,34 @@ fn scoped_host_uses_bound_authority_and_cannot_be_boxed_or_cross_lineages() {
     })
     .unwrap();
 
-    // The same source and field carrier can verify under another reflection
-    // policy. Shape verification alone does not authorize that Host schema.
+    // Link the product compiled with Hidden against the Metadata installation.
+    // Binding must use the installed schema, and public script struct reflection
+    // must not expose the Host payload as a script struct.
     let mut different = provider.clone();
     let TypeDefKind::Host(policy) = &mut different.host_schemas[0].definition.kind else {
         unreachable!();
     };
     policy.reflection = HostReflectionPolicy::Hidden;
     let draft = compile_fixture(SourceFile::new(URI, SOURCE), Some(&different), &[], &cancel);
-    assert!(matches!(
-        engine.link(stripped(draft, &cancel), &cancel),
-        Err(LinkError::HostSchema { declaration, source: HostFault::SchemaMismatch })
-            if &declaration == field.owner()
-    ));
+    let claimed = CompactArtifact::from_verified(stripped(draft, &cancel), &cancel).unwrap();
 
     let draft = compile_fixture(file, Some(&provider), &[], &cancel);
-    let initial = engine
-        .link(stripped(draft.clone(), &cancel), &cancel)
-        .unwrap();
-    let unrelated = engine.link(stripped(draft, &cancel), &cancel).unwrap();
+    let plain = CompactArtifact::from_verified(stripped(draft, &cancel), &cancel).unwrap();
+    assert_eq!(
+        claimed.executable_fingerprint(),
+        plain.executable_fingerprint()
+    );
+    let initial = engine.link(claimed.into_parts().0, &cancel).unwrap();
+    let unrelated = engine.link(plain.into_parts().0, &cancel).unwrap();
     drop(engine);
     let update = initial
         .bind_scoped_from_signature::<i32, (i32, i32), i32>("update")
         .unwrap();
+    assert!(Arc::ptr_eq(&update.schema, &player));
+    assert_eq!(
+        initial.public_type("Player", &[]),
+        Err(TypeMetadataError::NotStruct)
+    );
     assert!(matches!(
         initial.bind_scoped_from_signature::<u32, (i32, i32), i32>("update"),
         Err(BindError::Host(HostFault::WrongRustType))

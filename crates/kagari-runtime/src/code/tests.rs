@@ -5,7 +5,7 @@ use super::{LinkError, StagedProgram};
 use crate::vm::{Argument, Fault, RuntimeLimits, Value, Vm, publication::SharedProgram};
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
 };
 use kagari_bytecode::{
     artifact::CompactArtifact,
@@ -780,6 +780,30 @@ fn module_loss_fails_but_unused_sibling_locals_do_not_freeze_reload() {
     linked
         .prepare_successor(&cancel, |_| Ok(authored(uri, &changed, &cancel)))
         .unwrap();
+}
+
+#[test]
+fn reassigning_a_modules_realization_package_fails_publication() {
+    let cancel = CancellationToken::default();
+    let mut old = empty_product("compact-realization-reload");
+    let mut bound = empty_product("compact-realization-bound").modules.remove(0);
+    bound.identity = ModuleIdentity::root(PackageId::new("binding"))
+        .child("bound")
+        .unwrap();
+    // The directory binds a separate binding namespace to the root package,
+    // as an independent producer of a multi-package delivery may re-emit it.
+    bound.realization_of = Some(old.modules[0].identity.package().clone());
+    old.modules[0].dependencies.push(ModuleRef::new(1));
+    old.modules.push(bound);
+    let initial = StagedProgram::link(verify(old.clone()), &cancel).unwrap();
+    let mut moved = old.clone();
+    moved.modules[1].realization_of = Some(PackageId::new("moved"));
+    assert_eq!(
+        initial
+            .prepare_successor(&cancel, |_| Ok(moved))
+            .unwrap_err(),
+        LinkError::MissingModule(old.modules[1].identity.clone())
+    );
 }
 
 #[test]
