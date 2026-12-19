@@ -115,7 +115,7 @@ detect that change.
 
 The [P2b-S scale plan](native-execution-architecture-design.md#large-project-acceptance)
 owns cross-layer validation. Its [audit](native-execution-architecture-design.md#p2b-s-post-implementation-audit)
-tracks remaining cases where a single body exhausts a local allowance.
+records single-body regressions, repairs and retained expansion bounds.
 Scale measurements are acceptance evidence, never runtime quotas.
 
 ## Compact verification boundary

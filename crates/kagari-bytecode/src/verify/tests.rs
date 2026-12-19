@@ -541,6 +541,37 @@ fn a_window_write_must_dominate_the_call_and_cannot_be_read_as_a_local() {
         })
     );
 
+    // Both predecessors stage the required i32. A rewrite on just one
+    // path must also preserve the exact type at the join.
+    let mut joined = call_fixture();
+    let body = &mut joined.functions[0];
+    body.signature.params[1] = Ty::builtin(BuiltinType::Bool);
+    body.scalars[1] = SlotType::Value(Ty::builtin(BuiltinType::Bool));
+    emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
+    emit(
+        body,
+        Opcode::JumpIfTrue,
+        Operands::Branch {
+            condition: 1,
+            offset: 2,
+        },
+    );
+    let rewrite = emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
+    call(body, 0);
+    with_origin(body, Opcode::ReturnUnit, Operands::None);
+    check(&joined).unwrap();
+    joined.functions[0].words[rewrite as usize] =
+        encode(Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 1 })
+            .unwrap()
+            .as_words()[0];
+    assert_matches!(
+        check(&joined),
+        Err(VerifyError::InvalidProduct {
+            reason: "uninitialized or mistyped call argument",
+            ..
+        })
+    );
+
     program.functions[0].words[1] = encode(Opcode::MoveScalar, Operands::Ab { a: 0, b: 2 })
         .unwrap()
         .as_words()[0];

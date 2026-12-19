@@ -22,7 +22,7 @@ pub(super) fn apply(
     functions: &mut [MirFunction],
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
-    work.charge(0)?;
+    work.check()?;
     let mut removals = RemovalPlan::default();
     for (index, function) in functions.iter_mut().enumerate() {
         if let Some(edits) = simplify(function, work)? {
@@ -36,7 +36,7 @@ fn simplify(
     function: &mut MirFunction,
     work: &mut Work<'_>,
 ) -> Result<Option<Vec<BlockEdit>>, MirVerificationError> {
-    work.charge(function.blocks.len())?;
+    work.check()?;
     if !function
         .blocks
         .iter()
@@ -45,11 +45,11 @@ fn simplify(
         return Ok(None);
     }
     let mut graph = Graph::new(function, work)?;
-    work.charge(function.blocks.len())?;
+    work.check()?;
     let mut removed = vec![false; function.blocks.len()];
     graph.thread(function, &mut removed, work)?;
     graph.merge(function, &mut removed, work)?;
-    work.charge(removed.len())?;
+    work.check()?;
     Ok(removed.iter().any(|&remove| remove).then(|| {
         removed
             .into_iter()
@@ -77,13 +77,13 @@ struct Graph {
 impl Graph {
     fn new(function: &MirFunction, work: &mut Work<'_>) -> Result<Self, MirVerificationError> {
         let count = function.blocks.len();
-        work.charge(4 * count)?;
+        work.check()?;
         let mut rank = vec![usize::MAX; count];
         let mut seen = vec![false; count];
         let mut order = Vec::new();
         let mut pending = vec![(function.entry.index(), false)];
         while let Some((index, leaving)) = pending.pop() {
-            work.charge(1)?;
+            work.check()?;
             if leaving {
                 // Larger finish ranks are earlier in reverse postorder.
                 rank[index] = order.len();
@@ -102,7 +102,7 @@ impl Graph {
         let mut incoming = vec![0; count];
         let mut loop_boundary = vec![false; count];
         for (source, block) in function.blocks.iter().enumerate() {
-            work.charge(1)?;
+            work.check()?;
             for target in terminator(block).successors() {
                 let target = target.index();
                 incoming[target] += 1;
@@ -133,7 +133,7 @@ impl Graph {
         // A trampoline's outgoing edge has already been composed by the time an
         // incoming edge visits it. No per-edge walk through a chain is needed.
         for &source in self.order.iter().rev() {
-            work.charge(1)?;
+            work.check()?;
             if self.loop_boundary[source] {
                 continue;
             }
@@ -152,7 +152,7 @@ impl Graph {
                 };
                 let incoming = &function.blocks[source].edge_arguments[ordinal];
                 let outgoing = &trampoline.edge_arguments[0];
-                work.charge(1 + outgoing.len())?;
+                work.check()?;
                 let arguments = outgoing
                     .iter()
                     .map(|&value| match threadable.parameters[value.temp.index()] {
@@ -170,7 +170,7 @@ impl Graph {
         // Drop only trampolines with no remaining callers, counting even edges
         // from unreachable blocks that might carry lexical or native evidence.
         for &index in &self.order {
-            work.charge(1)?;
+            work.check()?;
             if threadable.blocks[index] && self.incoming[index] == 0 {
                 let Terminator::Jump(target) = *terminator(&function.blocks[index]) else {
                     unreachable!("threadable jump");
@@ -190,7 +190,7 @@ impl Graph {
     ) -> Result<(), MirVerificationError> {
         let mut replacements = None;
         for &source in &self.order {
-            work.charge(1)?;
+            work.check()?;
             if removed[source] || self.loop_boundary[source] {
                 continue;
             }
@@ -199,12 +199,12 @@ impl Graph {
                     .blocks
                     .get_disjoint_mut([source, target])
                     .expect("forward edge between distinct blocks");
-                work.charge(1 + tail.parameters.len() + tail.instructions.len())?;
+                work.check()?;
                 if !tail.parameters.is_empty() {
                     let aliases = match &mut replacements {
                         Some(aliases) => aliases,
                         None => {
-                            work.charge(function.temps.len())?;
+                            work.check()?;
                             replacements.insert(vec![None; function.temps.len()])
                         }
                     };
@@ -284,10 +284,10 @@ impl Threadable {
         graph: &Graph,
         work: &mut Work<'_>,
     ) -> Result<Option<Self>, MirVerificationError> {
-        work.charge(function.blocks.len())?;
+        work.check()?;
         let mut blocks = vec![false; function.blocks.len()];
         for &index in &graph.order {
-            work.charge(1)?;
+            work.check()?;
             let block = &function.blocks[index];
             blocks[index] = index != function.entry.index()
                 && !graph.loop_boundary[index]
@@ -297,14 +297,14 @@ impl Threadable {
         if !blocks.iter().any(|&candidate| candidate) {
             return Ok(None);
         }
-        work.charge(function.temps.len())?;
+        work.check()?;
         let mut parameters = vec![None; function.temps.len()];
         let mut has_parameters = false;
         for &index in &graph.order {
-            work.charge(1)?;
+            work.check()?;
             if blocks[index] {
                 let values = &function.blocks[index].parameters;
-                work.charge(values.len())?;
+                work.check()?;
                 has_parameters |= !values.is_empty();
                 for (position, value) in values.iter().enumerate() {
                     parameters[value.temp.index()] = Some((index, position));
@@ -332,11 +332,11 @@ fn visit_uses(
     mut visit: impl FnMut(usize, MirValue),
 ) -> Result<(), MirVerificationError> {
     for (source, block) in function.blocks.iter().enumerate() {
-        work.charge(1)?;
+        work.check()?;
         for instruction in &block.instructions {
-            work.charge(1)?;
+            work.check()?;
             let inputs = instruction.inputs();
-            work.charge(inputs.len())?;
+            work.check()?;
             for value in inputs {
                 visit(source, value);
             }
@@ -345,7 +345,7 @@ fn visit_uses(
             visit(source, value);
         }
         for &value in block.edge_arguments.iter().flatten() {
-            work.charge(1)?;
+            work.check()?;
             visit(source, value);
         }
     }
@@ -365,12 +365,12 @@ fn rewrite_uses(
         }
     };
     for (block, &remove) in function.blocks.iter_mut().zip(removed) {
-        work.charge(1)?;
+        work.check()?;
         if remove {
             continue;
         }
         for instruction in &mut block.instructions {
-            work.charge(1 + instruction.inputs().len())?;
+            work.check()?;
             instruction.rewrite_inputs(rewrite);
         }
         block
@@ -379,7 +379,7 @@ fn rewrite_uses(
             .expect("verified terminator")
             .rewrite_input(rewrite);
         for value in block.edge_arguments.iter_mut().flatten() {
-            work.charge(1)?;
+            work.check()?;
             rewrite(value);
         }
     }

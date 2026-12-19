@@ -48,6 +48,9 @@ impl NameResolution {
 /// not qualified-path traversal or importer-relative visibility filtering.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NameTable {
+    /// All tiers in this assembled scope. Replacements start from their
+    /// own base table, so withdrawn candidates do not carry over.
+    pub(super) contributions: usize,
     /// Source owner for localizing targets; absent for synthetic namespace tables.
     pub(crate) unit: Option<SourceUnit>,
     /// Ordered local spellings and all tiered binding candidates.
@@ -84,6 +87,7 @@ impl NameTable {
         name: LocalName,
         candidate: BindingCandidate,
     ) {
+        self.contributions += 1;
         let entry = &mut self.entries.entry(name).or_default()[namespace];
         match candidate.origin {
             BindingOrigin::GlobImport(_) => entry.globs.push(candidate),

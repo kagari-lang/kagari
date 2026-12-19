@@ -12,6 +12,8 @@ struct Block {
     predecessors: Vec<usize>,
     live_out: Box<[u64]>,
     queued: bool,
+    visited: bool,
+    merged: bool,
 }
 
 pub(super) fn await_site(
@@ -22,7 +24,7 @@ pub(super) fn await_site(
 ) -> Result<ParkLiveness, VerifyError> {
     let width = ref_count.div_ceil(64);
     budget.park_bytes(size_of::<ParkLiveness>() + width * size_of::<u64>())?;
-    budget.work(width)?;
+    budget.check()?;
     Ok(ParkLiveness {
         pc,
         ordinal,
@@ -59,15 +61,15 @@ impl<'a> Analysis<'a> {
         let state_bytes = words * size_of::<u64>();
         let mut bytes_left = MAX_LIVE_STATE_BYTES - state_bytes;
         for (id, range) in flow.reachable() {
-            budget.work(1 + words)?;
+            budget.check()?;
             charge(
                 &mut bytes_left,
                 state_bytes,
                 "park liveness state per function",
             )?;
             blocks[id].live_out = zero_mask(words)?;
-            for successor in steps[range.end - 1].control.successors(range.end) {
-                budget.work(1)?;
+            for successor in steps[range.end - 1].control.destinations(range.end)? {
+                budget.check()?;
                 blocks[flow.block_index(successor)].predecessors.push(id);
             }
         }
@@ -91,7 +93,7 @@ impl<'a> Analysis<'a> {
         if debug {
             for park in &mut *parks {
                 budget.park_bytes(words * size_of::<u64>())?;
-                budget.work(words)?;
+                budget.check()?;
                 park.watched = zero_mask(words)?;
             }
         }
@@ -100,7 +102,8 @@ impl<'a> Analysis<'a> {
             budget.check()?;
             let block = &mut self.blocks[id];
             if debug {
-                budget.work(words)?;
+                block.visited = false;
+                block.merged = false;
                 block.live_out.fill(0);
             }
             block.queued = true;
@@ -109,9 +112,12 @@ impl<'a> Analysis<'a> {
         while let Some(id) = pending.pop_front() {
             let block = &mut self.blocks[id];
             block.queued = false;
-            budget.work(words)?;
-            self.live.copy_from_slice(&block.live_out);
             let range = self.flow.range(id);
+            if block.visited {
+                budget.work(words + range.len())?;
+            }
+            block.visited = true;
+            self.live.copy_from_slice(&block.live_out);
             visit_block(
                 self.steps,
                 range,
@@ -121,11 +127,23 @@ impl<'a> Analysis<'a> {
                 demand,
                 budget,
             )?;
+            if self.live.iter().all(|&word| word == 0) {
+                continue;
+            }
             for index in 0..self.blocks[id].predecessors.len() {
                 let predecessor = self.blocks[id].predecessors[index];
                 let block = &mut self.blocks[predecessor];
-                budget.work(words)?;
-                if union(&mut block.live_out, &self.live) && !block.queued {
+                // Each retained row receives one initial nonempty input.
+                // Additional fan-out and cyclic merges can multiply that cost.
+                let changed = if block.merged {
+                    budget.work(words)?;
+                    union(&mut block.live_out, &self.live)
+                } else {
+                    block.live_out.copy_from_slice(&self.live);
+                    block.merged = true;
+                    true
+                };
+                if changed && !block.queued {
                     block.queued = true;
                     pending.push_back(predecessor);
                 }
@@ -158,7 +176,6 @@ impl<'a> Analysis<'a> {
             let (sites, rest) = parks.split_at_mut(count);
             parks = rest;
             if !sites.is_empty() && reachable {
-                budget.work(self.live.len())?;
                 self.live.copy_from_slice(&self.blocks[id].live_out);
                 visit_block(
                     self.steps,
@@ -196,7 +213,7 @@ fn visit_block(
     let tail_mask = (1u64 << (ref_count % 64)) - 1;
     for ordinal in range.rev() {
         let step = &steps[ordinal];
-        budget.work(1)?;
+        budget.check()?;
         let effect = &step.effect;
         for slot in [effect.write, effect.temporary_write]
             .into_iter()
@@ -222,7 +239,6 @@ fn visit_block(
             }
         }
         if let Some(park) = parks.next_if(|park| park.ordinal as usize == ordinal) {
-            budget.work(live.len())?;
             match demand {
                 Demand::Program => park.program.copy_from_slice(live),
                 Demand::Debug(_) => {

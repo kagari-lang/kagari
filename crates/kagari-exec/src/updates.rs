@@ -32,7 +32,7 @@ use kagari_types::{
     ty::{Ty, substitution::TypeTransformError},
 };
 use serde::{Deserialize, Serialize};
-use std::{error::Error, fmt, iter};
+use std::{error::Error, fmt};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateError {
@@ -201,9 +201,6 @@ pub struct BodyRecord {
     pub captures: Vec<Ty>,
     /// Present exactly for static recipes and their lexical generated children.
     pub initializer_code: Option<InitializerCode>,
-    /// The backend independently reconciles this vocabulary and instruction stream.
-    pub actual_format: u32,
-    pub actual_instructions: Vec<CanonicalInstruction>,
 }
 
 /// Recipe-local executable before optional simplification. Cross-body references
@@ -231,13 +228,6 @@ impl BodyRecord {
             && self.signature == other.signature
             && self.captures == other.captures
     }
-
-    pub(super) fn instruction_streams(&self) -> impl Iterator<Item = &[CanonicalInstruction]> {
-        self.initializer_code
-            .iter()
-            .map(|code| code.instructions.as_slice())
-            .chain(iter::once(self.actual_instructions.as_slice()))
-    }
 }
 
 /// Historical body edges survive replacement without retaining executable leases.
@@ -250,6 +240,8 @@ pub struct BodyRequirement {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanonicalInstruction {
+    /// Exact normalized instruction data. Typed references are in operands.
+    pub payload: Vec<u8>,
     pub opcode: u32,
     pub operands: Vec<CanonicalOperand>,
 }
@@ -264,7 +256,6 @@ pub enum CanonicalOperand {
     Representation(ValueType),
     Unsigned(u64),
     Signed(i64),
-    Bytes(Vec<u8>),
     Declaration(DefinitionId),
     Type(Ty),
     Application(ConcreteFunctionIdentity),

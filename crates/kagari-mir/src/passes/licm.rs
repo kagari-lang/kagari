@@ -19,7 +19,7 @@ pub(super) fn apply(
     layouts: &Layouts<'_>,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
-    work.charge(0)?;
+    work.check()?;
     for function in functions {
         hoist(function, layouts, work)?;
     }
@@ -35,12 +35,12 @@ fn hoist(
     if search.candidates.is_empty() {
         return Ok(());
     }
-    work.charge(2 * function.blocks.len())?;
+    work.check()?;
     let mut predecessors = vec![Vec::new(); function.blocks.len()];
     for (source, block) in function.blocks.iter().enumerate() {
-        work.charge(1)?;
+        work.check()?;
         for target in terminator(block).successors() {
-            work.charge(1)?;
+            work.check()?;
             predecessors[target.index()].push(source);
         }
     }
@@ -50,7 +50,7 @@ fn hoist(
         blocks: Vec::new(),
     };
     for &(header, preheader) in &search.candidates {
-        work.charge(1)?;
+        work.check()?;
         let destination = &function.blocks[preheader];
         // Literal speculation across a guard should not extend a
         // literal's lifetime over a nested loop. Guaranteed reads stay
@@ -86,7 +86,7 @@ fn hoist(
         }
         if literals {
             for &source in &members.blocks {
-                work.charge(1)?;
+                work.check()?;
                 let [source, destination] = function
                     .blocks
                     .get_disjoint_mut([source, preheader])
@@ -131,7 +131,7 @@ struct LoopSearch {
 
 impl LoopSearch {
     fn new(function: &MirFunction, work: &mut Work<'_>) -> Result<Self, MirVerificationError> {
-        work.charge(function.blocks.len())?;
+        work.check()?;
         let mut states = vec![Visit::Unseen; function.blocks.len()];
         let mut candidates = Vec::new();
         let mut pending = vec![Step::Enter(TreeEdge {
@@ -141,7 +141,7 @@ impl LoopSearch {
         // Any dominance backedge targets a DFS ancestor. A DFS backedge alone
         // does not prove dominance, but avoids reverse searches in acyclic CFGs.
         while let Some(step) = pending.pop() {
-            work.charge(1)?;
+            work.check()?;
             match step {
                 Step::Enter(edge) => match states[edge.block] {
                     Visit::Unseen => {
@@ -193,7 +193,7 @@ impl LoopMembers {
         let header = &function.blocks[self.blocks[0]];
         let mut end = 0;
         for (i, op) in header.instructions.iter().enumerate() {
-            work.charge(1)?;
+            work.check()?;
             match op {
                 Instruction::LoadLocal { .. } => {}
                 Instruction::ReadAggregateField { field, .. } if layouts.stable(field) => {
@@ -207,9 +207,9 @@ impl LoopMembers {
         }
         let mut written = HashSet::new();
         for &index in &self.blocks {
-            work.charge(1)?;
+            work.check()?;
             for op in &function.blocks[index].instructions {
-                work.charge(1)?;
+                work.check()?;
                 if let Instruction::StoreLocal { local, .. } = op {
                     written.insert(*local);
                 }
@@ -217,12 +217,12 @@ impl LoopMembers {
         }
         let mut varying = HashSet::new();
         for parameter in &header.parameters {
-            work.charge(1)?;
+            work.check()?;
             varying.insert(parameter.temp);
         }
         let mut count = 0;
         for (i, op) in header.instructions[..end].iter().enumerate() {
-            work.charge(1)?;
+            work.check()?;
             match op {
                 Instruction::LoadLocal { local, .. } if !written.contains(local) => {}
                 Instruction::ReadAggregateField { base, .. } if !varying.contains(&base.temp) => {
@@ -252,10 +252,10 @@ impl LoopMembers {
         // walk backwards from all other incoming edges together. Reaching
         // entry would expose a path into a latch that bypasses the header.
         while let Some(&block) = self.blocks.get(position) {
-            work.charge(1)?;
+            work.check()?;
             position += 1;
             for &source in &predecessors[block] {
-                work.charge(1)?;
+                work.check()?;
                 if block == header && source == preheader {
                     continue;
                 }
@@ -287,7 +287,7 @@ fn move_prefix(
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
     let blocks = &mut function.blocks;
-    work.charge(3 * blocks[header].instructions.len() + 1)?;
+    work.check()?;
     let next = BlockId::new(blocks.len());
     let from = &mut blocks[preheader];
     let destination = if let Some(Terminator::Branch {
@@ -343,11 +343,11 @@ fn hoist_block(
     let before = destination.instructions.len();
     let mut kept = 0;
     for read in 0..source.instructions.len() {
-        work.charge(1)?;
+        work.check()?;
         let span = source.instruction_spans[read];
         let synthetic = span == Span::default() && source.instruction_scopes[read] == scope;
         if (work.release || synthetic) && scalar_load(&source.instructions[read]) {
-            work.charge(3)?;
+            work.check()?;
             destination
                 .instructions
                 .push(source.instructions[read].clone());
@@ -358,7 +358,7 @@ fn hoist_block(
             continue;
         }
         if kept != read {
-            work.charge(6)?;
+            work.check()?;
             source.instructions.swap(kept, read);
             source.instruction_spans.swap(kept, read);
             source.instruction_scopes.swap(kept, read);
@@ -378,7 +378,7 @@ fn hoist_block(
                 Instruction::Binary { dst, .. } if dst == cond => None,
                 _ => break,
             };
-            work.charge(3)?;
+            work.check()?;
             let to = from + (after - before);
             destination.instructions.swap(from, to);
             destination.instruction_spans.swap(from, to);
@@ -390,7 +390,7 @@ fn hoist_block(
     while source.instructions.len() > kept {
         // Only the cloned scalar loads remain in the tail.
         let end = source.instructions.len().saturating_sub(256).max(kept);
-        work.charge(3 * (source.instructions.len() - end))?;
+        work.check()?;
         source.instructions.truncate(end);
         source.instruction_spans.truncate(end);
         source.instruction_scopes.truncate(end);

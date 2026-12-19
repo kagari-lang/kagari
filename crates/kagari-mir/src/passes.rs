@@ -3,8 +3,8 @@
 //! These passes preserve effect order and source provenance. Dead operations and
 //! their parallel span/scope entries are deleted only when that does not lose an
 //! observation. Fresh verification rebuilds logical offsets, roots, safepoints
-//! and debug facts. No charge-only operations
-//! survive. Pass work limits bound compilation, not script execution.
+//! and debug facts. Optional transforms decline locally when their
+//! placement or duplication bounds would be exceeded.
 //!
 //! With debug assertions, set `KAGARI_DEV_MIR` to an exact MIR function name
 //! for before/after MIR, CFG and pass diagnostics on stderr. Use `kg inspect`
@@ -46,21 +46,9 @@ pub enum OptLevel {
     Release,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PassOptions {
     pub level: OptLevel,
-    /// Per-body visits, operand accesses, scratch initialization and compaction moves.
-    /// MIR verification/analysis additionally enforces its own resource bounds.
-    pub max_work: usize,
-}
-
-impl Default for PassOptions {
-    fn default() -> Self {
-        Self {
-            level: OptLevel::Release,
-            max_work: 1_000_000,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -90,14 +78,12 @@ pub fn optimize(
 ) -> Result<PassResult, MirVerificationError> {
     let mut work = Work {
         overflow,
-        used: 0,
-        limit: options.max_work,
         release: options.level == OptLevel::Release,
         cancel,
         #[cfg(debug_assertions)]
         trace: None,
     };
-    work.charge(0)?;
+    work.check()?;
     let mut statistics = PassStatistics::default();
     if options.level == OptLevel::None {
         return Ok(PassResult { module, statistics });
@@ -113,11 +99,6 @@ pub fn optimize(
         Layouts::default()
     };
     for function in &mut raw.functions {
-        work.used = 0;
-        #[cfg(debug_assertions)]
-        if let Some(trace) = &mut work.trace {
-            trace.begin_function();
-        }
         optimize_function(function, &layouts, &mut statistics, &mut work)?;
     }
     #[cfg(debug_assertions)]
@@ -146,7 +127,7 @@ fn optimize_function(
             let result = $pass::$run($($arg),*);
             #[cfg(debug_assertions)]
             if let (Some(trace), Some(start)) = (work.trace.as_mut(), timer) {
-                trace.pass(stringify!($pass), start.elapsed(), work.used, result.is_ok(), &functions[0]);
+                trace.pass(stringify!($pass), start.elapsed(), result.is_ok(), &functions[0]);
             }
             result?
         }};
@@ -182,8 +163,6 @@ fn optimize_function(
 struct Work<'a> {
     overflow: OverflowPolicy,
     release: bool,
-    used: usize,
-    limit: usize,
     cancel: &'a CancellationToken,
     #[cfg(debug_assertions)]
     trace: Option<Trace>,
@@ -191,19 +170,17 @@ struct Work<'a> {
 
 impl<'a> Work<'a> {
     #[cfg(test)]
-    fn checked(cancel: &'a CancellationToken, release: bool, limit: usize) -> Self {
+    fn checked(cancel: &'a CancellationToken, release: bool) -> Self {
         Self {
             overflow: OverflowPolicy::Checked,
             release,
-            limit,
-            used: 0,
             cancel,
             #[cfg(debug_assertions)]
             trace: None,
         }
     }
 
-    fn charge(&mut self, count: usize) -> Result<(), MirVerificationError> {
+    fn check(&self) -> Result<(), MirVerificationError> {
         let error = |kind| MirVerificationError {
             function: None,
             block: None,
@@ -213,14 +190,6 @@ impl<'a> Work<'a> {
         };
         self.cancel
             .check()
-            .map_err(|_| error(MirVerificationErrorKind::Cancelled))?;
-        self.used = self.used.saturating_add(count);
-        if self.used > self.limit {
-            return Err(error(MirVerificationErrorKind::Limit {
-                resource: "MIR optimization work",
-                limit: self.limit,
-            }));
-        }
-        Ok(())
+            .map_err(|_| error(MirVerificationErrorKind::Cancelled))
     }
 }

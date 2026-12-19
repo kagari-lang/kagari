@@ -11,9 +11,10 @@ mod render;
 mod type_exports;
 pub mod updates;
 mod views;
+mod visibility;
 
 use crate::{
-    function::{MirFunction, MirModule, MirTy},
+    function::{MirFunction, MirTy},
     ids::InstanceId,
     instruction::{
         CallTarget, ConstructionTarget as MirConstruction, Instruction, OperationResult,
@@ -22,6 +23,8 @@ use crate::{
     program::{
         construction::UpdateCoverage,
         records::{InterfaceView, MirProgram},
+        updates::planning::PlannedModule,
+        visibility::Visibility,
     },
     verify::{
         MirVerificationError, VerifiedMirModule,
@@ -50,7 +53,7 @@ use kagari_exec::{
     host::external::bindings_match as external_bindings_match,
     layout::LayoutValidationError,
     updates::{
-        UpdateError, UpdateEvidence,
+        CanonicalInstruction, UpdateError, UpdateEvidence,
         demands::{Coverage, Publication},
     },
 };
@@ -142,19 +145,20 @@ impl VerifiedMirProgram {
     }
 
     /// Transfer editable records while discarding program and module verification seals.
-    pub fn into_unverified(self) -> MirProgram {
-        MirProgram {
+    pub fn into_unverified(self, cancel: &CancellationToken) -> Result<MirProgram, UpdateError> {
+        let modules = self
+            .modules
+            .into_iter()
+            .map(VerifiedMirModule::into_unverified)
+            .collect::<Vec<_>>();
+        Ok(MirProgram {
             overflow: self.overflow,
             root: self.root,
             exports: self.exports,
             interface_views: self.interface_views,
-            update_evidence: self.update_evidence,
-            modules: self
-                .modules
-                .into_iter()
-                .map(VerifiedMirModule::into_unverified)
-                .collect(),
-        }
+            update_evidence: updates::editable(&modules, self.update_evidence, cancel)?,
+            modules,
+        })
     }
 }
 
@@ -164,7 +168,7 @@ pub fn verify_program(
     input: MirProgram,
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirProgram, ProgramError> {
-    link_program(input, None, false, cancel)
+    link_editable(input, None, cancel)
 }
 
 /// Verify and optimize an editable candidate, then link its final module seals.
@@ -174,10 +178,9 @@ pub fn optimize_program(
     options: &PassOptions,
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirProgram, ProgramError> {
-    link_program(
+    link_editable(
         input,
         (options.level != OptLevel::None).then_some(options),
-        false,
         cancel,
     )
 }
@@ -185,9 +188,10 @@ pub fn optimize_program(
 /// Compile source-owned MIR. Capture pre-optimization requirements from the
 /// same owned bodies that will be verified and optimized.
 pub fn compile_program(
-    input: MirProgram<updates::EvidenceInputs>,
+    input: MirProgram<updates::EvidenceInputs, PlannedModule>,
     options: &PassOptions,
-    complete: impl FnOnce(&mut UpdateEvidence) -> Result<(), UpdateError>,
+    associations: &[(DefinitionId, ConcreteFunctionIdentity)],
+    complete: impl FnOnce(&mut updates::Completion<'_>) -> Result<(), UpdateError>,
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirProgram, ProgramError> {
     let MirProgram {
@@ -198,14 +202,22 @@ pub fn compile_program(
         exports,
         update_evidence,
     } = input;
+    let (modules, plans): (Vec<_>, Vec<_>) =
+        modules.into_iter().map(PlannedModule::into_parts).unzip();
     let evidence_error = |cause| ProgramError {
         module: Box::new(root.clone()),
         kind: update_error(cause),
     };
-    let mut update_evidence =
-        updates::capture_before_optimization(&modules, update_evidence, cancel)
-            .map_err(evidence_error)?;
-    complete(&mut update_evidence).map_err(evidence_error)?;
+    let update_evidence = updates::capture_before_optimization(
+        &modules,
+        plans,
+        update_evidence,
+        associations,
+        options.level != OptLevel::None,
+        complete,
+        cancel,
+    )
+    .map_err(evidence_error)?;
     link_program(
         MirProgram {
             overflow,
@@ -216,7 +228,7 @@ pub fn compile_program(
             update_evidence,
         },
         (options.level != OptLevel::None).then_some(options),
-        true,
+        None,
         cancel,
     )
 }
@@ -229,10 +241,42 @@ fn update_error(cause: UpdateError) -> ProgramErrorKind {
     }
 }
 
-fn link_program(
+fn link_editable(
     input: MirProgram,
     optimization: Option<&PassOptions>,
-    captured: bool,
+    cancel: &CancellationToken,
+) -> Result<VerifiedMirProgram, ProgramError> {
+    let MirProgram {
+        root,
+        overflow,
+        modules,
+        exports,
+        interface_views,
+        update_evidence,
+    } = input;
+    let updates::EditableEvidence {
+        publication,
+        listings,
+    } = update_evidence;
+    link_program(
+        MirProgram {
+            root,
+            overflow,
+            modules,
+            exports,
+            interface_views,
+            update_evidence: publication,
+        },
+        optimization,
+        Some(listings),
+        cancel,
+    )
+}
+
+fn link_program(
+    input: MirProgram<UpdateEvidence>,
+    optimization: Option<&PassOptions>,
+    listings: Option<Vec<Vec<CanonicalInstruction>>>,
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirProgram, ProgramError> {
     let MirProgram {
@@ -245,7 +289,13 @@ fn link_program(
     } = input;
     let error = |module: &ModuleIdentity, kind| ProgramError {
         module: Box::new(module.clone()),
-        kind,
+        // Visibility callbacks return Option or bool. A cancelled search
+        // never becomes a spurious missing-owner diagnostic.
+        kind: if cancel.check().is_err() {
+            ProgramErrorKind::Cancelled
+        } else {
+            kind
+        },
     };
     cancel
         .check()
@@ -287,12 +337,14 @@ fn link_program(
         };
         verified_inputs.push(module);
     }
-    if optimization.is_some() && !captured {
+    if optimization.is_some()
+        && let Some(listings) = &listings
+    {
         let input_refs = verified_inputs
             .iter()
             .map(|module| &**module)
             .collect::<Vec<_>>();
-        updates::verify(&input_refs, &update_evidence, cancel)
+        updates::verify(&input_refs, &update_evidence, listings, cancel)
             .map_err(|cause| error(&root, update_error(cause)))?;
     }
     for mut module in verified_inputs {
@@ -388,9 +440,11 @@ fn link_program(
         return Err(error(&root, ProgramErrorKind::InvalidGraph));
     };
     let cancelled = |module| error(module, ProgramErrorKind::Cancelled);
-    let root_scope = dependency_closure(root_index, &module_refs, &indices, cancel)
-        .ok_or_else(|| cancelled(&root))?;
-    if root_scope.len() != modules.len() {
+    let reachable = Visibility::new(root_index, false, &module_refs, &indices, cancel)
+        .modules()
+        .count();
+    cancel.check().map_err(|_| cancelled(&root))?;
+    if reachable != modules.len() {
         return Err(error(&root, ProgramErrorKind::InvalidGraph));
     }
     let evidence_error = |module, cause: DefinitionReferenceError| {
@@ -405,11 +459,8 @@ fn link_program(
     };
     views::validate(&interface_views, &module_refs, &indices, cancel)
         .map_err(|kind| error(&root, kind))?;
-    if optimization.is_some() || captured {
-        update_evidence = updates::refresh_borrowed(&module_refs, update_evidence, cancel)
-            .map_err(|cause| error(&root, update_error(cause)))?;
-    } else {
-        updates::verify(&module_refs, &update_evidence, cancel)
+    if optimization.is_some() {
+        update_evidence = updates::refresh_borrowed(&module_refs, update_evidence, None, cancel)
             .map_err(|cause| error(&root, update_error(cause)))?;
     }
     let scoped_evidence = inventory
@@ -448,23 +499,23 @@ fn link_program(
     }
     // Calls may follow public facades, so their owner can be a transitive dependency.
     for (index, (module, evidence)) in modules.iter().zip(scoped_evidence).enumerate() {
-        let local;
-        let dependencies = if index == root_index || module.dependencies.contains(&root) {
-            &root_scope
-        } else {
-            local = dependency_closure(index, &module_refs, &indices, cancel)
-                .ok_or_else(|| cancelled(&module.identity))?;
-            &local
-        };
+        let dependencies = Visibility::new(
+            index,
+            index == root_index || module.dependencies.contains(&root),
+            &module_refs,
+            &indices,
+            cancel,
+        );
+        let visible = |position| dependencies.contains(position);
         let visible_module = |id: &ModuleIdentity| {
             let position = *indices.get(id)?;
             dependencies
-                .contains(&position)
+                .contains(position)
                 .then_some(module_refs[position])
         };
         let owner = |id: &DefinitionId| visible_module(id.module());
         inventory
-            .validate_in_closure(&**module, dependencies, cancel)
+            .validate_in_closure(&**module, visible, cancel)
             .map_err(|cause| {
                 error(
                     &module.identity,
@@ -659,7 +710,7 @@ fn link_program(
                     ProgramErrorKind::UnresolvedFunction(contract.declaration.clone()),
                 )
             })?;
-            if target.module == index || !dependencies.contains(&target.module) {
+            if target.module == index || !dependencies.contains(target.module) {
                 return Err(error(
                     &module.identity,
                     ProgramErrorKind::UnresolvedFunction(contract.declaration.clone()),
@@ -711,11 +762,11 @@ fn link_program(
         if !native::validate(
             module,
             visible_module,
-            || dependencies.iter().map(|&index| module_refs[index]),
+            || dependencies.modules(),
             |instance| {
                 let target = bindings.get(instance)?;
                 dependencies
-                    .contains(&target.module)
+                    .contains(target.module)
                     .then(|| &modules[target.module].functions[target.function.index()])
             },
             cancel,
@@ -732,7 +783,7 @@ fn link_program(
             return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
         }
         inventory
-            .validate_scoped_evidence(evidence, dependencies, cancel)
+            .validate_scoped_evidence(evidence, visible, cancel)
             .map_err(|cause| evidence_error(&module.identity, cause))?;
     }
     drop(named);
@@ -865,6 +916,12 @@ fn link_program(
             },
         )
     })?;
+    if optimization.is_none()
+        && let Some(listings) = listings
+    {
+        updates::verify(&module_refs, &update_evidence, &listings, cancel)
+            .map_err(|cause| error(&root, update_error(cause)))?;
+    }
     Ok(VerifiedMirProgram {
         overflow,
         root,
@@ -882,25 +939,4 @@ fn linked_result(caller: &MirFunction, dst: OperationResult, result: &Ty) -> boo
         && dst
             .value()
             .is_none_or(|value| caller.temp_type(value.temp) == Some(MirTy::Value(result)))
-}
-
-fn dependency_closure(
-    root: usize,
-    modules: &[&MirModule],
-    indices: &HashMap<ModuleIdentity, usize>,
-    cancel: &CancellationToken,
-) -> Option<HashSet<usize>> {
-    let mut visited = HashSet::from([root]);
-    let mut pending = vec![root];
-    while let Some(index) = pending.pop() {
-        cancel.check().ok()?;
-        for dependency in &modules[index].dependencies {
-            cancel.check().ok()?;
-            let dependency = indices[dependency];
-            if visited.insert(dependency) {
-                pending.push(dependency);
-            }
-        }
-    }
-    Some(visited)
 }

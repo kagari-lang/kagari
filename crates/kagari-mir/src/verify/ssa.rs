@@ -3,8 +3,7 @@ use crate::{
     ids::{BlockId, TempId},
     instruction::{Instruction, MirValue, Terminator},
     verify::{
-        Context, MirVerificationError, MirVerificationErrorKind as Error,
-        analysis::{Budget, try_capacity},
+        Context, MirVerificationError, MirVerificationErrorKind as Error, analysis::try_capacity,
         operation,
     },
 };
@@ -25,6 +24,43 @@ enum Definition {
     Value,
     Index(usize),
     Alias(TempId),
+    Resolving(Option<TempId>),
+}
+
+fn tuple_index(
+    slots: &mut [Definition],
+    mut index: TempId,
+    context: Context<'_>,
+) -> Result<usize, MirVerificationError> {
+    // Reverse the active path in place. Encountering a reversed
+    // slot again is a cycle, never a constant endpoint.
+    let mut path = None;
+    let position = loop {
+        context.check_cancel()?;
+        match slots[index.index()] {
+            Definition::Index(position) => break position,
+            Definition::Alias(src) => {
+                slots[index.index()] = Definition::Resolving(path);
+                path = Some(index);
+                index = src;
+            }
+            _ => {
+                return Err(operation::invalid_type(
+                    context,
+                    "tuple index must be a constant",
+                ));
+            }
+        }
+    };
+    while let Some(temp) = path {
+        context.check_cancel()?;
+        let Definition::Resolving(previous) = slots[temp.index()] else {
+            unreachable!()
+        };
+        slots[temp.index()] = Definition::Index(position);
+        path = previous;
+    }
+    Ok(position)
 }
 
 pub(super) type TupleFields = Vec<(BlockId, usize, usize)>;
@@ -86,34 +122,20 @@ impl<'a> Definitions<'a> {
     }
 
     pub(super) fn verify_tuple_reads(
-        &self,
+        &mut self,
         function: &MirFunction,
         context: Context<'_>,
-        budget: &mut Budget,
     ) -> Result<TupleFields, MirVerificationError> {
         let mut fields = try_capacity(self.tuple_reads.len(), context)?;
         for &(context, base, index, dst) in &self.tuple_reads {
-            budget.work(1, context)?;
+            context.check_cancel()?;
             let Some(MirTy::Value(base_ty)) = function.temp_type(base.temp) else {
                 unreachable!("checked tuple receiver");
             };
             let TyKind::Tuple(items) = base_ty.kind() else {
                 unreachable!("checked tuple receiver");
             };
-            let mut index = index.temp;
-            let position = loop {
-                budget.work(1, context)?;
-                match self.slots[index.index()] {
-                    Definition::Index(position) => break position,
-                    Definition::Alias(src) => index = src,
-                    _ => {
-                        return Err(operation::invalid_type(
-                            context,
-                            "tuple index must be a constant",
-                        ));
-                    }
-                }
-            };
+            let position = tuple_index(&mut self.slots, index.temp, context)?;
             let item = items
                 .get(position)
                 .ok_or_else(|| operation::invalid_type(context, "tuple index out of bounds"))?;
@@ -132,10 +154,9 @@ impl<'a> Definitions<'a> {
         function: &MirFunction,
         parameters: &[MirValue],
         context: Context<'_>,
-        budget: &mut Budget,
     ) -> Result<(), MirVerificationError> {
         for &parameter in parameters {
-            budget.work(1, context)?;
+            context.check_cancel()?;
             context.value(function, parameter)?;
             if function.temp_type(parameter.temp).is_none() {
                 return Err(context.error(Error::InvalidBlockParameters));
@@ -151,7 +172,6 @@ pub(super) fn verify_edges(
     terminator: &Terminator,
     arguments: &[Vec<MirValue>; 2],
     context: Context<'_>,
-    budget: &mut Budget,
 ) -> Result<(), MirVerificationError> {
     let successors = terminator.successors();
 
@@ -172,7 +192,7 @@ pub(super) fn verify_edges(
             }));
         }
         for (&argument, &parameter) in arguments.iter().zip(parameters) {
-            budget.work(1, context)?;
+            context.check_cancel()?;
             context.value(function, argument)?;
             context.expect(argument.ty, parameter.ty, "edge argument")?;
             let expected = function.temp_type(parameter.temp);
@@ -186,4 +206,43 @@ pub(super) fn verify_edges(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tuple_indices_follow_a_shared_tail_and_reject_a_cycle() {
+        let context = Context {
+            function: None,
+            block: None,
+            instruction: None,
+            span: None,
+            cancel: &Default::default(),
+        };
+        let chain = || {
+            (1..=32_768)
+                .map(|i| Definition::Alias(TempId::new(i)))
+                .collect::<Vec<_>>()
+        };
+        let mut slots = chain();
+        slots.push(Definition::Index(7));
+        for index in 0..slots.len() {
+            assert_eq!(
+                tuple_index(&mut slots, TempId::new(index), context).unwrap(),
+                7
+            );
+        }
+        let mut cycle = chain();
+        cycle.push(Definition::Alias(TempId::new(1)));
+        assert!(matches!(
+            tuple_index(&mut cycle, TempId::new(0), context)
+                .unwrap_err()
+                .kind,
+            Error::Contract(ContractError::InvalidOperation {
+                reason: "tuple index must be a constant"
+            })
+        ));
+    }
 }

@@ -366,7 +366,9 @@ fn join_preserves_evaluation_order_and_validates_operands() {
 fn with_join_intrinsic(cancel: &CancellationToken) -> VerifiedMirProgram {
     // Source interpolation also selects a formatter. Start from a checked
     // source array expression and exercise just the intrinsic at its MIR boundary.
-    let mut draft = mir_with_level(ARRAYS, OptLevel::None).into_unverified();
+    let mut draft = mir_with_level(ARRAYS, OptLevel::None)
+        .into_unverified(&Default::default())
+        .unwrap();
     let body = draft
         .modules
         .iter_mut()
@@ -399,7 +401,7 @@ fn with_join_intrinsic(cancel: &CancellationToken) -> VerifiedMirProgram {
         callee: CallTarget::RuntimePrimitive(RuntimePrimitive::StringPartsJoin),
         args: [base, separator].into_iter().collect(),
     };
-    let previous = draft.update_evidence;
+    let previous = draft.update_evidence.publication;
     draft.update_evidence = build(
         &draft.modules,
         EvidenceInputs {

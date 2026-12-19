@@ -167,7 +167,7 @@ impl SemanticHash {
             max_depth,
         }: ConstLimits,
     ) {
-        self.number(max_steps);
+        self.optional(max_steps.as_ref(), |hash, &steps| hash.number(steps));
         self.number(max_depth);
     }
 

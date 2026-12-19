@@ -173,7 +173,7 @@ pub(crate) fn mir_with_edited_root(
         .expect("program MIR lowering should succeed");
     assert_eq!(original.root(), &edited.identity);
     let root = original.root().clone();
-    let mut members = original.into_unverified();
+    let mut members = original.into_unverified(&Default::default()).unwrap();
     let slot = members
         .modules
         .iter()

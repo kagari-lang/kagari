@@ -19,15 +19,13 @@ pub(super) fn apply(
     function: &mut MirFunction,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
-    work.charge(0)?;
+    work.check()?;
     // Suspension retains frame locations. Leave these functions alone
     // until promotion can account for both resume and watch demand.
     if !function.effects.may_suspend && function.locals.len() != function.params.len() {
-        // Leave half the remaining allowance for copies and cleanup.
-        let ceiling = work.used + work.limit.saturating_sub(work.used) / 2;
-        try_commit(function, function.locals.len(), ceiling, work)?;
+        try_commit(function, function.locals.len(), work)?;
     }
-    work.charge(0)
+    work.check()
 }
 
 /// All homes from `required` onwards are temporary. Commit only
@@ -35,11 +33,10 @@ pub(super) fn apply(
 pub(super) fn try_commit(
     function: &mut MirFunction,
     required: usize,
-    ceiling: usize,
     work: &mut Work<'_>,
 ) -> Result<bool, MirVerificationError> {
     let mut effort = Effort {
-        remaining: ceiling.saturating_sub(work.used),
+        remaining: 1_000_000,
         work,
     };
     match prepare(function, &mut effort) {
@@ -52,9 +49,8 @@ pub(super) fn try_commit(
     }
 }
 
-// Frontier materialization and alias convergence need not be linear. Reserve
-// headroom for later passes; actual visits always debit the shared Work, and
-// cancellation or hard exhaustion is never converted to a successful skip.
+// Frontier expansion, repeated predecessor visits and alias convergence
+// can amplify a single CFG. Decline this private plan before mutation.
 struct Effort<'a, 'b> {
     remaining: usize,
     work: &'a mut Work<'b>,
@@ -66,14 +62,18 @@ enum Stop {
 }
 
 impl Effort<'_, '_> {
-    fn charge(&mut self, cost: usize) -> Result<(), Stop> {
-        self.remaining = self.remaining.checked_sub(cost).ok_or(Stop::Skip)?;
-        self.work.charge(cost).map_err(Stop::Failed)
+    fn repeated(&mut self) -> Result<(), Stop> {
+        self.remaining = self.remaining.checked_sub(1).ok_or(Stop::Skip)?;
+        self.check()
+    }
+
+    fn check(&self) -> Result<(), Stop> {
+        self.work.check().map_err(Stop::Failed)
     }
 }
 
 fn prepare(function: &MirFunction, effort: &mut Effort<'_, '_>) -> Result<Plan, Stop> {
-    let tree = BlockDominance::compute(function.entry, &function.blocks, |n| effort.charge(n))?;
+    let tree = BlockDominance::compute(function.entry, &function.blocks, || effort.check())?;
     // SCCP can leave unreachable evidence blocks with uninitialized inputs.
     // Edge arity applies even to those blocks; never invent a filler value.
     if tree.rpo().len() != function.blocks.len() {
@@ -85,16 +85,13 @@ fn prepare(function: &MirFunction, effort: &mut Effort<'_, '_>) -> Result<Plan, 
         return Err(Stop::Skip);
     }
     let mut plan = placement::place(function, &tree, effort)?;
-    effort.charge(plan.promoted.len())?;
+    effort.check()?;
     if !plan.promoted.contains(&true) {
         return Err(Stop::Skip);
     }
     plan.rename(function, &tree, effort)?;
     plan.fold_parameters(function, &tree, effort)?;
     plan.assign_ids(function, effort)?;
-    if plan.edit_cost > effort.remaining {
-        return Err(Stop::Skip);
-    }
     Ok(plan)
 }
 
@@ -113,7 +110,6 @@ struct Plan {
     // only after folding trivial parameters and collecting deleted loads.
     aliases: Vec<Option<MirValue>>,
     reusable: Vec<TempId>,
-    edit_cost: usize,
 }
 
 enum Visit {
@@ -123,14 +119,13 @@ enum Visit {
 
 impl Plan {
     fn new(function: &MirFunction, effort: &mut Effort<'_, '_>) -> Result<Self, Stop> {
-        effort.charge(function.locals.len() + function.blocks.len() + function.temps.len())?;
+        effort.check()?;
         Ok(Self {
             promoted: vec![false; function.locals.len()],
             parameters: Vec::new(),
             by_block: vec![Vec::new(); function.blocks.len()],
             aliases: vec![None; function.temps.len()],
             reusable: Vec::new(),
-            edit_cost: 0,
         })
     }
 
@@ -155,16 +150,16 @@ impl Plan {
         tree: &BlockDominance,
         effort: &mut Effort<'_, '_>,
     ) -> Result<(), Stop> {
-        effort.charge(function.locals.len())?;
+        effort.check()?;
         let mut current = vec![None; function.locals.len()];
         let mut undo = Vec::new();
         let mut pending = vec![Visit::Enter(function.entry)];
         while let Some(visit) = pending.pop() {
-            effort.charge(1)?;
+            effort.check()?;
             let id = match visit {
                 Visit::Leave(mark) => {
                     while undo.len() > mark {
-                        effort.charge(1)?;
+                        effort.check()?;
                         let (slot, old) = undo.pop().expect("scoped definition");
                         current[slot] = old;
                     }
@@ -175,22 +170,13 @@ impl Plan {
             pending.push(Visit::Leave(undo.len()));
             let block = &function.blocks[id.index()];
             for &index in &self.by_block[id.index()] {
-                effort.charge(1)?;
+                effort.check()?;
                 let param = &self.parameters[index];
                 let slot = param.local.index();
                 undo.push((slot, current[slot].replace(param.value)));
             }
-            // One rewrite, a compaction scan and up to six column swaps per
-            // retained instruction; deleting an instruction is cheaper.
-            self.edit_cost = self.edit_cost.saturating_add(
-                1 + 8 * block.instructions.len()
-                    + block.edge_arguments[0].len()
-                    + block.edge_arguments[1].len(),
-            );
             for instruction in &block.instructions {
-                let inputs = instruction.inputs().len();
-                effort.charge(1 + inputs)?;
-                self.edit_cost = self.edit_cost.saturating_add(inputs);
+                effort.check()?;
                 match *instruction {
                     Instruction::StoreLocal { local, src } if self.promoted[local.index()] => {
                         let value = self.aliases[src.temp.index()].unwrap_or(src);
@@ -210,16 +196,16 @@ impl Plan {
             }
             let term = block.terminator.as_ref().expect("verified terminator");
             for (ordinal, target) in term.successors().into_iter().enumerate() {
-                effort.charge(1)?;
+                effort.check()?;
                 for &index in &self.by_block[target.index()] {
-                    effort.charge(1)?;
+                    effort.repeated()?;
                     let param = &mut self.parameters[index];
                     let value = current[param.local.index()].ok_or(Stop::Skip)?;
                     param.incoming.push((id, ordinal, value));
                 }
             }
             for &child in tree.children(id) {
-                effort.charge(1)?;
+                effort.check()?;
                 pending.push(Visit::Enter(child));
             }
         }
@@ -238,7 +224,7 @@ impl Plan {
         let mut existing = Vec::new();
         for &id in tree.rpo() {
             let parameters = &function.blocks[id.index()].parameters;
-            effort.charge(1 + parameters.len())?;
+            effort.check()?;
             for (position, &value) in parameters.iter().enumerate() {
                 if value.ty != ValueType::Never
                     && !function
@@ -277,19 +263,19 @@ impl Plan {
     ) -> Result<(), Stop> {
         // Close aliases in the original namespace before recycling any IDs.
         for index in 0..self.aliases.len() {
-            effort.charge(1)?;
+            effort.check()?;
             if let Some(value) = self.aliases[index] {
                 self.aliases[index] = Some(resolve(&self.aliases, value, effort)?);
             }
         }
         let base = function.temps.len();
-        effort.charge(2 * self.parameters.len())?;
+        effort.check()?;
         let mut final_ids = vec![None; self.parameters.len()];
         self.parameters
             .retain(|p| self.aliases[p.value.temp.index()].is_none());
         let mut next = base;
         for param in &mut self.parameters {
-            effort.charge(1)?;
+            effort.check()?;
             let slot = self.reusable.pop().unwrap_or_else(|| {
                 let fresh = TempId::new(next);
                 next += 1;
@@ -297,7 +283,6 @@ impl Plan {
             });
             final_ids[param.value.temp.index() - base] = Some(slot);
             param.value.temp = slot;
-            self.edit_cost = self.edit_cost.saturating_add(4 + param.incoming.len());
         }
         // Never widen the verifier's dense per-point or per-block bitsets.
         let words = |temps: usize| (temps + function.locals.len()).div_ceil(64);
@@ -305,15 +290,15 @@ impl Plan {
             return Err(Stop::Skip);
         }
         for value in self.aliases.iter_mut().flatten() {
-            effort.charge(1)?;
+            effort.check()?;
             if let Some(index) = value.temp.index().checked_sub(base) {
                 value.temp = final_ids[index].expect("resolved parameter");
             }
         }
         for param in &mut self.parameters {
-            effort.charge(1)?;
+            effort.check()?;
             for (_, _, input) in &mut param.incoming {
-                effort.charge(1)?;
+                effort.check()?;
                 if let Some(alias) = self.aliases[input.temp.index()] {
                     *input = alias;
                 } else if let Some(index) = input.temp.index().checked_sub(base) {
@@ -335,10 +320,10 @@ impl Plan {
             }
         };
         for block in &mut function.blocks {
-            work.charge(1)?;
+            work.check()?;
             let mut remove = Vec::new();
             for (index, instruction) in block.instructions.iter_mut().enumerate() {
-                work.charge(1 + instruction.inputs().len())?;
+                work.check()?;
                 match *instruction {
                     Instruction::LoadLocal { local, .. }
                     | Instruction::StoreLocal { local, .. }
@@ -355,7 +340,7 @@ impl Plan {
                 .expect("verified terminator")
                 .rewrite_input(rewrite);
             for value in block.edge_arguments.iter_mut().flatten() {
-                work.charge(1)?;
+                work.check()?;
                 rewrite(value);
             }
             if !remove.is_empty() {
@@ -366,7 +351,7 @@ impl Plan {
         // supply an ID to any promoted local, including one of another type.
         // Only ordinary values enter the pool. Cell carriers stay untouched.
         for param in self.parameters {
-            work.charge(4)?;
+            work.check()?;
             let MirValue { temp, ty } = param.value;
             if temp.index() == function.temps.len() {
                 function.temps.push(MirTemp { ty });
@@ -380,7 +365,7 @@ impl Plan {
                 .parameters
                 .push(param.value);
             for (id, ordinal, value) in param.incoming {
-                work.charge(1)?;
+                work.check()?;
                 function.blocks[id.index()].edge_arguments[ordinal].push(value);
             }
         }
@@ -394,13 +379,13 @@ fn fold(
     inputs: impl Iterator<Item = MirValue>,
     effort: &mut Effort<'_, '_>,
 ) -> Result<bool, Stop> {
-    effort.charge(1)?;
+    effort.repeated()?;
     if aliases[parameter.temp.index()].is_some() {
         return Ok(false);
     }
     let mut unique = None;
     for input in inputs {
-        effort.charge(1)?;
+        effort.repeated()?;
         let value = resolve(aliases, input, effort)?;
         if value == parameter {
             continue;
@@ -420,7 +405,7 @@ fn resolve(
     effort: &mut Effort<'_, '_>,
 ) -> Result<MirValue, Stop> {
     while let Some(next) = aliases[value.temp.index()] {
-        effort.charge(1)?;
+        effort.repeated()?;
         value = next;
     }
     Ok(value)

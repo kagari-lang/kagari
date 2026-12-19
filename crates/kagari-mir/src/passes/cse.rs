@@ -28,7 +28,7 @@ pub(super) fn apply(
     functions: &mut [MirFunction],
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
-    work.charge(0)?;
+    work.check()?;
     for function in functions {
         eliminate(function, work)?;
     }
@@ -36,11 +36,11 @@ pub(super) fn apply(
 }
 
 fn eliminate(function: &mut MirFunction, work: &mut Work<'_>) -> Result<(), MirVerificationError> {
-    let tree = BlockDominance::compute(function.entry, &function.blocks, |cost| work.charge(cost))?;
+    let tree = BlockDominance::compute(function.entry, &function.blocks, || work.check())?;
     let mut values = Available::default();
     let mut pending = vec![Visit::Enter(function.entry)];
     while let Some(visit) = pending.pop() {
-        work.charge(1)?;
+        work.check()?;
         match visit {
             Visit::Enter(block) => {
                 let mark = values.inserted.len();
@@ -51,13 +51,13 @@ fn eliminate(function: &mut MirFunction, work: &mut Work<'_>) -> Result<(), MirV
                 )?;
                 pending.push(Visit::Exit(mark));
                 for &child in tree.children(block).iter().rev() {
-                    work.charge(1)?;
+                    work.check()?;
                     pending.push(Visit::Enter(child));
                 }
             }
             Visit::Exit(mark) => {
                 while values.inserted.len() > mark {
-                    work.charge(1)?;
+                    work.check()?;
                     let key = values.inserted.pop().expect("scoped expression");
                     values.leaders.remove(&key);
                 }
@@ -91,7 +91,7 @@ impl Available {
         let transfer =
             block.instructions.len() == 1 && matches!(block.terminator, Some(Terminator::Jump(_)));
         for (instruction, &span) in block.instructions.iter_mut().zip(&block.instruction_spans) {
-            work.charge(1)?;
+            work.check()?;
             if !self.aliases.is_empty() {
                 self.rewrite_inputs(instruction, work)?;
             }
@@ -117,14 +117,14 @@ impl Available {
             }
         }
         if !self.aliases.is_empty() {
-            work.charge(1)?;
+            work.check()?;
             block
                 .terminator
                 .as_mut()
                 .expect("CFG terminator")
                 .rewrite_input(|value| self.rewrite(value));
             for value in block.edge_arguments.iter_mut().flatten() {
-                work.charge(1)?;
+                work.check()?;
                 self.rewrite(value);
             }
         }
@@ -139,7 +139,7 @@ impl Available {
         let mut result = Ok(());
         instruction.rewrite_inputs(|value| {
             if result.is_ok() {
-                result = work.charge(1).map(|()| self.rewrite(value));
+                result = work.check().map(|()| self.rewrite(value));
             }
         });
         result

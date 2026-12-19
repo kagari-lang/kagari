@@ -72,13 +72,13 @@ impl Inputs {
     ) -> Result<Vec<Split>, MirVerificationError> {
         let mut splits = Vec::new();
         for (target, edges) in self.edges {
-            work.charge(1)?;
+            work.check()?;
             if edges.len() != incoming[target] {
                 continue;
             }
             'params: for (slot, parameter) in function.blocks[target].parameters.iter().enumerate()
             {
-                work.charge(1)?;
+                work.check()?;
                 let Some(reads) = self.reads.get(&(target, parameter.temp)) else {
                     continue;
                 };
@@ -87,7 +87,7 @@ impl Inputs {
                 }
                 let mut sources = Vec::new();
                 for edge in &edges {
-                    work.charge(1)?;
+                    work.check()?;
                     let argument =
                         function.blocks[edge.predecessor].edge_arguments[edge.ordinal][slot];
                     if argument.temp != edge.constructor || uses[argument.temp.index()] != 1 {
@@ -105,7 +105,7 @@ impl Inputs {
                 let mut positions = HashMap::<usize, usize>::new();
                 let mut columns = Vec::<Column>::new();
                 for &(block, pos) in reads {
-                    work.charge(1)?;
+                    work.check()?;
                     if !removable(function, (block, pos)) {
                         continue 'params;
                     }
@@ -124,7 +124,7 @@ impl Inputs {
                     let parameter = op.output().expect("projection");
                     let mut incoming = Vec::new();
                     for edge in &edges {
-                        work.charge(1)?;
+                        work.check()?;
                         let source = &constructors[&edge.constructor];
                         let Some(Instruction::Move { src, .. }) =
                             source.value.project(op, &function.semantic, indices)
@@ -165,7 +165,7 @@ pub(super) fn commit(
     remove: &mut BTreeSet<Point>,
     work: &mut Work<'_>,
 ) -> Result<Vec<BlockEdit>, MirVerificationError> {
-    work.charge(function.blocks.len())?;
+    work.check()?;
     let mut edits: Vec<_> = function
         .blocks
         .iter()
@@ -174,27 +174,27 @@ pub(super) fn commit(
         })
         .collect();
     for split in splits {
-        work.charge(1 + split.sources.len())?;
+        work.check()?;
         let BlockEdit::Keep { dead_parameters } = &mut edits[split.target] else {
             unreachable!()
         };
         dead_parameters.push(split.slot);
         remove.extend(split.sources);
         for column in split.columns {
-            work.charge(1)?;
+            work.check()?;
             remove.insert(column.read);
             function.blocks[split.target]
                 .parameters
                 .push(column.parameter);
             for ((block, pos), dst) in column.repeats {
-                work.charge(1)?;
+                work.check()?;
                 function.blocks[block].instructions[pos] = Instruction::Move {
                     dst,
                     src: column.parameter,
                 };
             }
             for (pred, ordinal, argument) in column.incoming {
-                work.charge(1)?;
+                work.check()?;
                 function.blocks[pred].edge_arguments[ordinal].push(argument);
             }
         }

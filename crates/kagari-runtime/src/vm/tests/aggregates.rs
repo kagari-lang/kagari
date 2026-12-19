@@ -1,5 +1,5 @@
 use kagari_bytecode::{
-    program::{CompactFunction, Origin},
+    program::{CompactFunction, Origin, contract::Shape},
     verify::VerifyError,
     word::{AggregateMember, DecodedInstruction, ResultSlot, decode_at, encode},
 };
@@ -18,7 +18,7 @@ use super::{
     compile, compile_as, compile_draft, compile_with_level, emit, parameter, verify, wire_draft,
 };
 use kagari_mir::passes::OptLevel;
-use kagari_types::ty::TyKind;
+use kagari_types::{ty::TyKind, visibility::Visibility};
 use std::sync::Arc;
 
 const AGGREGATES: &str = include_str!("../../../tests/fixtures/compact-kernel-aggregates.kgr");
@@ -906,6 +906,26 @@ fn reload_accepts_layout_renumbering_but_rejects_same_size_member_reordering() {
         Value::Scalar(14_325)
     ));
 
+    // These edits preserve physical storage and all member types.
+    for access in [false, true] {
+        let mut draft = compile_draft(URI, AGGREGATES, &cancel);
+        let packet = draft.modules[draft.root.index()].layouts.iter_mut()
+            .find(|item| matches!(&item.shape, Shape::Enumeration { layout, .. } if layout.declaration.name() == Some("Packet")))
+            .unwrap();
+        if access {
+            assert_eq!(packet.access, Visibility::PublicCrate);
+            packet.access = Visibility::Public;
+        } else if let Shape::Enumeration { units, .. } = &mut packet.shape {
+            assert!(units[2]);
+            units[2] = false;
+        }
+        let error = shared.prepare(&cancel, |_| Ok(draft)).unwrap_err();
+        assert!(
+            matches!(&error, LinkError::IncompatibleAggregateLayout(id) if id.name() == Some("Packet")),
+            "{error:?}"
+        );
+        assert_eq!(shared.snapshot().image_id(), next.image.image_id());
+    }
     let source = AGGREGATES.replace("\r\n", "\n");
     let changed = source.replace(
         "val first: i32,\n    val child: Leaf<i32>,\n    val last: i32",

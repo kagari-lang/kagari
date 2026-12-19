@@ -11,7 +11,7 @@ use kagari_base::{
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
-use kagari_mir::function::MirModule;
+use kagari_mir::program::updates::planning::PlannedModule;
 use kagari_types::language::{Protocol, constructors::NativeTypeConstructor};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -151,12 +151,14 @@ impl Requirements {
         )
     }
 
-    pub fn attach(&mut self, module: &mut MirModule) {
+    pub fn attach(&mut self, module: &mut PlannedModule) {
         // Replace source visibility with supplementary executable edges.
         // Trait completion will also scan the frozen MIR and order this set.
-        module.dependencies.retain(|id| !self.platform.contains(id));
-        if let Some(additional) = self.edges.remove(&module.identity) {
-            module.dependencies.extend(additional);
+        module
+            .dependencies_mut()
+            .retain(|id| !self.platform.contains(id));
+        if let Some(additional) = self.edges.remove(&module.as_mir().identity) {
+            module.dependencies_mut().extend(additional);
         }
     }
 }

@@ -25,11 +25,12 @@ use kagari_exec::{
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
     layout::{EnumLayout, StructLayout},
     native_import::NativeImport,
-    updates::{BodyClassification, DemandRequests, UpdateError},
+    updates::{BodyClassification, DemandRequests, UpdateError, demands::DemandBody},
 };
 use kagari_hir::hir::ids::{ExprId, FunctionId, LocalId, PlaceId};
 use kagari_mir::{
-    function::{MirFunction, MirModule},
+    function::MirFunction,
+    program::updates::planning::{PlannedFunctions, PlannedModule},
     verify::{MirVerificationError, MirVerificationErrorKind},
 };
 #[cfg(test)]
@@ -227,7 +228,7 @@ fn scope_module_catalog<'a>(
 pub(crate) struct ModuleLowering<'a> {
     owner: &'a CheckedModule<'a>,
     instances: InstanceState,
-    functions: Vec<MirFunction>,
+    functions: PlannedFunctions,
     layouts: Layouts,
     bridges: InterfaceBridges,
     abi: ModuleContract,
@@ -247,6 +248,7 @@ pub(crate) struct ModuleLowering<'a> {
 /// always index `functions`. Finishing the module assigns their final module IDs.
 pub(crate) struct ModuleLoweringProducts<'a> {
     pub functions: &'a [MirFunction],
+    pub summaries: &'a [DemandBody],
     pub bridge_functions: &'a [MirFunction],
     pub native_targets: &'a [NativeImport],
     pub interface_instances: &'a [InterfaceTableApplication],
@@ -300,7 +302,7 @@ pub(crate) struct BoxingProofs {
 
 /// Closed unoptimized products awaiting linked candidate assembly and verification.
 pub(crate) struct FinishedModule {
-    pub module: MirModule,
+    pub module: PlannedModule,
     pub boxing_proofs: Vec<BoxingProofs>,
     pub classifications: Vec<(ConcreteFunctionIdentity, BodyClassification)>,
     pub source_bodies: Vec<(DefinitionId, ConcreteFunctionIdentity)>,

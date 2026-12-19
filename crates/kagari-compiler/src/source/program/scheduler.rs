@@ -19,9 +19,8 @@ use kagari_exec::{
     exec_types::ConcreteFunctionIdentity,
     updates::{BodyClassification, DemandEnvelope, DemandRequests, UpdateError},
 };
-use kagari_mir::{
-    function::MirModule,
-    program::{ProgramError, ProgramErrorKind, records::InterfaceView},
+use kagari_mir::program::{
+    ProgramError, ProgramErrorKind, records::InterfaceView, updates::planning::PlannedModule,
 };
 
 use kagari_types::ty::NominalTy;
@@ -37,7 +36,7 @@ pub(super) struct ScheduledModule<'a> {
 
 pub(super) struct FrozenProgram {
     pub interface_views: BTreeMap<NominalTy, InterfaceView>,
-    pub modules: Vec<MirModule>,
+    pub modules: Vec<PlannedModule>,
     pub boxing_proofs: Vec<BoxingProofs>,
     pub classifications: Vec<(ConcreteFunctionIdentity, BodyClassification)>,
     pub source_bodies: Vec<(DefinitionId, ConcreteFunctionIdentity)>,
@@ -90,7 +89,7 @@ impl<'a> Scheduler<'a> {
         let mut summaries = DemandSummaries::default();
         loop {
             let methods = self.close()?;
-            let batch = summaries.expand(&self.states, &methods, retained, cancel)?;
+            let batch = summaries.expand(&mut self.states, &methods, retained, cancel)?;
             if batch.is_empty() {
                 return Ok(());
             }

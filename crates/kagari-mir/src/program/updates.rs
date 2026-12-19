@@ -2,7 +2,8 @@
 mod canonical;
 mod context;
 pub mod edges;
-use crate::program::updates::context::Context;
+pub mod planning;
+use crate::program::updates::{canonical::Rows, context::Context};
 #[cfg(test)]
 pub(crate) mod fixtures;
 mod inventory;
@@ -10,26 +11,34 @@ mod inventory;
 mod tests;
 
 #[cfg(test)]
-pub(crate) fn empty() -> UpdateEvidence {
-    UpdateEvidence {
-        reloadable: true,
-        source_manifest: None,
-        sources: vec![],
-        bodies: vec![],
-        initializers: vec![],
-        targets: vec![],
-        selections: vec![],
+pub(crate) fn empty() -> EditableEvidence {
+    EditableEvidence {
+        listings: Vec::new(),
+        publication: UpdateEvidence {
+            reloadable: true,
+            source_manifest: None,
+            sources: vec![],
+            bodies: vec![],
+            initializers: vec![],
+            targets: vec![],
+            selections: vec![],
+        },
     }
 }
 
 use crate::function::MirModule;
 use indexmap::IndexSet;
-use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
 use kagari_exec::{
     exec_types::ConcreteFunctionIdentity,
+    source::manifest::SourceManifest,
     updates::{
-        BodyClassification, BodyRecord, CallRequirement, InitializerCode, SourceRecord,
-        StaticInitializer, UpdateError, UpdateEvidence, admission,
+        BodyClassification, BodyRecord, CallRequirement, CanonicalInstruction, InitializerCode,
+        SourceRecord, StaticInitializer, UpdateError, UpdateEvidence, admission,
+        demands::DemandBody,
     },
 };
 use std::{collections::HashMap, mem};
@@ -43,33 +52,80 @@ pub struct EvidenceInputs {
     pub classifications: HashMap<ConcreteFunctionIdentity, BodyClassification>,
 }
 
+/// Exact normalized rows belong only to the editable input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditableEvidence {
+    pub publication: UpdateEvidence,
+    pub listings: Vec<Vec<CanonicalInstruction>>,
+}
+
+/// A source producer may append obligations without changing pre-existing
+/// indices, origins, ownership or initializer recipes.
+pub struct Completion<'a>(pub(super) &'a mut UpdateEvidence);
+
+impl Completion<'_> {
+    pub fn manifest(&mut self, manifest: SourceManifest) {
+        self.0.source_manifest = Some(manifest);
+    }
+
+    pub fn select(&mut self, call: CallRequirement) {
+        self.0.selections.push(call);
+    }
+
+    pub fn extend_calls(
+        &mut self,
+        mut extra: impl FnMut(&[CallRequirement]) -> Result<Vec<CallRequirement>, UpdateError>,
+    ) -> Result<(), UpdateError> {
+        for body in &mut self.0.bodies {
+            let calls = &mut body.requirement.calls;
+            calls.extend(extra(calls)?);
+        }
+        Ok(())
+    }
+}
+
 /// Capture independently editable evidence for the given complete executable.
 pub fn build(
     modules: &[MirModule],
     inputs: EvidenceInputs,
     cancel: &CancellationToken,
-) -> Result<UpdateEvidence, UpdateError> {
+) -> Result<EditableEvidence, UpdateError> {
     let modules = modules.iter().collect::<Vec<_>>();
     let context = Context::new(&modules, cancel)?;
-    let mut evidence = capture(&context, inputs, true)?;
-    admit_generated(&context, &mut evidence)?;
-    Ok(evidence)
+    let mut listings = Vec::new();
+    let mut publication = capture(&context, inputs, &[], Vec::new(), Some(&mut listings))?;
+    admit_generated(&context, &mut publication)?;
+    Ok(EditableEvidence {
+        publication,
+        listings,
+    })
 }
 
 pub(super) fn capture_before_optimization(
     modules: &[MirModule],
+    plans: Vec<Vec<DemandBody>>,
     inputs: EvidenceInputs,
+    owners: &[(DefinitionId, ConcreteFunctionIdentity)],
+    optimize: bool,
+    complete: impl FnOnce(&mut Completion<'_>) -> Result<(), UpdateError>,
     cancel: &CancellationToken,
 ) -> Result<UpdateEvidence, UpdateError> {
     let modules = modules.iter().collect::<Vec<_>>();
     let context = Context::new(&modules, cancel)?;
-    capture(&context, inputs, false)
+    let mut evidence = capture(&context, inputs, owners, plans, None)?;
+    complete(&mut Completion(&mut evidence))?;
+    if !optimize {
+        admit_generated(&context, &mut evidence)?;
+    }
+    Ok(evidence)
 }
 
 fn capture(
     context: &Context<'_>,
     inputs: EvidenceInputs,
-    actual: bool,
+    associations: &[(DefinitionId, ConcreteFunctionIdentity)],
+    plans: Vec<Vec<DemandBody>>,
+    mut editable: Option<&mut Vec<Vec<CanonicalInstruction>>>,
 ) -> Result<UpdateEvidence, UpdateError> {
     let cancel = context.cancel;
     let mut evidence = UpdateEvidence {
@@ -82,24 +138,45 @@ fn capture(
         selections: inputs.selections,
     };
     let mut classifications = inputs.classifications;
+    let mut plans = plans.into_iter();
     for module in context.modules {
+        let mut summaries = plans.next().unwrap_or_default().into_iter();
         for function in &module.functions {
             cancel.check()?;
             let classification = classifications
                 .remove(&function.instance)
                 .ok_or(UpdateError::InvalidEvidence)?;
+            let recipe = function
+                .instance
+                .enclosing_declaration()
+                .is_some_and(|id| id.kind() == Some(DefinitionKind::Static));
+            if let Some(summary) = summaries.next() {
+                if summary.classification != classification {
+                    return Err(UpdateError::InvalidEvidence);
+                }
+                if !recipe {
+                    let mut body = canonical::contract(context, module, function, classification)?;
+                    body.requirement = summary.requirement;
+                    evidence.bodies.push(body);
+                    continue;
+                }
+            }
+            let mut rows = Vec::new();
+            let output = (recipe || editable.is_some()).then_some(Rows::Capture(&mut rows));
             let mut body =
-                canonical::extract(context, module, function, classification, None, actual)?;
-            if body.belongs_to_initializer() {
-                let instructions = if actual {
-                    body.actual_instructions.clone()
-                } else {
-                    mem::take(&mut body.actual_instructions)
-                };
+                canonical::extract(context, module, function, classification, None, output)?;
+            if recipe {
                 body.initializer_code = Some(InitializerCode {
-                    format: body.actual_format,
-                    instructions,
+                    format: canonical::FORMAT,
+                    instructions: if editable.is_some() {
+                        rows.clone()
+                    } else {
+                        mem::take(&mut rows)
+                    },
                 });
+            }
+            if let Some(listings) = &mut editable {
+                listings.push(rows);
             }
             evidence.bodies.push(body);
         }
@@ -107,9 +184,27 @@ fn capture(
     if !classifications.is_empty() {
         return Err(UpdateError::InvalidEvidence);
     }
+    associate(
+        &mut evidence.sources,
+        associations.iter().map(|(id, origin)| (id, origin)).chain(
+            evidence
+                .bodies
+                .iter()
+                .filter_map(|body| Some((source(context, body)?, &body.requirement.origin))),
+        ),
+        cancel,
+    )?;
+    Ok(evidence)
+}
+
+fn associate<'a>(
+    sources: &mut [SourceRecord],
+    associations: impl Iterator<Item = (&'a DefinitionId, &'a ConcreteFunctionIdentity)>,
+    cancel: &CancellationToken,
+) -> Result<(), UpdateError> {
     let mut source_indices = HashMap::new();
     let mut owners = HashMap::new();
-    for (index, source) in evidence.sources.iter().enumerate() {
+    for (index, source) in sources.iter().enumerate() {
         cancel.check()?;
         if source_indices.insert(&source.declaration, index).is_some() {
             return Err(UpdateError::InvalidEvidence);
@@ -122,15 +217,11 @@ fn capture(
         }
     }
     let mut additions = Vec::new();
-    for body in &evidence.bodies {
+    for (source, origin) in associations {
         cancel.check()?;
-        let Some(source) = source(context, body) else {
-            continue;
-        };
         let index = *source_indices
             .get(source)
             .ok_or(UpdateError::InvalidEvidence)?;
-        let origin = &body.requirement.origin;
         if let Some(previous) = owners.insert(origin, index) {
             if previous != index {
                 return Err(UpdateError::InvalidEvidence);
@@ -140,27 +231,69 @@ fn capture(
         }
     }
     for (index, body) in additions {
-        evidence.sources[index].bodies.push(body);
+        sources[index].bodies.push(body);
     }
-    Ok(evidence)
+    Ok(())
 }
 
-/// Rebuild emitted MIR while retaining pre-optimization edges and exact static recipes.
+/// Explicit refresh preserves original recipes and call indices.
 pub fn refresh(
     modules: &[MirModule],
-    previous: &UpdateEvidence,
+    previous: &EditableEvidence,
     cancel: &CancellationToken,
-) -> Result<UpdateEvidence, UpdateError> {
-    refresh_borrowed(
+) -> Result<EditableEvidence, UpdateError> {
+    let mut listings = Vec::new();
+    let publication = refresh_borrowed(
         &modules.iter().collect::<Vec<_>>(),
-        previous.clone(),
+        previous.publication.clone(),
+        Some(&mut listings),
         cancel,
-    )
+    )?;
+    Ok(EditableEvidence {
+        publication,
+        listings,
+    })
+}
+
+/// Only the editable rows are new. The verified modules and publication
+/// still agree on function order, contracts and every call directory.
+pub(super) fn editable(
+    modules: &[MirModule],
+    publication: UpdateEvidence,
+    cancel: &CancellationToken,
+) -> Result<EditableEvidence, UpdateError> {
+    let modules = modules.iter().collect::<Vec<_>>();
+    let context = Context::new(&modules, cancel)?;
+    let mut listings = Vec::new();
+    listings
+        .try_reserve(publication.bodies.len())
+        .map_err(|_| UpdateError::LimitExceeded)?;
+    let functions = modules
+        .iter()
+        .flat_map(|module| module.functions.iter().map(move |f| (*module, f)));
+    for ((module, function), body) in functions.zip(&publication.bodies) {
+        cancel.check()?;
+        let mut calls = CallDirectory::with_previous(&body.requirement.calls, cancel)?;
+        let mut rows = Vec::new();
+        canonical::listing(
+            &context,
+            module,
+            function,
+            &mut calls,
+            Rows::Capture(&mut rows),
+        )?;
+        listings.push(rows);
+    }
+    Ok(EditableEvidence {
+        publication,
+        listings,
+    })
 }
 
 pub(super) fn refresh_borrowed(
     modules: &[&MirModule],
     mut evidence: UpdateEvidence,
+    mut listings: Option<&mut Vec<Vec<CanonicalInstruction>>>,
     cancel: &CancellationToken,
 ) -> Result<UpdateEvidence, UpdateError> {
     let context = Context::new(modules, cancel)?;
@@ -180,14 +313,18 @@ pub(super) fn refresh_borrowed(
             let previous = declared
                 .remove(&function.instance)
                 .ok_or_else(|| UpdateError::MissingBody(function.instance.clone()))?;
+            let mut rows = Vec::new();
             let mut body = canonical::extract(
                 &context,
                 module,
                 function,
                 previous.classification.clone(),
                 Some(&previous.requirement.calls),
-                true,
+                listings.is_some().then_some(Rows::Capture(&mut rows)),
             )?;
+            if let Some(listings) = &mut listings {
+                listings.push(rows);
+            }
             if !previous.same_contract(&body) {
                 return Err(UpdateError::InvalidEvidence);
             }
@@ -202,18 +339,22 @@ pub(super) fn refresh_borrowed(
     Ok(evidence)
 }
 
-pub(crate) fn verify(
+pub(super) fn verify(
     modules: &[&MirModule],
     evidence: &UpdateEvidence,
+    listings: &[Vec<CanonicalInstruction>],
     cancel: &CancellationToken,
 ) -> Result<(), UpdateError> {
     let context = Context::new(modules, cancel)?;
     let index = inventory::collect(&context)?;
     validate(&context, evidence, &index.borrowed())?;
+    if index.targets != evidence.targets || listings.len() != evidence.bodies.len() {
+        return Err(UpdateError::InvalidEvidence);
+    }
     let functions = modules
         .iter()
         .flat_map(|module| module.functions.iter().map(move |f| (*module, f)));
-    for ((module, function), declared) in functions.zip(&evidence.bodies) {
+    for (((module, function), declared), rows) in functions.zip(&evidence.bodies).zip(listings) {
         cancel.check()?;
         let actual = canonical::extract(
             &context,
@@ -221,9 +362,13 @@ pub(crate) fn verify(
             function,
             declared.classification.clone(),
             Some(&declared.requirement.calls),
-            true,
+            Some(Rows::Compare(rows)),
         )?;
-        admission::validate_executable_edges(declared, &actual, cancel)?;
+        if !declared.same_contract(&actual)
+            || actual.requirement.calls != declared.requirement.calls
+        {
+            return Err(UpdateError::InvalidEvidence);
+        }
     }
     Ok(())
 }
@@ -233,10 +378,8 @@ fn admit_generated(
     evidence: &mut UpdateEvidence,
 ) -> Result<(), UpdateError> {
     let mut index = inventory::collect(context)?;
-    mem::swap(&mut index.targets, &mut evidence.targets);
-    let mut inventory = index.borrowed();
-    inventory.targets = &evidence.targets;
-    validate(context, evidence, &inventory)
+    evidence.targets = mem::take(&mut index.targets);
+    validate(context, evidence, &index.borrowed())
 }
 
 fn validate(

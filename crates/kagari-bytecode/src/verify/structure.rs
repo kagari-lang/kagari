@@ -9,7 +9,7 @@ mod ranges;
 use self::control::{Starts, scan, switch_tables};
 use super::{
     Budget, ClosureEntry, KnownReceiver, ParkLiveness, Rule, SelfTailCall, VerifyError, allocate,
-    flow,
+    flow::{self, Inputs},
     liveness::{Analysis as ParkAnalysis, Demand, await_site},
     origins::Diagnostics,
     product::Product,
@@ -27,7 +27,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::HashMap;
 
 #[derive(Debug)]
 pub(super) struct VerifiedBody {
@@ -281,7 +281,10 @@ impl<'a> Layout<'a> {
         let (locals, max_out) = self.bank(bank);
         let (base, local_count) = (base as usize, locals.len());
         Rule::Word.require(
-            base >= local_count && base + len <= local_count + max_out,
+            base >= local_count
+                && base
+                    .checked_add(len)
+                    .is_some_and(|end| end <= local_count + max_out),
             "outgoing window range",
         )?;
         let offset = match bank {
@@ -297,65 +300,81 @@ struct Checker<'a, 'b> {
     layout: Layout<'a>,
     id: usize,
     owner: usize,
-    types: HashMap<SlotType, u32>,
+    types: HashMap<(&'b Ty, bool), u32>,
     starts: &'b Starts,
     interface_calls: &'b [(&'a NominalTy, &'a Signature)],
 }
 
-impl Checker<'_, '_> {
-    fn window_inputs<'a>(
+impl<'a: 'b, 'b> Checker<'a, 'b> {
+    fn window_inputs(
         &mut self,
-        params: impl ExactSizeIterator<Item = &'a Ty> + Clone,
+        params: impl ExactSizeIterator<Item = &'b Ty> + Clone,
         bases: [u32; 2],
         budget: &mut Budget<'_>,
     ) -> Result<flow::WindowInputs, VerifyError> {
-        self.window_carriers(params.cloned().map(SlotType::Value), bases, budget)
+        self.window_carriers(params.map(|ty| (ty, false)), bases, budget)
     }
 
     fn window_carriers(
         &mut self,
-        carriers: impl ExactSizeIterator<Item = SlotType> + Clone,
+        carriers: impl ExactSizeIterator<Item = (&'b Ty, bool)> + Clone,
         bases: [u32; 2],
         budget: &mut Budget<'_>,
     ) -> Result<flow::WindowInputs, VerifyError> {
-        budget.expanded::<(u32, u32)>(carriers.len())?;
-        budget.work(carriers.len())?;
+        let len = carriers.len();
+        budget.work(len)?;
         let mut counts = [0; 2];
-        for ty in carriers.clone() {
-            Rule::Word.require(
-                !ty.semantic_type().is_never(),
-                "uninhabited outgoing window input",
-            )?;
-            counts[bank_index(ty.bank())] += 1;
+        let bank = |(ty, cell): (&Ty, bool)| {
+            if cell {
+                0
+            } else {
+                bank_index(SlotBank::for_value(ty))
+            }
+        };
+        let first = carriers.clone().next();
+        let mut homogeneous = true;
+        for carrier in carriers.clone() {
+            Rule::Word.require(!carrier.0.is_never(), "uninhabited outgoing window input")?;
+            counts[bank(carrier)] += 1;
+            homogeneous &= Some(carrier) == first;
         }
-        let mut slots = [
+        let mut offsets = [
             self.layout.window(SlotBank::Ref, bases[0], counts[0])?,
             self.layout.window(SlotBank::Scalar, bases[1], counts[1])?,
         ];
-        let mut inputs = allocate(carriers.len(), "window arguments")?;
-        inputs.extend(carriers.map(|ty| {
-            let slot = &mut slots[bank_index(ty.bank())];
-            let entry = (*slot, self.type_id(ty));
-            *slot += 1;
-            entry
-        }));
-        // Each bank advances independently, even for interleaved arguments.
-        // The checked absolute base and each bank count fit MAX_BANK.
+        let slots = if homogeneous {
+            let (first, ty) = first.map_or((0, 0), |c| (offsets[bank(c)], self.type_id(c)));
+            Inputs::Run {
+                first,
+                count: len as u32,
+                ty,
+            }
+        } else {
+            budget.expanded::<(u32, u32)>(len)?;
+            let mut inputs = allocate(len, "window arguments")?;
+            for carrier in carriers {
+                let offset = &mut offsets[bank(carrier)];
+                inputs.push((*offset, self.type_id(carrier)));
+                *offset += 1;
+            }
+            Inputs::Ordered(inputs.into_boxed_slice())
+        };
         Ok(flow::WindowInputs {
             ancestor: 0,
             counts: counts.map(|n| n as u16),
             bases: bases.map(|base| base as u16),
-            slots: inputs.into_boxed_slice(),
+            slots,
         })
     }
 
-    fn type_id(&mut self, slot: SlotType) -> u32 {
+    fn type_id(&mut self, slot: (&'b Ty, bool)) -> u32 {
         let next = self.types.len() as u32 + 1;
-        match self.types.entry(slot) {
-            Entry::Occupied(entry) => *entry.get(),
-            Entry::Vacant(entry) => *entry.insert(next),
-        }
+        *self.types.entry(slot).or_insert(next)
     }
+}
+
+fn carrier(slot: &SlotType) -> (&Ty, bool) {
+    (slot.semantic_type(), matches!(slot, SlotType::Cell(_)))
 }
 
 impl Layout<'_> {

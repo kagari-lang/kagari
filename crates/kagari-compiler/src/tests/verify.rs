@@ -324,7 +324,7 @@ fn conflicting_native_contracts_cannot_be_hidden_by_import_interning() {
     let checked = common::mir_ok_with_io(include_str!(
         "../../tests/fixtures/native-print-contract-conflict.kgr"
     ));
-    let mut program = checked.into_unverified();
+    let mut program = checked.into_unverified(&Default::default()).unwrap();
     let root = program
         .modules
         .iter_mut()
@@ -458,7 +458,7 @@ fn linked_layouts_prove_unread_projected_fields_and_payloads() {
     let compact = common::source_free_compact(&mir, &cancel)
         .into_parts()
         .program;
-    let mut mir = mir.into_unverified();
+    let mut mir = mir.into_unverified(&Default::default()).unwrap();
     check_unread_delivery_arguments(&mir, &compact, &cancel);
 
     let forge_payload = |layouts: &mut [EnumLayout]| {

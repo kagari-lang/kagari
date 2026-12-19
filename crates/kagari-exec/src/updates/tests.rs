@@ -15,7 +15,7 @@ use crate::{
     ids::FunctionRef,
     native_import::NativeImport,
     updates::{
-        admission::{Inventory, validate_executable_edges, validate_inventory},
+        admission::{Inventory, validate_inventory},
         demands::{
             Coverage, NativeClosure, Publication, check_coverage, expand_requests,
             publication_demands,
@@ -63,11 +63,6 @@ impl Fixture {
             },
             captures: vec![],
             initializer_code: None,
-            actual_format: 1,
-            actual_instructions: vec![CanonicalInstruction {
-                opcode: 1,
-                operands: vec![CanonicalOperand::Signed(1)],
-            }],
         }
     }
 
@@ -202,7 +197,6 @@ fn missing_unused_body_is_not_an_empty_certificate() {
     let inventory = Inventory {
         sources: &sources,
         bodies: &bodies,
-        targets: &old.targets,
         initializers: &old.initializers,
         constructions: &[],
     };
@@ -407,12 +401,11 @@ fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
 fn evidence_preserves_local_operand_bounds() {
     let f = Fixture::new();
     let mut evidence = f.evidence();
-    evidence.bodies[0].actual_instructions[0].operands =
-        vec![CanonicalOperand::Local(0); admission::MAX_NESTED];
+    evidence.bodies[0].captures = vec![Ty::builtin(BuiltinType::I32); admission::MAX_NESTED];
     admission::validate_shape(&evidence, &f.cancel).unwrap();
-    evidence.bodies[0].actual_instructions[0]
-        .operands
-        .push(CanonicalOperand::Local(0));
+    evidence.bodies[0]
+        .captures
+        .push(Ty::builtin(BuiltinType::I32));
     assert_eq!(
         admission::validate_shape(&evidence, &f.cancel),
         Err(UpdateError::LimitExceeded)

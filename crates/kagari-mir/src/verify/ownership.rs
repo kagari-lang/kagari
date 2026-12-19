@@ -136,10 +136,10 @@ impl<'a> ProgramDeclarations<'a> {
     pub(crate) fn validate_in_closure(
         &self,
         record: &impl DefinitionReferences,
-        dependencies: &HashSet<usize>,
+        visible: impl Fn(usize) -> bool + Copy,
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
-        self.validate(record, |owner| dependencies.contains(&owner), cancel)
+        self.validate(record, visible, cancel)
     }
 
     /// Group checked placements by their reference scope without retaining dependency closures.
@@ -174,10 +174,9 @@ impl<'a> ProgramDeclarations<'a> {
     pub(crate) fn validate_scoped_evidence(
         &self,
         evidence: ScopedEvidence<'_>,
-        dependencies: &HashSet<usize>,
+        visible: impl Fn(usize) -> bool + Copy,
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
-        let visible = |owner| dependencies.contains(&owner);
         for source in evidence.sources {
             self.check_reference(&source.declaration, visible, cancel)?;
             self.validate(&source.inputs, visible, cancel)?;
@@ -268,7 +267,11 @@ mod tests {
             declared: vec![[root].into()],
         };
         assert_eq!(
-            inventory.validate_in_closure(&record, &[0].into(), &CancellationToken::default(),),
+            inventory.validate_in_closure(
+                &record,
+                |owner| owner == 0,
+                &CancellationToken::default(),
+            ),
             Err(DefinitionReferenceError::Cancelled)
         );
     }

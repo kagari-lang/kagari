@@ -5,6 +5,7 @@ use crate::{
     verify::{Rule, VerifyError},
     word::{DecodedInstruction, MAX_FUNCTION_WORDS, Opcode, Operands, decode_at, encode},
 };
+use indexmap::IndexSet;
 use kagari_base::cancellation::CancellationToken;
 use std::collections::HashMap;
 
@@ -91,8 +92,7 @@ pub fn rewrite(
     }
     let mut words = Vec::new();
     words.try_reserve_exact(end).map_err(|_| LIMIT)?;
-    let mut switches = Vec::new();
-    let mut indices = HashMap::new();
+    let mut switches = IndexSet::new();
     // Reusing a switch in multiple positions can expand one incoming table.
     // Account for copied cases against actual structured inputs and output rows.
     let cases = body
@@ -112,16 +112,12 @@ pub fn rewrite(
             let table = body.switches.get(*index as usize).ok_or(INVALID)?;
             expansion = expansion.checked_sub(table.cases.len()).ok_or(LIMIT)?;
             let table = item.switch(table, &labels, end)?;
-            if let Some(existing) = indices.get(&table) {
-                *index = *existing;
-            } else {
-                if switches.len() >= u16::MAX as usize {
-                    return Err(LIMIT);
-                }
-                *index = switches.len() as u32;
-                indices.insert(table.clone(), *index);
-                switches.push(table);
+            switches.try_reserve(1).map_err(|_| LIMIT)?;
+            let (position, _) = switches.insert_full(table);
+            if position >= u16::MAX as usize {
+                return Err(LIMIT);
             }
+            *index = position as u32;
         }
         let encoded = encode(item.opcode, args).map_err(|_| INVALID)?;
         if words.len() != item.pc || encoded.as_words().len() != item.width {
@@ -164,7 +160,7 @@ pub fn rewrite(
         }
     }
     body.words = words;
-    body.switches = switches;
+    body.switches = switches.into_iter().collect();
     body.debug = debug;
     Ok(())
 }

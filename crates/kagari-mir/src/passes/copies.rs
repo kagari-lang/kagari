@@ -45,13 +45,20 @@ pub(super) fn simplify(
     statistics: &mut PassStatistics,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
-    work.charge(function.temps.len())?;
+    work.check()?;
     let mut definitions = vec![0usize; function.temps.len()];
     // An identity cast also validates the source carrier. Forward it only
     // when the defining instruction already guarantees the exact domain.
     let mut canonical = vec![false; function.temps.len()];
+    let mut stores = vec![0usize; function.locals.len()];
+    let mut crosses_blocks = !function.effects.may_suspend;
     for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
-        work.charge(1)?;
+        let effects = instruction.effects();
+        crosses_blocks &= !effects.calls && !effects.may_suspend;
+        if let Instruction::StoreLocal { local, .. } = instruction {
+            stores[local.index()] += 1;
+        }
+        work.check()?;
         if let Some(dst) = instruction.output() {
             definitions[dst.temp.index()] += 1;
             canonical[dst.temp.index()] = matches!(
@@ -66,7 +73,7 @@ pub(super) fn simplify(
         }
     }
     for parameter in function.blocks.iter().flat_map(|block| &block.parameters) {
-        work.charge(1)?;
+        work.check()?;
         definitions[parameter.temp.index()] += 1;
     }
     let mut aliases = identities(function);
@@ -83,45 +90,17 @@ pub(super) fn simplify(
         .emission_order()
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
-    let mut predecessors = vec![Vec::new(); function.blocks.len()];
-    for (index, block) in function.blocks.iter().enumerate() {
-        if let Some(terminator) = &block.terminator {
-            for successor in terminator.successors() {
-                work.charge(1)?;
-                predecessors[successor.index()].push(index);
-            }
-        }
-    }
-    let mut outgoing: Vec<Option<Vec<Option<MirValue>>>> = vec![None; function.blocks.len()];
+    // The entry store dominates reachable successor loads. A unique
+    // definition stays usable without solving joins of mutable homes.
+    let mut entry = vec![None; function.locals.len()];
+    let mut locals = vec![None; function.locals.len()];
+    // Synchronous calls preserve Release scalar homes. Keep their
+    // indices separate so no call scans the surviving scalar set.
+    let mut touched = [Vec::<usize>::new(), Vec::new()];
+    let bucket = |slot: usize| usize::from(work.release && is_scalar(function.locals[slot].ty));
     for index in order {
-        work.charge(function.locals.len())?;
-        // Meet immutable snapshots, never mutable referents. Every incoming edge
-        // must already prove the same definition. Loop backedges or unprocessed
-        // predecessors decline forwarding.
-        let mut locals = vec![None; function.locals.len()];
-        if index != function.entry.index()
-            && !predecessors[index].is_empty()
-            && predecessors[index]
-                .iter()
-                .all(|&predecessor| outgoing[predecessor].is_some())
-        {
-            for (local, fact) in locals.iter_mut().enumerate() {
-                let candidate = outgoing[predecessors[index][0]]
-                    .as_ref()
-                    .expect("processed predecessor")[local];
-                for &predecessor in &predecessors[index] {
-                    work.charge(1)?;
-                    if outgoing[predecessor]
-                        .as_ref()
-                        .expect("processed predecessor")[local]
-                        != candidate
-                    {
-                        *fact = None;
-                        break;
-                    }
-                    *fact = candidate;
-                }
-            }
+        for slot in touched.iter_mut().flat_map(|slots| slots.drain(..)) {
+            locals[slot] = None;
         }
         // Cross-block reuse needs dominance, handled by Release CSE.
         let mut constants = HashMap::new();
@@ -134,7 +113,7 @@ pub(super) fn simplify(
             .zip(mem::take(&mut block.instruction_spans))
             .zip(mem::take(&mut block.instruction_scopes))
         {
-            work.charge(1 + instruction.inputs().len())?;
+            work.check()?;
             instruction.rewrite_inputs(|value| *value = aliases[value.temp.index()]);
             let mut remove = false;
             if let Instruction::Convert {
@@ -166,17 +145,33 @@ pub(super) fn simplify(
                     }
                 }
                 Instruction::LoadLocal { dst, local } if definitions[dst.temp.index()] == 1 => {
-                    if let Some(previous) = locals[local.index()]
+                    if let Some(previous) = locals[local.index()].or(entry[local.index()])
                         && same(*dst, previous)
                     {
                         aliases[dst.temp.index()] = previous;
                         statistics.copies_removed += 1;
                         remove = true;
                     }
+                    if locals[local.index()].is_none() {
+                        touched[bucket(local.index())].push(local.index());
+                    }
                     locals[local.index()] = Some(aliases[dst.temp.index()]);
                 }
                 Instruction::StoreLocal { local, src } => {
-                    locals[local.index()] = (definitions[src.temp.index()] == 1).then_some(*src);
+                    let slot = local.index();
+                    let value = (definitions[src.temp.index()] == 1).then_some(*src);
+                    if locals[slot].is_none() && value.is_some() {
+                        touched[bucket(slot)].push(slot);
+                    }
+                    locals[slot] = value;
+                    if crosses_blocks
+                        && index == function.entry.index()
+                        && stores[slot] == 1
+                        && slot >= function.params.len()
+                        && !function.carriers.locals.contains_key(&slot)
+                    {
+                        entry[slot] = value;
+                    }
                 }
                 Instruction::Move { dst, src }
                     if definitions[dst.temp.index()] == 1
@@ -190,18 +185,11 @@ pub(super) fn simplify(
                 _ => {}
             }
             let effects = instruction.effects();
-            if effects.calls {
-                work.charge(locals.len())?;
-                // Only StoreLocal can change a caller's direct scalar slot.
-                // Captured mutable locals have a cell carrier, even for i32.
-                if work.release && !effects.may_suspend {
-                    for fact in &mut locals {
-                        if fact.is_some_and(|v| !is_scalar(v.ty)) {
-                            *fact = None;
-                        }
+            if effects.calls || effects.may_suspend {
+                for slots in &mut touched[..=usize::from(effects.may_suspend)] {
+                    for slot in slots.drain(..) {
+                        locals[slot] = None;
                     }
-                } else {
-                    locals.fill(None);
                 }
             }
             changed |= remove;
@@ -224,7 +212,6 @@ pub(super) fn simplify(
         block.instructions = retained;
         block.instruction_spans = spans;
         block.instruction_scopes = scopes;
-        outgoing[index] = Some(locals);
     }
     if !changed {
         return Ok(());
@@ -252,7 +239,7 @@ pub(super) fn resolve(
     work: &mut Work<'_>,
 ) -> Result<MirValue, MirVerificationError> {
     while aliases[value.temp.index()].temp != value.temp {
-        work.charge(1)?;
+        work.check()?;
         let next = aliases[value.temp.index()];
         aliases[value.temp.index()] = aliases[next.temp.index()];
         value = next;
@@ -264,7 +251,7 @@ pub(super) fn flatten(
     aliases: &mut [MirValue],
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
-    work.charge(aliases.len())?;
+    work.check()?;
     for index in 0..aliases.len() {
         let value = aliases[index];
         aliases[index] = resolve(aliases, value, work)?;
@@ -279,15 +266,15 @@ pub(super) fn rewrite(
 ) -> Result<(), MirVerificationError> {
     for block in &mut function.blocks {
         for instruction in &mut block.instructions {
-            work.charge(1 + instruction.inputs().len())?;
+            work.check()?;
             instruction.rewrite_inputs(|value| *value = aliases[value.temp.index()]);
         }
-        work.charge(1)?;
+        work.check()?;
         if let Some(terminator) = &mut block.terminator {
             terminator.rewrite_input(|value| *value = aliases[value.temp.index()]);
         }
         for value in block.edge_arguments.iter_mut().flatten() {
-            work.charge(1)?;
+            work.check()?;
             *value = aliases[value.temp.index()];
         }
     }

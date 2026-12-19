@@ -9,6 +9,7 @@ use crate::{
     },
     verify::{Record, Rule, VerifyError},
 };
+use indexmap::IndexSet;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_exec::decode_limits::MAX_NESTED_RECORDS;
 use kagari_types::{
@@ -26,7 +27,7 @@ pub(crate) struct Graph<'a> {
     body_owners: Vec<usize>,
     layouts: HashMap<Ty, Row>,
     pub(super) views: HashMap<&'a NominalTy, &'a View>,
-    pub(super) ancestry: HashMap<&'a NominalTy, Vec<&'a NominalTy>>,
+    pub(super) ancestry: HashMap<&'a NominalTy, IndexSet<&'a NominalTy>>,
 }
 
 impl<'a> Graph<'a> {
@@ -199,10 +200,12 @@ impl<'a> Graph<'a> {
         Ok(table)
     }
 
-    pub(crate) fn ancestry(&self, view: &NominalTy) -> Result<&[&'a NominalTy], VerifyError> {
+    pub(crate) fn ancestry(
+        &self,
+        view: &NominalTy,
+    ) -> Result<&IndexSet<&'a NominalTy>, VerifyError> {
         self.ancestry
             .get(view)
-            .map(Vec::as_slice)
             .ok_or(Rule::Link.invalid("unknown interface"))
     }
 

@@ -181,7 +181,10 @@ impl<'a> BufferElements<'a> {
 #[cfg(test)]
 mod tests {
     use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
-    use kagari_bytecode::program::contract::Key;
+    use kagari_bytecode::{
+        program::contract::{Key, Row},
+        verify::layout::EnumStorage,
+    };
     use kagari_exec::{
         declarations::{TypeDeclaration, TypeDef, TypeDefKind, native::NativeStorageLayout},
         exec_types::ConcreteFunctionIdentity,
@@ -194,7 +197,11 @@ mod tests {
     };
 
     use crate::{
-        code::tests::empty_product,
+        code::{
+            aggregate::AggregateContracts,
+            reload::ReloadFacts,
+            tests::{empty_product, verify},
+        },
         native::{
             binding::{NativeBindings, ReferenceType, storage::valid_storage},
             bundled::StorageBinding,
@@ -265,6 +272,89 @@ mod tests {
             arguments: vec![item],
             associated_types: Default::default(),
         })
+    }
+
+    #[test]
+    fn reload_checks_the_service_binding_and_role_before_storage_installation() {
+        let cancel = CancellationToken::default();
+        let declaration = Closed::TARGET.declaration();
+        let mut program = empty_product("storage-link");
+        let module = &mut program.modules[0];
+        module.identity = declaration.module().clone();
+        module.layouts.push(service(
+            &declaration,
+            vec![Ty::builtin(BuiltinType::I32)],
+            ServiceRole::Traced,
+        ));
+        let original = verify(program.clone());
+        let old = ReloadFacts::capture(original.program(), &cancel).unwrap();
+        let members = AggregateContracts::default();
+        for change_role in [true, false] {
+            let mut changed = program.clone();
+            let Shape::Service { binding, role, .. } = &mut changed.modules[0].layouts[0].shape
+            else {
+                unreachable!()
+            };
+            if change_role {
+                *role = ServiceRole::Storage;
+            } else {
+                binding.symbol = "Other".into();
+            }
+            let candidate = verify(changed);
+            let new = ReloadFacts::capture(candidate.program(), &cancel).unwrap();
+            assert!(matches!(new.check(&old, &members, &candidate, &cancel),
+                Err(LinkError::IncompatibleAggregateLayout(id)) if id == declaration));
+        }
+    }
+
+    #[test]
+    fn unchanged_buffer_variant_requires_the_same_installed_storage() {
+        let cancel = CancellationToken::default();
+        let mut program = empty_product("carrier");
+        let root = DefinitionId::root(program.modules[0].identity.clone()).unwrap();
+        let choice = root.child(DefinitionKind::Enum, "Choice", 0).unwrap();
+        let layout = Layout {
+            access: Visibility::Public,
+            shape: Shape::Enumeration {
+                layout: EnumLayout {
+                    declaration: choice.clone(),
+                    arguments: vec![],
+                    variants: vec![EnumVariantLayout {
+                        shape: Default::default(),
+                        declaration: choice.child(DefinitionKind::Variant, "Data", 0).unwrap(),
+                        payload: vec![application(&buffer(), Ty::builtin(BuiltinType::I32))],
+                    }],
+                },
+                units: vec![false],
+            },
+        };
+        let ty = layout.ty();
+        program.modules[0].layouts.push(layout);
+        let definitions = [(
+            ty.clone(),
+            Row {
+                owner: program.root,
+                index: 0,
+            },
+        )]
+        .into();
+        let installed = |storage| {
+            AggregateContracts::link(
+                &program,
+                &definitions,
+                &[(ty.clone(), storage)].into(),
+                &cancel,
+            )
+            .unwrap()
+        };
+        let previous = installed(EnumStorage::Boxed);
+        installed(EnumStorage::Boxed)
+            .check_reload(&previous, &cancel)
+            .unwrap();
+        assert!(
+            matches!(installed(EnumStorage::Direct(0)).check_reload(&previous, &cancel),
+            Err(LinkError::IncompatibleAggregateLayout(id)) if id == choice)
+        );
     }
 
     #[test]

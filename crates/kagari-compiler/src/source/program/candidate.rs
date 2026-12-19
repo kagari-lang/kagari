@@ -4,9 +4,8 @@ use crate::source::{
     admission::CheckedCompilation,
     lower::{MirLoweringError, instances::MirLoweringOptions},
     program::{
-        SourceProgramError, boxing_evidence, dependencies,
-        scheduler::FrozenProgram,
-        update_records::{self, SourceInputs},
+        SourceProgramError, boxing_evidence, dependencies, scheduler::FrozenProgram,
+        update_records::SourceInputs,
     },
     source_package::build_source_manifest,
 };
@@ -49,7 +48,7 @@ pub(super) fn build(
     let owners: HashSet<_> = frozen
         .modules
         .iter()
-        .map(|module| module.identity.clone())
+        .map(|module| module.as_mir().identity.clone())
         .collect();
     let manifest = build_source_manifest(inputs.compilation, |id| owners.contains(id), cancel)
         .map_err(lowering)?;
@@ -60,9 +59,13 @@ pub(super) fn build(
         classifications,
         source_bodies,
     } = frozen;
-    let mut sources = update_records::attach_bodies(&inputs.sources.sources, source_bodies, cancel)
-        .map_err(lowering)?;
-    sources.retain(|record| owners.contains(record.declaration.module()));
+    let sources = inputs
+        .sources
+        .sources
+        .iter()
+        .filter(|record| owners.contains(record.declaration.module()))
+        .cloned()
+        .collect();
     let initializers = inputs
         .sources
         .initializers
@@ -85,9 +88,10 @@ pub(super) fn build(
             },
         },
         &options.optimization,
+        &source_bodies,
         |evidence| {
             boxing_evidence::attach(evidence, &boxing_proofs, cancel)?;
-            evidence.source_manifest = Some(manifest);
+            evidence.manifest(manifest);
             if let Some(notify) = before_optimization {
                 cancel.check()?;
                 notify();

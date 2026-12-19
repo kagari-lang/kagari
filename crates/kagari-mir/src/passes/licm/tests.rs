@@ -133,7 +133,7 @@ fn module(blocks: Vec<BasicBlock>, types: &[BuiltinType]) -> MirModule {
 fn run(module: MirModule) -> VerifiedMirModule {
     let cancel = CancellationToken::default();
     let mut module = verify_mir(module, &cancel).unwrap().into_unverified();
-    let mut work = Work::checked(&cancel, true, 1_000);
+    let mut work = Work::checked(&cancel, true);
     apply(&mut module.functions, &Default::default(), &mut work).unwrap();
     verify_mir(module, &cancel).unwrap()
 }
@@ -375,19 +375,10 @@ fn keeps_an_authored_empty_entry_observation() {
 }
 
 #[test]
-fn charges_search_work_and_checks_cancellation() {
+fn checks_cancellation() {
     let cancel = CancellationToken::default();
     let mut raw = module(vec![block(vec![], T::Return(None))], &[]);
-    let mut work = Work::checked(&cancel, true, 1);
-    assert!(matches!(
-        apply(&mut raw.functions, &Default::default(), &mut work)
-            .unwrap_err()
-            .kind,
-        MirVerificationErrorKind::Limit {
-            resource: "MIR optimization work",
-            limit: 1
-        }
-    ));
+    let mut work = Work::checked(&cancel, true);
     cancel.cancel();
     assert!(matches!(
         apply(&mut raw.functions, &Default::default(), &mut work)

@@ -140,7 +140,6 @@ impl Default for MirLoweringOptions {
             overflow: OverflowPolicy::Checked,
             optimization: PassOptions {
                 level: OptLevel::None,
-                ..PassOptions::default()
             },
             max_type_nodes: 8192,
             max_type_depth: 64,

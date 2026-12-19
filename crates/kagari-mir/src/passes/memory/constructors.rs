@@ -79,7 +79,7 @@ pub(super) fn apply(
     private::promote(functions, layouts, work)?;
     let mut removals = RemovalPlan::default();
     for (function_index, function) in functions.iter_mut().enumerate() {
-        work.charge(1)?;
+        work.check()?;
         if !function.effects.allocates {
             continue;
         }
@@ -97,7 +97,7 @@ pub(super) fn apply(
             removals.blocks.push((function_index, edits));
         }
         for ((block, position), projections) in direct {
-            work.charge(1)?;
+            work.check()?;
             let value = function.blocks[block].instructions[position]
                 .output()
                 .expect("constructor");
@@ -105,7 +105,7 @@ pub(super) fn apply(
                 continue;
             }
             for ((block, position), replacement) in projections {
-                work.charge(1)?;
+                work.check()?;
                 replace(
                     &mut function.blocks[block],
                     position,
@@ -119,7 +119,7 @@ pub(super) fn apply(
         }
         // Compaction takes descending instruction order within each block.
         for (block, position) in remove.into_iter().rev() {
-            work.charge(1)?;
+            work.check()?;
             removals
                 .instructions
                 .push((function_index, block, position));
@@ -164,7 +164,7 @@ fn find_projections(
 ) -> Result<Projections, MirVerificationError> {
     let mut projections = Projections::default();
     let mut joins = Inputs::default();
-    work.charge(function.blocks.len())?;
+    work.check()?;
     let mut incoming = vec![0; function.blocks.len()];
     let returns_enum = !function.effects.may_suspend
         && matches!(
@@ -172,18 +172,18 @@ fn find_projections(
             Some(TyKind::Enum(_))
         );
     for block in &mut function.blocks {
-        work.charge(1)?;
+        work.check()?;
         // Rewrite before counting uses. An original constructor now consumed
         // by the return must not be removed as a private projection source.
         if returns_enum && let Some(Terminator::Return(Some(result))) = block.terminator {
             reuse_enum_return(block, result, &function.semantic, work)?;
         }
         for target in block.terminator.iter().flat_map(Terminator::successors) {
-            work.charge(1)?;
+            work.check()?;
             incoming[target.index()] += 1;
         }
     }
-    work.charge(function.blocks.len())?;
+    work.check()?;
     let entry = function.entry.index();
     let mut seen = vec![false; function.blocks.len()];
     let mut pending = vec![(entry, Region::new(entry, 0))];
@@ -193,10 +193,10 @@ fn find_projections(
     // index definitions in the same traversal as candidate discovery.
     let mut indices = HashMap::new();
     while let Some((block, mut region)) = pending.pop() {
-        work.charge(1)?;
+        work.check()?;
         let body = &function.blocks[block];
         for (position, instruction) in body.instructions.iter().enumerate() {
-            work.charge(1)?;
+            work.check()?;
             let point = (block, position);
             if instruction.effects().allocates {
                 region.latest = instruction.output().map(|value| value.temp);
@@ -271,7 +271,7 @@ fn find_projections(
             .flat_map(Terminator::successors)
             .enumerate()
         {
-            work.charge(1)?;
+            work.check()?;
             let target = target.index();
             let single = incoming[target] == 1;
             if !single
@@ -319,7 +319,7 @@ fn reuse_enum_return(
 ) -> Result<(), MirVerificationError> {
     let mut rebuild = None;
     for (position, op) in block.instructions.iter().enumerate().rev() {
-        work.charge(1)?;
+        work.check()?;
         if let Instruction::MakeEnum {
             dst,
             variant,
@@ -368,7 +368,7 @@ fn reuse_enum_return(
             // A direct return has no successor. Reject any other use of the
             // rebuilt value before it leaves this block.
             let inputs = op.inputs();
-            work.charge(inputs.len())?;
+            work.check()?;
             if inputs.contains(&result) {
                 break;
             }
@@ -392,7 +392,7 @@ fn admit<'a>(
             // when only a single slot is read. Each projection checks the
             // actual literal length, independently on every incoming edge.
             for &input in elements {
-                work.charge(1)?;
+                work.check()?;
                 if !field_ok(semantic, input, element) {
                     return Ok(None);
                 }
@@ -405,7 +405,7 @@ fn admit<'a>(
             else {
                 return Ok(None);
             };
-            work.charge(elements.len())?;
+            work.check()?;
             Ok((elements.len() == types.len()
                 && elements
                     .iter()
@@ -430,7 +430,7 @@ fn admit<'a>(
                 return Ok(None);
             }
             for (value, ty) in fields.iter().zip(&layout.payload) {
-                work.charge(1)?;
+                work.check()?;
                 if !field_ok(semantic, *value, ty) {
                     return Ok(None);
                 }
@@ -453,10 +453,10 @@ fn admit<'a>(
             if fields.len() != layout.len() {
                 return Ok(None);
             }
-            work.charge(fields.len())?;
+            work.check()?;
             let mut initialized = vec![None; fields.len()];
             for field in fields {
-                work.charge(1)?;
+                work.check()?;
                 let Some(target) = layout.get(field.slot) else {
                     return Ok(None);
                 };
@@ -566,23 +566,23 @@ fn count_uses(
     function: &MirFunction,
     work: &mut Work<'_>,
 ) -> Result<Vec<usize>, MirVerificationError> {
-    work.charge(function.temps.len())?;
+    work.check()?;
     let mut uses = vec![0; function.temps.len()];
     for block in &function.blocks {
-        work.charge(1)?;
+        work.check()?;
         for instruction in &block.instructions {
             let inputs = instruction.inputs();
-            work.charge(1 + inputs.len())?;
+            work.check()?;
             for input in inputs {
                 uses[input.temp.index()] += 1;
             }
         }
         if let Some(input) = block.terminator.as_ref().and_then(Terminator::input) {
-            work.charge(1)?;
+            work.check()?;
             uses[input.temp.index()] += 1;
         }
         for input in block.edge_arguments.iter().flatten() {
-            work.charge(1)?;
+            work.check()?;
             uses[input.temp.index()] += 1;
         }
     }

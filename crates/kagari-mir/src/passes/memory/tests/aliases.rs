@@ -193,7 +193,7 @@ fn array_forwarding_restarts_after_an_alias_write_host_field_access_or_call() {
     );
     let spans = block.instruction_spans.clone();
     let cancel = CancellationToken::default();
-    let mut work = Work::checked(&cancel, true, 100);
+    let mut work = Work::checked(&cancel, true);
     forward_loads(
         &mut block,
         &SemanticSlots::default(),

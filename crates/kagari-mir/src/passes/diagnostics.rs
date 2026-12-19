@@ -24,11 +24,9 @@ impl Work<'_> {
         if trace.selects(function.id) {
             let _ = writeln!(
                 io::stderr().lock(),
-                "[mir] function={:?} mir_id={} {detail} function_work={} function_limit={}",
+                "[mir] function={:?} mir_id={} {detail}",
                 function.name,
-                function.id.index(),
-                self.used,
-                self.limit
+                function.id.index()
             );
         }
     }
@@ -38,8 +36,6 @@ pub(super) struct Trace {
     // Passes preserve function IDs. Compare Display text, not just counts:
     // rewriting a single operand can leave all instruction counts unchanged.
     selected: HashMap<InstanceId, String>,
-    work: usize,
-    total: usize,
 }
 
 impl Trace {
@@ -57,16 +53,12 @@ impl Trace {
         if selected.is_empty() {
             return None;
         }
-        let trace = Self {
-            selected,
-            work: 0,
-            total: 0,
-        };
+        let trace = Self { selected };
         let mut out = io::stderr().lock();
         writeln!(
             out,
-            "[mir] source={:?} level={:?} function_work_limit={}",
-            module.source_name, options.level, options.max_work
+            "[mir] source={:?} level={:?}",
+            module.source_name, options.level
         )
         .ok()?;
         trace.dump(&mut out, "before", module).ok()?;
@@ -77,21 +69,13 @@ impl Trace {
         self.selected.contains_key(&id)
     }
 
-    pub(super) fn begin_function(&mut self) {
-        self.work = 0;
-    }
-
     pub(super) fn pass(
         &mut self,
         name: &str,
         elapsed: Duration,
-        work: usize,
         success: bool,
         function: &MirFunction,
     ) {
-        let cost = work - self.work;
-        self.work = work;
-        self.total = self.total.saturating_add(cost);
         let mut changed = false;
         if success {
             let previous = self.selected.get_mut(&function.id).expect("traced body");
@@ -101,7 +85,7 @@ impl Trace {
         }
         let _ = writeln!(
             io::stderr().lock(),
-            "[mir] pass={name} mir_id={} function_work={cost} function_time_ns={} ok={success} changed={changed}",
+            "[mir] pass={name} mir_id={} function_time_ns={} ok={success} changed={changed}",
             function.id.index(),
             elapsed.as_nanos()
         );
@@ -116,8 +100,7 @@ impl Trace {
         let mut out = io::stderr().lock();
         let _ = writeln!(
             out,
-            "[mir] selected_work_total={} reverify_ns={} module_stats={statistics:?}",
-            self.total,
+            "[mir] reverify_ns={} module_stats={statistics:?}",
             verification.as_nanos()
         );
         let _ = self.dump(&mut out, "after", module);

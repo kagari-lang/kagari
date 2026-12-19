@@ -131,7 +131,7 @@ fn module(functions: Vec<MirFunction>) -> MirModule {
 fn run(module: MirModule, release: bool) -> (MirModule, PassStatistics) {
     let cancel = CancellationToken::default();
     let mut module = verify_mir(module, &cancel).unwrap().into_unverified();
-    let mut work = Work::checked(&cancel, release, 1_000);
+    let mut work = Work::checked(&cancel, release);
     let mut statistics = PassStatistics::default();
     simplify(&mut module.functions, &mut statistics, &mut work).unwrap();
     (
@@ -502,7 +502,7 @@ fn a_dead_predecessor_does_not_poison_a_join_or_lose_its_construction_evidence()
 }
 
 #[test]
-fn work_is_linear_along_a_parameter_chain_and_cancellation_is_checked() {
+fn parameter_chain_propagates_constants_and_observes_cancellation() {
     const BLOCKS: usize = 128;
     let mut blocks = Vec::new();
     for index in 0..BLOCKS {
@@ -541,7 +541,7 @@ fn work_is_linear_along_a_parameter_chain_and_cancellation_is_checked() {
         .unwrap()
         .into_unverified();
     let mut statistics = PassStatistics::default();
-    let mut work = Work::checked(&cancel, false, 16 * BLOCKS);
+    let mut work = Work::checked(&cancel, false);
     simplify(&mut module.functions, &mut statistics, &mut work).unwrap();
     assert_eq!(statistics.constants_folded, 1);
     assert!(matches!(
@@ -552,17 +552,6 @@ fn work_is_linear_along_a_parameter_chain_and_cancellation_is_checked() {
         }
     ));
 
-    work.used = 0;
-    work.limit = 10 * BLOCKS;
-    assert_eq!(
-        simplify(&mut module.functions, &mut statistics, &mut work)
-            .unwrap_err()
-            .kind,
-        MirVerificationErrorKind::Limit {
-            resource: "MIR optimization work",
-            limit: 10 * BLOCKS
-        }
-    );
     cancel.cancel();
     assert_eq!(
         simplify(&mut module.functions, &mut statistics, &mut work)

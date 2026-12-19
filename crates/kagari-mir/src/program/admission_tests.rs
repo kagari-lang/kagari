@@ -10,6 +10,7 @@ use crate::{
         records::MirProgram,
         updates::{empty, fixtures::evidence},
         verify_program,
+        visibility::Visibility as DependencyScope,
     },
     verify::{MirVerificationErrorKind, verify_mir},
 };
@@ -430,6 +431,7 @@ fn source_free_array_elements_require_exact_host_identity_in_consumer_closure() 
     let mut valid = program(modules.clone());
     let source = valid
         .update_evidence
+        .publication
         .sources
         .iter_mut()
         .find(|source| source.declaration.module() == &modules[2].identity)
@@ -441,6 +443,7 @@ fn source_free_array_elements_require_exact_host_identity_in_consumer_closure() 
     // has no authority to name it. The executable inventory is unchanged.
     let source = valid
         .update_evidence
+        .publication
         .sources
         .iter_mut()
         .find(|source| source.declaration.module() == &modules[2].identity)
@@ -678,18 +681,20 @@ fn host_field_callbacks_survive_optimization_and_keep_exact_update_evidence() {
     let owner = &consumer.external_types[0].declaration;
     let hp = owner.child(DefinitionKind::Field, "hp", 0).unwrap();
     let mana = owner.child(DefinitionKind::Field, "mana", 0).unwrap();
-    let body = program
+    let (ordinal, body) = program
         .update_evidence
+        .publication
         .bodies
         .iter()
-        .find(|body| body.requirement.origin == consumer.functions[0].instance)
+        .enumerate()
+        .find(|(_, body)| body.requirement.origin == consumer.functions[0].instance)
         .unwrap();
     assert_eq!(
         body.requirement.calls,
         [CallRequirement::Unknown(UnknownReason::NativeReentry)]
     );
     assert_eq!(
-        body.actual_instructions
+        program.update_evidence.listings[ordinal]
             .iter()
             .filter(|instruction| {
                 instruction
@@ -699,6 +704,16 @@ fn host_field_callbacks_survive_optimization_and_keep_exact_update_evidence() {
             .count(),
         3
     );
+
+    let mut rebound = program.clone();
+    rebound.update_evidence.publication.bodies[ordinal]
+        .requirement
+        .calls
+        .insert(0, CallRequirement::Unknown(UnknownReason::FunctionValue));
+    assert!(matches!(
+        verify_program(rebound, &cancel).unwrap_err().kind,
+        ProgramErrorKind::Updates(UpdateError::InvalidEvidence)
+    ));
 
     let module = verify_mir(consumer.clone(), &cancel).unwrap();
     let optimized = optimize(module, program.overflow, &Default::default(), &cancel).unwrap();
@@ -820,4 +835,25 @@ fn independent_modules_retain_sparse_points_without_a_shared_analysis_budget() {
         assert_eq!(point.live().temps().collect::<Vec<_>>(), [TempId::new(0)]);
         assert_eq!(point.roots().temps().next(), None);
     }
+}
+
+#[test]
+fn visibility_resumes_pending_siblings_and_stops_at_unrelated_owners() {
+    let mut modules = ["a", "b", "c", "d", "e", "other"].map(module);
+    modules[0].dependencies = vec![modules[1].identity.clone(), modules[2].identity.clone()];
+    modules[1].dependencies = vec![modules[0].identity.clone(), modules[3].identity.clone()];
+    modules[2].dependencies = vec![modules[4].identity.clone()];
+    let indices = modules
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.identity.clone(), i))
+        .collect();
+    let refs = modules.each_ref();
+    let cancel = Default::default();
+    let scope = DependencyScope::new(0, false, &refs, &indices, &cancel);
+    assert!(scope.contains(1));
+    assert!(scope.contains(3));
+    assert!(scope.contains(4));
+    assert!(!scope.contains(5));
+    assert_eq!(scope.modules().count(), 5);
 }

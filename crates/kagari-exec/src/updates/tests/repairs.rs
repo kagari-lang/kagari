@@ -16,34 +16,6 @@ use kagari_types::{declaration::FnSignatureCore, visibility::Visibility};
 use std::slice;
 
 #[test]
-fn actual_arithmetic_and_call_index_meaning_are_independently_checked() {
-    let f = Fixture::new();
-    let declared = f.body("body", vec![]);
-    validate_executable_edges(&declared, &declared, &f.cancel).unwrap();
-    let mut extracted = declared.clone();
-    extracted.actual_instructions[0].opcode = 2;
-    assert_eq!(declared.requirement.calls, extracted.requirement.calls);
-    assert_eq!(
-        validate_executable_edges(&declared, &extracted, &f.cancel),
-        Err(UpdateError::InvalidEvidence)
-    );
-    let mut declared = f.body(
-        "calls",
-        vec![
-            CallRequirement::Direct(f.identity("a")),
-            CallRequirement::Direct(f.identity("b")),
-        ],
-    );
-    declared.actual_instructions[0].operands = vec![CanonicalOperand::Call(0)];
-    let mut extracted = declared.clone();
-    extracted.requirement.calls.swap(0, 1);
-    assert_eq!(
-        validate_executable_edges(&declared, &extracted, &f.cancel),
-        Err(UpdateError::InvalidEvidence)
-    );
-}
-
-#[test]
 fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
     let f = Fixture::new();
     let mut candidate = f.evidence();
@@ -168,7 +140,10 @@ fn unknown_preserves_uncalled_published_targets_without_freezing_bodies() {
         [missing]
     );
     let mut candidate = old.clone();
-    candidate.bodies[0].actual_instructions[0].opcode = 99;
+    candidate.bodies[0]
+        .requirement
+        .calls
+        .push(CallRequirement::Unknown(UnknownReason::NativeReentry));
     let added = f.body("added", vec![]);
     let added_identity = added.requirement.origin.clone();
     candidate.targets.push(CurrentTarget {

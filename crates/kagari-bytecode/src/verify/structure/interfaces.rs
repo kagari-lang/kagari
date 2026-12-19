@@ -38,15 +38,10 @@ impl Checker<'_, '_> {
         })
     }
 
-    pub(super) fn upcast_interface(
-        &self,
-        dst: u32,
-        receiver: u32,
-        budget: &mut Budget<'_>,
-    ) -> Result<Effect, VerifyError> {
+    pub(super) fn upcast_interface(&self, dst: u32, receiver: u32) -> Result<Effect, VerifyError> {
         let (read, source) = self.interface_local(receiver)?;
         let (write, target) = self.interface_local(dst)?;
-        self.require_interface_view(source, target, budget)?;
+        self.require_interface_view(source, target)?;
         Ok(Effect {
             reads: [Some(read), None, None],
             write: Some(write),
@@ -69,14 +64,11 @@ impl Checker<'_, '_> {
         &self,
         source: &NominalTy,
         target: &NominalTy,
-        budget: &mut Budget<'_>,
     ) -> Result<u16, VerifyError> {
         let views = self.product.graph().ancestry(source)?;
-        budget.work(views.len())?;
         // L4 bounds the verified preorder index to the u16 dispatch coordinate.
         views
-            .iter()
-            .position(|&view| view == target)
+            .get_index_of(target)
             .map(|index| index as u16)
             .ok_or(Rule::Word.invalid("compact interface upcast ancestry"))
     }
@@ -102,7 +94,7 @@ impl Checker<'_, '_> {
         let ancestor = if source == interface {
             0
         } else {
-            self.require_interface_view(source, interface, budget)?
+            self.require_interface_view(source, interface)?
         };
         let write = self.layout.guarded_result_slot(
             &signature.result,

@@ -48,7 +48,7 @@ fn lower_local_root(
     let mut state =
         ModuleLowering::initialize(input.module(input.root()).unwrap(), &inputs, options)?;
     state.process(&Default::default(), &inputs, options)?;
-    let module = state.finish(&inputs, options)?.module;
+    let module = state.finish(&inputs, options)?.module.into_module();
     optimize_module(verify_mir(module, &options.cancel)?, options)
 }
 

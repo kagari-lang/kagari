@@ -45,7 +45,7 @@ fn revisits_irreducible_edges_and_ignores_dead_sources_for_dominance() {
         branch(2, 0),
         jump(3),
     ];
-    let tree = BlockDominance::compute(id(5), &blocks, |_| Ok::<_, Infallible>(())).unwrap();
+    let tree = BlockDominance::compute(id(5), &blocks, || Ok::<_, Infallible>(())).unwrap();
     assert_eq!(tree.rpo(), &[5, 0, 2, 4, 1, 3].map(id));
     assert_eq!(
         [0, 1, 2, 3, 4, 5, 6].map(|n| tree.idom(id(n))),

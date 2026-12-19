@@ -35,14 +35,14 @@ impl<'a> Layouts<'a> {
     ) -> Result<Self, MirVerificationError> {
         let mut layouts = Layouts::default();
         for layout in enumerations {
-            work.charge(0)?;
+            work.check()?;
             layouts
                 .enums
                 .entry((&layout.declaration, &layout.arguments))
                 .or_insert(&layout.variants);
         }
         for (index, layout) in structures.iter().enumerate() {
-            work.charge(0)?;
+            work.check()?;
             layouts
                 .structs
                 .entry((&layout.declaration, &layout.arguments))
@@ -100,12 +100,12 @@ type Snapshot = HashMap<(Location, Inputs), MirValue>;
 const MAX_EDGE_FACTS: usize = 32;
 
 fn snapshot(available: Available, work: &mut Work<'_>) -> Result<Snapshot, MirVerificationError> {
-    work.charge(available.len())?;
+    work.check()?;
     let count = available.values().map(HashMap::len).sum::<usize>();
     if count > MAX_EDGE_FACTS {
         return Ok(Snapshot::new());
     }
-    work.charge(count)?;
+    work.check()?;
     let mut snapshot = Snapshot::with_capacity(count);
     for (location, values) in available {
         for (inputs, leader) in values {
@@ -130,8 +130,8 @@ fn forward(
             work,
         );
     }
-    let cfg = BlockDominance::compute(function.entry, &function.blocks, |n| work.charge(n))?;
-    work.charge(function.blocks.len())?;
+    let cfg = BlockDominance::compute(function.entry, &function.blocks, || work.check())?;
+    work.check()?;
     let mut outgoing = vec![Snapshot::new(); function.blocks.len()];
     let mut branches = HashMap::<_, (MirValue, bool)>::new();
     for &id in cfg.rpo() {
@@ -142,7 +142,7 @@ fn forward(
             && let Some(((first, _), rest)) = cfg.predecessors(id).split_first()
         {
             for (&key, &leader) in &outgoing[first.index()] {
-                work.charge(1 + rest.len())?;
+                work.check()?;
                 if rest
                     .iter()
                     .all(|(pred, _)| outgoing[pred.index()].get(&key) == Some(&leader))
@@ -177,7 +177,7 @@ fn forward(
         // Unprocessed backedges still count. This proof substitutes a
         // constant and cannot introduce a non-dominating SSA use.
         let predecessors = cfg.predecessors(id);
-        work.charge(predecessors.len())?;
+        work.check()?;
         let mut possible = predecessors.iter().filter(|(parent, arm)| {
             branches
                 .get(parent)
@@ -192,7 +192,7 @@ fn forward(
     }
     // Changing a successor invalidates the CFG. Apply edits after its last use.
     for (id, (dst, value)) in branches {
-        work.charge(1)?;
+        work.check()?;
         let block = &mut function.blocks[id.index()];
         block.instructions[0] = Instruction::LoadConst {
             dst,
@@ -259,9 +259,9 @@ fn forward_loads(
     available: &mut Available,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
-    work.charge(1)?;
+    work.check()?;
     for instruction in &mut block.instructions {
-        work.charge(1)?;
+        work.check()?;
         let legality = instruction.legality();
         if legality.reuse != Reuse::Read {
             record_effect(instruction, layouts, available);
@@ -279,7 +279,7 @@ fn forward_loads(
             .entry(inputs)
             .or_insert(dst);
         if src != dst && same_type(semantic, dst, src) {
-            work.charge(1)?;
+            work.check()?;
             *instruction = Instruction::Move { dst, src };
         }
     }

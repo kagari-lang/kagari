@@ -5,15 +5,16 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     call_contracts::construction::evidence::{ConstructionSelection, ConstructionWitness},
     exec_types::InterfaceTableApplication,
-    updates::{CallRequirement, UpdateError, UpdateEvidence},
+    updates::{CallRequirement, UpdateError},
 };
+use kagari_mir::program::updates::Completion;
 use std::{
     collections::{HashMap, HashSet},
     slice,
 };
 
 pub(super) fn attach(
-    evidence: &mut UpdateEvidence,
+    evidence: &mut Completion<'_>,
     proofs: &[BoxingProofs],
     cancel: &CancellationToken,
 ) -> Result<(), UpdateError> {
@@ -26,20 +27,17 @@ pub(super) fn attach(
         if proof.retained {
             for witness in &proof.witnesses {
                 cancel.check()?;
-                evidence
-                    .selections
-                    .push(CallRequirement::Construction(Box::new(witness.clone())));
+                evidence.select(CallRequirement::Construction(Box::new(witness.clone())));
             }
         } else {
             by_app.insert(&proof.application, &proof.witnesses);
         }
     }
-    for body in &mut evidence.bodies {
+    evidence.extend_calls(|calls| {
         cancel.check()?;
-        let calls = &mut body.requirement.calls;
         let mut apps = Vec::new();
         let mut carried = HashSet::new();
-        for call in &*calls {
+        for call in calls {
             cancel.check()?;
             match call {
                 CallRequirement::Construction(witness) => {
@@ -73,9 +71,8 @@ pub(super) fn attach(
         }
         // Keep original call indices and witnesses: the extra edges are for
         // admitting the supplier's table and its upcast views, not call sites.
-        calls.extend(additional);
-    }
-    Ok(())
+        Ok(additional)
+    })
 }
 
 pub(super) fn collect_apps<'a>(

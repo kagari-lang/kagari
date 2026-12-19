@@ -196,9 +196,10 @@ fn source_local_adapters_keep_authored_owner_and_cannot_claim_intrinsic_origin()
     ));
 
     let adapter = adapter.clone();
-    let mut forged = mir.into_unverified();
+    let mut forged = mir.into_unverified(&Default::default()).unwrap();
     forged
         .update_evidence
+        .publication
         .bodies
         .iter_mut()
         .find(|body| body.requirement.origin == adapter)

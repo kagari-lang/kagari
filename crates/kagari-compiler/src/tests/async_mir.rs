@@ -39,7 +39,7 @@ fn program() -> (Vec<MirModule>, usize, UpdateEvidence) {
     )
     .unwrap();
     let root = program.root().clone();
-    let program = program.into_unverified();
+    let program = program.into_unverified(&Default::default()).unwrap();
     let mut modules = program.modules;
     let index = modules
         .iter()
@@ -79,7 +79,7 @@ fn program() -> (Vec<MirModule>, usize, UpdateEvidence) {
     for instruction in &block.instructions {
         function.effects = function.effects.union(instruction.effects());
     }
-    (modules, index, program.update_evidence)
+    (modules, index, program.update_evidence.publication)
 }
 
 fn verified(modules: Vec<MirModule>, root: usize, original: UpdateEvidence) -> VerifiedMirProgram {

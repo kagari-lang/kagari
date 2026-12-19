@@ -147,7 +147,7 @@ fn module(functions: Vec<MirFunction>) -> MirModule {
 
 fn eliminate(module: MirModule) -> (VerifiedMirModule, usize) {
     let cancel = CancellationToken::default();
-    let mut work = Work::checked(&cancel, false, 1000);
+    let mut work = Work::checked(&cancel, false);
     let checked = verify_mir(module, &cancel).unwrap();
     let removals = find(&checked.functions, &mut work).unwrap();
     assert!(!removals.is_empty());
@@ -527,16 +527,13 @@ fn disconnected_sites_keep_lexical_captures_and_required_native_imports() {
     );
     let modules = vec![checked.into_unverified()];
     let refreshed = updates::refresh(&modules, &evidence, &cancel).unwrap();
-    for body in &refreshed.bodies[1..] {
+    for body in &refreshed.publication.bodies[1..] {
         assert_eq!(body.captures, [Ty::builtin(BuiltinType::I32)]);
     }
-    assert_ne!(
-        refreshed.bodies[0].actual_instructions,
-        evidence.bodies[0].actual_instructions
-    );
+    assert_ne!(refreshed.listings[0], evidence.listings[0]);
     assert_eq!(
-        refreshed.bodies[0].requirement.calls,
-        evidence.bodies[0].requirement.calls
+        refreshed.publication.bodies[0].requirement.calls,
+        evidence.publication.bodies[0].requirement.calls
     );
     verify_program(
         MirProgram {

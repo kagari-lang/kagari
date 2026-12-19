@@ -28,7 +28,7 @@ pub(super) fn simplify(
     statistics: &mut PassStatistics,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
-    work.charge(0)?;
+    work.check()?;
     let mut removals = RemovalPlan::default();
     for (index, function) in functions.iter_mut().enumerate() {
         let facts = Sccp::solve(function, work)?;
@@ -125,8 +125,8 @@ struct Sccp {
 
 impl Sccp {
     fn solve(function: &MirFunction, work: &mut Work<'_>) -> Result<Self, MirVerificationError> {
-        work.charge(function.temps.len().saturating_mul(2))?;
-        work.charge(function.blocks.len().saturating_mul(2))?;
+        work.check()?;
+        work.check()?;
         let mut sccp = Self {
             overflow: work.overflow,
             release: work.release,
@@ -143,11 +143,11 @@ impl Sccp {
         sccp.index_users(function, work)?;
         sccp.mark_block(function.entry.index());
         while let Some(event) = sccp.pending.pop_front() {
-            work.charge(1)?;
+            work.check()?;
             match event {
                 Event::Block(block) => {
                     for index in 0..function.blocks[block].instructions.len() {
-                        work.charge(1)?;
+                        work.check()?;
                         sccp.visit_instruction(function, block, index);
                     }
                     sccp.visit_terminator(function, block, work)?;
@@ -168,12 +168,12 @@ impl Sccp {
         work: &mut Work<'_>,
     ) -> Result<(), MirVerificationError> {
         for (&index, ty) in &function.semantic.locals {
-            work.charge(1)?;
+            work.check()?;
             if matches!(ty.kind(), TyKind::Enum(_))
                 && !function.carriers.locals.contains_key(&index)
             {
                 if self.variants.is_empty() {
-                    work.charge(function.locals.len())?;
+                    work.check()?;
                     self.variants.resize(function.locals.len(), None);
                 }
                 self.variants[index] = Some(self.facts.len());
@@ -182,7 +182,7 @@ impl Sccp {
             }
         }
         for param in &function.params {
-            work.charge(1)?;
+            work.check()?;
             if let Some(index) = self.variant(param.local) {
                 self.facts[index] = Fact::Varying;
             }
@@ -200,9 +200,9 @@ impl Sccp {
         work: &mut Work<'_>,
     ) -> Result<(), MirVerificationError> {
         for (block, body) in function.blocks.iter().enumerate() {
-            work.charge(1)?;
+            work.check()?;
             for (index, instruction) in body.instructions.iter().enumerate() {
-                work.charge(1)?;
+                work.check()?;
                 if let Instruction::LoadLocal { local, .. } = instruction
                     && let Some(slot) = self.variant(*local)
                 {
@@ -219,18 +219,18 @@ impl Sccp {
                     || matches!(instruction, Instruction::StoreLocal { local, .. } if self.variant(*local).is_some())
                 {
                     for input in instruction.inputs() {
-                        work.charge(1)?;
+                        work.check()?;
                         self.users[input.temp.index()].push(User::Instruction { block, index });
                     }
                 }
             }
             if let Some(terminator) = &body.terminator {
                 if let Terminator::Branch { cond, .. } = terminator {
-                    work.charge(1)?;
+                    work.check()?;
                     self.users[cond.temp.index()].push(User::Branch(block));
                 }
                 for (ordinal, target) in terminator.successors().into_iter().enumerate() {
-                    work.charge(1)?;
+                    work.check()?;
                     let edge = Edge {
                         source: block,
                         ordinal,
@@ -239,7 +239,7 @@ impl Sccp {
                         .iter()
                         .zip(&function.blocks[target.index()].parameters)
                     {
-                        work.charge(1)?;
+                        work.check()?;
                         self.users[argument.temp.index()].push(User::Argument {
                             edge,
                             parameter: parameter.temp,
@@ -264,7 +264,7 @@ impl Sccp {
         target: usize,
         work: &mut Work<'_>,
     ) -> Result<(), MirVerificationError> {
-        work.charge(1)?;
+        work.check()?;
         if mem::replace(&mut self.executable_edges[edge.source][edge.ordinal], true) {
             return Ok(());
         }
@@ -273,7 +273,7 @@ impl Sccp {
             .iter()
             .zip(&function.blocks[target].parameters)
         {
-            work.charge(1)?;
+            work.check()?;
             self.update(parameter.temp.index(), self.facts[argument.temp.index()]);
         }
         Ok(())
@@ -294,7 +294,7 @@ impl Sccp {
         work: &mut Work<'_>,
     ) -> Result<(), MirVerificationError> {
         for index in 0..self.users[value].len() {
-            work.charge(1)?;
+            work.check()?;
             match self.users[value][index] {
                 User::Instruction { block, index } if self.executable_blocks[block] => {
                     self.visit_instruction(function, block, index);
@@ -350,7 +350,7 @@ impl Sccp {
         block: usize,
         work: &mut Work<'_>,
     ) -> Result<(), MirVerificationError> {
-        work.charge(1)?;
+        work.check()?;
         let Some(terminator) = &function.blocks[block].terminator else {
             return Ok(());
         };
@@ -387,14 +387,14 @@ impl Sccp {
     ) -> Result<bool, MirVerificationError> {
         let mut folded = false;
         for (index, block) in function.blocks.iter_mut().enumerate() {
-            work.charge(1)?;
+            work.check()?;
             // The removal plan checks unreachable blocks for update evidence.
             if !self.executable_blocks[index] {
                 continue;
             }
             let mut comparisons = Vec::new();
             for (position, instruction) in block.instructions.iter_mut().enumerate() {
-                work.charge(1)?;
+                work.check()?;
                 if !matches!(instruction, Instruction::LoadConst { .. })
                     && let Some(dst) = instruction.output()
                     && let Fact::Constant(value) = self.facts[dst.temp.index()]
@@ -419,7 +419,7 @@ impl Sccp {
                         &mut function.temps,
                     )
                 {
-                    work.charge(3)?;
+                    work.check()?;
                     comparisons.push((position, comparison));
                 }
             }

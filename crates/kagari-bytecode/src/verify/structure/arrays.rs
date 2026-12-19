@@ -1,14 +1,13 @@
-use super::{Checker, Layout};
+use super::{Checker, Layout, bank_index};
 use crate::{
     verify::{
         Budget, Rule, VerifyError,
-        flow::{Effect, Window},
+        flow::{Effect, Inputs, Window, WindowInputs},
     },
     word::{Opcode, formatting::BuiltinFormat},
 };
 use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
-use std::iter::repeat_n;
 
 impl Checker<'_, '_> {
     pub(super) fn load_string(&self, dst: u32, index: u32) -> Result<u32, VerifyError> {
@@ -51,14 +50,35 @@ impl Checker<'_, '_> {
                 ..Effect::default()
             });
         }
-        let bases = match bank {
-            SlotBank::Ref => [base, 0],
-            SlotBank::Scalar => [0, base],
+        // The element type is already shared by construction. Only flow
+        // needs to visit the individual slots in this range.
+        Rule::Word.require(
+            count == 0 || !element.is_never(),
+            "uninhabited outgoing window input",
+        )?;
+        let first = self.layout.window(bank, base, count)?;
+        let mut bases = [0; 2];
+        let mut counts = [0; 2];
+        bases[bank_index(bank)] = base as u16;
+        counts[bank_index(bank)] = count as u16;
+        let ty = if count == 0 {
+            0
+        } else {
+            self.type_id((element, false))
         };
         Ok(Effect {
             write: Some(local),
             window: Window::Consume {
-                inputs: self.window_inputs(repeat_n(element, count), bases, budget)?,
+                inputs: WindowInputs {
+                    ancestor: 0,
+                    counts,
+                    bases,
+                    slots: Inputs::Run {
+                        first,
+                        count: count as u32,
+                        ty,
+                    },
+                },
                 mismatch: "uninitialized or mistyped array element",
             },
             ..Effect::default()

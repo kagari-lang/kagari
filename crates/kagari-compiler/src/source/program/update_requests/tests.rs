@@ -158,6 +158,7 @@ fn contract_batches_materialize_each_concrete_demand_product() {
     assert!(
         result
             .module
+            .as_mir()
             .functions
             .iter()
             .any(|body| body.instance == function)
@@ -165,6 +166,7 @@ fn contract_batches_materialize_each_concrete_demand_product() {
     assert_eq!(
         result
             .module
+            .as_mir()
             .interface_instances
             .iter()
             .filter(|instance| *instance == &construction)
@@ -174,6 +176,7 @@ fn contract_batches_materialize_each_concrete_demand_product() {
     );
     let read = result
         .module
+        .as_mir()
         .functions
         .iter()
         .find(|body| body.instance == read)
@@ -184,7 +187,7 @@ fn contract_batches_materialize_each_concrete_demand_product() {
         unreachable!()
     };
     assert!(
-        result.module.structures.iter().any(
+        result.module.as_mir().structures.iter().any(
             |item| item.declaration == layout.declaration && item.arguments == layout.arguments
         )
     );
@@ -267,6 +270,7 @@ fn retained_methods_specialize_receiver_and_method_binders_independently() {
     let lowered = state.finish(&inputs, &options).unwrap();
     let methods = lowered
         .module
+        .as_mir()
         .functions
         .iter()
         .filter(|body| body.instance.declaration == method)

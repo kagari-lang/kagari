@@ -13,6 +13,7 @@ kagari-exec.workspace = true
 kagari-base.workspace = true
 serde = { workspace = true, features = ["rc"] }
 smallvec.workspace = true
+indexmap = "2"
 bincode.workspace = true
 blake3 = "1"
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }

@@ -120,8 +120,10 @@ fn origin_free_mir_keeps_spans_but_does_not_invent_source_coordinates() {
     assert!(function.debug.source.is_none());
     assert!(function.debug.source_span != Span::default());
     let cancel = Default::default();
-    let mut mir = common::mir_with_edited_root(&checked, &verified).into_unverified();
-    mir.update_evidence.source_manifest = None;
+    let mut mir = common::mir_with_edited_root(&checked, &verified)
+        .into_unverified(&Default::default())
+        .unwrap();
+    mir.update_evidence.publication.source_manifest = None;
     let mir = verify_program(mir, &cancel).unwrap();
     let bytecode = common::source_free_compact(&mir, &cancel);
     let body = bytecode

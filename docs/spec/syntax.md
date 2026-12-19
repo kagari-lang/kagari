@@ -1734,10 +1734,12 @@ This check complements the recursive-entry budget, which stops recursive descent
 before nodes finish. Both are required; downstream traversals over externally
 constructed HIR and generic expansion retain their own resource obligations.
 
-Body type checking limits recursive expression inference to 32 active entries
-and constraint solving to 128 rounds. Exceeding either limit reports a structured
-compile-limit diagnostic; it never publishes unchecked code. Analysis cancellation
-is checked during constraint collection and solving.
+Body type checking limits recursive expression inference to 32 active entries.
+Exhaustion reports a structured compile-limit diagnostic. Constraint solving
+retries after a binding or union resolves an inference variable. Allocating
+a variable or shortening its lookup path cannot trigger another round.
+Numeric defaults precede propagation defaults and divergence defaults.
+A final diagnostic pass checks the result. Cancellation applies throughout.
 
 ## Propagation
 

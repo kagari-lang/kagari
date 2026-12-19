@@ -84,10 +84,15 @@ fn walk<'a>(
     let receiver = empty.apply(receiver, cancel)?;
     let mut result = Vec::new();
     let mut seen = HashSet::new();
-    let mut pending = vec![(root, Vec::<DefinitionId>::new())];
+    let mut path = Vec::new();
+    let mut pending = vec![Some(root)];
     let mut remaining = MAX_EDGES;
-    while let Some((applied, mut path)) = pending.pop() {
+    while let Some(event) = pending.pop() {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+        let Some(applied) = event else {
+            path.pop();
+            continue;
+        };
         if path.contains(&applied.declaration) || path.len() >= MAX_PATH || remaining == 0 {
             return Err(TypeTransformError::LimitExceeded);
         }
@@ -105,16 +110,18 @@ fn walk<'a>(
             return Err(TypeTransformError::LimitExceeded);
         }
         if contract.supertraits.len() > remaining
-            || pending.len() > remaining - contract.supertraits.len()
+            || pending.len() - path.len() > remaining - contract.supertraits.len()
         {
             return Err(TypeTransformError::LimitExceeded);
         }
+        // One leave marker per active declaration, excluded from edge accounting.
         path.push(applied.declaration.clone());
+        pending.push(None);
         for parent in immediate_parents(&applied, contract, &receiver, cancel)?
             .into_iter()
             .rev()
         {
-            pending.push((parent, path.clone()));
+            pending.push(Some(parent));
         }
         result.push(applied);
     }

@@ -13,6 +13,7 @@ use crate::{
     },
     verify::{Rule, VerifiedVTableAbi, VerifyError},
 };
+use indexmap::IndexSet;
 use kagari_base::cancellation::CancellationToken;
 use kagari_types::ty::{NominalTy, Ty};
 use std::collections::{HashMap, HashSet};
@@ -67,9 +68,8 @@ fn views(graph: &mut Graph<'_>, cancel: &CancellationToken) -> Result<(), Verify
                     "unknown, invisible or duplicate parent view",
                 )?;
             }
-            let mut seen = HashSet::new();
             let mut visiting = HashSet::new();
-            let mut order = Vec::new();
+            let mut order = IndexSet::new();
             let mut pending = vec![(root, false)];
             while let Some((current, exit)) = pending.pop() {
                 check(cancel)?;
@@ -78,14 +78,13 @@ fn views(graph: &mut Graph<'_>, cancel: &CancellationToken) -> Result<(), Verify
                     continue;
                 }
                 Rule::Link.require(!visiting.contains(current), "cyclic interface inheritance")?;
-                if !seen.insert(current) {
+                if !order.insert(current) {
                     continue;
                 }
-                if order.len() > u16::MAX as usize {
+                if order.len() > u16::MAX as usize + 1 {
                     return Err(VerifyError::Limit("interface ancestry"));
                 }
                 visiting.insert(current);
-                order.push(current);
                 pending.push((current, true));
                 let current = graph
                     .views

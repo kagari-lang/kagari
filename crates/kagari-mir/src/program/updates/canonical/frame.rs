@@ -1,5 +1,6 @@
 //! Ordered frame records keep function-sized inventories out of nested operands.
 
+use super::Rows;
 use crate::function::{MirCarrier, MirFunction};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
@@ -19,20 +20,21 @@ const TEMPORARY_CELL: u32 = 8;
 
 pub(super) fn encode(
     function: &MirFunction,
-    output: &mut Vec<CanonicalInstruction>,
+    output: &mut Rows<'_>,
     cancel: &CancellationToken,
 ) -> Result<(), UpdateError> {
     let types = &function.semantic;
     let carriers = &function.carriers;
     let result = types.result.as_ref().ok_or(UpdateError::InvalidEvidence)?;
     output.push(CanonicalInstruction {
+        payload: Vec::new(),
         opcode: HEADER,
         operands: vec![
             Operand::Block(index(function.entry.index())?),
             Operand::Representation(function.return_type),
             Operand::Type(result.clone()),
         ],
-    });
+    })?;
     if types.params.len() != function.params.len() {
         return Err(UpdateError::InvalidEvidence);
     }
@@ -43,6 +45,7 @@ pub(super) fn encode(
             .get(&position)
             .ok_or(UpdateError::InvalidEvidence)?;
         output.push(CanonicalInstruction {
+            payload: Vec::new(),
             opcode: PARAMETER,
             operands: vec![
                 Operand::Local(index(position)?),
@@ -50,7 +53,7 @@ pub(super) fn encode(
                 Operand::Representation(parameter.ty),
                 Operand::Type(ty.clone()),
             ],
-        });
+        })?;
     }
     slots(
         function.locals.iter().map(|slot| slot.ty),
@@ -75,7 +78,7 @@ fn slots(
     types: &BTreeMap<usize, Ty>,
     carriers: &BTreeMap<usize, MirCarrier>,
     (ordinary, cell): (u32, u32),
-    output: &mut Vec<CanonicalInstruction>,
+    output: &mut Rows<'_>,
     cancel: &CancellationToken,
 ) -> Result<(), UpdateError> {
     let len = representations.len();
@@ -99,7 +102,11 @@ fn slots(
         if let Some(ty) = types.get(&position) {
             operands.push(Operand::Type(ty.clone()));
         }
-        output.push(CanonicalInstruction { opcode, operands });
+        output.push(CanonicalInstruction {
+            payload: Vec::new(),
+            opcode,
+            operands,
+        })?;
     }
     Ok(())
 }

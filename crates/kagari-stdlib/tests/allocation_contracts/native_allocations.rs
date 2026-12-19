@@ -163,7 +163,6 @@ fn program(cancel: &CancellationToken) -> Program {
         cancel: cancel.clone(),
         optimization: PassOptions {
             level: OptLevel::None,
-            ..Default::default()
         },
         ..Default::default()
     };

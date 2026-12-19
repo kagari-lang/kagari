@@ -18,12 +18,8 @@ pub(super) fn promote(
     layouts: &Layouts<'_>,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
-    let ceiling = work.used + work.limit.saturating_sub(work.used) / 4;
     for function in functions {
-        if work.used >= ceiling {
-            break;
-        }
-        work.charge(1)?;
+        work.check()?;
         if function.effects.allocates
             && !function.effects.may_suspend
             // A relocated or inherited body can have a different
@@ -33,12 +29,7 @@ pub(super) fn promote(
         {
             // Replacing a wrapper can expose a child. Only a committed
             // removal of a struct-valued field can request another pass.
-            // Recount all uses after SSA placement under the same ceiling.
-            while work.used < ceiling {
-                if !promote_layer(function, layouts, ceiling, work)? {
-                    break;
-                }
-            }
+            while promote_layer(function, layouts, work)? {}
         }
     }
     Ok(())
@@ -55,15 +46,14 @@ struct Extra {
 fn promote_layer(
     function: &mut MirFunction,
     layouts: &Layouts<'_>,
-    ceiling: usize,
     work: &mut Work<'_>,
 ) -> Result<bool, MirVerificationError> {
     let mut bases = HashMap::<TempId, Vec<Point>>::new();
     let mut origins = Vec::new();
     for (block, body) in function.blocks.iter().enumerate() {
-        work.charge(1)?;
+        work.check()?;
         for (pos, op) in body.instructions.iter().enumerate() {
-            work.charge(1)?;
+            work.check()?;
             let base = match op {
                 Instruction::MakeStruct {
                     dst,
@@ -95,10 +85,10 @@ fn promote_layer(
     let mut exposed = false;
     for ((block, pos), temp, width) in origins {
         let home = function.locals.len();
-        if home >= limit || work.used >= ceiling {
+        if home >= limit {
             break;
         }
-        work.charge(1)?;
+        work.check()?;
         let Some(sites) = bases.get(&temp) else {
             continue;
         };
@@ -129,7 +119,7 @@ fn promote_layer(
         // Inputs have already executed in source order. Admission gives us
         // exactly one SSA value per layout slot, even for reordered initializers.
         for (slot, initial) in fields.into_iter().enumerate() {
-            work.charge(1)?;
+            work.check()?;
             let src = initial.expect("complete admitted layout");
             let local = LocalId::new(home + slot);
             let ty = function.semantic.registers[&src.temp.index()].clone();
@@ -155,7 +145,7 @@ fn promote_layer(
             }
         }
         for &(b, i) in sites {
-            work.charge(1)?;
+            work.check()?;
             let op = &mut function.blocks[b].instructions[i];
             let next = match *op {
                 Instruction::ReadAggregateField { dst, ref field, .. } => Instruction::LoadLocal {
@@ -174,15 +164,15 @@ fn promote_layer(
         }
     }
     if !undo.is_empty() {
-        if !place(function, original, &extras, ceiling, work)? {
+        if !place(function, original, &extras, work)? {
             exposed = false;
             for ((block, pos), op) in undo {
-                work.charge(1)?;
+                work.check()?;
                 function.blocks[block].instructions[pos] = op;
             }
         }
         for index in original..function.locals.len() {
-            work.charge(1)?;
+            work.check()?;
             function.semantic.locals.remove(&index);
         }
         function.locals.truncate(original);
@@ -191,23 +181,14 @@ fn promote_layer(
 }
 
 // All points still use original coordinates. Preflight the three columns
-// (allocation and writes) together, then expand each affected block once.
+// together and expand each affected block once.
 fn place(
     function: &mut MirFunction,
     original: usize,
     extras: &[Extra],
-    ceiling: usize,
     work: &mut Work<'_>,
 ) -> Result<bool, MirVerificationError> {
     let groups = || extras.chunk_by(|a, b| a.block == b.block);
-    let mut available = ceiling.saturating_sub(work.used);
-    for group in groups() {
-        let rows = function.blocks[group[0].block].instructions.len() + group.len();
-        let Some(left) = available.checked_sub(6 * rows) else {
-            return Ok(false);
-        };
-        available = left;
-    }
     for group in groups() {
         let stores = group.iter().map(|extra| {
             (
@@ -220,7 +201,7 @@ fn place(
         });
         compaction::expand_block(&mut function.blocks[group[0].block], stores, work)?;
     }
-    if promotion::try_commit(function, original, ceiling, work)? {
+    if promotion::try_commit(function, original, work)? {
         return Ok(true);
     }
     // A soft skip must restore original coordinates before undo, even
@@ -243,7 +224,7 @@ fn eligible(
     work: &mut Work<'_>,
 ) -> Result<bool, MirVerificationError> {
     for &(b, i) in sites {
-        work.charge(1)?;
+        work.check()?;
         let block = &function.blocks[b];
         let (field, other) = match &block.instructions[i] {
             Instruction::ReadAggregateField { field, dst, .. } => (field, *dst),

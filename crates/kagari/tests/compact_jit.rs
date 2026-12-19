@@ -91,7 +91,6 @@ fn release_lowering(cancel: &CancellationToken) -> MirLoweringOptions {
     MirLoweringOptions {
         optimization: PassOptions {
             level: OptLevel::Release,
-            ..Default::default()
         },
         cancel: cancel.clone(),
         ..Default::default()

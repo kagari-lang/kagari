@@ -14,14 +14,17 @@ use crate::{
 use kagari_base::span::Span;
 use kagari_bytecode::{verify::VerifiedCompactProgram, word::Operands};
 use kagari_exec::{
-    exec_types::{ClosureKind, GeneratedEntry},
+    exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry},
     ids::FunctionRef,
     updates::{BodyClassification, CallRequirement, UpdateError, UpdateEvidence},
 };
 use kagari_mir::{
     function::MirModule,
-    instruction::Instruction,
-    program::{ProgramErrorKind, VerifiedMirProgram, verify_program as verify_mir_program},
+    instruction::{Constant, Instruction},
+    program::{
+        ProgramErrorKind, VerifiedMirProgram, updates::refresh,
+        verify_program as verify_mir_program,
+    },
     verify::verify_mir,
 };
 use kagari_runtime::compact::LinkError;
@@ -135,21 +138,65 @@ static val CALLBACK: fn() -> i32 = || helper();
                     && matches!(body.classification, BodyClassification::Closure(_))
             }))
     );
-    let body = callback.bodies[0].clone();
-    let attached = attach_bodies(
-        &published.sources,
-        vec![(callback.declaration.clone(), body.clone())],
-        &Default::default(),
-    )
-    .unwrap();
-    assert_eq!(attached, published.sources);
+}
+
+#[test]
+fn large_literals_keep_original_recipes_and_exact_editable_rows() {
+    let literal = "a".repeat(8192);
+    let verified = lexical_program(&format!(
+        r#"static val S: String = "{literal}";
+pub fn large_literal_text() -> String {{ "{literal}" }}"#
+    ));
+    let recipe = verified
+        .update_evidence()
+        .bodies
+        .iter()
+        .find_map(|body| body.initializer_code.clone())
+        .unwrap();
+    assert!(
+        recipe
+            .instructions
+            .iter()
+            .any(|row| row.payload.len() >= literal.len())
+    );
+    let cancel = Default::default();
+    let mut program = verified.into_unverified(&cancel).unwrap();
+    verify_mir_program(program.clone(), &cancel).unwrap();
+    let text = program
+        .modules
+        .iter_mut()
+        .flat_map(|module| &mut module.functions)
+        .find(|function| function.name == "large_literal_text")
+        .unwrap();
+    let value = text
+        .blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.instructions)
+        .find_map(|row| match row {
+            Instruction::LoadConst {
+                constant: Constant::Str(value),
+                ..
+            } => Some(value),
+            _ => None,
+        })
+        .expect("large literal in exported function");
+    assert_eq!(*value, literal);
+    value.replace_range(..1, "b");
+    assert!(matches!(
+        verify_mir_program(program.clone(), &cancel)
+            .unwrap_err()
+            .kind,
+        ProgramErrorKind::Updates(UpdateError::InvalidEvidence)
+    ));
+    program.update_evidence = refresh(&program.modules, &program.update_evidence, &cancel).unwrap();
+    let refreshed = verify_mir_program(program, &cancel).unwrap();
     assert_eq!(
-        attach_bodies(
-            &published.sources,
-            vec![(unused.declaration.clone(), body)],
-            &Default::default()
-        ),
-        Err(DefinitionReferenceError::InvalidContract)
+        refreshed
+            .update_evidence()
+            .bodies
+            .iter()
+            .find_map(|body| body.initializer_code.as_ref()),
+        Some(&recipe)
     );
 }
 
@@ -434,8 +481,8 @@ fn callable_adapters_at_one_site_keep_distinct_generic_parent_instances() {
         assert!(!other.matches_key(&body.requirement.origin));
         body.classification = other;
     };
-    let mut forged_mir = mir.clone().into_unverified();
-    swap_parent(&mut forged_mir.update_evidence);
+    let mut forged_mir = mir.clone().into_unverified(&Default::default()).unwrap();
+    swap_parent(&mut forged_mir.update_evidence.publication);
     assert!(matches!(
         verify_mir_program(forged_mir, &cancel).unwrap_err().kind,
         ProgramErrorKind::Updates(UpdateError::InvalidEvidence)
@@ -521,6 +568,7 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
     let body_for = |id: &ConcreteFunctionIdentity| {
         lowered
             .module
+            .as_mir()
             .functions
             .iter()
             .find(|body| &body.instance == id)
@@ -637,8 +685,8 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
                 )
             })
     };
-    assert!(has_unfolded_sum(&lowered.module));
-    let verified = verify_mir(lowered.module, &options.cancel).unwrap();
+    assert!(has_unfolded_sum(lowered.module.as_mir()));
+    let verified = verify_mir(lowered.module.into_module(), &options.cancel).unwrap();
     let optimized = optimize_module(verified, &options).unwrap();
     assert!(!has_unfolded_sum(&optimized));
 }

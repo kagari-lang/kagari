@@ -4,7 +4,11 @@ use super::{
     origins::{WatchWord, Watches},
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use std::{collections::VecDeque, mem::size_of, ops::Range};
+use std::{
+    collections::{HashSet, VecDeque},
+    mem::size_of,
+    ops::Range,
+};
 
 // Cap snapshots per function; the shared work budget also bounds repeated joins.
 const MAX_STATE_BYTES: usize = 32 * 1024 * 1024;
@@ -23,7 +27,25 @@ pub(super) struct WindowInputs {
     pub ancestor: u16,
     pub counts: [u16; 2],
     pub bases: [u16; 2],
-    pub slots: Box<[(u32, u32)]>,
+    pub slots: Inputs,
+}
+
+pub(super) enum Inputs {
+    Run { first: u32, count: u32, ty: u32 },
+    Ordered(Box<[(u32, u32)]>),
+}
+
+impl Inputs {
+    fn iter(&self) -> impl ExactSizeIterator<Item = (u32, u32)> {
+        let len = match self {
+            Self::Run { count, .. } => *count as usize,
+            Self::Ordered(rows) => rows.len(),
+        };
+        (0..len).map(|i| match self {
+            Self::Run { first, ty, .. } => (first + i as u32, *ty),
+            Self::Ordered(rows) => rows[i],
+        })
+    }
 }
 
 #[derive(Default)]
@@ -85,6 +107,22 @@ impl Control {
         first.into_iter().chain(second).chain(rest.iter().copied())
     }
 
+    /// Forward and backward transfer need a set. Sealing still retains
+    /// every ordered dispatch arm, including repeated destinations.
+    pub(super) fn destinations(
+        &self,
+        next: usize,
+    ) -> Result<impl Iterator<Item = usize> + '_, VerifyError> {
+        let mut seen = HashSet::new();
+        if let Self::Switch(targets) = self {
+            seen.try_reserve(targets.len())
+                .map_err(|_| VerifyError::Limit("switch destinations"))?;
+        }
+        Ok(self
+            .successors(next)
+            .filter(move |&target| !matches!(self, Self::Switch(_)) || seen.insert(target)))
+    }
+
     pub(super) fn falls_through(&self) -> bool {
         matches!(
             self,
@@ -105,23 +143,95 @@ pub(super) struct Step {
     pub watch: u32,
 }
 
-#[derive(Clone)]
 struct State {
-    initialized: Box<[u64]>,
-    // Zero means not definitely written with one exact type.
-    window: Box<[u32]>,
-    // None means clean. Some(0) still carries scalar writes. A failed
-    // must-write proof does not imply the physical window is clean.
+    initialized: Vec<u64>,
+    window: Vec<u32>,
+    written: Vec<u32>,
+    // Some(0) still carries scalar writes. A lost type proof does not clean a root.
     staged_refs: Option<u32>,
 }
 
+struct Snapshot {
+    initialized: Vec<u64>,
+    definite: Vec<(u32, u32)>,
+    staged_refs: Option<u32>,
+}
+
+fn storage<T>(len: usize, left: &mut usize) -> Result<Vec<T>, VerifyError> {
+    const LIMIT: &str = "flow state memory per function";
+    let bytes = len
+        .checked_mul(size_of::<T>())
+        .ok_or(VerifyError::Limit(LIMIT))?;
+    charge(left, bytes, LIMIT)?;
+    let values = allocate::<T>(len, LIMIT)?;
+    charge(left, (values.capacity() - len) * size_of::<T>(), LIMIT)?;
+    Ok(values)
+}
+
+impl Snapshot {
+    fn capture(state: &State, left: &mut usize) -> Result<Self, VerifyError> {
+        let mut initialized = storage(state.initialized.len(), left)?;
+        initialized.extend_from_slice(&state.initialized);
+        let mut definite = storage(state.written.len(), left)?;
+        definite.extend(
+            state
+                .written
+                .iter()
+                .map(|&slot| (slot, state.window[slot as usize])),
+        );
+        Ok(Self {
+            initialized,
+            definite,
+            staged_refs: state.staged_refs,
+        })
+    }
+
+    fn join(&mut self, incoming: &State) -> bool {
+        let mut changed = incoming.staged_refs > self.staged_refs;
+        self.staged_refs = self.staged_refs.max(incoming.staged_refs);
+        for (stored, incoming) in self.initialized.iter_mut().zip(&incoming.initialized) {
+            let joined = *stored & incoming;
+            changed |= joined != *stored;
+            *stored = joined;
+        }
+        let before = self.definite.len();
+        self.definite
+            .retain(|&(slot, ty)| incoming.window[slot as usize] == ty);
+        changed || before != self.definite.len()
+    }
+}
+
 impl State {
+    fn stage(&mut self, slot: u32, ty: u32) {
+        let value = &mut self.window[slot as usize];
+        if *value == 0 {
+            self.written.push(slot);
+        }
+        *value = ty;
+    }
+
+    fn reset(&mut self) {
+        for slot in self.written.drain(..) {
+            self.window[slot as usize] = 0;
+        }
+        self.staged_refs = None;
+    }
+
+    fn restore(&mut self, snapshot: &Snapshot) {
+        self.reset();
+        self.initialized.copy_from_slice(&snapshot.initialized);
+        for &(slot, ty) in &snapshot.definite {
+            self.stage(slot, ty);
+        }
+        self.staged_refs = snapshot.staged_refs;
+    }
+
     fn initialize(&mut self, local: u32) {
         self.initialized[local as usize / 64] |= 1 << (local % 64);
     }
 
     fn apply(&mut self, effect: &Effect, budget: &mut Budget<'_>) -> Result<(), VerifyError> {
-        budget.work(1)?;
+        budget.check()?;
         for local in effect.local_reads(budget)? {
             Rule::Flow.require(
                 self.initialized[local as usize / 64] & (1 << (local % 64)) != 0,
@@ -135,18 +245,17 @@ impl State {
                 slot,
                 ty,
             } => {
-                self.window[*slot as usize] = *ty;
+                self.stage(*slot, *ty);
                 // Reference slots precede scalar slots in the verifier window.
                 let end = if *reference { *slot + 1 } else { 0 };
                 self.staged_refs = self.staged_refs.max(Some(end));
             }
             Window::Consume { inputs, mismatch } => {
-                budget.work(inputs.slots.len() + self.window.len())?;
-                for &(slot, ty) in &inputs.slots {
+                budget.work(inputs.slots.iter().len())?;
+                for (slot, ty) in inputs.slots.iter() {
                     Rule::Flow.require(self.window[slot as usize] == ty, mismatch)?;
                 }
-                self.window.fill(0);
-                self.staged_refs = None;
+                self.reset();
             }
             Window::LocalRefs(_) => Rule::Flow.require(
                 self.staged_refs.is_none(),
@@ -164,37 +273,6 @@ impl State {
         watched
             .iter()
             .all(|&(word, bits)| bits & !self.initialized[word] == 0)
-    }
-
-    fn join(&mut self, incoming: &Self) -> bool {
-        let mut changed = incoming.staged_refs > self.staged_refs;
-        self.staged_refs = self.staged_refs.max(incoming.staged_refs);
-        for (stored, incoming) in self.initialized.iter_mut().zip(&incoming.initialized) {
-            let joined = *stored & incoming;
-            changed |= joined != *stored;
-            *stored = joined;
-        }
-        for (stored, incoming) in self.window.iter_mut().zip(&incoming.window) {
-            if *stored != 0 && stored != incoming {
-                *stored = 0;
-                changed = true;
-            }
-        }
-        changed
-    }
-
-    fn width(&self) -> usize {
-        self.initialized.len() + self.window.len()
-    }
-
-    fn copy_from(&mut self, other: &Self) {
-        self.initialized.copy_from_slice(&other.initialized);
-        self.window.copy_from_slice(&other.window);
-        self.staged_refs = other.staged_refs;
-    }
-
-    fn bytes(&self) -> usize {
-        self.initialized.len() * size_of::<u64>() + self.window.len() * size_of::<u32>()
     }
 }
 
@@ -222,24 +300,36 @@ pub(super) fn verify(
             }
         }
     }
-    let mut entry = State {
-        initialized: vec![0; local_count.div_ceil(64)].into_boxed_slice(),
-        window: vec![0; window_count].into_boxed_slice(),
+    let mut left = MAX_STATE_BYTES;
+    let words = local_count.div_ceil(64);
+    let mut state = State {
+        initialized: storage(words, &mut left)?,
+        window: storage(window_count, &mut left)?,
+        written: storage(window_count, &mut left)?,
         staged_refs: None,
     };
+    state.initialized.resize(words, 0);
+    state.window.resize(window_count, 0);
     for parameter in parameters {
-        entry.initialize(parameter);
+        state.initialize(parameter);
     }
-    let mut state = entry.clone();
-    let mut cfg = Flow::new(&leader, entry)?;
+    let initial = Snapshot::capture(&state, &mut left)?;
+    let mut cfg = Flow::new(&leader, initial, left)?;
     let mut watch_valid = true;
     while let Some(block) = cfg.pending.pop_front() {
         budget.check()?;
         let entry = &mut cfg.entries[block];
         entry.queued = false;
         let incoming = entry.state.as_ref().unwrap();
-        budget.work(incoming.width())?;
-        state.copy_from(incoming);
+        if entry.visited {
+            budget
+                .work(entry.range.len() + incoming.initialized.len() + incoming.definite.len())?;
+            if let Control::Switch(targets) = &steps[entry.range.end - 1].control {
+                budget.work(targets.len())?;
+            }
+        }
+        entry.visited = true;
+        state.restore(incoming);
         let range = entry.range.clone();
         for step in &steps[range.clone()] {
             if watch_valid && let Some((watches, budget)) = &mut watches {
@@ -254,7 +344,7 @@ pub(super) fn verify(
                 .apply(&step.effect, budget)
                 .map_err(|error| error.at_pc(step.pc as usize))?;
         }
-        for successor in steps[range.end - 1].control.successors(range.end) {
+        for successor in steps[range.end - 1].control.destinations(range.end)? {
             cfg.propagate(cfg.indices[successor], &state, budget)?;
         }
     }
@@ -264,7 +354,8 @@ pub(super) fn verify(
 #[derive(Default)]
 struct Entry {
     range: Range<usize>,
-    state: Option<State>,
+    state: Option<Snapshot>,
+    visited: bool,
     queued: bool,
 }
 
@@ -276,7 +367,7 @@ struct Flow {
 }
 
 impl Flow {
-    fn new(leaders: &[bool], initial: State) -> Result<Self, VerifyError> {
+    fn new(leaders: &[bool], initial: Snapshot, bytes_left: usize) -> Result<Self, VerifyError> {
         let mut entries: Vec<Entry> = Vec::new();
         let mut indices = allocate(leaders.len(), "flow block indices")?;
         indices.resize(leaders.len(), usize::MAX);
@@ -293,7 +384,6 @@ impl Flow {
                 ..Entry::default()
             });
         }
-        let bytes_left = MAX_STATE_BYTES - 2 * initial.bytes();
         entries[0].state = Some(initial);
         entries[0].queued = true;
         Ok(Self {
@@ -326,17 +416,13 @@ impl Flow {
         incoming: &State,
         budget: &mut Budget<'_>,
     ) -> Result<(), VerifyError> {
-        budget.work(1 + incoming.width())?;
         let entry = &mut self.entries[target];
         let changed = if let Some(stored) = &mut entry.state {
+            budget.work(1 + stored.initialized.len() + stored.definite.len())?;
             stored.join(incoming)
         } else {
-            charge(
-                &mut self.bytes_left,
-                incoming.bytes(),
-                "flow state memory per function",
-            )?;
-            entry.state = Some(incoming.clone());
+            budget.check()?;
+            entry.state = Some(Snapshot::capture(incoming, &mut self.bytes_left)?);
             true
         };
         if changed && !entry.queued {
@@ -463,6 +549,7 @@ impl VerifiedFlow {
         self.blocks.len() <= 32_768
             && self.targets.len() <= 262_144
             && self.operands.operations.len() <= 131_072
+            && self.operands.native_ranges_fit()
     }
 
     pub(crate) fn len(&self) -> usize {

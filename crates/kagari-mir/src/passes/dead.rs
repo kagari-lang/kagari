@@ -37,14 +37,14 @@ impl RemovalPlan {
         debug_assert_eq!(executable.len(), function.blocks.len());
         let mut removed = 0;
         let mut instructions = 0;
-        work.charge(executable.len())?;
+        work.check()?;
         let mut edits = Vec::with_capacity(executable.len());
         for (id, block) in function.blocks.iter().enumerate() {
-            work.charge(1)?;
+            work.check()?;
             if executable[id] {
                 // An unresolved SCCP condition does not prove either successor dead.
                 for target in terminator(block).successors() {
-                    work.charge(1)?;
+                    work.check()?;
                     if !executable[target.index()] {
                         #[cfg(debug_assertions)]
                         work.decision(function, format_args!(
@@ -58,7 +58,7 @@ impl RemovalPlan {
                 });
             } else {
                 for op in &block.instructions {
-                    work.charge(1)?;
+                    work.check()?;
                     if carries_update_evidence(op) {
                         #[cfg(debug_assertions)]
                         work.decision(function, format_args!(
@@ -152,12 +152,12 @@ impl<'a> Marker<'a> {
     fn new(function: &'a MirFunction, work: &mut Work<'_>) -> Result<Self, MirVerificationError> {
         let temps = function.temps.len();
         let blocks = function.blocks.len();
-        work.charge(2 * temps)?;
-        work.charge(3 * blocks)?;
+        work.check()?;
+        work.check()?;
         let mut reachable = vec![false; blocks];
         let mut pending = vec![function.entry];
         while let Some(block) = pending.pop() {
-            work.charge(1)?;
+            work.check()?;
             if !mem::replace(&mut reachable[block.index()], true) {
                 pending.extend(terminator(&function.blocks[block.index()]).successors());
             }
@@ -174,15 +174,15 @@ impl<'a> Marker<'a> {
         };
         result.retain_block(function.entry);
         for (index, block) in function.blocks.iter().enumerate() {
-            work.charge(1)?;
+            work.check()?;
             let source = BlockId::new(index);
             for (position, parameter) in block.parameters.iter().enumerate() {
-                work.charge(1)?;
+                work.check()?;
                 result.definitions[parameter.temp.index()] =
                     Some(Definition::Parameter(source, position));
             }
             for (position, instruction) in block.instructions.iter().enumerate() {
-                work.charge(1)?;
+                work.check()?;
                 if let Some(dst) = instruction.output() {
                     result.definitions[dst.temp.index()] =
                         Some(Definition::Instruction(source, position));
@@ -192,7 +192,7 @@ impl<'a> Marker<'a> {
                 }
             }
             for (ordinal, target) in terminator(block).successors().into_iter().enumerate() {
-                work.charge(1)?;
+                work.check()?;
                 result.incoming[target.index()].push(Edge { source, ordinal });
             }
         }
@@ -213,7 +213,7 @@ impl<'a> Marker<'a> {
 
     fn propagate(&mut self, work: &mut Work<'_>) -> Result<(), MirVerificationError> {
         while let Some(pending) = self.pending.pop() {
-            work.charge(1)?;
+            work.check()?;
             match pending {
                 Pending::Block(block) => self.visit_block(block, work)?,
                 Pending::Value(value) => self.visit_definition(value, work)?,
@@ -235,7 +235,7 @@ impl<'a> Marker<'a> {
             self.mark_value(value);
         }
         for (ordinal, target) in term.successors().into_iter().enumerate() {
-            work.charge(1)?;
+            work.check()?;
             self.retain_block(target);
             // If a parameter was marked before its source block was retained,
             // the newly retained edge still has to feed that parameter.
@@ -243,7 +243,7 @@ impl<'a> Marker<'a> {
                 .iter()
                 .zip(&function.blocks[target.index()].parameters)
             {
-                work.charge(1)?;
+                work.check()?;
                 if self.live[param.temp.index()] {
                     self.mark_value(arg);
                 }
@@ -251,7 +251,7 @@ impl<'a> Marker<'a> {
         }
         let mut next = block.terminator_span.zip(block.terminator_scope);
         for (position, instruction) in block.instructions.iter().enumerate().rev() {
-            work.charge(1)?;
+            work.check()?;
             let span = block.instruction_spans[position];
             let current = (span, block.instruction_scopes[position]);
             let observable = is_root(instruction, function, work) || instruction.output().is_none();
@@ -309,7 +309,7 @@ impl<'a> Marker<'a> {
         work: &mut Work<'_>,
     ) -> Result<(), MirVerificationError> {
         if self.aliases.is_empty() {
-            work.charge(self.function.temps.len())?;
+            work.check()?;
             self.aliases = copies::identities(self.function);
         }
         self.aliases[temp.index()] = source;
@@ -328,7 +328,7 @@ impl<'a> Marker<'a> {
             work.release && self.reachable[block.index()] && block != self.function.entry;
         let mut unique = None;
         for index in 0..self.incoming[block.index()].len() {
-            work.charge(1)?;
+            work.check()?;
             let Edge { source, ordinal } = self.incoming[block.index()][index];
             let mut arg = self.function.blocks[source.index()].edge_arguments[ordinal][position];
             if visit == JoinVisit::Mark {
@@ -365,7 +365,7 @@ impl<'a> Marker<'a> {
         work: &mut Work<'_>,
     ) -> Result<(), MirVerificationError> {
         let inputs = instruction.inputs();
-        work.charge(inputs.len())?;
+        work.check()?;
         for value in inputs {
             self.mark_value(value);
         }
@@ -379,10 +379,10 @@ impl<'a> Marker<'a> {
         work: &mut Work<'_>,
     ) -> Result<(), MirVerificationError> {
         let mut has_block_edits = false;
-        work.charge(self.function.blocks.len())?;
+        work.check()?;
         let mut edits = Vec::with_capacity(self.function.blocks.len());
         for (index, block) in self.function.blocks.iter().enumerate() {
-            work.charge(1)?;
+            work.check()?;
             if !self.retained[index] {
                 has_block_edits = true;
                 removals.instructions_in_removed_blocks += block.instructions.len();
@@ -391,7 +391,7 @@ impl<'a> Marker<'a> {
             }
             let mut dead_parameters = Vec::new();
             for (position, param) in block.parameters.iter().enumerate() {
-                work.charge(1)?;
+                work.check()?;
                 // At most one retry, only after a live substitution in this function.
                 // A forwarded load on one edge can now agree with the other arm.
                 if !self.aliases.is_empty() && self.reachable[index] && self.needed(param.temp) {
@@ -404,7 +404,7 @@ impl<'a> Marker<'a> {
             has_block_edits |= !dead_parameters.is_empty();
             edits.push(BlockEdit::Keep { dead_parameters });
             for (position, instruction) in block.instructions.iter().enumerate().rev() {
-                work.charge(1)?;
+                work.check()?;
                 if let Some(dst) = instruction.output()
                     && !self.needed(dst.temp)
                 {

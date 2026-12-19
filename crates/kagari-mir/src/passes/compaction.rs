@@ -38,7 +38,7 @@ fn apply_instructions(
     while let Some(&(function, block, _)) = removals.first() {
         let mut end = 0;
         while end < removals.len() && (removals[end].0, removals[end].1) == (function, block) {
-            work.charge(1)?;
+            work.check()?;
             end += 1;
         }
         compact_block(
@@ -59,7 +59,7 @@ pub(super) fn expand_block(
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
     let size = block.instructions.len() + extras.len();
-    work.charge(3 * size)?;
+    work.check()?;
     let rows = mem::take(&mut block.instructions)
         .into_iter()
         .zip(mem::take(&mut block.instruction_spans))
@@ -74,10 +74,10 @@ pub(super) fn expand_block(
             block.instruction_spans.push(span);
             block.instruction_scopes.push(scope);
         };
-        work.charge(3)?;
+        work.check()?;
         push(op);
         while let Some((_, instruction)) = pending.next_if(|(after, _)| *after == pos) {
-            work.charge(3)?;
+            work.check()?;
             push(instruction);
         }
     }
@@ -94,7 +94,7 @@ pub(super) fn compact_block(
     let mut removals = removals.peekable();
     let mut retained = 0;
     for read in 0..block.instructions.len() {
-        work.charge(1)?;
+        work.check()?;
         if removals.peek() == Some(&read) {
             removals.next();
             continue;
@@ -102,7 +102,7 @@ pub(super) fn compact_block(
         if retained != read {
             // Two relocated elements per column; the same keep decision controls
             // all three swaps. Dead entries accumulate in the unpublished tail.
-            work.charge(6)?;
+            work.check()?;
             block.instructions.swap(retained, read);
             block.instruction_spans.swap(retained, read);
             block.instruction_scopes.swap(retained, read);
@@ -122,7 +122,7 @@ fn truncate_instructions(
     // a large all-dead block cannot defer cancellation until after bulk cleanup.
     while block.instructions.len() > retained {
         let end = block.instructions.len().saturating_sub(256).max(retained);
-        work.charge(3 * (block.instructions.len() - end))?;
+        work.check()?;
         block.instructions.truncate(end);
         block.instruction_spans.truncate(end);
         block.instruction_scopes.truncate(end);
@@ -136,11 +136,11 @@ fn compact_cfg(
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
     debug_assert_eq!(function.blocks.len(), edits.len());
-    work.charge(edits.len())?;
+    work.check()?;
     let mut remap = Vec::with_capacity(edits.len());
     let mut retained = 0;
     for edit in edits {
-        work.charge(1)?;
+        work.check()?;
         remap.push(match edit {
             BlockEdit::Remove => None,
             BlockEdit::Keep { .. } => {
@@ -153,7 +153,7 @@ fn compact_cfg(
 
     let blocks = &mut function.blocks;
     for (index, edit) in edits.iter().enumerate() {
-        work.charge(1)?;
+        work.check()?;
         let BlockEdit::Keep { dead_parameters } = edit else {
             continue;
         };
@@ -162,7 +162,7 @@ fn compact_cfg(
         let term = block.terminator.as_mut().expect("sealed terminator");
         // Filter each argument vector by its original target before renumbering.
         for (ordinal, target) in term.successors().into_iter().enumerate() {
-            work.charge(1)?;
+            work.check()?;
             let BlockEdit::Keep { dead_parameters } = &edits[target.index()] else {
                 unreachable!("retained successor");
             };
@@ -182,7 +182,7 @@ fn compact_cfg(
         }
         let new = remap[index].expect("retained block").index();
         if new != index {
-            work.charge(2)?;
+            work.check()?;
             blocks.swap(new, index);
         }
     }
@@ -190,11 +190,7 @@ fn compact_cfg(
     while blocks.len() > retained {
         let block = blocks.last_mut().expect("removed block");
         truncate_instructions(block, 0, work)?;
-        work.charge(
-            1 + block.parameters.len()
-                + block.edge_arguments[0].len()
-                + block.edge_arguments[1].len(),
-        )?;
+        work.check()?;
         blocks.pop();
     }
     Ok(())
@@ -211,12 +207,12 @@ fn compact_values(
     let mut removals = removals.iter().copied().peekable();
     let mut retained = 0;
     for read in 0..values.len() {
-        work.charge(1)?;
+        work.check()?;
         if removals.peek() == Some(&read) {
             removals.next();
         } else {
             if retained != read {
-                work.charge(1)?;
+                work.check()?;
                 values[retained] = values[read];
             }
             retained += 1;

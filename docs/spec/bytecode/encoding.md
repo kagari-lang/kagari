@@ -337,6 +337,14 @@ example, a function specialized on `Record` without a field or
 constructor instruction can refer to its type through the definition
 directory without adding `Record` to the local struct operand table.
 
+Verifier scratch and repeated expansion must be bounded at the consuming
+operation. A window consume checks the required inputs and retires every
+staged write under C2. Unwritten capacity is not repeated work. For example,
+a 256-element array followed by unary calls requires one input check per
+later call. Limit repeated transfers and merges separately from ordinary
+instruction visits. A compressed descriptor still requires checked range
+ends and bounded expansion where a consumer enumerates its inputs.
+
 Independent records can grow to the represented bounds. Vector storage
 uses checked counts and suspends on cancellation. Validation must finish
 or report failure before exposing the graph. For example, a root containing

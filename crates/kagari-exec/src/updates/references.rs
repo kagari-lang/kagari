@@ -213,11 +213,11 @@ macro_rules! variants {
 record!(UpdateEvidence { source_manifest, sources, bodies, initializers, targets, selections; reloadable });
 record!(SourceRecord { declaration, inputs, calls, bodies; tokens });
 
-record!(BodyRecord { requirement, classification, signature, captures, initializer_code, actual_instructions; actual_format });
+record!(BodyRecord { requirement, classification, signature, captures, initializer_code; });
 
 record!(InitializerCode { instructions; format });
 record!(BodyRequirement { origin, calls; });
-record!(CanonicalInstruction { operands; opcode });
+record!(CanonicalInstruction { operands; opcode, payload });
 record!(StaticInitializer { declaration; });
 record!(CurrentTarget { application, body; module, function });
 record!(DemandEnvelope { requirements; });
@@ -255,5 +255,5 @@ impl NormalizeDefinitions for NativeWitness {
     }
 }
 variants!(BodyClassification { Named, Closure, Async, Resume, Adapter, StaticInitializer, IntrinsicAdapter; });
-variants!(CanonicalOperand { Declaration, Type, Application, Table; Local, Block, Representation, Unsigned, Signed, Bytes, Call });
+variants!(CanonicalOperand { Declaration, Type, Application, Table; Local, Block, Representation, Unsigned, Signed, Call });
 variants!(CallRequirement { Direct, Interface, RetainedBody, Native, Operation, Construction, Layout; Unknown });

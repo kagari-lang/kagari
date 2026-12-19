@@ -168,7 +168,7 @@ fn inherent_declaration_receiver_and_executable_signature_are_checked() {
     }
     let mir = common::mir_ok(METHODS);
     let root = mir.root().clone();
-    let mut modules = mir.into_unverified();
+    let mut modules = mir.into_unverified(&Default::default()).unwrap();
     let module = modules
         .modules
         .iter_mut()
@@ -202,7 +202,7 @@ fn initializer_privacy_uses_declaration_identity_not_diagnostic_name() {
     let mir = common::mir_ok("pub fn make() -> i32 { 42 }");
     let root = mir.root().clone();
     let mut bytecode = common::compact_from_mir(&mir);
-    let mut records = mir.into_unverified();
+    let mut records = mir.into_unverified(&Default::default()).unwrap();
     records.exports = Default::default();
     bytecode.modules[bytecode.root.index()].exports.clear();
     bytecode.reload = None;
@@ -306,7 +306,7 @@ fn move_authored_method(
 fn reject_callable_initializer(trait_default: bool) {
     let mir = common::mir_ok("pub struct Widget {} impl Widget { pub fn make() -> i32 { 42 } }");
     let root = mir.root().clone();
-    let mut records = mir.into_unverified();
+    let mut records = mir.into_unverified(&Default::default()).unwrap();
     if trait_default {
         let module = records
             .modules
@@ -364,7 +364,11 @@ fn reject_callable_initializer(trait_default: bool) {
             .find(|record| record.declaration == old_method)
             .unwrap()
             .declaration = method.clone();
-        move_authored_method(&mut records.update_evidence, &old_method, &method);
+        move_authored_method(
+            &mut records.update_evidence.publication,
+            &old_method,
+            &method,
+        );
     }
     verify_mir_program(records.clone(), &Default::default()).unwrap();
     let module = records
@@ -403,7 +407,9 @@ fn reject_callable_initializer(trait_default: bool) {
 
 #[test]
 fn native_inherent_exports_cannot_redefine_registered_signatures() {
-    let original = common::mir_ok("pub fn main() -> u64 { \"abc\".len() }").into_unverified();
+    let original = common::mir_ok("pub fn main() -> u64 { \"abc\".len() }")
+        .into_unverified(&Default::default())
+        .unwrap();
     for corruption in 0..4 {
         let mut forged = original.clone();
         let (module, table) = forged

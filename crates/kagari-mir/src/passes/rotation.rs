@@ -25,17 +25,17 @@ pub(super) fn apply(
     if function.effects.may_suspend {
         return Ok(());
     }
-    work.charge(function.blocks.len())?;
+    work.check()?;
     let mut jump_target = vec![false; function.blocks.len()];
     for block in &function.blocks {
-        work.charge(1)?;
+        work.check()?;
         if let Some(Terminator::Jump(target)) = block.terminator {
             jump_target[target.index()] = true;
         }
     }
     let mut headers = Vec::new();
     for (index, block) in function.blocks.iter().enumerate() {
-        work.charge(1)?;
+        work.check()?;
         if jump_target[index]
             && matches!(block.terminator, Some(Terminator::Branch { .. }))
             && block.instructions.len() <= MAX_CONDITION
@@ -50,9 +50,9 @@ pub(super) fn apply(
     if headers.is_empty() {
         return Ok(());
     }
-    let tree = BlockDominance::compute(function.entry, &function.blocks, |n| work.charge(n))?;
+    let tree = BlockDominance::compute(function.entry, &function.blocks, || work.check())?;
     let loops = Backedges::collect(function, &tree, work)?;
-    work.charge(headers.len())?;
+    work.check()?;
     headers.retain(|&id| !loops.latches[id].is_empty());
     if headers.is_empty() {
         return Ok(());
@@ -60,9 +60,8 @@ pub(super) fn apply(
     let uses = Uses::collect(function, &headers, work)?;
     let mut plans = Vec::new();
     let mut growth = 0;
-    let mut edit_cost = 0;
     for header in headers {
-        work.charge(1)?;
+        work.check()?;
         let block = &function.blocks[header];
         let copies = loops.latches[header].len();
         let arguments = block.edge_arguments[0].len() + block.edge_arguments[1].len();
@@ -81,29 +80,12 @@ pub(super) fn apply(
         if added > MAX_DUPLICATED - growth {
             continue;
         }
-        // Each cloned operation has at most two inputs. Reserve all latches,
-        // both argument lists and direct-use rewrites before editing any CFG.
-        let cost = plan.rewrite_cost.saturating_add(
-            (3 * width + block.parameters.len() + forwarded) * copies + 3 * forwarded + arguments,
-        );
-        if cost
-            > work
-                .limit
-                .saturating_sub(work.used)
-                .saturating_sub(edit_cost)
-        {
-            continue;
-        }
         growth += added;
-        edit_cost += cost;
         plans.push(plan);
     }
-    if edit_cost > work.limit.saturating_sub(work.used)
-        || function.temps.len().saturating_add(growth) > usize::from(u16::MAX)
-    {
+    if function.temps.len().saturating_add(growth) > usize::from(u16::MAX) {
         return Ok(());
     }
-    work.charge(edit_cost)?;
     // All decisions use one immutable CFG. Rewrite the original uses before
     // copying any guard: a nested guard can read an enclosing parameter.
     for plan in &mut plans {
@@ -113,7 +95,7 @@ pub(super) fn apply(
         // Branch headers cannot themselves be Jump latches.
         let condition = function.blocks[plan.header].clone();
         for &latch in &loops.latches[plan.header] {
-            work.charge(0)?;
+            work.check()?;
             append_condition(function, latch, &condition);
         }
     }
@@ -131,7 +113,7 @@ impl Backedges {
         tree: &BlockDominance,
         work: &mut Work<'_>,
     ) -> Result<Self, MirVerificationError> {
-        work.charge(2 * function.blocks.len())?;
+        work.check()?;
         let mut latches = vec![Vec::new(); function.blocks.len()];
         let mut subtrees = vec![0..0; function.blocks.len()];
         let mut pending = vec![(function.entry, false)];
@@ -139,7 +121,7 @@ impl Backedges {
         // active ancestor, i.e. a dominator of the current jump source.
         let mut next = 1;
         while let Some((id, leaving)) = pending.pop() {
-            work.charge(1)?;
+            work.check()?;
             if leaving {
                 subtrees[id.index()].end = next;
                 continue;
@@ -179,7 +161,6 @@ impl Users {
 
 struct Uses {
     users: Vec<Users>,
-    rewrite_cost: Vec<usize>,
 }
 
 impl Uses {
@@ -190,22 +171,19 @@ impl Uses {
     ) -> Result<Self, MirVerificationError> {
         // Verified definitions are unique. Only candidate parameters need
         // individual use blocks; instruction results must stay in the guard.
-        work.charge(function.temps.len() + function.blocks.len())?;
+        work.check()?;
         let mut users = vec![Users::None; function.temps.len()];
         for &header in headers {
             for param in &function.blocks[header].parameters {
-                work.charge(1)?;
+                work.check()?;
                 users[param.temp.index()] = Users::HeaderParameter(Vec::new());
             }
         }
-        let mut rewrite_cost = Vec::with_capacity(function.blocks.len());
         for (index, block) in function.blocks.iter().enumerate() {
-            work.charge(1)?;
-            let mut cost = 1;
+            work.check()?;
             for instruction in &block.instructions {
                 let inputs = instruction.inputs();
-                work.charge(1 + inputs.len())?;
-                cost += 1 + inputs.len();
+                work.check()?;
                 for input in inputs {
                     users[input.temp.index()].record(index);
                 }
@@ -214,16 +192,11 @@ impl Uses {
                 users[input.temp.index()].record(index);
             }
             for input in block.edge_arguments.iter().flatten() {
-                work.charge(1)?;
-                cost += 1;
+                work.check()?;
                 users[input.temp.index()].record(index);
             }
-            rewrite_cost.push(cost);
         }
-        Ok(Self {
-            users,
-            rewrite_cost,
-        })
+        Ok(Self { users })
     }
 }
 
@@ -233,7 +206,6 @@ struct Plan {
     aliases: [Replacements; 2],
     // Original use block -> ordinal of its unique dominating successor.
     sites: BTreeMap<usize, usize>,
-    rewrite_cost: usize,
 }
 
 impl Plan {
@@ -252,16 +224,15 @@ impl Plan {
             forward: Default::default(),
             aliases: Default::default(),
             sites: BTreeMap::new(),
-            rewrite_cost: 0,
         };
         for &param in &block.parameters {
-            work.charge(1)?;
+            work.check()?;
             let Users::HeaderParameter(sites) = &uses.users[param.temp.index()] else {
                 unreachable!("candidate parameter")
             };
             let mut needed = [false; 2];
             for &site in sites {
-                work.charge(1)?;
+                work.check()?;
                 if site == header {
                     continue;
                 }
@@ -276,9 +247,7 @@ impl Plan {
                     return Ok(None);
                 };
                 needed[ordinal] = true;
-                if plan.sites.insert(site, ordinal).is_none() {
-                    plan.rewrite_cost = plan.rewrite_cost.saturating_add(uses.rewrite_cost[site]);
-                }
+                plan.sites.insert(site, ordinal);
             }
             for (ordinal, needed) in needed.into_iter().enumerate() {
                 if !needed {
@@ -287,7 +256,7 @@ impl Plan {
                 // The successor has just this incoming edge. A matching
                 // column will already receive the right snapshot on each latch.
                 let args = &block.edge_arguments[ordinal];
-                work.charge(args.len())?;
+                work.check()?;
                 if let Some(column) = args.iter().position(|&arg| arg == param) {
                     let value = function.blocks[targets[ordinal].index()].parameters[column];
                     plan.aliases[ordinal].insert(param.temp.index(), value);
@@ -319,11 +288,11 @@ impl Plan {
             }
         }
         for (&site, &ordinal) in &self.sites {
-            work.charge(0)?;
+            work.check()?;
             let block = &mut function.blocks[site];
             let rewrite = |input: &mut MirValue| substitute(input, &self.aliases[ordinal]);
             for instruction in &mut block.instructions {
-                work.charge(0)?;
+                work.check()?;
                 instruction.rewrite_inputs(rewrite);
             }
             block
@@ -332,7 +301,7 @@ impl Plan {
                 .expect("verified terminator")
                 .rewrite_input(rewrite);
             for input in block.edge_arguments.iter_mut().flatten() {
-                work.charge(0)?;
+                work.check()?;
                 rewrite(input);
             }
         }
@@ -346,7 +315,7 @@ fn closed_condition(
     users: &[Users],
     work: &mut Work<'_>,
 ) -> Result<bool, MirVerificationError> {
-    work.charge(block.parameters.len())?;
+    work.check()?;
     if block.parameters.iter().any(|p| !is_scalar(p.ty)) {
         return Ok(false);
     }
@@ -356,7 +325,7 @@ fn closed_condition(
     }
     for instruction in &block.instructions {
         let inputs = instruction.inputs();
-        work.charge(1 + inputs.len())?;
+        work.check()?;
         // A checked operation still runs exactly once, after the entire
         // latch prefix, on precisely the path that used to enter the guard.
         if !matches!(

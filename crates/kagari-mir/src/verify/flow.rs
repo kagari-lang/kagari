@@ -111,7 +111,7 @@ pub(super) fn initialize(
 ) -> Result<Initialization, MirVerificationError> {
     let words = (function.temps.len() + function.locals.len()).div_ceil(64);
     let outputs = Matrix::new(function.blocks.len(), words, context)?;
-    let order = reverse_postorder(function.entry, &function.blocks, &mut |_| {
+    let order = reverse_postorder(function.entry, &function.blocks, &mut || {
         context.check_cancel()
     })?;
     let mut reachable = vec![false; function.blocks.len()];
@@ -139,18 +139,22 @@ pub(super) fn initialize(
         outputs,
     };
     let mut state = vec![0; words];
+    let mut visited = vec![false; function.blocks.len()];
     while let Some(index) = queue.pop_front() {
         queued[index] = false;
-        budget.work(
-            initialized
-                .entry_work(function, index)
-                .saturating_add(words)
-                .saturating_add(1),
-            context,
-        )?;
+        context.check_cancel()?;
+        if mem::replace(&mut visited[index], true) {
+            budget.work(
+                initialized
+                    .entry_work(function, index)
+                    .saturating_add(words)
+                    .saturating_add(function.blocks[index].instructions.len()),
+                context,
+            )?;
+        }
         initialized.entry(function, index, &mut state);
         for instruction in &function.blocks[index].instructions {
-            budget.work(1, context)?;
+            context.check_cancel()?;
             define(function, instruction, &mut state);
         }
         if initialized.outputs.update(index, &state) {

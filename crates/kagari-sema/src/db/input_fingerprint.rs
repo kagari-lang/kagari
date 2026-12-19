@@ -34,8 +34,11 @@ impl SemanticDb {
             max_nesting,
             max_tree_depth,
         } = self.parse_limits;
+        hash.update(&[u8::from(max_steps.is_some())]);
+        if let Some(steps) = max_steps {
+            hash.update(&(steps as u64).to_le_bytes());
+        }
         for limit in [
-            max_steps,
             max_depth,
             max_diagnostics,
             max_nesting,
@@ -65,7 +68,7 @@ mod tests {
         let mut db = SemanticDb::default();
         let initial = db.environment_fingerprint(&token).unwrap();
         db.set_const_limits(ConstLimits {
-            max_steps: 7,
+            max_steps: Some(7),
             ..Default::default()
         });
         assert_ne!(initial, db.environment_fingerprint(&token).unwrap());

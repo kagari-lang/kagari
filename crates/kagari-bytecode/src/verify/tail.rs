@@ -25,7 +25,7 @@ pub(super) fn collect(
         // Every explicit branch target (including switch and loop targets) is
         // a block leader, so it cannot enter a return paired inside this range.
         for pair in decoded[range].windows(2) {
-            budget.work(1)?;
+            budget.check()?;
             let [call, ret] = pair else { unreachable!() };
             let (
                 Opcode::CallDirect,

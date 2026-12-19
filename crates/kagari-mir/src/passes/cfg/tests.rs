@@ -144,17 +144,13 @@ fn module(blocks: Vec<BasicBlock>, types: &[ValueType], return_type: ValueType) 
 fn run(raw: MirModule) -> VerifiedMirModule {
     let cancel = CancellationToken::default();
     let mut raw = verify_mir(raw, &cancel).unwrap().into_unverified();
-    apply(
-        &mut raw.functions,
-        &mut Work::checked(&cancel, true, 10_000),
-    )
-    .unwrap();
+    apply(&mut raw.functions, &mut Work::checked(&cancel, true)).unwrap();
     verify_mir(raw, &cancel).unwrap()
 }
 
 fn sweep(checked: VerifiedMirModule) -> VerifiedMirModule {
     let cancel = CancellationToken::default();
-    let mut work = Work::checked(&cancel, true, 10_000);
+    let mut work = Work::checked(&cancel, true);
     let removals = dead::find(&checked.functions, &mut work).unwrap();
     let mut raw = checked.into_unverified();
     compaction::apply(&mut raw.functions, &removals, &mut work).unwrap();

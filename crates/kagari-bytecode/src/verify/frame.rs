@@ -252,7 +252,7 @@ impl Frame {
             cancel.check()?;
             let mut inputs = Vec::new();
             if let Outgoing::Consume { id, .. } = role.outgoing {
-                for &(slot, layout) in flow.operands.staging_sources(id) {
+                for (slot, layout) in flow.operands.staging_sources(id) {
                     cancel.check()?;
                     if self.home(usize::from(layout)).is_some() {
                         inputs.push(Input {

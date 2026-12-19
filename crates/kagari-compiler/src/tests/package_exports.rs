@@ -384,7 +384,7 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
 
     let bytecode = compact_from_mir(&program);
     VerifiedCompactProgram::new(bytecode.clone(), &Default::default()).unwrap();
-    let raw = program.into_unverified();
+    let raw = program.into_unverified(&Default::default()).unwrap();
     // The root selects a compatible zero-argument entry independently of spelling.
     let wrapper = function(&raw, &[], "wrapper");
     let mut redirected = raw.clone();

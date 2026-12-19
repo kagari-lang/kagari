@@ -545,13 +545,10 @@ follow in execution order.
    passed the local [scale cases](native-execution-architecture-design.md#large-project-acceptance),
    including VM and actual JIT entry. The
    [post-implementation audit](native-execution-architecture-design.md#p2b-s-post-implementation-audit)
-   remains open before H0. First address the Compact argument-window
-   regression, the MIR operand limit and the shared MIR optimization
-   allowance that aborts app builds. Pair these fixes with the
-   [optimization](native-execution-architecture-design.md#p2b-s-optimization)
-   and [evidence changes](native-execution-architecture-design.md#p2b-s-evidence-and-reload).
-   Apply the remaining verifier and frontend decisions, retain recursive
-   family guards and resolve module visibility on demand. Windows AOT and LLVM
+   has all 23 repairs implemented and locally verified. These cover Compact
+   windows, MIR evidence and optimization, verifier and solver work,
+   reload ownership and on-demand visibility.
+   Recursive specialization and real expansion bounds remain. Windows AOT and LLVM
    execution and the full workspace matrix remain in CI scope.
 6. **[Incremental hot reload](simplified-hot-reload-design.md#implementation-plan).**
    H0–H7 are queued after P2b-S, before P2c. Settle the ownership and

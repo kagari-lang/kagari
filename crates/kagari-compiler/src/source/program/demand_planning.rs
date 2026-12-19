@@ -25,14 +25,13 @@ pub(super) struct DemandSummaries {
 
 #[derive(Default)]
 struct ModuleDemands {
-    ordinary: Vec<DemandBody>,
     bridges: Vec<DemandBody>,
 }
 
 impl DemandSummaries {
     pub fn expand(
         &mut self,
-        states: &[ScheduledModule<'_>],
+        states: &mut [ScheduledModule<'_>],
         methods: &[ConstructionMethod],
         retained: &DemandEnvelope,
         cancel: &CancellationToken,
@@ -47,8 +46,9 @@ impl DemandSummaries {
             stage: "summarize lowered demands",
             error,
         };
-        for (state, demands) in states.iter().zip(&mut self.modules) {
+        for (state, demands) in states.iter_mut().zip(&mut self.modules) {
             cancel.check().map_err(|cause| error(cause.into()))?;
+            state.state.summarize(cancel).map_err(error)?;
             let products = state.state.products();
             demands
                 .extend(state.identity, &products, cancel)
@@ -62,7 +62,7 @@ impl DemandSummaries {
             }
             // Match final module order. Native requirements retain the full import,
             // so distinct witness environments are not merged by application ID.
-            for body in demands.ordinary.iter().chain(&demands.bridges) {
+            for body in products.summaries.iter().chain(&demands.bridges) {
                 cancel.check().map_err(|cause| error(cause.into()))?;
                 bodies.push((&body.requirement, &body.classification));
                 for call in &body.requirement.calls {
@@ -111,9 +111,7 @@ impl ModuleDemands {
         products: &ModuleLoweringProducts<'_>,
         cancel: &CancellationToken,
     ) -> Result<(), UpdateError> {
-        if self.ordinary.len() == products.functions.len()
-            && self.bridges.len() == products.bridge_functions.len()
-        {
+        if self.bridges.len() == products.bridge_functions.len() {
             return Ok(());
         }
         let mut classes = HashMap::new();
@@ -121,19 +119,14 @@ impl ModuleDemands {
             cancel.check()?;
             classes.insert(origin, classification);
         }
-        for (bodies, functions) in [
-            (&mut self.ordinary, products.functions),
-            (&mut self.bridges, products.bridge_functions),
-        ] {
-            for function in &functions[bodies.len()..] {
-                bodies.push(summarize(
-                    importer,
-                    function,
-                    products.functions,
-                    &classes,
-                    cancel,
-                )?);
-            }
+        for function in &products.bridge_functions[self.bridges.len()..] {
+            self.bridges.push(summarize(
+                importer,
+                function,
+                products.functions,
+                &classes,
+                cancel,
+            )?);
         }
         Ok(())
     }
@@ -155,7 +148,12 @@ fn summarize(
             importer,
             function,
             functions,
-            |body| matches!(classes.get(body), Some(BodyClassification::Named(_))),
+            |index| {
+                matches!(
+                    classes.get(&functions[index].instance),
+                    Some(BodyClassification::Named(_))
+                )
+            },
             cancel,
         )?,
     })

@@ -35,7 +35,7 @@ const RESULT: &str = include_str!("../../../../tests/fixtures/compact-result.kgr
 fn impossible_and_empty_entries_start_at_their_real_terminators() {
     let source = include_str!("../../../../tests/fixtures/compact-entry.kgr");
     let cancel = CancellationToken::default();
-    let mut input = mir(source).into_unverified();
+    let mut input = mir(source).into_unverified(&Default::default()).unwrap();
     let empty = input
         .modules
         .iter_mut()

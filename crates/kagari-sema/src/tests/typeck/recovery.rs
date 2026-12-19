@@ -7,6 +7,36 @@ use kagari_types::{
 };
 
 #[test]
+fn late_result_constraint_resolves_a_long_chain_of_annotation_holes() {
+    let mut text = String::from("fn chain() -> u8 { val x0: _ = 1;\n");
+    for i in 1..=256 {
+        text.push_str(&format!("val x{i}: _ = x{};\n", i - 1));
+    }
+    text.push_str("x256 }");
+    let file = SourceFile::new("chain.kgr", text);
+    let result = analyze_with_standard(&file).unwrap();
+    assert!(
+        result.diagnostics().is_empty(),
+        "{:?}",
+        result.diagnostics().first()
+    );
+    let facts = result.facts();
+    let module = &facts.lowered.module;
+    let tail = module
+        .block(
+            module
+                .function_body(module.headers.functions[0].id)
+                .unwrap(),
+        )
+        .tail_expr()
+        .unwrap();
+    assert_eq!(
+        facts.typed.type_table.expr_type(tail),
+        Some(Ty::builtin(BuiltinType::U8))
+    );
+}
+
+#[test]
 fn unresolved_body_holes_preserve_neighbor_facts_without_leaking_variables() {
     let source = SourceFile::new(
         "holes.kgr",

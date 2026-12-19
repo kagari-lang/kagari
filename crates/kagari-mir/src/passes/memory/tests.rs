@@ -141,7 +141,7 @@ fn transform(module: MirModule) -> (MirModule, PassStatistics) {
     let cancel = CancellationToken::default();
     let mut module = verify_mir(module, &cancel).unwrap().into_unverified();
     let mut statistics = PassStatistics::default();
-    let mut work = Work::checked(&cancel, true, 10_000);
+    let mut work = Work::checked(&cancel, true);
     let layouts = Layouts::new(&module.structures, &module.enumerations, &mut work).unwrap();
     apply(&mut module.functions, &layouts, &mut statistics, &mut work).unwrap();
     (
@@ -489,7 +489,7 @@ fn reuses_only_successful_checked_results_and_kills_just_the_written_field() {
     *entry = block(ops, Terminator::Return(Some(int(8))));
     let (mut output, _) = transform(input);
     let cancel = CancellationToken::default();
-    let mut work = Work::checked(&cancel, true, 10_000);
+    let mut work = Work::checked(&cancel, true);
     cse::apply(&mut output.functions, &mut work).unwrap();
     let output = verify_mir(output, &cancel).unwrap();
     let entry = &output.functions[0].blocks[0];
@@ -892,7 +892,7 @@ fn a_variant_fact_survives_a_different_payload_but_not_a_different_tag_on_a_back
             block(vec![], Terminator::Return(Some(int(0)))),
         ];
         let mut raw = verify_mir(raw, &cancel).unwrap().into_unverified();
-        let mut work = Work::checked(&cancel, true, 10_000);
+        let mut work = Work::checked(&cancel, true);
         constants::simplify(
             &mut raw.functions,
             &mut PassStatistics::default(),

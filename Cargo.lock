@@ -680,6 +680,7 @@ version = "0.1.0"
 dependencies = [
  "bincode",
  "blake3",
+ "indexmap",
  "kagari-base",
  "kagari-codegen",
  "kagari-exec",

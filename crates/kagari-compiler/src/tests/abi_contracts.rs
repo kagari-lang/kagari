@@ -18,7 +18,7 @@ fn owner(module: &ModuleIdentity, kind: DefinitionKind, name: &str) -> Definitio
 fn interface_tables_require_distinct_local_impl_identities() {
     let original = common::mir_ok(
         "struct Player { val value: i32 } pub trait Display { fn show(self) -> i32; } impl Display for Player { fn show(self) -> i32 { self.value } } fn main() -> i32 { 1 }",
-    ).into_unverified();
+    ).into_unverified(&Default::default()).unwrap();
     let root = original
         .modules
         .iter()
@@ -117,7 +117,7 @@ fn interface_tables_require_distinct_local_impl_identities() {
 fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() {
     let original = common::mir_ok(
         "use std::hash::{Hash};\npub fn plain() -> i32 { 1 } pub trait Identity { fn same<T: Eq + Hash + PartialEq>(self, value: T) -> T; }",
-    ).into_unverified();
+    ).into_unverified(&Default::default()).unwrap();
     let root = original
         .modules
         .iter()

@@ -705,7 +705,7 @@ fn const_budgets_share_validation_and_evaluation_across_query_routes() {
         .unwrap();
     let source = engine.source_snapshot();
     engine.set_const_limits(ConstLimits {
-        max_steps: 2,
+        max_steps: Some(2),
         max_depth: 1,
     });
     let complete = engine.analyze(source.clone(), &Default::default()).unwrap();
@@ -731,7 +731,7 @@ fn const_budgets_share_validation_and_evaluation_across_query_routes() {
         .unwrap();
     assert!(old_body.diagnostics().is_empty());
     engine.set_const_limits(ConstLimits {
-        max_steps: 1,
+        max_steps: Some(1),
         max_depth: 1,
     });
     let limited = engine.analyze(source.clone(), &Default::default()).unwrap();
@@ -793,7 +793,7 @@ fn const_budgets_share_validation_and_evaluation_across_query_routes() {
             .any(|d| d.code == "E0503" && source.contains(d.span.unwrap()))
     );
     engine.set_const_limits(ConstLimits {
-        max_steps: 2,
+        max_steps: Some(2),
         max_depth: 1,
     });
     engine
@@ -805,7 +805,7 @@ fn const_budgets_share_validation_and_evaluation_across_query_routes() {
 fn const_budget_counts_short_circuit_work_and_rejects_deep_dependencies() {
     let engine = core_session();
     engine.set_const_limits(ConstLimits {
-        max_steps: 5,
+        max_steps: Some(5),
         max_depth: 2,
     });
     engine
@@ -861,10 +861,59 @@ fn const_budget_counts_short_circuit_work_and_rejects_deep_dependencies() {
 }
 
 #[test]
+fn default_and_explicit_const_steps_do_not_share_snapshot_results() {
+    let engine = core_session();
+    let mut source = String::from("fn main() -> i32 { C0 }\n");
+    for i in 0..2000 {
+        source.push_str(&format!("const C{i}: i32 = 1{};\n", " + 1".repeat(15)));
+    }
+    let id = engine
+        .set_source("memory://const-scale.kgr", source, SourceLayer::Base)
+        .unwrap();
+    let snapshot = engine.source_snapshot();
+    for max_steps in [None, Some(100_000), None] {
+        engine.set_const_limits(ConstLimits {
+            max_steps,
+            ..Default::default()
+        });
+        let analysis = engine
+            .analyze(snapshot.clone(), &Default::default())
+            .unwrap();
+        let module = analysis
+            .module(id)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap();
+        let limited = max_steps.is_some();
+        assert_eq!(
+            module.diagnostics().len(),
+            usize::from(limited),
+            "{:?}",
+            module.diagnostics()
+        );
+        if limited {
+            assert!(matches!(
+                module.diagnostics()[0].kind,
+                DiagnosticKind::CompileLimitExceeded {
+                    resource: "const steps",
+                    limit: 100_000
+                }
+            ));
+        } else {
+            assert_eq!(module.facts().typed.const_values().len(), 2000);
+        }
+        assert_eq!(
+            analysis.check_program(id, &Default::default()).is_ok(),
+            !limited
+        );
+    }
+}
+
+#[test]
 fn zero_const_budget_accepts_no_consts_and_cancellation_remains_distinct() {
     let engine = core_session();
     engine.set_const_limits(ConstLimits {
-        max_steps: 0,
+        max_steps: Some(0),
         max_depth: 0,
     });
     engine
@@ -898,7 +947,7 @@ fn invalid_const_types_cannot_bypass_validation_budget() {
     for max_steps in [0, 1, 3] {
         let engine = core_session();
         engine.set_const_limits(ConstLimits {
-            max_steps,
+            max_steps: Some(max_steps),
             max_depth: 64,
         });
         let mut text = String::from("fn good(value: i32) -> i32 { value } ");

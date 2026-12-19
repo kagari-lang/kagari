@@ -264,7 +264,7 @@ fn imported_generic_methods_have_distinct_program_instances_and_share_the_limit(
         function.instance.arguments == [Ty::builtin(BuiltinType::I32)]
             && ir.function(&function.instance).is_some()
     }));
-    let mut forged = ir.clone().into_unverified();
+    let mut forged = ir.clone().into_unverified(&Default::default()).unwrap();
     let contract = forged
         .modules
         .iter_mut()
@@ -555,7 +555,7 @@ fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
     let program =
         lower_program_with_demands(&compilation(&fixture()), &Default::default(), None).unwrap();
     let root = program.root().clone();
-    let raw = program.into_unverified();
+    let raw = program.into_unverified(&Default::default()).unwrap();
     let mut schema = raw.clone();
     let [field] = schema
         .modules
@@ -1123,7 +1123,7 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
         .unwrap()
         .declaration
         .clone();
-    let mut forged = ir.into_unverified();
+    let mut forged = ir.into_unverified(&Default::default()).unwrap();
     forged
         .modules
         .iter_mut()

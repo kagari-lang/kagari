@@ -434,7 +434,12 @@ impl AggregateContracts {
     ) -> Result<(), LinkError> {
         for (key, layout) in &previous.0 {
             poll(cancel)?;
-            let preserved = self.0.get(key) == Some(layout);
+            // Members were compared with the checked directory before binding.
+            // Only physical enum storage is determined independently.
+            let LayoutContract::Enum(old) = layout else {
+                continue;
+            };
+            let preserved = matches!(self.0.get(key), Some(LayoutContract::Enum(new)) if new.storage == old.storage);
             if !preserved {
                 return Err(LinkError::IncompatibleAggregateLayout(
                     key.declaration.clone(),

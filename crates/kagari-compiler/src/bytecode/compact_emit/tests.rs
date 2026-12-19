@@ -668,7 +668,9 @@ mod source {
     #[test]
     fn self_loop_keeps_live_through_values_and_parallel_writes_disjoint() {
         let cancel = CancellationToken::default();
-        let mut input = mir_with_level(SLICE_2, OptLevel::None).into_unverified();
+        let mut input = mir_with_level(SLICE_2, OptLevel::None)
+            .into_unverified(&Default::default())
+            .unwrap();
         let root = input
             .modules
             .iter()

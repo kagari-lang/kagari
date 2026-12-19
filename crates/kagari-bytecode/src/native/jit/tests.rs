@@ -431,7 +431,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
         let Outgoing::Consume { id, .. } = operands.operations[index].outgoing else {
             panic!("expected outgoing arguments");
         };
-        operands.window(id).1
+        operands.window(id).1.collect::<Vec<_>>()
     };
     assert_eq!(arguments(4), [Root(0), Scalar(0)]);
     assert_eq!(operands.operations[6].reads, [Some(Root(1)), None, None]);

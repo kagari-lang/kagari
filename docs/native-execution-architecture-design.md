@@ -8783,8 +8783,9 @@ remain open. This closes P0-R and leaves P2b and NA06–NA09 untouched.
 **NA05-C P2b-S — Large project scalability.** This phase follows
 [P2b-V V6](#na05-c-p2b-v-compact-verification) and precedes incremental
 reload H0. The implementation and scale results are recorded at
-[S1–S3](#p2b-s-implementation-sequence). The next pass addresses the
-[post-implementation audit](#p2b-s-post-implementation-audit) before H0. Apply the
+[S1–S3](#p2b-s-implementation-sequence). The
+[post-implementation audit](#p2b-s-post-implementation-audit) records
+the single-body repairs and local verification before H0. Apply the
 [scalability rule](architecture.md#large-project-scalability) to the
 [scale cases](#large-project-acceptance) below. Preserve the repaired
 V6 baseline and repeat affected controls after migration. Existing
@@ -9022,13 +9023,134 @@ Native relocation checks the 24-bit field where it is used.
 
 ##### P2b-S post-implementation audit
 
-Open at `8196a1c43`. The large independent inputs passed locally. The
-following smaller inputs isolate work that still depends on the shape
-of one body. These decisions describe the next repair pass. The shipped
-contracts still apply until their owners and consumers migrate together.
-Fix each P1 with its related state or evidence changes. Then handle the
-remaining P2 items and the measured P3 chain. Leave incremental delivery
-to H0–H7. Keep existing protections explicitly marked for retention.
+**All 23 repairs implemented and locally verified.** The baseline at `29d2dbc5a` passed all eleven
+source checks. Five application builds failed at the boundaries below.
+The six remaining applications ran with the expected returns. The repair
+covers the three P1 findings, nineteen P2 findings and the P3 traversal.
+The sections below retain the original inputs, mechanisms and references.
+The following decisions supersede their descriptions of the old code.
+
+| Finding | Implemented change and remaining protection |
+| --- | --- |
+| P1-01 | Compact clears written indices on consumption and block restoration. Rewrites reuse an index. Joins retain definite pairs and separately increase possible dirtiness, including scalar-only writes. Scratch and snapshot capacity count against 32 MiB. |
+| P1-02 | Verified MIR owns instructions. Exec owns publication contracts and original initializer recipes. Editable MIR alone carries exact listings. Comparison streams normalized rows with typed references and bound call positions. Variable payloads use checked sizing and fallible reservation. Nested operands and local representations remain bounded. |
+| P1-03 | Removed the shared pass counter, public allowance, estimates and debit-only tests. Cancellation, invalid input, representation failures and final verification remain observable. |
+| P2-01 | Deleted linear SSA and optional self-tail accounting. Dense point construction, scope walks, reference expansion and convergence can multiply input and retain their owner checks. |
+| P2-02 | Promotion reuses placement marks and can decline before commit on repeated frontier, predecessor or alias work. The local million-visit bound has no effect on another pass. |
+| P2-03 | Rotation retains real row duplication and temporary capacity checks on the unmodified graph. |
+| P2-04 | Private construction retains field-use eligibility and local undo on nested placement decline. Only a committed removal exposing another object restarts discovery. |
+| P2-05 | Copy propagation uses entry facts for compatible single-store direct homes in call-free, non-suspending bodies, plus touched block-local slots. Scalar facts surviving synchronous calls have separate reset indices. Mutable joins stay with promotion. |
+| P2-06 | Tuple aliases reverse the active chain in definition slots and compress it to the constant. Every use checks bounds and result type. Cycles and nonconstant endpoints fail. |
+| P2-07 | Consecutive points of one lexical scope in a block share visible locals until initialization changes. Live rows and retained dense words remain independently bounded. |
+| P2-08 | Forward and backward worklists charge amplified transfers and merges, including cyclic revisits. Empty park unions skip predecessors. Watch analysis starts fresh. Keep 100 million MIR work units, Compact F7, separate 32 MiB scratch checks and 64 MiB retained park storage for these remaining costs. |
+| P2-09 | Window checking borrows types. Homogeneous ranges retain a start, bank, count and type. Mixed inputs retain order. VM root exemplars survive scalar grouping. Checked bank ends, operation IDs, materialized expansion and optional Native SSA input expansion still bound actual storage. |
+| P2-10 | Interface preorder, membership and ordinal share an insertion-ordered index. Active-path cycle checks and the u16 ordinal bound remain. |
+| P2-11 | Every switch arm is checked relative to its use PC and kept for dispatch. Flow propagates once per destination. Relocation moves unique tables out of one ordered set. Repeated visits retain the 32× limit. |
+| P2-12 | Wire lookups borrow dictionary values and escaping shared strings use their existing owner. Owned names, applied views and parameter arrays still count against the 256× expansion bound. |
+| P2-13 | Scope construction counts contributions as it builds each replacement. Watchers, simultaneous pending groups, retractions, bounded history and visit/candidate protections stay in the import solver. |
+| P2-14 | Inference retries only on durable union or binding progress over finite site/role and annotation keys. Defaults preserve their order. Recursive expression depth, occurs checks, type expansion and cancellation remain. |
+| P2-15 | Applied ancestry uses enter and leave events with one active declaration path. Keep independent edge, depth and expansion limits, scoped trait results and cost replay. |
+| P2-16 | Both const phases share explicit per-file Host steps, including zero. The default skips counting. Depth defaults to 64. Both cache identities include presence and value. |
+| P2-17 | MIR owns the append-only ordinary prefix and its planning summaries. Frozen bodies expose only dependency and external binding updates. Capture checks classifications, recomputes bridge edges and encodes static recipes. One source map reconciles supplied and discovered owners. Completion can only attach a manifest and append obligations. Optimized calls retain earlier indices. |
+| P2-18 | Generated targets move from the checked inventory to publication. Supplied targets still compare against the independent inventory, including order. Editable inputs are checked before optimization or at final admission, preserving link diagnostics. |
+| P2-19 | The old lease owns aggregate members. Reload history keeps access, kind, unit flags and service identity/role. Check common members against the verified candidate directory before binding and physical enum storage after binding. |
+| P3-01 | Root reachability is checked once. Each importer lazily advances a shared frontier with a sibling cursor. Self lookups require no traversal. Native supplier enumeration and negative queries can exhaust that frontier. No transitive matrix survives linking. |
+
+**Local measurements.** Windows x86-64, Core i9-12900K, 24 logical CPUs,
+Rust 1.100.1, workspace dev profile, default CLI features and parallelism,
+warm Cargo products, fresh standard source session per input. These are
+counts and capacity measurements, without timing or throughput claims.
+Temporary counters were removed. Repeat the inputs below with
+`SourceSession::standard`, `compile_source`, `export` with each of
+`OptLevel::None` and `Release`, application encoding, independent byte
+loading and VM entry. All 22 runs returned the specified values and the
+two text cases returned all bytes under both levels.
+
+- For N = 233, 234 and 256 the measured peak windows were 234, 235 and
+  257 slots. The following `pick` and 1,000 unary calls cleared 1,001
+  entries in every case. Full-width clearing would visit 234,234,
+  235,235 and 257,257 entries respectively. Release flow scratch plus
+  retained snapshot buffers occupied 1,888, 1,896 and 2,072 bytes.
+  These figures exclude CFG metadata and allocator overhead.
+- The three copy-pass grids in table order had 801 × 130, 401 × 258 and
+  801 × 258 blocks × locals. The former outgoing matrix would hold
+  104,130, 103,458 and 206,658 local slots. The two local value arrays
+  held 260, 516 and 516 slots, plus one store count per home and touched
+  indices. There are zero predecessor comparisons in copies. For the
+  largest grid Compact restored 116,058 initialized words with passes
+  skipped and 5,285 with Release, with zero block revisits and 928,928
+  and 42,320 bytes of flow buffers respectively. The six-block park loop
+  revisited two blocks, copied 14 words and considered 18 merge words
+  with 96 bytes of live scratch per solve.
+- For `sample`, planning and capture together walked ordinary edges once
+  and constructed one context without optimization. Release constructed
+  two contexts and walked edges twice including final transformed MIR.
+  No ordinary transcript was emitted in either case.
+- With 10,000 modules each containing a local unit function, repeat the
+  star and chain using module i as a dependency of the root or i−1. Enumerate the root, then ask
+  each importer for itself. Both shapes visited 10,000 root vertices and
+  allocated zero additional frontier entries. The prior eager traversal
+  visited 19,999 and 50,005,000 vertices. These counts isolate visibility
+  work within the linker.
+
+**Local validation.** All eleven CLI checks and application builds now
+pass. Independent VM loading of those files reproduced the SDK results.
+The array, string and branch cases cover all five former build failures.
+The following focused samples exercise distinct boundaries. Counts from
+overlapping runs are kept separate.
+
+- 67 tests across MIR, Compiler, Bytecode, Runtime and Sema covered
+  placement, local snapshots, cancellation, promotion, a 32,768-link
+  alias tail and cycle, admission, lost and conflicting evidence,
+  retained specializations, GC and reload. A separate 13-test boundary
+  run included exact array operands in both banks, no-exit liveness,
+  coincident and wrong applied parents, service admission and release
+  of the old image. Two additional Runtime tests independently changed
+  service roles and bindings before installation and compared boxed
+  versus direct storage for identical buffer variant members after binding.
+  The 8 KiB static and editable literal test verifies
+  rejection of a one-byte edit and preservation of the original recipe
+  after explicit refresh.
+- The 74 Bytecode tests selected with `wire::`, `verify::tests::`,
+  `jit_projection`, `projection_keeps_partial` and `editing_between_shared`
+  included valid, missing and mistyped joins, sparse park roots, watches,
+  switch relocation, shared literal storage and repeated signature copies.
+  A source probe added Left and Right paths to the same Parent<i32> and
+  a separate Parent<bool> to the merged-parent fixture. Both upcasts
+  dispatched correctly after application loading and main returned 42.
+  Four Cranelift call tests and three SDK Compact JIT cases with
+  `jit-entry-counts` exercised wide mixed arguments, staged roots across
+  collection, self-tail calls and selection after reload.
+- HIR solver tests and the explicit measurement (48 modules plus 96
+  idle owners in the unrelated case) covered
+  chains, diamonds, seeded cycles, idle owners and removal. Candidate
+  totals for the named chain, glob chain, diamond, cycle, unrelated and
+  removal cases were 124, 48, 129, 54, 220 and 76. Sema covered a chain
+  of 256 dependent annotations, unresolved holes, occurs checks and
+  cold/warm trait proofs. The SDK switched 2,000 shallow constants from
+  default steps to explicit 100,000 and back on the same snapshot.
+  Both analysis and program checking followed the selected policy.
+- During integration, separate editable checking initially masked two
+  link diagnostics. Final admission now preserves unresolved-function and
+  invalid-instance errors, while optimization still checks supplied rows first.
+  The initial 40-term const probe hit the independent depth guard. The
+  16-term version isolates file-wide steps. Existing pass checks now
+  assert values, remaining loads and observation points without requiring
+  a later pass to remove a load already eliminated by promotion.
+
+The repository structure check (1,916 files, zero violations), workspace
+format check, workspace all-target Clippy with warnings denied and
+`git diff --check` passed. The new MIR planning and visibility modules
+keep snapshot ownership and importer scratch separate. No new structure
+exceptions were needed.
+
+Full workspace tests, exhaustive feature/backend combinations and
+platform-specific AOT/LLVM execution stay in CI. The earlier S1–S3
+large-scale measurements were not repeated wholesale. H0–H7 retain
+ownership of incremental delivery.
+
+**Original audit at `8196a1c43`.** The following reproductions isolate
+work that depended on the shape of a single body.
 
 Start with the [reproductions](#p2b-s-reproductions). Pair the MIR
 changes with [optimization](#p2b-s-optimization) and
@@ -9906,7 +10028,7 @@ adjacent compile attempt peaked at 1,452,408,832 B.
 ##### Delivery and acceptance across decoupled checkpoints
 
 **Local scale results at `8196a1c43`.** The
-[post-implementation audit](#p2b-s-post-implementation-audit) remains open.
+[post-implementation audit](#p2b-s-post-implementation-audit) records subsequent repairs separately.
 S1 admitted the instance splits and covered
 recursive growth, owner visibility and MIR allocation boundaries. S2 passed
 source-free relocation, optional-section isolation and the direct and split

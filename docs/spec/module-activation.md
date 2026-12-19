@@ -350,14 +350,24 @@ MIR evidence has no aggregate byte, record, work-visit or application quota.
 One declaration can own any representable number of distinct concrete bodies.
 Each body has an ordered call directory whose indices fit in a `u32`; its
 length is independent of the bounds on an individual operand or type.
-Ordered MIR frame records use checked local indices. A MIR
-`MakeInterface` record identifies its input, output and typed construction
-requirement by call index. The typed record carries the selected table,
-applied arguments, operations and nested witnesses. It counts against the
-same type depth and expansion checks as other typed requirements.
-An opaque byte operand has no edges and remains subject to the local
-operand length bound. Independently provided MIR and its final evidence must
-agree on normalized instructions and on the meaning of every call index.
+Generated and verified ordinary bodies retain their identity, role, signature,
+captures, source ownership and ordered call requirements. Their executable
+frames and instructions belong to MIR. Static initializers and their lexical
+children additionally retain the normalized pre-optimization recipe and
+direct bindings. Ordinary callees keep their own contracts.
+
+Editable MIR carries a separate exact normalized listing. Before optimization
+or final admission, compare its ordered frame, instructions, block parameters,
+terminators and edge arguments against the checked input. Reject missing,
+extra or changed rows and changed call indices. Explicit refresh rebuilds
+the listing. Discard it after admission. Frame positions use checked local
+indices. The encoded payload of a normalized row is sized from its input
+with checked arithmetic and fallible allocation. It is not an opaque leaf.
+For example, a 4,073-byte string literal retains its full payload. Typed
+references remain visible separately. A MIR `MakeInterface` record identifies
+its input, output and typed construction requirement by call index. The typed
+record carries the selected table, applied arguments, operations and nested
+witnesses under the usual type depth and expansion checks.
 Additional pre-optimization obligations remain admissible. Traversal observes
 cancellation and rejects unrepresentable indices. It never truncates history
 or evidence to admit a publication. On-disk delivery checks are specified

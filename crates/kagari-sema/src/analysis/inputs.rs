@@ -73,7 +73,7 @@ mod tests {
         let cancel = Default::default();
         let mut database = SemanticDb::new("/capsule").unwrap();
         let const_limits = ConstLimits {
-            max_steps: 1234,
+            max_steps: Some(1234),
             max_depth: 31,
         };
         let parse_limits = ParseLimits {

@@ -17,15 +17,30 @@ use kagari_types::ty::{Ty, TyKind};
 
 /// Summarize a newly lowered body without encoding its instructions. Local targets
 /// index the ordinary body list; bridge wrappers are appended only after planning.
-/// `named` distinguishes lowered named targets from exact generated bodies.
+/// `named` classifies the target at the given ordinary function index.
 pub fn summarize_demands(
     importer: &ModuleIdentity,
     function: &MirFunction,
     functions: &[MirFunction],
-    named: impl Fn(&ConcreteFunctionIdentity) -> bool,
+    named: impl Fn(usize) -> bool,
     cancel: &CancellationToken,
 ) -> Result<BodyRequirement, UpdateError> {
     let mut calls = CallDirectory::default();
+    collect_calls(importer, function, functions, named, cancel, &mut calls)?;
+    Ok(BodyRequirement {
+        origin: function.instance.clone(),
+        calls: calls.into_calls(),
+    })
+}
+
+pub(super) fn collect_calls(
+    importer: &ModuleIdentity,
+    function: &MirFunction,
+    functions: &[MirFunction],
+    named: impl Fn(usize) -> bool,
+    cancel: &CancellationToken,
+    calls: &mut CallDirectory,
+) -> Result<(), UpdateError> {
     for block in &function.blocks {
         cancel.check()?;
         for instruction in &block.instructions {
@@ -37,10 +52,7 @@ pub fn summarize_demands(
             }
         }
     }
-    Ok(BodyRequirement {
-        origin: function.instance.clone(),
-        calls: calls.into_calls(),
-    })
+    Ok(())
 }
 
 pub(super) fn requirement(
@@ -48,15 +60,14 @@ pub(super) fn requirement(
     instruction: &Instruction,
     function: &MirFunction,
     functions: &[MirFunction],
-    named: impl Fn(&ConcreteFunctionIdentity) -> bool,
+    named: impl Fn(usize) -> bool,
 ) -> Result<Option<CallRequirement>, UpdateError> {
     let requirement = match instruction {
         Instruction::Call { callee, .. } => match callee {
             CallTarget::Function(target) => {
-                let target = functions
-                    .get(target.index())
-                    .ok_or(UpdateError::InvalidEvidence)?;
-                body_call(&target.instance, named)
+                let index = target.index();
+                let target = functions.get(index).ok_or(UpdateError::InvalidEvidence)?;
+                body_call(&target.instance, named(index))
             }
             CallTarget::SourceFunction(contract) => {
                 CallRequirement::Direct(ConcreteFunctionIdentity {
@@ -83,11 +94,10 @@ pub(super) fn requirement(
         | Instruction::MakeFuture {
             function: target, ..
         } => {
-            let target = functions
-                .get(target.index())
-                .ok_or(UpdateError::InvalidEvidence)?;
+            let index = target.index();
+            let target = functions.get(index).ok_or(UpdateError::InvalidEvidence)?;
             if matches!(instruction, Instruction::MakeClosure { .. }) {
-                body_call(&target.instance, named)
+                body_call(&target.instance, named(index))
             } else {
                 CallRequirement::RetainedBody(target.instance.clone())
             }
@@ -151,11 +161,8 @@ pub(super) fn requirement(
     Ok(Some(requirement))
 }
 
-fn body_call(
-    body: &ConcreteFunctionIdentity,
-    named: impl Fn(&ConcreteFunctionIdentity) -> bool,
-) -> CallRequirement {
-    if let Some(declaration) = body.named_declaration().filter(|_| named(body)) {
+fn body_call(body: &ConcreteFunctionIdentity, named: bool) -> CallRequirement {
+    if let Some(declaration) = body.named_declaration().filter(|_| named) {
         CallRequirement::Direct(ConcreteFunctionIdentity {
             generated: None,
             declaration: declaration.clone(),

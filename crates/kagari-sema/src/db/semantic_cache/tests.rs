@@ -371,7 +371,7 @@ fn constant_owner_changes_and_budget_invalidate_importing_bodies() {
     );
 
     db.set_const_limits(ConstLimits {
-        max_steps: 0,
+        max_steps: Some(0),
         ..Default::default()
     });
     let before = db.semantic_cache.hits();

@@ -524,7 +524,7 @@ mod tests {
         let cancel = CancellationToken::default();
         let session = SourceSession::core(Some("/capsule"), &cancel).unwrap();
         let const_limits = ConstLimits {
-            max_steps: 1234,
+            max_steps: Some(1234),
             max_depth: 31,
         };
         let parse_limits = ParseLimits {

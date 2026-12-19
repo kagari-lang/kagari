@@ -337,9 +337,10 @@ impl BodyChecker<'_> {
         let checkpoint = self.type_table.checkpoint_body(owner);
         let diagnostic_start = self.diagnostics.len();
         self.mode = CheckingMode::Solving;
-        const MAX_ROUNDS: usize = 128;
-        let mut converged = false;
-        for _ in 0..MAX_ROUNDS {
+        // Roles are fixed expression or binder positions and annotation
+        // holes. Each revision links or binds an unresolved root permanently.
+        // Allocating a slot or compressing its path cannot trigger a retry.
+        loop {
             if self.interrupted() {
                 return Ty::unknown();
             }
@@ -370,7 +371,6 @@ impl BodyChecker<'_> {
                 if self.inference.apply_never_defaults() {
                     continue;
                 }
-                converged = true;
                 break;
             }
         }
@@ -378,13 +378,6 @@ impl BodyChecker<'_> {
         self.type_table.restore_checkpoint(owner, &checkpoint);
         self.diagnostics.truncate(diagnostic_start);
         self.mode = CheckingMode::Final;
-        if !converged {
-            self.diagnostics
-                .push(Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
-                    resource: "body inference rounds",
-                    limit: MAX_ROUNDS,
-                }));
-        }
         let result = self.infer_root(root, env, expected);
         self.type_table.inference_holes.clear();
         result

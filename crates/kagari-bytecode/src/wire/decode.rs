@@ -21,7 +21,7 @@ use crate::{
     },
     word::{CompactOp, MAX_INTERFACE_CONTRACT},
 };
-use kagari_base::identity::{DefinitionKind, ModuleIdentity};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
     abi::representation::SlotType,
     declarations::reference::ReferenceAccess,
@@ -107,17 +107,20 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
         Ok(FunctionRef::new(id))
     }
 
-    fn ty(&mut self) -> Result<Ty, Error> {
+    fn borrowed_ty(&mut self) -> Result<&'t Ty, Error> {
         let id = self.map.ty(self.input.u()?)?;
         self.tables
             .types
             .get(id as usize)
-            .cloned()
             .ok_or(Error::Invalid("type index"))
     }
 
+    fn ty(&mut self) -> Result<Ty, Error> {
+        self.borrowed_ty().cloned()
+    }
+
     fn interface(&mut self) -> Result<NominalTy, Error> {
-        let ty = self.ty()?;
+        let ty = self.borrowed_ty()?;
         let TyKind::Trait(view) = ty.kind() else {
             return Err(Error::Invalid("interface type required"));
         };
@@ -128,14 +131,14 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
     }
 
     fn signature(&mut self) -> Result<Signature, Error> {
-        let ty = self.ty()?;
+        let ty = self.borrowed_ty()?;
         let TyKind::Function { params, result } = ty.kind() else {
             return Err(Error::Invalid("signature type required"));
         };
         self.input.budget.owned(params.len() * size_of::<Ty>())?;
         Ok(Signature {
             params: params.clone(),
-            result: *result.clone(),
+            result: result.as_ref().clone(),
         })
     }
 
@@ -155,6 +158,15 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
         })
     }
 
+    fn declaration(&mut self, kind: DefinitionKind) -> Result<(DefinitionId, Vec<Ty>), Error> {
+        let owner = self.m()?;
+        let symbol = self.string()?;
+        require(!symbol.is_empty(), "empty key symbol")?;
+        self.input.budget.owned(symbol.len())?;
+        let declaration = names::definition(&self.tables.modules[owner.index()], kind, symbol)?;
+        Ok((declaration, self.list(COUNT, Self::ty)?))
+    }
+
     fn key(&mut self) -> Result<Key, Error> {
         let owner = self.m()?;
         let symbol = self.text()?;
@@ -167,12 +179,11 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
     }
 
     pub(super) fn entry(&mut self) -> Result<(ConcreteFunctionIdentity, Visibility), Error> {
-        let key = self.key()?;
-        let declaration = names::definition(&key.owner, DefinitionKind::Function, &key.symbol)?;
+        let (declaration, arguments) = self.declaration(DefinitionKind::Function)?;
         Ok((
             ConcreteFunctionIdentity {
                 declaration,
-                arguments: key.arguments,
+                arguments,
                 generated: None,
             },
             self.access()?,
@@ -188,7 +199,7 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
     }
 
     fn constant(&mut self) -> Result<TypedConstant, Error> {
-        let ty = self.ty()?;
+        let ty = self.borrowed_ty()?;
         let TyKind::Builtin(ty) = *ty.kind() else {
             return Err(Error::Invalid("constant type"));
         };
@@ -385,15 +396,13 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
     }
 
     fn cell(&mut self) -> Result<Static, Error> {
-        let key = self.key()?;
-        let declaration = names::definition(&key.owner, DefinitionKind::Static, &key.symbol)?;
-        let name = declaration
-            .name()
-            .ok_or(Error::Invalid("static name"))?
-            .to_owned();
+        let (declaration, arguments) = self.declaration(DefinitionKind::Static)?;
+        let name = declaration.name().ok_or(Error::Invalid("static name"))?;
+        self.input.budget.owned(name.len())?;
+        let name = name.to_owned();
         let contract = StaticContract {
+            supplier: declaration.module().clone(),
             declaration,
-            supplier: key.owner,
             name,
             visibility: self.access()?,
             mutable: self.input.flag()?,
@@ -407,7 +416,7 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
             .transpose()?;
         Ok(Static {
             contract,
-            arguments: key.arguments,
+            arguments,
             initializer,
             permitted,
         })
@@ -437,12 +446,18 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
     }
 
     fn layout(&mut self) -> Result<Layout, Error> {
-        let ty = self.ty()?;
+        let ty = self.borrowed_ty()?;
+        if let TyKind::Struct(item) | TyKind::Enum(item) = ty.kind() {
+            self.input
+                .budget
+                .owned(size_of_val(item.arguments.as_slice()))?;
+        }
         let access = self.access()?;
         let shape = match ty.kind() {
             TyKind::Struct(item) => {
                 let fields = self.list(SHORT, |r| {
                     let name = r.text()?;
+                    r.input.budget.owned(name.len())?;
                     Ok(StructFieldLayout {
                         declaration: names::child(&item.declaration, DefinitionKind::Field, &name)?,
                         name,
@@ -460,8 +475,10 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
             TyKind::Enum(item) => {
                 let mut units = vec![];
                 let variants = self.list(SHORT, |r| {
+                    let name = r.string()?;
+                    r.input.budget.owned(name.len())?;
                     let declaration =
-                        names::child(&item.declaration, DefinitionKind::Variant, &r.text()?)?;
+                        names::child(&item.declaration, DefinitionKind::Variant, name)?;
                     let tag = r.input.b()?;
                     let payload = r.list(COUNT, Self::ty)?;
                     let shape = match tag {
@@ -499,10 +516,58 @@ impl<'a, 'c, 't> Reader<'a, 'c, 't> {
                     4 => ServiceRole::Task,
                     _ => return Err(Error::Invalid("unknown service role")),
                 };
-                Shape::Service { ty, binding, role }
+                Shape::Service {
+                    ty: ty.clone(),
+                    binding,
+                    role,
+                }
             }
             _ => return Err(Error::Invalid("layout type")),
         };
         Ok(Layout { access, shape })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::io::Budget;
+    use kagari_base::cancellation::CancellationToken;
+
+    #[test]
+    fn repeated_strings_share_storage_but_each_signature_owns_its_parameters() {
+        let cancel = CancellationToken::default();
+        let budget = Budget::new(1);
+        let string = Ty::builtin(BuiltinType::String);
+        let parameters = 256 / size_of::<Ty>();
+        let tables = Tables {
+            strings: vec!["a".repeat(1024).into()],
+            types: vec![
+                string.clone(),
+                Ty::new(TyKind::Function {
+                    params: vec![string.clone(); parameters],
+                    result: Box::new(string.clone()),
+                }),
+            ],
+            modules: vec![],
+            functions: 0,
+        };
+        let mut reader = Reader::new(
+            Input::new(&[0, 0, 0, 0, 1, 1], &cancel, &budget),
+            &tables,
+            Relocation::global(),
+        );
+        for _ in 0..2 {
+            let ConstantOperand::Str(value) = reader.constant().unwrap().value else {
+                panic!("expected string");
+            };
+            assert!(Arc::ptr_eq(&value, &tables.strings[0]));
+        }
+        let signature = reader.signature().unwrap();
+        assert_eq!(signature.params, vec![string; parameters]);
+        assert!(matches!(
+            reader.signature(),
+            Err(Error::Limit("dictionary reference expansion"))
+        ));
     }
 }

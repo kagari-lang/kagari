@@ -627,8 +627,11 @@ long algorithms retain their own internal checkpoints. The private body checker
 shares one counter across ordinary statement/expression visits, polling every 64
 visits, and retains an observed stop flag. Solver cancellation also sets that flag.
 `finish` rejects stopped work before any recovery placeholder can escape as a
-returned fact. Trait candidate/depth limits, inference rounds and constant budgets
-remain independent of polling. Explicit implementation search charges each visible
+returned fact. Trait candidate and depth limits remain independent of polling.
+Body inference retries on durable bindings and unions. Constant validation
+and evaluation share an optional per-file Host step limit and a depth
+limit of 64 by default. Both cache keys distinguish an absent step limit
+from an explicit value, including zero. Explicit implementation search charges each visible
 candidate probed in the relevant trait/receiver buckets before matching, not unrelated
 buckets. Intrinsic, projection and depth budgets still apply.
 

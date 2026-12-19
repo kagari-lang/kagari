@@ -14,52 +14,13 @@ use kagari_base::{
     },
 };
 use kagari_exec::{
-    exec_types::{
-        ConcreteFunctionIdentity,
-        named::{NamedContract, NamedDeclaration},
-    },
+    exec_types::named::{NamedContract, NamedDeclaration},
     updates::{
         CanonicalOperand, SourceRecord, SourceToken, StaticInitializer, admission::MAX_NESTED,
     },
 };
 
 use std::collections::HashMap;
-
-/// Associate every lowered recipe with its actual authored owner, including
-/// default bodies placed under a foreign impl and generated closure/resume bodies.
-pub(super) fn attach_bodies(
-    sources: &[SourceRecord],
-    bodies: Vec<(DefinitionId, ConcreteFunctionIdentity)>,
-    cancel: &CancellationToken,
-) -> Result<Vec<SourceRecord>, DefinitionReferenceError> {
-    let mut sources = sources.to_vec();
-    let mut indices = HashMap::new();
-    let mut owners = HashMap::new();
-    for (index, source) in sources.iter().enumerate() {
-        check_cancel(cancel)?;
-        if indices.insert(source.declaration.clone(), index).is_some() {
-            return Err(DefinitionReferenceError::InvalidContract);
-        }
-        for body in &source.bodies {
-            check_cancel(cancel)?;
-            if owners.insert(body.clone(), index).is_some() {
-                return Err(DefinitionReferenceError::InvalidContract);
-            }
-        }
-    }
-    for (source, body) in bodies {
-        check_cancel(cancel)?;
-        let &index = indices
-            .get(&source)
-            .ok_or(DefinitionReferenceError::InvalidContract)?;
-        match owners.insert(body.clone(), index) {
-            None => sources[index].bodies.push(body),
-            Some(owner) if owner == index => {}
-            Some(_) => return Err(DefinitionReferenceError::InvalidContract),
-        }
-    }
-    Ok(sources)
-}
 
 pub(super) struct SourceInputs {
     pub sources: Vec<SourceRecord>,

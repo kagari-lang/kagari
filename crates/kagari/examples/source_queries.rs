@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         max_tree_depth: 96,
     });
     session.set_const_limits(ConstLimits {
-        max_steps: 10_000,
+        max_steps: Some(10_000),
         max_depth: 32,
     });
     let source_name = "editor://game/main.kgr";

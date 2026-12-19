@@ -447,7 +447,7 @@ fn verify_function(
     verify_frame(function, context)?;
     types::verify_frame(function, context)?;
     let mut budget = Budget::default();
-    let tuple_fields = verify_body(function, module, context, &mut budget)?;
+    let tuple_fields = verify_body(function, module, context)?;
     if function
         .params
         .iter()
@@ -551,7 +551,6 @@ fn verify_body(
     function: &MirFunction,
     module: &MirModule,
     context: Context<'_>,
-    budget: &mut Budget,
 ) -> Result<TupleFields, MirVerificationError> {
     let mut definitions = Definitions::new(function, context)?;
     let mut effects = EffectSet::default();
@@ -593,7 +592,7 @@ fn verify_body(
             if index == function.entry.index() {
                 return Err(context.error(MirVerificationErrorKind::InvalidBlockParameters));
             }
-            definitions.parameters(function, &block.parameters, context, budget)?;
+            definitions.parameters(function, &block.parameters, context)?;
         }
         for (index, instruction) in block.instructions.iter().enumerate() {
             let context = Context {
@@ -629,7 +628,7 @@ fn verify_body(
             span: block.terminator_span,
             ..context
         };
-        ssa::verify_edges(function, terminator, &block.edge_arguments, context, budget)?;
+        ssa::verify_edges(function, terminator, &block.edge_arguments, context)?;
         verify_terminator(function, terminator, context)?;
         if let Some(value) = terminator.input() {
             types::value(function, value, context)?;
@@ -640,7 +639,7 @@ fn verify_body(
     if function.effects.union(effects) != function.effects {
         return Err(context.error(MirVerificationErrorKind::MissingEffects));
     }
-    definitions.verify_tuple_reads(function, context, budget)
+    definitions.verify_tuple_reads(function, context)
 }
 
 fn verify_terminator(

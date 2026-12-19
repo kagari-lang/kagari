@@ -21,7 +21,6 @@ impl Index<'_> {
         Inventory {
             sources: &self.sources,
             bodies: &self.bodies,
-            targets: &self.targets,
             initializers: &self.initializers,
             constructions: &self.constructions,
         }

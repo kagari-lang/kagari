@@ -492,64 +492,6 @@ fn compaction_reseals_multiple_blocks_with_exact_call_provenance() {
         .filter(|(before, after)| before.instructions.len() > after.instructions.len())
         .count();
     assert!(changed_blocks >= 3);
-
-    // Find the exact work boundary rather than freezing unrelated passes' costs.
-    // Compaction is the last optimization work consumer, so the final failing
-    // budget reaches its cleanup rather than stopping at optimize's entry.
-    let mut insufficient = 0;
-    let mut sufficient = PassOptions::default().max_work;
-    while insufficient + 1 < sufficient {
-        let limit = insufficient + (sufficient - insufficient) / 2;
-        match optimize(
-            original.clone(),
-            OverflowPolicy::Checked,
-            &PassOptions {
-                max_work: limit,
-                ..Default::default()
-            },
-            &Default::default(),
-        ) {
-            Ok(_) => sufficient = limit,
-            Err(error) => {
-                assert_eq!(
-                    error.kind,
-                    MirVerificationErrorKind::Limit {
-                        resource: "MIR optimization work",
-                        limit,
-                    }
-                );
-                insufficient = limit;
-            }
-        }
-    }
-    assert_eq!(
-        optimize(
-            original.clone(),
-            OverflowPolicy::Checked,
-            &PassOptions {
-                max_work: sufficient,
-                ..Default::default()
-            },
-            &Default::default()
-        )
-        .unwrap()
-        .statistics,
-        result.statistics,
-    );
-    assert!(matches!(
-        optimize(
-            original,
-            OverflowPolicy::Checked,
-            &PassOptions {
-                max_work: insufficient,
-                ..Default::default()
-            },
-            &Default::default()
-        )
-        .unwrap_err()
-        .kind,
-        MirVerificationErrorKind::Limit { .. }
-    ));
 }
 
 #[test]
@@ -679,42 +621,8 @@ fn discarded_runtime_operations_keep_independent_failures_when_wrapping() {
 }
 
 #[test]
-fn pass_limits_and_cancellation_do_not_publish_partial_modules() {
-    let source = (0..128)
-        .map(|index| format!("pub fn f{index}() -> i32 {{ 1 + 2 }}\n"))
-        .collect::<String>();
-    let independent = checked(&source);
-    let bounded = optimize(
-        independent,
-        OverflowPolicy::Checked,
-        &PassOptions {
-            max_work: 1024,
-            ..Default::default()
-        },
-        &Default::default(),
-    )
-    .unwrap();
-    assert_eq!(bounded.module.functions.len(), 128);
-    assert_eq!(bounded.statistics.constants_folded, 128);
-
+fn cancellation_does_not_publish_partial_modules() {
     let original = checked("fn main() -> i32 { 1 + 2 }");
-    let error = optimize(
-        original.clone(),
-        OverflowPolicy::Checked,
-        &PassOptions {
-            max_work: 0,
-            ..Default::default()
-        },
-        &Default::default(),
-    )
-    .unwrap_err();
-    assert_eq!(
-        error.kind,
-        MirVerificationErrorKind::Limit {
-            resource: "MIR optimization work",
-            limit: 0
-        }
-    );
     let cancel = CancellationToken::default();
     cancel.cancel();
     assert_eq!(
@@ -821,7 +729,7 @@ fn wrapping_folds_static_initializers_at_declared_width_and_keeps_the_recipe() {
         let identity = recipe.requirement.origin.clone();
         let code = recipe.initializer_code.clone().unwrap();
         let mir = optimize_program(
-            original.into_unverified(),
+            original.into_unverified(&Default::default()).unwrap(),
             &PassOptions::default(),
             &options.cancel,
         )
@@ -937,9 +845,19 @@ fn local_snapshots_preserve_debug_homes_and_merge_only_agreeing_values() {
     let source = include_str!("../../tests/fixtures/debug-local-snapshots.kgr");
     let input = common::program_ok(source);
     let original = lower_root(&input, &Default::default()).unwrap();
-    let result = optimized(original.clone());
-    assert!(result.statistics.copies_removed > 0);
-    assert!(result.statistics.constants_reused > 0);
+    // Release promotion can already replace every load of an eligible
+    // home. Debug isolates copy propagation while retaining those stores.
+    let debug = optimize(
+        original.clone(),
+        OverflowPolicy::Checked,
+        &PassOptions {
+            level: OptLevel::Debug,
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(debug.statistics.copies_removed > 0);
+    assert!(optimized(original.clone()).statistics.constants_reused > 0);
     let homes = |module: &VerifiedMirModule| {
         module
             .functions

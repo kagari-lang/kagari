@@ -39,7 +39,7 @@ impl Checker<'_, '_> {
         Ok(Effect {
             write: Some(dest),
             window: Window::Consume {
-                inputs: self.window_carriers(captures.iter().cloned(), bases, budget)?,
+                inputs: self.window_carriers(captures.iter().map(super::carrier), bases, budget)?,
                 mismatch: "uninitialized or mistyped closure capture",
             },
             ..Effect::default()

@@ -1,6 +1,6 @@
 //! Editable whole-Program records retain root and exports through transformations.
 
-use crate::function::MirModule;
+use crate::{function::MirModule, program::updates::EditableEvidence};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
@@ -9,7 +9,7 @@ use kagari_base::{
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
-use kagari_exec::{exports::ProgramExports, updates::UpdateEvidence};
+use kagari_exec::exports::ProgramExports;
 use kagari_types::{arithmetic::OverflowPolicy, callable::Signature, ty::NominalTy};
 use std::collections::{BTreeMap, HashSet};
 
@@ -35,11 +35,11 @@ impl InterfaceView {
 
 /// Whole-program MIR facts without verification evidence.
 #[derive(Debug, Clone)]
-pub struct MirProgram<E = UpdateEvidence> {
+pub struct MirProgram<E = EditableEvidence, M = MirModule> {
     /// Shared by all executable bodies, including static initializers and helpers.
     pub overflow: OverflowPolicy,
     pub root: ModuleIdentity,
-    pub modules: Vec<MirModule>,
+    pub modules: Vec<M>,
     pub exports: ProgramExports,
     /// Sema's closed choices for dynamic values, keyed by the whole application.
     pub interface_views: BTreeMap<NominalTy, InterfaceView>,
@@ -67,6 +67,12 @@ impl DefinitionReferences for MirProgram {
             }
         }
         self.exports.visit_definition_ids(visit, cancel)?;
-        self.update_evidence.visit_definition_ids(visit, cancel)
+        self.update_evidence
+            .publication
+            .visit_definition_ids(visit, cancel)?;
+        for row in self.update_evidence.listings.iter().flatten() {
+            row.visit_definition_ids(visit, cancel)?;
+        }
+        Ok(())
     }
 }

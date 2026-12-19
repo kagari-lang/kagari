@@ -26,7 +26,8 @@ fn kbc_preserves_float_bits_and_constant_pool_identity() {
             None,
         )
         .unwrap()
-        .into_unverified();
+        .into_unverified(&Default::default())
+        .unwrap();
         for (first, second) in [(nan, nan + 1), (0, negative_zero), (nan, nan)] {
             let mut mir = original.clone();
             let module = mir

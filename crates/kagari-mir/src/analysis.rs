@@ -1,5 +1,6 @@
 //! Revision-bound execution facts, computed before a verified module is sealed.
 use crate::ids::{BlockId, LocalId, TempId};
+use std::sync::Arc;
 
 // Spend at most the old Vec header on the snapshot. Slots are indexed
 // across two independently verified u16 domains, so their sum fits u32.
@@ -122,7 +123,7 @@ pub struct PointAnalysis {
 
     pub(crate) live: SlotSet,
     pub(crate) roots: SlotSet,
-    pub(crate) debug_available: SlotSet,
+    pub(crate) debug_available: Arc<SlotSet>,
     pub(crate) safepoint: SafepointKind,
     pub(crate) tuple_field: Option<usize>,
 }

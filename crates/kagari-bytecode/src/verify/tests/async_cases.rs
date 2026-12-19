@@ -775,7 +775,10 @@ fn make_future_checks_resume_target_and_consumes_both_capture_windows() {
     let Outgoing::Consume { id, .. } = operands.operations[2].outgoing else {
         panic!("expected capture inputs");
     };
-    assert_eq!(operands.window(id).1, [Slot::Scalar(0), Slot::Root(0)]);
+    assert_eq!(
+        operands.window(id).1.collect::<Vec<_>>(),
+        [Slot::Scalar(0), Slot::Root(0)]
+    );
 
     let mut wrong_role = program.clone();
     wrong_role.functions[1].role = BodyRole::Ordinary;

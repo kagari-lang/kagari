@@ -328,7 +328,7 @@ impl Projection<'_> {
         };
         let fields = self.flow.operands.window(id).1;
         let mut lane = 0;
-        for &field in fields {
+        for field in fields {
             let Slot::Scalar(offset) = field else {
                 continue;
             };

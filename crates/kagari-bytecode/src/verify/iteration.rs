@@ -146,7 +146,7 @@ fn direct_call(
     let (window, arguments) = flow.operands.window(id);
     if window.counts != [1, 0]
         || u32::from(window.bases[0]) != ref_base
-        || arguments != [argument]
+        || !arguments.eq([argument])
         || !matches!(consumer.write, Some(Slot::Root(dst)) if u32::from(dst) == result)
     {
         return None;

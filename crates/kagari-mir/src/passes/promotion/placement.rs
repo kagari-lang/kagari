@@ -18,16 +18,16 @@ pub(super) fn place(
     tree: &BlockDominance,
     effort: &mut Effort<'_, '_>,
 ) -> Result<Plan, Stop> {
-    effort.charge(function.locals.len())?;
+    effort.check()?;
     let mut sites: Vec<_> = (0..function.locals.len())
         .map(|_| Sites::default())
         .collect();
 
     for &id in tree.rpo() {
         let block = &function.blocks[id.index()];
-        effort.charge(1)?;
+        effort.check()?;
         for instruction in &block.instructions {
-            effort.charge(1)?;
+            effort.check()?;
             match *instruction {
                 Instruction::StoreLocal { local, .. } => {
                     let site = &mut sites[local.index()];
@@ -49,7 +49,7 @@ pub(super) fn place(
     let mut plan = Plan::new(function, effort)?;
     let mut placement = None;
     for (index, site) in sites.into_iter().enumerate().skip(function.params.len()) {
-        effort.charge(1)?;
+        effort.check()?;
         let local = LocalId::new(index);
         if site.stores.is_empty()
             || !matches!(function.local_type(local), Some(MirTy::Value(ty)) if !ty.is_never())
@@ -64,12 +64,12 @@ pub(super) fn place(
                 None => placement.insert(Placement::new(tree, effort)?),
             };
             let joins = placement.joins(tree, local, site, effort)?;
-            effort.charge(joins.len())?;
+            effort.check()?;
             if plan.aliases.len().saturating_add(joins.len()) > u32::MAX as usize {
                 continue;
             }
             for id in joins {
-                effort.charge(1)?;
+                effort.check()?;
                 plan.add_parameter(id, local, function.locals[index].ty);
             }
         }
@@ -93,19 +93,19 @@ struct Placement {
 impl Placement {
     fn new(tree: &BlockDominance, effort: &mut Effort<'_, '_>) -> Result<Self, Stop> {
         let count = tree.rpo().len();
-        effort.charge(2 * count)?;
+        effort.check()?;
         let mut frontier = vec![Vec::new(); count];
         for &join in tree.rpo().iter().skip(1) {
-            effort.charge(1)?;
+            effort.check()?;
             let incoming = tree.predecessors(join);
             if incoming.len() < 2 {
                 continue;
             }
             let parent = tree.idom(join).expect("reachable join");
             for &(mut runner, _) in incoming {
-                effort.charge(1)?;
+                effort.check()?;
                 while runner != parent {
-                    effort.charge(1)?;
+                    effort.repeated()?;
                     let targets = &mut frontier[runner.index()];
                     // Earlier arms already covered the shared suffix.
                     if targets.last() == Some(&join) {
@@ -133,19 +133,19 @@ impl Placement {
     ) -> Result<Vec<BlockId>, Stop> {
         let mut definitions = site.stores;
         for id in &definitions {
-            effort.charge(1)?;
+            effort.check()?;
             self.marks[id.index()].defined = Some(local);
         }
         // A load before the first store needs the incoming value even when
         // that same block also kills liveness from a successor.
         let mut pending = site.exposed;
         while let Some(id) = pending.pop() {
-            effort.charge(1)?;
+            effort.check()?;
             if self.marks[id.index()].live.replace(local) == Some(local) {
                 continue;
             }
             for &(source, _) in tree.predecessors(id) {
-                effort.charge(1)?;
+                effort.repeated()?;
                 if self.marks[source.index()].defined != Some(local) {
                     pending.push(source);
                 }
@@ -153,9 +153,9 @@ impl Placement {
         }
         let mut joins = Vec::new();
         while let Some(id) = definitions.pop() {
-            effort.charge(1)?;
+            effort.check()?;
             for &join in &self.frontier[id.index()] {
-                effort.charge(1)?;
+                effort.repeated()?;
                 let marks = &mut self.marks[join.index()];
                 if marks.live == Some(local) && marks.placed.replace(local) != Some(local) {
                     joins.push(join);

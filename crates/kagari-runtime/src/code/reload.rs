@@ -3,15 +3,18 @@
 mod exports;
 
 use self::exports::Exports;
-use super::{LinkError, poll};
+use super::{LinkError, aggregate::AggregateContracts, poll};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::program::{
-    CompactProgram,
-    contract::{BodyRole, Layout, View},
+use kagari_bytecode::{
+    program::{
+        CompactProgram,
+        contract::{BodyRole, Key, ServiceRole, Shape, View},
+    },
+    verify::VerifiedCompactProgram,
 };
 use kagari_exec::{exec_types::ConcreteFunctionIdentity, updates::UpdateError};
 use kagari_types::{
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
 use std::collections::HashMap;
@@ -19,9 +22,16 @@ use std::collections::HashMap;
 #[derive(Debug)]
 pub(super) struct ReloadFacts {
     published: HashMap<ConcreteFunctionIdentity, Visibility>,
-    layouts: HashMap<Ty, Layout>,
+    declarations: HashMap<Ty, (Visibility, Declaration)>,
     views: HashMap<NominalTy, View>,
     pub(super) exports: Exports,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Declaration {
+    Structure,
+    Enumeration(Vec<bool>),
+    Service(Key, ServiceRole),
 }
 
 impl ReloadFacts {
@@ -30,7 +40,7 @@ impl ReloadFacts {
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let mut published = HashMap::new();
-        let mut layouts = HashMap::new();
+        let mut declarations = HashMap::new();
         let mut views = HashMap::new();
         for body in &program.functions {
             poll(cancel)?;
@@ -41,7 +51,14 @@ impl ReloadFacts {
         for module in &program.modules {
             for layout in &module.layouts {
                 poll(cancel)?;
-                layouts.insert(layout.ty(), layout.clone());
+                let declaration = match &layout.shape {
+                    Shape::Structure(_) => Declaration::Structure,
+                    Shape::Enumeration { units, .. } => Declaration::Enumeration(units.clone()),
+                    Shape::Service { binding, role, .. } => {
+                        Declaration::Service(binding.clone(), *role)
+                    }
+                };
+                declarations.insert(layout.ty(), (layout.access, declaration));
             }
             for view in &module.interfaces {
                 poll(cancel)?;
@@ -50,7 +67,7 @@ impl ReloadFacts {
         }
         Ok(Self {
             published,
-            layouts,
+            declarations,
             views,
             exports: Exports::capture(program, cancel)?,
         })
@@ -66,7 +83,13 @@ impl ReloadFacts {
             .filter(|view| view.access == Visibility::Public)
     }
 
-    pub(super) fn check(&self, old: &Self, cancel: &CancellationToken) -> Result<(), LinkError> {
+    pub(super) fn check(
+        &self,
+        old: &Self,
+        members: &AggregateContracts,
+        candidate: &VerifiedCompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<(), LinkError> {
         for (id, access) in &old.published {
             poll(cancel)?;
             let Some(current) = self.published.get(id) else {
@@ -78,11 +101,29 @@ impl ReloadFacts {
                 return Err(LinkError::IncompatibleDeclaration(id.declaration.clone()));
             }
         }
-        for (ty, layout) in &old.layouts {
+        for (ty, declaration) in &old.declarations {
             poll(cancel)?;
-            if self.layouts.get(ty) != Some(layout) {
+            let nominal = match ty.kind() {
+                TyKind::Struct(n) | TyKind::Enum(n) | TyKind::Host(n) | TyKind::NativeObject(n) => {
+                    n
+                }
+                _ => unreachable!("verified layout owner"),
+            };
+            let preserved = self.declarations.get(ty) == Some(declaration)
+                && candidate
+                    .layout_definition(ty)
+                    .is_some_and(|layout| match &layout.shape {
+                        Shape::Structure(next) => {
+                            members.struct_fields(nominal) == Some(next.fields.as_slice())
+                        }
+                        Shape::Enumeration { layout, .. } => {
+                            members.variants(ty).ok() == Some(layout.variants.as_slice())
+                        }
+                        Shape::Service { .. } => true,
+                    });
+            if !preserved {
                 return Err(LinkError::IncompatibleAggregateLayout(
-                    layout.declaration().expect("verified layout owner").clone(),
+                    nominal.declaration.clone(),
                 ));
             }
         }

@@ -178,7 +178,7 @@ impl Checker<'_, '_> {
                     effect.window = Window::Move {
                         reference: opcode == MoveToOutRef,
                         slot: layout.window(bank, a, 1)?,
-                        ty: self.type_id(ty.clone()),
+                        ty: self.type_id(super::carrier(ty)),
                     };
                 } else {
                     let (dest, expected) = layout.local(bank, a)?;
@@ -555,7 +555,7 @@ impl Checker<'_, '_> {
                 effect = self.make_interface(dst, receiver, bank, table)?;
             }
             (Opcode::UpcastInterface, Operands::Ab { a, b }) => {
-                effect = self.upcast_interface(a, b, budget)?;
+                effect = self.upcast_interface(a, b)?;
             }
             (
                 Opcode::CallInterface,
@@ -667,8 +667,8 @@ impl Checker<'_, '_> {
         let carriers = (0..captures.len() + params.len()).map(|index| {
             captures
                 .get(index)
-                .cloned()
-                .unwrap_or_else(|| SlotType::Value(params[index - captures.len()].clone()))
+                .map(super::carrier)
+                .unwrap_or_else(|| (&params[index - captures.len()], false))
         });
         Ok(Effect {
             write: Some(local),

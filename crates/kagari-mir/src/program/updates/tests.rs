@@ -168,7 +168,7 @@ fn update_evidence_mir_is_mandatory_and_checks_the_complete_body() {
         .unwrap()
         .child(DefinitionKind::Function, declaration.name().unwrap(), 1)
         .unwrap();
-    stale.update_evidence.sources[0]
+    stale.update_evidence.publication.sources[0]
         .inputs
         .push(CanonicalOperand::Declaration(old));
     assert!(matches!(
@@ -178,8 +178,24 @@ fn update_evidence_mir_is_mandatory_and_checks_the_complete_body() {
         ))
     ));
 
+    for extra in [false, true] {
+        let mut malformed = program.clone();
+        let listing = &mut malformed.update_evidence.listings[0];
+        if extra {
+            listing.push(listing.last().unwrap().clone());
+        } else {
+            listing.pop();
+        }
+        assert!(matches!(
+            verify_program(malformed, &Default::default())
+                .unwrap_err()
+                .kind,
+            ProgramErrorKind::Updates(UpdateError::InvalidEvidence)
+        ));
+    }
+
     let mut stale_frame = program.clone();
-    let frame = &mut stale_frame.update_evidence.bodies[0].actual_instructions;
+    let frame = &mut stale_frame.update_evidence.listings[0];
     let representation = frame
         .iter_mut()
         .flat_map(|record| &mut record.operands)
@@ -217,15 +233,48 @@ fn update_evidence_mir_is_mandatory_and_checks_the_complete_body() {
     )
     .unwrap();
     verify_program(changed.clone(), &Default::default()).unwrap();
-    assert!(changed.update_evidence.bodies[0].initializer_code.is_none());
+    assert!(
+        changed.update_evidence.publication.bodies[0]
+            .initializer_code
+            .is_none()
+    );
     assert_ne!(
-        program.update_evidence.bodies[0].actual_instructions,
-        changed.update_evidence.bodies[0].actual_instructions
+        program.update_evidence.listings[0],
+        changed.update_evidence.listings[0]
     );
     let mut forged = program;
-    forged.update_evidence.bodies[0].classification =
+    forged.update_evidence.publication.bodies[0].classification =
         BodyClassification::Closure(forged.modules[0].functions[0].instance.clone());
     assert!(verify_program(forged, &Default::default()).is_err());
+}
+
+#[test]
+fn source_associations_coalesce_discovery_but_reject_ambiguous_ownership() {
+    let cancel = CancellationToken::default();
+    let mut sources = fixture().update_evidence.publication.sources;
+    let origin = sources[0].bodies.pop().unwrap();
+    let first = sources[0].declaration.clone();
+    let second = first
+        .parent()
+        .unwrap()
+        .child(DefinitionKind::Function, "other", 0)
+        .unwrap();
+    sources.push(SourceRecord {
+        declaration: second.clone(),
+        ..sources[0].clone()
+    });
+    let pair = (&first, &origin);
+    associate(&mut sources, [pair, pair].into_iter(), &cancel).unwrap();
+    assert_eq!(sources[0].bodies.as_slice(), std::slice::from_ref(&origin));
+    assert_eq!(
+        associate(&mut sources, [(&second, &origin)].into_iter(), &cancel),
+        Err(UpdateError::InvalidEvidence)
+    );
+    sources[0].bodies.push(origin);
+    assert_eq!(
+        associate(&mut sources, std::iter::empty(), &cancel),
+        Err(UpdateError::InvalidEvidence)
+    );
 }
 
 #[test]
@@ -277,7 +326,7 @@ fn generated_parent_requires_exact_role_and_immediate_concrete_key() {
     nested.effects.may_suspend = true;
     let nested_identity = nested.instance.clone();
     module.functions.extend([other, child, nested]);
-    let mut sources = program.update_evidence.sources.clone();
+    let mut sources = program.update_evidence.publication.sources.clone();
     sources[0].bodies = vec![child_identity.clone(), nested_identity.clone()];
     program.update_evidence = build(
         &program.modules,
@@ -311,7 +360,7 @@ fn generated_parent_requires_exact_role_and_immediate_concrete_key() {
         BodyClassification::Resume(other_parent),
     ] {
         let mut forged = program.clone();
-        forged.update_evidence.bodies[2].classification = classification;
+        forged.update_evidence.publication.bodies[2].classification = classification;
         assert!(verify_program(forged, &Default::default()).is_err());
     }
     // Skipping an immediate generated parent is not lexical ownership, even if
@@ -323,7 +372,7 @@ fn generated_parent_requires_exact_role_and_immediate_concrete_key() {
         BodyClassification::Adapter(parent),
     ] {
         let mut forged = program.clone();
-        forged.update_evidence.bodies[3].classification = classification;
+        forged.update_evidence.publication.bodies[3].classification = classification;
         assert!(verify_program(forged, &Default::default()).is_err());
     }
 }
@@ -413,7 +462,7 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
             ..Default::default()
         },
     });
-    let mut sources = program.update_evidence.sources.clone();
+    let mut sources = program.update_evidence.publication.sources.clone();
     sources[0].declaration = source;
     sources[0].bodies.clear();
     let mut owner = sources[0].clone();
@@ -434,15 +483,19 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
         &Default::default(),
     )
     .unwrap();
-    assert_eq!(program.update_evidence.targets[0].application, instance);
+    assert_eq!(
+        program.update_evidence.publication.targets[0].application,
+        instance
+    );
     assert!(
-        program.update_evidence.sources[0]
+        program.update_evidence.publication.sources[0]
             .bodies
             .contains(&instance)
     );
     assert!(
         program
             .update_evidence
+            .publication
             .sources
             .iter()
             .all(|source| source.declaration != selected)
@@ -453,7 +506,9 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
         &[table_application]
     );
     let mut detached = program.clone();
-    detached.update_evidence.sources[0].bodies.clear();
+    detached.update_evidence.publication.sources[0]
+        .bodies
+        .clear();
     assert!(matches!(
         verify_program(detached, &Default::default())
             .unwrap_err()
@@ -461,7 +516,8 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
         ProgramErrorKind::Updates(UpdateError::InvalidEvidence)
     ));
     let mut closure = program.clone();
-    closure.update_evidence.bodies[0].classification = BodyClassification::Closure(instance);
+    closure.update_evidence.publication.bodies[0].classification =
+        BodyClassification::Closure(instance);
     assert_eq!(
         refresh(
             &closure.modules,
@@ -557,8 +613,8 @@ fn bridge_classification_requires_its_local_table_method_and_exact_body() {
         BodyClassification::IntrinsicAdapter(instance.clone()),
     )
     .unwrap();
-    assert!(evidence.sources.is_empty());
-    assert!(evidence.targets.is_empty());
+    assert!(evidence.publication.sources.is_empty());
+    assert!(evidence.publication.targets.is_empty());
     let mut forged_identity = instance.clone();
     forged_identity
         .arguments
@@ -773,17 +829,17 @@ fn selected_construction_checks_operands_dependencies_and_callback_target() {
     let context = Context::new(&modules, &cancel).unwrap();
     // Extraction retains the exact supplied selection and derives requirements
     // from operand types. Check the selected table and actual callback separately.
+    let mut rows = Vec::new();
     let body = canonical::extract(
         &context,
         module,
         &module.functions[0],
         BodyClassification::Named(module.functions[0].instance.declaration.clone()),
         None,
-        true,
+        Some(canonical::Rows::Capture(&mut rows)),
     )
     .unwrap();
-    let calls = body
-        .actual_instructions
+    let calls = rows
         .iter()
         .flat_map(|instruction| &instruction.operands)
         .filter_map(|operand| match operand {
@@ -825,7 +881,6 @@ fn selected_construction_checks_operands_dependencies_and_callback_target() {
             &admission::Inventory {
                 sources: &[],
                 bodies: &[],
-                targets: &[],
                 initializers: &[],
                 constructions: applications,
             },
@@ -936,7 +991,7 @@ fn selected_construction_checks_operands_dependencies_and_callback_target() {
             wrong,
             BodyClassification::Named(wrong.instance.declaration.clone()),
             None,
-            true,
+            None,
         )
         .unwrap();
         let CallRequirement::Construction(witness) = &body.requirement.calls[0] else {
@@ -959,14 +1014,14 @@ fn update_evidence_mir_rejects_duplicate_bodies_before_scoped_references() {
         .unwrap()
         .child(DefinitionKind::Function, "missing", 0)
         .unwrap();
-    program.update_evidence.bodies[0].actual_instructions[0]
+    program.update_evidence.listings[0][0]
         .operands
         .push(CanonicalOperand::Declaration(missing));
 
     // The malformed operand must not be visited before checking the inventory.
     let mut duplicate = program.clone();
-    let body = duplicate.update_evidence.bodies[0].clone();
-    duplicate.update_evidence.bodies.push(body);
+    let body = duplicate.update_evidence.publication.bodies[0].clone();
+    duplicate.update_evidence.publication.bodies.push(body);
     assert!(matches!(
         verify_program(duplicate, &cancel).unwrap_err().kind,
         ProgramErrorKind::Updates(UpdateError::InvalidEvidence)

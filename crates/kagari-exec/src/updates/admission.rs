@@ -3,8 +3,8 @@ use crate::{
     call_contracts::construction::evidence::ConstructionSelection,
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::{
-        BodyClassification, BodyRecord, CallRequirement, CanonicalOperand, CurrentTarget,
-        StaticInitializer, UpdateError, UpdateEvidence, shape::LeafShape,
+        BodyClassification, CallRequirement, CanonicalOperand, StaticInitializer, UpdateError,
+        UpdateEvidence, shape::LeafShape,
     },
 };
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
@@ -16,7 +16,6 @@ use std::collections::{HashMap, HashSet};
 pub struct Inventory<'a> {
     pub sources: &'a [DefinitionId],
     pub bodies: &'a [ConcreteFunctionIdentity],
-    pub targets: &'a [CurrentTarget],
     pub initializers: &'a [StaticInitializer],
     /// Concrete interface applications used by the MIR program.
     pub constructions: &'a [&'a InterfaceTableApplication],
@@ -65,7 +64,7 @@ pub fn validate_inventory<'a>(
         return Err(UpdateError::InvalidEvidence);
     }
     cancel.check()?;
-    if evidence.targets != inventory.targets || evidence.initializers != inventory.initializers {
+    if evidence.initializers != inventory.initializers {
         return Err(UpdateError::InvalidEvidence);
     }
     validate_selections(&evidence.selections, inventory, cancel)?;
@@ -114,49 +113,6 @@ fn validate_selections(
                 && !supplied.contains(implementation)
             {
                 return Err(UpdateError::InvalidEvidence);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Compare independently extracted emitted instructions with the declared actual
-/// executable, as well as signature/classification and surviving semantic edges.
-/// Extra preserved edges are permitted; edge equality alone never proves executable
-/// equality. The backend owns opcode/operand vocabulary and local numbering.
-pub fn validate_executable_edges(
-    declared: &BodyRecord,
-    actual: &BodyRecord,
-    cancel: &CancellationToken,
-) -> Result<(), UpdateError> {
-    if !declared.same_contract(actual)
-        || declared.actual_instructions.len() != actual.actual_instructions.len()
-    {
-        return Err(UpdateError::InvalidEvidence);
-    }
-    if declared.actual_format != actual.actual_format {
-        return Err(UpdateError::InvalidEvidence);
-    }
-    for (expected, extracted) in declared
-        .actual_instructions
-        .iter()
-        .zip(&actual.actual_instructions)
-    {
-        cancel.check()?;
-        if expected != extracted {
-            return Err(UpdateError::InvalidEvidence);
-        }
-        for operand in &extracted.operands {
-            if let CanonicalOperand::Call(index) = operand {
-                let index = *index as usize;
-                let expected = declared
-                    .requirement
-                    .calls
-                    .get(index)
-                    .ok_or(UpdateError::InvalidEvidence)?;
-                if actual.requirement.calls.get(index) != Some(expected) {
-                    return Err(UpdateError::InvalidEvidence);
-                }
             }
         }
     }
@@ -256,7 +212,11 @@ pub(super) fn validate_shape<'a>(
             None => {}
             _ => return Err(UpdateError::InvalidEvidence),
         }
-        for instruction in body.instruction_streams().flatten() {
+        for instruction in body
+            .initializer_code
+            .iter()
+            .flat_map(|code| &code.instructions)
+        {
             cancel.check()?;
             nested(instruction.operands.len())?;
             for operand in &instruction.operands {
@@ -370,7 +330,6 @@ fn operand_valid(
         CanonicalOperand::Type(ty) => ty.check_leaf(cancel),
         CanonicalOperand::Application(application) => application.check_leaf(cancel),
         CanonicalOperand::Table(application) => application.check_leaf(cancel),
-        CanonicalOperand::Bytes(bytes) => nested(bytes.len()),
         _ => Ok(()),
     }
 }

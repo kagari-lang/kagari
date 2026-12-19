@@ -371,14 +371,7 @@ impl SolverWork {
     pub(super) fn evaluated(&mut self, names: &NameTable, changed: bool) {
         self.module_visits = self.module_visits.saturating_add(1);
         self.changed_entries += usize::from(changed);
-        self.candidate_work = self.candidate_work.saturating_add(
-            names
-                .entries
-                .values()
-                .flat_map(|slots| slots.iter())
-                .map(|(_, entry)| entry.strong.len() + entry.globs.len() + entry.implicit.len())
-                .sum::<usize>(),
-        );
+        self.candidate_work = self.candidate_work.saturating_add(names.contributions);
     }
 }
 

@@ -168,7 +168,7 @@ impl Definitions {
         &mut self,
         block: &mut Vec<JitInstruction>,
         window: &WindowRange,
-        inputs: &[Slot],
+        inputs: impl ExactSizeIterator<Item = Slot>,
         cancel: &CancellationToken,
     ) -> Result<CallArgs, ProjectionError> {
         let first = self.operands.len() as u32;
@@ -180,7 +180,7 @@ impl Definitions {
         let mut root = scalar + usize::from(count);
         self.operands.resize(scalar + inputs.len(), 0);
         let deferred = defer_roots(block, ref_base, &mut self.operands[root..], cancel)?;
-        for &slot in inputs {
+        for slot in inputs {
             check(cancel)?;
             let next = match slot {
                 Slot::Scalar(_) => &mut scalar,

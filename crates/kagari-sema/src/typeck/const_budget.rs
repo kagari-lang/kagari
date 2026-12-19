@@ -9,8 +9,8 @@ use {
 /// Per-file budget shared by const capability validation and scalar evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ConstLimits {
-    /// Maximum shared validation/evaluation steps per file; defaults to 100,000.
-    pub max_steps: usize,
+    /// Maximum shared validation/evaluation steps per file; absent by default.
+    pub max_steps: Option<usize>,
     /// Maximum nested constant traversal depth; defaults to 64.
     pub max_depth: usize,
 }
@@ -18,7 +18,7 @@ pub struct ConstLimits {
 impl Default for ConstLimits {
     fn default() -> Self {
         Self {
-            max_steps: 100_000,
+            max_steps: None,
             max_depth: 64,
         }
     }
@@ -47,8 +47,10 @@ impl ConstBudget {
         if self.exhausted {
             return false;
         }
-        let exceeded = if self.steps >= self.limits.max_steps {
-            Some(("const steps", self.limits.max_steps))
+        let exceeded = if let Some(limit) = self.limits.max_steps
+            && self.steps >= limit
+        {
+            Some(("const steps", limit))
         } else if self.depth >= self.limits.max_depth {
             Some(("const depth", self.limits.max_depth))
         } else {
@@ -62,7 +64,9 @@ impl ConstBudget {
             self.exhausted = true;
             return false;
         }
-        self.steps += 1;
+        if self.limits.max_steps.is_some() {
+            self.steps += 1;
+        }
         self.depth += 1;
         true
     }

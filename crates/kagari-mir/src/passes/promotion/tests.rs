@@ -156,10 +156,10 @@ fn module(blocks: Vec<BasicBlock>, temps: usize, locals: usize) -> MirModule {
     }
 }
 
-fn run(module: MirModule, limit: usize, rotate: bool) -> VerifiedMirModule {
+fn run(module: MirModule, rotate: bool) -> VerifiedMirModule {
     let cancel = CancellationToken::default();
     let mut raw = verify_mir(module, &cancel).unwrap().into_unverified();
-    let mut work = Work::checked(&cancel, true, limit);
+    let mut work = Work::checked(&cancel, true);
     if rotate {
         rotation::apply(&mut raw.functions[0], &mut work).unwrap();
     }
@@ -221,7 +221,7 @@ fn live_join_extends_both_branch_arms_without_overwriting_existing_arguments() {
         parent: Some(0),
         local: Some(LocalId::new(0)),
     });
-    let result = run(raw, 10_000, false);
+    let result = run(raw, false);
     let blocks = &result.functions[0].blocks;
     let [original, merged] = blocks[3].parameters.as_slice() else {
         panic!("only x0 is live in")
@@ -282,7 +282,7 @@ fn loop_swap_keeps_parallel_inputs_after_trivial_self_parameter_folds() {
         7,
         3,
     );
-    let result = run(raw.clone(), 10_000, false);
+    let result = run(raw.clone(), false);
     let f = &result.functions[0];
     let [x, y] = f.blocks[1].parameters.as_slice() else {
         panic!("two live loop values")
@@ -298,11 +298,6 @@ fn loop_swap_keeps_parallel_inputs_after_trivial_self_parameter_folds() {
             .iter()
             .flat_map(|b| &b.instructions)
             .all(|i| !matches!(i, I::LoadLocal { .. } | I::StoreLocal { .. }))
-    );
-    let skipped = run(raw.clone(), 100, false);
-    assert_eq!(
-        skipped.functions[0].to_string(),
-        raw.functions[0].to_string()
     );
 }
 
@@ -385,7 +380,7 @@ fn early_exit_and_backedge_feed_distinct_joins_without_promoting_a_cell() {
         f.carriers.registers.insert(index, MirCarrier::Cell);
     }
     let original_temps = f.temps.len();
-    let result = run(raw, 10_000, false);
+    let result = run(raw, false);
     assert_eq!(result.functions[0].temps.len(), original_temps);
     let blocks = &result.functions[0].blocks;
     let [header] = blocks[1].parameters.as_slice() else {
@@ -458,7 +453,7 @@ fn rotated_latch_passes_the_updated_counter_and_other_live_values_in_parallel() 
         4,
     );
     add_parameter(&mut raw.functions[0]);
-    let result = run(raw, 10_000, true);
+    let result = run(raw, true);
     let blocks = &result.functions[0].blocks;
     assert!(
         matches!(blocks[2].terminator, Some(T::Branch { then_block, .. }) if then_block == BlockId::new(3))
@@ -509,7 +504,10 @@ fn add_parameter(f: &mut MirFunction) {
 // Give the named fixture a generated child whose capture is the join's old
 // snapshot. Neither the child nor the creation is needed for the return value.
 fn capture_snapshot(mut raw: MirModule, snapshot: MirValue) -> MirProgram {
-    let mut sources = evidence(slice::from_mut(&mut raw)).unwrap().sources;
+    let mut sources = evidence(slice::from_mut(&mut raw))
+        .unwrap()
+        .publication
+        .sources;
     let owner = &mut raw.functions[0];
     let mut body = module(
         vec![block(
@@ -636,7 +634,6 @@ fn release_reseals_the_promoted_join_and_folds_an_existing_snapshot_parameter() 
         input.clone(),
         &PassOptions {
             level: OptLevel::Debug,
-            ..Default::default()
         },
         &cancel,
     )
@@ -651,10 +648,10 @@ fn release_reseals_the_promoted_join_and_folds_an_existing_snapshot_parameter() 
         3
     );
     let result = optimize_program(input.clone(), &PassOptions::default(), &cancel).unwrap();
-    let original = &input.update_evidence.bodies[0];
+    let original = &input.update_evidence.publication.bodies[0];
     let refreshed = &result.update_evidence().bodies[0];
     assert_eq!(original.requirement, refreshed.requirement);
-    assert_ne!(original.actual_instructions, refreshed.actual_instructions);
+
     let f = &result.modules()[0].functions[0];
     let exit = f
         .blocks
@@ -685,11 +682,11 @@ fn release_reseals_the_promoted_join_and_folds_an_existing_snapshot_parameter() 
             .flat_map(|b| &b.instructions)
             .all(|op| !matches!(op, I::StoreLocal { .. }))
     );
-    verify_program(result.into_unverified(), &cancel).unwrap();
+    verify_program(result.into_unverified(&cancel).unwrap(), &cancel).unwrap();
 }
 
 #[test]
-fn optional_planning_leaves_headroom_across_the_whole_module() {
+fn promotion_only_edits_the_selected_function() {
     let mut raw = module(
         vec![block(
             vec![literal(1), store(0, 1), load(2, 0)],
@@ -709,9 +706,8 @@ fn optional_planning_leaves_headroom_across_the_whole_module() {
     }
     let cancel = CancellationToken::default();
     let mut raw = verify_mir(raw, &cancel).unwrap().into_unverified();
-    let mut work = Work::checked(&cancel, true, 400);
+    let mut work = Work::checked(&cancel, true);
     apply(&mut raw.functions[0], &mut work).unwrap();
-    assert!(work.used <= work.limit / 2, "{} visits", work.used);
     let result = verify_mir(raw, &cancel).unwrap();
     assert!(
         matches!(result.functions[0].blocks[0].terminator, Some(T::Return(Some(v))) if v == value(1))

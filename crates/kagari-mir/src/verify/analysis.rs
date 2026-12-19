@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, mem};
+use std::{collections::VecDeque, mem, sync::Arc};
 
 use kagari_exec::abi::representation::ValueType;
 
@@ -96,6 +96,7 @@ fn build_points(
         flow::insert(&mut params, function.temps.len() + param.local.index());
     }
     let mut visible = vec![0; debug_words];
+    let unavailable = Arc::new(empty.clone());
     let mut blocks = try_capacity(function.blocks.len(), context)?;
     let entry = function.entry.index();
     let mut logical_offset = function.blocks[entry].instructions.len() + 1;
@@ -106,7 +107,6 @@ fn build_points(
         };
         let reachable = initialized.control.reachable[index];
         if reachable {
-            budget.work(initialized.entry_work(function, index), context)?;
             initialized.entry(function, index, &mut state);
         }
         let start = if index == entry {
@@ -117,6 +117,8 @@ fn build_points(
             start
         };
         let mut points = try_capacity(block.instructions.len() + 1, context)?;
+        let mut cached_scope = None;
+        let mut debug_available = unavailable.clone();
         for (offset, &scope) in block
             .instruction_scopes
             .iter()
@@ -125,8 +127,7 @@ fn build_points(
         {
             context.check_cancel()?;
             let instruction = block.instructions.get(offset);
-            let mut debug_available = empty.clone();
-            if reachable && has_debug_locals {
+            if reachable && has_debug_locals && cached_scope != Some(scope) {
                 budget.work(words + 1, context)?;
                 visible.copy_from_slice(&params);
                 let mut cursor = Some(scope);
@@ -141,7 +142,10 @@ fn build_points(
                     }
                     cursor = scope.parent;
                 }
-                debug_available.save(&visible, |words| budget.retain(words, context))?;
+                let mut available = empty.clone();
+                available.save(&visible, |words| budget.retain(words, context))?;
+                debug_available = Arc::new(available);
+                cached_scope = Some(scope);
             }
             if reachable {
                 if let Some(instruction) = instruction {
@@ -150,6 +154,11 @@ fn build_points(
                         span: Some(block.instruction_spans[offset]),
                         ..context
                     };
+                    if let Instruction::StoreLocal { local, .. } = instruction
+                        && !flow::contains(&state, function.temps.len() + local.index())
+                    {
+                        cached_scope = None;
+                    }
                     flow::verify_instruction(function, instruction, &mut state, context)?;
                 } else {
                     flow::verify_terminator(block, &state, context)?;
@@ -167,7 +176,7 @@ fn build_points(
                 logical_offset: start + offset,
                 live: empty.clone(),
                 roots: empty.clone(),
-                debug_available,
+                debug_available: debug_available.clone(),
                 safepoint,
                 tuple_field: None,
             });
@@ -193,22 +202,35 @@ fn live_entries(
         .map(|id| id.index())
         .collect();
     let mut queued = control.reachable;
+    let mut visited = vec![false; queued.len()];
     while let Some(index) = queue.pop_front() {
         queued[index] = false;
-        live_at_terminator(function, index, entries, &mut state, context, budget)?;
+        let repeat = mem::replace(&mut visited[index], true);
+        live_at_terminator(
+            function, index, entries, &mut state, context, budget, repeat,
+        )?;
         for instruction in function.blocks[index].instructions.iter().rev() {
-            transfer(function, instruction, &mut state, context, budget)?;
+            transfer(
+                function,
+                instruction,
+                &mut state,
+                context,
+                repeat.then_some(&mut *budget),
+            )?;
         }
         // Parameters are defined before the first point, not live into the predecessor.
         let parameters = &function.blocks[index].parameters;
-        budget.work(parameters.len(), context)?;
+        if repeat {
+            budget.work(parameters.len() + words, context)?;
+        }
         for parameter in parameters {
             remove(&mut state, parameter.temp.index());
         }
-        budget.work(words, context)?;
         if entries.update(index, &state) {
             for &predecessor in &control.predecessors[index] {
-                budget.work(1, context)?;
+                if repeat {
+                    budget.work(1, context)?;
+                }
                 if !mem::replace(&mut queued[predecessor], true) {
                     queue.push_back(predecessor);
                 }
@@ -244,7 +266,9 @@ fn record_liveness(
         if !block.reachable {
             continue;
         }
-        live_at_terminator(function, index, &entries, &mut state, context, budget)?;
+        live_at_terminator(
+            function, index, &entries, &mut state, context, budget, false,
+        )?;
         save(
             block.points.last_mut().expect("terminator"),
             &state,
@@ -259,7 +283,7 @@ fn record_liveness(
             .zip(&mut block.points)
             .rev()
         {
-            transfer(function, instruction, &mut state, context, budget)?;
+            transfer(function, instruction, &mut state, context, None)?;
             save(point, &state, heap, &mut roots, context, budget)?;
         }
     }
@@ -273,10 +297,14 @@ fn live_at_terminator(
     state: &mut [u64],
     context: Context<'_>,
     budget: &mut Budget,
+    repeat: bool,
 ) -> Result<(), MirVerificationError> {
     // Only executable uses propagate backwards. Compact derives any additional
     // watch retention independently from the ranges it actually emits.
-    budget.work(state.len() + 1, context)?;
+    context.check_cancel()?;
+    if repeat {
+        budget.work(state.len() + 1, context)?;
+    }
     state.fill(0);
     let source = &function.blocks[index];
     let terminator = source.terminator.as_ref().expect("verified terminator");
@@ -285,7 +313,13 @@ fn live_at_terminator(
         .into_iter()
         .zip(&source.edge_arguments)
     {
-        budget.work(state.len() + arguments.len(), context)?;
+        // A wide fan-out can multiply dense row merges even on the first visit.
+        if repeat || source.edge_arguments.len() > 2 {
+            budget.work(
+                state.len() + if repeat { arguments.len() } else { 0 },
+                context,
+            )?;
+        }
         for (word, &incoming) in state.iter_mut().zip(entries.row(successor.index())) {
             *word |= incoming;
         }
@@ -306,10 +340,14 @@ fn transfer(
     instruction: &Instruction,
     state: &mut [u64],
     context: Context<'_>,
-    budget: &mut Budget,
+    revisit: Option<&mut Budget>,
 ) -> Result<(), MirVerificationError> {
     let inputs = instruction.inputs();
-    budget.work(inputs.len() + 1, context)?;
+    if let Some(budget) = revisit {
+        budget.work(inputs.len() + 1, context)?;
+    } else {
+        context.check_cancel()?;
+    }
     if let Some(output) = instruction.output() {
         remove(state, output.temp.index());
     }

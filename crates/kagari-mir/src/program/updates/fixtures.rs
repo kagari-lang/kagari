@@ -7,10 +7,7 @@ use kagari_exec::{
     abi::representation::ValueType,
     declarations::{FnDecl, callable::CallableImplementation},
     exec_types::named::{NamedContract, NamedDeclaration},
-    updates::{
-        BodyClassification, SourceRecord, SourceToken, StaticInitializer, UpdateError,
-        UpdateEvidence,
-    },
+    updates::{BodyClassification, SourceRecord, SourceToken, StaticInitializer, UpdateError},
 };
 use kagari_types::{
     declaration::{FnSignatureCore, Param},
@@ -21,7 +18,9 @@ use kagari_types::{
 
 use std::collections::{HashMap, btree_map::Entry};
 
-pub(crate) fn evidence(modules: &mut [MirModule]) -> Result<UpdateEvidence, UpdateError> {
+pub(crate) fn evidence(
+    modules: &mut [MirModule],
+) -> Result<updates::EditableEvidence, UpdateError> {
     let mut classifications = HashMap::new();
     let mut sources = Vec::new();
     let mut initializers = Vec::new();

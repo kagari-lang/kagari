@@ -10,12 +10,16 @@ use crate::source::{
         statics,
     },
 };
+use kagari_base::cancellation::CancellationToken;
 use kagari_base::identity::{
     ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError,
 };
-use kagari_exec::{exec_types::named::FunctionOrigin, updates::BodyClassification};
+use kagari_exec::{
+    exec_types::named::FunctionOrigin,
+    updates::{BodyClassification, UpdateError},
+};
 use kagari_hir::hir::item::{Item, function::FunctionKind};
-use kagari_mir::function::MirFunction;
+use kagari_mir::{function::MirFunction, program::updates::planning::PlannedFunctions};
 use kagari_sema::{resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation};
 use std::{
     collections::{HashMap, HashSet},
@@ -55,7 +59,7 @@ impl<'a> ModuleLowering<'a> {
         Ok(Self {
             owner: module,
             instances: Default::default(),
-            functions: Vec::new(),
+            functions: PlannedFunctions::new(module.source().module_identity().clone()),
             layouts: Default::default(),
             bridges: Default::default(),
             abi: abi::collect_module_abi(module, catalog)?,
@@ -148,7 +152,7 @@ impl<'a> ModuleLowering<'a> {
         loop {
             self.drain_bodies(planner)?;
             self.layouts
-                .collect(module, planner, &self.functions, &self.bridges)?;
+                .collect(module, planner, self.functions.as_slice(), &self.bridges)?;
             let Some(bridge) = self.bridges.prepare(planner)? else {
                 break;
             };
@@ -158,7 +162,7 @@ impl<'a> ModuleLowering<'a> {
             self.bridges.emit(
                 planner,
                 &mut self.abi,
-                &self.functions,
+                self.functions.as_slice(),
                 &mut self.classifications,
                 bridge,
             )?;
@@ -168,7 +172,7 @@ impl<'a> ModuleLowering<'a> {
     }
 
     fn drain_bodies(&mut self, planner: &mut InstancePlanner<'_>) -> Result<(), MirLoweringError> {
-        let start = self.functions.len();
+        let start = self.functions.as_slice().len();
         let end = planner.instances.len();
         if start == end {
             return Ok(());
@@ -204,9 +208,9 @@ impl<'a> ModuleLowering<'a> {
                 self.foreign_calls.insert(index, foreign_calls);
             }
 
-            if index == self.functions.len() {
+            if index == self.functions.as_slice().len() {
                 self.append_body(body);
-                while let Some(body) = completed.remove(&self.functions.len()) {
+                while let Some(body) = completed.remove(&self.functions.as_slice().len()) {
                     self.append_body(body);
                 }
             } else {
@@ -233,10 +237,10 @@ impl<'a> ModuleLowering<'a> {
             classification,
             source,
         } = body;
-        debug_assert_eq!(function.id.index(), self.functions.len());
+        debug_assert_eq!(function.id.index(), self.functions.as_slice().len());
         let identity = &function.instance;
         self.classifications
-            .push((identity.clone(), classification));
+            .push((identity.clone(), classification.clone()));
         if let Some(source) = source {
             if identity.relocated_local().is_some() {
                 self.abi.function_origins.push(FunctionOrigin {
@@ -246,16 +250,21 @@ impl<'a> ModuleLowering<'a> {
             }
             self.source_bodies.push((source, identity.clone()));
         }
-        self.functions.push(function);
+        self.functions.push(function, classification);
     }
 
     pub fn is_ready(&self) -> bool {
         self.ready
     }
 
+    pub fn summarize(&mut self, cancel: &CancellationToken) -> Result<(), UpdateError> {
+        self.functions.summarize(cancel)
+    }
+
     pub fn products(&self) -> ModuleLoweringProducts<'_> {
         ModuleLoweringProducts {
-            functions: &self.functions,
+            functions: self.functions.as_slice(),
+            summaries: self.functions.summaries(),
             bridge_functions: &self.bridges.functions,
             native_targets: &self.instances.native_targets,
             interface_instances: &self.instances.interface_instances,

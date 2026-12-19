@@ -611,7 +611,12 @@ impl StagedProgram {
             demand::capture(&product, previous.map(|base| &base.reload.demands), cancel)?;
         if let Some(base) = previous {
             static_evidence.check_reload(&base.reload.static_evidence, cancel)?;
-            facts.check(&base.reload.facts, cancel)?;
+            facts.check(
+                &base.reload.facts,
+                &base.image.code.aggregates,
+                &product,
+                cancel,
+            )?;
         }
         let fixed = FixedSelection::admit(
             native_bindings.as_deref(),

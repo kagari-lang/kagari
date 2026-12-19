@@ -19,15 +19,14 @@ pub(crate) struct BlockDominance {
 impl BlockDominance {
     /// Compute dominance for a structurally valid CFG (valid entry, terminators
     /// and targets). SSA definitions and edge argument types need not be verified.
-    /// `charge` accounts for scratch initialization, CFG visits and the fixed
-    /// point, and can abort with the caller's budget or cancellation error.
+    /// Poll cancellation during traversal and fixed-point iteration.
     pub(crate) fn compute<E>(
         entry: BlockId,
         blocks: &[BasicBlock],
-        mut charge: impl FnMut(usize) -> Result<(), E>,
+        mut check: impl FnMut() -> Result<(), E>,
     ) -> Result<Self, E> {
-        let rpo = reverse_postorder(entry, blocks, &mut charge)?;
-        charge(blocks.len().saturating_mul(3))?;
+        let rpo = reverse_postorder(entry, blocks, &mut check)?;
+        check()?;
         let mut tree = Self {
             rpo,
             predecessors: vec![Vec::new(); blocks.len()],
@@ -35,15 +34,15 @@ impl BlockDominance {
             children: vec![Vec::new(); blocks.len()],
         };
         for (index, block) in blocks.iter().enumerate() {
-            charge(1)?;
+            check()?;
             for (ordinal, target) in successors(block).into_iter().enumerate() {
-                charge(1)?;
+                check()?;
                 tree.predecessors[target.index()].push((BlockId::new(index), ordinal));
             }
         }
-        tree.solve(entry, &mut charge)?;
+        tree.solve(entry, &mut check)?;
         for index in 1..tree.rpo().len() {
-            charge(1)?;
+            check()?;
             let block = tree.rpo()[index];
             let parent = tree.idom(block).expect("reachable non-entry block");
             tree.children[parent.index()].push(block);
@@ -79,31 +78,31 @@ impl BlockDominance {
     fn solve<E>(
         &mut self,
         entry: BlockId,
-        charge: &mut impl FnMut(usize) -> Result<(), E>,
+        check: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<(), E> {
-        charge(self.idoms.len())?;
+        check()?;
         let mut rank = vec![0; self.idoms.len()];
         for (index, &block) in self.rpo().iter().enumerate() {
-            charge(1)?;
+            check()?;
             rank[block.index()] = index;
         }
         // Cooper–Harvey–Kennedy's iterative RPO algorithm (also Cranelift
         // 0.137.1's SimpleDominatorTree). Initialized chains intersect at their
         // nearest common ancestor. Revisit backedges, including irreducible ones,
-        // until the immediate dominators stop changing; charge every chain step.
+        // until the immediate dominators stop changing; check every chain step.
         self.idoms[entry.index()] = Some(entry);
         loop {
-            charge(1)?;
+            check()?;
             let mut changed = false;
             for index in 1..self.rpo().len() {
-                charge(1)?;
+                check()?;
                 let block = self.rpo()[index];
                 let mut parent = None;
                 for &(source, _) in self.predecessors(block) {
-                    charge(1)?;
+                    check()?;
                     if self.idoms[source.index()].is_some() {
                         parent = Some(if let Some(other) = parent {
-                            intersect(&rank, &self.idoms, source, other, charge)?
+                            intersect(&rank, &self.idoms, source, other, check)?
                         } else {
                             source
                         });
@@ -127,10 +126,10 @@ fn intersect<E>(
     idoms: &[Option<BlockId>],
     mut a: BlockId,
     mut b: BlockId,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    check: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<BlockId, E> {
     while a != b {
-        charge(1)?;
+        check()?;
         let later = if rank[a.index()] > rank[b.index()] {
             &mut a
         } else {
@@ -150,14 +149,14 @@ enum Visit {
 pub(crate) fn reverse_postorder<E>(
     entry: BlockId,
     blocks: &[BasicBlock],
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    check: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Vec<BlockId>, E> {
-    charge(blocks.len())?;
+    check()?;
     let mut visited = vec![false; blocks.len()];
     let mut order = Vec::new();
     let mut pending = vec![Visit::Enter(entry)];
     while let Some(visit) = pending.pop() {
-        charge(1)?;
+        check()?;
         match visit {
             Visit::Enter(block) if !visited[block.index()] => {
                 visited[block.index()] = true;
@@ -170,7 +169,7 @@ pub(crate) fn reverse_postorder<E>(
             Visit::Enter(_) => {}
         }
     }
-    charge(order.len())?;
+    check()?;
     order.reverse();
     Ok(order)
 }
