@@ -1,10 +1,13 @@
-# Kagari Full LSP Implementation Plan (`LSP01`–`LSP05`)
+# Kagari Full LSP Implementation Plan (`LSP01`–`LSP08`)
 
-**Status:** `LSP01`–`LSP05` passed local acceptance. Retain this plan until the
-required CI and editor/platform checks pass.
-See the [phase ledger](#6-progress--carried-errors-ledger) for local evidence and
-limits and the [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
-for editor/CI scope.
+**Status:** `LSP01`–`LSP05` passed local acceptance; **`LSP06`–`LSP08` queued**
+for interactive reactivity, full-context completion, and completion UX/snippets.
+Retain this plan until all phases and required CI/editor/platform checks pass.
+See the [phase ledger](#9-progress--carried-errors-ledger) for local evidence and
+limits, [formatter-architecture-design.md](formatter-architecture-design.md) for
+the companion `FMT01`–`FMT04` lossless-CST formatter redesign, and the
+[roadmap](implementation-roadmap.md#toolchain-distribution-and-modes) for
+editor/CI scope.
 **Design authority:** [lsp-architecture-design.md](lsp-architecture-design.md).
 **Current baseline:** [architecture.md](architecture.md#language-server-foundation).
 **Testing rules:** [testing.md](testing.md) and [AGENTS.md](../AGENTS.md).
@@ -872,15 +875,244 @@ notification ingestion, LSP progress or versioned publication.
 
 ---
 
-## 6. Progress & Carried Errors Ledger
+## 6. Phase `LSP06` — Interactive Reactivity & Incremental `didChange` Fast Path
+
+### Objective & Exit Condition
+Eliminate the measured per-keystroke latency cliff that causes interactive
+`completion`, `hover`, and `definition` requests to stall behind full-root disk
+discovery or recompute whole-module analysis while typing.
+
+*Exit condition:* Body-only `didChange` skips full disk discovery when external
+`mod` edges and manifests are unchanged; single-cursor queries inside function
+bodies check only the enclosing body via `ModuleView::body()` and reuse cached
+`SourceSites`; Lane 1 and Lane 2 no longer race on `signature_facts()`;
+`CancellationToken` propagates end-to-end; `completionItem/resolve` performs
+O(1) targeted lookup without re-running full completion.
+
+### Owned Files & Concrete Changes
+- `crates/kagari-analyzer/src/main_loop/{sync.rs,discovery.rs,contexts.rs}` &
+  `crates/kagari-analyzer/src/workspace/discovery.rs`:
+  1. Record each file's external `mod child;` declaration edges on
+     `CommittedProjectGraph`.
+  2. On `DidChangeTextDocument`, parse only the edited overlay's module-tree
+     header edges; if the file is already owned by a committed root, its
+     external `mod` edges are unchanged, and no manifest/lock/declaration file
+     changed, **skip `begin_discovery`** and update `SemanticCoordinator`
+     directly while keeping `RootDiscoveryState::Committed`.
+  3. Trigger `begin_discovery` when `mod` edges change, an untracked file opens,
+     `didChangeWatchedFiles` fires, or `kagari/refreshDeclarations` runs.
+- `crates/kagari-sema/src/db/views.rs`:
+  4. Replace the racing `OnceLock` initialization in
+     `ProjectData::signature_facts()` with single-flight synchronization so
+     concurrent Lane 1 and Lane 2 workers never duplicate `prepare_signatures()`.
+- `crates/kagari-analyzer/src/{file.rs,methods.rs,sites.rs,snapshot.rs}`:
+  5. Route body-contained `completion`, `hover`, `definition`, and
+     `signatureHelp` queries to `ModuleView::body()` instead of forcing
+     whole-module `module.analyze()`.
+  6. Lazily cache `SourceSites` per analyzed body/module instead of rebuilding
+     up to 3× per request.
+  7. Thread the active `CancellationToken` through `FileQueries`,
+     `method_completions`, and `SourceSites::build` (removing every internal
+     `CancellationToken::default()`).
+- `crates/kagari-analyzer/src/handlers/completion.rs`:
+  8. Retire the 16-byte `RESOLVE_STAMPS` hash and `agreed_completion`
+     multi-context intersection for completion: run completion on the primary
+     active owning context (`O(1)`), and store `{ uri, file, revision, target }`
+     (`DeclarationId` or `import_path`) directly in `CompletionResolveData` so
+     `completionItem/resolve` validates `(file, revision)` and performs a direct
+     O(1) documentation lookup or `use`-edit generation (~150 LOC deleted).
+- `crates/kagari-analyzer/src/{workspace/{disk_project.rs,local.rs,discovery.rs},calls.rs,ide/signature/semantic.rs,staged.rs,handlers/*}`:
+  9. **Internal structural consolidation (retire ~2–3k LOC duplication):**
+     - Unify duplicated workspace discovery/loading logic between
+       `workspace/disk_project.rs` / `workspace/local.rs` and
+       `workspace/discovery.rs` behind one authoritative graph/projection path.
+     - Merge duplicated call-signature projection in `calls.rs` and
+       `ide/signature/semantic.rs` into a single owner.
+     - Extract one shared multi-context agreement helper used by handlers that
+       genuinely require strict cross-context consensus (`definition`, `hover`,
+       `typeDefinition`, `highlight`, `rename`), removing repeated boilerplate.
+     - Retire or confine `staged.rs` to `#[cfg(test)]` if no production
+       consumer remains.
+
+### Local Acceptance (`LSP06`)
+- **L2 deterministic tests:**
+  1. Body edit (`items.` inside a function) does **not** trigger
+     `workspaceDiscovery` (asserted via `Hooks::discover` / trace counter) and
+     preserves committed root state across rapid keystrokes.
+  2. Adding or removing `mod child;` **does** trigger discovery and updates
+     module ownership identically to before.
+  3. `completionItem/resolve` returns identical Markdown documentation and
+     `additionalTextEdits`, rejects stale document revisions cleanly, and runs
+     in O(1) without re-running full completion enumeration.
+  4. `$/cancelRequest` cancels in-flight `method_completions` promptly.
+- **Measured before/after control:** Re-run the 200-file (and 500-file) stdio
+  `didChange → definition/completion` probe and confirm `workspaceDiscovery`
+  drops to 0 on body edits with measurable end-to-end p95 reduction.
+- Required local quality gates.
+
+---
+
+## 7. Phase `LSP07` — Full-Context Completion Engine (`ide/completion/*`)
+
+### Objective & Exit Condition
+Replace the minimal `visible_bindings` + `member_candidates` + `KEYWORDS`
+skeleton with a complete, context-aware completion engine covering every
+ordinary Kagari coding position (aligned with
+[lsp-architecture-design.md §5.7](lsp-architecture-design.md#57-full-context-completion-engine--interactive-reactivity-lsp06lsp08)).
+
+*Exit condition:* Typing in expressions, statements, `::` paths, `.` member
+accesses, type annotations, `where`/`impl` bounds, struct literals/patterns,
+`use` statements, `#[...]` attributes, and `impl Trait` blocks returns accurate,
+visibility-checked candidates—including same-file items, `use` imports,
+prelude/Core/Std symbols, primitive types, generic parameters, and recovery
+fallback candidates when syntax is incomplete.
+
+### Owned Files & Concrete Changes
+Split `crates/kagari-analyzer/src/ide/completion/` cleanly by responsibility
+(each file < 1,200 effective LOC):
+- `ide/completion.rs`: public types (`CompletionCandidate`, `CompletionKind`
+  expanded to `Binding`, `Field`, `Function`, `Method`, `Struct`, `Enum`,
+  `Variant`, `Trait`, `TypeAlias`, `Const`, `Static`, `Module`, `TypeParam`,
+  `Primitive`, `Keyword`, `Attribute`, `Snippet`), orchestration, and
+  deduplication.
+- `ide/completion/context.rs` (replaces `cursor.rs`): classify cursor into a
+  compact 6-variant `CompletionContextKind::{Dot, Path, StructField, Type, ExprOrStmt, Attribute}` (using enclosing-node inspection for module top-level
+  and `impl Trait` bodies), capturing replacement span, typed prefix, lookahead
+  (`has_following_paren`), enclosing item/body, and `expected_type: Option<Ty>`.
+- `ide/completion/scope.rs`: full lexical & module-scope provider:
+  - Local bindings (via `ScopeIndex`, preserving shadowing);
+  - Current-module top-level declarations (`fn`, `const`, `static`, `struct`,
+    `enum`, `trait`, `type`, `mod`);
+  - Active `use` imports (including aliases and globs);
+  - Prelude symbols (`Option`, `Some`, `None`, `Result`, `Ok`, `Err`, etc.);
+  - In-scope generic type parameters (`T`) and `Self`;
+  - Builtin primitive types (`i8`..`i64`, `u8`..`u64`, `f32`, `f64`, `bool`,
+    `char`, `str`) in type contexts;
+  - Context-filtered keywords (never dumping all 34 keywords into type/field
+    positions).
+- `ide/completion/path.rs`: full `::` qualified path completion:
+  - Module navigation (`crate::`, `super::`, `self::`, `core::`, `std::`,
+    dependency aliases, nested submodules) with visibility filtering;
+  - Enum variants (`Option::`, `MyEnum::`);
+  - Struct/enum/primitive associated functions (`new`, `with_capacity`),
+    associated constants, and associated types;
+  - `use` tree path & group completion (`use core::ops::{|}`).
+- `ide/completion/dot.rs`: member completion after `.`:
+  - Accessible struct/Host/Native fields, inherent `self` methods, and
+    in-scope/prelude trait methods (global unimported-trait flyimport solving is
+    intentionally deferred to keep `.` completion < 10 ms).
+- `ide/completion/struct_fields.rs`: struct literal (`Point { | }`) and struct
+  pattern (`Point { | }`) remaining accessible fields (omitting already-written
+  fields).
+- `ide/completion/impl_members.rs` & `ide/completion/attributes.rs`:
+  - Unimplemented trait method/associated-type stubs inside `impl Trait for T`;
+  - Builtin & `tool::allow/warn/deny` attribute completion inside `#[...]`.
+- `ide/imports.rs`:
+  - Remove the blanket exclusion of `kagari-core:` and `kagari-std:` so
+    unimported Core/Std types, traits, and functions participate in bounded
+    auto-import suggestions while respecting dual-namespace conflict rules.
+- `ide/completion/fallback.rs`:
+  - Recovery-grade syntactic fallback when semantic views hit
+    `RecoveryDiagnostics` or unresolvable partial syntax: emit syntax-scanned
+    same-file declarations, enclosing local names, and context-valid keywords
+    so the completion popup never collapses to empty mid-edit.
+
+### Local Acceptance (`LSP07`)
+- **L1 unit matrix (`ide/completion/tests.rs` + `.kgr` fixtures):**
+  1. Same-file top-level `fn`/`const`/`static`/`struct`/`enum`/`trait`/`mod`
+     visible inside function bodies.
+  2. `use`-imported symbols and prelude symbols (`Option`, `Some`, `None`,
+     `Result`, `Ok`, `Err`) returned without duplication.
+  3. `::` completion across `crate::`, `super::`, `core::`, `std::`, enum
+     variants (`MyEnum::`), associated functions (`SomVector::new`), and `use`
+     groups.
+  4. Type-position completion (`val x: |`, `fn f() -> |`, `where T: |`) offers
+     visible types, generics, `Self`, and primitives—and excludes value locals
+     and statement keywords.
+  5. Struct literal & pattern field completion excludes already-present fields
+     and private foreign fields.
+  6. `impl Trait` stub completion and `#[tool::|]` attribute completion.
+  7. Auto-import suggests unimported `core`/`std` and workspace items with
+     verified dual-namespace conflict handling.
+  8. Malformed/incomplete recovery edit (`val x = ` / unclosed `{`) still
+     returns fallback lexical + keyword candidates instead of empty.
+- Required local quality gates.
+
+---
+
+## 8. Phase `LSP08` — Completion UX, Ranking, Snippets & Editor Ergonomics
+
+### Objective & Exit Condition
+Polish completion filtering, ranking, signatures, callable snippets, and editor
+integration so completion feels fast, accurate, and idiomatic in VS Code and
+Zed.
+
+*Exit condition:* Fuzzy/case-insensitive matching works without stale empty
+caches; expected-type relevance surfaces the best candidate first; `detail`
+shows types/signatures on initial popup; `snippetSupport` inserts smart call
+parentheses with `(` lookahead and user config; VS Code/Zed settings and smoke
+tests pass.
+
+### Owned Files & Concrete Changes
+- `crates/kagari-analyzer/src/ide/completion.rs`:
+  1. Assign 5 fixed relevance buckets (`sort_text` prefixes `0_`–`4_`:
+     `0_` exact `expected_type` / struct-field shorthand match → `1_` local
+     bindings/fields/inherent methods → `2_` current-module items/imports/in-scope
+     trait methods → `3_` prelude/primitives/keywords → `4_` auto-imports)
+     without a multi-dimensional scoring engine.
+  2. Remove case-sensitive `starts_with` filtering on bounded local/member/path
+     scopes (delegating fuzzy + MRU ranking to VS Code / Zed); apply simple
+     case-insensitive substring filtering capped at 64 items for `auto_imports`,
+     returning `CompletionList { is_incomplete: true, .. }` whenever truncated
+     or when auto-imports were deferred on an empty prefix.
+- `crates/kagari-analyzer/src/handlers/{lifecycle.rs,completion.rs}` &
+  `crates/kagari-analyzer/src/state.rs`:
+  3. Capture `ClientFeatures.completion_snippet_support` from client
+     capabilities (`textDocument.completion.completionItem.snippetSupport`).
+  4. Populate `CompletionItem.detail` eagerly (binding/field `Ty`, compact
+     `fn(...) -> Ret` signature, or import path) while keeping Markdown
+     `documentation` lazy in `completionItem/resolve`.
+  5. Add `kagari.completion.callableSnippets` (`"addParentheses"` default |
+     `"none"`). When enabled and supported by the client, render callable
+     candidates with `InsertTextFormat::SNIPPET` (`name()$0` when zero
+     non-`self` args, `name($1)$0` when args are required), suppressing
+     parentheses when `has_following_paren` is true or inside `use` paths.
+- `editors/vscode/package.json` & `editors/vscode/extension.cjs`:
+  6. Expose `kagari.completion.callableSnippets` and `kagari.format.maxWidth`
+     settings and forward them in `workspace/didChangeConfiguration`.
+
+### Local Acceptance (`LSP08`)
+- **L1 & L2 protocol tests:**
+  1. Lowercase prefix `vec` matches `Vec`; empty prefix returns
+     `is_incomplete: true` when auto-imports are deferred so typing `v` triggers
+     fresh server results.
+  2. Expected-type ranking: `val c: Color = |` ranks `Color` locals/variants
+     above unrelated bindings and keywords.
+  3. Eager `detail` carries field types and function signatures; `resolve`
+     hydrates Markdown docs without losing `detail`.
+  4. Snippet behavior verified across: client with `snippetSupport: true` (emits
+     `foo($1)$0` / `bar()$0`), client with `snippetSupport: false` (plain text),
+     config `"none"` (plain text), existing `(` after cursor (no duplicate
+     parens), and `use` path (no parens).
+- **Editor tests:** VS Code config schema / Node tests and Zed extension checks
+  pass.
+- Required local quality gates (`check_structure.py`, `cargo fmt --check`,
+  workspace Clippy `-D warnings`, `git diff --check`).
+
+---
+
+## 9. Progress & Carried Errors Ledger
 
 | Phase | Status | Summary / Validation | Carried Errors / Follow-Ups |
 | :--- | :--- | :--- | :--- |
 | `LSP01` | Implemented; local gates passed | Transport, versioned multi-root analysis and diagnostics, `TestLspClient`, core semantic and syntax handlers | Full-text sync, root rediscovery and projected-input cost carry to `LSP02`; broader editor/platform CI and `LSP05` editor launch remain pending. |
-| `LSP02` | Implemented; local gates passed | Incremental UTF-16 sync, exact source reuse with both workspace adapters, cold-equivalent signature replay, selected-file lint and range formatting | Disk discovery and lazy type-surface construction still dominate parts of the edit path. Carry the measured latency gap into `LSP05`. Full workspace and editor/platform matrices remain pending CI. |
+| `LSP02` | Implemented; local gates passed | Incremental UTF-16 sync, exact source reuse with both workspace adapters, cold-equivalent signature replay, selected-file lint and range formatting | Disk discovery and lazy type-surface construction still dominate parts of the edit path. Carry the measured latency gap into `LSP05`/`LSP06`. Full workspace and editor/platform matrices remain pending CI. |
 | `LSP03` | Implemented; local gates passed | Lexical index, cross-file lookups and edits, lazy code actions and auto-import completion, save-triggered and verified external checking | Coordinated trait-method renames and constrained associated-type choices require additional language-aware edits. Full workspace and editor/platform matrices remain pending CI. |
 | `LSP04` | Implemented; local gates passed | Negotiated semantic tokens (`full`/`delta`/`range`), ranged inlay hints, checked call and type hierarchies, lazy CodeLens and refresh | Editor command delivery and scale measurements carry to `LSP05`. Full workspace and editor/platform matrices remain pending CI. |
-| `LSP05` | Implemented; local gates passed | Installed VSIX and staged Zed smoke tests, 500/1,500-file stdio benchmarks and rotation checks, active-context cache lifetime, documentation | Interactive and diagnostic budgets exceeded. Measured bottlenecks and follow-up are in the baseline and roadmap. Full workspace, editor workflow and broader platform matrices remain pending CI. |
+| `LSP05` | Implemented; local gates passed | Installed VSIX and staged Zed smoke tests, 500/1,500-file stdio benchmarks and rotation checks, active-context cache lifetime, documentation | Interactive and diagnostic budgets exceeded; completion gaps identified in hands-on testing. Carry reactivity, completion engine, and UX to `LSP06`–`LSP08`. Full workspace, editor workflow and broader platform matrices remain pending CI. |
+| `LSP06` | Queued | Incremental `didChange` skipping redundant discovery, single-body `ModuleView::body()` + cached `SourceSites`, single-flight `signature_facts()`, cancellation propagation, primary-context completion & O(1) `completionItem/resolve`, and internal consolidation (workspace loaders, call signatures, agreement helper, `staged.rs`) | Unstarted. |
+| `LSP07` | Queued | 6-variant `CompletionContext` (`Dot`, `Path` `::`, `StructField`, `Type`, `ExprOrStmt`, `Attribute`), module/import/prelude/primitive/generic scopes, `impl Trait` stubs, `core`/`std` auto-import, syntactic fallback | Unstarted. |
+| `LSP08` | Queued | Client-delegated fuzzy filtering + capped `auto_imports` (`is_incomplete: true`), 5-bucket `sort_text` ranking (`0_`–`4_`), eager `detail` signatures, `snippetSupport`-gated callable snippets & editor config | Unstarted. |
 
 ### LSP01 implementation evidence
 

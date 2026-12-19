@@ -222,9 +222,23 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   owns the API and finite generic/layout limits. Remaining preparation/tooling and
   repair linking have separate existing owners.
 - [Editor follow-ups](implementation-roadmap.md#toolchain-distribution-and-modes):
-  complete CI/platform acceptance, semantic IDE features, server-launch integration,
-  marketplace publication and separately authorized old-repository administration.
-  The syntax-adapter implementation and selected local acceptance are complete.
+  complete CI/platform acceptance, marketplace publication and separately
+  authorized old-repository administration. The syntax-adapter implementation,
+  `LSP01`–`LSP05`, and selected local acceptance are complete.
+- [Lossless-CST formatter redesign](formatter-architecture-design.md): queued
+  design (`FMT01`–`FMT04`) replacing token-pair formatting in `kagari-format`
+  with a minimal 7-variant Wadler-Lindig IR, monotonic `comment_cursor`,
+  per-node CST formatters over `kagari-syntax`, blank-line preservation,
+  canonical trailing commas, error-tolerant LSP range formatting, and
+  VS Code/Zed auto-indentation rules; not implemented.
+- [LSP completion engine & reactivity](lsp-architecture-design.md#57-full-context-completion-engine--interactive-reactivity-lsp06lsp08):
+  queued phases [`LSP06`–`LSP08`](lsp-implementation-plan.md#6-phase-lsp06--interactive-reactivity--incremental-didchange-fast-path)
+  adding incremental `didChange` (skipping redundant disk discovery), single-body
+  queries, primary-context completion & direct O(1) resolve, 6-variant
+  `CompletionContext` (`::` paths, module/import/prelude/type/struct-field/
+  trait-stub/attribute/Core+Std auto-import, recovery fallback), 5-bucket
+  `sort_text` ranking, eager `detail`, and `snippetSupport` callable snippets;
+  not implemented.
 - [KBC disassembly CI follow-up](implementation-roadmap.md#kbc-disassembly): the
   [offline command and selection contract](spec/toolchain-tools.md#kbc-disassembly)
   is implemented; full workspace and feature/backend/platform acceptance remains
@@ -274,6 +288,12 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   after local, Linux Docker and local Gitea checks. See
   [fuzz/README.md](../fuzz/README.md) for replay, Miri, Docker soak
   and opt-in reporting commands.
+- [C ABI and cross-language FFI](c-abi-and-ffi-design.md): queued design
+  (`FFI01`–`FFI06`) for `crates/kagari-capi` (`cdylib` + `staticlib` +
+  `cbindgen` `kagari.h`) strictly above the public Rust SDK, opaque handles,
+  `KagariVal`/`KagariRoot`/bulk-bytes transport, `CHostObject` callbacks,
+  explicit `KagariCompleter` async interop, and priority bindings for C/C++,
+  C# (.NET/Unity), Go, and Java (JDK 22+ FFM); not implemented.
 - [Host integration follow-ups](implementation-roadmap.md#host-integration-follow-ups)
   cover actor data, callback lifetimes and owned resources. See the
   [embedding API](spec/embedding-api.md) for current behavior and

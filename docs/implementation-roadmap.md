@@ -667,6 +667,36 @@ Any granularity change must preserve source provenance, exact signatures and
 diagnostics, and cooperative cancellation across the interactive and diagnostic
 lanes. Remeasure the stdio cohorts after each ownership change.
 
+Queued formatter and LSP completion/reactivity follow-ups (recorded 2026-12-19,
+unstarted):
+
+- **[Lossless-CST node-driven formatter (`FMT01`–`FMT04`)](formatter-architecture-design.md):**
+  replaces `kagari-format`'s token-pair `separator()` printer with a minimal
+  7-variant Wadler-Lindig Format IR (`Text`, `Line`, `Indent`, `Group`,
+  `IfBreak`, `LineSuffix`, `Verbatim`), per-node formatting over existing typed
+  lossless `kagari-syntax`, a zero-`HashMap` monotonic `comment_cursor` with
+  O(1) zero-dropped-comments invariant (keeping deep reparse verification for
+  CLI writeback / debug / tests), authored blank-line preservation (at most 1
+  blank line), canonical trailing commas (updating
+  [spec/toolchain-tools.md](spec/toolchain-tools.md#formatting-guarantees-and-writeback)),
+  closure argument hugging and method-chain layout, error-tolerant LSP
+  `format_range`, `insert_spaces`/`max_width` support, and VS Code
+  `indentationRules` / Zed `indents.scm`.
+- **[LSP reactivity & full-context completion (`LSP06`–`LSP08`)](lsp-implementation-plan.md#6-phase-lsp06--interactive-reactivity--incremental-didchange-fast-path):**
+  extends [lsp-architecture-design.md](lsp-architecture-design.md#57-full-context-completion-engine--interactive-reactivity-lsp06lsp08)
+  with incremental `didChange` skipping full disk discovery when `mod` edges and
+  manifests are unchanged, single-body `ModuleView::body()` + cached
+  `SourceSites`, single-flight `signature_facts()`, primary-context completion
+  and direct O(1) `completionItem/resolve` (retiring `RESOLVE_STAMPS`), internal
+  consolidation (workspace loaders, call-signature projection, multi-context
+  agreement helper, test-only `staged.rs`), a 6-variant `CompletionContext`
+  (`Dot` over fields/inherent/visible traits only, `Path` `::`, `StructField`,
+  `Type`, `ExprOrStmt` with module/import/prelude/primitive/generic scopes and
+  `impl Trait` stubs, `Attribute`, `core`/`std` auto-import, and syntactic
+  recovery fallback), 5-bucket `sort_text` ordering (`0_`–`4_`), eager `detail`
+  signatures, and `snippetSupport`-gated callable snippets (`addParentheses`
+  default, configurable).
+
 Old analyzer repository retirement remains a separately authorized administrative
 action. Its public tree at `4a05bc564dd56c5e32f68c7f0138ddc83840cec2` and public
 issue/PR/release metadata were audited: only skeletons/design intent were present,
@@ -3574,6 +3604,24 @@ reporting and Linux CI regression coverage.
 Full workspace and platform runs remain CI-only. Phase B generation is
 deferred. See [fuzz/README.md](../fuzz/README.md) for stable replay, Miri,
 nightly verification and the opt-in Docker service and Gitea reporter.
+
+## C ABI and cross-language bindings
+
+Recorded on 2026-12-19; design is captured in
+[C ABI and cross-language FFI](c-abi-and-ffi-design.md) (`FFI01`–`FFI06`,
+unstarted).
+
+Defines a single canonical C11 ABI crate (`crates/kagari-capi`, `cdylib` +
+`staticlib` + `cbindgen`-generated `include/kagari.h`) strictly above the
+public `crates/kagari` SDK with `catch_unwind` isolation, opaque thread-safe
+and actor-local handles, three-tier value transport (`KagariVal`, `KagariRoot`,
+bulk byte-slice DTOs), reverse host callbacks with explicit `drop_userdata` and
+`CHostObject` scoped/durable wrappers, and Tokio-free async interop via
+`submit` / `KagariCompleter` / `wake_cb` / `drive_ready`. Priority language
+bindings cover C/C++20 (header-only `kagari.hpp`), C# (.NET 8+ / Unity IL2CPP
+via `csbindgen` + `[UnmanagedCallersOnly]`), Go (`cgo` + `cgo.Handle` +
+`context.Context`), and Java/Kotlin (JDK 22+ FFM via `jextract` + `Arena` +
+`CompletableFuture`). No implementation phase is activated by this record.
 
 ## GC library redesign
 
