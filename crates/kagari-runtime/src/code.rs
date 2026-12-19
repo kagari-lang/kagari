@@ -7,6 +7,8 @@ use std::{
 };
 
 #[cfg(test)]
+use kagari_bytecode::patch::Directory;
+#[cfg(test)]
 use std::sync::Weak;
 
 use kagari_base::{
@@ -36,10 +38,11 @@ use kagari_exec::{
     native_bundle::UpdateMode,
     numeric_exec::payload::operation::ScalarOperation,
     roots::LocalRoots,
-    statics::StaticDescriptor,
+    statics::{StaticContract, StaticDescriptor},
     updates::UpdateError,
 };
 use kagari_types::{arithmetic::OverflowPolicy, callable::Signature, ty::Ty};
+use rpds::VectorSync;
 use thiserror::Error;
 
 use self::{
@@ -63,6 +66,7 @@ use self::{
     },
     reload::ReloadFacts,
     retained::{Retained, Template},
+    slots::BindingPages,
     statics::{StaticReloadEvidence, StaticSlots},
     symbols::{ImageSymbols, MethodSymbols, MethodVersion},
 };
@@ -71,7 +75,7 @@ use super::{
     heap::{GcError, strings::StringLiteralPool},
     host::{BoundHostField, HostBindings, HostFault},
     native::binding::{NativeBindings, NativeLinkFault, PreparedNativeCall},
-    vm::{dispatch, dto::schema::DtoSchemas},
+    vm::{dispatch, dto::schema::DtoSchemas, statics::Recipe},
 };
 
 pub(super) mod aggregate;
@@ -255,7 +259,8 @@ pub(super) struct NamedEntry {
     introduced_in: u64,
 }
 
-/// Dense address in one exact epoch. Only that epoch's lease resolves it.
+/// Address qualified by its lease. VM roots index named slots. Exact
+/// units and native projections index their defining body table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct BodyIndex(u32);
 
@@ -323,12 +328,15 @@ pub(super) struct CodeLease {
 enum Storage {
     Root(Box<Dispatch>),
     Unit(units::Unit),
+    // A reused implementation escaped under a newer selection. The owner
+    // is always the underlying unit, never an earlier selection or root.
+    Selected(Arc<CodeLease>),
 }
 
 #[derive(Debug)]
 struct Dispatch {
     bodies: BodyTable,
-    active_funcs: Box<[ActiveSlot]>,
+    active_funcs: BindingPages,
     compiled: CompiledCode,
     closure_tags: Option<ClosureTags>,
     templates: Vec<Template>,
@@ -336,14 +344,15 @@ struct Dispatch {
 
 #[derive(Debug)]
 enum BodyTable {
-    Vm(Box<[Arc<CodeLease>]>),
+    Vm,
     // Native projection still resolves original call boundaries and trap
     // PCs by image-wide ordinal until backend dependency migration (H5).
     Native(Box<[PreparedFunc]>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct ActiveSlot {
+    unit: Option<Arc<CodeLease>>,
     body: BodyIndex,
     // The native leaf directory carries only a slot. Every live caller
     // from this lineage must agree on its physical calling convention.
@@ -373,7 +382,7 @@ pub(super) struct ProgramImage {
     pub(super) retained: Retained,
     literals: StringLiteralPool,
     interfaces: InterfaceTables,
-    statics: Box<[StaticBinding]>,
+    statics: VectorSync<StaticDescriptor<Recipe>>,
     host: HostInstallation,
     natives: NativeDispatch,
     entry: Option<FunctionRef>,
@@ -389,11 +398,11 @@ impl ProgramImage {
     }
 
     pub(super) fn body_index(&self, slot: FunctionRef) -> Option<BodyIndex> {
-        Some(self.code.dispatch().active_funcs.get(slot.index())?.body)
+        self.code.direct_target(slot).map(|(index, _)| index)
     }
 
     pub(super) fn function(&self, slot: FunctionRef) -> Option<&PreparedFunc> {
-        self.code.body(self.body_index(slot)?)
+        self.code.function(slot)
     }
 
     pub(super) fn method_rows(&self) -> &[usize] {
@@ -418,8 +427,16 @@ impl ProgramImage {
         self.interfaces.select_view(application, source, target)
     }
 
-    pub(super) fn static_bindings(&self) -> &[StaticBinding] {
-        &self.statics
+    pub(super) fn static_count(&self) -> usize {
+        self.statics.len()
+    }
+
+    pub(super) fn static_contract(&self, slot: usize) -> &StaticContract {
+        &self.statics[slot].contract
+    }
+
+    pub(super) fn static_recipe(&self, slot: usize) -> &Recipe {
+        &self.statics[slot].initializer
     }
 
     /// Installation to use when creating the actor-local Host store. A reload
@@ -450,15 +467,39 @@ impl ProgramImage {
 pub(super) struct LineageReloadState {
     root: ModuleIdentity,
     facts: ReloadFacts,
-    demands: Demands,
-    slots: FunctionSlots,
+    history: History,
     static_slots: StaticSlots,
-    static_evidence: StaticReloadEvidence,
-    fixed_bodies: fixed::FixedBodies,
     interface_slots: InterfaceSlots,
     native_slots: NativeSlots,
     native_bindings: Option<Arc<NativeBindings>>,
     jit: JitPreparationConfig,
+}
+
+// The whole-product comparison oracle and the patch installation never
+// share a writable lineage. H6 removes the former with its last SDK caller.
+#[derive(Debug)]
+enum History {
+    Complete(Box<Complete>),
+    #[cfg(test)]
+    Incremental(Box<Directory>),
+}
+
+#[derive(Debug)]
+struct Complete {
+    demands: Demands,
+    slots: FunctionSlots,
+    static_evidence: StaticReloadEvidence,
+    fixed_bodies: fixed::FixedBodies,
+}
+
+impl History {
+    fn complete(&self) -> &Complete {
+        match self {
+            Self::Complete(facts) => facts,
+            #[cfg(test)]
+            Self::Incremental(_) => unreachable!("comparison only on complete lineages"),
+        }
+    }
 }
 
 /// An independently linked installation or a candidate against one exact base.
@@ -466,7 +507,6 @@ pub(super) struct LineageReloadState {
 #[derive(Debug, Clone)]
 pub(super) struct StagedProgram {
     base_image_id: Option<u64>,
-    static_prefix: usize,
     pub(super) image: Arc<ProgramImage>,
     reload: Arc<LineageReloadState>,
 }
@@ -552,7 +592,7 @@ impl StagedProgram {
             CompiledCode::Aot(_) => CodePreparation::Aot(None),
             _ => CodePreparation::Jit(&self.reload.jit),
         };
-        let verified = build(&self.reload.demands)?;
+        let verified = build(&self.reload.history.complete().demands)?;
         Self::link_against(
             verified,
             Some(self),
@@ -603,10 +643,14 @@ impl StagedProgram {
         // a cell can also change the recipe and its outgoing dependencies.
         let (static_slots, statics) = StaticSlots::link(program, previous, cancel)?;
         let facts = ReloadFacts::capture(program, cancel)?;
-        let (demands, static_evidence) =
-            demand::capture(&product, previous.map(|base| &base.reload.demands), cancel)?;
+        let (demands, static_evidence) = demand::capture(
+            &product,
+            previous.map(|base| &base.reload.history.complete().demands),
+            cancel,
+        )?;
         if let Some(base) = previous {
-            static_evidence.check_reload(&base.reload.static_evidence, cancel)?;
+            static_evidence
+                .check_reload(&base.reload.history.complete().static_evidence, cancel)?;
             facts.check(
                 &base.reload.facts,
                 &base.image.code.descriptors.aggregates,
@@ -618,7 +662,7 @@ impl StagedProgram {
             native_bindings.as_deref(),
             &product,
             code.supports_iteration(),
-            previous.map(|base| &base.reload.fixed_bodies),
+            previous.map(|base| &base.reload.history.complete().fixed_bodies),
             cancel,
         )?;
         let slots = SlotPlan::new(program, previous, cancel)?;
@@ -633,7 +677,7 @@ impl StagedProgram {
             &parts.program.modules,
             &parts.vtable_abis,
             previous,
-            &slots,
+            &slots.wire_to_stable,
             cancel,
         )?;
         let aggregates = AggregateContracts::link(
@@ -661,7 +705,7 @@ impl StagedProgram {
             previous.map(|base| &base.reload.native_slots),
             &NativeTargets::new(
                 &parts.program,
-                &slots,
+                &slots.wire_to_stable,
                 &interface_link,
                 &aggregates,
                 &parts.packed_enums,
@@ -674,7 +718,7 @@ impl StagedProgram {
             interface_link.resolve(&parts.program.modules, &natives.imports, previous, cancel)?;
 
         let prepared = preparation::Batch {
-            slots: &slots,
+            slots: &slots.wire_to_stable,
             named: &mut named,
             statics: &static_slots,
             interfaces: &mut interface_link,
@@ -697,7 +741,7 @@ impl StagedProgram {
         let packed_enums = parts.packed_enums;
         let known_receivers = parts.known_receivers;
         let closure_tags = ClosureTags::link(previous, &projected, &mut bodies, cancel)?;
-        let active_funcs = slots.active_slots(previous, image_id, &bodies, &named, cancel)?;
+        let mut active_funcs = slots.active_slots(previous, image_id, &bodies, &named, cancel)?;
         code.specialize(
             &mut projected,
             &bodies,
@@ -729,13 +773,7 @@ impl StagedProgram {
             facts: &facts,
         }
         .collections(&dto_schemas, cancel)?;
-        control::select_calls(
-            &mut bodies,
-            &active_funcs,
-            &known_receivers,
-            &interfaces,
-            cancel,
-        )?;
+        control::select_calls(&mut bodies, &known_receivers, &interfaces, cancel)?;
         let descriptors = Arc::new(Descriptors {
             image_id,
             lineage_id,
@@ -745,30 +783,45 @@ impl StagedProgram {
             dto_schemas: Arc::new(dto_schemas),
             collections: Arc::new(collections),
         });
+        let mut unit_owners = None;
         let bodies = match compiled {
-            CompiledCode::Bytecode => BodyTable::Vm(units::link(
-                bodies,
-                edges,
-                Arc::clone(&descriptors),
-                cancel,
-            )?),
+            CompiledCode::Bytecode => {
+                let owners = units::link(bodies, edges, Arc::clone(&descriptors), cancel)?;
+                #[cfg(test)]
+                natives.dispatch.bind_helpers(None, &owners, cancel)?;
+                for active in &mut active_funcs {
+                    poll(cancel)?;
+                    active.unit = Some(Arc::clone(&owners[active.body.index() as usize]));
+                }
+                unit_owners = Some(owners);
+                BodyTable::Vm
+            }
             _ => BodyTable::Native(bodies.into_boxed_slice()),
         };
+        let code = Arc::new(CodeLease {
+            descriptors,
+            storage: Storage::Root(Box::new(Dispatch {
+                bodies,
+                active_funcs: BindingPages::from_slots(active_funcs, cancel)?,
+                compiled,
+                closure_tags,
+                templates,
+            })),
+        });
+        let statics = statics::install(
+            previous,
+            statics,
+            |index| match &unit_owners {
+                Some(owners) => &owners[index.index() as usize],
+                None => &code,
+            },
+            cancel,
+        )?;
         Ok(Self {
             base_image_id: previous.map(|base| base.image.image_id()),
-            static_prefix: previous.map_or(0, |base| base.image.static_bindings().len()),
             image: Arc::new(ProgramImage {
                 overflow,
-                code: Arc::new(CodeLease {
-                    descriptors,
-                    storage: Storage::Root(Box::new(Dispatch {
-                        bodies,
-                        active_funcs,
-                        compiled,
-                        closure_tags,
-                        templates,
-                    })),
-                }),
+                code,
                 retained,
                 literals,
                 interfaces,
@@ -780,11 +833,13 @@ impl StagedProgram {
             reload: Arc::new(LineageReloadState {
                 root,
                 facts,
-                demands,
-                slots: slots.by_identity,
+                history: History::Complete(Box::new(Complete {
+                    demands,
+                    slots: slots.by_identity,
+                    static_evidence,
+                    fixed_bodies,
+                })),
                 static_slots,
-                static_evidence,
-                fixed_bodies,
                 interface_slots,
                 native_slots: natives.slots,
                 native_bindings,
@@ -801,14 +856,9 @@ impl StagedProgram {
     pub(super) fn base_image_id(&self) -> Option<u64> {
         self.base_image_id
     }
-
-    pub(super) fn introduced_statics(&self) -> (usize, &[StaticBinding]) {
-        (
-            self.static_prefix,
-            &self.image.static_bindings()[self.static_prefix..],
-        )
-    }
 }
+
+type WireSlots = [Option<FunctionRef>];
 
 struct SlotPlan {
     /// Stable prefix addressable by callers from prior images.
@@ -840,7 +890,7 @@ struct BodyLink<'a> {
     children: Option<&'a mut Vec<BodyIndex>>,
     overflow: OverflowPolicy,
     symbols: &'a Arc<ImageSymbols>,
-    slots: &'a SlotPlan,
+    slots: &'a WireSlots,
     named: &'a mut HashSet<FunctionRef>,
     statics: &'a StaticSlots,
     module: &'a CompactModule,

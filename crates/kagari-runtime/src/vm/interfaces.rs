@@ -194,7 +194,7 @@ impl Execution<'_> {
             }
         };
         let body = image.code.body(index).expect("linked interface target");
-        if caller.image != 0 {
+        if caller_body.needs_transfer(body) {
             let prefix = usize::from(matches!(receiver, InterfaceReceiver::Ref(_)));
             self.prepare_arguments(caller, Some(body), bases[0], prefix)?;
         }

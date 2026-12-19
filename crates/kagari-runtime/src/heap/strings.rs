@@ -2,7 +2,6 @@
 use crate::jit_metrics;
 use std::{
     borrow::Borrow,
-    collections::HashSet,
     hash::{Hash, Hasher},
     sync::Arc,
 };
@@ -12,6 +11,7 @@ use super::{
     page::{Classes, SLOT_SIZES},
     storage::{Block, GcPtr, StringBuilder, StringWriter},
 };
+use rpds::HashTrieSetSync;
 
 impl GcHeap {
     pub(crate) fn page_string_class(&self, len: u32) -> Option<PageStringClass> {
@@ -137,10 +137,10 @@ impl Hash for Literal {
 }
 
 /// Each successor inherits leases for every literal in its base, even when
-/// the successor code no longer mentions them. Only new literals copy the set;
+/// the successor code no longer mentions them. New literals copy one index path;
 /// staging cannot mutate the published pool or pin a retired code image.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct StringLiteralPool(Arc<HashSet<Literal>>);
+pub(crate) struct StringLiteralPool(HashTrieSetSync<Literal>);
 
 impl StringLiteralPool {
     pub(crate) fn intern(&mut self, text: &str) -> Result<Literal, GcError> {
@@ -153,10 +153,7 @@ impl StringLiteralPool {
         let literal = Literal(Arc::new(ImmutableString {
             block: builder.finish(true),
         }));
-        let pool = Arc::make_mut(&mut self.0);
-        pool.try_reserve(1)
-            .map_err(|_| GcError::AllocationFailure)?;
-        pool.insert(literal.clone());
+        self.0.insert_mut(literal.clone());
         Ok(literal)
     }
 }

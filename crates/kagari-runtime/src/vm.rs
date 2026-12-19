@@ -23,7 +23,7 @@ mod ranges;
 mod reentry;
 mod roots;
 mod scratch;
-mod statics;
+pub(crate) mod statics;
 mod strings;
 mod text;
 pub(crate) mod watchdog;
@@ -56,7 +56,7 @@ use self::{
     dto::types::ConversionLimits,
     futures::PendingAwait,
     jit::{ActorNative, NativeActivation},
-    publication::{SharedProgram, Subscription},
+    publication::SharedProgram,
     roots::RootSite,
     scratch::{Loan, Scratch},
     statics::{StaticCells, StaticFailure, abandoned_initializer, initializer_failure},
@@ -289,10 +289,10 @@ impl Location {
     fn at(lease: &CodeLease, index: BodyIndex, pc: usize, origin_pc: usize, tail: bool) -> Self {
         let body = lease.body(index).expect("selected compact body");
         Self {
-            image_id: lease.image_id(),
-            epoch: lease.epoch(),
+            image_id: body.symbols.version.image.image_id,
+            epoch: body.symbols.version.image.epoch,
             function: body.symbols.version.function.clone(),
-            body: index,
+            body: lease.local_index(index),
             pc,
             tail_calls_elided: tail,
             #[cfg(test)]
@@ -395,7 +395,7 @@ pub(super) struct Vm {
     // The heap can contain immutable literals leased by the active lineage.
     pub(super) heap: GcHeap,
     active: Arc<ProgramImage>,
-    subscription: Option<Subscription>,
+    shared: Option<Arc<SharedProgram>>,
     statics: StaticCells,
     dedicated: Option<Box<Scratch>>,
     host: Option<HostStore>,
@@ -408,11 +408,11 @@ pub(super) struct Vm {
 
 impl Vm {
     pub(super) fn actor(shared: Arc<SharedProgram>, limits: RuntimeLimits) -> Self {
-        let (active, subscription) = shared.subscribe();
+        let active = shared.snapshot();
         let host = active.host_bindings().map(HostStore::new);
         Self {
             active,
-            subscription: Some(subscription),
+            shared: Some(shared),
             statics: StaticCells::default(),
             dedicated: None,
             host,
@@ -429,7 +429,7 @@ impl Vm {
         let host = image.host_bindings().map(HostStore::new);
         Self {
             active: image,
-            subscription: None,
+            shared: None,
             statics: StaticCells::default(),
             dedicated: Some(Box::default()),
             host,
@@ -508,7 +508,7 @@ impl Vm {
         cancel: &CancellationToken,
     ) -> Result<Value, ExecutionError> {
         assert!(
-            self.subscription.is_none(),
+            self.shared.is_none(),
             "bare slots require an exact dedicated image"
         );
         self.adopt()?;
@@ -516,14 +516,22 @@ impl Vm {
     }
 
     fn adopt(&mut self) -> Result<(), Fault> {
-        match &mut self.subscription {
-            Some(subscription) if !subscription.is_current() => {
-                self.active =
-                    subscription.advance(&self.active, &mut self.statics, &mut self.heap)?;
-                Ok(())
-            }
-            _ => self.statics.install_initial(&mut self.heap, &self.active),
+        let next = self
+            .shared
+            .as_ref()
+            .and_then(|shared| shared.changed(&self.active));
+        self.adopt_captured(next)
+    }
+
+    fn adopt_captured(&mut self, next: Option<Arc<ProgramImage>>) -> Result<(), Fault> {
+        // First entry needs the static prefix even when the epoch matches.
+        let image = next.as_ref().unwrap_or(&self.active);
+        self.statics.extend(&mut self.heap, image.static_count())?;
+        self.native.refresh(image, next.is_some());
+        if let Some(image) = next {
+            self.active = image;
         }
+        Ok(())
     }
 
     pub(super) fn run_current(

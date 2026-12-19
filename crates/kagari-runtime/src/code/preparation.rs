@@ -13,12 +13,12 @@ use kagari_exec::{ids::FunctionRef, jit::JitBody};
 
 use super::{
     AdmittedNatives, BodyFacts, BodyIndex, BodyLink, ImageSymbols, InterfaceLink, LinkError,
-    LinkModule, NEXT_IMAGE_ID, PreparedFunc, SlotPlan, StaticSlots, compiled::ProjectionFacts,
+    LinkModule, NEXT_IMAGE_ID, PreparedFunc, StaticSlots, WireSlots, compiled::ProjectionFacts,
     poll, symbols,
 };
 
 pub(super) struct Batch<'a> {
-    pub(super) slots: &'a SlotPlan,
+    pub(super) slots: &'a WireSlots,
     pub(super) named: &'a mut HashSet<FunctionRef>,
     pub(super) statics: &'a StaticSlots,
     pub(super) interfaces: &'a mut InterfaceLink,

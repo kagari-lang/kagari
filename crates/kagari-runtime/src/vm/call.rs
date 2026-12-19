@@ -87,14 +87,14 @@ impl<'image> Execution<'image> {
         result: ResultSlot,
     ) -> Result<(), Fault> {
         let handoff = self.call_handoff(caller, bases);
-        let lease = Arc::clone(self.frame_lease(caller).select(index));
+        let lease = self.frame_lease(caller).child(caller.body, index);
         let body = lease.body(index).expect("verified exact helper target");
         self.admit_script_call(
             handoff,
             ScriptCall {
                 index,
                 body,
-                retained: (caller.image != 0).then(|| Arc::clone(&lease)),
+                retained: (!Arc::ptr_eq(&lease, &self.image.code)).then(|| Arc::clone(&lease)),
                 prefix: CallPrefix::None,
             },
             result,
@@ -432,7 +432,7 @@ impl CallHandoff {
         result: ResultSlot,
         active: &Arc<CodeLease>,
     ) -> Option<()> {
-        if target.retained.is_some() {
+        if target.retained.is_some() && scratch.images.len() == scratch.images.capacity() {
             return None;
         }
         let (mut bases, users) = self.placement(target.body, &target.prefix);
@@ -445,7 +445,7 @@ impl CallHandoff {
             pc: target.body.entry_pc,
             ref_base: u32::try_from(refs).ok()?,
             scalar_base: u32::try_from(scalars).ok()?,
-            image: 0,
+            image: scratch.image_index(target.retained.is_some()).ok()?,
             destination: CallFrame::to_caller(result),
         };
         let ends = frame.checked_bank_ends(target.body)?;
@@ -458,7 +458,7 @@ impl CallHandoff {
             ref_outgoing: self.outgoing[0],
             users,
             prefix: target.prefix,
-            retained: None,
+            retained: target.retained,
             source: self.mapped.then_some(self.arguments),
         }
         .enter(scratch, active);

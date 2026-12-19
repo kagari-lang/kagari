@@ -1,4 +1,13 @@
 use super::*;
+use crate::{
+    code::{
+        Bindings, ProgramImage, StagedProgram,
+        compiled::CompiledCode,
+        tests::{calling_product, i32_constant, projection::ProjectionOnly, verify, wire_draft},
+    },
+    compact::jit::JitPreparationConfig,
+    vm::{RuntimeLimits, Value, Vm, publication::SharedProgram},
+};
 use kagari_exec::{
     abi::{
         native::NativeCodeOwner,
@@ -79,6 +88,46 @@ fn empty() -> JitBody {
     }
 }
 
+fn captures(image: &ProgramImage) -> usize {
+    let CompiledCode::Tiered(tier) = image.code.compiled() else {
+        panic!("expected a tiered image");
+    };
+    assert_eq!(tier.epoch(), 0);
+    tier.capture_count()
+}
+
+#[test]
+fn actor_captures_once_per_root_even_without_a_worker_publication() {
+    let cancel = CancellationToken::default();
+    let mut config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
+    config.enable_tiering().unwrap();
+    let first = StagedProgram::link_initial(
+        verify(calling_product(i32_constant(-7), false)),
+        Bindings::default(),
+        &config,
+        &cancel,
+    )
+    .unwrap();
+    let shared = Arc::new(SharedProgram::new(first));
+    let mut vm = Vm::actor(Arc::clone(&shared), RuntimeLimits::default());
+    let mut exercise = || {
+        let image = shared.snapshot();
+        assert_eq!(captures(&image), 0);
+        for _ in 0..2 {
+            assert!(matches!(vm.run_entry(&cancel).unwrap().1, Value::Unit));
+            assert_eq!(captures(&image), 1);
+        }
+    };
+    exercise();
+    let next = shared
+        .prepare(&cancel, |_| {
+            Ok(wire_draft(calling_product(i32_constant(-19), true)))
+        })
+        .unwrap();
+    shared.publish(next).unwrap();
+    exercise();
+}
+
 #[test]
 fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
     // Manual consumer allows a deterministic full queue and precise
@@ -101,16 +150,36 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
     assert!(receiver.try_recv().is_err());
     request(1);
     run();
-    let (epoch, first) = tier.snapshot();
+    let mut actor = None;
+    tier.refresh(&mut actor);
+    let first = actor.as_ref().unwrap();
+    let epoch = first.cutoff;
+    let old = Arc::downgrade(first.exports.as_ref().unwrap());
     assert!(tier.image(1, epoch).is_some());
+    tier.refresh(&mut actor);
+    assert_eq!(tier.capture_count(), 1);
+    let sampled = tier.epoch();
     request(2);
     run();
     assert!(tier.image(2, epoch).is_none());
-    let (now, last) = tier.snapshot();
+    assert_eq!(old.strong_count(), 1);
+    // A second actor sampled before publication but the worker acquired
+    // the directory lock first. It must retry on the following entry.
+    let mut racing = Some(tier.capture(sampled));
+    let capture = racing.as_ref().unwrap();
+    assert_eq!(capture.observed, sampled);
+    assert!(tier.image(2, capture.cutoff).is_some());
+    tier.refresh(&mut racing);
+    assert_eq!(racing.as_ref().unwrap().observed, tier.epoch());
+    tier.refresh(&mut actor);
+    assert!(old.upgrade().is_none());
+    let now = actor.as_ref().unwrap().cutoff;
     assert!(tier.image(2, now).is_some());
     assert!(tier.image(1, now).unwrap().entry(2).is_none());
-    assert_eq!(Arc::strong_count(&first.unwrap()), 1);
-    assert!(last.is_some());
+    assert!(Arc::ptr_eq(
+        actor.as_ref().unwrap().exports.as_ref().unwrap(),
+        racing.as_ref().unwrap().exports.as_ref().unwrap()
+    ));
     assert_eq!(tier.stats().entries, 2);
     assert_eq!(backend.0.load(Ordering::Relaxed), 3);
     let owners = backend.1.lock().unwrap();
@@ -134,19 +203,35 @@ fn last_worker_generation_preserves_visibility_across_destinations() {
         }
         receiver.try_recv().unwrap().run(&backend, &clock);
     };
-    let before = tier.snapshot();
+    let mut actor = None;
+    tier.refresh(&mut actor);
     publish(0);
-    assert!(tier.image(0, before.0).is_none());
+    assert!(tier.image(0, actor.as_ref().unwrap().cutoff).is_none());
     assert_eq!(cold.epoch(), u64::MAX);
-    assert!(matches!(cold.snapshot(), (0, None)));
-    let (cutoff, exports) = tier.snapshot();
+    let mut idle = None;
+    cold.refresh(&mut idle);
+    cold.refresh(&mut idle);
+    assert_eq!(cold.state.captures.load(Ordering::Relaxed), 1);
+    let idle = idle.unwrap();
+    assert_eq!(idle.observed, u64::MAX);
+    assert_eq!(idle.cutoff, 0);
+    assert!(idle.exports.is_none());
+    tier.refresh(&mut actor);
+    let cutoff = actor.as_ref().unwrap().cutoff;
+    let exports = Arc::downgrade(actor.as_ref().unwrap().exports.as_ref().unwrap());
     assert_eq!(cutoff, u64::MAX);
     assert!(tier.image(0, cutoff).is_some());
 
     publish(1);
-    let (after, retained) = tier.snapshot();
+    tier.refresh(&mut actor);
+    let retained = actor.unwrap();
+    let after = retained.cutoff;
     assert_eq!(after, cutoff);
-    assert!(Arc::ptr_eq(&exports.unwrap(), &retained.unwrap()));
+    assert!(Arc::ptr_eq(
+        &exports.upgrade().unwrap(),
+        &retained.exports.unwrap()
+    ));
+    assert_eq!(tier.capture_count(), 2);
     assert!(tier.image(0, after).is_some());
     assert!(tier.image(1, after).is_none());
     assert_eq!(
@@ -272,9 +357,10 @@ fn text_exhaustion_retires_waiting_inputs_and_preserves_published_entries() {
     // One entry per publication, not a full wire table per publication.
     assert!(stats.table_bytes < BATCHES * BATCHES * size_of::<Option<JitEntry>>());
     assert!(stats.first_error.unwrap().contains("budget"));
-    assert!(tier.image(0, tier.snapshot().0).is_some());
-    assert!(tier.image(BATCHES - 1, tier.snapshot().0).is_some());
-    assert!(tier.image(BATCHES, tier.snapshot().0).is_none());
+    let cutoff = tier.capture(tier.epoch()).cutoff;
+    assert!(tier.image(0, cutoff).is_some());
+    assert!(tier.image(BATCHES - 1, cutoff).is_some());
+    assert!(tier.image(BATCHES, cutoff).is_none());
 }
 
 #[test]

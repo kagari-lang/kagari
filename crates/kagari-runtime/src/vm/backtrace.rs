@@ -98,7 +98,7 @@ impl Execution<'_> {
         }
         #[cfg(feature = "jit-dump")]
         if jit_metrics::enabled() {
-            dump_snapshot(stack, &frames);
+            dump_snapshot(self, stack, &frames);
         }
         Ok(ErrorTrace::new(
             frames.into_boxed_slice(),
@@ -149,7 +149,7 @@ impl CallFrame {
 /// Explicit captures may originate in observed or interpreted code
 /// outside a private JIT metrics scope. Keep a snapshot contiguous.
 #[cfg(feature = "jit-dump")]
-fn dump_snapshot(stack: &[CallFrame], frames: &[CapturedFrame]) {
+fn dump_snapshot(execution: &Execution<'_>, stack: &[CallFrame], frames: &[CapturedFrame]) {
     let mut out = io::stderr().lock();
     let omitted = stack.len() - frames.len();
     let _ = writeln!(out, "JIT_STACK,frames={},omitted={omitted}", frames.len());
@@ -162,7 +162,7 @@ fn dump_snapshot(stack: &[CallFrame], frames: &[CapturedFrame]) {
             frame.reentered(),
             version.image_id,
             version.epoch,
-            frame.body.index(),
+            execution.frame_lease(frame).local_index(frame.body).index(),
             captured.pc,
             captured.tail_calls_elided
         );

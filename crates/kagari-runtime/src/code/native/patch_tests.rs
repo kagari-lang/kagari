@@ -11,7 +11,7 @@ use crate::{
     vm::native::NativeCtx,
 };
 use kagari_base::identity::definition::DefinitionId;
-use kagari_bytecode::{evidence::Target, word::Opcode};
+use kagari_bytecode::{evidence::Target, program::contract::BodyRole, word::Opcode};
 use kagari_exec::{
     declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
     ids::FunctionRef,
@@ -23,6 +23,7 @@ use kagari_types::{
     language::operation::NativeCallableRequirement,
     ty::{NominalTy, Ty},
 };
+use std::ptr;
 
 struct Probe;
 
@@ -98,7 +99,7 @@ fn provider(
 fn references_reuse_calls_and_new_callbacks_follow_remapped_script_slots() {
     let cancel = CancellationToken::default();
     let mut program = empty_product("patch-native");
-    for name in ["decoy", "expected"] {
+    for name in ["decoy", "expected", "local"] {
         let i = add_body(&mut program, name, Ty::builtin(BuiltinType::Unit));
         emit(
             &mut program.functions[i],
@@ -106,6 +107,12 @@ fn references_reuse_calls_and_new_callbacks_follow_remapped_script_slots() {
             Operands::None,
         );
     }
+    program.functions[2].role = BodyRole::Helper;
+    let local = &program.functions[2];
+    let helper = (
+        Target::Script(local.identity.clone()),
+        local.signature.clone(),
+    );
     let owner = &program.modules[0].identity;
     let callback = &program.functions[1];
     let expected = (
@@ -117,8 +124,8 @@ fn references_reuse_calls_and_new_callbacks_follow_remapped_script_slots() {
         &mut bindings,
         owner,
         "old",
-        expected.clone(),
-        CompactTarget::Function(FunctionRef::new(1)),
+        helper.clone(),
+        CompactTarget::Function(FunctionRef::new(2)),
     );
     let new = provider(
         &mut bindings,
@@ -141,8 +148,7 @@ fn references_reuse_calls_and_new_callbacks_follow_remapped_script_slots() {
     let mut patch = empty_product("patch-native");
     old.callbacks.clear();
     patch.modules[0].native_imports = vec![old, new];
-    let mut slots = SlotPlan::new(&patch, None, &cancel).unwrap();
-    slots.wire_to_stable = vec![Some(FunctionRef::new(1)), Some(FunctionRef::new(0))];
+    let slots = [Some(FunctionRef::new(1)), Some(FunctionRef::new(0))];
     let prepare = |patch: &CompactProgram| {
         let interfaces = InterfaceLink::patch(&patch.modules, &[vec![]], &base, &slots, &cancel)?;
         let packed = PackedEnums::default();
@@ -162,19 +168,37 @@ fn references_reuse_calls_and_new_callbacks_follow_remapped_script_slots() {
         [NativeAdmission::Ordinary(0), NativeAdmission::Ordinary(1)]
     ));
     assert_eq!(linked.slots.len, 2);
-    assert_eq!(linked.slots.by_import.len(), 1);
-    assert_eq!(linked.dispatch.calls.len(), 1);
+    assert_eq!(linked.slots.by_import.size(), 2);
+    assert_eq!(linked.dispatch.calls.len(), 2);
+    assert_eq!(base.reload.native_slots.by_import.size(), 1);
+    assert_eq!(base.image.natives.calls.len(), 1);
+    assert!(ptr::eq(linked.dispatch.get(0), base.image.natives.get(0)));
     assert!(Arc::ptr_eq(
         &linked.dispatch.storage,
         &base.image.natives.storage
     ));
     assert!(!linked.dispatch.has_buffer());
-    let call = linked.dispatch.calls[0].as_ref().unwrap();
-    assert_eq!(
+    let call = linked.dispatch.get(1);
+    assert!(matches!(
         call.selected.as_ref(),
-        [InterfaceTarget::Script(ClosureTarget::Named(
-            FunctionRef::new(1)
-        ))]
+        [(InterfaceTarget::Script(ClosureTarget::Named(slot)), None)] if *slot == FunctionRef::new(1)
+    ));
+    let [(InterfaceTarget::Script(ClosureTarget::Exact(index)), Some(unit))] =
+        linked.dispatch.get(0).selected.as_ref()
+    else {
+        panic!("inherited helper must keep its defining unit");
+    };
+    assert_eq!(
+        Target::Script(
+            unit.body(*index)
+                .unwrap()
+                .symbols
+                .version
+                .function
+                .as_ref()
+                .clone()
+        ),
+        helper.0
     );
 
     patch.modules[0].native_imports[1].callbacks[0] = CompactTarget::Function(FunctionRef::new(1));

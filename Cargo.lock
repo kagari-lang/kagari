@@ -688,6 +688,7 @@ dependencies = [
  "kagari-types",
  "lz4_flex",
  "proptest",
+ "rpds",
  "serde",
  "smallvec",
  "thiserror",
@@ -825,6 +826,7 @@ dependencies = [
  "blake3",
  "kagari-base",
  "kagari-types",
+ "rpds",
  "serde",
 ]
 
@@ -920,6 +922,7 @@ dependencies = [
  "kagari-sema",
  "kagari-source",
  "kagari-types",
+ "rpds",
  "rstest",
  "rustc-hash",
  "serde",

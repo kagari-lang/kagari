@@ -350,6 +350,9 @@ impl<'p, 'c> Writer<'p, 'c> {
     fn export(&mut self, target: &ExportTarget) -> Result<(), Error> {
         match target {
             ExportTarget::Module(module) => {
+                // Scope resolution may append implicit suppliers to a patch.
+                // An explicit module export must name the original directory.
+                require(module.index() < self.pool.modules.len(), "module index")?;
                 self.out.b(0)?;
                 self.m(*module)
             }

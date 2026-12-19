@@ -117,15 +117,13 @@ pub(crate) fn describe_closure(
     let super::Storage::Root(root) = &mut Arc::get_mut(lease).unwrap().storage else {
         panic!("expected dispatch root");
     };
-    let super::BodyTable::Vm(units) = &mut root.bodies else {
-        panic!("expected VM code");
-    };
+    let active = root.active_funcs.get_mut(body.index() as usize).unwrap();
     let super::Storage::Unit(unit) =
-        &mut Arc::get_mut(&mut units[body.0 as usize]).unwrap().storage
+        &mut Arc::get_mut(active.unit.as_mut().unwrap()).unwrap().storage
     else {
         panic!("expected VM unit");
     };
-    let target = unit.body_mut(body).unwrap();
+    let target = unit.body_mut(active.body).unwrap();
     target.closure_tag = tag;
     target.closure_captures = Some(counts);
 }

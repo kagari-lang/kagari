@@ -4,6 +4,8 @@ mod exports;
 
 use self::exports::Exports;
 use super::{LinkError, aggregate::AggregateContracts, poll};
+#[cfg(test)]
+use super::{StagedProgram, WireSlots};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{
@@ -17,14 +19,22 @@ use kagari_types::{
     ty::{NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
-use std::collections::HashMap;
+use rpds::HashTrieMapSync;
+use std::{collections::HashMap, sync::Arc};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct ReloadFacts {
+    complete: Arc<CompleteContracts>,
+    views: HashTrieMapSync<NominalTy, View>,
+    pub(super) exports: Exports,
+}
+
+/// Only the complete successor route compares these rows. Patch admission
+/// already checks the installed contracts in the Compact directory.
+#[derive(Debug)]
+struct CompleteContracts {
     published: HashMap<ConcreteFunctionIdentity, Visibility>,
     declarations: HashMap<Ty, (Visibility, Declaration)>,
-    views: HashMap<NominalTy, View>,
-    pub(super) exports: Exports,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -41,7 +51,7 @@ impl ReloadFacts {
     ) -> Result<Self, LinkError> {
         let mut published = HashMap::new();
         let mut declarations = HashMap::new();
-        let mut views = HashMap::new();
+        let mut views = HashTrieMapSync::default();
         for body in &program.functions {
             poll(cancel)?;
             if body.role == BodyRole::Ordinary {
@@ -62,15 +72,49 @@ impl ReloadFacts {
             }
             for view in &module.interfaces {
                 poll(cancel)?;
-                views.insert(view.interface.clone(), view.clone());
+                views.insert_mut(view.interface.clone(), view.clone());
             }
         }
         Ok(Self {
-            published,
-            declarations,
+            complete: Arc::new(CompleteContracts {
+                published,
+                declarations,
+            }),
             views,
             exports: Exports::capture(program, cancel)?,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn patch(
+        &self,
+        program: &CompactProgram,
+        base: &StagedProgram,
+        slots: &WireSlots,
+        cancel: &CancellationToken,
+    ) -> Result<Self, LinkError> {
+        let mut next = self.clone();
+        for module in &program.modules {
+            poll(cancel)?;
+            for view in &module.interfaces {
+                poll(cancel)?;
+                // Referenced installed views are included for verification.
+                if !next.views.contains_key(&view.interface) {
+                    next.views.insert_mut(view.interface.clone(), view.clone());
+                }
+            }
+        }
+        next.exports.extend(
+            program,
+            &base.reload.root,
+            |id| {
+                let slot = slots[id.index()]?;
+                let body = base.image.function(slot)?;
+                Some((body.symbols.version.function.as_ref(), &body.signature))
+            },
+            cancel,
+        )?;
+        Ok(next)
     }
 
     pub(super) fn view(&self, id: &NominalTy) -> Option<&View> {
@@ -90,9 +134,9 @@ impl ReloadFacts {
         candidate: &VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
-        for (id, access) in &old.published {
+        for (id, access) in &old.complete.published {
             poll(cancel)?;
-            let Some(current) = self.published.get(id) else {
+            let Some(current) = self.complete.published.get(id) else {
                 return Err(LinkError::RetainedDemand(UpdateError::MissingTarget(
                     id.clone(),
                 )));
@@ -101,7 +145,7 @@ impl ReloadFacts {
                 return Err(LinkError::IncompatibleDeclaration(id.declaration.clone()));
             }
         }
-        for (ty, declaration) in &old.declarations {
+        for (ty, declaration) in &old.complete.declarations {
             poll(cancel)?;
             let nominal = match ty.kind() {
                 TyKind::Struct(n) | TyKind::Enum(n) | TyKind::Host(n) | TyKind::NativeObject(n) => {
@@ -109,7 +153,7 @@ impl ReloadFacts {
                 }
                 _ => unreachable!("verified layout owner"),
             };
-            let preserved = self.declarations.get(ty) == Some(declaration)
+            let preserved = self.complete.declarations.get(ty) == Some(declaration)
                 && candidate
                     .layout_definition(ty)
                     .is_some_and(|layout| match &layout.shape {

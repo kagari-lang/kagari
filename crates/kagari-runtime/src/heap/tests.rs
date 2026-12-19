@@ -586,14 +586,27 @@ fn a_borrowed_callable_lookup_preserves_the_lease_until_sweep() {
     // verified slot. Failed validation at a second slot must not publish.
     unsafe {
         assert_eq!(
-            heap.active_callable(slot, image, site, |_| Some(body)),
-            Some(body)
+            heap.active_callable(slot, image, site, |_| Some(body))
+                .map(|(id, owner)| (
+                    id,
+                    Arc::ptr_eq(owner.unwrap(), &old_code.upgrade().unwrap())
+                )),
+            Some((body, true))
         );
         let other = CallerSlot { source: 1, ..site };
-        assert_eq!(heap.active_callable(slot, image, other, |_| None), None);
-        assert_eq!(heap.active_callable(slot, image, other, |_| None), None);
         assert_eq!(
-            heap.active_callable(slot, image.wrapping_add(1), site, |_| panic!("stale image")),
+            heap.active_callable(slot, image, other, |_| None)
+                .map(|target| target.0),
+            None
+        );
+        assert_eq!(
+            heap.active_callable(slot, image, other, |_| None)
+                .map(|target| target.0),
+            None
+        );
+        assert_eq!(
+            heap.active_callable(slot, image.wrapping_add(1), site, |_| panic!("stale image"))
+                .map(|target| target.0),
             None
         );
     }
@@ -602,7 +615,10 @@ fn a_borrowed_callable_lookup_preserves_the_lease_until_sweep() {
     unsafe { heap.collect(&[slot]) }.unwrap();
     // SAFETY: the rooted callable survived collection and is still readable.
     assert_eq!(
-        unsafe { heap.active_callable(slot, image, site, |_| panic!("lost live proof")) },
+        unsafe {
+            heap.active_callable(slot, image, site, |_| panic!("lost live proof"))
+                .map(|target| target.0)
+        },
         Some(body)
     );
     // SAFETY: the successful lookup above cannot collect.

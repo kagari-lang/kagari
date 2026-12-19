@@ -6,7 +6,7 @@ use kagari_types::{scalar::BuiltinType, ty::TyKind};
 use thiserror::Error;
 
 use crate::{
-    code::{BodyIndex, CodeLease, ProgramImage},
+    code::{BodyIndex, CodeLease},
     heap::GcHeap,
 };
 
@@ -23,27 +23,29 @@ pub(super) struct StaticCells {
     pub(super) fail_root_reserve: bool,
 }
 
-#[derive(Clone)]
-pub(super) struct Recipe {
+/// One immutable selection per installed slot, shared by every actor.
+#[derive(Debug, Clone)]
+pub(crate) struct Recipe {
     lease: Arc<CodeLease>,
     body: BodyIndex,
 }
 
 impl Recipe {
-    pub(super) fn new(code: &Arc<CodeLease>, body: BodyIndex) -> Self {
+    pub(crate) fn new(code: &Arc<CodeLease>, initializer: BodyIndex) -> Self {
         Self {
-            lease: code.select(body).clone(),
-            body,
+            lease: Arc::clone(code),
+            body: initializer,
         }
     }
 
-    pub(super) fn epoch(&self) -> u64 {
-        self.lease.epoch()
+    #[cfg(test)]
+    pub(super) fn target(&self) -> (&Arc<CodeLease>, BodyIndex) {
+        (&self.lease, self.body)
     }
 }
 
 enum Cell {
-    Cold(Recipe),
+    Cold,
     Initializing,
     ReadyScalar(u64),
     // The corresponding heap root bank entry is the only stored reference.
@@ -68,69 +70,28 @@ impl StaticFailure {
 }
 
 impl StaticCells {
-    pub(super) fn install_initial(
-        &mut self,
-        heap: &mut GcHeap,
-        image: &ProgramImage,
-    ) -> Result<(), Fault> {
-        let count = image.static_bindings().len();
-        if self.len() == count {
-            return Ok(());
-        }
-        self.reserve(heap, count)?;
-        self.append_initial(image);
-        self.commit_roots(heap, count);
-        Ok(())
-    }
-
     pub(super) fn len(&self) -> usize {
         self.cells.len()
     }
 
-    pub(super) fn reserve(&mut self, heap: &mut GcHeap, count: usize) -> Result<(), Fault> {
-        let additional = count
-            .checked_sub(self.len())
-            .expect("stable static slot prefix");
-        if additional != 0 {
-            self.cells
-                .try_reserve(additional)
-                .map_err(|_| Fault::AllocationFailure)?;
-            #[cfg(test)]
-            if self.fail_root_reserve {
-                return Err(Fault::AllocationFailure);
-            }
-            heap.reserve_static_roots(count)?;
+    /// Reserve both banks before making the new suffix visible. No script,
+    /// allocator or publication access can intervene between the commits.
+    pub(super) fn extend(&mut self, heap: &mut GcHeap, count: usize) -> Result<(), Fault> {
+        let additional = count.checked_sub(self.len()).ok_or(Fault::StaleImage)?;
+        if additional == 0 {
+            return Ok(());
         }
-        Ok(())
-    }
-
-    pub(super) fn append_initial(&mut self, image: &ProgramImage) {
-        let bindings = image.static_bindings();
-        if self.len() == 0 {
-            self.append(
-                0,
-                bindings
-                    .iter()
-                    .map(|binding| Recipe::new(&image.code, binding.initializer)),
-            );
-        } else {
-            assert_eq!(self.len(), bindings.len());
+        self.cells
+            .try_reserve(additional)
+            .map_err(|_| Fault::AllocationFailure)?;
+        #[cfg(test)]
+        if self.fail_root_reserve {
+            return Err(Fault::AllocationFailure);
         }
-    }
-
-    pub(super) fn append(
-        &mut self,
-        first: usize,
-        initializers: impl ExactSizeIterator<Item = Recipe>,
-    ) {
-        assert_eq!(self.len(), first, "subscriber's introduction history");
-        assert!(initializers.len() <= self.cells.capacity() - first);
-        self.cells.extend(initializers.map(Cell::Cold));
-    }
-
-    pub(super) fn commit_roots(&self, heap: &mut GcHeap, count: usize) {
-        assert_eq!(self.len(), count);
+        heap.reserve_static_roots(count)?;
+        self.cells.resize_with(count, || Cell::Cold);
         heap.commit_static_roots(count);
+        Ok(())
     }
 }
 
@@ -147,7 +108,7 @@ impl Execution<'_> {
     ) -> Result<bool, Fault> {
         let cell = &mut self.statics.cells[slot as usize];
         match cell {
-            Cell::Cold(_) => {
+            Cell::Cold => {
                 self.admit_static(frame, slot, from_native)?;
                 return Ok(false);
             }
@@ -202,12 +163,12 @@ impl Execution<'_> {
         from_native: bool,
     ) -> Result<(), Fault> {
         self.check_cancel()?;
-        let Cell::Cold(recipe) = &self.statics.cells[slot as usize] else {
-            unreachable!("cold recipe")
-        };
+        let recipe = self.image.static_recipe(slot as usize);
         let body = recipe.lease.body(recipe.body).expect("linked initializer");
+        // Even a freshly introduced initializer uses its unit's local index.
+        // Only a recipe already owned by the active dispatch can borrow it.
         let retained =
-            (recipe.lease.image_id() != self.image.image_id()).then(|| recipe.lease.clone());
+            (!Arc::ptr_eq(&recipe.lease, &self.image.code)).then(|| Arc::clone(&recipe.lease));
         // A static has no staged arguments; the handoff preserves all caller
         // locals, including an already evaluated StoreStatic value.
         let call = self.call_handoff(caller, [0, 0]).reserve(
@@ -243,7 +204,7 @@ impl Execution<'_> {
             }
             _ => unreachable!("initializer return has an admitted cell"),
         }
-        let ty = &self.image.static_bindings()[slot as usize].contract.ty;
+        let ty = &self.image.static_contract(slot as usize).ty;
         *cell = match returned {
             Returned::Unit if matches!(ty.kind(), TyKind::Builtin(BuiltinType::Unit)) => {
                 Cell::ReadyScalar(0)

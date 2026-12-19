@@ -9,6 +9,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
+use rpds::HashTrieMapSync;
 use std::{collections::HashMap, mem::offset_of};
 
 /// Number of surrogate code points excluded by a dense char ordinal.
@@ -133,9 +134,22 @@ impl From<PackedEnum> for ArrayStorage {
 /// Physical decisions for exact applications. Recursion through an
 /// unresolved payload stays managed. A work list resolves each unary edge once.
 #[derive(Debug, Default)]
-pub struct PackedEnums(HashMap<Ty, Result<Encoding, StorageLimit>>);
+pub struct PackedEnums(HashTrieMapSync<Ty, Result<Encoding, StorageLimit>>);
 
 impl PackedEnums {
+    /// Share installed decisions and add only newly verified applications.
+    /// The verifier owns compatibility of references to installed layouts.
+    pub fn extended(&self, changes: Self, cancel: &CancellationToken) -> Result<Self, Cancelled> {
+        let mut result = Self(self.0.clone());
+        for (ty, state) in &changes.0 {
+            cancel.check()?;
+            if !self.0.contains_key(ty) {
+                result.0.insert_mut(ty.clone(), *state);
+            }
+        }
+        Ok(result)
+    }
+
     pub fn derive<'a>(
         layouts: impl Iterator<Item = &'a EnumLayout>,
         cancel: &CancellationToken,
@@ -174,7 +188,7 @@ impl PackedEnums {
                 if let Some(users) = waiting.remove(&key) {
                     work.extend(users);
                 }
-                result.0.insert(key, state);
+                result.0.insert_mut(key, state);
             }
         }
         Ok(result)

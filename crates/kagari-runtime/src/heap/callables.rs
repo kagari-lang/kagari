@@ -103,15 +103,15 @@ impl GcHeap {
     /// validator must check this slot's signature in the active image.
     #[inline]
     pub(crate) unsafe fn active_callable(
-        &mut self,
+        &self,
         receiver: GcSlot,
         image: u64,
         site: CallerSlot,
         verify: impl FnOnce(Callable<&Arc<CodeLease>>) -> Option<BodyIndex>,
-    ) -> Option<BodyIndex> {
+    ) -> Option<(BodyIndex, Option<&Arc<CodeLease>>)> {
         // SAFETY: the caller keeps the exact typed receiver live.
         if let Some(slot) = unsafe { read_named(receiver) } {
-            return verify(Callable::Named(slot));
+            return Some((verify(Callable::Named(slot))?, None));
         }
         // SAFETY: the verified callable stays live through the signature check.
         let entry = unsafe { self.callables.lookup(receiver) }?;
@@ -125,7 +125,7 @@ impl GcHeap {
             })?;
             entry.checked.set(Some(site));
         }
-        Some(entry.body)
+        Some((entry.body, Some(&entry.lease)))
     }
 }
 

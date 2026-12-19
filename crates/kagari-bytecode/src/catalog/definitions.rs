@@ -8,7 +8,7 @@ use super::{
 use crate::{
     program::{
         CompactModule, CompactTarget, ModuleRef,
-        contract::{BodyRole, Layout, Native, Row, ServiceRole, Shape},
+        contract::{BodyRole, Layout, Native, Row, ServiceRole, Shape, callable_symbol},
     },
     verify::{Rule, VerifyError},
 };
@@ -45,7 +45,10 @@ pub(super) fn verify(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<()
         Ok(())
     })?;
     check_modules(graph.program, cancel, |owner, module| {
-        operands(module, cancel)?;
+        let tables = graph
+            .patch
+            .map_or(module.vtables.len(), |patch| patch.table_count(owner));
+        operands(module, tables, cancel)?;
         for layout in &module.layouts {
             check(cancel)?;
             if !graph
@@ -157,6 +160,7 @@ pub(super) fn verify(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<()
             let id = &import.instance.declaration;
             Rule::Link.require(
                 import.instance.generated.is_none()
+                    && callable_symbol(id)
                     && id.name().is_some_and(|name| !name.is_empty())
                     && graph.visible(owner, graph.owner(id.module())?)
                     && valid_access(import.access),
@@ -188,12 +192,16 @@ pub(super) fn verify(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<()
     })
 }
 
-fn operands(module: &CompactModule, cancel: &CancellationToken) -> Result<(), VerifyError> {
+fn operands(
+    module: &CompactModule,
+    tables: usize,
+    cancel: &CancellationToken,
+) -> Result<(), VerifyError> {
     if [
         module.structures.len(),
         module.enumerations.len(),
         module.statics.len(),
-        module.vtables.len(),
+        tables,
         module.native_imports.len(),
         module.host_fields.len(),
     ]

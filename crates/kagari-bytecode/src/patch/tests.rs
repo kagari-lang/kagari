@@ -1,13 +1,21 @@
 use super::*;
 use crate::{
     artifact::CompactArtifact,
-    program::{DebugLocal, FuncDebugInfo, Origin, PcOrigin, sections::Document},
+    program::{
+        CompactVTable, DebugLocal, FuncDebugInfo, Origin, PcOrigin,
+        contract::{BodyRole, Export, ExportTarget, Native, Static, Table, View, nominal},
+        sections::{Document, Reload},
+    },
     verify::{Record, Site},
-    wire::chapter_14::standalone,
+    wire::{self, chapter_14::standalone},
     word::{CompactOp, Opcode, Operands as Fields, ResultSlot, encode},
 };
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_exec::abi::representation::SlotBank;
+use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
+    statics::StaticContract,
+};
+use kagari_types::scalar::BuiltinType;
 use std::assert_matches;
 
 struct Script(bool);
@@ -46,6 +54,186 @@ fn change(body: CompactFunction) -> Patch {
         functions: vec![Function::Replace(body)],
         ..Patch::default()
     }
+}
+
+#[test]
+fn installed_imports_must_be_unique_and_cannot_extend_the_input_module_indices() {
+    let cancel = CancellationToken::default();
+    let mut program = wire::decode(&standalone(), &cancel).unwrap();
+    program.reload = Some(Reload::default());
+    let mut supplier = Part::new(ModuleIdentity::single_file("supplier"));
+    let owner = DefinitionId::root(supplier.module.identity.clone()).unwrap();
+    let view = nominal(&owner.child(DefinitionKind::Trait, "View", 0).unwrap(), &[]);
+    supplier.module.interfaces.push(View {
+        interface: view.clone(),
+        access: Visibility::Public,
+        parents: vec![],
+        methods: vec![],
+    });
+    let export = Export {
+        name: "supplier".into(),
+        target: ExportTarget::Module(ModuleRef::new(1)),
+    };
+    supplier.module.exports.push(export.clone());
+    program.modules.push(supplier.module.clone());
+    let module = &mut program.modules[0];
+    module.dependencies.push(ModuleRef::new(1));
+    let owner = DefinitionId::root(module.identity.clone()).unwrap();
+    let mut import = Native {
+        instance: program.functions[0].identity.clone(),
+        access: Visibility::Private,
+        signature: program.functions[0].signature.clone(),
+        receiver_access: None,
+        callbacks: vec![],
+        result_adapter: None,
+    };
+    import.instance.declaration = owner.child(DefinitionKind::Function, "one", 0).unwrap();
+    import.signature.result = Ty::interface(view);
+    module.native_imports.push(import.clone());
+    let mut part = Part::new(module.identity.clone());
+    part.import_refs.push(import.instance.clone());
+    import.instance.declaration = owner.child(DefinitionKind::Function, "two", 0).unwrap();
+    module.native_imports.push(import.clone());
+    import.access = Visibility::Public;
+    module.native_imports.push(import.clone());
+    let initial = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    let directory = Directory::new(&initial, &cancel).unwrap().unwrap();
+    let mut patch = Patch {
+        modules: vec![part],
+        ..Patch::default()
+    };
+    // The installed signature pulls in the supplier. Its implicit M1
+    // cannot be named by an incoming export without an explicit owner.
+    let linked = directory
+        .verify(patch.clone(), &Script(true), false, &cancel)
+        .unwrap();
+    assert_eq!(
+        linked.parts.program.modules[1].identity,
+        supplier.module.identity
+    );
+    patch.modules[0].module.exports.push(export);
+    assert_matches!(
+        directory.verify(patch.clone(), &Script(true), false, &cancel),
+        Err(Error::Codec(CompactCodecError::Invalid("module index")))
+    );
+    patch.modules.push(Part::new(supplier.module.identity));
+    let bytes = patch.encode(directory.predecessor(), &cancel).unwrap();
+    let linked = directory
+        .verify_bytes(&bytes, &Script(true), false, &cancel)
+        .unwrap();
+    assert_eq!(linked.parts.program.modules[0].exports.len(), 1);
+    patch.modules[0].import_refs[0] = import.instance;
+    let bytes = patch.encode(directory.predecessor(), &cancel).unwrap();
+    assert_matches!(
+        directory.verify_bytes(&bytes, &Script(true), false, &cancel),
+        Err(Error::Verify(VerifyError::InvalidProduct {
+            rule: Rule::Link,
+            reason: "ambiguous importer binding",
+            ..
+        }))
+    );
+}
+
+#[test]
+fn noncallable_keys_cannot_encode_as_an_ordinary_function_with_a_literal_name() {
+    let cancel = CancellationToken::default();
+    let (directory, mut main) = installation(&cancel);
+    let owner = DefinitionId::root(main.identity.module().clone()).unwrap();
+    let mut patch = change(main.clone());
+    main.identity.declaration = owner
+        .child(DefinitionKind::Function, "@3:0:3:bad", 0)
+        .unwrap();
+    patch.functions = vec![Function::Add(main.clone())];
+    let bytes = patch.encode(directory.predecessor(), &cancel).unwrap();
+    let linked = directory
+        .verify_bytes(&bytes, &Script(true), false, &cancel)
+        .unwrap();
+    assert_eq!(linked.parts.program.functions[0].identity, main.identity);
+    main.identity.declaration = owner.child(DefinitionKind::Struct, "bad", 0).unwrap();
+    patch.functions = vec![Function::Add(main.clone())];
+    assert_matches!(
+        directory.verify(patch, &Script(true), false, &cancel),
+        Err(Error::Codec(CompactCodecError::Invalid("symbol kind")))
+    );
+    let mut program = wire::decode(&standalone(), &cancel).unwrap();
+    program.functions[0] = main;
+    assert_matches!(
+        VerifiedCompactProgram::new(program, &cancel),
+        Err(VerifyError::InvalidProduct {
+            rule: Rule::Type,
+            reason: "duplicate or invalid concrete body key",
+            ..
+        })
+    );
+}
+
+#[test]
+fn installed_ancestor_rows_are_not_make_interface_operands() {
+    let cancel = CancellationToken::default();
+    let mut program = wire::decode(&standalone(), &cancel).unwrap();
+    program.reload = Some(Reload::default());
+    let mut body = program.functions[0].clone();
+    let module = &mut program.modules[0];
+    let owner = DefinitionId::root(module.identity.clone()).unwrap();
+    let mut parents = Vec::new();
+    let mut rows = Vec::new();
+    let receiver = body.signature.result.clone();
+    for name in ["Parent", "Child"] {
+        let view = nominal(&owner.child(DefinitionKind::Trait, name, 0).unwrap(), &[]);
+        module.interfaces.push(View {
+            interface: view.clone(),
+            access: Visibility::Public,
+            parents,
+            methods: vec![],
+        });
+        module.vtables.push(CompactVTable::Definition(Table {
+            view: view.clone(),
+            access: Visibility::Public,
+            receiver: receiver.clone(),
+            targets: vec![],
+            parents: rows,
+        }));
+        parents = vec![view];
+        rows = vec![Row::new(ModuleRef::new(0), 0)];
+    }
+    let child = Ty::interface(parents.pop().unwrap());
+    let initial = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    let directory = Directory::new(&initial, &cancel).unwrap().unwrap();
+    let mut patch = change(body.clone());
+    patch.modules[0].row_refs.push((receiver, child.clone()));
+    let entry = body.identity.clone();
+    body.identity.declaration = owner.child(DefinitionKind::Function, "make", 0).unwrap();
+    body.refs.push(SlotType::Value(child));
+    let mut build = |table| {
+        let mut edited = body.clone();
+        let make = encode(
+            Opcode::MakeInterface,
+            Fields::MakeInterface {
+                dst: 0,
+                receiver: 0,
+                bank: SlotBank::Scalar,
+                table,
+            },
+        )
+        .unwrap();
+        edited.words.splice(1..1, make.as_words().iter().copied());
+        patch.functions = vec![Function::Reference(entry.clone()), Function::Add(edited)];
+        let bytes = patch.encode(directory.predecessor(), &cancel).unwrap();
+        directory.verify_bytes(&bytes, &Script(true), false, &cancel)
+    };
+    assert_matches!(
+        build(1),
+        Err(Error::Verify(VerifyError::InvalidProduct {
+            rule: Rule::Link,
+            site: Site {
+                record: Record::Function(1),
+                pc: Some(1)
+            },
+            ..
+        }))
+    );
+    let linked = build(0).unwrap();
+    assert_eq!(linked.parts.program.modules[0].vtables.len(), 2);
 }
 
 #[test]
@@ -114,6 +302,89 @@ fn only_admitted_evidence_enables_changes_and_competing_drafts_cannot_both_commi
 }
 
 #[test]
+fn extending_a_local_grant_preserves_the_owner_and_isolates_other_branches() {
+    let cancel = CancellationToken::default();
+    let mut program = wire::decode(&standalone(), &cancel).unwrap();
+    let row = Row::new(ModuleRef::new(0), 0);
+    program.reload = Some(Reload {
+        recipes: vec![Recipe {
+            cell: row,
+            direct: vec![42],
+            bindings: vec![],
+        }],
+        demands: vec![],
+    });
+    let module = &mut program.modules[0];
+    let root = DefinitionId::root(module.identity.clone()).unwrap();
+    let mut init = program.functions[0].clone();
+    init.role = BodyRole::Initializer;
+    init.access = Visibility::Private;
+    init.identity.declaration = root.child(DefinitionKind::Function, "init", 0).unwrap();
+    let cell = Static {
+        contract: StaticContract {
+            declaration: root.child(DefinitionKind::Static, "state", 0).unwrap(),
+            supplier: module.identity.clone(),
+            name: "state".into(),
+            ty: init.signature.result.clone(),
+            mutable: true,
+            visibility: Visibility::Private,
+        },
+        arguments: vec![],
+        initializer: FunctionRef::new(1),
+        permitted: Some(vec![FunctionRef::new(0), FunctionRef::new(1)]),
+    };
+    let key = directory::cell_key(&cell).unwrap();
+    module.statics.push(cell);
+    program.functions[0].identity.arguments = vec![init.signature.result.clone()];
+    program.functions.push(init);
+    let mut original = program.functions[0].clone();
+    let initial = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    let mut granted = Directory::new(&initial, &cancel).unwrap().unwrap();
+    let mut sibling = granted.clone();
+    let mut fresh = original.clone();
+    fresh.identity.arguments = vec![Ty::builtin(BuiltinType::Bool)];
+    let mut part = Part::new(key.owner.clone());
+    part.cell_refs.push(key);
+    let mut patch = Patch {
+        modules: vec![part],
+        functions: vec![Function::Add(fresh.clone())],
+        ..Patch::default()
+    };
+    patch.grants.push(Grant {
+        cell: row,
+        permitted: vec![FunctionRef::new(0)],
+    });
+    for directory in [&mut granted, &mut sibling] {
+        let draft = directory
+            .verify(patch.clone(), &Script(true), false, &cancel)
+            .unwrap();
+        directory.commit(draft.extension, &cancel).unwrap();
+        patch.grants.clear();
+    }
+
+    // Both branches now have the same functions. Only one extended the grant.
+    let load = encode(Opcode::LoadStaticScalar, Fields::Index { reg: 0, index: 0 }).unwrap();
+    for body in [&mut original, &mut fresh] {
+        body.words.splice(..1, load.as_words().iter().copied());
+    }
+    patch.functions = vec![Function::Replace(original), Function::Replace(fresh)];
+    granted
+        .verify(patch.clone(), &Script(true), false, &cancel)
+        .unwrap();
+    assert_matches!(
+        sibling.verify(patch, &Script(true), false, &cancel),
+        Err(Error::Verify(VerifyError::InvalidProduct {
+            rule: Rule::Link,
+            reason: "function-local static access",
+            site: Site {
+                record: Record::Function(1),
+                pc: Some(0)
+            },
+        }))
+    );
+}
+
+#[test]
 fn references_resolve_without_body_rows_and_errors_use_input_ordinals() {
     let cancel = CancellationToken::default();
     let (mut directory, mut main) = installation(&cancel);
@@ -125,6 +396,17 @@ fn references_resolve_without_body_rows_and_errors_use_input_ordinals() {
     leaf.access = Visibility::Private;
     let mut patch = change(main.clone());
     patch.functions = vec![Function::Add(leaf.clone())];
+    let pinned = directory.clone();
+    let rejected = pinned
+        .verify(patch.clone(), &Script(true), false, &cancel)
+        .unwrap();
+    let cancelled = CancellationToken::default();
+    cancelled.cancel();
+    assert_matches!(
+        directory.commit(rejected.extension, &cancelled),
+        Err(Error::Verify(VerifyError::Cancelled))
+    );
+    assert_eq!(directory.predecessor(), pinned.predecessor());
     let added = directory
         .verify(patch.clone(), &Script(true), false, &cancel)
         .unwrap();
@@ -132,6 +414,8 @@ fn references_resolve_without_body_rows_and_errors_use_input_ordinals() {
     assert_eq!(added.slots, [Some(leaf_slot)]);
     assert!(directory.slot(&leaf.identity).is_none());
     directory.commit(added.extension, &cancel).unwrap();
+    assert_eq!(directory.slot(&leaf.identity), Some(leaf_slot));
+    assert!(pinned.slot(&leaf.identity).is_none());
     assert_matches!(
         directory.verify(patch, &Script(true), false, &cancel),
         Err(Error::Verify(VerifyError::InvalidProduct {

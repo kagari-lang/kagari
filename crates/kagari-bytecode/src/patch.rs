@@ -12,6 +12,7 @@ mod tests;
 
 use self::directory::{Owner, Records};
 use crate::{
+    catalog::check,
     program::{
         CompactFunction, CompactModule, ModuleRef,
         contract::{Key, Row},
@@ -126,8 +127,17 @@ pub(crate) struct Operands {
     pub(crate) cells: HashSet<Row>,
     pub(crate) imports: HashSet<Row>,
     pub(crate) tables: HashSet<Row>,
+    // Only the original P3 rowRefs and definitions have local ordinals.
+    // ABI resolution can append extra suppliers and even whole modules.
+    pub(crate) table_counts: Vec<usize>,
     pub(crate) constants: HashSet<Row>,
     pub(crate) exposed: HashSet<ModuleRef>,
+}
+
+impl Operands {
+    pub(crate) fn table_count(&self, owner: usize) -> usize {
+        self.table_counts.get(owner).copied().unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Error)]
@@ -138,13 +148,13 @@ pub enum Error {
     Verify(#[from] VerifyError),
 }
 
-/// Stable contracts for one live installation. There is no path back to
-/// the initial byte stream or any implementation body.
-#[derive(Debug)]
+/// Stable contracts for one live installation. Cloning pins the immutable
+/// owners and shared index roots, never the byte stream or any body.
+#[derive(Debug, Clone)]
 pub struct Directory {
     predecessor: [u8; 32],
     overflow: OverflowPolicy,
-    owners: HashMap<ModuleIdentity, Owner>,
+    owners: Arc<HashMap<ModuleIdentity, Owner>>,
     installed: Records,
 }
 
@@ -171,7 +181,7 @@ pub struct VerifiedPatch {
     pub source_text: Option<Vec<String>>,
 }
 
-/// Only additions to the installed contracts, plus the successor identity.
+/// Private successor roots sharing unchanged contracts with the pinned base.
 #[derive(Debug)]
 pub struct Extension {
     base: [u8; 32],
@@ -190,7 +200,7 @@ impl Directory {
             return Ok(None);
         }
         let predecessor = codec::base(program, cancel)?;
-        let owners = directory::owners(program, cancel)?;
+        let owners = Arc::new(directory::owners(program, cancel)?);
         let installed = Records::initial(program, cancel)?;
         Ok(Some(Self {
             predecessor,
@@ -230,15 +240,16 @@ impl Directory {
         self.resolve(patch, next, decoded, authority, has_buffer, cancel)
     }
 
-    /// Reserve before mutating any published key. The caller owns the live
-    /// installation check and serializes the entire publication.
+    /// Install a verified successor without allocating. The caller owns
+    /// the live installation check and serializes the entire publication.
     pub fn commit(
         &mut self,
         extension: Extension,
         cancel: &CancellationToken,
     ) -> Result<(), Error> {
         Rule::Update.require(self.predecessor == extension.base, "stale patch")?;
-        self.installed.append(extension.records, cancel)?;
+        check(cancel)?;
+        self.installed = extension.records;
         self.predecessor = extension.next;
         Ok(())
     }

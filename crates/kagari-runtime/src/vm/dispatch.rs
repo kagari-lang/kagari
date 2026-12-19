@@ -470,10 +470,12 @@ impl Execution<'_> {
                         let result = instruction.direct_result().expect("verified direct result");
                         let handoff = CallHandoff::new(body, caller, bases);
                         let callee = target.body;
-                        if caller.image != 0 {
+                        let transfer = body.needs_transfer(callee);
+                        if transfer {
                             self.prepare_arguments(caller, Some(callee), bases[0], 0)?;
                         }
                         if caller.image == 0
+                            && !transfer
                             && !(native_enabled
                                 && self
                                     .select_native_entry(&image.code, target.index)
@@ -533,6 +535,12 @@ impl Execution<'_> {
                             && self.try_call_active_closure(body, instruction, native_enabled)
                         {
                             let entered = current!();
+                            if entered.image != 0 {
+                                let (target, mut banks) =
+                                    self.scratch.frame_registers(&image.code, entered)?;
+                                banks.import_inputs(self.heap, target)?;
+                                continue 'frame;
+                            }
                             let target = image.code.body(entered.body).expect("linked closure");
                             self.scratch
                                 .registers(entered)

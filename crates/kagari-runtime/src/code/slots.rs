@@ -1,5 +1,6 @@
 //! Assign stable named slots and check their lineage-wide call contracts.
 
+use rpds::VectorSync;
 use std::collections::{HashMap, HashSet};
 
 use kagari_base::cancellation::CancellationToken;
@@ -7,7 +8,8 @@ use kagari_bytecode::program::{CompactProgram, contract::BodyRole};
 use kagari_exec::ids::FunctionRef;
 
 use super::{
-    ActiveSlot, BodyIndex, ClosureTarget, LinkError, PreparedFunc, SlotPlan, StagedProgram, poll,
+    ActiveSlot, BodyIndex, ClosureTarget, LinkError, PreparedFunc, SlotPlan, StagedProgram,
+    WireSlots, poll,
 };
 
 impl SlotPlan {
@@ -126,10 +128,14 @@ impl SlotPlan {
                 // longer prove compatibility with all earlier callers.
                 let uniform_transport = prior.is_none_or(|(active, code)| {
                     active.uniform_transport
-                        && code.body(active.body).expect("inherited body").transport()
+                        && code
+                            .function(FunctionRef::new(slot))
+                            .expect("inherited body")
+                            .transport()
                             == bodies[body.index() as usize].transport()
                 });
                 Ok(ActiveSlot {
+                    unit: None,
                     body,
                     uniform_transport,
                     named_callable: named.contains(&FunctionRef::new(body.index() as usize)),
@@ -138,11 +144,64 @@ impl SlotPlan {
             })
             .collect()
     }
+}
 
-    pub(super) fn target(&self, wire: FunctionRef) -> ClosureTarget {
-        self.wire_to_stable[wire.index()].map_or_else(
+impl ClosureTarget {
+    pub(super) fn link(slots: &WireSlots, wire: FunctionRef) -> Self {
+        slots[wire.index()].map_or_else(
             || ClosureTarget::Exact(BodyIndex::from_wire(wire)),
             ClosureTarget::Named,
         )
+    }
+}
+
+// Keep a page contiguous. VectorSync shares the radix tree above it and
+// copies just one path when a private draft first edits a shared page.
+const PAGE: usize = 64;
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct BindingPages(VectorSync<Vec<ActiveSlot>>);
+
+impl BindingPages {
+    pub(super) fn from_slots(
+        slots: Box<[ActiveSlot]>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, LinkError> {
+        let mut result = Self::default();
+        for slot in slots {
+            poll(cancel)?;
+            result.push(slot)?;
+        }
+        Ok(result)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.0
+            .last()
+            .map_or(0, |last| (self.0.len() - 1) * PAGE + last.len())
+    }
+
+    pub(super) fn get(&self, slot: usize) -> Option<&ActiveSlot> {
+        self.0.get(slot / PAGE)?.get(slot % PAGE)
+    }
+
+    #[cfg(test)]
+    pub(super) fn get_mut(&mut self, slot: usize) -> Option<&mut ActiveSlot> {
+        self.0.get_mut(slot / PAGE)?.get_mut(slot % PAGE)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &ActiveSlot> {
+        self.0.iter().flatten()
+    }
+
+    pub(super) fn push(&mut self, slot: ActiveSlot) -> Result<(), LinkError> {
+        if self.0.last().is_none_or(|page| page.len() == PAGE) {
+            self.0.push_back_mut(Vec::new());
+        }
+        let page = self.0.get_mut(self.0.len() - 1).expect("last binding page");
+        page.try_reserve(1)
+            .map_err(|_| LinkError::Allocation("binding page"))?;
+        page.push(slot);
+        Ok(())
     }
 }

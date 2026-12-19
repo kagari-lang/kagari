@@ -60,7 +60,6 @@ fn ordinary_never_calls_preserve_the_callee_trap_and_completed_effects() {
             .unwrap();
         let image = StagedProgram::link(product, &cancel).unwrap();
         let entry = image.function_ref(&main_id).unwrap();
-        let stop = image.function_ref(&stop_id).unwrap();
         let marker = image.function_ref(&marker_id).unwrap();
         let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
         let args = |fail| [Argument::Scalar(fail), Argument::Scalar(0)];
@@ -77,7 +76,8 @@ fn ordinary_never_calls_preserve_the_callee_trap_and_completed_effects() {
             Fault::Numeric(ScalarError::Arithmetic(ArithmeticError::DivisionByZero))
         ));
         let location = error.location.unwrap();
-        assert_eq!(location.body, image.image.body_index(stop).unwrap());
+        assert_eq!(location.body_index() as usize, stop.index());
+        assert_eq!(location.function(), &stop_id);
         assert_eq!(location.pc, divide_pc);
         let span = location.source.unwrap().span;
         assert_eq!(

@@ -44,7 +44,7 @@ use super::{
 #[cfg(test)]
 use super::{InstructionObserver, scratch::Scratch};
 use crate::{
-    code::{BodyIndex, CodeLease},
+    code::{BodyIndex, CodeLease, PreparedFunc},
     heap::{GcHeap, GcSlot, roots::Root},
     task::{
         FutureWait, Registration, lock,
@@ -220,6 +220,17 @@ pub struct TaskOrigin {
     pub image_id: u64,
     pub epoch: u64,
     pub callable: Arc<ConcreteFunctionIdentity>,
+}
+
+impl TaskOrigin {
+    pub(super) fn from_body(body: &PreparedFunc) -> Self {
+        let version = &body.symbols.version;
+        Self {
+            image_id: version.image.image_id,
+            epoch: version.image.epoch,
+            callable: Arc::clone(&version.function),
+        }
+    }
 }
 
 struct TaskControl {
@@ -476,18 +487,12 @@ impl Vm {
         }
         let function = self.select_entry(cancel)?;
         let index = self.active.body_index(function).expect("linked entry slot");
-        let entry = QueuedEntry {
-            lease: self.active.code.select(index).clone(),
-            body: index,
-        };
+        let (lease, body) = self.active.code.capture(index);
+        let entry = QueuedEntry { lease, body };
         let body = entry.lease.body(entry.body).expect("linked entry body");
         let ty = body.signature.result.clone();
-        let origin = TaskOrigin {
-            image_id: entry.lease.image_id(),
-            epoch: entry.lease.epoch(),
-            callable: body.symbols.version.function.clone(),
-        };
-        let body_index = entry.body;
+        let origin = TaskOrigin::from_body(body);
+        let body_index = index;
         let handle = self
             .tasks
             .get_or_insert_with(Box::default)
@@ -820,7 +825,7 @@ impl Task {
     fn resume(&self, execution: &mut Execution<'_>, phase: &Phase) -> Result<(), Fault> {
         match phase {
             Phase::Entry(entry) => {
-                let retained = (execution.image.image_id() != entry.lease.image_id())
+                let retained = (!Arc::ptr_eq(&execution.image.code, &entry.lease))
                     .then(|| entry.lease.clone());
                 execution.enter_body(entry.body, retained, None, &[])
             }
@@ -962,11 +967,7 @@ impl ColdFuture {
         if &body.signature.result != output {
             return Err(Fault::InvalidEntry);
         }
-        let origin = TaskOrigin {
-            image_id: lease.image_id(),
-            epoch: lease.epoch(),
-            callable: body.symbols.version.function.clone(),
-        };
+        let origin = TaskOrigin::from_body(body);
         Ok((
             Self {
                 slot,
@@ -997,7 +998,7 @@ impl ColdFuture {
         Ok((
             body.frame_extent(false),
             1,
-            usize::from(current.image_id() != lease.image_id()),
+            usize::from(!Arc::ptr_eq(current, &lease)),
         ))
     }
 }
@@ -1014,7 +1015,7 @@ impl Phase {
                 Ok((
                     body.frame_extent(false),
                     1,
-                    usize::from(current.image_id() != entry.lease.image_id()),
+                    usize::from(!Arc::ptr_eq(current, &entry.lease)),
                 ))
             }
             Self::Cold(future) => future.requirements(heap, current),

@@ -61,8 +61,21 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
         .clone();
     let invoke_id = identity(&program, "invoke");
     let helper = identity(&program, "helper");
+    let named_identity = program
+        .function(FunctionRef::new(named_target.index() as usize))
+        .unwrap()
+        .identity
+        .clone();
     let before = StagedProgram::link(program, &cancel).unwrap();
-    let old = Arc::downgrade(before.image.code.select(target));
+    let factory = before
+        .image
+        .body_index(before.function_ref(&make_id).unwrap())
+        .unwrap();
+    let old = Arc::downgrade(&before.image.code.child(factory, target));
+    let named_target = before
+        .image
+        .body_index(before.function_ref(&named_identity).unwrap())
+        .unwrap();
     let old_named = Arc::downgrade(before.image.code.select(named_target));
     let helper_body = before
         .image

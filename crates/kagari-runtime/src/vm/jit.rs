@@ -55,7 +55,7 @@ use crate::{
         BodyIndex, CodeLease, PreparedFunc, ProgramImage,
         compiled::{CompiledCode, NativeEntry, NativeTier},
     },
-    compact::jit::{BackendCounts, Exports},
+    compact::jit::{BackendCounts, tier::View},
     heap::GcSlot,
     native::binding::{NativeFault, NativeInvoker},
 };
@@ -75,6 +75,8 @@ pub(super) struct ActorNative {
     public_entries: bool,
     jit_entries: u64,
     aot_entries: u64,
+    view: Option<View>,
+    retained_epoch: u64,
     // Sorted exact addresses, with no ownership of executable images.
     exclusions: Vec<(u64, u32)>,
 }
@@ -82,23 +84,33 @@ pub(super) struct ActorNative {
 pub(super) struct NativeActivation<'a> {
     actor: &'a mut ActorNative,
     publication: u64,
-    retained_epoch: u64,
-    exports: Option<Arc<Exports>>,
 }
 
 impl ActorNative {
-    /// Freeze visibility across all stack checks and entries in this
-    /// activation. Retained leases use the same worker clock.
+    /// Freeze the worker view once after static adoption succeeds. A new
+    /// root needs its own directory even at the same worker generation.
+    pub(super) fn refresh(&mut self, image: &ProgramImage, changed: bool) {
+        if changed {
+            self.view = None;
+        }
+        if let CompiledCode::Tiered(tiered) = image.code.compiled() {
+            tiered.refresh(&mut self.view);
+        }
+        // Eager installations can publish retained loops independently
+        // of the current image. A root without that worker reads no clock.
+        self.retained_epoch = image.retained.epoch();
+    }
+
+    /// Conversions and multiple tasks in one scheduler drive all borrow
+    /// the same view, including during synchronous reentry.
     pub(super) fn begin(&mut self, image: &ProgramImage) -> NativeActivation<'_> {
-        let (publication, exports) = match image.code.compiled() {
-            CompiledCode::Tiered(tiered) => tiered.snapshot(),
-            _ => (u64::MAX, None),
+        let publication = match image.code.compiled() {
+            CompiledCode::Tiered(_) => self.view.as_ref().map_or(0, |view| view.cutoff),
+            _ => u64::MAX,
         };
         NativeActivation {
             actor: self,
             publication,
-            retained_epoch: image.retained.epoch(),
-            exports,
         }
     }
 }
@@ -261,6 +273,7 @@ impl Execution<'_> {
             let epoch = self
                 .native_state()
                 .expect("selected activation")
+                .actor
                 .retained_epoch;
             self.image
                 .retained
@@ -334,7 +347,8 @@ impl Execution<'_> {
                     .execution
                     .native
                     .as_ref()
-                    .and_then(|activation| activation.exports.as_deref()),
+                    .and_then(|activation| activation.actor.view.as_ref())
+                    .and_then(|view| view.exports.as_deref()),
                 _ => None,
             }
             .filter(|code| {

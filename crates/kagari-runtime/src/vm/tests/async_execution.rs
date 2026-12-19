@@ -326,6 +326,16 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
     let resume = resume_of(&product, "wide_caller").index();
     let entry = BodyIndex::new(u32::try_from(resume).unwrap());
     let image = link_core_fixture(product, &cancel);
+    let factory = image
+        .image
+        .body_index(
+            image
+                .image
+                .resolve_named(&image.bind_export("wide_caller").unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+    let owner = image.image.code.child(factory, entry);
     let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     let (gate, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
     let mut original = Scratch::default();
@@ -347,7 +357,7 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
     execution
         .enter_body(
             entry,
-            None,
+            Some(owner),
             None,
             &[Argument::Scalar(10), Argument::Ref(&gate)],
         )
@@ -734,7 +744,11 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
     let expected_resume = product.function(resume).unwrap().identity.clone();
     let (initial, [delayed, helper]) = link(product, ["delayed", "helper"], &cancel);
     let resume_body = BodyIndex::new(u32::try_from(resume.index()).unwrap());
-    let old_lease = Arc::downgrade(initial.image.code.select(resume_body));
+    let factory = initial
+        .image
+        .body_index(initial.image.resolve_named(&delayed).unwrap())
+        .unwrap();
+    let old_lease = Arc::downgrade(&initial.image.code.child(factory, resume_body));
     let helper_slot = initial.image.resolve_named(&helper).unwrap();
     let helper_body = initial.image.body_index(helper_slot).unwrap();
     let old_helper = Arc::downgrade(initial.image.code.select(helper_body));

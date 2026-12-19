@@ -193,7 +193,6 @@ impl Pool {
         args: Vec<u32>,
         outputs: Vec<(u32, u32)>,
     ) -> Result<Record, Error> {
-        require(id.kind() == Some(kind(tag)), "nominal type kind")?;
         Ok(Record::Nominal {
             tag,
             owner: self.module(id.module())?,

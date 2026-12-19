@@ -287,18 +287,18 @@ fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operand
         let limits = execution.limits;
         execution.limits.max_stack_bytes = size_of::<CallFrame>() + 3 * size_of::<u64>();
         assert!(matches!(
-            execution.reenter_exact(exact, args),
+            execution.reenter_admitted(exact,Some(execution.image.code.child(BodyIndex::new(CALLER as u32),exact)),None,args),
             Err(error) if matches!(error.fault, Fault::StackOverflow) && error.location.is_none()
         ));
         execution.limits = limits;
         execution.scratch.reentry_depth = u8::MAX;
         assert!(matches!(
-            execution.reenter_exact(exact, args),
+            execution.reenter_admitted(exact,Some(execution.image.code.child(BodyIndex::new(CALLER as u32),exact)),None,args),
             Err(error) if matches!(error.fault, Fault::NativeStackOverflow) && error.location.is_none()
         ));
         execution.scratch.reentry_depth = 0;
         assert!(matches!(
-            execution.reenter_exact(exact, args),
+            execution.reenter_admitted(exact,Some(execution.image.code.child(BodyIndex::new(CALLER as u32),exact)),None,args),
             Ok(Value::Scalar(0))
         ));
         assert_eq!(execution.scratch.reentry_depth, 0);
@@ -315,7 +315,17 @@ fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operand
     let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
     vm.with_execution([0, 0], &cancel, |execution| {
         assert!(matches!(
-            execution.reenter_exact(exact, args),
+            execution.reenter_admitted(
+                exact,
+                Some(
+                    execution
+                        .image
+                        .code
+                        .child(BodyIndex::new(CALLER as u32), exact)
+                ),
+                None,
+                args
+            ),
             Ok(Value::Scalar(1))
         ));
     });

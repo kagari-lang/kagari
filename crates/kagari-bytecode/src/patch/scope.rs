@@ -104,7 +104,6 @@ pub(super) fn owners(
 }
 
 pub(super) fn operands(
-    base: &Records,
     patch: &mut Patch,
     facts: &mut Operands,
     records: &mut Records,
@@ -137,7 +136,7 @@ pub(super) fn operands(
             };
             Rule::Update.require(
                 key.owner == part.module.identity
-                    && !base.cells.contains_key(&key)
+                    && !records.cells.contains_key(&key)
                     && additions.insert(key, descriptor).is_none(),
                 "new static collision or owner",
             )?;
@@ -145,18 +144,19 @@ pub(super) fn operands(
     }
     for (row, ids) in grants.additions {
         check(cancel)?;
+        if ids.is_empty() {
+            continue;
+        }
         let part = &patch.modules[row.owner.index()];
-        if let Some(key) = part.cell_refs.get(row.index as usize) {
-            let permissions = records.grants.entry(key.clone()).or_default();
-            for id in ids {
-                check(cancel)?;
-                let contract = records
-                    .functions
-                    .get(&id)
-                    .or_else(|| base.functions.get(&id))
-                    .ok_or(Rule::Type.invalid("ordinary grant application"))?;
-                permissions.add(&id, contract.access)?;
-            }
+        let key = &part.cell_refs[row.index as usize];
+        let permissions = records
+            .grants
+            .get_mut(key)
+            .expect("P4 installed local grant");
+        for id in ids {
+            check(cancel)?;
+            let contract = &records.functions[&id];
+            permissions.add(id, contract.access);
         }
     }
     for (i, part) in patch.modules.iter_mut().enumerate() {
@@ -171,7 +171,7 @@ pub(super) fn operands(
         for (index, key) in part.cell_refs.iter().enumerate() {
             check(cancel)?;
             Rule::Link.require(names.insert(key), "duplicate static operand")?;
-            if let Some(installed) = base.cells.get(key) {
+            if let Some(installed) = records.cells.get(key) {
                 facts.cells.insert(row(index));
                 let mut cell = installed.clone();
                 cell.permitted = grants.permitted.remove(&row(index));
@@ -199,7 +199,7 @@ pub(super) fn operands(
                 constants.insert(name),
                 "duplicate installed constant operand",
             )?;
-            let value = base
+            let value = records
                 .constants
                 .get(&(module.identity.clone(), name.clone()))
                 .ok_or(Rule::Link.invalid("unknown defining public constant"))?;
@@ -215,10 +215,12 @@ pub(super) fn operands(
         for (index, id) in part.import_refs.iter().enumerate() {
             check(cancel)?;
             Rule::Link.require(keys.insert(id.clone()), "duplicate installed import")?;
-            let import = base
+            let import = records
                 .imports
                 .get(&(module.identity.clone(), id.clone()))
-                .ok_or(Rule::Link.invalid("unavailable importer binding"))?;
+                .ok_or(Rule::Link.invalid("unavailable importer binding"))?
+                .as_ref()
+                .ok_or(Rule::Link.invalid("ambiguous importer binding"))?;
             imports.push(import.clone());
             facts.imports.insert(row(index));
         }
@@ -227,7 +229,7 @@ pub(super) fn operands(
             let id = &import.instance;
             Rule::Update.require(
                 keys.insert(id.clone())
-                    && !base
+                    && !records
                         .imports
                         .contains_key(&(module.identity.clone(), id.clone())),
                 "new import collision",

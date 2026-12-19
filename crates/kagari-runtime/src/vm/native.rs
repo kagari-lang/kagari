@@ -152,12 +152,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
                 let second = execution.scratch.refs[base + 1];
                 execution.check_parkable(&[first, second], false)?;
                 let frame = *execution.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
-                let lease = execution.frame_lease(frame);
-                let origin = TaskOrigin {
-                    image_id: lease.image_id(),
-                    epoch: lease.epoch(),
-                    callable: execution.body(frame).symbols.version.function.clone(),
-                };
+                let origin = TaskOrigin::from_body(execution.body(frame));
                 let upcoming = execution.heap.upcoming_future_bytes(2, 0)?;
                 // SAFETY: both inputs and every live frame edge remain in Scratch.
                 unsafe { execution.poll_heap(upcoming) }?;
@@ -475,7 +470,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         slot: usize,
         arguments: &[Argument<'_>],
     ) -> Result<Value, ExecutionError> {
-        let target = *self
+        let &(target, ref unit) = self
             .linked
             .selected
             .get(slot)
@@ -485,7 +480,12 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
                 self.execution.reenter_named(slot, arguments)
             }
             InterfaceTarget::Script(ClosureTarget::Exact(body)) => {
-                self.execution.reenter_exact(body, arguments)
+                self.execution.check_cancel()?;
+                let retained = unit
+                    .as_ref()
+                    .map(|owner| self.execution.image.code.with_selection(owner));
+                self.execution
+                    .reenter_admitted(body, retained, None, arguments)
             }
             InterfaceTarget::Native(slot) => {
                 Ok(self.execution.call_native_selected(slot, arguments)?)

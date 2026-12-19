@@ -102,9 +102,9 @@ impl DebugPoint<'_, '_> {
         let body = self.execution.body(frame);
         let pc = body.word_pc(frame.pc);
         Some(DebugSite {
-            image_id: lease.image_id(),
-            epoch: lease.epoch(),
-            body: frame.body,
+            image_id: body.symbols.version.image.image_id,
+            epoch: body.symbols.version.image.epoch,
+            body: lease.local_index(frame.body),
             function: &body.symbols.version.function,
             pc,
             origin: body.symbols.origin(pc),

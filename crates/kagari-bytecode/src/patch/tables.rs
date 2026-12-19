@@ -26,7 +26,16 @@ pub(super) fn resolve(
     let mut targets = HashMap::new();
     let mut pending = Vec::new();
     let mut fresh = HashSet::new();
+    facts
+        .table_counts
+        .try_reserve_exact(patch.modules.len())
+        .map_err(|_| CAPACITY)?;
     for part in &patch.modules {
+        check(cancel)?;
+        // The combined length was checked when registering this owner.
+        facts
+            .table_counts
+            .push(part.row_refs.len() + part.module.vtables.len());
         for layout in &part.module.layouts {
             check(cancel)?;
             if let Some(id) = layout.declaration()
@@ -39,20 +48,34 @@ pub(super) fn resolve(
 
     // Appended suppliers used for ABI derivation have no input ordinal.
     let valid = |row: Row| {
-        patch
-            .modules
+        facts
+            .table_counts
             .get(row.owner.index())
-            .is_some_and(|p| (row.index as usize) < p.row_refs.len() + p.module.vtables.len())
+            .is_some_and(|&n| (row.index as usize) < n)
     };
     for (owner, part) in patch.modules.iter().enumerate() {
         check(cancel)?;
         let module = &part.module;
         let owner = ModuleRef::new(owner);
         let mut seen = HashSet::new();
-        for key in &part.row_refs {
+        for (index, key) in part.row_refs.iter().enumerate() {
             check(cancel)?;
             Rule::Link.require(seen.insert(key.clone()), "duplicate table operand")?;
-            pending.push(key.clone());
+            if let Some((id, table)) = base.installed.tables.get(key)
+                && *id == module.identity
+            {
+                // The operand is already at the supplier. Its row can
+                // serve every importer and derived ABI directly.
+                let row = Row::new(owner, index);
+                targets.insert(key.clone(), row);
+                facts.tables.insert(row);
+                for parent in &base.installed.views[&table.view].parents {
+                    check(cancel)?;
+                    pending.push((table.receiver.clone(), Ty::interface(parent.clone())));
+                }
+            } else {
+                pending.push(key.clone());
+            }
         }
         for (index, entry) in module.vtables.iter().enumerate() {
             check(cancel)?;
@@ -116,10 +139,11 @@ pub(super) fn resolve(
             .vtables
             .push(CompactVTable::Definition(table.clone()));
         for parent in &base.installed.views[&table.view].parents {
+            check(cancel)?;
             pending.push((table.receiver.clone(), Ty::interface(parent.clone())));
         }
     }
-    for part in &mut patch.modules {
+    for (owner, part) in patch.modules.iter_mut().enumerate() {
         check(cancel)?;
         let local = &mut part.module.vtables;
         local
@@ -127,7 +151,12 @@ pub(super) fn resolve(
             .map_err(|_| CAPACITY)?;
         for key in &part.row_refs {
             check(cancel)?;
-            local.push(CompactVTable::Alias(targets[key]));
+            let target = targets[key];
+            local.push(if target.owner.index() == owner {
+                CompactVTable::Definition(base.installed.tables[key].1.clone())
+            } else {
+                CompactVTable::Alias(target)
+            });
         }
         local.rotate_right(part.row_refs.len());
     }

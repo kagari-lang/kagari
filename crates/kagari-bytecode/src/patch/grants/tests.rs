@@ -108,7 +108,7 @@ fn extension_needs_the_full_installed_named_witness() {
     let owner = ModuleIdentity::single_file("supplier");
     let mut old = body(&owner, "next", BodyRole::Ordinary);
     old.identity.arguments.push(Ty::builtin(BuiltinType::I32));
-    let permitted = HashSet::from([old.identity.clone()]);
+    let permitted = HashTrieSetSync::from_iter([old.identity.clone()]);
     let witness = Witness {
         identity: &old.identity,
         access: old.access,
@@ -189,7 +189,7 @@ fn all_roots_of_a_relocated_cycle_must_be_granted() {
         Function::Add(body(&remote, "helper", BodyRole::Helper)),
         Function::Add(body(&remote, "recipe", BodyRole::Initializer)),
     ];
-    let permitted = HashSet::from([patch.functions[0].identity().clone()]);
+    let permitted = HashTrieSetSync::from_iter([patch.functions[0].identity().clone()]);
     let load = edge(Opcode::LoadStaticScalar, 0);
     let mut decoded = vec![
         vec![load, load, edge(Opcode::MakeClosure, 2)],

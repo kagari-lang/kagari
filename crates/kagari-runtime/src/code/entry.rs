@@ -13,16 +13,16 @@ use kagari_types::ty::{Ty, TyKind};
 use crate::vm::dto::schema::DtoSchemas;
 
 use super::{
-    ActiveSlot, FunctionSlots, LinkError, NamedEntry, PreparedFunc, ProgramImage, StagedProgram,
-    poll, reload::ReloadFacts,
+    ActiveSlot, FunctionSlots, History, LinkError, NamedEntry, PreparedFunc, ProgramImage,
+    StagedProgram, poll, reload::ReloadFacts,
 };
 
 impl NamedEntry {
-    fn bind(lineage_id: u64, active: &[ActiveSlot], slot: FunctionRef) -> Option<Self> {
+    fn bind(lineage_id: u64, active: &ActiveSlot, slot: FunctionRef) -> Option<Self> {
         Some(Self {
             lineage_id,
             slot,
-            introduced_in: active.get(slot.index())?.introduced_in,
+            introduced_in: active.introduced_in,
         })
     }
 }
@@ -39,14 +39,19 @@ impl ProgramImage {
 
 impl StagedProgram {
     pub(crate) fn function_ref(&self, identity: &ConcreteFunctionIdentity) -> Option<FunctionRef> {
-        self.reload.slots.get(identity).copied()
+        match &self.reload.history {
+            History::Complete(state) => state.slots.get(identity).copied(),
+            #[cfg(test)]
+            History::Incremental(directory) => directory.slot(identity),
+        }
     }
 
     pub(crate) fn bind_named(&self, identity: &ConcreteFunctionIdentity) -> Option<NamedEntry> {
+        let slot = self.function_ref(identity)?;
         NamedEntry::bind(
             self.image.code.lineage_id(),
-            &self.image.code.dispatch().active_funcs,
-            self.function_ref(identity)?,
+            self.image.code.dispatch().active_funcs.get(slot.index())?,
+            slot,
         )
     }
 
@@ -176,6 +181,6 @@ impl EntryLink<'_> {
         {
             return None;
         }
-        NamedEntry::bind(self.lineage_id, self.active, slot)
+        NamedEntry::bind(self.lineage_id, active, slot)
     }
 }

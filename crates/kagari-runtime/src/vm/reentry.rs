@@ -110,7 +110,7 @@ impl Execution<'_> {
         run(suffix.execution)
     }
 
-    fn reenter_admitted(
+    pub(super) fn reenter_admitted(
         &mut self,
         index: BodyIndex,
         retained: Option<Arc<CodeLease>>,

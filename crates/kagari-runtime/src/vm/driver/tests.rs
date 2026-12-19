@@ -307,7 +307,12 @@ fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root(#[case]
     assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     assert!(task.outcome().is_none());
     let location = vm.parked_location(&task, 0).unwrap();
-    let body = vm.active.code.body(location.body).unwrap();
+    let factory = vm
+        .active
+        .body_index(vm.active.resolve_named(&watched).unwrap())
+        .unwrap();
+    let lease = vm.active.code.child(factory, location.body);
+    let body = lease.body(location.body).unwrap();
     assert_eq!(body.instruction(location.pc).opcode(), Opcode::Await);
     let key = vm.heap.root_slot(text.root()).unwrap();
     drop(text);

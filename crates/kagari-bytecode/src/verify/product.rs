@@ -2,7 +2,7 @@ use super::{ClosureEntry, Rule, VerifiedVTableAbi, VerifyError};
 use crate::{
     catalog::{callee, graph::Graph},
     program::{
-        CompactFunction, CompactModule, CompactProgram, ModuleRef,
+        CompactFunction, CompactModule, CompactProgram,
         contract::{BodyRole, Row},
     },
 };
@@ -38,12 +38,11 @@ impl<'a> Product<'a> {
         index: u32,
     ) -> Result<&VerifiedVTableAbi, VerifyError> {
         // Appended physical suppliers have no operand index in P3.
-        if self.graph.patch.is_some_and(|facts| {
-            facts.tables.contains(&Row {
-                owner: ModuleRef::new(owner),
-                index,
-            })
-        }) {
+        if self
+            .graph
+            .patch
+            .is_some_and(|facts| index as usize >= facts.table_count(owner))
+        {
             return Err(Rule::Link.invalid("interface table index"));
         }
         self.vtables

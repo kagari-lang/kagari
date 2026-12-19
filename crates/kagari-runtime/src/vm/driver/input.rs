@@ -62,11 +62,7 @@ impl FutureInput {
             Self::Script(slot) => {
                 // SAFETY: the caller still holds the validated cold operand.
                 let (lease, body) = unsafe { heap.script_future(slot) }?;
-                Some(TaskOrigin {
-                    image_id: lease.image_id(),
-                    epoch: lease.epoch(),
-                    callable: lease.body(body)?.symbols.version.function.clone(),
-                })
+                Some(TaskOrigin::from_body(lease.body(body)?))
             }
             Self::Pair(slot, _) => heap.pair_future(slot).map(|(_, origin)| origin.clone()),
             Self::Endpoint(_) => None,

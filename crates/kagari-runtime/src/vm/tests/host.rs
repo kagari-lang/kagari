@@ -31,7 +31,7 @@ use kagari_types::{
 };
 
 use crate::{
-    code::{Bindings, BodyIndex, LinkError, NamedEntry, ProgramImage, StagedProgram},
+    code::{Bindings, BodyIndex, CodeLease, LinkError, NamedEntry, StagedProgram},
     host::{HostBindings, HostBorrow, HostFault, HostFieldBinding, HostSchema},
     vm::{
         Argument, CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Location, RunOutcome,
@@ -426,7 +426,11 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
     let verified = authored.verify(&cancel);
     let cases = [("watch_only", false), ("watch_program_live", true)].map(|(name, live)| {
         let resume = super::resume_of(&verified, name).index();
-        (BodyIndex::new(u32::try_from(resume).unwrap()), live)
+        (
+            function(&verified, name).1,
+            BodyIndex::new(u32::try_from(resume).unwrap()),
+            live,
+        )
     });
     let (bindings, schema) = authored.install(|_| {}, |_, _| {});
     let linked =
@@ -435,7 +439,12 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
     let durable = vm.insert_host(&schema, 12_i32).unwrap();
     let durable = vm.host_root(durable, schema.ty()).unwrap();
 
-    for (entry, program_live) in cases {
+    for (factory, entry, program_live) in cases {
+        let factory = linked
+            .image
+            .body_index(linked.function_ref(&factory).unwrap())
+            .unwrap();
+        let resume = linked.image.code.child(factory, entry);
         let (gate, _completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
         let mut hp = 12_i32;
         vm.host
@@ -449,7 +458,7 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
                 let mut scratch = Scratch::default();
                 let mut observe = |_: &mut _, scratch: &mut Scratch, frame: CallFrame, op| {
                     if op == Opcode::Await {
-                        let body = linked.image.code.body(frame.body).unwrap();
+                        let body = resume.body(frame.body).unwrap();
                         let local = body
                             .debug_locals()
                             .iter()
@@ -481,7 +490,7 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
                 execution
                     .enter_body(
                         entry,
-                        None,
+                        Some(Arc::clone(&resume)),
                         None,
                         &[
                             Argument::Ref(&durable),
@@ -496,7 +505,7 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
                     panic!("the incomplete Future must reach the Await boundary");
                 };
                 let frame = *execution.scratch.frames.last().unwrap();
-                let body = linked.image.code.body(frame.body).unwrap();
+                let body = execution.body(frame);
                 assert_eq!(body.record(frame.pc).opcode(), Opcode::Await);
                 let local = body
                     .debug_locals()
@@ -554,22 +563,22 @@ fn durable_host_is_rejected_by_array_and_enum_construction_after_operand_effects
     let args = [Argument::Ref(&player)];
 
     let result = vm.run_named(&make, &args, &cancel);
-    assert_host_storage(&vm.active, result, Opcode::MakeArrayRef);
+    assert_host_storage(entry_code(&vm, &make), result, Opcode::MakeArrayRef);
     assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 21);
 
     let result = vm.run_named(&repeat, &args, &cancel);
-    assert_host_storage(&vm.active, result, Opcode::ArrayRepeatRef);
+    assert_host_storage(entry_code(&vm, &repeat), result, Opcode::ArrayRepeatRef);
     assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 22);
 
     let result = vm.run_named(&nested, &args, &cancel);
-    assert_host_storage(&vm.active, result, Opcode::MakeArrayRef);
+    assert_host_storage(entry_code(&vm, &nested), result, Opcode::MakeArrayRef);
     assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 23);
     // The same capability behind a closure edge is opaque to ordinary storage.
     assert_eq!(run_scalar(&mut vm, &opaque, &args, &cancel), 23);
 
     // The enum has just one reference. Its tuple still exposes the Host edge.
     let result = vm.run_named(&wrap, &args, &cancel);
-    assert_host_storage(&vm.active, result, Opcode::MakeEnum);
+    assert_host_storage(entry_code(&vm, &wrap), result, Opcode::MakeEnum);
     assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 24);
 }
 
@@ -602,7 +611,7 @@ fn host_storage_rejection_preserves_an_existing_array_element_and_static_root() 
     assert_eq!(tag, 0);
 
     let result = probe_storage_operand(&mut vm, &mutate, Opcode::ArraySetRef, &player, &cancel);
-    assert_host_storage(&vm.active, result, Opcode::ArraySetRef);
+    assert_host_storage(entry_code(&vm, &mutate), result, Opcode::ArraySetRef);
     let current = run_ref(&mut vm, &saved, &[], &cancel);
     let current = vm.heap.root_slot(current.root()).unwrap();
     assert_eq!(current, initial_slot);
@@ -619,7 +628,7 @@ fn host_storage_rejection_preserves_an_existing_array_element_and_static_root() 
         &player,
         &cancel,
     );
-    assert_host_storage(&vm.active, result, Opcode::StoreStaticRef);
+    assert_host_storage(entry_code(&vm, &overwrite), result, Opcode::StoreStaticRef);
     let current = run_ref(&mut vm, &saved, &[], &cancel);
     assert_eq!(vm.heap.root_slot(current.root()).unwrap(), initial_slot);
     assert_eq!(
@@ -649,15 +658,12 @@ fn static_initializer_returning_a_host_fails_once_without_undoing_effects() {
     ));
 
     let result = vm.run_named(&initialized_hp, &[], &cancel);
-    let location = assert_host_storage(&vm.active, result, Opcode::ReturnRef);
-    let (slot, binding) = vm
-        .active
-        .static_bindings()
-        .iter()
-        .enumerate()
-        .find(|(_, binding)| binding.contract.declaration.name() == Some("INITIALIZED"))
+    let slot = (0..vm.active.static_count())
+        .find(|&slot| vm.active.static_contract(slot).declaration.name() == Some("INITIALIZED"))
         .unwrap();
-    assert_eq!(location.body, binding.initializer);
+    let (code, initializer) = vm.active.static_recipe(slot).target();
+    let location = assert_host_storage(code, result, Opcode::ReturnRef);
+    assert_eq!(location.body, initializer);
     assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 41);
 
     let Err(ExecutionError {
@@ -816,8 +822,13 @@ fn run_scalar(
     bits
 }
 
+fn entry_code<'a>(vm: &'a Vm, entry: &NamedEntry) -> &'a CodeLease {
+    let slot = vm.active.resolve_named(entry).unwrap();
+    vm.active.code.select(vm.active.body_index(slot).unwrap())
+}
+
 fn assert_host_storage(
-    image: &ProgramImage,
+    code: &CodeLease,
     result: Result<Value, ExecutionError>,
     opcode: Opcode,
 ) -> Location {
@@ -827,9 +838,7 @@ fn assert_host_storage(
     assert!(matches!(error.fault, Fault::HostStorage), "{error:?}");
     let location = error.location.unwrap();
     assert_eq!(
-        image
-            .code
-            .body(location.body)
+        code.body(location.body)
             .unwrap()
             .instruction(location.pc)
             .opcode(),

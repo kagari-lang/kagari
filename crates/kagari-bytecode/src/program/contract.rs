@@ -2,7 +2,7 @@
 //! Indices address the supplying module's table, never a source declaration list.
 
 use super::{CompactModule, CompactTarget, ModuleRef};
-use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
     declarations::reference::ReferenceAccess,
     exec_types::ConcreteFunctionIdentity,
@@ -16,6 +16,14 @@ use kagari_types::{
     visibility::Visibility,
 };
 use std::sync::Arc;
+
+/// Function and method keys share Compact's callable namespace.
+pub(crate) fn callable_symbol(id: &DefinitionId) -> bool {
+    matches!(
+        id.kind(),
+        Some(DefinitionKind::Function | DefinitionKind::Method)
+    )
+}
 
 /// Compact has three scopes. In particular owner access excludes child modules.
 pub(crate) fn permits(access: Visibility, owner: &CompactModule, caller: &CompactModule) -> bool {

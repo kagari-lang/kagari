@@ -17,6 +17,7 @@ use crate::{
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_exec::{exec_types::ConcreteFunctionIdentity, ids::FunctionRef};
 use kagari_types::visibility::Visibility;
+use rpds::HashTrieSetSync;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy)]
@@ -37,7 +38,7 @@ impl Witness<'_> {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Installed<'a> {
     pub(super) witness: Option<Witness<'a>>,
-    pub(super) permitted: &'a HashSet<ConcreteFunctionIdentity>,
+    pub(super) permitted: &'a HashTrieSetSync<ConcreteFunctionIdentity>,
 }
 
 #[derive(Debug, Default)]

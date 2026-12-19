@@ -3,6 +3,7 @@
 //! can give a qualified binding any additional meaning.
 
 use super::{Error, require};
+use crate::program::contract::callable_symbol;
 use kagari_base::identity::{
     DefinitionKind, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, definition::DefinitionId,
 };
@@ -147,8 +148,18 @@ const KINDS: &[DefinitionKind] = &[
     DefinitionKind::TypeAlias,
 ];
 
+fn valid_kind(id: &DefinitionId, default: DefinitionKind) -> bool {
+    if default == DefinitionKind::Function {
+        callable_symbol(id)
+    } else {
+        id.kind() == Some(default)
+    }
+}
+
 pub(crate) fn symbol(id: &DefinitionId, default: DefinitionKind) -> Result<String, Error> {
     let name = id.name().ok_or(Error::Invalid("missing symbol"))?;
+    // A compound spelling of another kind decodes as a literal name.
+    require(valid_kind(id, default), "symbol kind")?;
     if id.depth() == 1 && id.kind() == Some(default) && id.occurrence() == Some(0) {
         require(!name.is_empty(), "empty local symbol")?;
         let root = id.parent().unwrap();
@@ -200,9 +211,7 @@ fn structured_symbol(
     if id.depth() == 1 && id.kind() == Some(default) && id.occurrence() == Some(0) {
         return None;
     }
-    if id.kind() != Some(default)
-        && !(default == DefinitionKind::Function && id.kind() == Some(DefinitionKind::Method))
-    {
+    if !valid_kind(&id, default) {
         return None;
     }
     (compound(&id).ok()? == name).then_some(id)

@@ -1,5 +1,6 @@
+//! An actor owns its adopted root. Publication only keeps the current one.
+
 use std::{
-    collections::{BTreeMap, VecDeque},
     mem,
     sync::{
         Arc, Mutex, MutexGuard,
@@ -7,95 +8,59 @@ use std::{
     },
 };
 
-#[cfg(test)]
-use std::sync::Weak;
-
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::CompactProgram;
 #[cfg(test)]
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
-use crate::{
-    code::{LinkError, NamedEntry, ProgramImage, StagedProgram},
-    heap::GcHeap,
-};
+use crate::code::{LinkError, NamedEntry, ProgramImage, StagedProgram};
 
-use super::{
-    Fault,
-    statics::{Recipe, StaticCells},
-};
+use super::Fault;
 
 /// Execution captures one committed view and never locks at call sites.
 pub(crate) struct SharedProgram {
     published_epoch: AtomicU64,
-    publication: Mutex<Publication>,
-}
-
-struct Publication {
-    current: StagedProgram,
-    subscribers: BTreeMap<u64, usize>,
-    introduced: VecDeque<Arc<Introduction>>,
-}
-
-struct Introduction {
-    first_slot: usize,
-    initializers: Box<[Recipe]>,
-    #[cfg(test)]
-    retirement_probe: Option<Weak<SharedProgram>>,
-}
-
-#[cfg(test)]
-impl Drop for Introduction {
-    fn drop(&mut self) {
-        if let Some(shared) = self.retirement_probe.as_ref().and_then(Weak::upgrade) {
-            assert!(
-                shared.publication.try_lock().is_ok(),
-                "retired batch dropped under the publication lock"
-            );
-        }
-    }
+    publication: Mutex<StagedProgram>,
 }
 
 impl SharedProgram {
     pub(crate) fn new(current: StagedProgram) -> Self {
         Self {
             published_epoch: AtomicU64::new(current.image.epoch()),
-            publication: Mutex::new(Publication {
-                current,
-                subscribers: BTreeMap::new(),
-                introduced: VecDeque::new(),
-            }),
+            publication: Mutex::new(current),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Publication> {
+    fn lock(&self) -> MutexGuard<'_, StagedProgram> {
         self.publication
             .lock()
             .expect("compact publication lock poisoned")
     }
 
-    #[cfg(test)]
     pub(crate) fn snapshot(&self) -> Arc<ProgramImage> {
-        self.lock().current.image.clone()
+        Arc::clone(&self.lock().image)
+    }
+
+    /// A matching epoch needs neither a lock nor an extra reference. On a
+    /// mismatch the root captured under the lock also fixes the static prefix.
+    pub(super) fn changed(&self, active: &ProgramImage) -> Option<Arc<ProgramImage>> {
+        (self.published_epoch.load(Ordering::Acquire) != active.epoch()).then(|| self.snapshot())
     }
 
     /// Capture code and its verified publication facts in the same committed epoch.
     pub(crate) fn committed(&self) -> StagedProgram {
-        self.lock().current.clone()
+        self.lock().clone()
     }
 
     #[cfg(test)]
     pub(crate) fn bind_named(&self, identity: &ConcreteFunctionIdentity) -> Option<NamedEntry> {
-        self.lock().current.bind_named(identity)
+        self.lock().bind_named(identity)
     }
 
     /// Name lookup and the returned image refer to the same committed epoch.
     pub(crate) fn bind_export(&self, path: &str) -> Option<(NamedEntry, Arc<ProgramImage>)> {
-        let state = self.lock();
-        Some((
-            state.current.bind_export(path)?,
-            state.current.image.clone(),
-        ))
+        let current = self.lock();
+        Some((current.bind_export(path)?, Arc::clone(&current.image)))
     }
 
     /// Take both halves of the exact base before calling out to the builder.
@@ -108,171 +73,27 @@ impl SharedProgram {
     }
 
     pub(crate) fn publish(&self, candidate: StagedProgram) -> Result<(), Fault> {
-        let (first_slot, suffix) = candidate.introduced_statics();
-        let introduction = if suffix.is_empty() {
-            None
-        } else {
-            let mut initializers = Vec::new();
-            initializers
-                .try_reserve_exact(suffix.len())
-                .map_err(|_| Fault::AllocationFailure)?;
-            initializers.extend(
-                suffix
-                    .iter()
-                    .map(|binding| Recipe::new(&candidate.image.code, binding.initializer)),
-            );
-            Some(Arc::new(Introduction {
-                first_slot,
-                initializers: initializers.into_boxed_slice(),
-                #[cfg(test)]
-                retirement_probe: None,
-            }))
-        };
-        let mut state = self.lock();
-        if candidate.base_image_id() != Some(state.current.image.image_id()) {
+        self.publish_checked(candidate, &CancellationToken::default())
+    }
+
+    pub(crate) fn publish_checked(
+        &self,
+        candidate: StagedProgram,
+        cancel: &CancellationToken,
+    ) -> Result<(), Fault> {
+        let mut current = self.lock();
+        if candidate.base_image_id() != Some(current.image.image_id()) {
             return Err(Fault::StaleImage);
         }
-        if let Some(introduction) = introduction
-            .as_ref()
-            .filter(|_| !state.subscribers.is_empty())
-        {
-            state
-                .introduced
-                .try_reserve(1)
-                .map_err(|_| Fault::AllocationFailure)?;
-            state.introduced.push_back(introduction.clone());
-        }
-        let previous = mem::replace(&mut state.current, candidate);
-        // Publish after committing the image and history, and before another
-        // writer can advance the epoch. Readers with a matching epoch already
-        // own their image and do not access Publication.
+        cancel.check().map_err(|_| Fault::Cancelled)?;
+        let previous = mem::replace(&mut *current, candidate);
+        // Publish before another writer can advance the epoch. Retire the
+        // previous root only after releasing the publication lock.
         self.published_epoch
-            .store(state.current.image.epoch(), Ordering::Release);
-        drop(state);
+            .store(current.image.epoch(), Ordering::Release);
+        drop(current);
         drop(previous);
         Ok(())
-    }
-
-    pub(super) fn subscribe(self: &Arc<Self>) -> (Arc<ProgramImage>, Subscription) {
-        let mut state = self.lock();
-        let image = state.current.image.clone();
-        let epoch = image.epoch();
-        *state.subscribers.entry(epoch).or_default() += 1;
-        (
-            image,
-            Subscription {
-                shared: self.clone(),
-                epoch,
-            },
-        )
-    }
-}
-
-/// One actor's adopted epoch. Registration pins history, not the active image.
-pub(super) struct Subscription {
-    shared: Arc<SharedProgram>,
-    epoch: u64,
-}
-
-struct Adoption {
-    image: Arc<ProgramImage>,
-    introduced: Vec<Arc<Introduction>>,
-}
-
-impl Subscription {
-    /// Whether the actor can keep its already owned image on entry.
-    pub(super) fn is_current(&self) -> bool {
-        self.shared.published_epoch.load(Ordering::Acquire) == self.epoch
-    }
-
-    pub(super) fn advance(
-        &mut self,
-        active: &Arc<ProgramImage>,
-        cells: &mut StaticCells,
-        heap: &mut GcHeap,
-    ) -> Result<Arc<ProgramImage>, Fault> {
-        let captured = self.capture()?;
-        cells.reserve(heap, captured.image.static_bindings().len())?;
-        Ok(self.commit(captured, active, cells, heap))
-    }
-
-    fn capture(&self) -> Result<Adoption, Fault> {
-        let mut introduced = Vec::new();
-        let state = self.shared.lock();
-        let image = state.current.image.clone();
-        // The old registration remains live throughout reserve. The history
-        // entries are immutable batches; never copy their body slices here.
-        for entry in state
-            .introduced
-            .iter()
-            .rev()
-            .take_while(|entry| entry.initializers[0].epoch() > self.epoch)
-        {
-            introduced
-                .try_reserve(1)
-                .map_err(|_| Fault::AllocationFailure)?;
-            introduced.push(entry.clone());
-        }
-        drop(state);
-        Ok(Adoption { image, introduced })
-    }
-
-    fn commit(
-        &mut self,
-        captured: Adoption,
-        active: &Arc<ProgramImage>,
-        cells: &mut StaticCells,
-        heap: &mut GcHeap,
-    ) -> Arc<ProgramImage> {
-        let epoch = captured.image.epoch();
-        let retired = if epoch != self.epoch {
-            let mut state = self.shared.lock();
-            *state.subscribers.entry(epoch).or_default() += 1;
-            let retired = state.depart(self.epoch);
-            self.epoch = epoch;
-            retired
-        } else {
-            Vec::new()
-        };
-        // Only the captured epoch is adopted, even if a publisher won during
-        // reserve. Capacity is committed now; this actor cannot reenter here.
-        cells.append_initial(active);
-        for entry in captured.introduced.into_iter().rev() {
-            cells.append(entry.first_slot, entry.initializers.iter().cloned());
-        }
-        cells.commit_roots(heap, captured.image.static_bindings().len());
-        drop(retired);
-        captured.image
-    }
-}
-
-impl Drop for Subscription {
-    fn drop(&mut self) {
-        let retired = self.shared.lock().depart(self.epoch);
-        drop(retired);
-    }
-}
-
-impl Publication {
-    fn depart(&mut self, epoch: u64) -> Vec<Arc<Introduction>> {
-        let watchers = self
-            .subscribers
-            .get_mut(&epoch)
-            .expect("live compact subscriber");
-        *watchers -= 1;
-        if *watchers == 0 {
-            self.subscribers.remove(&epoch);
-        }
-        let oldest = self.subscribers.first_key_value().map(|(&epoch, _)| epoch);
-        let mut retired = Vec::new();
-        while self
-            .introduced
-            .front()
-            .is_some_and(|entry| oldest.is_none_or(|epoch| entry.initializers[0].epoch() <= epoch))
-        {
-            retired.push(self.introduced.pop_front().expect("checked introduction"));
-        }
-        retired
     }
 }
 
@@ -284,9 +105,11 @@ mod tests {
 
     use crate::{
         code::{
-            StagedProgram,
-            tests::{authored, verify},
+            ProgramImage, StagedProgram,
+            compiled::CompiledCode,
+            tests::{authored, projection::ProjectionOnly, verify},
         },
+        compact::jit::JitPreparationConfig,
         vm::{Fault, RuntimeLimits, Value, Vm},
     };
 
@@ -295,11 +118,36 @@ mod tests {
     const SOURCE: &str = include_str!("../../tests/fixtures/compact-kernel-static-reload.kgr");
     const URI: &str = "compact-kernel-static-reload.kgr";
 
+    fn captures(image: &ProgramImage) -> usize {
+        let CompiledCode::Tiered(tier) = image.code.compiled() else {
+            panic!("expected a tiered root")
+        };
+        tier.capture_count()
+    }
+
+    /// Reading the last root proves the lower bound. The heap's reservation
+    /// precondition separately asserts that the root count does not exceed it.
+    fn cold_prefix(vm: &mut Vm, count: usize) {
+        assert_eq!(vm.statics.len(), count);
+        vm.heap.reserve_static_roots(count).unwrap();
+        if let Some(last) = count.checked_sub(1) {
+            assert!(vm.heap.static_root(last as u32).is_null());
+        }
+    }
+
     #[test]
     fn reserve_failure_leaves_the_actor_unadopted_and_retry_commits_only_its_snapshot() {
         let cancel = CancellationToken::default();
         let (initial, _) = SOURCE.split_once("// Introduced in B.").unwrap();
-        let a = StagedProgram::link(verify(authored(URI, initial, &cancel)), &cancel).unwrap();
+        let mut config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
+        config.enable_tiering().unwrap();
+        let a = StagedProgram::link_initial(
+            verify(authored(URI, initial, &cancel)),
+            Default::default(),
+            &config,
+            &cancel,
+        )
+        .unwrap();
         let shared = Arc::new(SharedProgram::new(a));
         let a = shared.snapshot();
         let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
@@ -312,15 +160,13 @@ mod tests {
             .identity
             .clone();
         let b = shared.prepare(&cancel, |_| Ok(draft)).unwrap();
-        let b_epoch = b.image.epoch();
-        shared.publish(b).unwrap();
-        let read = shared.bind_named(&read).unwrap();
-        let introduction = {
-            let mut state = shared.lock();
-            let batch = state.introduced.front_mut().unwrap();
-            Arc::get_mut(batch).unwrap().retirement_probe = Some(Arc::downgrade(&shared));
-            Arc::downgrade(batch)
+        let b = {
+            let image = Arc::clone(&b.image);
+            shared.publish(b).unwrap();
+            image
         };
+        let read = shared.bind_named(&read).unwrap();
+        assert_eq!(b.static_count(), 1);
 
         let cancelled = CancellationToken::default();
         cancelled.cancel();
@@ -328,59 +174,68 @@ mod tests {
             matches!(vm.run_named(&read, &[], &cancelled), Err(error) if matches!(error.fault, Fault::Cancelled))
         );
         assert!(Arc::ptr_eq(&vm.active, &a));
-        assert_eq!(vm.statics.len(), 0);
+        cold_prefix(&mut vm, 0);
 
         vm.statics.fail_root_reserve = true;
         assert!(matches!(vm.adopt(), Err(Fault::AllocationFailure)));
         vm.statics.fail_root_reserve = false;
         assert!(Arc::ptr_eq(&vm.active, &a));
-        assert_eq!(vm.statics.len(), 0);
-        vm.heap.reserve_static_roots(0).unwrap(); // Also asserts no visible roots.
-        assert_eq!(vm.subscription.as_ref().unwrap().epoch, a.epoch());
-        assert!(introduction.upgrade().is_some());
+        cold_prefix(&mut vm, 0);
 
-        let subscription = vm.subscription.as_mut().unwrap();
-        let captured = subscription.capture().unwrap();
-        let count = captured.image.static_bindings().len();
+        assert_eq!(captures(&b), 0);
+        // Force a second publication between capture and suffix reservation.
+        // Its extra slot must not leak into the captured view.
+        let captured = shared.changed(&vm.active).unwrap();
+        let source = format!(
+            "{}\nstatic val LATER: i32 = 7;\npub fn later() -> i32 {{ LATER }}\n",
+            SOURCE.replace("    10", "    30")
+        );
+        let c = shared
+            .prepare(&cancel, |_| Ok(authored(URI, &source, &cancel)))
+            .unwrap();
         thread::scope(|scope| {
-            let c = shared
-                .prepare(&cancel, |_| {
-                    Ok(authored(URI, &SOURCE.replace("    10", "    30"), &cancel))
-                })
-                .unwrap();
             scope.spawn(|| shared.publish(c)).join().unwrap().unwrap();
         });
         let c = shared.snapshot();
-        assert_eq!(c.epoch(), b_epoch + 1);
-        vm.statics.reserve(&mut vm.heap, count).unwrap();
-        vm.active = subscription.commit(captured, &vm.active, &mut vm.statics, &mut vm.heap);
-        assert_eq!(vm.active.epoch(), b_epoch);
-        assert_eq!(subscription.epoch, b_epoch);
-        assert_eq!(vm.statics.len(), count);
-        assert!(
-            introduction.upgrade().is_none(),
-            "the recipe owns the lease, not the history batch"
-        );
+        assert_eq!(c.epoch(), b.epoch() + 1);
+        assert_eq!(c.static_count(), 2);
+        vm.adopt_captured(Some(captured)).unwrap();
+        assert!(Arc::ptr_eq(&vm.active, &b));
+        assert_eq!((captures(&b), captures(&c)), (1, 0));
+        cold_prefix(&mut vm, 1);
 
+        vm.statics.fail_root_reserve = true;
+        assert!(matches!(vm.run_named(&read, &[], &cancel),
+            Err(error) if matches!(error.fault, Fault::AllocationFailure)));
+        assert!(Arc::ptr_eq(&vm.active, &b));
+        assert_eq!((captures(&b), captures(&c)), (1, 0));
+        cold_prefix(&mut vm, 1);
+        vm.statics.fail_root_reserve = false;
         assert!(matches!(
             vm.run_named(&read, &[], &cancel),
             Ok(Value::Scalar(31))
         ));
         assert!(Arc::ptr_eq(&vm.active, &c));
+        assert_eq!(captures(&c), 1);
+        cold_prefix(&mut vm, 2);
+        assert!(!vm.heap.static_root(0).is_null());
 
-        // A new actor can already own the current image without having any
-        // static recipes or roots yet. The matching-epoch path must install
-        // them, and a failed first reservation must be retryable.
-        let mut late = Vm::actor(shared, RuntimeLimits::default());
-        assert!(late.subscription.as_ref().unwrap().is_current());
+        // A new actor can already own C before its first reservation.
+        let mut late = Vm::actor(shared.clone(), RuntimeLimits::default());
+        assert!(shared.changed(&late.active).is_none());
         late.statics.fail_root_reserve = true;
         assert!(matches!(late.adopt(), Err(Fault::AllocationFailure)));
-        assert_eq!(late.statics.len(), 0);
+        assert!(Arc::ptr_eq(&late.active, &c));
+        assert_eq!(captures(&c), 1);
+        cold_prefix(&mut late, 0);
         late.statics.fail_root_reserve = false;
         assert!(matches!(
             late.run_named(&read, &[], &cancel),
             Ok(Value::Scalar(31))
         ));
         assert!(Arc::ptr_eq(&late.active, &c));
+        assert_eq!(captures(&c), 2);
+        cold_prefix(&mut late, 2);
+        assert!(!late.heap.static_root(0).is_null());
     }
 }

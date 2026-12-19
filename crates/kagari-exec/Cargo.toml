@@ -11,6 +11,7 @@ jit-entry-counts = []
 
 [dependencies]
 blake3 = "1"
+rpds = "1.2"
 kagari-types.workspace = true
 bincode.workspace = true
 kagari-base.workspace = true

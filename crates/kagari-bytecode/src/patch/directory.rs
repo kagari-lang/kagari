@@ -24,6 +24,7 @@ use kagari_types::{
     ty::{NominalTy, Ty},
     visibility::Visibility,
 };
+use rpds::{HashTrieMapSync, HashTrieSetSync};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -81,9 +82,9 @@ enum Space {
     Member(Ty, Vec<Ty>),
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct Permissions {
-    named: HashSet<ConcreteFunctionIdentity>,
+    named: HashTrieSetSync<ConcreteFunctionIdentity>,
     witness: Option<(ConcreteFunctionIdentity, Visibility)>,
 }
 
@@ -98,41 +99,38 @@ impl Permissions {
         }
     }
 
-    fn merge_witness(&mut self, next: Option<(&ConcreteFunctionIdentity, Visibility)>) {
+    pub(super) fn add(&mut self, id: ConcreteFunctionIdentity, access: Visibility) {
         if self.named.is_empty() {
-            self.witness = next.map(|(id, a)| (id.clone(), a));
-        } else if !matches!((&self.witness,next),(Some((old,a)),Some((new,b))) if old.declaration==new.declaration && old.arguments.len()==new.arguments.len() && *a==b)
+            self.witness = Some((id.clone(), access));
+        } else if let Some((old, previous)) = &self.witness
+            && (old.declaration != id.declaration
+                || old.arguments.len() != id.arguments.len()
+                || *previous != access)
         {
             self.witness = None;
         }
-    }
-
-    pub(super) fn add(
-        &mut self,
-        id: &ConcreteFunctionIdentity,
-        access: Visibility,
-    ) -> Result<(), VerifyError> {
-        self.merge_witness(Some((id, access)));
-        self.named.try_reserve(1).map_err(|_| CAPACITY)?;
-        self.named.insert(id.clone());
-        Ok(())
+        self.named.insert_mut(id);
     }
 }
 
-#[derive(Debug, Default)]
+/// Each index shares its nodes with the preceding snapshot. Draft writes
+/// copy only shared paths, including within an existing cell's grants.
+#[derive(Debug, Default, Clone)]
 pub(super) struct Records {
-    pub(super) functions: HashMap<ConcreteFunctionIdentity, Contract>,
-    pub(super) layouts: HashMap<Ty, Layout>,
-    pub(super) declarations: HashSet<DefinitionId>,
-    pub(super) views: HashMap<NominalTy, View>,
-    pub(super) traits: HashSet<DefinitionId>,
-    pub(super) cells: HashMap<Key, Static>,
-    pub(super) grants: HashMap<Key, Permissions>,
-    pub(super) imports: HashMap<(ModuleIdentity, ConcreteFunctionIdentity), Native>,
-    pub(super) tables: HashMap<(Ty, Ty), (ModuleIdentity, Table)>,
-    pub(super) exposed: HashSet<ModuleIdentity>,
-    pub(super) constants: HashMap<(ModuleIdentity, String), TypedConstant>,
-    exports: HashSet<(Option<ModuleIdentity>, String, Space)>,
+    pub(super) functions: HashTrieMapSync<ConcreteFunctionIdentity, Contract>,
+    pub(super) layouts: HashTrieMapSync<Ty, Layout>,
+    pub(super) declarations: HashTrieSetSync<DefinitionId>,
+    pub(super) views: HashTrieMapSync<NominalTy, View>,
+    pub(super) traits: HashTrieSetSync<DefinitionId>,
+    pub(super) cells: HashTrieMapSync<Key, Static>,
+    pub(super) grants: HashTrieMapSync<Key, Permissions>,
+    // P3 cannot name a particular ordinal when the same importer has
+    // several installed bindings for one key. Keep the collision occupied.
+    pub(super) imports: HashTrieMapSync<(ModuleIdentity, ConcreteFunctionIdentity), Option<Native>>,
+    pub(super) tables: HashTrieMapSync<(Ty, Ty), (ModuleIdentity, Table)>,
+    pub(super) exposed: HashTrieSetSync<ModuleIdentity>,
+    pub(super) constants: HashTrieMapSync<(ModuleIdentity, String), TypedConstant>,
+    exports: HashTrieSetSync<(Option<ModuleIdentity>, String, Space)>,
 }
 
 pub(super) fn cell_key(cell: &Static) -> Result<Key, Error> {
@@ -149,19 +147,15 @@ impl Records {
         cancel: &CancellationToken,
     ) -> Result<Self, Error> {
         let mut records = Self::default();
-        records
-            .functions
-            .try_reserve(program.functions.len())
-            .map_err(|_| CAPACITY)?;
         for body in &program.functions {
             check(cancel)?;
             if body.role == BodyRole::Ordinary {
-                records.functions.insert(
+                records.functions.insert_mut(
                     body.identity.clone(),
                     Contract {
                         signature: body.signature.clone(),
                         access: body.access,
-                        slot: FunctionRef::new(records.functions.len()),
+                        slot: FunctionRef::new(records.functions.size()),
                     },
                 );
             }
@@ -186,16 +180,16 @@ impl Records {
                 check(cancel)?;
                 if !facts.layouts.contains(&layout.ty()) {
                     if let Some(declaration) = layout.declaration() {
-                        self.declarations.insert(declaration.clone());
+                        self.declarations.insert_mut(declaration.clone());
                     }
-                    self.layouts.insert(layout.ty(), layout.clone());
+                    self.layouts.insert_mut(layout.ty(), layout.clone());
                 }
             }
             for view in &module.interfaces {
                 check(cancel)?;
                 if !facts.views.contains(&view.interface) {
-                    self.traits.insert(view.interface.declaration.clone());
-                    self.views.insert(view.interface.clone(), view.clone());
+                    self.traits.insert_mut(view.interface.declaration.clone());
+                    self.views.insert_mut(view.interface.clone(), view.clone());
                 }
             }
             for (index, cell) in module.statics.iter().enumerate() {
@@ -210,10 +204,10 @@ impl Records {
                         check(cancel)?;
                         let body = &program.functions[f.index()];
                         if body.role == BodyRole::Ordinary {
-                            permissions.add(&body.identity, body.access)?;
+                            permissions.add(body.identity.clone(), body.access);
                         }
                     }
-                    self.grants.insert(key.clone(), permissions);
+                    self.grants.insert_mut(key.clone(), permissions);
                 }
                 // Runtime's installed slot owns the initializer selection.
                 let descriptor = Static {
@@ -222,22 +216,22 @@ impl Records {
                     initializer: cell.initializer,
                     permitted: None,
                 };
-                self.cells.insert(key, descriptor);
+                self.cells.insert_mut(key, descriptor);
             }
             for (index, import) in module.native_imports.iter().enumerate() {
                 check(cancel)?;
                 if !facts.imports.contains(&row(index)) {
                     // Callback and result bindings belong to runtime dispatch.
-                    let signature = Native {
+                    let key = (id.clone(), import.instance.clone());
+                    let signature = (!self.imports.contains_key(&key)).then(|| Native {
                         instance: import.instance.clone(),
                         access: import.access,
                         signature: import.signature.clone(),
                         receiver_access: import.receiver_access,
                         callbacks: Vec::new(),
                         result_adapter: None,
-                    };
-                    self.imports
-                        .insert((id.clone(), import.instance.clone()), signature);
+                    });
+                    self.imports.insert_mut(key, signature);
                 }
             }
             for (index, table) in module.vtables.iter().enumerate() {
@@ -253,7 +247,7 @@ impl Records {
                         targets: Vec::new(),
                         parents: Vec::new(),
                     };
-                    self.tables.insert(key, (id.clone(), descriptor));
+                    self.tables.insert_mut(key, (id.clone(), descriptor));
                 }
             }
             for export in &module.exports {
@@ -267,13 +261,13 @@ impl Records {
                 let space = match &export.target {
                     ExportTarget::Module(m) => {
                         if m.index() == owner {
-                            self.exposed.insert(id.clone());
+                            self.exposed.insert_mut(id.clone());
                         }
                         Space::Module
                     }
                     ExportTarget::Constant(r) => {
                         if r.owner.index() == owner {
-                            self.constants.insert(
+                            self.constants.insert_mut(
                                 (id.clone(), export.name.clone()),
                                 module.constants[r.index as usize].clone(),
                             );
@@ -305,67 +299,9 @@ impl Records {
                     !base.is_some_and(|base| base.exports.contains(&name)),
                     "installed export collision",
                 )?;
-                self.exports.insert(name);
+                self.exports.insert_mut(name);
             }
         }
-        Ok(())
-    }
-
-    pub(super) fn append(
-        &mut self,
-        mut added: Self,
-        cancel: &CancellationToken,
-    ) -> Result<(), VerifyError> {
-        macro_rules! reserve {
-            ($($field:ident),*) => {$(
-                self.$field.try_reserve(added.$field.len()).map_err(|_| CAPACITY)?;
-            )*};
-        }
-        reserve!(
-            functions,
-            layouts,
-            declarations,
-            views,
-            traits,
-            cells,
-            grants,
-            imports,
-            tables,
-            exposed,
-            constants,
-            exports
-        );
-        for (key, delta) in &added.grants {
-            check(cancel)?;
-            if let Some(old) = self.grants.get_mut(key)
-                && !old.named.is_empty()
-            {
-                old.named
-                    .try_reserve(delta.named.len())
-                    .map_err(|_| CAPACITY)?;
-            }
-        }
-        check(cancel)?;
-        for (key, delta) in added.grants.drain() {
-            let current = self.grants.entry(key).or_default();
-            if current.named.is_empty() {
-                *current = delta;
-            } else if !delta.named.is_empty() {
-                current.merge_witness(delta.witness.as_ref().map(|(id, a)| (id, *a)));
-                current.named.extend(delta.named);
-            }
-        }
-        self.functions.extend(added.functions);
-        self.layouts.extend(added.layouts);
-        self.declarations.extend(added.declarations);
-        self.views.extend(added.views);
-        self.traits.extend(added.traits);
-        self.cells.extend(added.cells);
-        self.imports.extend(added.imports);
-        self.tables.extend(added.tables);
-        self.exposed.extend(added.exposed);
-        self.constants.extend(added.constants);
-        self.exports.extend(added.exports);
         Ok(())
     }
 }

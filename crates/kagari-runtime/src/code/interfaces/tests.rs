@@ -1,5 +1,5 @@
-use super::{InterfaceLink, SlotPlan, StagedProgram};
-use crate::code::tests::empty_product;
+use super::{InterfaceLink, StagedProgram};
+use crate::code::{SlotPlan, tests::empty_product};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
@@ -12,6 +12,7 @@ use kagari_bytecode::{
     verify::VerifiedCompactProgram,
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
+use std::ptr;
 
 #[test]
 fn patch_alias_and_new_child_reuse_the_installed_parent_without_copying_other_rows() {
@@ -63,20 +64,33 @@ fn patch_alias_and_new_child_reuse_the_installed_parent_without_copying_other_ro
     let parts = VerifiedCompactProgram::new(program, &cancel)
         .unwrap()
         .into_parts();
-    let functions = SlotPlan::new(&parts.program, None, &cancel).unwrap();
+    let functions = SlotPlan::new(&parts.program, None, &cancel)
+        .unwrap()
+        .wire_to_stable;
     let modules = &parts.program.modules;
     let mut link =
         InterfaceLink::patch(modules, &parts.vtable_abis, &base, &functions, &cancel).unwrap();
     let ids = [0, 1, 2].map(|row| link.table(0, row));
     assert_eq!(ids, [1, 2, 1]);
-    let appended = link.resolve_patch(modules, &[], &cancel).unwrap();
-    let [added] = &*appended.applications else {
-        panic!("only the child is new")
-    };
+    let resolved = link.resolve(modules, &[], None, &cancel).unwrap();
+    assert_eq!(resolved.applications.len(), 3);
+    assert_eq!(base.image.interfaces.applications.len(), 2);
+    for index in 0..2 {
+        assert!(ptr::eq(
+            &resolved.applications[index],
+            &base.image.interfaces.applications[index]
+        ));
+    }
+    let added = &resolved.applications[2];
     assert_eq!(added.view, installed.views[&child]);
     assert_eq!(&*added.ancestors, &[1]);
-    let touched = link.finish();
-    assert_eq!(touched.views[&parent], installed.views[&parent]);
-    assert!(!touched.views.contains_key(&cold));
-    assert_eq!(touched.applications.len(), 2);
+    assert_eq!(
+        resolved.select_view(2, installed.views[&child], installed.views[&parent]),
+        Some(1)
+    );
+    let complete = link.finish();
+    assert!(complete.views.ptr_eq(&installed.views));
+    assert_eq!(complete.views[&cold], installed.views[&cold]);
+    assert_eq!(complete.applications.size(), 3);
+    assert_eq!(installed.applications.size(), 2);
 }

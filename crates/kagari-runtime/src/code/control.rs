@@ -16,7 +16,7 @@ use kagari_exec::{
 use std::{collections::BTreeMap, mem::offset_of};
 
 use super::{
-    ActiveSlot, BodyFacts, BodyIndex, BodyLink, ClosureTarget, ExecPc, LinkError, PreparedFunc,
+    BodyFacts, BodyIndex, BodyLink, ClosureTarget, ExecPc, LinkError, PreparedFunc,
     aggregate::{AggregateSite, NESTED_PAYLOAD},
     frame::FrameLayout,
     interfaces::InterfaceTables,
@@ -222,7 +222,6 @@ pub(super) struct Projection {
 /// Bind dynamic receivers whose origin was proved by the verifier.
 pub(super) fn select_calls(
     bodies: &mut [PreparedFunc],
-    slots: &[ActiveSlot],
     receivers: &[KnownReceiver],
     interfaces: &InterfaceTables,
     cancel: &CancellationToken,
@@ -247,7 +246,7 @@ pub(super) fn select_calls(
             }
             Opcode::CallInterface => {
                 debug_assert_eq!(constructor.opcode(), Opcode::MakeInterface);
-                interfaces.bind_script(caller, pc, constructor.extension().bits(), slots);
+                interfaces.bind_script(caller, pc, constructor.extension().bits());
             }
             _ => unreachable!("verified dynamic call"),
         }
@@ -309,8 +308,7 @@ impl BodyLink<'_> {
     ) -> Result<(), LinkError> {
         match op.operands {
             Operands::CallDirect { target, .. } if op.opcode == Opcode::CallDirect => {
-                let slot = self.slots.wire_to_stable[target as usize]
-                    .expect("verified named direct target");
+                let slot = self.slots[target as usize].expect("verified named direct target");
                 record.relocate_script_target(slot.index() as u32);
             }
             Operands::CallDirect { target, .. } | Operands::MakeFuture { target, .. } => {
@@ -319,7 +317,7 @@ impl BodyLink<'_> {
             }
             Operands::MakeClosure { target, .. } => {
                 let wire = FunctionRef::new(target as usize);
-                let target = self.slots.target(wire);
+                let target = ClosureTarget::link(self.slots, wire);
                 match target {
                     ClosureTarget::Named(_) => {
                         self.named

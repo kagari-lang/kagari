@@ -6,7 +6,9 @@ use crate::{
     patch::{Operands, Reference},
     program::{
         CompactProgram, CompactVTable, ModuleRef,
-        contract::{BodyRole, Layout, Row, ServiceRole, Shape, Table, View, permits},
+        contract::{
+            BodyRole, Layout, Row, ServiceRole, Shape, Table, View, callable_symbol, permits,
+        },
     },
     verify::{Record, Rule, VerifyError},
 };
@@ -304,6 +306,7 @@ impl<'a> Graph<'a> {
             Rule::Type
                 .require(
                     body.identity.generated.is_none()
+                        && callable_symbol(name)
                         && name.name().is_some_and(|s| !s.is_empty())
                         && identities.insert(&body.identity),
                     "duplicate or invalid concrete body key",

@@ -15,12 +15,16 @@ use kagari_bytecode::{
 use kagari_exec::{
     exec_types::ConcreteFunctionIdentity, statics::StaticDescriptor, updates::UpdateError,
 };
-use std::collections::{HashMap, HashSet};
+use rpds::{HashTrieMapSync, VectorSync};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
-use super::{BodyIndex, LinkError, StagedProgram, StaticBinding, poll};
+use super::{BodyIndex, CodeLease, LinkError, Recipe, StagedProgram, StaticBinding, poll};
 
 #[derive(Debug)]
-pub(super) struct StaticSlots(HashMap<Cell, u16>);
+pub(super) struct StaticSlots(HashTrieMapSync<Cell, u16>);
 
 impl StaticSlots {
     pub(super) fn link(
@@ -28,11 +32,9 @@ impl StaticSlots {
         previous: Option<&StagedProgram>,
         cancel: &CancellationToken,
     ) -> Result<(Self, Box<[StaticBinding]>), LinkError> {
-        let mut slots = HashMap::new();
-        let mut bindings = Vec::new();
-        if let Some(base) = previous {
-            bindings.resize_with(base.image.static_bindings().len(), || None);
-        }
+        let mut slots = HashTrieMapSync::default();
+        let mut additions = Vec::new();
+        let prefix = previous.map_or(0, |base| base.image.static_count());
         for module in &program.modules {
             for descriptor in &module.statics {
                 poll(cancel)?;
@@ -41,44 +43,47 @@ impl StaticSlots {
                     continue;
                 }
                 let key = Cell::from(descriptor);
-                let binding = StaticDescriptor {
-                    contract: contract.clone(),
-                    initializer: BodyIndex::from_wire(descriptor.initializer),
-                };
-                let slot = if let Some((old, slot)) = previous.and_then(|base| {
+                let slot = if let Some((base, slot)) = previous.and_then(|base| {
                     base.reload
                         .static_slots
                         .0
                         .get(&key)
                         .map(|slot| (base, *slot))
                 }) {
-                    if &old.image.static_bindings()[slot as usize].contract != contract {
+                    if base.image.static_contract(slot as usize) != contract {
                         return Err(LinkError::IncompatibleStatic(contract.declaration.clone()));
                     }
-                    bindings[slot as usize] = Some(binding);
                     slot
                 } else {
-                    append(&mut bindings, binding)?
+                    let slot = next_slot(prefix + additions.len())?;
+                    additions
+                        .try_reserve(1)
+                        .map_err(|_| LinkError::Allocation("static additions"))?;
+                    additions.push(StaticDescriptor {
+                        contract: contract.clone(),
+                        initializer: BodyIndex::from_wire(descriptor.initializer),
+                    });
+                    slot
                 };
-                slots.insert(key, slot);
+                slots.insert_mut(key, slot);
             }
         }
-        let installed = bindings
-            .into_iter()
-            .enumerate()
-            .map(|(slot, binding)| {
+        if slots.size() != prefix + additions.len()
+            && let Some(base) = previous
+        {
+            for (cell, &slot) in &base.reload.static_slots.0 {
                 poll(cancel)?;
-                binding.ok_or_else(|| {
-                    LinkError::IncompatibleStatic(
-                        previous.expect("inherited slot").image.static_bindings()[slot]
-                            .contract
+                if !slots.contains_key(cell) {
+                    return Err(LinkError::IncompatibleStatic(
+                        base.image
+                            .static_contract(slot as usize)
                             .declaration
                             .clone(),
-                    )
-                })
-            })
-            .collect::<Result<_, _>>()?;
-        Ok((Self(slots), installed))
+                    ));
+                }
+            }
+        }
+        Ok((Self(slots), additions.into_boxed_slice()))
     }
 
     #[cfg(test)]
@@ -88,19 +93,19 @@ impl StaticSlots {
         cancel: &CancellationToken,
     ) -> Result<(Self, Vec<StaticBinding>), LinkError> {
         let inherited = &base.reload.static_slots.0;
-        let mut slots = HashMap::new();
+        let mut slots = inherited.clone();
         let mut additions = Vec::new();
         for module in &program.modules {
             for cell in &module.statics {
                 poll(cancel)?;
                 let key = Cell::from(cell);
-                let slot = if let Some(&slot) = inherited.get(&key) {
-                    slot
-                } else if cell.contract.supplier == module.identity {
+                if inherited.contains_key(&key) || cell.contract.supplier != module.identity {
+                    continue;
+                }
+                let slot = {
                     let offset = base
                         .image
-                        .static_bindings()
-                        .len()
+                        .static_count()
                         .checked_add(additions.len())
                         .ok_or(LinkError::StaticSlotLimit)?;
                     let slot = next_slot(offset)?;
@@ -112,14 +117,8 @@ impl StaticSlots {
                         initializer: BodyIndex::from_wire(cell.initializer),
                     });
                     slot
-                } else {
-                    // A forward alias uses the same key as its new supplier.
-                    continue;
                 };
-                slots
-                    .try_reserve(1)
-                    .map_err(|_| LinkError::Allocation("static operands"))?;
-                slots.insert(key, slot);
+                slots.insert_mut(key, slot);
             }
         }
         Ok((Self(slots), additions))
@@ -130,13 +129,24 @@ impl StaticSlots {
     }
 }
 
-fn append(
-    bindings: &mut Vec<Option<StaticBinding>>,
-    binding: StaticBinding,
-) -> Result<u16, LinkError> {
-    let slot = next_slot(bindings.len())?;
-    bindings.push(Some(binding));
-    Ok(slot)
+/// A committed slot always names the first supplier, even in an actor born later.
+pub(super) fn install<'a>(
+    previous: Option<&StagedProgram>,
+    additions: impl IntoIterator<Item = StaticBinding>,
+    owner: impl Fn(BodyIndex) -> &'a Arc<CodeLease>,
+    cancel: &CancellationToken,
+) -> Result<VectorSync<StaticDescriptor<Recipe>>, LinkError> {
+    let mut slots = previous
+        .map(|base| base.image.statics.clone())
+        .unwrap_or_default();
+    for binding in additions {
+        poll(cancel)?;
+        slots.push_back_mut(StaticDescriptor {
+            contract: binding.contract,
+            initializer: Recipe::new(owner(binding.initializer), binding.initializer),
+        });
+    }
+    Ok(slots)
 }
 
 fn next_slot(count: usize) -> Result<u16, LinkError> {

@@ -105,6 +105,14 @@ pub(crate) struct Tiered {
     state: Arc<State>,
 }
 
+/// Native visibility for one adopted image. A different destination can
+/// advance the worker while this image still has no eligible entry.
+pub(crate) struct View {
+    observed: u64,
+    pub(crate) cutoff: u64,
+    pub(crate) exports: Option<Arc<Exports>>,
+}
+
 struct State {
     // An adopted leaf may be expanded in more than one retained root.
     shared: usize,
@@ -112,6 +120,8 @@ struct State {
     slots: Box<[AtomicU8]>,
     index: Entries,
     latest: Mutex<Snapshot>,
+    #[cfg(test)]
+    captures: AtomicUsize,
     text_limit: usize,
     table_limit: usize,
     error: OnceLock<String>,
@@ -195,6 +205,11 @@ impl Drop for State {
 }
 
 impl Tiered {
+    #[cfg(test)]
+    pub(crate) fn capture_count(&self) -> usize {
+        self.state.captures.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn new(queue: Queue, bodies: Vec<Option<JitBody>>) -> Self {
         Self::with_retained(queue, bodies, Vec::new())
     }
@@ -229,6 +244,8 @@ impl Tiered {
                     active: None,
                 }),
                 latest: Mutex::default(),
+                #[cfg(test)]
+                captures: AtomicUsize::default(),
                 text_limit: TEXT_LIMIT,
                 table_limit: TABLE_LIMIT,
                 error: OnceLock::new(),
@@ -287,13 +304,30 @@ impl Tiered {
         self.queue.published.load(Ordering::Acquire)
     }
 
-    /// Publication order is shared by all products using this worker.
-    /// Use zero for a cold image to keep its interpreter fast paths.
-    pub(crate) fn snapshot(&self) -> (u64, Option<Arc<Exports>>) {
+    /// The actor clears the cached view when adopting a different root.
+    /// Only the sample before capture can authorize reuse. A publication
+    /// racing with capture will therefore be noticed at the next boundary.
+    pub(crate) fn refresh(&self, cached: &mut Option<View>) {
+        let observed = self.epoch();
+        if cached.as_ref().is_none_or(|view| view.observed != observed) {
+            *cached = Some(self.capture(observed));
+        }
+    }
+
+    fn capture(&self, observed: u64) -> View {
         let latest = self.state.latest.lock().expect("tiered publication");
-        match &latest.exports {
-            None => (0, None),
-            Some(exports) => (self.epoch(), Some(exports.clone())),
+        #[cfg(test)]
+        self.state.captures.fetch_add(1, Ordering::Relaxed);
+        // A nonempty directory and the visibility of its entries must
+        // refer to the same publication, even if the worker won the lock.
+        View {
+            observed,
+            cutoff: if latest.exports.is_some() {
+                self.epoch()
+            } else {
+                0
+            },
+            exports: latest.exports.clone(),
         }
     }
 

@@ -23,6 +23,7 @@ use kagari_types::{
     range::RangeKind,
     ty::{NominalTy, Ty, TyKind},
 };
+use rpds::HashTrieMapSync;
 
 use crate::native::binding::NativeLinkFault;
 
@@ -207,7 +208,7 @@ pub(crate) struct EnumContract {
 /// Retained contracts keyed by nominal application, independent of module-local
 /// wire numbering or the module in which an application was used.
 #[derive(Debug, Default)]
-pub(crate) struct AggregateContracts(HashMap<LayoutKey, LayoutContract>);
+pub(crate) struct AggregateContracts(HashTrieMapSync<LayoutKey, LayoutContract>);
 
 impl AggregateContracts {
     pub(super) fn link(
@@ -216,40 +217,43 @@ impl AggregateContracts {
         storage: &HashMap<Ty, EnumStorage>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        let mut records = HashMap::new();
+        Self::default().extended(program, definitions, storage, cancel)
+    }
+
+    pub(super) fn extended(
+        &self,
+        program: &CompactProgram,
+        definitions: &HashMap<Ty, Row>,
+        storage: &HashMap<Ty, EnumStorage>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, LinkError> {
+        let mut records = self.0.clone();
         for (ty, row) in definitions {
             poll(cancel)?;
             let definition = program
                 .layout_definition(*row)
                 .expect("verified layout definition");
-            let (declaration, arguments, contract) = if let Some(layout) = definition.structure() {
-                (
-                    &layout.declaration,
-                    &layout.arguments,
-                    LayoutContract::Struct(layout.fields.clone()),
-                )
+            let key = match ty.kind() {
+                TyKind::Struct(nominal) | TyKind::Enum(nominal) => LayoutKey {
+                    declaration: nominal.declaration.clone(),
+                    arguments: nominal.arguments.clone(),
+                },
+                _ => continue,
+            };
+            if records.contains_key(&key) {
+                continue;
+            }
+            let contract = if let Some(layout) = definition.structure() {
+                LayoutContract::Struct(layout.fields.clone())
             } else if let Some(layout) = definition.enumeration() {
-                (
-                    &layout.declaration,
-                    &layout.arguments,
-                    LayoutContract::Enum(EnumContract {
-                        variants: layout.variants.clone(),
-                        storage: storage[ty],
-                    }),
-                )
+                LayoutContract::Enum(EnumContract {
+                    variants: layout.variants.clone(),
+                    storage: storage[ty],
+                })
             } else {
                 continue;
             };
-            records
-                .try_reserve(1)
-                .map_err(|_| LinkError::Allocation("aggregate contracts"))?;
-            records.insert(
-                LayoutKey {
-                    declaration: declaration.clone(),
-                    arguments: arguments.clone(),
-                },
-                contract,
-            );
+            records.insert_mut(key, contract);
         }
         Ok(Self(records))
     }

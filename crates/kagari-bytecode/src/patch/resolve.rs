@@ -31,7 +31,6 @@ struct Functions {
 
 impl Functions {
     fn bind(
-        base: &Directory,
         patch: &mut Patch,
         decoded: Vec<Vec<DecodedInstruction>>,
         owners: &HashMap<ModuleIdentity, ModuleRef>,
@@ -66,7 +65,8 @@ impl Functions {
             let owner = *owners
                 .get(id.module())
                 .ok_or(Rule::Link.invalid("patch function owner"))?;
-            let old = base.installed.functions.get(id);
+            // The first occurrence of a key still sees its installed entry.
+            let old = records.functions.get(id);
             if let Function::Reference(id) = function {
                 let contract = old.ok_or(Rule::Link.invalid("unknown installed function"))?;
                 let local = supplied + references.len();
@@ -101,17 +101,11 @@ impl Functions {
                 Function::Add(body) => {
                     if body.role == BodyRole::Ordinary {
                         Rule::Update.require(old.is_none(), "installed function collision")?;
-                        let next = base
-                            .installed
-                            .functions
-                            .len()
-                            .checked_add(records.functions.len())
-                            .ok_or(CAPACITY)?;
+                        let next = records.functions.size();
                         u32::try_from(next).map_err(|_| CAPACITY)?;
                         let slot = FunctionRef::new(next);
                         slots[local] = Some(slot);
-                        records.functions.try_reserve(1).map_err(|_| CAPACITY)?;
-                        records.functions.insert(
+                        records.functions.insert_mut(
                             body.identity.clone(),
                             Contract {
                                 slot,
@@ -241,11 +235,10 @@ impl Directory {
     ) -> Result<VerifiedPatch, Error> {
         check(cancel)?;
         codec::check_source(&mut patch, cancel)?;
-        let mut records = Records::default();
+        let mut records = self.installed.clone();
         let mut facts = Operands::default();
         let mut owners = scope::owners(self, &patch, authority, &mut facts, cancel)?;
         let mut functions = Functions::bind(
-            self,
             &mut patch,
             decoded,
             &owners,
@@ -266,14 +259,7 @@ impl Directory {
             cancel,
         )?;
         tables::resolve(self, &mut patch, &mut facts, &mut owners, authority, cancel)?;
-        scope::operands(
-            &self.installed,
-            &mut patch,
-            &mut facts,
-            &mut records,
-            grants,
-            cancel,
-        )?;
+        scope::operands(&mut patch, &mut facts, &mut records, grants, cancel)?;
         functions.remap(&mut patch, &facts, cancel)?;
         scope::types(self, &mut patch, &mut owners, &mut facts, cancel)?;
         let program = CompactProgram {

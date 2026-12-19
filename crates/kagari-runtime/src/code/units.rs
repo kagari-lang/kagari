@@ -327,8 +327,12 @@ mod tests {
         let root = &linked.image.code;
         let retained = Arc::clone(root.select(BodyIndex(0)));
         let sibling = Arc::downgrade(root.select(BodyIndex(1)));
-        let cycle = Arc::downgrade(root.select(BodyIndex(3)));
-        let leaf = Arc::downgrade(root.select(BodyIndex(last)));
+        let cycle = Arc::downgrade(retained.select(BodyIndex(2)));
+        let mut next = retained.select(BodyIndex(2));
+        for index in 4..=last {
+            next = next.select(BodyIndex(index));
+        }
+        let leaf = Arc::downgrade(next);
         drop(linked);
         assert!(sibling.upgrade().is_none());
         let helper = retained.select(BodyIndex(2));

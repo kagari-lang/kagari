@@ -33,13 +33,8 @@ impl Execution<'_> {
         let (target, [refs, scalars]) = match target {
             ClosureTarget::Named(slot) => (Callable::Named(slot), [0, 0]),
             ClosureTarget::Exact(index) => {
-                // The active image already outlives the allocation poll.
-                let lease = if frame.image == 0 {
-                    self.image.code.select(index)
-                } else {
-                    retained = Arc::clone(self.frame_lease(frame).select(index));
-                    &retained
-                };
+                retained = self.frame_lease(frame).child(frame.body, index);
+                let lease = &retained;
                 let body = lease.body(index).ok_or(Fault::InvalidCallable)?;
                 let counts = body.closure_captures.expect("linked capture layout");
                 if !frame.native_window() {
@@ -103,13 +98,14 @@ impl Execution<'_> {
     /// Reuse the verified constructor or the receiver's exact-image
     /// signature proof. A retained receiver still needs full resolution.
     #[inline]
-    fn active_closure(
-        &mut self,
+    fn active_closure<'a>(
+        image: &ProgramImage,
+        heap: &'a GcHeap,
         caller_body: &PreparedFunc,
         caller: CallFrame,
         instruction: &PreparedInstruction,
         receiver: GcSlot,
-    ) -> Option<BodyIndex> {
+    ) -> Option<(BodyIndex, Option<&'a Arc<CodeLease>>)> {
         if caller.image != 0 {
             return None;
         }
@@ -117,23 +113,29 @@ impl Execution<'_> {
             caller: caller.body,
             source: instruction.a(),
         };
-        // A unique exact constructor in this active frame fixes the body.
-        // Always read the current capture tails, even on a loop backedge.
-        // SAFETY: this verified caller keeps the receiver rooted through
-        // admission. A new proof requires the same checks as a retained call.
-        caller_body
-            .closure_site(instruction.a())
-            .exact
-            .or_else(|| unsafe {
-                self.heap
-                    .active_callable(receiver, self.image.image_id(), site, |target| {
-                        check_callable(self.image, target, |signature| {
-                            matches_slot(caller_body, site.source, signature)
-                        })
-                        .ok()
-                        .map(|resolved| resolved.index)
+        let exact = caller_body.closure_site(site.source).exact;
+        // A native root has one address space. A VM closure carries its
+        // own definition, even when selected in this very activation.
+        if let Some(index) = exact
+            && image.code.native_root()
+        {
+            return Some((index, None));
+        }
+        // SAFETY: this verified caller roots the receiver through handoff.
+        // Its unique constructor already establishes the signature.
+        let (index, owner) = unsafe {
+            heap.active_callable(receiver, image.image_id(), site, |target| {
+                exact.or_else(|| {
+                    check_callable(image, target, |signature| {
+                        matches_slot(caller_body, site.source, signature)
                     })
+                    .ok()
+                    .map(|resolved| resolved.index)
+                })
             })
+        }?;
+        let retained = owner.filter(|lease| !Arc::ptr_eq(lease, &image.code));
+        Some((index, retained))
     }
 
     /// Stay in the interpreter only when the exact active target has no native entry.
@@ -146,18 +148,24 @@ impl Execution<'_> {
     ) -> bool {
         let caller = *self.scratch.frames.last().expect("active caller");
         let receiver = self.scratch.refs[caller.ref_base as usize + instruction.a() as usize];
-        let Some(index) = self.active_closure(caller_body, caller, instruction, receiver) else {
+        let Some((index, retained)) = Self::active_closure(
+            self.image,
+            self.heap,
+            caller_body,
+            caller,
+            instruction,
+            receiver,
+        ) else {
             return false;
         };
         if native_enabled && self.select_native_entry(&self.image.code, index).is_some() {
             return false;
         }
-        let body = self
-            .image
-            .code
+        let body = retained
+            .unwrap_or(&self.image.code)
             .body(index)
             .expect("resolved active callable");
-        if body.stored_captures().is_some() {
+        if body.stored_captures().is_some() || caller_body.needs_transfer(body) {
             return false;
         }
         let Ok(prefix) = capture_prefix(self.heap, receiver, body) else {
@@ -169,7 +177,7 @@ impl Execution<'_> {
                 ScriptCall {
                     index,
                     body,
-                    retained: None,
+                    retained: retained.cloned(),
                     prefix,
                 },
                 instruction
@@ -211,8 +219,14 @@ impl Execution<'_> {
         from_native: bool,
     ) -> Result<CallFrame, Fault> {
         let target = if from_native
-            && let Some(index) = self.active_closure(caller_body, caller, instruction, receiver)
-        {
+            && let Some((index, None)) = Self::active_closure(
+                self.image,
+                self.heap,
+                caller_body,
+                caller,
+                instruction,
+                receiver,
+            ) {
             ResolvedClosure {
                 index,
                 body: self.image.code.body(index).ok_or(Fault::InvalidCallable)?,
@@ -237,7 +251,7 @@ impl Execution<'_> {
             .unwrap_or(&self.image.code)
             .body(index)
             .ok_or(Fault::InvalidCallable)?;
-        if retained.is_some() || caller.image != 0 {
+        if caller_body.needs_transfer(body) {
             let prefix = body.closure_captures.map_or(0, |counts| counts[0]);
             self.prepare_arguments(caller, Some(body), instruction.b(), prefix)?;
         }
@@ -483,7 +497,7 @@ fn check_callable<'a>(
     Ok(ResolvedClosure {
         index,
         body,
-        retained: (owner.image_id() != image.image_id()).then_some(owner),
+        retained: (!Arc::ptr_eq(owner, &image.code)).then_some(owner),
     })
 }
 

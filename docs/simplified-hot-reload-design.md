@@ -1,6 +1,6 @@
 # Incremental hot reload for a live installation
 
-**Active after P2b-S. H0–H2 complete locally, H3 next.** No patch reader,
+**Active after P2b-S. H0–H3 complete locally, H4 next.** No patch reader,
 public API or wire change has shipped under this plan. The
 [activation contract](spec/module-activation.md) and
 [Runtime walkthrough](architecture/runtime/reload.md) describe today's
@@ -1016,6 +1016,88 @@ callbacks, full-width script targets, retained callers and skipped
 statics. Reviewed the new modules, test-only imports, macro paths and
 visibility. Structure, workspace format and Clippy, links and diff passed.
 Whole-workspace execution and backend/platform matrices remain CI-only.
+
+### H3 publication and adoption
+
+VM dispatch addresses stable slots. An active frame borrows its binding.
+A child operand is local to the caller's unit, including when the caller
+and its replacement both use local body zero. A queued or parked frame
+converts its address before escape. A reused unit selected in a later
+generation can escape with the new descriptor view. It keeps a direct
+reference to the defining unit without retaining a chain of selections.
+Machine projections still use the complete input address space until H5.
+
+The [rpds 1.2.1 vector](https://docs.rs/crate/rpds/1.2.1/source/src/vector/mod.rs)
+uses shared pointers in both its branches and its leaf elements. Use the
+thread-safe form with a contiguous group of 64 bindings per element to
+avoid one extra allocation per function. Its mutable operations copy the
+first shared path they touch in a draft. The static directory stores
+one permanent recipe per slot. A cold actor owns just its adopted prefix
+and cell state. Actor reservation remains fallible. As for other Rust
+shared allocations, a process allocator abort inside a shared node
+constructor cannot be recovered as an actor fault. H7 must measure page
+lookup, initial construction and edit costs.
+
+First focused runtime run passed 64 cases. Three watch and scoped Host
+tests still addressed resume functions through a VM root. Select the
+actual resume unit from the factory before inspecting its PC or entering
+it directly. Those cases passed alongside the nested resume control.
+
+The same library's [hash trie](https://docs.rs/crate/rpds/1.2.1/source/src/map/hash_trie_map/mod.rs)
+shares installed contracts, importer and export names, layout keys and grants.
+The verified extension carries the draft root built during resolution.
+The VM linker consumes its slot mapping and checked operands. Old bindings
+keep their own descriptor, literal and frame plans. Transfers across
+preparation batches account for different physical frames even when the
+two functions appear together in the latest view. The published root
+changes only under the predecessor and cancellation check. A rejected
+draft cannot add a name, recipe or native application. Dropping the prior
+root occurs outside that lock.
+
+Publication no longer queues historical deliveries. The actor reserves
+the missing cells and roots before adopting a static prefix or refreshing
+its native view. Unchanged tiered entries read the publication generation.
+A changed view records the observed generation before capturing the batch,
+so a racing publish can at most cause a later refresh. A drive shares
+one capture across tasks. Retained native compilation can also advance on
+eager installations. These checks use the existing counters.
+
+The [private VM route](../crates/kagari-runtime/src/code/patch.rs) remains
+test-only at this boundary. It preserves installed providers and accepts
+no new relationship or lexical grant solely on the binary's say-so.
+H4 supplies separate checked evidence and a compiler consumer. The
+complete-product oracle still prepares the initial image. Remove its
+duplicate cold contract construction in H6 along with complete comparison.
+H5 owns new native range projections. The VM does not grant a range
+optimization from patch-local evidence. H6 also needs to remove indefinite
+retention of old literal keys from the shared pool.
+
+Independent review found two different meanings of an active index.
+A slot can select a reused body whose local ordinal differs from the slot.
+Fault locations, debugger views and task origins now report the definition's
+coordinates. Resume and never-returning test witnesses follow that same
+definition. The test provider that selects a local helper by ordinal keeps
+the helper's unit with the linked application. The ordinary provider path
+retains no test ordinal table. Bytecode review also found duplicate counting
+of table aliases at the local bound and ambiguous Native reference keys.
+Resolution uses the original operand space and rejects ambiguous keys.
+Explicit exports are checked before implicit supplier synthesis.
+
+Local checks passed for Bytecode patch tests including grant extension,
+the 22-case wire and catalog selection, a 111-case Runtime selection
+covering Host, async execution, closures, GC, statics, reentry, interfaces
+and native publication, and all seven SDK tiered controls. A later
+119-case diagnostic selection exposed three stale test addresses, and
+the follow-up found one more in the never-returning path. The affected
+reruns passed, including 11 final diagnostic and publication cases and
+13 callback, interface and VM patch cases after the helper correction.
+The latter verifies shared Native prefix identity and the actual local
+helper definition. The patch controls cover stale and cancelled drafts,
+actor lag and reservation retry, and 42/100 through an unchanged factory.
+Runtime also checked with `jit-dump`. Structure (1,936 Rust files, 46
+existing exceptions), formatting, workspace all-target Clippy with warnings
+denied and diff checks passed. Full workspace tests and exhaustive
+backend, feature and platform coverage remain in CI.
 
 ### Migration boundaries
 

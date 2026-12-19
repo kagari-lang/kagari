@@ -94,8 +94,8 @@ fn skipped_initializer_keeps_its_recipe_and_uses_current_calls_until_ready_or_fa
         let [read_identity, seed_identity] = identities.unwrap();
         let read = b.bind_named(&read_identity).unwrap();
         let b_id = b.image.image_id();
-        let initializer = b.image.static_bindings()[0].initializer;
-        let old = Arc::downgrade(b.image.code.select(initializer));
+        let (recipe, initializer) = b.image.static_recipe(0).target();
+        let old = Arc::downgrade(recipe);
         let seed = b.function_ref(&seed_identity).unwrap();
         let seed_body = b.image.body_index(seed).unwrap();
         let old_seed = Arc::downgrade(b.image.code.select(seed_body));
@@ -103,8 +103,6 @@ fn skipped_initializer_keeps_its_recipe_and_uses_current_calls_until_ready_or_fa
         let old_view = Arc::downgrade(&b.image);
         let old_reload = b.reload_watch();
         let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
-        // In one case also exercise releasing the oldest subscriber by drop.
-        let lagging = succeeds.then(|| Vm::actor(shared.clone(), RuntimeLimits::default()));
         shared.publish(b).unwrap();
         for value in ["15", "20", replacement] {
             let source = RELOAD.replacen("    10", &format!("    {value}"), 1);
@@ -118,67 +116,96 @@ fn skipped_initializer_keeps_its_recipe_and_uses_current_calls_until_ready_or_fa
             .body_index(current.resolve_named(&read).unwrap())
             .unwrap();
         let seed_slot = current.body_index(seed).unwrap();
-        assert!(
-            old.upgrade().is_some(),
-            "a lagging subscriber needs B's introduction"
-        );
+        assert!(old.ptr_eq(&Arc::downgrade(current.static_recipe(0).target().0)));
         assert!(old_view.upgrade().is_none());
         assert!(dispatch.upgrade().is_none());
         assert!(old_seed.upgrade().is_none());
         assert!(old_reload.upgrade().is_none());
-        vm.adopt().unwrap();
-        assert_eq!(vm.active.image_id(), current.image_id());
-        drop(lagging);
-        assert!(old.upgrade().is_some(), "the cold cell now owns B's recipe");
-        let mut reads = 0;
-        let mut additions = 0;
-        let mut helpers = 0;
-        let result = observed(&mut vm, &read, &cancel, |_heap, scratch, frame, op| {
-            if frame.body == seed_slot && op == Opcode::ReturnScalar {
-                assert_eq!(frame.image, 0, "ordinary helper selects the current body");
-                helpers += 1;
-            }
-            if frame.body == initializer && matches!(op, Opcode::AddI32 | Opcode::AddI32Imm) {
-                assert_ne!(frame.image, 0);
-                assert_eq!(scratch.images[frame.image as usize - 1].image_id(), b_id);
-                additions += 1;
-            }
-            if frame.body == read_slot && op == Opcode::LoadStaticRef {
-                reads += 1;
-            }
-        });
-        assert_eq!(
-            (helpers, additions, reads),
-            (1, 1, if succeeds { 2 } else { 1 })
-        );
-        if succeeds {
-            assert!(matches!(result, Ok(Value::Scalar(31))));
-            assert!(
-                old.upgrade().is_none(),
-                "a Ready ref does not pin its recipe unit"
-            );
-            // SAFETY: the VM is idle; COUNT's reference is in the static root bank.
-            unsafe { vm.heap.collect(&[]) }.unwrap();
-            assert_eq!(scalar(&mut vm, &read), 31);
-        } else {
-            let Err(error) = result else {
-                panic!("initializer must overflow")
-            };
-            assert!(matches!(error.fault, Fault::Overflow));
-            let location = error.location.unwrap();
-            assert_eq!((location.image_id, location.body), (b_id, initializer));
-            let source = location.source.as_ref().unwrap();
+        let owners = old.strong_count();
+        let mut late = Vm::actor(shared.clone(), RuntimeLimits::default());
+        for actor in [&mut vm, &mut late] {
+            actor.adopt().unwrap();
+            assert!(Arc::ptr_eq(&actor.active, &current));
+            assert_eq!(old.strong_count(), owners, "a cold actor keeps state only");
+            let mut reads = 0;
+            let mut additions = 0;
+            let mut helpers = 0;
+            let result = observed(actor, &read, &cancel, |_heap, scratch, frame, op| {
+                if frame.body == seed_slot && op == Opcode::ReturnScalar {
+                    assert_eq!(frame.image, 0, "ordinary helper selects the current body");
+                    helpers += 1;
+                }
+                if matches!(frame.destination(), ReturnTo::Static(0))
+                    && matches!(op, Opcode::AddI32 | Opcode::AddI32Imm)
+                {
+                    assert_eq!(frame.body, initializer);
+                    assert_ne!(frame.image, 0);
+                    assert_eq!(scratch.images[frame.image as usize - 1].image_id(), b_id);
+                    additions += 1;
+                }
+                if frame.body == read_slot && op == Opcode::LoadStaticRef {
+                    reads += 1;
+                }
+            });
             assert_eq!(
-                &RELOAD[source.span.start as usize..source.span.end as usize],
-                "seed() + 1"
+                (helpers, additions, reads),
+                (1, 1, if succeeds { 2 } else { 1 })
             );
-            assert!(matches!(vm.run_named(&read, &[], &cancel),
-                Err(ExecutionError { fault: Fault::StaticFailed { failure, .. }, .. })
-                if failure.location.as_ref().unwrap().image_id == b_id));
+            if succeeds {
+                assert!(matches!(result, Ok(Value::Scalar(31))));
+                assert!(!actor.heap.static_root(0).is_null());
+            } else {
+                let Err(error) = result else {
+                    panic!("initializer must overflow")
+                };
+                assert!(matches!(error.fault, Fault::Overflow));
+                let location = error.location.unwrap();
+                assert_eq!((location.image_id, location.body), (b_id, initializer));
+                let source = location.source.as_ref().unwrap();
+                assert_eq!(
+                    &RELOAD[source.span.start as usize..source.span.end as usize],
+                    "seed() + 1"
+                );
+                assert!(actor.heap.static_root(0).is_null());
+            }
+            assert_eq!(old.strong_count(), owners);
         }
+
+        // Another append must preserve the settled state and its root. A
+        // second evaluation would now return 51 for both cases.
+        let next = format!(
+            "{}\nstatic val EXTRA: i32 = 7;\npub fn extra() -> i32 {{ EXTRA }}\n",
+            RELOAD.replace("    10", "    50")
+        );
+        let next = shared
+            .prepare(&cancel, |_| Ok(compile_draft(RELOAD_URI, &next, &cancel)))
+            .unwrap();
+        shared.publish(next).unwrap();
+        for actor in [&mut vm, &mut late] {
+            actor.adopt().unwrap();
+            assert_eq!(actor.statics.len(), 2);
+            assert!(actor.heap.static_root(1).is_null());
+            // SAFETY: the VM is idle and all settled references use the static root bank.
+            unsafe { actor.heap.collect(&[]) }.unwrap();
+            if succeeds {
+                assert!(!actor.heap.static_root(0).is_null());
+                assert_eq!(scalar(actor, &read), 31);
+            } else {
+                assert!(actor.heap.static_root(0).is_null());
+                assert!(matches!(actor.run_named(&read, &[], &cancel),
+                    Err(ExecutionError { fault: Fault::StaticFailed { failure, .. }, .. })
+                    if failure.location.as_ref().unwrap().image_id == b_id));
+            }
+        }
+        drop((vm, late, current));
+        assert!(
+            old.upgrade().is_some(),
+            "a future actor still needs B's recipe"
+        );
+        drop(shared);
         assert!(
             old.upgrade().is_none(),
-            "settled cells, frames and history no longer own B"
+            "the last directory owner released B"
         );
     }
 }
@@ -241,7 +268,7 @@ fn reload_rejects_direct_initializer_or_storage_contract_changes() {
 fn admission_failure_leaves_a_cold_cell_but_cancellation_inside_poisons_it() {
     let cancel = CancellationToken::default();
     let product = compile_as(RELOAD_URI, RELOAD);
-    let read = identity(product.program(), "read_count");
+    let (wire, read) = super::function(&product, "read_count");
     let image = StagedProgram::link(product, &cancel).unwrap();
     let slot = image.function_ref(&read).unwrap();
     let read = image.bind_named(&read).unwrap();
@@ -257,7 +284,7 @@ fn admission_failure_leaves_a_cold_cell_but_cancellation_inside_poisons_it() {
     };
     assert!(matches!(error.fault, Fault::StackOverflow));
     let location = error.location.unwrap();
-    assert_eq!(location.body, image.image.body_index(slot).unwrap());
+    assert_eq!(location.body_index() as usize, wire.index());
     assert_eq!(
         image
             .image
@@ -268,6 +295,7 @@ fn admission_failure_leaves_a_cold_cell_but_cancellation_inside_poisons_it() {
         Opcode::LoadStaticRef
     );
     assert_idle(vm.dedicated.as_ref().unwrap());
+    assert!(vm.heap.static_root(0).is_null());
     vm.limits = RuntimeLimits::default();
     let result = observed(&mut vm, &read, &cancel, |_, _, _, op| {
         if op == Opcode::LoadStaticRef {
@@ -285,14 +313,20 @@ fn admission_failure_leaves_a_cold_cell_but_cancellation_inside_poisons_it() {
     // from reaching this observer at all.
     let cancel = CancellationToken::default();
     let mut cancelled_inside = false;
-    assert!(
-        matches!(observed(&mut vm, &read, &cancel, |_, _, frame, op| {
+    let (recipe, initializer) = image.image.static_recipe(0).target();
+    let inside = observed(&mut vm, &read, &cancel, |_, scratch, frame, op| {
         if matches!(frame.destination(), ReturnTo::Static(_)) && op == Opcode::CallDirect {
+            assert_eq!(frame.body, initializer);
+            assert_ne!(frame.image, 0);
+            assert!(Arc::ptr_eq(
+                &scratch.images[frame.image as usize - 1],
+                recipe
+            ));
             cancelled_inside = true;
             cancel.cancel();
         }
-    }), Err(error) if matches!(error.fault, Fault::Cancelled))
-    );
+    });
+    assert!(matches!(inside, Err(error) if matches!(error.fault, Fault::Cancelled)));
     assert!(cancelled_inside);
     assert!(
         matches!(vm.run_named(&read, &[], &CancellationToken::default()),

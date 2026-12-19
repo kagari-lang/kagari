@@ -43,7 +43,7 @@ use std::{
 use thiserror::Error;
 
 #[cfg(test)]
-use crate::code::interfaces::InterfaceTarget;
+use crate::code::{CodeLease, interfaces::InterfaceTarget};
 use crate::{
     code::aggregate::{NativeOptionLayout, NativeOrderingLayout},
     heap::{GcError, roots::Root, storage::NativeString},
@@ -421,11 +421,12 @@ impl fmt::Debug for NativeInvoker {
 }
 
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct PreparedNativeCall {
     pub(crate) invoker: NativeInvoker,
     // Only the internal contract witnesses invoke a callback by ordinal.
     #[cfg(test)]
-    pub(crate) selected: Box<[InterfaceTarget]>,
+    pub(crate) selected: Box<[(InterfaceTarget, Option<Arc<CodeLease>>)]>,
     pub(crate) signature: Signature,
     pub(crate) argument_counts: [usize; 2],
     /// Exact managed payloads by source parameter, empty for calls without them.
@@ -434,6 +435,7 @@ pub(crate) struct PreparedNativeCall {
 }
 
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) enum PreparedNativeResult {
     Never,
     Unit,
@@ -465,6 +467,7 @@ impl PreparedNativeResult {
 }
 
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) enum PreparedRefResult {
     Ordering(NativeOrderingLayout),
     /// The concrete carrier before a possible interface conversion.

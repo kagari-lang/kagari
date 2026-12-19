@@ -6,11 +6,9 @@ mod storage;
 mod patch_tests;
 
 use self::storage::BufferElements;
-use std::{
-    collections::{HashMap, HashSet},
-    iter,
-    sync::Arc,
-};
+#[cfg(test)]
+use super::CodeLease;
+use std::{iter, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
@@ -29,6 +27,7 @@ use kagari_exec::{
     layout::storage::PackedEnums, native_import::foundation::FoundationNative,
 };
 use kagari_types::{range::RangeKind, scalar::BuiltinType, ty::TyKind, visibility::Visibility};
+use rpds::{HashTrieMapSync, HashTrieSetSync, VectorSync};
 
 use crate::{
     native::{
@@ -42,16 +41,16 @@ use crate::{
 };
 
 use super::{
-    ClosureTarget, LinkError, NativeMemberEntry, ProgramImage, SlotPlan, StagedProgram,
+    ClosureTarget, LinkError, NativeMemberEntry, ProgramImage, StagedProgram, WireSlots,
     aggregate::AggregateContracts,
     interfaces::{InterfaceLink, InterfaceTarget},
     poll,
 };
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct NativeSlots {
-    by_import: HashMap<Import, (u32, Visibility)>,
-    retained_members: HashSet<u32>,
+    by_import: HashTrieMapSync<Import, (u32, Visibility)>,
+    retained_members: HashTrieSetSync<u32>,
     /// The next absolute slot, including the installed prefix for a patch.
     len: usize,
 }
@@ -78,8 +77,9 @@ pub(super) enum NativeAdmission {
 
 #[derive(Debug)]
 pub(super) struct NativeDispatch {
-    /// A patch draft contains only the suffix. Append it before runtime lookup.
-    calls: Box<[Option<PreparedNativeCall>]>,
+    /// Applications have absolute slots. A patch shares the installed
+    /// prefix, including its provider-specific result and callback plans.
+    calls: VectorSync<Option<PreparedNativeCall>>,
     storage: Arc<ManagedStorage>,
     /// TaskScope and SpawnError were checked together in the complete module.
     /// A patch can omit either layout when introducing a new Task application.
@@ -87,6 +87,30 @@ pub(super) struct NativeDispatch {
 }
 
 impl NativeDispatch {
+    /// Test providers can also invoke a helper by ordinal. Only the suffix
+    /// uses local indices into the new batch.
+    #[cfg(test)]
+    pub(super) fn bind_helpers(
+        &mut self,
+        base: Option<&Self>,
+        units: &[Arc<CodeLease>],
+        cancel: &CancellationToken,
+    ) -> Result<(), LinkError> {
+        for i in base.map_or(0, |d| d.calls.len())..self.calls.len() {
+            poll(cancel)?;
+            let Some(call) = self.calls.get_mut(i).and_then(Option::as_mut) else {
+                continue;
+            };
+            for (target, owner) in &mut call.selected {
+                poll(cancel)?;
+                if let InterfaceTarget::Script(ClosureTarget::Exact(index)) = target {
+                    *owner = Some(Arc::clone(&units[index.index() as usize]));
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(super) fn has_buffer(&self) -> bool {
         self.storage.has_buffer()
@@ -181,19 +205,13 @@ impl AdmittedNatives {
                 let id = &program.modules[owner].native_imports[import as usize]
                     .instance
                     .declaration;
-                match self.imports[owner][import as usize] {
-                    NativeAdmission::Ordinary(slot)
-                        if id.kind() == Some(DefinitionKind::Method) =>
-                    {
-                        // The independently verified body summary retains this exact
-                        // importer-owned witness even if a successor removes the site.
-                        self.slots
-                            .retained_members
-                            .try_reserve(1)
-                            .map_err(|_| LinkError::Allocation("native member slots"))?;
-                        self.slots.retained_members.insert(slot);
-                    }
-                    _ => {}
+                if let NativeAdmission::Ordinary(slot) = self.imports[owner][import as usize]
+                    && id.kind() == Some(DefinitionKind::Method)
+                    && !self.slots.retained_members.contains(&slot)
+                {
+                    // Keep the importer-owned witness even if a later
+                    // replacement removes the direct call site.
+                    self.slots.retained_members.insert_mut(slot);
                 }
             }
         }
@@ -289,13 +307,11 @@ impl AdmittedNatives {
         previous: Option<&NativeSlots>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        let first = providers
+        let mut slots = providers
             .patch
-            .map_or(0, |base| base.reload.native_slots.len);
-        let mut slots = NativeSlots {
-            len: first,
-            ..Default::default()
-        };
+            .map(|base| base.reload.native_slots.clone())
+            .unwrap_or_default();
+        let first = slots.len;
         if let Some(previous) = previous {
             slots.len = previous.len;
             slots
@@ -336,13 +352,10 @@ impl AdmittedNatives {
                         slots.len = slots.len.checked_add(1).ok_or(LinkError::NativeSlotLimit)?;
                         slot
                     };
-                    slots
-                        .by_import
-                        .try_reserve(1)
-                        .map_err(|_| LinkError::Allocation("native slots"))?;
-                    if slots.by_import.insert(key, (slot, import.access)).is_some() {
+                    if slots.by_import.contains_key(&key) {
                         return Err(DefinitionReferenceError::InvalidContract.into());
                     }
+                    slots.by_import.insert_mut(key, (slot, import.access));
                     slot
                 }
             };
@@ -363,6 +376,14 @@ impl AdmittedNatives {
                     Some(call.relocate(import, &admissions, cancel)?);
             }
         }
+        let mut calls = providers
+            .patch
+            .map(|base| base.image.natives.calls.clone())
+            .unwrap_or_default();
+        for call in dispatch {
+            poll(cancel)?;
+            calls.push_back_mut(call);
+        }
         let mut admissions = admissions.into_iter();
         let imports = program
             .modules
@@ -378,7 +399,7 @@ impl AdmittedNatives {
             imports,
             slots,
             dispatch: NativeDispatch {
-                calls: dispatch.into_boxed_slice(),
+                calls,
                 storage: providers.storage,
                 task_storage,
             },
@@ -397,7 +418,7 @@ fn imports(program: &CompactProgram) -> impl Iterator<Item = (&ModuleIdentity, &
 
 pub(super) struct NativeTargets<'a> {
     program: &'a CompactProgram,
-    functions: &'a SlotPlan,
+    functions: &'a WireSlots,
     aggregates: &'a AggregateContracts,
     packed_enums: &'a PackedEnums,
     tables: &'a InterfaceLink,
@@ -408,7 +429,7 @@ pub(super) struct NativeTargets<'a> {
 impl<'a> NativeTargets<'a> {
     pub(super) fn new(
         program: &'a CompactProgram,
-        functions: &'a SlotPlan,
+        functions: &'a WireSlots,
         interfaces: &'a InterfaceLink,
         aggregates: &'a AggregateContracts,
         packed_enums: &'a PackedEnums,
@@ -459,7 +480,7 @@ impl<'a> NativeTargets<'a> {
                 let Some(base) = providers.patch else {
                     return false;
                 };
-                let Some(&Some(slot)) = self.functions.wire_to_stable.get(id.index()) else {
+                let Some(&Some(slot)) = self.functions.get(id.index()) else {
                     return false;
                 };
                 base.function_ref(expected) == Some(slot)
@@ -493,7 +514,9 @@ impl<'a> NativeTargets<'a> {
             .callbacks
             .iter()
             .map(|&callback| match callback {
-                CompactTarget::Function(id) => PendingCallback::Script(self.functions.target(id)),
+                CompactTarget::Function(id) => {
+                    PendingCallback::Script(ClosureTarget::link(self.functions, id))
+                }
                 CompactTarget::Native(row) => {
                     PendingCallback::Native(self.bases[row.owner.index()] + row.index as usize)
                 }
@@ -621,7 +644,7 @@ impl PendingCall {
                 }
             };
             #[cfg(test)]
-            selected.push(_target);
+            selected.push((_target, None));
         }
         let mut argument_counts = [0, 0];
         for ty in &import.signature.params {
@@ -717,7 +740,10 @@ mod tests {
             .unwrap();
         assert!(matches!(
             call.selected.as_ref(),
-            [InterfaceTarget::Native(4), InterfaceTarget::Native(19)]
+            [
+                (InterfaceTarget::Native(4), None),
+                (InterfaceTarget::Native(19), None)
+            ]
         ));
         assert_eq!(call.argument_counts, [2, 1]);
         assert_eq!(call.signature, import.signature);

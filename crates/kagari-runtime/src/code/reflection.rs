@@ -102,8 +102,7 @@ impl StagedProgram {
         self.reload
             .facts
             .exports
-            .function(&self.reload.root, path, arguments)
-            .cloned()
+            .metadata(&self.reload.root, path, arguments)
     }
 
     pub(crate) fn public_type(
