@@ -153,10 +153,9 @@ pub(super) fn operands(
             .grants
             .get_mut(key)
             .expect("P4 installed local grant");
-        for id in ids {
+        for (id, access) in ids {
             check(cancel)?;
-            let contract = &records.functions[&id];
-            permissions.add(id, contract.access);
+            permissions.add(id, access);
         }
     }
     for (i, part) in patch.modules.iter_mut().enumerate() {
@@ -280,7 +279,7 @@ pub(super) fn types(
         for layout in &part.module.layouts {
             check(cancel)?;
             Rule::Update.require(
-                !old.layouts.contains_key(&layout.ty())
+                old.layout(&layout.ty()).is_none()
                     && !matches!(layout.shape, Shape::Service { .. }),
                 "installed layout or new service",
             )?;
@@ -288,8 +287,7 @@ pub(super) fn types(
         for view in &part.module.interfaces {
             check(cancel)?;
             Rule::Update.require(
-                !old.views.contains_key(&view.interface)
-                    && old.traits.contains(&view.interface.declaration),
+                old.view(&view.interface).is_none() && old.has_trait(&view.interface.declaration),
                 "installed view or new interface",
             )?;
         }
@@ -314,7 +312,7 @@ pub(super) fn types(
         }
         ty.for_each_child(|child| pending.push(child.clone()));
         if let TyKind::Trait(view) = ty.kind()
-            && let Some(contract) = old.views.get(view)
+            && let Some(contract) = old.view(view)
         {
             let module = supplying(base, patch, owners, facts, view.declaration.module())?;
             facts.views.insert(view.clone());
@@ -327,7 +325,7 @@ pub(super) fn types(
                 pending.push(method.signature.result.clone());
             }
             module.interfaces.push(contract.clone());
-        } else if let Some(layout) = old.layouts.get(&ty) {
+        } else if let Some(layout) = old.layout(&ty) {
             let declaration = layout.declaration().expect("installed layout");
             let module = supplying(base, patch, owners, facts, declaration.module())?;
             facts.layouts.insert(ty);

@@ -307,7 +307,7 @@ impl InterfaceLink {
 
     /// P3 cannot replace an installed application. Share both the executable
     /// prefix and its stable lookup keys through the immutable directory roots.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "patch-tests"))]
     pub(super) fn patch(
         module_facts: &[CompactModule],
         vtable_abis: &[Vec<VerifiedVTableAbi>],

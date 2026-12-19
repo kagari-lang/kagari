@@ -438,7 +438,7 @@ fn checked_bodies_keep_owner_arena_and_completion_evidence_together() {
     assert!(rechecked.declarations.get(&old_binding.id).is_none());
 
     let rechecked = CheckedAnalysis::from_analyzed(&rechecked);
-    let rechecked = CheckedSourceModule::check(&rechecked, &contains, &cancel).unwrap();
+    let rechecked = CheckedSourceModule::check(&rechecked, &contains, None, &cancel).unwrap();
     let rechecked_key = rechecked.body_for(first.key().owner).unwrap().key();
     assert_ne!(rechecked_key.analysis, first.key().analysis);
     assert_eq!(
@@ -470,7 +470,7 @@ fn checked_bodies_keep_owner_arena_and_completion_evidence_together() {
     table.insert_call_signature(call_site, call.signature.unwrap());
     let unbacked_call = CheckedAnalysis::from_analyzed(&unbacked_call);
     assert_eq!(
-        CheckedSourceModule::check(&unbacked_call, &contains, &cancel).err(),
+        CheckedSourceModule::check(&unbacked_call, &contains, None, &cancel).err(),
         Some(SourceInputError::InvalidModule(
             "definition reference or contract missing from checked scope",
         )),
@@ -501,7 +501,7 @@ fn checked_bodies_keep_owner_arena_and_completion_evidence_together() {
     ));
     let unbacked_bound = CheckedAnalysis::from_analyzed(&unbacked_bound);
     assert_eq!(
-        CheckedSourceModule::check(&unbacked_bound, &contains, &cancel).err(),
+        CheckedSourceModule::check(&unbacked_bound, &contains, None, &cancel).err(),
         Some(SourceInputError::InvalidModule(
             "definition reference or contract missing from checked scope",
         )),
@@ -516,7 +516,7 @@ fn checked_bodies_keep_owner_arena_and_completion_evidence_together() {
     );
     let incomplete = CheckedAnalysis::from_analyzed(&incomplete);
     assert_eq!(
-        CheckedSourceModule::check(&incomplete, &contains, &cancel).err(),
+        CheckedSourceModule::check(&incomplete, &contains, None, &cancel).err(),
         Some(SourceInputError::InvalidBody {
             key: first.key(),
             reason: "function has no positive completion evidence",
@@ -530,7 +530,7 @@ fn checked_bodies_keep_owner_arena_and_completion_evidence_together() {
     .implementation = HirImplementation::Required;
     let inconsistent = CheckedAnalysis::from_analyzed(&inconsistent);
     assert_eq!(
-        CheckedSourceModule::check(&inconsistent, &contains, &cancel).err(),
+        CheckedSourceModule::check(&inconsistent, &contains, None, &cancel).err(),
         Some(SourceInputError::InvalidModule(
             "function implementation and checked contract disagree"
         )),

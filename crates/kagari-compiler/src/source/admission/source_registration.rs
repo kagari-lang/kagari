@@ -61,7 +61,10 @@ impl ProviderEvidence {
             match_schemas(module, &catalog, Vec::new(), cancel)?;
             let natives = match_callables(module, Vec::new(), cancel)?;
             match_storage(module, &catalog, Vec::new(), &natives, cancel)?;
-            return Ok(Self::default());
+            return Ok(Self {
+                natives,
+                ..Self::default()
+            });
         };
         let mut records = project_records(module, provider, contains, cancel)?;
         records.host_schemas = match_schemas(module, &catalog, records.host_schemas, cancel)?;
@@ -162,7 +165,7 @@ fn match_callables(
         validate_callable_proofs(&authored, &native, cancel)?;
         result.insert(native.declaration.clone(), native);
     }
-    check_native_coverage(module, &result, cancel)?;
+    check_native_coverage(module, &mut result, cancel)?;
     Ok(result)
 }
 
@@ -453,7 +456,7 @@ fn match_schemas(
 
 fn check_native_coverage(
     module: &CheckedAnalysis,
-    natives: &HashMap<DefinitionId, NativeDeclaration>,
+    natives: &mut HashMap<DefinitionId, NativeDeclaration>,
     cancel: &CancellationToken,
 ) -> Result<(), AdmissionError> {
     for function in &module.lowered.module.headers.functions {
@@ -468,7 +471,8 @@ fn check_native_coverage(
                 "missing authored Native identity",
             ))?;
         if let Some(reserved) = FoundationNative::for_id(id) {
-            validate_foundation_native(module, id, reserved, cancel)?;
+            let declaration = validate_foundation_native(module, id, reserved, cancel)?;
+            natives.insert(id.clone(), declaration);
         } else if !natives.contains_key(id) {
             return Err(AdmissionError::MissingNativeEvidence(id.clone()));
         }
@@ -520,7 +524,7 @@ fn validate_foundation_native(
     id: &DefinitionId,
     reserved: FoundationNative,
     cancel: &CancellationToken,
-) -> Result<(), AdmissionError> {
+) -> Result<NativeDeclaration, AdmissionError> {
     // A reserved name alone grants nothing. Compare the actual checked source
     // signature with the independent runtime contract, even for packaged source.
     let authored = module.authored_native(id, cancel)?;
@@ -543,5 +547,5 @@ fn validate_foundation_native(
             "reserved Native declaration and runtime ABI disagree",
         ));
     }
-    Ok(())
+    Ok(declaration)
 }

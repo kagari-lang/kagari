@@ -2,7 +2,7 @@
 use super::{
     SignatureReuse,
     declarations::{DeclaredModule, ModuleEntry},
-    semantic_cache::WorkspaceCache,
+    semantic_cache::{Fingerprint, WorkspaceCache},
 };
 use crate::{
     AnalysisResult, DiagnosticBuffer,
@@ -79,7 +79,7 @@ impl SignedModule {
 pub(crate) struct SignatureFacts {
     pub(crate) files: BTreeMap<FileId, SignedModule>,
     pub(crate) aggregates: AggregateCatalog,
-    pub(super) shared_valid: bool,
+    pub(crate) shared_valid: bool,
     pub(super) cache: Option<WorkspaceCache>,
     pub(super) reuse: SignatureReuse,
 }
@@ -97,6 +97,12 @@ struct PureModuleSignatures {
     callables: CallableContracts,
     // The validation produced no diagnostics from the exact workspace headers.
     validated: bool,
+}
+
+impl SignatureFacts {
+    pub(crate) fn workspace(&self) -> Option<Fingerprint> {
+        self.cache.as_ref().map(|cache| cache.key)
+    }
 }
 
 impl SignedModule {

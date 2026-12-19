@@ -185,7 +185,7 @@ impl BindingPages {
         self.0.get(slot / PAGE)?.get(slot % PAGE)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "patch-tests"))]
     pub(super) fn get_mut(&mut self, slot: usize) -> Option<&mut ActiveSlot> {
         self.0.get_mut(slot / PAGE)?.get_mut(slot % PAGE)
     }

@@ -11,10 +11,7 @@ use kagari_base::{
     },
     span::Span,
 };
-use kagari_hir::{
-    collections::HashMap,
-    hir::ids::{BodyOwner, HirOwner},
-};
+use kagari_hir::hir::ids::{BodyOwner, StaticId};
 use kagari_sema::{
     CheckedAnalysis, resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation,
 };
@@ -153,7 +150,7 @@ impl DefinitionReferences for SourceEvidence {
 }
 
 struct BodyBuilder {
-    owner: HirOwner,
+    owner: BodyOwner,
     span: Span,
     token_spans: Vec<Span>,
     body: SourceBody,
@@ -271,7 +268,7 @@ fn builder(
         end: tokens.len(),
     };
     Ok(BodyBuilder {
-        owner: HirOwner::Body(owner),
+        owner,
         span,
         token_spans,
         body: SourceBody {
@@ -319,15 +316,31 @@ pub(in crate::source) fn collect(
             cancel,
         )?);
     }
+    collect_statics(
+        module,
+        result,
+        hir.headers.statics.iter().map(|item| item.id),
+        cancel,
+    )
+}
+
+pub(in crate::source) fn collect_statics(
+    module: &CheckedAnalysis,
+    mut result: SourceEvidence,
+    selected: impl IntoIterator<Item = StaticId>,
+    cancel: &CancellationToken,
+) -> Result<SourceEvidence, DefinitionReferenceError> {
+    let hir = &module.lowered.module;
     let mut builders = Vec::new();
-    for item in &hir.headers.statics {
+    for id in selected {
+        check_cancel(cancel)?;
         let initializer = hir
-            .static_initializer_span(item.id)
+            .static_initializer_span(id)
             .ok_or(DefinitionReferenceError::InvalidContract)?;
         let body = builder(
             module,
-            BodyOwner::Static(item.id),
-            ResolvedName::Static(item.id),
+            BodyOwner::Static(id),
+            ResolvedName::Static(id),
             SourceBodyKind::StaticInitializer,
             initializer,
             true,
@@ -339,14 +352,7 @@ pub(in crate::source) fn collect(
         });
         builders.push(body);
     }
-    if !builders.is_empty() {
-        let owners: HashMap<_, _> = builders
-            .iter()
-            .enumerate()
-            .map(|(index, body)| (body.owner, index))
-            .collect();
-        facts::collect(module, &owners, &mut builders, cancel)?;
-    }
+    facts::collect(module, &mut builders, cancel)?;
     result
         .bodies
         .extend(builders.into_iter().map(|body| body.body));

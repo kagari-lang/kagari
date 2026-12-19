@@ -4,7 +4,7 @@ mod exports;
 
 use self::exports::Exports;
 use super::{LinkError, aggregate::AggregateContracts, poll};
-#[cfg(test)]
+#[cfg(any(test, feature = "patch-tests"))]
 use super::{StagedProgram, WireSlots};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
@@ -85,7 +85,7 @@ impl ReloadFacts {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "patch-tests"))]
     pub(super) fn patch(
         &self,
         program: &CompactProgram,

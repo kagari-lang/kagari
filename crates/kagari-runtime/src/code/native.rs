@@ -111,7 +111,7 @@ impl NativeDispatch {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "patch-tests"))]
     pub(super) fn has_buffer(&self) -> bool {
         self.storage.has_buffer()
     }
@@ -172,7 +172,7 @@ impl<'a> NativeProviders<'a> {
 impl AdmittedNatives {
     /// P3 already selected each imported contract using its importer and Key.
     /// Only new calls and newly required member witnesses enter the draft.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "patch-tests"))]
     pub(super) fn patch(
         program: &CompactProgram,
         base: &StagedProgram,

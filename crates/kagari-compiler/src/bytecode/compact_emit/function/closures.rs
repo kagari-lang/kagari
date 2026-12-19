@@ -8,13 +8,19 @@ use crate::bytecode::compact_emit::{
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_bytecode::word::{Opcode, Operands};
-use kagari_exec::abi::representation::{SlotBank, SlotType};
+use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
+    ids::FunctionRef,
+};
 use kagari_mir::{
     function::MirFunction,
     instruction::{MirValue, OperationResult},
     program::ProgramFunctionRef,
 };
-use kagari_types::ty::{Ty, TyKind};
+use kagari_types::{
+    callable::Signature,
+    ty::{Ty, TyKind},
+};
 
 pub(super) fn emit_captures(
     function: &MirFunction,
@@ -84,16 +90,38 @@ impl<'a> Lowering<'a, '_> {
             "closure capture exact carrier",
             span,
         )?;
+        let id = self.script_operand(target, callee);
+        self.emit_closure(dst, id, [ref_base, scalar_base], span)
+    }
+
+    pub(super) fn make_installed_function(
+        &mut self,
+        dst: MirValue,
+        target: FunctionRef,
+        ty: &Signature,
+        span: Span,
+    ) -> Result<(), EmitError> {
+        let (params, result) = self.function_value(dst, span)?;
+        if params != ty.params || result != &ty.result {
+            return Err(self.unsupported(span, "installed closure destination signature"));
+        }
+        self.emit_closure(dst, target, [0, 0], span)
+    }
+
+    fn emit_closure(
+        &mut self,
+        dst: MirValue,
+        target: FunctionRef,
+        [ref_base, scalar_base]: [u32; 2],
+        span: Span,
+    ) -> Result<(), EmitError> {
         self.asm.op(
             Opcode::MakeClosure,
             Operands::MakeClosure {
                 ref_base,
                 scalar_base,
                 dst: self.slots.value(dst).index,
-                target: self
-                    .links
-                    .function_ref(target.module, target.function)
-                    .index() as u32,
+                target: target.index() as u32,
             },
             span,
         )

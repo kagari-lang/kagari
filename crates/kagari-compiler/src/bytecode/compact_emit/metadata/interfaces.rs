@@ -20,11 +20,11 @@ use kagari_exec::{
 };
 use kagari_mir::{
     instruction::{ConstructionTarget, Instruction},
-    program::VerifiedMirProgram,
+    program::MirChanges,
     verify::VerifiedMirModule,
 };
 use kagari_types::{
-    ty::{NominalTy, TyKind},
+    ty::{NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
 use std::{
@@ -34,11 +34,17 @@ use std::{
 
 pub(super) struct ApplicationTable {
     pub(super) application: InterfaceTableApplication,
-    pub(super) definition: Option<Table>,
+    pub(super) entry: Entry,
+}
+
+pub(super) enum Entry {
+    Definition(Table),
+    Alias,
+    Installed(Ty, Ty),
 }
 
 pub(super) fn default_sources<'a>(
-    mir: &'a VerifiedMirProgram,
+    mir: &'a MirChanges,
     cancel: &CancellationToken,
 ) -> Result<HashMap<&'a DefinitionId, &'a DefinitionId>, EmitError> {
     let mut sources = HashMap::new();
@@ -163,7 +169,7 @@ impl Links<'_> {
                         .entry((key.receiver.clone(), key.interface.clone()))
                         .or_insert_with(|| Row::new(ModuleRef::new(owner), index));
                     if supplier.owner.index() != owner {
-                        table.definition = None;
+                        table.entry = Entry::Alias;
                         self.suppliers.insert(table.application.clone(), supplier);
                     }
                 }
@@ -232,7 +238,7 @@ impl Links<'_> {
                         )?;
                         // Only the supplier can provide method bodies or Native imports.
                         aliases.push(ApplicationTable {
-                            definition: None,
+                            entry: Entry::Alias,
                             application: (*application).clone(),
                         });
                     }
@@ -286,6 +292,17 @@ impl Links<'_> {
                     ),
                 )?)
             };
+            check_limit(tables.len() + 1, u16::MAX as usize, "compact vtables")?;
+            if let Some(base) = self.base() {
+                let interface = Ty::interface(view.clone());
+                if base.has_table(&abi.for_type, &interface) {
+                    tables.push(ApplicationTable {
+                        application: app.clone(),
+                        entry: Entry::Installed(abi.for_type.clone(), interface),
+                    });
+                    continue;
+                }
+            }
             let TyKind::Trait(interface) = abi.trait_type.kind() else {
                 return Err(unsupported());
             };
@@ -294,7 +311,6 @@ impl Links<'_> {
                     "compact interface application has no trait declaration",
                 ),
             )?;
-            check_limit(tables.len() + 1, u16::MAX as usize, "compact vtables")?;
             check_limit(
                 contract.methods.len(),
                 MAX_NESTED_RECORDS,
@@ -336,15 +352,7 @@ impl Links<'_> {
                 };
                 let target = match methods.get(method.signature.name.as_str()) {
                     Some(CallableImplementation::Script) => {
-                        let function =
-                            self.mir
-                                .function(&identity)
-                                .ok_or(EmitError::UnsupportedMetadata(
-                                    "compact interface application has no selected script body",
-                                ))?;
-                        CompactTarget::Function(
-                            self.function_ref(function.module, function.function),
-                        )
+                        CompactTarget::Function(self.script_ref(&identity, cancel)?)
                     }
                     Some(CallableImplementation::Native(binding)) => {
                         let imports = &self.natives[self.modules[&module.identity]];
@@ -364,7 +372,7 @@ impl Links<'_> {
             }
             tables.push(ApplicationTable {
                 application: app.clone(),
-                definition: Some(Table {
+                entry: Entry::Definition(Table {
                     access: Visibility::Public,
                     receiver: abi.for_type.clone(),
                     view: view.clone(),

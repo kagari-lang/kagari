@@ -21,7 +21,7 @@ use kagari_base::{
 use kagari_bytecode::evidence::Dispatch;
 use kagari_exec::{
     call_contracts::construction::evidence::ConstructionWitness,
-    declarations::{NativeDeclaration, collection::CollectionDemand},
+    declarations::collection::CollectionDemand,
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
     layout::{EnumLayout, StructLayout},
     native_import::NativeImport,
@@ -39,7 +39,8 @@ use kagari_sema::aggregates::{CatalogView, implementations::ImplementationSearch
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use std::collections::{BTreeSet, HashMap};
 
-mod abi;
+pub(in crate::source) mod abi;
+mod changes;
 mod completion;
 mod debug;
 mod expr;
@@ -143,9 +144,9 @@ impl From<DefinitionReferenceError> for MirLoweringError {
 /// caller-private generic arguments. Construct once and reuse for every step;
 /// states are tied to the checked module that supplied their facts.
 pub(crate) struct ModuleLoweringInputs<'a> {
-    compilation: &'a CheckedCompilation<'a>,
+    pub(in crate::source) compilation: &'a CheckedCompilation<'a>,
     catalog: CatalogView<'a>,
-    native_declarations: HashMap<DefinitionId, NativeDeclaration>,
+    changes: Option<changes::Applications<'a>>,
 }
 
 impl<'a> ModuleLoweringInputs<'a> {
@@ -159,17 +160,8 @@ impl<'a> ModuleLoweringInputs<'a> {
             .environment()
             .aggregates()
             .scope(cancel)?;
-        let mut native_declarations = HashMap::new();
-        for module in compilation.modules() {
-            let scoped = scope_module_catalog(module, compilation, &catalog, cancel)?;
-            native_declarations.extend(
-                abi::native_declarations(module, scoped.view())
-                    .into_iter()
-                    .map(|item| (item.declaration.clone(), item)),
-            );
-        }
         Ok(Self {
-            native_declarations,
+            changes: None,
             compilation,
             catalog,
         })

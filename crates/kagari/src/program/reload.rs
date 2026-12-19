@@ -1,7 +1,10 @@
 //! Transactional publication. Runtime actors never acquire this mutex.
+#[cfg(all(test, feature = "source"))]
+mod patch;
+
 use super::SharedProgram;
 #[cfg(feature = "source")]
-use crate::engine::source::replay::{Candidate, Replay};
+use crate::engine::source::replay::{Edit, Replay};
 use crate::{ArtifactInput, Error, Result};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::evidence::Demands;
@@ -96,7 +99,7 @@ impl SharedProgram {
             return Err(Error::UpdateConflict);
         }
         cancel.check()?;
-        self.inner.publish(draft.update)?;
+        self.inner.publish_with_cancel(draft.update, cancel)?;
         let retired = mem::replace(&mut *current, draft.next);
         drop(current);
         drop(retired);
@@ -148,8 +151,35 @@ impl SharedProgram {
     fn revise(
         &self,
         cancel: &CancellationToken,
-        acquire: impl FnOnce(&Replay) -> Result<Candidate>,
+        acquire: impl FnOnce(&Replay) -> Result<Edit>,
     ) -> Result<()> {
+        #[cfg(test)]
+        if self
+            .current()
+            .replay
+            .as_ref()
+            .is_none_or(Replay::incremental)
+        {
+            let draft = self.stage_patch(cancel, |base, runtime| {
+                let replay = base
+                    .replay
+                    .as_ref()
+                    .ok_or(Error::MissingCompilationContext)?;
+                let (update, replay) = replay.prepare_change(
+                    acquire(replay)?,
+                    runtime,
+                    self.inner.overflow_policy(),
+                    cancel,
+                )?;
+                Ok((
+                    update,
+                    Baseline {
+                        replay: Some(replay),
+                    },
+                ))
+            })?;
+            return self.publish_with_cancel(draft, cancel);
+        }
         let draft = self.stage(cancel, |base, demands| {
             let candidate = acquire(
                 base.replay
@@ -157,7 +187,9 @@ impl SharedProgram {
                     .ok_or(Error::MissingCompilationContext)?,
             )?;
             let (program, replay) =
-                candidate.prepare(demands, self.inner.overflow_policy(), cancel)?;
+                candidate
+                    .check(cancel)?
+                    .prepare(demands, self.inner.overflow_policy(), cancel)?;
             Ok((
                 program,
                 Baseline {

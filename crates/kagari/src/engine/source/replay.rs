@@ -1,7 +1,11 @@
 //! Short-lived checking sessions and immutable inputs for the next publication.
 mod package;
+#[cfg(test)]
+mod patch;
 use super::{
-    ArtifactOptions, CheckedModule, SourceSession, exports,
+    ArtifactOptions, CheckedModule, SourceSession,
+    analysis::SourceAnalysis,
+    exports,
     inputs::{CheckedInputs, SourceEdit, copy_source_text, source_error},
 };
 use crate::{Engine, Error, Program, Result, engine::input::read_bounded, module};
@@ -28,6 +32,16 @@ enum Origin {
 pub(crate) struct Replay {
     inputs: Arc<CheckedInputs>,
     origin: Origin,
+    #[cfg(test)]
+    installed: Option<patch::Installed>,
+}
+
+pub(crate) struct Edit(SourceAnalysis, Origin);
+
+impl Edit {
+    pub(crate) fn check(self, cancel: &CancellationToken) -> Result<Candidate> {
+        Ok(Candidate(self.0.check(cancel)?, self.1))
+    }
 }
 
 pub(crate) struct Candidate(CheckedModule, Origin);
@@ -142,7 +156,9 @@ impl Engine {
     fn project(&self, manifest: &Path, cancel: &CancellationToken) -> Result<Candidate> {
         cancel.check()?;
         let location = Location::new(manifest, None)?;
-        location.acquire(&self.source_session(Some("/"))?, cancel)
+        location
+            .acquire(&self.source_session(Some("/"))?, cancel)?
+            .check(cancel)
     }
 
     /// Export a stripped package for one loose document. An entry is optional.
@@ -232,6 +248,8 @@ impl Candidate {
         Replay {
             inputs: self.0.inputs().clone(),
             origin: self.1,
+            #[cfg(test)]
+            installed: None,
         }
     }
 
@@ -251,12 +269,12 @@ impl Candidate {
 }
 
 impl Replay {
-    fn edited(&self, edits: &[SourceEdit], cancel: &CancellationToken) -> Result<Candidate> {
-        let checked = self.inputs.with_edits(edits, cancel)?.recheck(cancel)?;
-        Ok(Candidate(checked, self.origin.clone()))
+    fn edited(&self, edits: &[SourceEdit], cancel: &CancellationToken) -> Result<Edit> {
+        let analysis = self.inputs.with_edits(edits, cancel)?.analyze(cancel)?;
+        Ok(Edit(analysis, self.origin.clone()))
     }
 
-    pub(crate) fn replace(&self, text: &str, cancel: &CancellationToken) -> Result<Candidate> {
+    pub(crate) fn replace(&self, text: &str, cancel: &CancellationToken) -> Result<Edit> {
         let Origin::Loose(name) = &self.origin else {
             return Err(Error::Configuration("expected a loose document".into()));
         };
@@ -273,7 +291,7 @@ impl Replay {
         &self,
         edits: impl IntoIterator<Item = (P, S)>,
         cancel: &CancellationToken,
-    ) -> Result<Candidate> {
+    ) -> Result<Edit> {
         let mut batch = Vec::new();
         let count = self.inputs.editable_count();
         for (path, text) in edits {
@@ -300,7 +318,7 @@ impl Replay {
         &self,
         manifest: Option<&Path>,
         cancel: &CancellationToken,
-    ) -> Result<Candidate> {
+    ) -> Result<Edit> {
         let Origin::Package(base) = &self.origin else {
             return Err(Error::Configuration("expected a package".into()));
         };
@@ -308,14 +326,13 @@ impl Replay {
             Some(path) => Location::new(path, Some(base))?,
             None => base.clone(),
         };
-        let mut session =
-            SourceSession::new(Some("/"), self.inputs.source_providers.providers.clone())?;
+        let mut session = SourceSession::new(Some("/"), self.inputs.source_providers.clone())?;
         session
             .analysis
             .get_mut()
             .set_semantic_reuse(&self.inputs.semantic_reuse);
         let candidate = location.acquire(&session, cancel)?;
-        if candidate.0.module_identity() != self.inputs.root() {
+        if candidate.0.inputs().root() != self.inputs.root() {
             return Err(Error::Configuration(
                 "staged package changed the selected root".into(),
             ));
@@ -352,36 +369,44 @@ mod tests {
         let manifest =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sdk/graph/Kagari.toml");
         let engine = Engine::builder().build()?;
-        let initial = engine.project(&manifest, &cancel)?;
-        let first = initial.0.program().clone();
-        let edited = initial.capture().files(
+        let initial = engine
+            .project(&manifest, &cancel)?
+            .install(&engine, &cancel)?;
+        let score = initial.bind::<(), i32>("score")?;
+        let runtime = initial.inner.into_shared();
+        let mut actor = runtime.runtime(Default::default());
+        let policy = runtime.overflow_policy();
+        let first = initial.replay.unwrap();
+        let edit = first.files(
             [("combat/src/lib.kgr", combat.replace("19", "20"))],
             &cancel,
         )?;
-        let second = edited.0.program().clone();
-        let changed = engine.link_source(edited, &cancel)?;
-        assert_eq!(
-            changed
-                .actor()
-                .call(changed.bind::<(), i32>("score")?, ())?,
-            43
-        );
-        let acquired = changed.replay.as_ref().unwrap().package(None, &cancel)?;
-        for (old, new) in [(&first, &second), (&second, acquired.0.program())] {
-            let before = &old.root().lowered;
-            let after = &new.root().lowered;
-            assert_ne!(before.source.id(), after.source.id());
-            assert_ne!(before.module.nodes.arena(), after.module.nodes.arena());
+        let (update, second) = first.prepare_change(edit, runtime.patch_base(), policy, &cancel)?;
+        runtime.publish(update)?;
+        assert_eq!(actor.call(score, ())?, 43);
+        let edit = second.package(None, &cancel)?;
+        let (update, acquired) =
+            second.prepare_change(edit, runtime.patch_base(), policy, &cancel)?;
+        let first = &first.installed.unwrap().program;
+        let second = &second.installed.unwrap().program;
+        let acquired = &acquired.installed.unwrap().program;
+        assert!(Arc::ptr_eq(&first.root().lowered, &second.root().lowered));
+        let before = &second.root().lowered;
+        let after = &acquired.root().lowered;
+        assert_ne!(before.source.id(), after.source.id());
+        assert_ne!(before.module.nodes.arena(), after.module.nodes.arena());
+        for (old, new) in [(first, second), (second, acquired)] {
             // Recomputing an equal result would give it a different allocation.
             assert!(ptr::eq(score_body(old), score_body(new)));
+            assert!(ptr::eq(old.exports(), new.exports()));
+            let id = new
+                .exports()
+                .function(new.root().lowered.source.module_identity(), "score")
+                .unwrap();
+            assert_eq!(new.function_definition(id).unwrap().name, "score");
         }
-        let restored = engine.link_source(acquired, &cancel)?;
-        assert_eq!(
-            restored
-                .actor()
-                .call(restored.bind::<(), i32>("score")?, ())?,
-            42
-        );
+        runtime.publish(update)?;
+        assert_eq!(actor.call(score, ())?, 42);
         Ok(())
     }
 }

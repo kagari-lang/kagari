@@ -215,7 +215,7 @@ impl Directory {
     }
 
     pub fn slot(&self, identity: &ConcreteFunctionIdentity) -> Option<FunctionRef> {
-        Some(self.installed.functions.get(identity)?.slot)
+        Some(self.installed.contract(identity)?.slot)
     }
 
     pub fn verify_bytes(

@@ -49,6 +49,10 @@ impl<'a> BodyMemo<'a> {
             .filter(|session| session.contains(lowered.source.module_identity().package()))
     }
 
+    pub(super) fn retain(&mut self, owner: BodyOwner, hash: Fingerprint) {
+        self.enclosing.insert(owner, Some(hash));
+    }
+
     pub(super) fn key(
         &mut self,
         lowered: &LoweredModule,
@@ -136,14 +140,17 @@ impl<'a> BodyMemo<'a> {
         ));
     }
 
-    pub(super) fn publish(self, cancel: &CancellationToken) -> Result<(), Cancelled> {
+    pub(super) fn publish(
+        self,
+        cancel: &CancellationToken,
+    ) -> Result<HashMap<BodyOwner, Option<Fingerprint>>, Cancelled> {
         cancel.check()?;
         if let Some(reuse) = self.reuse {
             for (key, body) in self.pending {
                 reuse.publish(key, body, cancel)?;
             }
         }
-        Ok(())
+        Ok(self.enclosing)
     }
 
     #[cfg(test)]

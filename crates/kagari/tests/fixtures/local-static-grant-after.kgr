@@ -1,0 +1,42 @@
+trait Read {
+    fn read(self) -> i32;
+}
+
+fn next<T>(unused: T) -> fn() -> i32 {
+    static var count: i32 = 0;
+    || {
+        count += 1;
+        count
+    }
+}
+
+static val SAVED: fn() -> i32 = next(1i32);
+
+struct Original {}
+
+impl Read for Original {
+    fn read(self) -> i32 {
+        SAVED()
+    }
+}
+
+fn invoke(value: Read) -> i32 {
+    value.read()
+}
+
+pub struct Added {}
+
+impl Read for Added {
+    fn read(self) -> i32 {
+        val fresh = next(true);
+        fresh()
+    }
+}
+
+pub fn run(use_new: bool) -> i32 {
+    if use_new {
+        invoke(Added {})
+    } else {
+        invoke(Original {})
+    }
+}

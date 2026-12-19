@@ -13,7 +13,7 @@
 use self::diagnostics::Trace;
 use self::memory::Layouts;
 use crate::{
-    function::MirFunction,
+    function::{MirFunction, MirModule},
     verify::{MirVerificationError, MirVerificationErrorKind, VerifiedMirModule, verify_mir},
 };
 use kagari_base::cancellation::CancellationToken;
@@ -76,6 +76,19 @@ pub fn optimize(
     options: &PassOptions,
     cancel: &CancellationToken,
 ) -> Result<PassResult, MirVerificationError> {
+    optimize_with(module, overflow, options, cancel, verify_mir)
+}
+
+pub(crate) fn optimize_with(
+    module: VerifiedMirModule,
+    overflow: OverflowPolicy,
+    options: &PassOptions,
+    cancel: &CancellationToken,
+    verify: impl FnOnce(
+        MirModule,
+        &CancellationToken,
+    ) -> Result<VerifiedMirModule, MirVerificationError>,
+) -> Result<PassResult, MirVerificationError> {
     let mut work = Work {
         overflow,
         release: options.level == OptLevel::Release,
@@ -103,7 +116,7 @@ pub fn optimize(
     }
     #[cfg(debug_assertions)]
     let timer = work.trace.take().map(|trace| (trace, Instant::now()));
-    let module = verify_mir(raw, cancel)?;
+    let module = verify(raw, cancel)?;
     #[cfg(debug_assertions)]
     if let Some((trace, start)) = timer {
         trace.finish(&module, start.elapsed(), &statistics);

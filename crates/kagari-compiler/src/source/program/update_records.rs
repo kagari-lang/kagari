@@ -58,7 +58,7 @@ fn empty(declaration: DefinitionId) -> SourceRecord {
     }
 }
 
-fn lower(
+pub(super) fn lower(
     evidence: SourceEvidence,
     declarations: Vec<NamedDeclaration>,
     cancel: &CancellationToken,

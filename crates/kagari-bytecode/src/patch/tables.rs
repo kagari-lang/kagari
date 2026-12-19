@@ -39,7 +39,7 @@ pub(super) fn resolve(
         for layout in &part.module.layouts {
             check(cancel)?;
             if let Some(id) = layout.declaration()
-                && !base.installed.declarations.contains(id)
+                && !base.installed.has_declaration(id)
             {
                 fresh.insert(id);
             }
@@ -69,7 +69,12 @@ pub(super) fn resolve(
                 let row = Row::new(owner, index);
                 targets.insert(key.clone(), row);
                 facts.tables.insert(row);
-                for parent in &base.installed.views[&table.view].parents {
+                for parent in &base
+                    .installed
+                    .view(&table.view)
+                    .expect("installed table view")
+                    .parents
+                {
                     check(cancel)?;
                     pending.push((table.receiver.clone(), Ty::interface(parent.clone())));
                 }
@@ -138,7 +143,12 @@ pub(super) fn resolve(
         part.module
             .vtables
             .push(CompactVTable::Definition(table.clone()));
-        for parent in &base.installed.views[&table.view].parents {
+        for parent in &base
+            .installed
+            .view(&table.view)
+            .expect("installed table view")
+            .parents
+        {
             check(cancel)?;
             pending.push((table.receiver.clone(), Ty::interface(parent.clone())));
         }

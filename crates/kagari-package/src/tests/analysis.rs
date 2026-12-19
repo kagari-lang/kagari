@@ -482,7 +482,10 @@ fn public_export_graph_preserves_aliases_cycles_and_the_separate_private_entry()
     let identity = program.root().lowered.source.module_identity();
     let exports = program.exports();
     let damage = exports.function(identity, "damage").unwrap();
-    assert_eq!(program.source_function(damage).unwrap().1.name, "calculate");
+    assert_eq!(
+        program.function_definition(damage).unwrap().name,
+        "calculate"
+    );
     assert_eq!(
         exports.function(identity, "again::again::damage"),
         Some(damage)
@@ -500,9 +503,8 @@ fn public_export_graph_preserves_aliases_cycles_and_the_separate_private_entry()
     let generic = exports.function(identity, "generic").unwrap();
     assert!(
         !program
-            .source_function(generic)
+            .function_definition(generic)
             .unwrap()
-            .1
             .generic_params
             .is_empty()
     );
@@ -520,9 +522,8 @@ fn public_export_graph_preserves_aliases_cycles_and_the_separate_private_entry()
     assert!(exports.function(identity, &oversized).is_none());
     assert_eq!(
         program
-            .source_function(exports.entry().unwrap())
+            .function_definition(exports.entry().unwrap())
             .unwrap()
-            .1
             .name,
         "main"
     );

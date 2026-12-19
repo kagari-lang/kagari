@@ -289,6 +289,7 @@ impl BodyEnvironment<'_> {
             self.resolver.constant_names(),
             &record.declarations,
             BodyInputs {
+                prior: None,
                 const_limits,
                 selection: BodySelection::Constants,
                 signatures: &record.signatures,

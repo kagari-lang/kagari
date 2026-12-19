@@ -1,8 +1,15 @@
 use super::*;
-use crate::source::{lower::instances::MirLoweringOptions, program::lower_program_with_demands};
 use crate::tests::common::{compilation, source_free_compact};
+use crate::{
+    bytecode::compact_emit::emit_patch,
+    source::{
+        lower::instances::MirLoweringOptions,
+        program::{lower_changes, lower_program_with_demands},
+    },
+};
 use kagari_bytecode::{
     artifact::CompactArtifact,
+    patch::{Directory, Function},
     program::{Origin, contract::BodyRole},
     source_package::{SourceDocument, SourcePackage},
 };
@@ -15,6 +22,7 @@ use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceLayer},
 };
+use kagari_types::visibility::Visibility;
 
 fn checked(text: &str) -> CheckedProgram {
     let mut sources = SourceDatabase::default();
@@ -38,7 +46,7 @@ fn equal_display_and_text_keep_distinct_module_origins_and_inline_coordinates() 
     let b = module("b");
     let root = module("app");
     let shared =
-        "// π😀\r\nmod inner { fn hidden() -> i32 { 7 } }\r\npub fn value() -> i32 { 42 }\r\n";
+        "// 蟺馃榾\r\nmod inner { fn hidden() -> i32 { 7 } }\r\npub fn value() -> i32 { 42 }\r\n";
     let packages = PackageEnvironment::new(
         [
             (
@@ -264,10 +272,8 @@ fn foreign_defaults_and_materialized_generic_applications_keep_authored_owner() 
             .unwrap();
         sources.set(name, text.into(), SourceLayer::Base).unwrap()
     };
-    insert(
-        "model",
-        "pub trait Read { fn read(self) -> i32; fn again(self) -> i32 { self.read() } } pub fn identity<T>(x: T) -> T { x }",
-    );
+    let model = "pub trait Read { fn read(self) -> i32; fn again(self) -> i32 { self.read() } } pub fn identity<T>(x: T) -> T { x }";
+    insert("model", model);
     let root = insert(
         "root",
         "use pkg::model::{Read, identity}; struct Holder { val value: i32 } impl Read for Holder { fn read(self) -> i32 { self.value } } fn main() -> i32 { val x: Read = Holder { value: 7 }; identity(x.again()) }",
@@ -279,8 +285,9 @@ fn foreign_defaults_and_materialized_generic_applications_keep_authored_owner() 
         .check_program(root, &Default::default())
         .unwrap();
     let cancel = CancellationToken::default();
-    let artifact = compile(&checked, &cancel);
-    let package = package(&compilation(&checked), &artifact, &cancel);
+    let admitted = compilation(&checked);
+    let artifact = compile_admitted(&admitted, &cancel);
+    let package = package(&admitted, &artifact, &cancel);
     let with_text = artifact.with_source_package(package, &cancel).unwrap();
     let program = with_text.program().program();
     let docs = &with_text.source_package().unwrap().documents;
@@ -307,6 +314,50 @@ fn foreign_defaults_and_materialized_generic_applications_keep_authored_owner() 
         assert!(site.0.uri.ends_with("/model"), "{}", site.0.uri);
         assert!(!site.0.text[site.1.start as usize..site.1.end as usize].is_empty());
     }
+
+    let baseline = admitted.baseline(&cancel).unwrap();
+    let directory = Directory::new(with_text.program(), &cancel)
+        .unwrap()
+        .unwrap();
+    let edited = model.replace("self.read()", "add(41)") + " fn add(x:i32)->i32 { x }";
+    sources
+        .set("model", edited.clone(), SourceLayer::Base)
+        .unwrap();
+    let (next, changes) = analysis
+        .snapshot(sources.snapshot(), &cancel)
+        .unwrap()
+        .check_update(root, &checked, &cancel)
+        .unwrap();
+    let input = CheckedCompilation::for_changes(&next, &baseline, &changes, &cancel).unwrap();
+    let options = MirLoweringOptions::default();
+    let sparse = lower_changes(&input, &options, &directory, &changes).unwrap();
+    let patch = emit_patch(&sparse, &directory, options.optimization.level, &cancel).unwrap();
+    assert_eq!(patch.functions.len(), 2);
+    let body = patch
+        .functions
+        .iter()
+        .find_map(|function| match function {
+            Function::Replace(body) => Some(body),
+            _ => None,
+        })
+        .expect("edited inherited implementation");
+    let helper = patch
+        .functions
+        .iter()
+        .find_map(|function| match function {
+            Function::Add(body) => Some(body),
+            _ => None,
+        })
+        .expect("new private helper at the authored placement");
+    assert!(helper.identity.module().path_eq(&["model"]));
+    assert_eq!(helper.identity.declaration.name(), Some("add"));
+    assert_eq!(helper.access, Visibility::PublicCrate);
+    assert!(body.identity.module().path_eq(&["root"]));
+    assert_eq!(body.identity.declaration.name(), Some("again"));
+    let docs = &patch.source_manifest.unwrap().documents;
+    assert_eq!(docs.len(), 1);
+    assert!(docs[0].uri.ends_with("/model"));
+    assert!(body.debug.origins.iter().any(|point| matches!(&point.origin, Origin::Source { file:0,span } if &edited[span.start as usize..span.end as usize]=="41")));
 }
 
 fn compile(checked: &CheckedProgram, cancel: &CancellationToken) -> CompactArtifact {
@@ -346,7 +397,7 @@ fn package(
 
 #[test]
 fn exact_definitions_keep_private_unused_generic_local_inline_unicode_and_crlf() {
-    let source = "// π😀\r\nfn unused<T>(x: T) -> T { x }\r\nmod inner { fn hidden() -> i32 { 7 } }\r\nfn main() -> i32 { fn local() -> i32 { 3 } local() }\r\n";
+    let source = "// 蟺馃榾\r\nfn unused<T>(x: T) -> T { x }\r\nmod inner { fn hidden() -> i32 { 7 } }\r\nfn main() -> i32 { fn local() -> i32 { 3 } local() }\r\n";
     let checked = checked(source);
     let cancel = CancellationToken::default();
     let artifact = compile(&checked, &cancel);

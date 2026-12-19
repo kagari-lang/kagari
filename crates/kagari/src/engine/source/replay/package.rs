@@ -1,5 +1,5 @@
 //! A staged directory supplies new bytes for the same logical manifest tree.
-use super::{Candidate, Origin, SourceSession};
+use super::{Edit, Origin, SourceSession};
 use crate::{
     Error, Result,
     engine::source::discovery::{self, Sources, display_name},
@@ -57,7 +57,7 @@ impl Location {
         self,
         session: &SourceSession,
         cancel: &CancellationToken,
-    ) -> Result<Candidate> {
+    ) -> Result<Edit> {
         let tree = Tree {
             files: FilesystemSources::new(&self.directory).map_err(EmbeddingError::from)?,
             original: &self.original,
@@ -72,8 +72,8 @@ impl Location {
             ));
         };
         let inputs = complete(root, cancel)?;
-        Ok(Candidate(
-            session.compile_package(&inputs, cancel)?,
+        Ok(Edit(
+            session.analyze_package(&inputs, cancel)?,
             Origin::Package(self),
         ))
     }

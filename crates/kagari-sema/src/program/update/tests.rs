@@ -1,0 +1,214 @@
+use super::*;
+use crate::{
+    db::SemanticDb,
+    tests::{insert_import_test_source, with_foundation_sources},
+};
+use kagari_hir::imports::ModuleOrderError;
+use kagari_source::{
+    diagnostic::DiagnosticKind,
+    source_database::{SourceDatabase, SourceLayer},
+};
+use std::ptr;
+
+#[test]
+fn new_import_competitor_rechecks_the_untouched_client() {
+    let cancel = CancellationToken::default();
+    let mut db = SemanticDb::default();
+    let mut sources = SourceDatabase::default();
+    let root = insert_import_test_source(
+        &mut sources,
+        "app",
+        "use pkg::left::*; use pkg::right::*; fn read() -> i32 { select() }",
+    );
+    let provider = "pub fn select() -> i32 { 1 }";
+    insert_import_test_source(&mut sources, "seed", provider);
+    let glob = "pub use pkg::seed::*;";
+    insert_import_test_source(&mut sources, "left", glob);
+    insert_import_test_source(&mut sources, "right", "");
+    let old = db.snapshot(sources.snapshot(), &cancel).unwrap();
+    let baseline = old.check_program(root, &cancel).unwrap();
+    let retained = old.source_reuse();
+    let next = |sources: &SourceDatabase| {
+        retained
+            .snapshot(&mut SemanticDb::default(), sources.snapshot(), &cancel)
+            .unwrap()
+    };
+    sources
+        .set("mem://right", provider.into(), SourceLayer::Overlay)
+        .unwrap();
+    let conflict = next(&sources);
+    let Err(ProgramCheckError::Graph(ModuleOrderError::InvalidImports(module))) =
+        conflict.check_update(root, &baseline, &cancel)
+    else {
+        panic!("conflicting glob imports must fail before body checking");
+    };
+    let node = conflict.module_graph().node(&module).unwrap();
+    assert_eq!(node.file, root);
+    assert!(
+        node.imports
+            .diagnostics
+            .iter()
+            .any(|d| matches!(&d.kind, DiagnosticKind::DuplicateImport { name } if name=="select"))
+    );
+    sources.close_overlay("mem://right").unwrap();
+    sources
+        .set(
+            "mem://left",
+            format!("{glob} pub fn select() -> bool {{ true }}"),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    let shadow = next(&sources);
+    assert!(ptr::eq(
+        shadow.module(root).unwrap().lowered(),
+        baseline.root().lowered.as_ref()
+    ));
+    let error = shadow.check_update(root, &baseline, &cancel).unwrap_err();
+    let ProgramCheckError::Diagnostics(errors) = error else {
+        panic!("{error:?}")
+    };
+    assert!(errors.iter().any(|e| e.file==root && matches!(&e.diagnostic.kind, DiagnosticKind::ReturnTypeMismatch {function_name,expected,found} if function_name=="read" && expected=="i32" && found=="bool")),"{errors:?}");
+}
+
+#[test]
+fn qualified_constant_edits_reach_only_affected_users() {
+    let cancel = CancellationToken::default();
+    let mut db = SemanticDb::default();
+    let mut sources = SourceDatabase::default();
+    let root = insert_import_test_source(
+        &mut sources,
+        "app",
+        "use pkg::provider; pub use pkg::other; fn read() -> i32 { provider::N } static val SAVED: i32 = provider::N;",
+    );
+    let initial = "pub(crate) const N: i32 = 1;";
+    insert_import_test_source(&mut sources, "provider", initial);
+    let other = insert_import_test_source(
+        &mut sources,
+        "other",
+        "const N: i32 = 3; pub fn read() -> i32 { N }",
+    );
+    let old = db.snapshot(sources.snapshot(), &cancel).unwrap();
+    let baseline = old.check_program(root, &cancel).unwrap();
+    sources
+        .set(
+            "mem://provider",
+            "pub(crate) const N: i32 = 2; pub fn added() -> i32 { N }".into(),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    let next = old
+        .source_reuse()
+        .snapshot(&mut db, sources.snapshot(), &cancel)
+        .unwrap();
+    let (checked, changes) = next.check_update(root, &baseline, &cancel).unwrap();
+    let other = old.module(other).unwrap().source().module_identity();
+    assert!(Arc::ptr_eq(
+        &baseline.exports().namespaces()[other],
+        &checked.exports().namespaces()[other],
+    ));
+    assert!(Arc::ptr_eq(
+        &baseline.member(other).unwrap().typed.body_hashes,
+        &checked.member(other).unwrap().typed.body_hashes
+    ));
+    let mut selected = changes
+        .changed
+        .iter()
+        .filter(|id| id.module() == baseline.root().lowered.source.module_identity())
+        .map(|id| id.name().unwrap())
+        .collect::<Vec<_>>();
+    selected.sort_unstable();
+    assert_eq!(selected, ["SAVED", "read"]);
+}
+
+#[test]
+fn adding_a_public_path_cannot_change_a_privately_reached_public_constant() {
+    let cancel = CancellationToken::default();
+    let mut db = SemanticDb::default();
+    let mut sources = SourceDatabase::default();
+    let root = insert_import_test_source(&mut sources, "app", "use pkg::seed::N;");
+    insert_import_test_source(&mut sources, "seed", "pub const N: i32 = 1;");
+    let old = db.snapshot(sources.snapshot(), &cancel).unwrap();
+    let baseline = old.check_program(root, &cancel).unwrap();
+    sources
+        .set(
+            "mem://app",
+            "pub use pkg::seed::N;".into(),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    sources
+        .set(
+            "mem://seed",
+            "pub const N: i32 = 2;".into(),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    let next = db.snapshot(sources.snapshot(), &cancel).unwrap();
+    let error = next.check_update(root, &baseline, &cancel).unwrap_err();
+    assert!(
+        matches!(&error, ProgramCheckError::Update(message) if message.contains("changed constant contract")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn freeze_binders_and_old_outer_types_but_admit_new_receivers() {
+    let cancel = CancellationToken::default();
+    let mut db = SemanticDb::default();
+    let mut sources = SourceDatabase::default();
+    let initial = "trait Mark {} struct Old {} struct Original {} impl Mark for Original {} fn unused<T: Mark>(x:T)->T { x }";
+    let root = insert_import_test_source(&mut sources, "owner", initial);
+    let view = db
+        .snapshot(with_foundation_sources(sources.snapshot()), &cancel)
+        .unwrap();
+    let baseline = view.check_program(root, &cancel).unwrap();
+    let mut update = |text: String| {
+        sources
+            .set("mem://owner", text, SourceLayer::Overlay)
+            .unwrap();
+        let next = view
+            .source_reuse()
+            .snapshot(
+                &mut db,
+                with_foundation_sources(sources.snapshot()),
+                &cancel,
+            )
+            .unwrap();
+        next.check_update(root, &baseline, &cancel)
+    };
+    for (text, reason) in [
+        (initial.replace(": Mark", ""), "changed installed"),
+        (
+            format!("{initial} impl Mark for Old {{}}"),
+            "installed outer type",
+        ),
+    ] {
+        let Err(ProgramCheckError::Update(error)) = update(text) else {
+            panic!("missing source rejection for {reason}")
+        };
+        assert!(error.contains(reason), "{error}");
+    }
+    let (next, changes) = update(format!(
+        "pub struct Fresh {{}} impl Mark for Fresh {{}} {initial}"
+    ))
+    .unwrap();
+    let original = baseline.root().lowered.module.headers.impls[0].id;
+    let moved = next.root().lowered.module.headers.impls[1].id;
+    let identity = baseline
+        .root()
+        .declarations
+        .impl_identity(original)
+        .unwrap();
+    assert_eq!(
+        next.root().declarations.impl_identity(moved),
+        Some(identity)
+    );
+    assert!(!changes.changed.contains(identity));
+    assert!(
+        changes
+            .new_exports
+            .iter()
+            .any(|id| id.name() == Some("Fresh"))
+    );
+    assert!(!changes.changed.iter().any(|id| id.name() == Some("unused")));
+}

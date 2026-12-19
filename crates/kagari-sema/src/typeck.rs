@@ -19,7 +19,6 @@
 //! annotation-hole map or active recursion guard. Extracting a table preserves
 //! recovery facts and does not by itself prove compilation eligibility.
 
-use crate::semantic::selection::BodySelection;
 use crate::typeck::diagnostics::{AnchoredDiagnostic, ItemAnchor};
 use crate::{
     AnalysisResult,
@@ -35,6 +34,7 @@ use crate::{
         constants::ImportedConstants, functions::ImportedFunctions, statics::ImportedStatics,
     },
 };
+use crate::{program::update::PriorBodies, semantic::selection::BodySelection};
 use kagari_hir::{
     collections::HashMap,
     hir::{
@@ -123,6 +123,7 @@ pub(crate) struct TypeIndexes<'a> {
 
 /// Prepared signature/import/aggregate inputs and policy for selected-body checking.
 pub(crate) struct BodyInputs<'a> {
+    pub prior: Option<PriorBodies<'a>>,
     pub const_limits: ConstLimits,
     /// All function bodies or one selected function; constants remain prerequisites.
     pub selection: BodySelection,

@@ -3,7 +3,7 @@
 //! independent Collections consumer. All checked declarations remain available.
 
 use super::candidate::CandidateInputs;
-use crate::source::admission::Platform;
+use crate::source::admission::{CheckedCompilation, Platform};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
@@ -24,6 +24,19 @@ pub(super) struct Requirements {
 }
 
 impl Requirements {
+    pub fn for_changes(program: &CheckedCompilation<'_>) -> Self {
+        let mut result = Self::default();
+        for source in program.modules() {
+            let identity = source.source().module_identity();
+            result.dormant.insert(identity.clone());
+            if program.platform.includes(identity) {
+                result.platform.insert(identity.clone());
+            }
+        }
+        result.activate(program.root());
+        result
+    }
+
     pub fn new(inputs: &CandidateInputs<'_>) -> Result<Self, DefinitionReferenceError> {
         let cancel = &inputs.options.cancel;
         let root = inputs.root;

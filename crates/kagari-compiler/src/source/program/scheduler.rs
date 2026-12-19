@@ -8,20 +8,22 @@ use crate::source::{
     },
     program::{
         SourceProgramError, demand_planning::DemandSummaries, discovery::Discovery,
-        executable::Requirements, update_requests::RequestQueue,
+        executable::Requirements, exports, update_requests::RequestQueue,
     },
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
-use kagari_bytecode::evidence::Demands;
+use kagari_bytecode::{evidence::Demands, patch::Directory};
 use kagari_exec::{
     call_contracts::construction::ConstructionMethod,
     exec_types::ConcreteFunctionIdentity,
+    exports::ProgramExports,
     updates::{BodyClassification, DemandEnvelope, DemandRequests, UpdateError},
 };
 use kagari_mir::program::{
     ProgramError, ProgramErrorKind, records::InterfaceView, updates::planning::PlannedModule,
 };
+use kagari_sema::program::update::SourceChanges;
 
 use kagari_types::ty::NominalTy;
 use std::collections::BTreeMap;
@@ -76,6 +78,45 @@ impl<'a> Scheduler<'a> {
         })
     }
 
+    pub fn close_changes(
+        &mut self,
+        base: &'a Directory,
+        changes: &'a SourceChanges,
+    ) -> Result<ProgramExports, SourceProgramError> {
+        self.discovery
+            .views
+            .exports(changes.export_paths.values().map(AsRef::as_ref));
+        self.inputs
+            .select(
+                base,
+                changes,
+                |owner| self.requirements.activate(owner),
+                &self.options.cancel,
+            )
+            .map_err(|e| lowering_error(self.root, e))?;
+        loop {
+            self.close()?;
+            let exports = exports::for_changes(
+                self.compilation,
+                self.states.iter().map(|module| module.state.products()),
+                base,
+                changes,
+                &self.options.cancel,
+            )
+            .map_err(|e| lowering_error(self.root, e.into()))?;
+            let mut additional = false;
+            for owner in exports.namespaces.keys() {
+                if self.requirements.dormant(owner) {
+                    self.requirements.activate(owner);
+                    additional = true;
+                }
+            }
+            if !additional {
+                return Ok(exports);
+            }
+        }
+    }
+
     /// Close both the current products and all historical requests before freezing.
     pub fn close_demands(
         &mut self,
@@ -83,6 +124,13 @@ impl<'a> Scheduler<'a> {
         retained: &DemandEnvelope,
         cancel: &CancellationToken,
     ) -> Result<(), SourceProgramError> {
+        self.discovery.views.exports(
+            self.compilation
+                .exports()
+                .namespaces()
+                .values()
+                .map(AsRef::as_ref),
+        );
         if let Some(published) = published {
             self.discovery.views.retained(published);
         }
@@ -114,7 +162,7 @@ impl<'a> Scheduler<'a> {
             let processed = self.process_pending()?;
             self.discovery.scan(
                 &mut self.states,
-                self.compilation,
+                &self.inputs,
                 &mut self.requests,
                 &mut self.requirements,
                 self.root,

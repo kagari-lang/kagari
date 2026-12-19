@@ -1,9 +1,18 @@
 //! A checked, snapshot-owned source dependency closure for compilation and linking.
 
-use crate::{program::exports::ProgramExports, semantic::signatures::TypedFunction};
-use kagari_hir::collections::{HashMap, HashSet};
+use crate::{
+    program::exports::ProgramExports, resolver::resolved::ResolvedName,
+    semantic::signatures::TypedFunction, typeck::const_budget::ConstLimits,
+};
+use kagari_hir::{
+    collections::{HashMap, HashSet},
+    hir::ids::BodyOwner,
+};
 
 pub mod exports;
+pub mod update;
+
+use update::{SourceChanges, UpdatePlan};
 
 use {
     kagari_base::identity::{ModuleIdentity, definition::DefinitionId},
@@ -14,10 +23,18 @@ use {
 };
 
 use {
-    crate::{CheckedAnalysis, analysis::error::AnalysisError, db::ProjectView},
+    crate::{
+        CheckedAnalysis,
+        analysis::error::AnalysisError,
+        db::{ProjectView, semantic_cache::Fingerprint},
+    },
     kagari_base::cancellation::{CancellationToken, Cancelled},
     kagari_hir::imports::{ModuleOrderError, SourceDeclRef, SourceUnit},
-    std::{num::NonZeroUsize, ptr},
+    std::{
+        num::NonZeroUsize,
+        ptr,
+        sync::{Arc, OnceLock},
+    },
 };
 
 /// An error diagnostic paired with the source file revision that produced it.
@@ -50,6 +67,8 @@ pub enum ProgramCheckError {
     UnresolvedTypes(FileId),
     /// Checked public namespace records are ambiguous, incomplete or exceed their bound.
     Exports(String),
+    /// The checked edit would replace an installed source contract.
+    Update(String),
 }
 
 /// An error-free, immutable source dependency closure for compilation and linking.
@@ -71,7 +90,14 @@ pub struct CheckedProgram {
     modules: Vec<CheckedAnalysis>,
     by_file: HashMap<FileId, usize>,
     dependencies: HashMap<ModuleIdentity, Vec<ModuleIdentity>>,
-    exports: ProgramExports,
+    exports: Arc<ProgramExports>,
+    const_limits: ConstLimits,
+    workspace: Option<Fingerprint>,
+    // Set only by compiler admission after all reachable checks succeed.
+    pub(crate) admitted: OnceLock<()>,
+    // Current-lowering owners whose admission did not carry over from the
+    // immutable predecessor. Never copy a caller-provided lowering selection.
+    pub(crate) pending: Option<HashMap<FileId, Vec<BodyOwner>>>,
 }
 
 impl CheckedProgram {
@@ -107,6 +133,16 @@ impl CheckedProgram {
         let module = self.source_module(id.unit)?;
         let function = module.typed.signatures().function(id.function()?)?;
         Some((module, function))
+    }
+
+    /// Resolve a canonical export or entry against this snapshot's signatures.
+    /// Unlike a source-unit reference, the declaration can outlive a reparse.
+    pub fn function_definition(&self, id: &DefinitionId) -> Option<&TypedFunction> {
+        let module = self.member(id.module())?;
+        let ResolvedName::Function(function) = module.declarations.definition_target(id)? else {
+            return None;
+        };
+        module.typed.signatures().function(function)
     }
 
     /// Returns a read-only declaration membership check for an exact program member.
@@ -214,6 +250,29 @@ impl ProjectView {
         jobs: NonZeroUsize,
         cancel: &CancellationToken,
     ) -> Result<CheckedProgram, ProgramCheckError> {
+        self.check_candidate(root, jobs, None, cancel)
+            .map(|(program, _)| program)
+    }
+
+    /// Check a source edit against the winning source publication, independent
+    /// of session eviction. No candidate is installed by this operation.
+    pub fn check_update(
+        &self,
+        root: FileId,
+        baseline: &CheckedProgram,
+        cancel: &CancellationToken,
+    ) -> Result<(CheckedProgram, SourceChanges), ProgramCheckError> {
+        self.align_implementations(baseline, cancel)?
+            .check_candidate(root, NonZeroUsize::MIN, Some(baseline), cancel)
+    }
+
+    fn check_candidate(
+        &self,
+        root: FileId,
+        jobs: NonZeroUsize,
+        baseline: Option<&CheckedProgram>,
+        cancel: &CancellationToken,
+    ) -> Result<(CheckedProgram, SourceChanges), ProgramCheckError> {
         cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
         let root_source = self
             .module(root)
@@ -225,7 +284,10 @@ impl ProjectView {
                 ModuleOrderError::Cancelled => ProgramCheckError::Cancelled,
                 error => ProgramCheckError::Graph(error),
             })?;
-        self.analyze_program(&order, jobs, cancel)
+        let plan = baseline
+            .map(|prior| UpdatePlan::prepare(prior, self, &order, cancel))
+            .transpose()?;
+        self.analyze_program(&order, jobs, plan.as_ref(), cancel)
             .map_err(preparation_error)?;
         let mut modules = Vec::with_capacity(order.len());
         let mut by_file = HashMap::default();
@@ -303,10 +365,52 @@ impl ProjectView {
             modules,
             by_file,
             dependencies,
-            exports: ProgramExports::default(),
+            exports: Arc::default(),
+            const_limits: self.inputs().const_limits(),
+            workspace: self
+                .signature_facts(cancel)
+                .map_err(preparation_error)?
+                .workspace(),
+            admitted: OnceLock::new(),
+            pending: None,
         };
-        program.exports = ProgramExports::collect(&program, cancel)?;
-        Ok(program)
+        // Namespace membership, normalized aliases and the entry depend
+        // only on checked headers and the selected root. Export targets are
+        // canonical declarations and cannot carry stale source-unit indices.
+        program.exports = match baseline {
+            Some(old)
+                if old.workspace.is_some()
+                    && old.workspace == program.workspace
+                    && old.root().lowered.source.module_identity()
+                        == program.root().lowered.source.module_identity() =>
+            {
+                Arc::clone(&old.exports)
+            }
+            _ => Arc::new(ProgramExports::collect(&program, plan.as_ref(), cancel)?),
+        };
+        let changes = match plan {
+            Some(plan) => plan.finish(&program, cancel)?,
+            None => SourceChanges::default(),
+        };
+        if baseline.is_some_and(|prior| prior.admitted.get().is_some()) {
+            let mut pending = HashMap::<_, Vec<_>>::default();
+            for id in &changes.changed {
+                cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+                let module = program.member(id.module()).expect("checked edit owner");
+                let owner = match module.declarations.definition_target(id) {
+                    Some(ResolvedName::Function(f)) => BodyOwner::Function(f),
+                    Some(ResolvedName::Static(s)) => BodyOwner::Static(s),
+                    Some(ResolvedName::Const(c)) => BodyOwner::Const(c),
+                    _ => continue,
+                };
+                pending
+                    .entry(module.lowered.source.id())
+                    .or_default()
+                    .push(owner);
+            }
+            program.pending = Some(pending);
+        }
+        Ok((program, changes))
     }
 }
 

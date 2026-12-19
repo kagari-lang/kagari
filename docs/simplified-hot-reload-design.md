@@ -1,6 +1,6 @@
 # Incremental hot reload for a live installation
 
-**Active after P2b-S. H0–H3 complete locally, H4 next.** No patch reader,
+**Active after P2b-S. H0–H4 complete locally, H5 next.** No patch reader,
 public API or wire change has shipped under this plan. The
 [activation contract](spec/module-activation.md) and
 [Runtime walkthrough](architecture/runtime/reload.md) describe today's
@@ -1098,6 +1098,137 @@ Runtime also checked with `jit-dump`. Structure (1,936 Rust files, 46
 existing exceptions), formatting, workspace all-target Clippy with warnings
 denied and diff checks passed. Full workspace tests and exhaustive
 backend, feature and platform coverage remain in CI.
+
+### H4 checked source edits and validation
+
+The SDK pins one Runtime snapshot and one checked replay owner under the
+publication coordinator before acquisition. Compilation and linking run
+outside both locks. A draft owns the successor's checked program, provider
+matches and frozen initializer facts. Publishing checks cancellation in
+the Runtime critical section before the SDK swaps its replay owner. Binary
+commits carry no replay, regardless of attached source. The `patch-tests`
+dev dependency exercises the VM transaction privately until backend
+integration. Remove that gate, the complete-product staging branch and
+the optional pilot state at the H6 cutover.
+
+The compiler needs all concrete applications of an edited definition and
+all closed layouts behind a new public type path. The P3 directory now
+groups its existing contracts by declaration and concrete key. One-entry
+families store the single pair directly. There is no second list of keys
+to maintain. This also replaces the sets of layout and trait declarations.
+The initial owner walk records descendant visibility so a sparse result
+does not accidentally make a source-private name owner-only. Direct lookup
+and edit enumeration use the same immutable roots. Measure startup and
+sparse work again in H7.
+
+When adding `static val b: i32 = a + 1;` beside a local `a`, the exact
+initializer needs the grant for `a`. The original P4 implementation
+accepted only a cell's own initializer. [P4](spec/bytecode/patches.md#authority)
+now also requires a defining local row and independent lexical evidence for
+the cross-initializer case. A detached initializer still fails. The
+14-case Bytecode patch selection passed after this correction, including
+grant isolation, concrete application enumeration and installed parent
+tables.
+
+The [Rust 1.90.0 collector](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_monomorphize/src/collector.rs)
+starts from code generation roots and discovers concrete uses. The
+[rustc query model](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+relates reuse to dependencies of each result. Kagari's live roots also
+include an old caller of `retained<i32>` whose source call has disappeared.
+Seed changed declarations from the installed application directory and
+close only newly required uses. Sema carries the exact checked baseline
+through the SDK rather than depending on a bounded editing cache. A
+whole-file replacement still needs reading and parsing. Measure that
+cost separately from module lookup, owner checking and body emission.
+
+Sema matches checked headers, frozen bounds and resolved declarations
+before admitting the edited owners. Reordered anonymous implementations
+use the checked header to select the previous occurrence. Ambiguity fails
+explicitly. A nonidentity permutation needs one extra import and declaration
+graph assembly over the same parsed and lowered arenas before signature
+checking. Source replay shares exact unedited physical files, parses and
+lowerings, matches batched replacements in one pass and rejects edits to
+provider files. The capture owner already checked provider documents.
+Drop the repeat byte comparison, its selected-package copy and the
+`ProviderSelection` wrapper. Fresh acquisition still checks the selection.
+
+A review found that changing a public constant in a privately reached
+module could give a later re-export the old value. Freeze it at its own
+declaration. Follow qualified lookups and constant-to-constant uses to
+invalidate consumers, including a static initializer. An import added to
+another module can shadow an existing glob. Rebind unchanged results to
+the new catalog only when the references allow it. For header changes,
+compare edited files and the transitive users of their modules, including
+cycles. A changed package lookup environment requires checking all such
+bindings. An SDK file edit preserves that environment. A package
+reacquisition can replace all physical identities.
+
+[Public names](../crates/kagari-sema/src/program/exports.rs) now point to
+canonical declarations. This lets an edit share the namespace graph across
+fresh source arenas and follow the current checked signature. With changed
+headers, keep unaffected namespaces. Lower new spellings and direct uses,
+indexing only nontrivial aliases by target for later materializations.
+The [application planner](../crates/kagari-compiler/src/source/lower/changes.rs)
+roots changed declarations, including placements of edited trait defaults.
+The [MIR boundary](../crates/kagari-mir/src/program/changes.rs) checks
+supplied local operations. Compact resolves installed external operands.
+The producer of a table projects its exact selected methods and parents,
+and the emitter groups grantees by checked lexical owner. The SDK consumes
+that compiler output directly in the same private operation. Independent
+bytes have neither source authorization. The linker still checks all
+placement, role, graph, ABI and operand rules. No old body is synthesized.
+F6 production omits the redundant ordinary body and import references.
+H6 removes the obsolete tags and complete-product demand consumers.
+
+Two integration failures exposed missing access facts. A checked
+`next::read` could not read its enclosing cell. P4 now admits this exact
+descendant with lexical evidence. A sibling, an arity or access mismatch
+on the same declaration and a stripped descendant remain rejected.
+A new private helper called from a default method placed in a different
+module had owner-only reach. Both emissions now record cross-module
+targets at the actual call or closure operand and use the final body
+placement. This also removes a complete word decode and dense visibility
+scratch from initial emission. Existing access still comes from the
+installed contract.
+
+The declaration graph includes synthetic package participation edges.
+A targeted check showed that a sibling with no imports is still in the
+same component. Keep the semantic dependency closure but reuse the
+unaltered local namespace when it has no imports or normalized aliases.
+The sibling now retains both its namespace and typed body map after a
+qualified constant edit. This does not remove all header work. Changed
+headers still require import solving, signatures and comparisons across
+the affected components. Current admission visits the module directory,
+active type and member contracts, and implementation catalogs when an
+edited trait default must find its placements. Keep those costs visible
+in H7 alongside full physical document acquisition and parsing.
+
+Local selections passed after repairs. They included the four Sema
+editing tests, eviction and checked-source admission, the package export
+graph with cycles and private entry, nine compiler cases covering
+specialization, origins, direct bindings and provider ABI, and the P4
+grant checks. An edited generic in a module with 96 unrelated functions
+lowered and scanned three required bodies. The untouched functions were
+not emitted. These counts cover lowering, not parsing or import solving.
+SDK checks covered ten input and patch scenarios and two public
+composition controls. Old and new async work returned 42 and 100.
+The two actors observed 1, 3 and 2, then continued at 5 after a rejected
+removal. The new nested reader and lazy sibling initializer produced 12
+and 13. Adding a public receiver and a specialization preserved shared
+state and an old closure. Package editing and reacquisition gave 43 and
+42 with shared checked results but fresh source IDs on reacquisition.
+One independent patch also ran against stripped bytes. Cancellation and
+a stale draft preserved replay. The original pilot incorrectly forwarded
+a post-binary edit to complete comparison. It now returns
+`MissingCompilationContext` even with valid attached text. The public
+cutover and production backend coverage remain in H5 and H6.
+
+The repository structure check, workspace formatting, workspace
+all-targets Clippy with warnings denied and diff checks passed locally
+after path and formatting repairs. One independent reviewer returned
+specific invalidation and scan findings before its session stopped. The
+repairs above cover those findings. Full workspace tests and the feature
+and platform matrices remain CI work.
 
 ### Migration boundaries
 

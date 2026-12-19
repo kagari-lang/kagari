@@ -2,13 +2,13 @@
 //! producer-owned ordinal tables.
 
 use super::{
-    Error, Operands, Reference,
+    Directory, Error, Operands, Reference,
     grants::{Installed, Witness},
 };
 use crate::{
     catalog::check,
     program::{
-        CompactProgram, ModuleRef, TypedConstant,
+        CompactFunction, CompactProgram, ModuleRef, TypedConstant,
         contract::{BodyRole, ExportTarget, Key, Layout, Native, Row, Static, Table, View},
     },
     verify::{Rule, VerifyError},
@@ -21,12 +21,13 @@ use kagari_base::{
 use kagari_exec::{exec_types::ConcreteFunctionIdentity, ids::FunctionRef};
 use kagari_types::{
     callable::Signature,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
 use rpds::{HashTrieMapSync, HashTrieSetSync};
 use std::{
     collections::{HashMap, HashSet},
+    hash::Hash,
     sync::Arc,
 };
 
@@ -34,6 +35,7 @@ pub(super) const CAPACITY: VerifyError = VerifyError::Limit("installed Compact d
 
 #[derive(Debug)]
 pub(super) struct Owner {
+    parent: bool,
     pub(super) realization: Option<PackageId>,
     pub(super) imports: Arc<HashSet<ModuleIdentity>>,
 }
@@ -59,15 +61,29 @@ pub(super) fn owners(
         owners.insert(
             module.identity.clone(),
             Owner {
+                parent: false,
                 realization: module.realization_of.clone(),
                 imports: Arc::new(imports),
             },
         );
     }
+    for module in &program.modules {
+        check(cancel)?;
+        let mut parent = module.identity.parent();
+        while let Some(id) = parent {
+            if let Some(owner) = owners.get_mut(&id) {
+                if owner.parent {
+                    break;
+                }
+                owner.parent = true;
+            }
+            parent = id.parent();
+        }
+    }
     Ok(owners)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Contract {
     pub(super) slot: FunctionRef,
     pub(super) signature: Signature,
@@ -117,11 +133,10 @@ impl Permissions {
 /// copy only shared paths, including within an existing cell's grants.
 #[derive(Debug, Default, Clone)]
 pub(super) struct Records {
-    pub(super) functions: HashTrieMapSync<ConcreteFunctionIdentity, Contract>,
-    pub(super) layouts: HashTrieMapSync<Ty, Layout>,
-    pub(super) declarations: HashTrieSetSync<DefinitionId>,
-    pub(super) views: HashTrieMapSync<NominalTy, View>,
-    pub(super) traits: HashTrieSetSync<DefinitionId>,
+    functions: Families<ConcreteFunctionIdentity, Contract>,
+    slots: usize,
+    layouts: Families<Ty, Layout>,
+    views: Families<NominalTy, View>,
     pub(super) cells: HashTrieMapSync<Key, Static>,
     pub(super) grants: HashTrieMapSync<Key, Permissions>,
     // P3 cannot name a particular ordinal when the same importer has
@@ -134,14 +149,98 @@ pub(super) struct Records {
 }
 
 pub(super) fn cell_key(cell: &Static) -> Result<Key, Error> {
-    Ok(Key {
-        owner: cell.contract.supplier.clone(),
-        symbol: names::symbol(&cell.contract.declaration, DefinitionKind::Static)?,
-        arguments: cell.arguments.clone(),
-    })
+    Directory::cell_key(&cell.contract.declaration, &cell.arguments)
+}
+
+/// Group by declaration so editing a generic or introducing an alias
+/// enumerates just that family. Singletons need no second allocation.
+type Families<K, V> = HashTrieMapSync<DefinitionId, Applications<K, V>>;
+
+#[derive(Debug, Clone)]
+enum Applications<K: Eq + Hash, V> {
+    One(K, V),
+    Many(HashTrieMapSync<K, V>),
+}
+
+impl<K: Clone + Hash + Eq, V: Clone> Applications<K, V> {
+    fn get(&self, id: &K) -> Option<&V> {
+        match self {
+            Self::One(key, value) => (key == id).then_some(value),
+            Self::Many(group) => group.get(id),
+        }
+    }
+
+    fn insert(map: &mut Families<K, V>, declaration: &DefinitionId, key: K, value: V) {
+        match map.get_mut(declaration) {
+            None => map.insert_mut(declaration.clone(), Self::One(key, value)),
+            Some(Self::Many(group)) => group.insert_mut(key, value),
+            Some(current) => {
+                let mut group = HashTrieMapSync::default();
+                if let Self::One(old, contract) = current {
+                    group.insert_mut(old.clone(), contract.clone());
+                }
+                group.insert_mut(key, value);
+                *current = Self::Many(group);
+            }
+        }
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &K> {
+        let (one, many) = match self {
+            Self::One(id, _) => (Some(id), None),
+            Self::Many(group) => (None, Some(group)),
+        };
+        one.into_iter()
+            .chain(many.into_iter().flat_map(|group| group.keys()))
+    }
 }
 
 impl Records {
+    pub(super) fn contract(&self, id: &ConcreteFunctionIdentity) -> Option<&Contract> {
+        self.functions.get(&id.declaration)?.get(id)
+    }
+
+    pub(super) fn layout(&self, ty: &Ty) -> Option<&Layout> {
+        let declaration = match ty.kind() {
+            TyKind::Struct(id) | TyKind::Enum(id) | TyKind::Host(id) | TyKind::NativeObject(id) => {
+                &id.declaration
+            }
+            _ => return None,
+        };
+        self.layouts.get(declaration)?.get(ty)
+    }
+
+    pub(super) fn view(&self, id: &NominalTy) -> Option<&View> {
+        self.views.get(&id.declaration)?.get(id)
+    }
+
+    pub(super) fn has_declaration(&self, id: &DefinitionId) -> bool {
+        self.layouts.contains_key(id)
+    }
+
+    pub(super) fn has_trait(&self, id: &DefinitionId) -> bool {
+        self.views.contains_key(id)
+    }
+
+    /// The initial catalog or P3 binding has established freshness.
+    pub(super) fn append(&mut self, body: &CompactFunction) -> Result<FunctionRef, VerifyError> {
+        u32::try_from(self.slots).map_err(|_| CAPACITY)?;
+        let slot = FunctionRef::new(self.slots);
+        self.slots = self.slots.checked_add(1).ok_or(CAPACITY)?;
+        let contract = Contract {
+            slot,
+            signature: body.signature.clone(),
+            access: body.access,
+        };
+        Applications::insert(
+            &mut self.functions,
+            &body.identity.declaration,
+            body.identity.clone(),
+            contract,
+        );
+        Ok(slot)
+    }
+
     pub(super) fn initial(
         program: &CompactProgram,
         cancel: &CancellationToken,
@@ -150,14 +249,7 @@ impl Records {
         for body in &program.functions {
             check(cancel)?;
             if body.role == BodyRole::Ordinary {
-                records.functions.insert_mut(
-                    body.identity.clone(),
-                    Contract {
-                        signature: body.signature.clone(),
-                        access: body.access,
-                        slot: FunctionRef::new(records.functions.size()),
-                    },
-                );
+                records.append(body)?;
             }
         }
         records.capture(program, &[], &Operands::default(), None, cancel)?;
@@ -178,18 +270,21 @@ impl Records {
             let row = |i| Row::new(ModuleRef::new(owner), i);
             for layout in &module.layouts {
                 check(cancel)?;
-                if !facts.layouts.contains(&layout.ty()) {
-                    if let Some(declaration) = layout.declaration() {
-                        self.declarations.insert_mut(declaration.clone());
-                    }
-                    self.layouts.insert_mut(layout.ty(), layout.clone());
+                let ty = layout.ty();
+                if !facts.layouts.contains(&ty) {
+                    let id = layout.declaration().expect("verified layout declaration");
+                    Applications::insert(&mut self.layouts, id, ty, layout.clone());
                 }
             }
             for view in &module.interfaces {
                 check(cancel)?;
                 if !facts.views.contains(&view.interface) {
-                    self.traits.insert_mut(view.interface.declaration.clone());
-                    self.views.insert_mut(view.interface.clone(), view.clone());
+                    Applications::insert(
+                        &mut self.views,
+                        &view.interface.declaration,
+                        view.interface.clone(),
+                        view.clone(),
+                    );
                 }
             }
             for (index, cell) in module.statics.iter().enumerate() {
@@ -303,5 +398,118 @@ impl Records {
             }
         }
         Ok(())
+    }
+}
+
+impl Directory {
+    /// Installed ordinary applications, including specializations whose
+    /// last source caller disappeared. Iteration order is unspecified.
+    pub fn applications(
+        &self,
+        declaration: &DefinitionId,
+    ) -> impl Iterator<Item = &ConcreteFunctionIdentity> + '_ {
+        self.installed
+            .functions
+            .get(declaration)
+            .into_iter()
+            .flat_map(Applications::keys)
+    }
+
+    /// Closed applications available when adding a new public type path.
+    pub fn types(&self, declaration: &DefinitionId) -> impl Iterator<Item = Ty> + '_ {
+        let layouts = self
+            .installed
+            .layouts
+            .get(declaration)
+            .into_iter()
+            .flat_map(Applications::keys)
+            .cloned();
+        let views = self
+            .installed
+            .views
+            .get(declaration)
+            .into_iter()
+            .flat_map(Applications::keys)
+            .cloned()
+            .map(Ty::interface);
+        layouts.chain(views)
+    }
+
+    pub fn signature(&self, identity: &ConcreteFunctionIdentity) -> Option<&Signature> {
+        Some(&self.installed.contract(identity)?.signature)
+    }
+
+    pub fn realization(&self, owner: &ModuleIdentity) -> Option<&PackageId> {
+        self.owners.get(owner)?.realization.as_ref()
+    }
+
+    /// Descendant-visible private names use package access in Compact.
+    pub fn is_parent(&self, owner: &ModuleIdentity) -> bool {
+        self.owners.get(owner).is_some_and(|owner| owner.parent)
+    }
+
+    pub fn exposed(&self, owner: &ModuleIdentity) -> bool {
+        self.installed.exposed.contains(owner)
+    }
+
+    pub fn has_layout(&self, ty: &Ty) -> bool {
+        self.installed.layout(ty).is_some()
+    }
+
+    pub fn has_view(&self, view: &NominalTy) -> bool {
+        self.installed.view(view).is_some()
+    }
+
+    pub fn has_table(&self, receiver: &Ty, view: &Ty) -> bool {
+        self.installed
+            .tables
+            .contains_key(&(receiver.clone(), view.clone()))
+    }
+
+    pub fn has_import(&self, owner: &ModuleIdentity, id: &ConcreteFunctionIdentity) -> bool {
+        self.installed
+            .imports
+            .contains_key(&(owner.clone(), id.clone()))
+    }
+
+    pub fn has_constant(&self, owner: &ModuleIdentity, name: &str) -> bool {
+        self.installed
+            .constants
+            .contains_key(&(owner.clone(), name.to_owned()))
+    }
+
+    /// Encode a checked static declaration in the same namespace as P3.
+    pub fn cell_key(declaration: &DefinitionId, arguments: &[Ty]) -> Result<Key, Error> {
+        Ok(Key {
+            owner: declaration.module().clone(),
+            symbol: names::symbol(declaration, DefinitionKind::Static)?,
+            arguments: arguments.to_vec(),
+        })
+    }
+
+    pub fn exports_value(&self, owner: &ModuleIdentity, name: &str, arguments: &[Ty]) -> bool {
+        self.exports(Some(owner), name, Space::Value(arguments.to_vec()))
+    }
+
+    pub fn exports_type(&self, owner: &ModuleIdentity, name: &str, inputs: &[Ty]) -> bool {
+        self.exports(Some(owner), name, Space::Type(inputs.to_vec()))
+    }
+
+    pub fn exports_member(&self, receiver: &Ty, name: &str, arguments: &[Ty]) -> bool {
+        self.exports(
+            None,
+            name,
+            Space::Member(receiver.clone(), arguments.to_vec()),
+        )
+    }
+
+    pub fn exports_module(&self, owner: &ModuleIdentity, name: &str) -> bool {
+        self.exports(Some(owner), name, Space::Module)
+    }
+
+    fn exports(&self, owner: Option<&ModuleIdentity>, name: &str, space: Space) -> bool {
+        self.installed
+            .exports
+            .contains(&(owner.cloned(), name.to_owned(), space))
     }
 }

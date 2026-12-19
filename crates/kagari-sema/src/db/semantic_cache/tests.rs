@@ -1,8 +1,9 @@
 use super::*;
 use crate::{
     analysis::eligibility::BodyEligibility,
+    compile_input::program::CheckedSourceModule,
     db::{ModuleView, ProjectView, SemanticDb},
-    program::ProgramCheckError,
+    program::{CheckedProgram, ProgramCheckError},
     resolver::resolved::ResolvedName,
     tests::{authored_sources, insert_import_test_source},
     typeck::{diagnostics::ItemAnchor, scalar::ScalarValue, table::CallTarget},
@@ -891,8 +892,40 @@ fn bounded_body_eviction_cannot_invalidate_a_retained_view() {
     );
     next.body(&second, &cancel).unwrap().unwrap();
     assert_eq!(db.semantic_cache.hits().bodies, before.bodies + 1);
-    active.check_program(file, &cancel).unwrap();
+    let baseline = active.check_program(file, &cancel).unwrap();
+    CheckedSourceModule::for_program(&baseline, &cancel).unwrap();
     drop(db);
+    let mut cold = SemanticDb::default();
+    cold.set_semantic_cache_limits(SemanticCacheLimits {
+        bodies: 0,
+        ..Default::default()
+    });
+    sources
+        .set(
+            "mem://bounded",
+            BODY_CACHE_EVICTION.replace("43", "44"),
+            SourceLayer::Base,
+        )
+        .unwrap();
+    let update = snapshot(&mut cold, &sources);
+    let (current, changes) = update.check_update(file, &baseline, &cancel).unwrap();
+    assert_eq!(changes.changed, [first.clone()].into_iter().collect());
+    let rebound = CheckedSourceModule::for_program(&current, &cancel).unwrap();
+    assert_eq!(rebound[0].bodies().count(), 3);
+    for key in [&second, &third] {
+        let facts = |program: &CheckedProgram| {
+            let owner = program.root();
+            let Some(ResolvedName::Function(id)) = owner.declarations.definition_target(key) else {
+                panic!("checked owner")
+            };
+            owner
+                .typed
+                .type_table()
+                .detached_body(BodyOwner::Function(id))
+                .unwrap()
+        };
+        assert!(Arc::ptr_eq(&facts(&baseline), &facts(&current)));
+    }
     assert!(body.is_valid());
     assert_eq!(
         body.expr_type(expr),

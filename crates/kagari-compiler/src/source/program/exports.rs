@@ -1,82 +1,130 @@
-//! Translate checked source references once; executable layers retain only identities.
+//! Lower public bindings by canonical declaration, independently of source addresses.
 
-use crate::source::admission::CheckedCompilation;
+use crate::source::{admission::CheckedCompilation, lower::ModuleLoweringProducts};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
-        definition::DefinitionId,
+        DefinitionKind, ModuleIdentity,
         references::{DefinitionReferenceError, check_cancel},
     },
 };
+use kagari_bytecode::patch::Directory;
 use kagari_exec::exports::{ExportNamespace, ProgramExports, TypeExport};
-use kagari_hir::imports::{SourceDeclRef, SourceItem};
-use kagari_sema::{
-    program::exports::TypeExport as SourceTypeExport, resolver::resolved::ResolvedName,
+use kagari_sema::program::{
+    exports::{ExportNamespace as SourceNamespace, TypeExport as SourceTypeExport},
+    update::SourceChanges,
 };
 use kagari_types::ty::{Ty, TyKind, substitution::TypeTransformError};
-use std::{cmp::Ordering, collections::HashSet};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 pub(super) fn lower(
     program: &CheckedCompilation<'_>,
     cancel: &CancellationToken,
 ) -> Result<ProgramExports, DefinitionReferenceError> {
-    check_cancel(cancel)?;
-    let declaration = |source: &SourceDeclRef| -> Result<DefinitionId, DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        let module = program
-            .source_module(source.unit)
-            .ok_or(DefinitionReferenceError::InvalidContract)?;
-        let SourceItem::Function(id) = source.item else {
-            return Err(DefinitionReferenceError::InvalidContract);
-        };
-        module
-            .environment()
-            .definition(ResolvedName::Function(id))
-            .cloned()
-            .ok_or(DefinitionReferenceError::InvalidContract)
-    };
     Ok(ProgramExports {
-        namespaces: program
-            .exports()
-            .namespaces()
-            .iter()
-            .map(|(identity, namespace)| {
-                check_cancel(cancel)?;
-                Ok((
-                    identity.clone(),
-                    ExportNamespace {
-                        modules: namespace.modules.clone(),
-                        data: namespace.data.clone(),
-                        types: namespace
-                            .types
-                            .iter()
-                            .map(|(name, export)| {
-                                check_cancel(cancel)?;
-                                let export = match export {
-                                    SourceTypeExport::Declaration(id) => {
-                                        TypeExport::Declaration(id.clone())
-                                    }
-                                    SourceTypeExport::Closed(ty) => {
-                                        TypeExport::Closed((ty).clone())
-                                    }
-                                    SourceTypeExport::OpenAlias { arity } => {
-                                        TypeExport::OpenAlias { arity: *arity }
-                                    }
-                                };
-                                Ok((name.clone(), export))
-                            })
-                            .collect::<Result<_, DefinitionReferenceError>>()?,
-                        functions: namespace
-                            .functions
-                            .iter()
-                            .map(|(name, source)| Ok((name.clone(), declaration(source)?)))
-                            .collect::<Result<_, DefinitionReferenceError>>()?,
-                    },
-                ))
-            })
-            .collect::<Result<_, DefinitionReferenceError>>()?,
-        entry: program.exports().entry().map(declaration).transpose()?,
+        namespaces: project(program.exports().namespaces(), cancel)?,
+        entry: program.exports().entry().cloned(),
     })
+}
+
+/// Include new bindings and all paths to newly materialized applications.
+/// Replacing an installed function needs no new public names.
+pub(super) fn for_changes<'a>(
+    program: &CheckedCompilation<'_>,
+    products: impl Iterator<Item = ModuleLoweringProducts<'a>>,
+    base: &Directory,
+    changes: &SourceChanges,
+    cancel: &CancellationToken,
+) -> Result<ProgramExports, DefinitionReferenceError> {
+    let mut namespaces = project(&changes.export_paths, cancel)?;
+    let mut emitted = HashSet::new();
+    for module in products {
+        for body in module.functions {
+            check_cancel(cancel)?;
+            let key = &body.instance;
+            if key.generated.is_none()
+                && key.declaration.kind() == Some(DefinitionKind::Function)
+                && base.slot(key).is_none()
+            {
+                emitted.insert(&key.declaration);
+            }
+        }
+        for declaration in module
+            .structures
+            .iter()
+            .map(|layout| &layout.declaration)
+            .chain(module.enumerations.iter().map(|layout| &layout.declaration))
+        {
+            check_cancel(cancel)?;
+            emitted.insert(declaration);
+        }
+    }
+    for id in emitted {
+        check_cancel(cancel)?;
+        let function = id.kind() == Some(DefinitionKind::Function);
+        let mut expose = |owner: &ModuleIdentity, name: &str| {
+            let namespace = namespaces.entry(owner.clone()).or_default();
+            if function {
+                namespace.functions.insert(name.to_owned(), id.clone());
+            } else {
+                namespace
+                    .types
+                    .insert(name.to_owned(), TypeExport::Declaration(id.clone()));
+            }
+        };
+        if let Some(name) = id.name()
+            && let Some(namespace) = program.exports().namespaces().get(id.module())
+            && (if function {
+                namespace.functions.get(name) == Some(id)
+            } else {
+                matches!(namespace.types.get(name), Some(SourceTypeExport::Declaration(target)) if target == id)
+            })
+        {
+            expose(id.module(), name);
+        }
+        for (owner, name) in program.aliases(id) {
+            check_cancel(cancel)?;
+            expose(owner, name);
+        }
+    }
+    Ok(ProgramExports {
+        namespaces,
+        entry: None,
+    })
+}
+
+fn project(
+    names: &BTreeMap<ModuleIdentity, Arc<SourceNamespace>>,
+    cancel: &CancellationToken,
+) -> Result<BTreeMap<ModuleIdentity, ExportNamespace>, DefinitionReferenceError> {
+    let mut result = BTreeMap::new();
+    for (owner, namespace) in names {
+        check_cancel(cancel)?;
+        let mut projected = ExportNamespace {
+            modules: namespace.modules.clone(),
+            data: namespace.data.clone(),
+            ..Default::default()
+        };
+        for (name, id) in &namespace.functions {
+            check_cancel(cancel)?;
+            projected.functions.insert(name.clone(), id.clone());
+        }
+        for (name, export) in &namespace.types {
+            check_cancel(cancel)?;
+            let export = match export {
+                SourceTypeExport::Declaration(id) => TypeExport::Declaration(id.clone()),
+                SourceTypeExport::Closed(ty) => TypeExport::Closed(ty.clone()),
+                SourceTypeExport::OpenAlias { arity } => TypeExport::OpenAlias { arity: *arity },
+            };
+            projected.types.insert(name.clone(), export);
+        }
+        result.insert(owner.clone(), projected);
+    }
+    Ok(result)
 }
 
 /// Export-only applications use the supplying module's ordinary bounded layout queue.
@@ -87,16 +135,26 @@ pub(super) fn layout_requests(
     exports: &ProgramExports,
     cancel: &CancellationToken,
 ) -> Result<Vec<Ty>, DefinitionReferenceError> {
+    requested_types(
+        exports
+            .namespaces
+            .values()
+            .flat_map(|ns| ns.types.values())
+            .filter_map(|export| match export {
+                TypeExport::Closed(ty) => Some(ty),
+                _ => None,
+            }),
+        cancel,
+    )
+}
+
+pub(super) fn requested_types<'a>(
+    types: impl Iterator<Item = &'a Ty>,
+    cancel: &CancellationToken,
+) -> Result<Vec<Ty>, DefinitionReferenceError> {
     let mut roots = HashSet::new();
-    for export in exports
-        .namespaces
-        .values()
-        .flat_map(|namespace| namespace.types.values())
-    {
+    for ty in types {
         check_cancel(cancel)?;
-        let TypeExport::Closed(ty) = export else {
-            continue;
-        };
         if !ty.within_wire_limits() {
             return Err(DefinitionReferenceError::InvalidContract);
         }

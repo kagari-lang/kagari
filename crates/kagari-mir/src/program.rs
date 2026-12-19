@@ -3,6 +3,7 @@
 mod admission_tests;
 mod applications;
 pub(crate) mod bridges;
+mod changes;
 pub mod construction;
 mod native;
 pub mod records;
@@ -61,7 +62,10 @@ use kagari_types::{
     arithmetic::OverflowPolicy,
     ty::{NominalTy, Ty, TyKind, substitution::TypeTransformError},
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ops::Deref,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgramFunctionRef {
@@ -91,6 +95,14 @@ pub struct ProgramError {
 
 #[derive(Debug, Clone)]
 pub struct VerifiedMirProgram {
+    contents: MirChanges,
+    update_coverage: UpdateCoverage,
+}
+
+/// Locally verified bodies and their symbolic references. Only a linked
+/// program or an independently admitted Compact patch can be executed.
+#[derive(Debug, Clone)]
+pub struct MirChanges {
     overflow: OverflowPolicy,
     root: ModuleIdentity,
     modules: Vec<VerifiedMirModule>,
@@ -98,10 +110,17 @@ pub struct VerifiedMirProgram {
     interface_views: BTreeMap<NominalTy, InterfaceView>,
     exports: ProgramExports,
     update_evidence: UpdateEvidence,
-    update_coverage: UpdateCoverage,
 }
 
-impl VerifiedMirProgram {
+impl Deref for VerifiedMirProgram {
+    type Target = MirChanges;
+
+    fn deref(&self) -> &Self::Target {
+        &self.contents
+    }
+}
+
+impl MirChanges {
     /// Runtime arithmetic policy used to optimize every module in this program.
     pub fn overflow(&self) -> OverflowPolicy {
         self.overflow
@@ -120,11 +139,21 @@ impl VerifiedMirProgram {
         self.interface_views.get(application)
     }
 
-    /// Verified public paths and the separate root entry, in this Program's scope.
+    /// Public paths and the separate root entry supplied by these modules.
     pub fn exports(&self) -> &ProgramExports {
         &self.exports
     }
 
+    pub fn update_evidence(&self) -> &UpdateEvidence {
+        &self.update_evidence
+    }
+
+    pub fn function(&self, instance: &ConcreteFunctionIdentity) -> Option<ProgramFunctionRef> {
+        self.bindings.get(instance).copied()
+    }
+}
+
+impl VerifiedMirProgram {
     /// Verified products for the final retained-coverage check.
     pub fn update_coverage(&self) -> Coverage<'_> {
         Coverage {
@@ -136,27 +165,20 @@ impl VerifiedMirProgram {
         }
     }
 
-    pub fn update_evidence(&self) -> &UpdateEvidence {
-        &self.update_evidence
-    }
-
-    pub fn function(&self, instance: &ConcreteFunctionIdentity) -> Option<ProgramFunctionRef> {
-        self.bindings.get(instance).copied()
-    }
-
     /// Transfer editable records while discarding program and module verification seals.
     pub fn into_unverified(self, cancel: &CancellationToken) -> Result<MirProgram, UpdateError> {
         let modules = self
+            .contents
             .modules
             .into_iter()
             .map(VerifiedMirModule::into_unverified)
             .collect::<Vec<_>>();
         Ok(MirProgram {
-            overflow: self.overflow,
-            root: self.root,
-            exports: self.exports,
-            interface_views: self.interface_views,
-            update_evidence: updates::editable(&modules, self.update_evidence, cancel)?,
+            overflow: self.contents.overflow,
+            root: self.contents.root,
+            exports: self.contents.exports,
+            interface_views: self.contents.interface_views,
+            update_evidence: updates::editable(&modules, self.contents.update_evidence, cancel)?,
             modules,
         })
     }
@@ -907,13 +929,15 @@ fn link_program(
             .map_err(|cause| error(&root, update_error(cause)))?;
     }
     Ok(VerifiedMirProgram {
-        overflow,
-        root,
-        modules,
-        bindings,
-        interface_views,
-        exports,
-        update_evidence,
+        contents: MirChanges {
+            overflow,
+            root,
+            modules,
+            bindings,
+            interface_views,
+            exports,
+            update_evidence,
+        },
         update_coverage,
     })
 }

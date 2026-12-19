@@ -36,6 +36,7 @@ use kagari_syntax::parser::ParseLimits;
 use persistence::BodySession;
 use semantic_cache::SemanticCache;
 use source_cache::SourceCache;
+use source_preparation::PreparedSource;
 use std::{
     fmt,
     sync::{Arc, OnceLock},
@@ -90,6 +91,27 @@ impl fmt::Debug for SemanticReuse {
         f.debug_struct("SemanticReuse")
             .field("limits", &self.0.limits())
             .finish_non_exhaustive()
+    }
+}
+
+/// Immutable parses and lowerings for an exact physical input allocation.
+/// A new snapshot can share unchanged source files while rebuilding imports
+/// and other facts that depend on the project.
+#[derive(Debug, Clone)]
+pub struct SourceReuse {
+    limits: ParseLimits,
+    documents: Arc<HashMap<FileId, Vec<PreparedSource>>>,
+}
+
+impl SourceReuse {
+    /// Analyze replacements, sharing exact unedited inputs only.
+    pub fn snapshot(
+        &self,
+        db: &mut SemanticDb,
+        sources: SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<ProjectView, AnalysisError> {
+        db.prepare_snapshot(sources, None, Some(self), cancel)
     }
 }
 
@@ -196,7 +218,17 @@ impl SemanticDb {
         session: Option<&BodySession>,
         cancel: &CancellationToken,
     ) -> Result<ProjectView, AnalysisError> {
-        let (graph, modules) = self.prepare_declarations(&sources, None, cancel)?;
+        self.prepare_snapshot(sources, session, None, cancel)
+    }
+
+    fn prepare_snapshot(
+        &mut self,
+        sources: SourceSnapshot,
+        session: Option<&BodySession>,
+        prior: Option<&SourceReuse>,
+        cancel: &CancellationToken,
+    ) -> Result<ProjectView, AnalysisError> {
+        let (graph, modules) = self.prepare_declarations(&sources, None, prior, cancel)?;
         #[cfg(test)]
         checkpoint(Checkpoint::Publish);
         cancel.check()?;

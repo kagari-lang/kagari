@@ -95,7 +95,11 @@ fn source_products_ignore_prior_declaration_query_order() {
         let checked = snapshot.check_program(root, &Default::default()).unwrap();
         let identity = checked.root().lowered.source.module_identity();
         let exported = checked.exports().function(identity, "api::value").unwrap();
-        assert_eq!(checked.source_function(exported).unwrap().1.name, "value");
+        assert_eq!(
+            exported.module(),
+            &ModuleIdentity::new("pkg", ["facade"]).unwrap()
+        );
+        assert_eq!(checked.function_definition(exported).unwrap().name, "value");
         let mir =
             lower_program_with_demands(&bare_compilation(&checked), &Default::default(), None)
                 .unwrap();

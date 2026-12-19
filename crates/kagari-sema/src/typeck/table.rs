@@ -217,7 +217,7 @@ pub struct BodyCheckResult {
 #[derive(Debug, Clone, PartialEq, Default)]
 struct BodyResults {
     arena: Option<LoweringId>,
-    owners: HashMap<BodyOwner, Arc<BodyCheckResult>>,
+    owners: Arc<HashMap<BodyOwner, Arc<BodyCheckResult>>>,
 }
 
 impl BodyCheckResult {
@@ -235,7 +235,7 @@ impl BodyCheckResult {
 impl BodyResults {
     fn for_owner_mut(&mut self, arena: LoweringId, owner: BodyOwner) -> &mut BodyCheckResult {
         assert_eq!(*self.arena.get_or_insert(arena), arena);
-        Arc::make_mut(self.owners.entry(owner).or_default())
+        Arc::make_mut(Arc::make_mut(&mut self.owners).entry(owner).or_default())
     }
 
     fn get(&self, id: impl BodyNode) -> Option<&BodyCheckResult> {
@@ -346,15 +346,18 @@ impl TypeTable {
         if let Some(arena) = trial.bodies.arena {
             assert_eq!(*self.bodies.arena.get_or_insert(arena), arena);
         }
-        self.restore_body(owner, trial.bodies.owners.remove(&owner));
+        self.restore_body(
+            owner,
+            Arc::make_mut(&mut trial.bodies.owners).remove(&owner),
+        );
         true
     }
 
     pub(super) fn restore_body(&mut self, owner: BodyOwner, fact: Option<Arc<BodyCheckResult>>) {
         if let Some(fact) = fact {
-            self.bodies.owners.insert(owner, fact);
+            Arc::make_mut(&mut self.bodies.owners).insert(owner, fact);
         } else {
-            self.bodies.owners.remove(&owner);
+            Arc::make_mut(&mut self.bodies.owners).remove(&owner);
         }
     }
 
@@ -387,9 +390,18 @@ impl TypeTable {
                 return Ok(false);
             }
         }
-        assert_eq!(*self.bodies.arena.get_or_insert(arena), arena);
-        self.bodies.owners.insert(owner, fact.clone());
+        self.install_body(arena, owner, fact.clone());
         Ok(true)
+    }
+
+    pub(super) fn install_body(
+        &mut self,
+        arena: LoweringId,
+        owner: BodyOwner,
+        fact: Arc<BodyCheckResult>,
+    ) {
+        assert_eq!(*self.bodies.arena.get_or_insert(arena), arena);
+        self.restore_body(owner, Some(fact));
     }
 
     /// Borrows facts owned by this lowering's signature stage.

@@ -300,6 +300,7 @@ fn selected_prelude_requires_one_exact_source_unit() {
                 &packages,
                 &cancel,
                 None,
+                None,
             ),
             Err(ImportSolveError::Packages(detail))
                 if detail == format!("selected prelude {target} for app is {problem}")

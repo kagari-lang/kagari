@@ -222,6 +222,15 @@ editing also checks the actual binder, owner and specialization.
 With no unique witness, reject a stripped extension. Never infer one
 from a printed name, type similarity or the initializer.
 
+A checked source owner can also introduce a new named local function
+under an installed declaration. For example, adding a nested `read` to
+`next<T>` can grant `read` access to `next`'s `count`. With a unique
+installed witness, require a strict descendant declaration and independent
+lexical authorization for that exact new grantee. The prefix alone confers
+no authority. An unrelated sibling or a change of access or arity on the
+witness declaration remains invalid. Multiple granted declarations leave
+no unique witness for subsequent stripped extensions.
+
 For a new local Static, require its own initializer and explicit M4
 grants. A stripped addition introduces a cell for one named script
 owner in the defining module. Every ordinary grantee must be a supplied
@@ -232,6 +241,16 @@ declarations, require independent installation evidence of the precise
 lexical owner and allowed applications. For example, a source transaction
 can establish the owner of a cell in a generic declaration before its
 first concrete use. The initializer alone proves no lineage.
+
+An additional initializer can read a local cell when the installation
+establishes that both belong to the same lexical scope. For example, in
+`static val a: i32 = 1; static val b: i32 = a + 1;`, adding `b` supplies
+its defining local row and initializer. Grant that initializer access to
+`a` only with independent lexical evidence for this exact selection, even
+when both cells are new. Require the same defining module and the new
+local definition for the additional initializer. Its grant ends with its
+exact code. An unattached initializer, a module initializer or source text
+attached to a binary cannot establish this relationship.
 
 Generated grants identify individual supplied children. Follow only
 MakeClosure to role 1, MakeFuture to role 2 and CallHelper to role 3

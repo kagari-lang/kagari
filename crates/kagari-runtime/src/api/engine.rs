@@ -16,6 +16,8 @@ use crate::{
 };
 
 use super::program::Program;
+#[cfg(feature = "patch-tests")]
+use crate::compact::patch;
 
 /// One immutable provider installation and a pool of vacant pages, not an actor
 /// or a source compilation session. Linked programs may outlive the engine.
@@ -67,6 +69,19 @@ impl Engine {
         cancel: &CancellationToken,
     ) -> Result<Program, LinkError> {
         let linked = self.link_verified(product, cancel)?;
+        Ok(Program::new(linked, self.pages.clone()))
+    }
+
+    #[cfg(feature = "patch-tests")]
+    pub fn link_incremental(
+        &self,
+        product: VerifiedCompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<Program, patch::Error> {
+        if self.jit.enabled() || self.jit.require_entry {
+            return Err(LinkError::Jit(JitPreparationError::UnsupportedEntry).into());
+        }
+        let linked = StagedProgram::incremental(product, self.linker.installed(), cancel)?;
         Ok(Program::new(linked, self.pages.clone()))
     }
 

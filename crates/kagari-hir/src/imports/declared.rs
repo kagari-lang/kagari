@@ -112,6 +112,7 @@ impl SourceDeclarations {
     /// Collects authored identities before import and signature resolution.
     pub(crate) fn collect(
         lowered: &LoweredModule,
+        impl_order: Option<&[u32]>,
         cancel: &CancellationToken,
     ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
@@ -307,11 +308,25 @@ impl SourceDeclarations {
                 builder.generic_params(&method_owner, &function.generic_params);
             }
         }
-        for item in &module.headers.impls {
-            cancel
-                .check()
-                .map_err(|_| DefinitionReferenceError::Cancelled)?;
-            let owner = builder.identity(&root, DefinitionKind::Impl, "")?;
+        if impl_order.is_some_and(|order| order.len() != module.headers.impls.len()) {
+            return Err(DefinitionReferenceError::InvalidContract);
+        }
+        for (slot, item) in module.headers.impls.iter().enumerate() {
+            check_cancel(cancel)?;
+            let owner = if let Some(order) = impl_order {
+                let occurrence = order[slot];
+                let members = &mut builder.result.members;
+                if occurrence as usize >= order.len()
+                    || members
+                        .member(&root, DefinitionKind::Impl, "", occurrence)
+                        .is_some()
+                {
+                    return Err(DefinitionReferenceError::InvalidContract);
+                }
+                members.insert(&root, DefinitionKind::Impl, "", occurrence)?
+            } else {
+                builder.identity(&root, DefinitionKind::Impl, "")?
+            };
             builder
                 .result
                 .implementations

@@ -26,11 +26,14 @@ impl<'a> InstancePlanner<'a> {
         else {
             return Err(MirLoweringError::MissingBinding("callable identity"));
         };
-        if !self.owns(declaration)
-            && source.headers().functions[function.index()].kind == FunctionKind::User
+        if self.installed(declaration, &arguments)?
+            || (!self.owns(declaration)
+                && source.headers().functions[function.index()].kind == FunctionKind::User)
         {
             let arguments: Vec<_> = arguments.iter().map(|ty| self.encode_type(ty)).collect();
-            self.record_foreign_origin(declaration, &arguments, span)?;
+            if !self.owns(declaration) {
+                self.record_foreign_origin(declaration, &arguments, span)?;
+            }
             return Ok(Instruction::MakeSourceFunction {
                 dst,
                 target: Box::new(ConcreteFunctionIdentity {

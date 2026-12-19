@@ -2,6 +2,7 @@ use crate::source::{
     admission::{CheckedCompilation, CheckedModule},
     lower::{
         BoxingProofs, MirLoweringError, ModuleLoweringInputs, ScopedCatalog,
+        changes::Applications,
         instances::{lexical_sites::LexicalSites, state::InstanceState},
         layouts::LayoutRoot,
         recursion::{CallAncestry, ForeignCallOrigins, MAX_RECURSIVE_APPLICATIONS},
@@ -15,7 +16,6 @@ use kagari_base::{
 };
 use kagari_exec::{
     abi::representation::{ValueType, semantic_representation},
-    declarations::NativeDeclaration,
     exec_types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication,
         MAX_EXECUTABLE_NESTING,
@@ -249,7 +249,7 @@ pub(super) struct InstancePlanner<'a> {
     pub catalog: &'a CatalogView<'a>,
     pub module_catalog: &'a CatalogView<'a>,
     compilation: &'a CheckedCompilation<'a>,
-    native_declarations: &'a HashMap<DefinitionId, NativeDeclaration>,
+    pub(super) changes: Option<&'a Applications<'a>>,
     pub options: &'a MirLoweringOptions,
     pub instances: Vec<Instance>,
     pub static_slots: Vec<StaticDescriptor<InstanceId>>,
@@ -322,6 +322,24 @@ impl<'a> InstancePlanner<'a> {
         self.compilation.module(id.module())
     }
 
+    fn installed(
+        &self,
+        declaration: &DefinitionId,
+        arguments: &[Ty],
+    ) -> Result<bool, MirLoweringError> {
+        let Some(changes) = self.changes else {
+            return Ok(false);
+        };
+        changes.installed(
+            &ConcreteFunctionIdentity {
+                declaration: declaration.clone(),
+                arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
+                generated: None,
+            },
+            &self.options.cancel,
+        )
+    }
+
     fn owns(&self, id: &DefinitionId) -> bool {
         self.declaration_module(id)
             .is_some_and(|module| ptr::eq(module, self.module))
@@ -376,8 +394,8 @@ impl<'a> InstancePlanner<'a> {
             catalog: inputs.catalog(),
             module_catalog,
             compilation: inputs.compilation,
+            changes: inputs.changes.as_ref(),
             span_origin: Some(module.source().module_identity().clone()),
-            native_declarations: &inputs.native_declarations,
             module,
             options,
             instances: state.instances,

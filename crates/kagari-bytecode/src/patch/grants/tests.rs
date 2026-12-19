@@ -133,12 +133,31 @@ fn extension_needs_the_full_installed_named_witness() {
     };
     patch.functions.push(Function::Add(fresh.clone()));
     let resolved = check(&patch, Some(witness), false).unwrap();
-    assert_eq!(resolved.additions[&row], [fresh.identity.clone()]);
+    assert_eq!(
+        resolved.additions[&row],
+        [(fresh.identity.clone(), fresh.access)]
+    );
     assert_eq!(resolved.permitted[&row], [FunctionRef::new(0)]);
     rejects(check(&patch, None, false), "unproved local static owner");
     assert_eq!(
         check(&patch, None, true).unwrap().additions,
         resolved.additions
+    );
+
+    let mut nested = fresh.clone();
+    nested.identity.declaration = old
+        .identity
+        .declaration
+        .child(DefinitionKind::Function, "read", 0)
+        .unwrap();
+    patch.functions[0] = Function::Add(nested.clone());
+    rejects(
+        check(&patch, Some(witness), false),
+        "unproved local static owner",
+    );
+    assert_eq!(
+        check(&patch, Some(witness), true).unwrap().additions[&row],
+        [(nested.identity, nested.access)]
     );
 
     let mut sibling = fresh.clone();
@@ -245,7 +264,7 @@ fn all_roots_of_a_relocated_cycle_must_be_granted() {
     shared.grants[0].permitted.push(FunctionRef::new(1));
     decoded[1].push(edge(Opcode::CallHelper, 4));
     let both = check(&shared, &decoded).unwrap();
-    assert_eq!(both.additions[&defining], [fresh.identity]);
+    assert_eq!(both.additions[&defining], [(fresh.identity, fresh.access)]);
     assert!(both.permitted[&imported].contains(&FunctionRef::new(1)));
     decoded[1].pop();
     decoded[0].clear();
@@ -325,6 +344,21 @@ fn new_local_requires_initializer_and_supplied_ordinary_owners_or_precise_eviden
         check(&mut patch, &[init, other], true),
         "foreign local static initializer grant",
     );
+    let mut second = patch.modules[0].module.statics[0].clone();
+    second.initializer = other;
+    second.permitted = Some(vec![other, ordinary]);
+    second.contract.declaration = DefinitionId::root(owner.clone())
+        .unwrap()
+        .child(DefinitionKind::Static, "second", 0)
+        .unwrap();
+    second.contract.name = "second".into();
+    patch.modules[0].module.statics.push(second);
+    let ids = [init, ordinary, other];
+    rejects(
+        check(&mut patch, &ids, false),
+        "unproved local static owner",
+    );
+    check(&mut patch, &ids, true).unwrap();
     patch.functions[1] = Function::Reference(patch.functions[1].identity().clone());
     rejects(
         check(&mut patch, &[init, ordinary], true),

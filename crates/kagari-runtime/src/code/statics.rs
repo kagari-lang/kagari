@@ -86,7 +86,7 @@ impl StaticSlots {
         Ok((Self(slots), additions.into_boxed_slice()))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "patch-tests"))]
     pub(super) fn patch(
         program: &CompactProgram,
         base: &StagedProgram,

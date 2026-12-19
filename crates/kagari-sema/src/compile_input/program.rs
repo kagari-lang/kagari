@@ -23,7 +23,10 @@ use kagari_hir::{
     collections::HashMap,
     hir::{
         ids::{BodyOwner, HirOwner, ImplId, StaticId},
-        item::{Item, ModuleItems, function::FunctionImplementation as HirImplementation},
+        item::{
+            Item, ModuleItems,
+            function::{Function, FunctionImplementation as HirImplementation},
+        },
     },
 };
 use kagari_source::source::SourceFile;
@@ -120,7 +123,6 @@ pub struct CheckedSourceModule<'a> {
     analysis: &'a CheckedAnalysis,
     implementations: HashMap<ImplId, ImplementationInput<'a>>,
     environment: CheckedEnvironment<'a>,
-    bodies: HashMap<BodyOwner, CheckedBodyInput<'a>>,
 }
 
 impl<'a> CheckedSourceModule<'a> {
@@ -144,15 +146,22 @@ impl<'a> CheckedSourceModule<'a> {
             let contains = program
                 .definition_scope_from(module, cancel)
                 .map_err(|_| SourceInputError::Cancelled)?;
-            modules.push(Self::check(module, &contains, cancel)?);
+            let pending = program.pending.as_ref().map(|owners| {
+                owners
+                    .get(&module.lowered.source.id())
+                    .map_or(&[][..], Vec::as_slice)
+            });
+            modules.push(Self::check(module, &contains, pending, cancel)?);
         }
         cancel.check().map_err(|_| SourceInputError::Cancelled)?;
+        let _ = program.admitted.set(());
         Ok(modules)
     }
 
     fn check(
         module: &'a CheckedAnalysis,
         contains: &impl Fn(&DefinitionId) -> bool,
+        pending: Option<&[BodyOwner]>,
         cancel: &CancellationToken,
     ) -> Result<Self, SourceInputError> {
         cancel.check().map_err(|_| SourceInputError::Cancelled)?;
@@ -175,16 +184,39 @@ impl<'a> CheckedSourceModule<'a> {
             analysis: module,
             implementations: HashMap::default(),
             environment: CheckedEnvironment::new(module),
-            bodies: HashMap::default(),
         };
         result.check_implementations(cancel)?;
-        result.check_functions(contains, cancel)?;
-        result.check_initializers(cancel)?;
-        module
-            .typed
-            .type_table()
-            .visit_body_definition_ids(|id| require_definition(contains, id), cancel)
-            .map_err(SourceInputError::invalid_evidence)?;
+        if let Some(owners) = pending {
+            for &owner in owners {
+                cancel.check().map_err(|_| SourceInputError::Cancelled)?;
+                if let BodyOwner::Function(id) = owner {
+                    result.check_function(
+                        &module.lowered.module.headers.functions[id.index()],
+                        contains,
+                        cancel,
+                    )?;
+                } else {
+                    result.check_initializer(owner)?;
+                }
+                if let Some(body) = module.typed.body(owner) {
+                    body.visit_definition_ids(|id| require_definition(contains, id), cancel)
+                        .map_err(SourceInputError::invalid_evidence)?;
+                }
+            }
+        } else {
+            for function in &module.lowered.module.headers.functions {
+                result.check_function(function, contains, cancel)?;
+            }
+            for owner in result.initializers() {
+                cancel.check().map_err(|_| SourceInputError::Cancelled)?;
+                result.check_initializer(owner)?;
+            }
+            module
+                .typed
+                .type_table()
+                .visit_body_definition_ids(|id| require_definition(contains, id), cancel)
+                .map_err(SourceInputError::invalid_evidence)?;
+        }
         Ok(result)
     }
 
@@ -219,119 +251,119 @@ impl<'a> CheckedSourceModule<'a> {
         Ok(())
     }
 
-    fn check_functions(
-        &mut self,
+    fn check_function(
+        &self,
+        function: &Function,
         contains: &impl Fn(&DefinitionId) -> bool,
         cancel: &CancellationToken,
     ) -> Result<(), SourceInputError> {
         let module = self.analysis;
-        for function in &module.lowered.module.headers.functions {
-            cancel.check().map_err(|_| SourceInputError::Cancelled)?;
-            let signature = module.typed.signatures().function(function.id).ok_or(
-                SourceInputError::InvalidModule("function signature missing from checked module"),
-            )?;
-            if signature.has_unresolved_types() {
-                return Err(SourceInputError::InvalidModule(
-                    "unresolved callable signature",
-                ));
-            }
-            let mut require_declaration = |id: &DefinitionId| require_definition(contains, id);
-            // Walk the original bound targets: generic targets keep their declaring binder,
-            // including inherited binders shadowed by the callable's own parameters.
-            for ty in signature
+        cancel.check().map_err(|_| SourceInputError::Cancelled)?;
+        let signature = module.typed.signatures().function(function.id).ok_or(
+            SourceInputError::InvalidModule("function signature missing from checked module"),
+        )?;
+        if signature.has_unresolved_types() {
+            return Err(SourceInputError::InvalidModule(
+                "unresolved callable signature",
+            ));
+        }
+        let mut require_declaration = |id: &DefinitionId| require_definition(contains, id);
+        // Walk the original bound targets: generic targets keep their declaring binder,
+        // including inherited binders shadowed by the callable's own parameters.
+        for ty in signature
+            .params
+            .iter()
+            .map(|param| &param.ty)
+            .chain([&signature.return_type])
+            .chain(signature.bounds.keys())
+        {
+            ty.visit_definition_ids(&mut require_declaration, cancel)
+                .map_err(SourceInputError::invalid_evidence)?;
+        }
+        for bound in signature.bounds.values().flatten() {
+            bound
+                .visit_definition_ids(&mut require_declaration, cancel)
+                .map_err(SourceInputError::invalid_evidence)?;
+        }
+
+        let implementation_matches = matches!(
+            (function.implementation, signature.implementation),
+            (
+                HirImplementation::Required,
+                FunctionImplementation::Required
+            ) | (HirImplementation::Script, FunctionImplementation::Script)
+                | (HirImplementation::Native, FunctionImplementation::Native)
+        );
+        if !implementation_matches {
+            return Err(SourceInputError::InvalidModule(
+                "function implementation and checked contract disagree",
+            ));
+        }
+        let owner = BodyOwner::Function(function.id);
+        if signature.params.len() != function.params.len()
+            || signature
                 .params
                 .iter()
-                .map(|param| &param.ty)
-                .chain([&signature.return_type])
-                .chain(signature.bounds.keys())
-            {
-                ty.visit_definition_ids(&mut require_declaration, cancel)
-                    .map_err(SourceInputError::invalid_evidence)?;
-            }
-            for bound in signature.bounds.values().flatten() {
-                bound
-                    .visit_definition_ids(&mut require_declaration, cancel)
-                    .map_err(SourceInputError::invalid_evidence)?;
-            }
-
-            let implementation_matches = matches!(
-                (function.implementation, signature.implementation),
-                (
-                    HirImplementation::Required,
-                    FunctionImplementation::Required
-                ) | (HirImplementation::Script, FunctionImplementation::Script)
-                    | (HirImplementation::Native, FunctionImplementation::Native)
-            );
-            if !implementation_matches {
-                return Err(SourceInputError::InvalidModule(
-                    "function implementation and checked contract disagree",
-                ));
-            }
-            let owner = BodyOwner::Function(function.id);
-            if signature.params.len() != function.params.len()
-                || signature
-                    .params
-                    .iter()
-                    .zip(&function.params)
-                    .any(|(typed, source)| {
-                        typed.id != source.id
-                            || typed.id.arena() != module.lowered.module.nodes.arena()
-                            || typed.id.owner() != HirOwner::Body(owner)
-                    })
-            {
-                return Err(SourceInputError::InvalidModule(
-                    "parameter signature belongs to another body",
-                ));
-            }
-            if function.implementation == HirImplementation::Script {
-                if !module.typed.body_is_valid(BodyOwner::Function(function.id)) {
-                    return Err(SourceInputError::InvalidBody {
-                        key: BodyKey::for_owner(module, owner),
-                        reason: "function has no positive completion evidence",
-                    });
-                }
-                self.bodies
-                    .insert(owner, CheckedBodyInput::new(module, owner)?);
-            } else if module.lowered.module.nodes.body_root(owner).is_some() {
+                .zip(&function.params)
+                .any(|(typed, source)| {
+                    typed.id != source.id
+                        || typed.id.arena() != module.lowered.module.nodes.arena()
+                        || typed.id.owner() != HirOwner::Body(owner)
+                })
+        {
+            return Err(SourceInputError::InvalidModule(
+                "parameter signature belongs to another body",
+            ));
+        }
+        if function.implementation == HirImplementation::Script {
+            if !module.typed.body_is_valid(BodyOwner::Function(function.id)) {
                 return Err(SourceInputError::InvalidBody {
                     key: BodyKey::for_owner(module, owner),
-                    reason: "non-script function has a declaration body root",
+                    reason: "function has no positive completion evidence",
                 });
             }
+            CheckedBodyInput::new(module, owner)?;
+        } else if module.lowered.module.nodes.body_root(owner).is_some() {
+            return Err(SourceInputError::InvalidBody {
+                key: BodyKey::for_owner(module, owner),
+                reason: "non-script function has a declaration body root",
+            });
         }
         Ok(())
     }
 
-    fn check_initializers(&mut self, cancel: &CancellationToken) -> Result<(), SourceInputError> {
+    fn initializers(&self) -> impl Iterator<Item = BodyOwner> + '_ {
+        let headers = self.headers();
+        headers
+            .statics
+            .iter()
+            .map(|s| BodyOwner::Static(s.id))
+            .chain(headers.consts.iter().map(|c| BodyOwner::Const(c.id)))
+    }
+
+    fn check_initializer(&self, owner: BodyOwner) -> Result<(), SourceInputError> {
         let module = self.analysis;
-        for item in &module.lowered.module.headers.statics {
-            cancel.check().map_err(|_| SourceInputError::Cancelled)?;
-            let owner = BodyOwner::Static(item.id);
-            if !module.typed.body_is_valid(BodyOwner::Static(item.id)) {
-                return Err(SourceInputError::InvalidBody {
-                    key: BodyKey::for_owner(module, owner),
-                    reason: "static initializer has no positive completion evidence",
-                });
+        let reason = match owner {
+            BodyOwner::Static(_) if !module.typed.body_is_valid(owner) => {
+                Some("static initializer has no positive completion evidence")
             }
-            self.bodies
-                .insert(owner, CheckedBodyInput::new(module, owner)?);
-        }
-        for item in &module.lowered.module.headers.consts {
-            cancel.check().map_err(|_| SourceInputError::Cancelled)?;
-            let owner = BodyOwner::Const(item.id);
-            if self
-                .environment
-                .local_constant(item.id)
-                .is_none_or(|constant| constant.ty.is_unresolved())
+            BodyOwner::Const(id)
+                if self
+                    .environment
+                    .local_constant(id)
+                    .is_none_or(|c| c.ty.is_unresolved()) =>
             {
-                return Err(SourceInputError::InvalidBody {
-                    key: BodyKey::for_owner(module, owner),
-                    reason: "constant has no checked type and evaluated value",
-                });
+                Some("constant has no checked type and evaluated value")
             }
-            self.bodies
-                .insert(owner, CheckedBodyInput::new(module, owner)?);
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            return Err(SourceInputError::InvalidBody {
+                key: BodyKey::for_owner(module, owner),
+                reason,
+            });
         }
+        CheckedBodyInput::new(module, owner)?;
         Ok(())
     }
 
@@ -373,7 +405,7 @@ impl<'a> CheckedSourceModule<'a> {
 
     /// Finds a source body; callers inspect the signature implementation for bodyless declarations.
     pub fn body(&self, key: BodyKey) -> Option<CheckedBodyInput<'a>> {
-        let body = *self.bodies.get(&key.owner)?;
+        let body = self.body_for(key.owner)?;
         let body = if let Some(closure) = key.closure {
             body.closure(closure)?
         } else {
@@ -387,7 +419,7 @@ impl<'a> CheckedSourceModule<'a> {
     /// Returns `None` for required/native declarations without a source body.
     /// Use [`Self::body`] with the resulting key for lowering-checked nested lookups.
     pub fn body_for(&self, owner: BodyOwner) -> Option<CheckedBodyInput<'a>> {
-        self.bodies.get(&owner).copied()
+        CheckedBodyInput::new(self.analysis, owner).ok()
     }
 
     /// Returns a static initializer's authored extent for stable lexical coordinates.
@@ -395,13 +427,19 @@ impl<'a> CheckedSourceModule<'a> {
     /// This includes source grouping, which need not equal the lowered expression
     /// node's extent. Absent module-local static slots return `None`.
     pub fn static_initializer_span(&self, id: StaticId) -> Option<Span> {
-        self.bodies.get(&BodyOwner::Static(id))?;
+        self.body_for(BodyOwner::Static(id))?;
         self.analysis.lowered.module.static_initializer_span(id)
     }
 
     /// Visits checked bodies; order is unspecified and does not define execution order.
     pub fn bodies(&self) -> impl Iterator<Item = CheckedBodyInput<'a>> + '_ {
-        self.bodies.values().copied()
+        self.headers()
+            .functions
+            .iter()
+            .filter(|f| f.implementation == HirImplementation::Script)
+            .map(|f| BodyOwner::Function(f.id))
+            .chain(self.initializers())
+            .map(|owner| self.body_for(owner).expect("admitted body"))
     }
 }
 

@@ -456,6 +456,7 @@ pub(crate) fn check_bodies_controlled(
         cancel.check()?;
         return Ok(AnalysisResult {
             facts: ModuleFacts {
+                body_hashes: Default::default(),
                 signatures: Arc::default(),
                 consts: Default::default(),
                 const_values: Default::default(),
@@ -467,6 +468,7 @@ pub(crate) fn check_bodies_controlled(
     let BodyInputs {
         const_limits,
         selection,
+        prior,
         signatures,
         body_signatures,
         imported_functions,
@@ -694,6 +696,7 @@ pub(crate) fn check_bodies_controlled(
             cancel.check()?;
             return Ok(AnalysisResult {
                 facts: ModuleFacts {
+                    body_hashes: Default::default(),
                     signatures: body_signatures.clone(),
                     consts: top_level_index.consts,
 
@@ -781,6 +784,16 @@ pub(crate) fn check_bodies_controlled(
                 continue;
             }
             let owner = BodyOwner::Function(function.id);
+            if shared_valid
+                && let Some(previous) =
+                    prior.and_then(|prior| prior.function(function.id, declarations))
+            {
+                // The declaration comparison already established that every
+                // installed local target is present in the candidate.
+                memo.retain(owner, previous.hash);
+                type_table.install_body(arena, owner, previous.facts);
+                continue;
+            }
             let key = memo.key(lowered, declarations, function.id, cancel)?;
             if let Some(cached) = key.and_then(|key| memo.get(key, lowered, owner))
                 && type_table.bind_body(arena, owner, &cached.facts, cancel)?
@@ -965,10 +978,11 @@ pub(crate) fn check_bodies_controlled(
             cancel.check()?;
             type_table.set_body_validity(lowered.module.nodes.arena(), BodyOwner::Static(id), true);
         }
-        memo.publish(cancel)?;
+        let body_hashes = Arc::new(memo.publish(cancel)?);
         cancel.check()?;
         Ok(AnalysisResult {
             facts: ModuleFacts {
+                body_hashes,
                 signatures: body_signatures.clone(),
                 consts: top_level_index.consts,
 

@@ -45,6 +45,7 @@ impl Module {
             hash: &mut hash,
             module: self,
             attributes: AttributeTargets::new(&headers.attributes),
+            type_refs: None,
         };
         encoder.sequence(headers.items.iter().copied(), HeaderEncoder::item);
         encoder.sequence(headers.uses.iter(), |e, declaration| {
@@ -55,6 +56,22 @@ impl Module {
             );
         });
         encoder.attributes(&headers.attributes);
+        *hash.finalize().as_bytes()
+    }
+
+    /// Fingerprints one declaration independently of module order. Type references
+    /// are returned in structural order so a semantic consumer can compare the
+    /// declarations chosen by identical written paths in two different scopes.
+    pub fn item_contract(&self, item: Item, refs: &mut Vec<TypeRefId>) -> [u8; 32] {
+        refs.clear();
+        let mut hash = Hasher::new();
+        let mut encoder = HeaderEncoder {
+            hash: &mut hash,
+            module: self,
+            attributes: AttributeTargets::default(),
+            type_refs: Some(refs),
+        };
+        encoder.item(item);
         *hash.finalize().as_bytes()
     }
 
@@ -78,6 +95,7 @@ impl Module {
             hash: &mut hash,
             module: self,
             attributes: AttributeTargets::default(),
+            type_refs: None,
         }
         .body(owner)?;
         Some(*hash.finalize().as_bytes())
@@ -88,6 +106,7 @@ struct HeaderEncoder<'a> {
     hash: &'a mut Hasher,
     module: &'a Module,
     attributes: AttributeTargets,
+    type_refs: Option<&'a mut Vec<TypeRefId>>,
 }
 
 impl HeaderEncoder<'_> {
@@ -368,6 +387,9 @@ impl HeaderEncoder<'_> {
     }
 
     fn ty(&mut self, id: TypeRefId) {
+        if let Some(refs) = &mut self.type_refs {
+            refs.push(id);
+        }
         assert_eq!(
             id.owner(),
             HirOwner::Declaration,

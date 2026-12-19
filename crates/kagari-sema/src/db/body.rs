@@ -107,6 +107,7 @@ impl<'a> ModuleView<'a> {
             &names,
             &declarations,
             BodyInputs {
+                prior: None,
                 const_limits,
                 selection,
                 signatures: &signed.signatures,

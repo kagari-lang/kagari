@@ -1,0 +1,345 @@
+//! Check written declaration contracts together with their resolved targets.
+use super::{Result, SourceChanges, check, reject};
+use crate::program::ProgramCheckError;
+use crate::{
+    CheckedAnalysis,
+    db::signatures::SignedModule,
+    declarations::Declarations,
+    resolver::resolved::{Lookup, ResolvedName},
+};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_hir::{
+    collections::{HashMap, HashSet},
+    hir::{
+        ids::BodyOwner,
+        item::{
+            Item, ModuleItems,
+            function::{FunctionImplementation, FunctionKind},
+        },
+    },
+    imports::{
+        NamespaceId, ResolvedTarget,
+        catalog::NamespaceCatalog,
+        scope::{NameResolution, NameTable},
+    },
+};
+use kagari_types::{names::NameNamespace, ty::TyKind};
+use std::sync::Arc;
+
+#[derive(Default)]
+pub(super) struct Lookups {
+    members: HashSet<String>,
+    fresh: HashSet<DefinitionId>,
+    receivers: Vec<DefinitionId>,
+}
+
+fn items(headers: &ModuleItems) -> impl Iterator<Item = Item> + '_ {
+    headers
+        .items
+        .iter()
+        .copied()
+        .filter(|item| !matches!(item, Item::Function(_) | Item::Static(_) | Item::Const(_)))
+        .chain(headers.functions.iter().map(|f| Item::Function(f.id)))
+        .chain(headers.statics.iter().map(|s| Item::Static(s.id)))
+        .chain(headers.consts.iter().map(|c| Item::Const(c.id)))
+}
+
+fn key(declarations: &Declarations, item: Item) -> Result<&DefinitionId> {
+    let id = match item {
+        Item::Impl(id) => declarations.impl_identity(id),
+        Item::Function(id) => declarations.definition(ResolvedName::Function(id)),
+        Item::Static(id) => declarations.definition(ResolvedName::Static(id)),
+        Item::Const(id) => declarations.definition(ResolvedName::Const(id)),
+        Item::Module(id) => declarations.definition(ResolvedName::Module(id)),
+        Item::Struct(id) => declarations.definition(ResolvedName::Struct(id)),
+        Item::Enum(id) => declarations.definition(ResolvedName::Enum(id)),
+        Item::Trait(id) => declarations.definition(ResolvedName::Trait(id)),
+        Item::NativeType(id) => declarations.definition(ResolvedName::NativeType(id)),
+        Item::TypeAlias(id) => declarations.definition(ResolvedName::TypeAlias(id)),
+    };
+    id.ok_or_else(|| reject("missing source declaration identity"))
+}
+
+impl Lookups {
+    pub(super) fn compare(
+        &mut self,
+        old: &CheckedAnalysis,
+        new: &SignedModule,
+        same_headers: bool,
+        changes: &mut SourceChanges,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        if same_headers && Arc::ptr_eq(&old.lowered, &new.lowered) {
+            return Ok(());
+        }
+        let before = &old.lowered.module;
+        let current = &new.lowered.module;
+        // The workspace digest excludes lexical declarations and initializer
+        // expressions. Compare those explicitly even on a header hit.
+        let needs_check = |headers: &ModuleItems, item| {
+            !same_headers
+                || match item {
+                    Item::Const(_) => true,
+                    Item::Static(id) => headers.statics[id.index()].owner.is_some(),
+                    Item::Function(id) => matches!(
+                        headers.functions[id.index()].kind,
+                        FunctionKind::Local { .. }
+                    ),
+                    _ => false,
+                }
+        };
+        let mut installed = HashMap::default();
+        for item in items(&before.headers).filter(|&item| needs_check(&before.headers, item)) {
+            check(cancel)?;
+            installed.insert(key(&old.declarations, item)?, item);
+        }
+        let mut prev_refs = Vec::new();
+        let mut next_refs = Vec::new();
+        let a = old.signatures.facts().signature_facts();
+        let b = new.signatures.facts().signature_facts();
+        for item in items(&current.headers).filter(|&item| needs_check(&current.headers, item)) {
+            check(cancel)?;
+            let name = key(&new.declarations, item)?;
+            let Some(previous) = installed.remove(name) else {
+                self.addition(new, item, name)?;
+                changes.changed.insert(name.clone());
+                continue;
+            };
+            if before.item_contract(previous, &mut prev_refs)
+                != current.item_contract(item, &mut next_refs)
+                || prev_refs.iter().zip(&next_refs).any(|(&x, &y)| {
+                    a.type_ref(x) != b.type_ref(y) || a.constraint(x) != b.constraint(y)
+                })
+                || old.signatures.facts().type_bounds(name)
+                    != new.signatures.facts().type_bounds(name)
+            {
+                return Err(reject(format!(
+                    "changed installed source declaration: {name:?}"
+                )));
+            }
+            match (previous, item) {
+                (Item::Const(x), Item::Const(y)) => {
+                    if before.body_content_hash(BodyOwner::Const(x))
+                        != current.body_content_hash(BodyOwner::Const(y))
+                    {
+                        changes.changed.insert(name.clone());
+                    }
+                }
+                (Item::Function(x), Item::Function(y)) => {
+                    let prev = old
+                        .signatures
+                        .facts()
+                        .function(x)
+                        .expect("checked function");
+                    let next = new.signatures.facts().function(y).expect("signed function");
+                    if prev.bounds != next.bounds
+                        || prev.generic_params != next.generic_params
+                        || prev.return_type != next.return_type
+                        || prev
+                            .params
+                            .iter()
+                            .zip(&next.params)
+                            .any(|(x, y)| x.ty != y.ty)
+                    {
+                        return Err(reject(format!("changed installed signature: {name:?}")));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some((name, _)) = installed.into_iter().next() {
+            return Err(reject(format!(
+                "removed installed source declaration: {name:?}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn addition(&mut self, module: &SignedModule, item: Item, id: &DefinitionId) -> Result<()> {
+        let headers = &module.lowered.module.headers;
+        match item {
+            Item::Module(_) | Item::Trait(_) | Item::NativeType(_) => {
+                return Err(reject(format!(
+                    "new declaration requires installation: {id:?}"
+                )));
+            }
+            Item::Function(f)
+                if headers.functions[f.index()].implementation
+                    != FunctionImplementation::Script =>
+            {
+                return Err(reject("cannot add a native or required function"));
+            }
+            Item::Impl(index) => {
+                let declaration = &headers.impls[index.index()];
+                let receiver = declaration
+                    .for_type
+                    .and_then(|ty| module.signatures.facts().signature_facts().type_ref(ty));
+                match receiver.map(|r| r.ty.kind()) {
+                    Some(TyKind::Struct(t) | TyKind::Enum(t)) => {
+                        self.receivers.push(t.declaration.clone())
+                    }
+                    _ => {
+                        return Err(reject(
+                            "new implementation requires a fresh outer nominal type",
+                        ));
+                    }
+                }
+            }
+            Item::Struct(_) | Item::Enum(_) => {
+                self.fresh.insert(id.clone());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate(&self) -> Result<()> {
+        if self.receivers.iter().any(|id| !self.fresh.contains(id)) {
+            return Err(reject("new implementation on an installed outer type"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn affected_bindings(
+        &mut self,
+        old: &CheckedAnalysis,
+        new: &SignedModule,
+        changed: &mut HashSet<DefinitionId>,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let names = new.names.facts();
+        let before = &old.names;
+        for name in before.items.spellings().chain(names.items.spellings()) {
+            check(cancel)?;
+            for ns in NameNamespace::ALL {
+                let prev = target(&before.items, &before.catalog, name, ns);
+                let next = target(&names.items, &names.catalog, name, ns);
+                if prev != next {
+                    // A client can reach this binding through a module alias
+                    // without ever binding its final name locally.
+                    self.members.insert(name.to_owned());
+                    include(old, name, Lookup::Root, changed, cancel)?;
+                    break;
+                }
+            }
+        }
+        let catalog = old
+            .aggregates
+            .scope(cancel)
+            .map_err(|_| ProgramCheckError::Cancelled)?;
+        for declaration in catalog.traits() {
+            check(cancel)?;
+            if before.imports.includes_method_trait(&declaration.id)
+                != names.imports.includes_method_trait(&declaration.id)
+            {
+                for method in &declaration.methods {
+                    include(old, &method.name, Lookup::Method, changed, cancel)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn affect_users<'a>(
+        &self,
+        modules: impl Iterator<Item = &'a CheckedAnalysis> + Clone,
+        changed: &mut HashSet<DefinitionId>,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        for old in modules.clone() {
+            check(cancel)?;
+            for name in &self.members {
+                check(cancel)?;
+                include(old, name, Lookup::Member, changed, cancel)?;
+            }
+        }
+        // Constants can be folded through other constants, aliases and
+        // qualified paths. Propagate by checked identity, not spelling.
+        let mut pending = changed
+            .iter()
+            .filter(|id| id.kind() == Some(DefinitionKind::Const))
+            .cloned()
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let mut consumers = HashMap::<_, Vec<_>>::default();
+        for old in modules {
+            check(cancel)?;
+            for (constant, owners) in old.names.constant_users() {
+                check(cancel)?;
+                consumers.entry(constant).or_default().push((old, owners));
+            }
+        }
+        while let Some(constant) = pending.pop() {
+            check(cancel)?;
+            for (old, owners) in consumers.remove(&constant).unwrap_or_default() {
+                for owner in owners {
+                    check(cancel)?;
+                    let key = owner_key(old, *owner);
+                    if changed.insert(key.clone()) && matches!(owner, BodyOwner::Const(_)) {
+                        pending.push(key.clone());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn include(
+    old: &CheckedAnalysis,
+    name: &str,
+    kind: Lookup,
+    changed: &mut HashSet<DefinitionId>,
+    cancel: &CancellationToken,
+) -> Result<()> {
+    for owner in old.names.lookup_users(name, kind) {
+        check(cancel)?;
+        changed.insert(owner_key(old, *owner).clone());
+    }
+    Ok(())
+}
+
+fn owner_key(old: &CheckedAnalysis, owner: BodyOwner) -> &DefinitionId {
+    let local = match owner {
+        BodyOwner::Function(id) => ResolvedName::Function(id),
+        BodyOwner::Static(id) => ResolvedName::Static(id),
+        BodyOwner::Const(id) => ResolvedName::Const(id),
+    };
+    old.declarations
+        .definition(local)
+        .expect("checked lookup owner")
+}
+
+#[derive(PartialEq)]
+enum Target<'a> {
+    Absent,
+    Ambiguous,
+    Module(&'a ModuleIdentity),
+    Definition(&'a DefinitionId),
+}
+
+fn target<'a>(
+    names: &NameTable,
+    catalog: &'a NamespaceCatalog,
+    name: &str,
+    ns: NameNamespace,
+) -> Target<'a> {
+    match names.lookup(name, ns) {
+        Some(NameResolution::Unique(
+            ResolvedTarget::Source(source)
+            | ResolvedTarget::Namespace(NamespaceId::Associated(source)),
+        )) => catalog
+            .source_definition(&source)
+            .map_or(Target::Absent, Target::Definition),
+        Some(NameResolution::Unique(ResolvedTarget::Namespace(namespace))) => catalog
+            .module_for_namespace(&namespace)
+            .map_or(Target::Absent, Target::Module),
+        Some(NameResolution::Ambiguous) => Target::Ambiguous,
+        Some(NameResolution::Unresolved) | None => Target::Absent,
+    }
+}

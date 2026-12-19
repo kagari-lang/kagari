@@ -209,10 +209,7 @@ impl SourceSession {
     }
 
     fn require_shared_capture(&self, checked: &CheckedModule) -> CompileResult<()> {
-        if Arc::ptr_eq(
-            &self.source_providers,
-            &checked.inputs().source_providers.providers,
-        ) {
+        if Arc::ptr_eq(&self.source_providers, &checked.inputs().source_providers) {
             Ok(())
         } else {
             Err(EmbeddingError::MissingCompilationContext)

@@ -82,26 +82,6 @@ pub(super) struct SourceProviders {
     fingerprint: [u8; 32],
 }
 
-/// Provider package selection was checked before library defaults added any
-/// scopes. Replay keeps that same selection and checks edited document bytes.
-#[derive(Debug, Clone)]
-pub(super) struct ProviderSelection {
-    pub(super) providers: Arc<SourceProviders>,
-    packages: BTreeSet<PackageId>,
-}
-
-impl ProviderSelection {
-    pub(super) fn validate(
-        &self,
-        source: &SourceSnapshot,
-        cancel: &CancellationToken,
-    ) -> CompileResult<()> {
-        self.providers
-            .check_documents(source, &self.packages, |_| false, cancel)
-            .map(|_| ())
-    }
-}
-
 impl SourceProviders {
     pub(super) fn extend(
         &self,
@@ -428,25 +408,18 @@ impl SourceProviders {
     }
 
     pub(super) fn capture(
-        self: &Arc<Self>,
+        &self,
         source: &SourceSnapshot,
         strict: bool,
         cancel: &CancellationToken,
-    ) -> CompileResult<(Vec<Arc<SourceFile>>, ProviderSelection)> {
+    ) -> CompileResult<Vec<Arc<SourceFile>>> {
         let selected = self.select(source, cancel)?;
-        let additional = self.check_documents(
+        self.check_documents(
             source,
             &selected,
             |owner| self.is_bundled(owner) || (self.standalone && !strict),
             cancel,
-        )?;
-        Ok((
-            additional,
-            ProviderSelection {
-                providers: self.clone(),
-                packages: selected,
-            },
-        ))
+        )
     }
 
     fn is_bundled(&self, package: &PackageId) -> bool {

@@ -9,7 +9,7 @@ use crate::source::lower::{
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::statics::StaticDescriptor;
-use kagari_hir::hir::item::Item;
+use kagari_hir::hir::{ids::StaticId, item::Item};
 use kagari_mir::ids::{InstanceId, ModuleSlotId};
 use kagari_sema::resolver::resolved::ResolvedName;
 
@@ -19,54 +19,67 @@ impl InstancePlanner<'_> {
 
         // This prefix is shared by all importing planners. No layout/adapter work
         // may enqueue a callable until every initializer has its reserved index.
-        for item in &module.headers().statics {
-            self.check()?;
-            let span = module
-                .declaration_span(Item::Static(item.id))
-                .expect("admitted static span");
-            if self.static_slots.len() >= u16::MAX as usize {
-                return Err(MirLoweringError::diagnostic(limit_diagnostic(
-                    "module slots",
-                    u16::MAX as usize,
-                    span,
-                )));
+        if self.changes.is_some() {
+            for cell in &module.provenance().initializers {
+                let Some(ResolvedName::Static(id)) = module
+                    .environment()
+                    .declarations()
+                    .definition_target(&cell.declaration)
+                else {
+                    return Err(MirLoweringError::MissingBinding("new static declaration"));
+                };
+                self.enqueue_initializer(id)?;
             }
-            let contract = static_contract(module, self.module_catalog, item.id);
-            let key = InstanceKey {
-                generated: None,
-                declaration: contract.declaration.clone(),
-                arguments: Vec::new(),
-            };
-            let id = self.next_instance_id(span)?;
-            self.keys.insert(key.clone(), id);
-            self.instances.push(Instance {
-                classification: InstanceClassification::StaticInitializer(
-                    contract.declaration.clone(),
-                ),
-                callable: None,
+        } else {
+            for item in &module.headers().statics {
+                self.enqueue_initializer(item.id)?;
+            }
+        }
+        Ok(())
+    }
 
-                origin: Some(self.owner_identity().clone()),
-                id,
-                body: InstanceBody::Static(item.id),
-                key,
-                substitution: Default::default(),
-                closure: None,
-                protocol: None,
-            });
-            self.static_slots.push(StaticDescriptor {
-                contract,
-                initializer: id,
-            });
+    fn enqueue_initializer(&mut self, item: StaticId) -> Result<(), MirLoweringError> {
+        self.check()?;
+        let module = self.module;
+        let span = module
+            .declaration_span(Item::Static(item))
+            .expect("admitted static span");
+        if self.static_slots.len() >= u16::MAX as usize {
+            return Err(MirLoweringError::diagnostic(limit_diagnostic(
+                "module slots",
+                u16::MAX as usize,
+                span,
+            )));
         }
-        for item in &module.headers().statics {
-            self.record_layout_root(
-                &module.environment().signatures().statics()[&item.id],
-                &Default::default(),
-                module
-                    .declaration_span(Item::Static(item.id))
-                    .expect("admitted static span"),
-            )?;
-        }
+        let contract = static_contract(module, self.module_catalog, item);
+        let key = InstanceKey {
+            generated: None,
+            declaration: contract.declaration.clone(),
+            arguments: Vec::new(),
+        };
+        let id = self.next_instance_id(span)?;
+        self.keys.insert(key.clone(), id);
+        self.instances.push(Instance {
+            classification: InstanceClassification::StaticInitializer(contract.declaration.clone()),
+            callable: None,
+
+            origin: Some(self.owner_identity().clone()),
+            id,
+            body: InstanceBody::Static(item),
+            key,
+            substitution: Default::default(),
+            closure: None,
+            protocol: None,
+        });
+        self.static_slots.push(StaticDescriptor {
+            contract,
+            initializer: id,
+        });
+        self.record_layout_root(
+            &module.environment().signatures().statics()[&item],
+            &Default::default(),
+            span,
+        )?;
         Ok(())
     }
 
@@ -96,12 +109,9 @@ impl InstancePlanner<'_> {
                 "static supplier declaration",
             ));
         };
-        let initializer = supplier
-            .headers()
-            .statics
-            .iter()
-            .position(|item| item.id == id)
-            .ok_or(MirLoweringError::MissingBinding("static initializer index"))?;
+        // Full products reserve the supplier's static prefix in header order.
+        // A patch resolves imported cells by contract, without reading that prefix.
+        let initializer = id.index();
         let scoped = self.source_catalog(supplier)?;
         let contract = static_contract(supplier, scoped.view(), id);
         let span = supplier

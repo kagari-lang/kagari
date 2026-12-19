@@ -200,6 +200,8 @@ fn installed_ancestor_rows_are_not_make_interface_operands() {
     let initial = VerifiedCompactProgram::new(program, &cancel).unwrap();
     let directory = Directory::new(&initial, &cancel).unwrap().unwrap();
     let mut patch = change(body.clone());
+    let name = owner.child(DefinitionKind::Trait, "Child", 0).unwrap();
+    assert!(directory.types(&name).eq([child.clone()]));
     patch.modules[0].row_refs.push((receiver, child.clone()));
     let entry = body.identity.clone();
     body.identity.declaration = owner.child(DefinitionKind::Function, "make", 0).unwrap();
@@ -361,6 +363,19 @@ fn extending_a_local_grant_preserves_the_owner_and_isolates_other_branches() {
         directory.commit(draft.extension, &cancel).unwrap();
         patch.grants.clear();
     }
+
+    let instances = granted
+        .applications(&fresh.identity.declaration)
+        .collect::<Vec<_>>();
+    assert_eq!(instances.len(), 2);
+    for id in [&original.identity, &fresh.identity] {
+        assert!(instances.contains(&id));
+        assert_eq!(granted.signature(id), Some(&original.signature));
+    }
+    assert_ne!(
+        granted.slot(&fresh.identity),
+        granted.slot(&original.identity)
+    );
 
     // Both branches now have the same functions. Only one extended the grant.
     let load = encode(Opcode::LoadStaticScalar, Fields::Index { reg: 0, index: 0 }).unwrap();

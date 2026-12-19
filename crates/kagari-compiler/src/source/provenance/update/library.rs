@@ -5,12 +5,9 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::references::{DefinitionReferenceError, check_cancel},
 };
-use kagari_hir::{
-    collections::HashMap,
-    hir::{
-        ids::{BodyOwner, FunctionId, HirOwner},
-        item::{Item, function::FunctionKind},
-    },
+use kagari_hir::hir::{
+    ids::{BodyOwner, FunctionId, HirOwner},
+    item::{Item, function::FunctionKind},
 };
 use kagari_sema::{
     CheckedAnalysis, resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation,
@@ -83,12 +80,7 @@ pub(in crate::source) fn collect(
             cancel,
         )?);
     }
-    let owners: HashMap<_, _> = builders
-        .iter()
-        .enumerate()
-        .map(|(i, builder)| (builder.owner, i))
-        .collect();
-    facts::collect(module, &owners, &mut builders, cancel)?;
+    facts::collect(module, &mut builders, cancel)?;
     let mut templates = SourceEvidence::default();
     let mut ordinary = SourceEvidence::default();
     for builder in builders {

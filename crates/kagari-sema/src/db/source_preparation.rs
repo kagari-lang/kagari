@@ -1,6 +1,7 @@
 //! Physical parse retention and logical inline source preparation.
 
 use super::{
+    SourceReuse,
     error_boundaries::PhysicalParse,
     source_cache::{CachedLowering, SourceCache},
 };
@@ -35,6 +36,7 @@ use std::{
 pub(super) struct SourcePreparer<'a> {
     pub(super) inline_ids: &'a mut HashMap<(FileId, String), FileId>,
     pub(super) limits: ParseLimits,
+    pub(super) prior: Option<&'a SourceReuse>,
     /// Only the diagnostics query may continue without an unrepresentable child.
     pub(super) invalid_children: Option<&'a mut BTreeMap<FileId, Vec<Diagnostic>>>,
 }
@@ -86,6 +88,7 @@ impl ParsedModule {
     }
 }
 
+#[derive(Debug, Clone)]
 pub(super) struct PreparedSource {
     pub(super) parsed: ParsedModule,
     pub(super) lowering: CachedLowering,
@@ -123,6 +126,19 @@ fn prepare_active_sources(
 ) -> Result<BTreeMap<FileId, PreparedSource>, AnalysisError> {
     let mut files = BTreeMap::new();
     for source in sources.files() {
+        if let Some(prior) = preparer.prior
+            && prior.limits == preparer.limits
+            && let Some(logical) = prior.documents.get(&source.id())
+            && logical
+                .iter()
+                .any(|item| Arc::ptr_eq(source, &item.lowering.lowered.source))
+        {
+            for item in logical {
+                cancel.check()?;
+                files.insert(item.lowering.lowered.source.id(), item.clone());
+            }
+            continue;
+        }
         let (document, stats) = cache.document(source, preparer.limits, cancel)?;
         // Discovery and diagnostic assignment belong to the active request, including
         // its choice to reject or report over-limit inline identities.

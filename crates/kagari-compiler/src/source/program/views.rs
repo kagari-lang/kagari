@@ -9,7 +9,7 @@ use kagari_bytecode::evidence::Demands;
 use kagari_mir::program::records::InterfaceView;
 use kagari_sema::{
     aggregates::CatalogView,
-    program::exports::TypeExport,
+    program::exports::{ExportNamespace, TypeExport},
     types::{TyExt, TypeSubstitution},
 };
 use kagari_types::{
@@ -27,13 +27,8 @@ pub(super) struct Views {
 }
 
 impl Views {
-    pub fn exports(&mut self, compilation: &CheckedCompilation<'_>) {
-        for export in compilation
-            .exports()
-            .namespaces()
-            .values()
-            .flat_map(|ns| ns.types.values())
-        {
+    pub fn exports<'a>(&mut self, namespaces: impl Iterator<Item = &'a ExportNamespace>) {
+        for export in namespaces.flat_map(|ns| ns.types.values()) {
             if let TypeExport::Closed(ty) = export {
                 self.add(ty);
             }

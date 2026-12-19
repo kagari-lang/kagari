@@ -1,4 +1,4 @@
-//! Lowering from sealed whole-program MIR to editable compact bytecode.
+//! Lower sealed MIR bodies to a fresh Compact program or a local patch.
 
 mod assembly;
 mod debug;
@@ -17,10 +17,19 @@ use self::{
     metadata::{Links, ModuleTables, Origins},
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_bytecode::{program::CompactProgram, word::EncodeError};
+use kagari_bytecode::{
+    patch::{Directory, Patch},
+    program::CompactProgram,
+    word::EncodeError,
+};
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
-use kagari_mir::{function::MirFunction, passes::OptLevel, program::VerifiedMirProgram};
+use kagari_mir::{
+    function::MirFunction,
+    passes::OptLevel,
+    program::{MirChanges, VerifiedMirProgram},
+};
 use kagari_types::ty::Ty;
+use std::mem;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -89,10 +98,40 @@ pub fn emit_with_roots(
     cancel: &CancellationToken,
 ) -> Result<CompactProgram, EmitError> {
     check_cancel(cancel)?;
-    let links = Links::new(mir, cancel)?;
+    let mut links = Links::new(mir, None, cancel)?;
+    let mut program = lower(&links, level, cancel)?;
+    links.close(&mut program, roots, cancel)?;
+    Ok(program)
+}
+
+/// Emit only the changed MIR bodies and definitions. References are local
+/// operands resolved against this installation by independent patch verification.
+/// Returns the same errors as [`emit`] and rejects unresolved installed references.
+pub fn emit_patch(
+    mir: &MirChanges,
+    base: &Directory,
+    level: OptLevel,
+    cancel: &CancellationToken,
+) -> Result<Patch, EmitError> {
+    check_cancel(cancel)?;
+    let mut links = Links::new(mir, Some(base), cancel)?;
+    let mut fragment = lower(&links, level, cancel)?;
+    links.close(&mut fragment, &[], cancel)?;
+    links.finish_patch(fragment, cancel)
+}
+
+// This scratch product contains only supplied bodies. In patch mode, operands
+// may also name installed references and the fragment cannot run on its own.
+fn lower(
+    links: &Links<'_>,
+    level: OptLevel,
+    cancel: &CancellationToken,
+) -> Result<CompactProgram, EmitError> {
+    let mir = links.mir;
     let origins = Origins::new(mir.update_evidence().source_manifest.as_ref(), cancel)?;
     let mut functions = Vec::new();
     let mut modules = Vec::with_capacity(mir.modules().len());
+    let mut foreign = Vec::new();
     for (index, module) in mir.modules().iter().enumerate() {
         check_cancel(cancel)?;
         let mut tables = ModuleTables::new(module, cancel)?;
@@ -110,16 +149,20 @@ pub fn emit_with_roots(
             functions.push(function::lower(
                 function,
                 index,
-                &links,
+                links,
                 &origins,
                 &mut tables,
                 optimization,
                 cancel,
             )?);
         }
+        if !tables.foreign.is_empty() {
+            foreign.push((index, mem::take(&mut tables.foreign)));
+        }
         modules.push(links.module(module, tables, cancel)?);
     }
-    let mut program = CompactProgram {
+    links.direct_edges(&mut modules, &mut functions, foreign, cancel)?;
+    Ok(CompactProgram {
         overflow: mir.overflow(),
         root: links.module_ref(mir.root()),
         modules,
@@ -128,9 +171,7 @@ pub fn emit_with_roots(
         source_manifest: links.diagnostics()?,
         reflection: None,
         reload: None,
-    };
-    links.close(&mut program, roots, cancel)?;
-    Ok(program)
+    })
 }
 
 fn check_cancel(cancel: &CancellationToken) -> Result<(), EmitError> {

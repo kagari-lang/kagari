@@ -28,7 +28,12 @@ pub(super) fn lower_mir(
     }
     let notify = observer.map(|sink| move || sink.observe(CompileStage::MirOptimization));
     let hook = notify.as_ref().map(|f| f as &dyn Fn());
-    lower_program_observed(compilation, options, retained, hook).map_err(|error| match error {
+    lower_program_observed(compilation, options, retained, hook)
+        .map_err(|error| lowering_error(checked, error))
+}
+
+pub(super) fn lowering_error(checked: &CheckedModule, error: SourceProgramError) -> EmbeddingError {
+    match error {
         SourceProgramError::Lowering { module, error } => {
             let source = checked
                 .program()
@@ -52,5 +57,5 @@ pub(super) fn lower_mir(
                 message: format!("{}: {kind:?}", error.module),
             },
         },
-    })
+    }
 }

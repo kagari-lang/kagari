@@ -17,7 +17,7 @@ use kagari_base::{
 };
 use kagari_hir::{
     collections::{HashMap, HashSet},
-    hir::item::Item,
+    hir::{ids::FunctionId, item::Item},
 };
 use kagari_sema::{resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation};
 use kagari_source::{
@@ -39,7 +39,7 @@ pub struct AuthoredSource {
 }
 
 /// Physical documents are deduplicated by retained source identity, not URI alone.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AuthoredSourceIndex {
     pub documents: Vec<Arc<SourceFile>>,
     pub declarations: Vec<AuthoredSource>,
@@ -70,14 +70,7 @@ pub fn collect_authored_sources(
     selected: impl Fn(&ModuleIdentity) -> bool,
     cancel: &CancellationToken,
 ) -> Result<AuthoredSourceIndex, DefinitionReferenceError> {
-    let mut collector = Collector {
-        index: AuthoredSourceIndex {
-            documents: Vec::new(),
-            declarations: Vec::new(),
-        },
-        seen: HashSet::default(),
-        documents: HashMap::default(),
-    };
+    let mut collector = Collector::default();
     for module in program.modules() {
         check_cancel(cancel)?;
         if !selected(module.source().module_identity()) {
@@ -85,28 +78,7 @@ pub fn collect_authored_sources(
         }
         let headers = module.headers();
         for function in &headers.functions {
-            let typed = module
-                .environment()
-                .signatures()
-                .function(function.id)
-                .ok_or(DefinitionReferenceError::InvalidContract)?;
-            let kind = match typed.implementation {
-                FunctionImplementation::Native => SourceBodyKind::Native,
-                FunctionImplementation::Required => SourceBodyKind::Required,
-                FunctionImplementation::Script if function.is_async => {
-                    SourceBodyKind::AsyncFunction
-                }
-                FunctionImplementation::Script => SourceBodyKind::Function,
-            };
-            collector.named(
-                module,
-                ResolvedName::Function(function.id),
-                module
-                    .declaration_span(Item::Function(function.id))
-                    .ok_or(DefinitionReferenceError::InvalidContract)?,
-                Some(kind),
-                cancel,
-            )?;
+            collector.function(module, function.id, cancel)?;
         }
         for item in &headers.consts {
             collector.named(
@@ -173,6 +145,41 @@ pub fn collect_authored_sources(
     Ok(collector.index)
 }
 
+/// Resolve emitted owners directly through the checked declaration index.
+/// Child closures and concrete applications share their lexical source anchor.
+pub(in crate::source) fn collect_body_sources<'a>(
+    program: &CheckedCompilation<'_>,
+    declarations: impl Iterator<Item = &'a DefinitionId>,
+    cancel: &CancellationToken,
+) -> Result<AuthoredSourceIndex, DefinitionReferenceError> {
+    let mut collector = Collector::default();
+    let invalid = DefinitionReferenceError::InvalidContract;
+    for declaration in declarations {
+        check_cancel(cancel)?;
+        if collector.seen.contains(declaration) {
+            continue;
+        }
+        let module = program.module(declaration.module()).ok_or(invalid)?;
+        match module
+            .environment()
+            .declarations()
+            .definition_target(declaration)
+        {
+            Some(ResolvedName::Function(id)) => collector.function(module, id, cancel)?,
+            Some(ResolvedName::Static(id)) => collector.add(
+                module,
+                declaration.clone(),
+                module.declaration_span(Item::Static(id)).ok_or(invalid)?,
+                Some(SourceBodyKind::StaticInitializer),
+                cancel,
+            )?,
+            _ => return Err(invalid),
+        }
+    }
+    Ok(collector.index)
+}
+
+#[derive(Default)]
 struct Collector {
     index: AuthoredSourceIndex,
     seen: HashSet<DefinitionId>,
@@ -180,6 +187,35 @@ struct Collector {
 }
 
 impl Collector {
+    fn function(
+        &mut self,
+        module: &CheckedModule<'_>,
+        id: FunctionId,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        let function = &module.headers().functions[id.index()];
+        let typed = module
+            .environment()
+            .signatures()
+            .function(function.id)
+            .ok_or(DefinitionReferenceError::InvalidContract)?;
+        let kind = match typed.implementation {
+            FunctionImplementation::Native => SourceBodyKind::Native,
+            FunctionImplementation::Required => SourceBodyKind::Required,
+            FunctionImplementation::Script if function.is_async => SourceBodyKind::AsyncFunction,
+            FunctionImplementation::Script => SourceBodyKind::Function,
+        };
+        self.named(
+            module,
+            ResolvedName::Function(function.id),
+            module
+                .declaration_span(Item::Function(function.id))
+                .ok_or(DefinitionReferenceError::InvalidContract)?,
+            Some(kind),
+            cancel,
+        )
+    }
+
     fn named(
         &mut self,
         module: &CheckedModule<'_>,

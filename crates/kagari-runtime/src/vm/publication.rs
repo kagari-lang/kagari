@@ -72,6 +72,7 @@ impl SharedProgram {
         self.committed().prepare_successor(cancel, build)
     }
 
+    #[cfg(test)]
     pub(crate) fn publish(&self, candidate: StagedProgram) -> Result<(), Fault> {
         self.publish_checked(candidate, &CancellationToken::default())
     }

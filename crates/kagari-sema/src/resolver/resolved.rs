@@ -14,11 +14,23 @@ use kagari_hir::{
         writeability::Writeability,
     },
     imports::{
-        ModuleImportFacts, NamespaceId, ResolvedTarget, SourceItem, SourceUnit,
-        catalog::NamespaceCatalog, declared::SourceKey, scope::NameTable,
+        ModuleImportFacts, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
+        catalog::NamespaceCatalog,
+        declared::SourceKey,
+        scope::{DeclarationNames, NameTable},
     },
 };
+use smallvec::SmallVec;
 use std::sync::Arc;
+
+type LookupUses<K> = HashMap<K, SmallVec<[BodyOwner; 1]>>;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Lookup {
+    Root,
+    Member,
+    Method,
+}
 
 pub(crate) mod body;
 use body::BodyNameFacts;
@@ -165,9 +177,15 @@ pub struct ResolvedNames {
     /// The module's shared name table; separate from body lexical scopes.
     pub items: Arc<NameTable>,
     /// Qualified lexical identity -> authoritative binding metadata; no cursor history.
-    bindings: HashMap<ResolvedName, Binding>,
+    bindings: Arc<HashMap<ResolvedName, Binding>>,
     arena: LoweringId,
-    bodies: HashMap<BodyOwner, Arc<BodyNameFacts>>,
+    bodies: Arc<HashMap<BodyOwner, Arc<BodyNameFacts>>>,
+    /// Includes failed lookups, e.g. a pattern name which could become a
+    /// variant. A later addition can change what such a name denotes.
+    lookups: Arc<LookupUses<String>>,
+    members: Arc<LookupUses<String>>,
+    methods: Arc<LookupUses<String>>,
+    constants: Arc<LookupUses<DefinitionId>>,
     qualified_members: HashMap<ExprId, QualifiedMember>,
     /// Only misspelled identifiers need a snapshot of the best in-scope alternative.
     pub(crate) spellings: HashMap<ExprId, String>,
@@ -210,9 +228,13 @@ impl ResolvedNames {
             imports,
             catalog,
             items,
-            bindings: HashMap::default(),
+            bindings: Arc::default(),
             arena,
-            bodies: HashMap::default(),
+            bodies: Arc::default(),
+            lookups: Arc::default(),
+            members: Arc::default(),
+            methods: Arc::default(),
+            constants: Arc::default(),
             qualified_members: HashMap::default(),
             spellings: HashMap::default(),
             struct_patterns: HashSet::default(),
@@ -220,7 +242,56 @@ impl ResolvedNames {
         }
     }
 
+    pub(crate) fn record_lookup(&mut self, owner: BodyOwner, name: &str, kind: Lookup) {
+        let index = Arc::make_mut(match kind {
+            Lookup::Root => &mut self.lookups,
+            Lookup::Member => &mut self.members,
+            Lookup::Method => &mut self.methods,
+        });
+        let users = match index.get_mut(name) {
+            Some(users) => users,
+            None => index.entry(name.into()).or_default(),
+        };
+        if users.last() != Some(&owner) {
+            users.push(owner);
+        }
+    }
+
+    pub(crate) fn lookup_users(&self, name: &str, kind: Lookup) -> &[BodyOwner] {
+        let index = match kind {
+            Lookup::Root => &self.lookups,
+            Lookup::Member => &self.members,
+            Lookup::Method => &self.methods,
+        };
+        index.get(name).map_or(&[], |users| users.as_slice())
+    }
+
+    pub(crate) fn constant_users(&self) -> impl Iterator<Item = (&DefinitionId, &[BodyOwner])> {
+        self.constants
+            .iter()
+            .map(|(id, users)| (id, users.as_slice()))
+    }
+
     pub(crate) fn insert_expr(&mut self, id: ExprId, resolved: ResolvedName) {
+        let constant = match &resolved {
+            ResolvedName::Definition(key) if key.kind() == Some(DefinitionKind::Const) => Some(key),
+            ResolvedName::Const(local) => self.items.source_unit().and_then(|unit| {
+                self.catalog.source_definition(&SourceDeclRef {
+                    unit: *unit,
+                    item: SourceItem::Const(*local),
+                })
+            }),
+            _ => None,
+        };
+        if let Some(key) = constant {
+            let users = Arc::make_mut(&mut self.constants)
+                .entry(key.clone())
+                .or_default();
+            let owner = id.body().expect("expression body");
+            if users.last() != Some(&owner) {
+                users.push(owner);
+            }
+        }
         let (facts, projection) = self.write_body(id);
         facts.insert_expr(id, resolved, projection);
     }
@@ -265,6 +336,28 @@ impl ResolvedNames {
         NameProjection::new(&self.catalog, self.items.source_unit())
     }
 
+    /// Lexical slots remain in the same lowering. Resolve again if a deferred
+    /// member still names a namespace of the old catalog.
+    pub(crate) fn rebind(&self, names: &DeclarationNames) -> Option<Self> {
+        if self
+            .qualified_members
+            .values()
+            .any(|item| matches!(item.owner, ResolvedName::Namespace(_)))
+        {
+            return None;
+        }
+        Some(Self {
+            items: names.items.clone(),
+            imports: names.imports.clone(),
+            catalog: names.catalog.clone(),
+            ..self.clone()
+        })
+    }
+
+    pub(crate) fn same_bindings(&self, owner: BodyOwner, other: &Self, prior: BodyOwner) -> bool {
+        self.bodies.get(&owner) == other.bodies.get(&prior)
+    }
+
     fn read_body(&self, id: impl BodyNode) -> Option<&BodyNameFacts> {
         (self.arena == id.arena()).then_some(())?;
         self.bodies.get(&id.body()?).map(Arc::as_ref)
@@ -275,7 +368,7 @@ impl ResolvedNames {
         let owner = id
             .body()
             .expect("lexical facts belong to an executable body");
-        let facts = Arc::make_mut(self.bodies.entry(owner).or_default());
+        let facts = Arc::make_mut(Arc::make_mut(&mut self.bodies).entry(owner).or_default());
         (
             facts,
             NameProjection::new(&self.catalog, self.items.source_unit()),
@@ -296,7 +389,7 @@ impl ResolvedNames {
     }
 
     pub(crate) fn insert_binding(&mut self, binding: Binding) {
-        self.bindings
+        Arc::make_mut(&mut self.bindings)
             .entry(binding.resolved.clone())
             .or_insert(binding);
     }

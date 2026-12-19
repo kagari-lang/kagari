@@ -9,11 +9,7 @@ use super::{
     inputs::{copy_source_text, source_error},
     units::{LibraryInputs, LibraryUnit, Selection},
 };
-use crate::{
-    CompileResult,
-    engine::{input::read_bounded, source_providers::ProviderSelection},
-    error::EmbeddingError,
-};
+use crate::{CompileResult, engine::input::read_bounded, error::EmbeddingError};
 use blake3::Hasher;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_compiler::source::COMPILER_FINGERPRINT;
@@ -56,7 +52,6 @@ pub struct StandaloneCapture<'a> {
     inputs: Vec<PathBuf>,
     authored: SourceSnapshot,
     prepared: SourceSnapshot,
-    providers: ProviderSelection,
     root: FileId,
     environment: String,
     selection: Option<Selection>,
@@ -160,7 +155,7 @@ impl<'a> Driver<'a> {
             .id();
         let source =
             session.prepare_snapshot(authored.clone(), [capture.root.package()], cancel)?;
-        let (prepared, providers) = session.assemble_source(source, false, cancel)?;
+        let prepared = session.assemble_source(source, false, cancel)?;
         let environment = environment(session, cancel)?;
         Ok(StandaloneCapture {
             session,
@@ -169,7 +164,6 @@ impl<'a> Driver<'a> {
             inputs: capture.inputs,
             authored,
             prepared,
-            providers,
             root,
             environment,
             selection: capture.selection,
@@ -249,7 +243,7 @@ impl StandaloneCapture<'_> {
             self.prepared = inputs.assemble(
                 self.prepared,
                 root.module_identity().package(),
-                &self.providers,
+                &self.session.source_providers,
                 &self.environment,
                 overflow,
                 cancel,
@@ -271,9 +265,12 @@ impl StandaloneCapture<'_> {
             .selection
             .clone()
             .ok_or_else(|| source_error("a library requires a named source root"))?;
-        let header =
-            self.libraries
-                .header(selection, &self.providers, &self.environment, overflow)?;
+        let header = self.libraries.header(
+            selection,
+            &self.session.source_providers,
+            &self.environment,
+            overflow,
+        )?;
         let authored = self.authored.clone();
         let checked = self.compile(cancel)?.checked;
         LibraryUnit::emit(header, &authored, &checked, cancel)
@@ -293,12 +290,13 @@ impl StandaloneCapture<'_> {
     fn analyze(self, cancel: &CancellationToken) -> CompileResult<(SourceAnalysis, Vec<PathBuf>)> {
         self.validate(cancel)?;
         let snapshot = self.driver.snapshot(self.session, self.prepared, cancel)?;
-        self.libraries.verify(&snapshot, &self.providers, cancel)?;
+        self.libraries
+            .verify(&snapshot, &self.session.source_providers, cancel)?;
         let analysis = SourceAnalysis::capture(
             snapshot,
             self.root,
             None,
-            self.providers,
+            self.session.source_providers.clone(),
             self.libraries.context(),
         )?;
         Ok((analysis, self.inputs))

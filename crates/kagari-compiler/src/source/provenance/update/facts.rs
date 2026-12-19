@@ -6,13 +6,7 @@ use kagari_base::{
     identity::references::{DefinitionReferenceError, check_cancel},
     span::Span,
 };
-use kagari_hir::{
-    collections::HashMap,
-    hir::{
-        expr::ExprKind,
-        ids::{ExprId, HirOwner},
-    },
-};
+use kagari_hir::hir::{expr::ExprKind, ids::ExprId};
 use kagari_sema::{
     CheckedAnalysis,
     declarations::DeclarationId,
@@ -350,106 +344,88 @@ impl BodyBuilder {
 
 pub(super) fn collect(
     module: &CheckedAnalysis,
-    owners: &HashMap<HirOwner, usize>,
     builders: &mut [BodyBuilder],
     cancel: &CancellationToken,
 ) -> Result<(), DefinitionReferenceError> {
     let hir = &module.lowered.module.nodes;
     let table = module.typed.type_table();
-    for (id, expression) in hir.expressions() {
-        check_cancel(cancel)?;
-        if let Some(index) = owners.get(&id.owner()) {
-            builders[*index].expression(module, id, &expression.kind, cancel)?;
+    for body in builders {
+        for (id, _) in hir.body_expression_sites(body.owner) {
+            check_cancel(cancel)?;
+            body.expression(module, id, &hir.expr(id).kind, cancel)?;
         }
-    }
-    for (id, _) in hir.places() {
-        check_cancel(cancel)?;
-        let Some(index) = owners.get(&id.owner()) else {
-            continue;
-        };
-        let body = &mut builders[*index];
-        let span = hir.place_span(id);
-        if let Some(name) = module.names.place_resolution(id) {
-            body.reference(module, span, name, cancel)?;
+        for (id, span) in hir.body_place_sites(body.owner) {
+            check_cancel(cancel)?;
+            if let Some(name) = module.names.place_resolution(id) {
+                body.reference(module, span, name, cancel)?;
+            }
+            if let Some(ty) = table.place_type(id) {
+                body.fact(span, FactKind::Type, vec![], vec![ty.clone()], cancel)?;
+            }
+            if let Some(field) = table.place_field(id) {
+                body.fact(span, FactKind::Member, vec![field.clone()], vec![], cancel)?;
+            }
+            if let Some(interface) = table.place_index(id) {
+                body.fact(
+                    span,
+                    FactKind::Protocol,
+                    vec![],
+                    vec![Ty::interface(interface.clone())],
+                    cancel,
+                )?;
+            }
+            if let Some((interface, method)) = table.place_index_write(id) {
+                body.fact(
+                    span,
+                    FactKind::Protocol,
+                    vec![method.clone()],
+                    vec![Ty::interface(interface.clone())],
+                    cancel,
+                )?;
+            }
         }
-        if let Some(ty) = table.place_type(id) {
-            body.fact(span, FactKind::Type, vec![], vec![ty.clone()], cancel)?;
+        for (id, span) in hir.body_type_ref_sites(body.owner) {
+            check_cancel(cancel)?;
+            let initializer = body.span;
+            if span.start < initializer.start || span.end > initializer.end {
+                continue;
+            }
+            if let Some(fact) = table.type_ref(id) {
+                let target = match &fact.target {
+                    Some(
+                        ResolvedTypeTarget::Source(id) | ResolvedTypeTarget::AssociatedType(id),
+                    ) => Some(id.clone()),
+                    _ => None,
+                };
+                body.fact(
+                    span,
+                    FactKind::Type,
+                    target.into_iter().collect(),
+                    vec![fact.ty.clone()],
+                    cancel,
+                )?;
+            }
+            if let Some(interface) = table.constraint(id) {
+                body.fact(
+                    span,
+                    FactKind::Protocol,
+                    vec![],
+                    vec![Ty::interface(interface.clone())],
+                    cancel,
+                )?;
+            }
         }
-        if let Some(field) = table.place_field(id) {
-            body.fact(span, FactKind::Member, vec![field.clone()], vec![], cancel)?;
+        for (id, span) in hir.body_pattern_sites(body.owner) {
+            check_cancel(cancel)?;
+            let targets = table
+                .pattern_fields(id)
+                .unwrap_or_default()
+                .iter()
+                .cloned()
+                .chain(table.pattern_variant(id).cloned())
+                .collect();
+            body.fact(span, FactKind::Member, targets, vec![], cancel)?;
         }
-        if let Some(interface) = table.place_index(id) {
-            body.fact(
-                span,
-                FactKind::Protocol,
-                vec![],
-                vec![Ty::interface(interface.clone())],
-                cancel,
-            )?;
-        }
-        if let Some((interface, method)) = table.place_index_write(id) {
-            body.fact(
-                span,
-                FactKind::Protocol,
-                vec![method.clone()],
-                vec![Ty::interface(interface.clone())],
-                cancel,
-            )?;
-        }
-    }
-    for (id, span) in hir.type_ref_sites() {
-        check_cancel(cancel)?;
-        let Some(body) = owners.get(&id.owner()) else {
-            continue;
-        };
-        let initializer = builders[*body].span;
-        if span.start < initializer.start || span.end > initializer.end {
-            continue;
-        }
-        if let Some(fact) = table.type_ref(id) {
-            let target = match &fact.target {
-                Some(ResolvedTypeTarget::Source(id) | ResolvedTypeTarget::AssociatedType(id)) => {
-                    Some(id.clone())
-                }
-                _ => None,
-            };
-            builders[*body].fact(
-                span,
-                FactKind::Type,
-                target.into_iter().collect(),
-                vec![fact.ty.clone()],
-                cancel,
-            )?;
-        }
-        if let Some(interface) = table.constraint(id) {
-            builders[*body].fact(
-                span,
-                FactKind::Protocol,
-                vec![],
-                vec![Ty::interface(interface.clone())],
-                cancel,
-            )?;
-        }
-    }
-    for (id, _) in hir.patterns() {
-        check_cancel(cancel)?;
-        let Some(body) = owners.get(&id.owner()) else {
-            continue;
-        };
-        let targets = table
-            .pattern_fields(id)
-            .unwrap_or_default()
-            .iter()
-            .cloned()
-            .chain(table.pattern_variant(id).cloned())
-            .collect();
-        builders[*body].fact(
-            hir.pattern_span(id),
-            FactKind::Member,
-            targets,
-            vec![],
-            cancel,
-        )?;
     }
     Ok(())
 }

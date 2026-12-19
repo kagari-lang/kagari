@@ -92,12 +92,14 @@ impl Layouts {
             // below (including a field or a selected adapter) demands it.
             let owner = module.source().module_identity();
             let catalog = planner.module_catalog;
-            self.collect_view_owners(
-                module.environment().declaration_types(),
-                catalog,
-                limits,
-                &planner.options.cancel,
-            )?;
+            if planner.changes.is_none() {
+                self.collect_view_owners(
+                    module.environment().declaration_types(),
+                    catalog,
+                    limits,
+                    &planner.options.cancel,
+                )?;
+            }
             for structure in catalog
                 .structures_in(owner)
                 .filter(|item| item.generic_params.is_empty())

@@ -1,8 +1,11 @@
 //! Delta use extraction and contract-owned construction closure over retained summaries.
 
 use crate::source::{
-    admission::{CheckedCompilation, CheckedModule},
-    lower::{MirLoweringError, ModuleLoweringProducts, instances::MirLoweringOptions},
+    admission::CheckedModule,
+    lower::{
+        MirLoweringError, ModuleLoweringInputs, ModuleLoweringProducts,
+        instances::MirLoweringOptions,
+    },
     program::{
         SourceProgramError, boxing_evidence,
         executable::Requirements,
@@ -143,16 +146,14 @@ impl Discovery {
     pub fn scan(
         &mut self,
         states: &mut [ScheduledModule<'_>],
-        compilation: &CheckedCompilation<'_>,
+        inputs: &ModuleLoweringInputs<'_>,
         requests: &mut RequestQueue,
         required: &mut Requirements,
         root: &ModuleIdentity,
         options: &MirLoweringOptions,
     ) -> Result<(), SourceProgramError> {
+        let compilation = inputs.compilation;
         let sources = compilation.modules();
-        if self.cursors.is_empty() {
-            self.views.exports(compilation);
-        }
         self.cursors
             .resize_with(states.len(), ProductCursor::default);
         let error = |error| lowering_error(root, error);
@@ -279,7 +280,11 @@ impl Discovery {
                     foreign_calls.remove(&function_index)
                 };
                 for instance in uses.functions {
-                    if !self.materialized.contains(&instance) {
+                    if !self.materialized.contains(&instance)
+                        && !inputs
+                            .installed(&instance, &options.cancel)
+                            .map_err(error)?
+                    {
                         let origin = call_origins
                             .as_mut()
                             .and_then(|origins| origins.remove(&instance));
@@ -329,7 +334,11 @@ impl Discovery {
                         .cancel
                         .check()
                         .map_err(|_| error(MirLoweringError::Cancelled))?;
-                    if !self.materialized.contains(&call.instance) {
+                    if !self.materialized.contains(&call.instance)
+                        && !inputs
+                            .installed(&call.instance, &options.cancel)
+                            .map_err(error)?
+                    {
                         requests.function(call.instance.clone()).map_err(error)?;
                     }
                 }

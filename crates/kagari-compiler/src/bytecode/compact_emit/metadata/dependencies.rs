@@ -3,25 +3,53 @@
 use super::{Links, definitions::declaration, invalid};
 use crate::bytecode::compact_emit::{EmitError, check_cancel};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{
-    program::{
-        CompactProgram, CompactTarget, CompactVTable, ModuleRef,
-        contract::{ExportTarget, Shape},
-    },
-    word::{Operands, decode_at},
+use kagari_bytecode::program::{
+    CompactFunction, CompactModule, CompactProgram, CompactTarget, CompactVTable, ModuleRef,
+    contract::{ExportTarget, Shape},
 };
 use kagari_exec::ids::FunctionRef;
 use kagari_types::visibility::Visibility;
 use std::collections::{BTreeSet, HashSet};
 
 impl Links<'_> {
+    /// A relocated trait default can call a private helper in its authored
+    /// module. Project that reach from the emitted operand on both paths.
+    /// P3 obtains the original access of replacements from the installation.
+    pub(in crate::bytecode::compact_emit) fn direct_edges(
+        &self,
+        modules: &mut [CompactModule],
+        functions: &mut [CompactFunction],
+        foreign: Vec<(usize, HashSet<FunctionRef>)>,
+        cancel: &CancellationToken,
+    ) -> Result<(), EmitError> {
+        for (caller, targets) in foreign {
+            let module = &mut modules[caller];
+            for target in targets {
+                check_cancel(cancel)?;
+                let body = &mut functions[target.index()];
+                let supplier = body.identity.module();
+                if supplier == &module.identity {
+                    continue;
+                }
+                if self.delta.is_none() {
+                    module.dependencies.push(self.module_ref(supplier));
+                }
+                if supplier.package() != module.identity.package() {
+                    body.access = Visibility::Public;
+                } else if body.access == Visibility::Private {
+                    body.access = Visibility::PublicCrate;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn dependencies(
         &self,
         program: &mut CompactProgram,
         cancel: &CancellationToken,
     ) -> Result<(), EmitError> {
         assign_realizations(program, cancel)?;
-        let mut reach = vec![None; program.functions.len()];
         let mut functions = vec![Vec::new(); program.modules.len()];
         for body in &program.functions {
             check_cancel(cancel)?;
@@ -42,33 +70,6 @@ impl Links<'_> {
             let mut pending = Vec::new();
             for body in &functions[index] {
                 body.visit_types(&mut |ty| pending.push(ty.clone()));
-                let mut pc = 0;
-                while pc < body.words.len() {
-                    check_cancel(cancel)?;
-                    let op = decode_at(&body.words, pc)
-                        .map_err(|_| invalid(cancel, "instruction relocation"))?;
-                    if let Operands::CallDirect { target, .. }
-                    | Operands::MakeClosure { target, .. }
-                    | Operands::MakeFuture { target, .. } = op.operands
-                    {
-                        let target = target as usize;
-                        let to = owner(FunctionRef::new(target));
-                        edges.insert(to);
-                        // A default implementation can be emitted next to the
-                        // receiver, away from helpers in its lexical module.
-                        // Encode the minimum reach required by its checked calls.
-                        if to != index {
-                            if module.identity.package()
-                                != program.functions[target].identity.module().package()
-                            {
-                                reach[target] = Some(Visibility::Public);
-                            } else {
-                                reach[target].get_or_insert(Visibility::PublicCrate);
-                            }
-                        }
-                    }
-                    pc = op.next_pc;
-                }
             }
             module.visit_types(&mut |ty| pending.push(ty.clone()));
             let mut seen = HashSet::new();
@@ -123,14 +124,6 @@ impl Links<'_> {
             }
             edges.remove(&index);
             module.dependencies = edges.into_iter().map(ModuleRef::new).collect();
-        }
-        for (body, needed) in program.functions.iter_mut().zip(reach) {
-            check_cancel(cancel)?;
-            if let Some(needed) = needed
-                && (body.access == Visibility::Private || needed == Visibility::Public)
-            {
-                body.access = needed;
-            }
         }
         Ok(())
     }

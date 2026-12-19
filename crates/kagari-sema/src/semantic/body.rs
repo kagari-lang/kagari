@@ -1,6 +1,7 @@
 //! Retained body facts and shared signature contracts, with no checking workspace.
 
 use crate::{
+    db::semantic_cache::Fingerprint,
     semantic::signatures::BodySignatures,
     typeck::{
         scalar::ScalarValue,
@@ -27,6 +28,8 @@ use std::sync::Arc;
 /// analysis exposes completion evidence separately from this read-only table.
 #[derive(Debug, Clone)]
 pub struct ModuleFacts {
+    /// Structural identities of lexical roots already computed while checking.
+    pub(crate) body_hashes: Arc<HashMap<BodyOwner, Option<Fingerprint>>>,
     /// Shared callable/static contracts normalized in this body environment.
     pub(crate) signatures: Arc<BodySignatures>,
     /// Local constant IDs to inferred/declared semantic types.

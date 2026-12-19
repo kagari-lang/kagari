@@ -1,12 +1,16 @@
 //! Executable admission over an immutable checked source closure.
 
+mod baseline;
 mod source_host;
 mod source_registration;
 #[cfg(test)]
 mod tests;
 
 use self::source_registration::ProviderEvidence;
-use crate::source::provenance::update::{self, SourceEvidence};
+use crate::{
+    bytecode::symbols::Symbols,
+    source::provenance::update::{self, SourceBody, SourceEvidence},
+};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
@@ -30,7 +34,8 @@ use kagari_sema::{
     db::persistence::DerivedQueries,
     program::{CheckedProgram, exports::ProgramExports},
 };
-use std::{collections::BTreeSet, ops::Deref};
+use rpds::{HashTrieMapSync, VectorSync};
+use std::{collections::BTreeSet, ops::Deref, sync::Arc};
 
 /// Failure to prepare checked source and independent provider evidence for lowering.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,8 +78,7 @@ impl From<SourceInputError> for AdmissionError {
 /// A checked source module paired with its admitted executable evidence.
 pub struct CheckedModule<'a> {
     source: CheckedSourceModule<'a>,
-    provider: ProviderEvidence,
-
+    provider: Arc<ProviderEvidence>,
     provenance: SourceEvidence,
 }
 
@@ -126,8 +130,7 @@ impl<'a> CheckedModule<'a> {
             })?;
         Ok(Self {
             source,
-            provider,
-
+            provider: Arc::new(provider),
             provenance,
         })
     }
@@ -150,6 +153,10 @@ impl<'a> CheckedModule<'a> {
         self.provider.natives.get(declaration)
     }
 
+    pub(in crate::source) fn admitted_natives(&self) -> impl Iterator<Item = &NativeDeclaration> {
+        self.provider.natives.values()
+    }
+
     pub(in crate::source) fn native_getter(&self, field: &DefinitionId) -> Option<&DefinitionId> {
         self.provider.getters.get(field)
     }
@@ -161,6 +168,7 @@ impl<'a> CheckedModule<'a> {
 
 /// The SDK supplies optional packages for resolution. Offline image builds
 /// supply every member and explicitly root the whole cohort for publication.
+#[derive(Clone)]
 pub(in crate::source) enum Platform {
     Available(BTreeSet<PackageId>),
     Image,
@@ -175,10 +183,30 @@ impl Platform {
     }
 }
 
+/// Provider matches and initializer commitments paired with checked source.
+/// No executable bodies or former source documents are retained.
+#[derive(Clone)]
+pub struct Baseline {
+    platform: Platform,
+    providers: Arc<HashMap<ModuleIdentity, Arc<ProviderEvidence>>>,
+    statics: HashTrieMapSync<DefinitionId, StaticInput>,
+    symbols: HashTrieMapSync<ModuleIdentity, Symbols>,
+    // Only noncanonical names need a reverse index. Direct names resolve
+    // through the checked namespace of the emitting definition.
+    aliases: HashTrieMapSync<DefinitionId, VectorSync<(ModuleIdentity, String)>>,
+}
+
+#[derive(PartialEq, Eq)]
+struct StaticInput {
+    source: SourceBody,
+    constants: Vec<String>,
+}
+
 /// A checked source closure with matched executable records and reload provenance.
 /// Rust callbacks and runtime installation state are not inputs to admission.
 pub struct CheckedCompilation<'a> {
     program: &'a CheckedProgram,
+    successor: Option<Baseline>,
     modules: Vec<CheckedModule<'a>>,
     pub(in crate::source) platform: Platform,
     pub(in crate::source) mir_session: Option<&'a DerivedQueries>,
@@ -305,6 +333,7 @@ impl<'a> CheckedCompilation<'a> {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         Ok(Self {
             program,
+            successor: None,
             modules,
             platform: Platform::Available(BTreeSet::new()),
             by_identity,

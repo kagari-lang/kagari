@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, atomic::AtomicU64},
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "patch-tests"))]
 use kagari_bytecode::patch::Directory;
 #[cfg(test)]
 use std::sync::Weak;
@@ -95,7 +95,7 @@ pub(super) mod interfaces;
 mod lease;
 mod native;
 pub(super) mod numeric;
-#[cfg(test)]
+#[cfg(any(test, feature = "patch-tests"))]
 pub(super) mod patch;
 mod preparation;
 pub(crate) mod reflection;
@@ -480,7 +480,7 @@ pub(super) struct LineageReloadState {
 #[derive(Debug)]
 enum History {
     Complete(Box<Complete>),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "patch-tests"))]
     Incremental(Box<Directory>),
 }
 
@@ -496,7 +496,7 @@ impl History {
     fn complete(&self) -> &Complete {
         match self {
             Self::Complete(facts) => facts,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "patch-tests"))]
             Self::Incremental(_) => unreachable!("comparison only on complete lineages"),
         }
     }
@@ -592,7 +592,12 @@ impl StagedProgram {
             CompiledCode::Aot(_) => CodePreparation::Aot(None),
             _ => CodePreparation::Jit(&self.reload.jit),
         };
-        let verified = build(&self.reload.history.complete().demands)?;
+        let history = match &self.reload.history {
+            History::Complete(facts) => facts,
+            #[cfg(any(test, feature = "patch-tests"))]
+            History::Incremental(_) => return Err(LinkError::MissingReloadContract.into()),
+        };
+        let verified = build(&history.demands)?;
         Self::link_against(
             verified,
             Some(self),

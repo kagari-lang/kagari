@@ -31,55 +31,37 @@ impl Links<'_> {
         }
         let mut reload = Reload::default();
         let mut seen = HashSet::new();
-        let mut add = |d: Demand| {
-            if seen.insert(d.clone()) {
-                reload.demands.push(d)
-            }
-        };
-        // Do not double-store an inventory. Preserve only obligations recorded
-        // independently of instruction selection, including optimized-out uses.
-        for call in &evidence.selections {
-            check_cancel(cancel)?;
-            match call {
-                CallRequirement::Direct(key) | CallRequirement::RetainedBody(key)
-                    if self.role(key) == BodyRole::Ordinary =>
-                {
-                    let target = self
-                        .mir
-                        .function(key)
-                        .ok_or_else(|| invalid(cancel, "missing selected body"))?;
-                    add(Demand::Body(
-                        self.function_ref(target.module, target.function),
-                    ));
-                }
-                CallRequirement::Layout(ty) => add(Demand::Layout(ty.clone())),
-                CallRequirement::Native(witness) => {
-                    let owner = self.module_ref(&witness.importer);
-                    let index = self
-                        .native_import(owner.index(), &witness.import)
-                        .ok_or_else(|| invalid(cancel, "missing selected import"))?;
-                    add(Demand::Import(Row::new(owner, index)));
-                }
-                CallRequirement::Construction(boxed) => {
-                    // Check selected rows even for optimized-out boxes.
-                    // Demands::capture derives coverage from the tables.
-                    for item in boxed.tree() {
-                        check_cancel(cancel)?;
-                        if let ConstructionSelection::Declared { implementation, .. } =
-                            &item.selection
-                        {
-                            self.table(implementation)?;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        // Bodies, imports and dispatch obligations survive instruction
+        // elimination as definitions. Only a type can lose its final operand.
         for call in evidence.preserved_calls() {
             check_cancel(cancel)?;
-            if let CallRequirement::Layout(ty) = call {
-                add(Demand::Layout(ty.clone()));
+            if let CallRequirement::Layout(ty) = call
+                && seen.insert(ty)
+            {
+                reload.demands.push(Demand::Layout(ty.clone()));
             }
+        }
+        // Check selected rows even for optimized-out boxes. Physical table
+        // projection uses the exact views from these construction witnesses.
+        for call in &evidence.selections {
+            check_cancel(cancel)?;
+            if let CallRequirement::Construction(boxed) = call {
+                for item in boxed.tree() {
+                    check_cancel(cancel)?;
+                    if let ConstructionSelection::Declared { implementation, .. } = &item.selection
+                    {
+                        self.table(implementation)?;
+                    }
+                }
+            }
+        }
+        if !program
+            .modules
+            .iter()
+            .any(|module| !module.statics.is_empty())
+        {
+            program.reload = Some(reload);
+            return Ok(());
         }
         let mut sources = HashMap::new();
         for source in &evidence.sources {
@@ -103,13 +85,13 @@ impl Links<'_> {
         for (owner, module) in self.mir.modules().iter().enumerate() {
             for (index, slot) in module.module_slots.iter().enumerate() {
                 check_cancel(cancel)?;
-                if slot.contract.supplier != module.identity {
+                if slot.contract.supplier != module.identity || self.cell_reference(owner, index) {
                     continue;
                 }
                 let source = sources
                     .get(&slot.contract.declaration)
                     .ok_or_else(|| invalid(cancel, "missing static commitment"))?;
-                let cell = Row::new(ModuleRef::new(owner), index);
+                let cell = Row::new(ModuleRef::new(owner), self.cell_index(owner, index));
                 reload
                     .recipes
                     .push(self.recipe(source, cell, &constants, cancel)?);

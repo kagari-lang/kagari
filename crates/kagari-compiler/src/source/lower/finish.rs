@@ -9,7 +9,7 @@ use kagari_mir::{function::MirModule, ids::InstanceId};
 impl ModuleLowering<'_> {
     /// Move closed lowering products into the candidate, assigning final bridge IDs.
     pub fn finish(
-        self,
+        mut self,
         inputs: &ModuleLoweringInputs<'_>,
         options: &MirLoweringOptions,
     ) -> Result<FinishedModule, MirLoweringError> {
@@ -29,6 +29,9 @@ impl ModuleLowering<'_> {
         }
         let module = self.owner;
         Self::check_owner(module, inputs)?;
+        if let Some(changes) = &inputs.changes {
+            changes.complete_abi(&mut self, inputs, &options.cancel)?;
+        }
         let base = self.functions.as_slice().len();
         let count = base.checked_add(self.bridges.functions.len());
         if count.is_none_or(|count| count > u32::MAX as usize) {

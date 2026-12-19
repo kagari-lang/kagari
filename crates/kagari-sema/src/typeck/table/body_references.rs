@@ -29,7 +29,7 @@ impl TypeTable {
 }
 
 impl BodyCheckResult {
-    fn visit_definition_ids(
+    pub(crate) fn visit_definition_ids(
         &self,
         visit: impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,

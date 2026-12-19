@@ -1,6 +1,6 @@
 //! Close the finite type graph of the emitted program. Template expansion
 //! happens here, while the producer still has MIR and its checked selections.
-use super::{Links, Scopes, invalid};
+use super::{Links, Scopes, interfaces::Entry, invalid};
 use crate::bytecode::compact_emit::{EmitError, check_cancel};
 use kagari_base::{
     cancellation::CancellationToken,
@@ -197,10 +197,26 @@ impl Links<'_> {
                 types.add(&ty);
                 exact.entry(ty).or_insert(ClosedLayout::Enumeration(item));
             }
+            // Parent links target a supplier, never a later importing alias.
+            for (index, table) in self.vtables[owner]
+                .iter()
+                .take(self.table_prefix(owner))
+                .enumerate()
+            {
+                check_cancel(cancel)?;
+                if let Entry::Installed(receiver, interface) = &table.entry
+                    && let TyKind::Trait(view) = interface.kind()
+                {
+                    dispatch.insert(
+                        (receiver.clone(), view.clone()),
+                        Row::new(ModuleRef::new(owner), index),
+                    );
+                }
+            }
             for (index, table) in module.vtables.iter().enumerate() {
                 check_cancel(cancel)?;
                 if let Some(def) = table.definition() {
-                    let row = Row::new(ModuleRef::new(owner), index);
+                    let row = Row::new(ModuleRef::new(owner), self.table_prefix(owner) + index);
                     dispatch.insert((def.receiver.clone(), def.view.clone()), row);
                 }
             }
@@ -214,6 +230,12 @@ impl Links<'_> {
             let Some((id, args)) = declaration(&ty) else {
                 continue;
             };
+            if self.base().is_some_and(|base| match ty.kind() {
+                TyKind::Trait(view) => base.has_view(view),
+                _ => base.has_layout(&ty),
+            }) {
+                continue;
+            }
             let owner = *self
                 .modules
                 .get(id.module())

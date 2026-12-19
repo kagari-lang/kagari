@@ -41,7 +41,7 @@ impl StagedProgram {
     pub(crate) fn function_ref(&self, identity: &ConcreteFunctionIdentity) -> Option<FunctionRef> {
         match &self.reload.history {
             History::Complete(state) => state.slots.get(identity).copied(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "patch-tests"))]
             History::Incremental(directory) => directory.slot(identity),
         }
     }

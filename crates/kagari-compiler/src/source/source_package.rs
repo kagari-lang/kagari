@@ -1,7 +1,7 @@
 //! Pair checked physical source with immutable compiler-captured declaration anchors.
 use crate::source::{
     admission::CheckedCompilation,
-    provenance::{collect_authored_sources, update::SourceBodyKind},
+    provenance::{AuthoredSourceIndex, collect_authored_sources, update::SourceBodyKind},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -26,6 +26,13 @@ pub(crate) fn build_source_manifest(
     cancel: &CancellationToken,
 ) -> Result<SourceManifest, DefinitionReferenceError> {
     let index = collect_authored_sources(checked, selected, cancel)?;
+    manifest(&index, cancel)
+}
+
+pub(in crate::source) fn manifest(
+    index: &AuthoredSourceIndex,
+    cancel: &CancellationToken,
+) -> Result<SourceManifest, DefinitionReferenceError> {
     let mut anchors = Vec::new();
     for document in &index.documents {
         check_cancel(cancel)?;

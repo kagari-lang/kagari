@@ -54,15 +54,18 @@ impl<'a> ModuleLowering<'a> {
             .map_err(|_| MirLoweringError::Cancelled)?;
         #[cfg(test)]
         crate::source::work_metrics::initialize();
-        let scoped = inputs.scope_module(module, &options.cancel)?;
-        let catalog = scoped.view();
         Ok(Self {
             owner: module,
             instances: Default::default(),
             functions: PlannedFunctions::new(module.source().module_identity().clone()),
             layouts: Default::default(),
             bridges: Default::default(),
-            abi: abi::collect_module_abi(module, catalog)?,
+            abi: if inputs.changes.is_some() {
+                Default::default()
+            } else {
+                let scoped = inputs.scope_module(module, &options.cancel)?;
+                abi::collect_module_abi(module, scoped.view())?
+            },
             classifications: Vec::new(),
             source_bodies: Vec::new(),
             foreign_calls: HashMap::new(),
@@ -141,7 +144,12 @@ impl<'a> ModuleLowering<'a> {
         planner: &mut InstancePlanner<'_>,
     ) -> Result<(), MirLoweringError> {
         if !self.ready {
-            seed(module, planner)?;
+            if let Some(changes) = planner.changes {
+                self.abi = abi::project(module, planner.module_catalog, true)?;
+                changes.seed(module, planner)?;
+            } else {
+                seed(module, planner)?;
+            }
         }
         planner.span_origin = None;
         planner.request_products(requests)?;

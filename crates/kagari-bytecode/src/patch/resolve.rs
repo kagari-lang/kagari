@@ -4,7 +4,7 @@
 use super::{
     Authority, Directory, Error, Extension, Function, Operands, Patch, Reference, VerifiedPatch,
     codec,
-    directory::{CAPACITY, Contract, Records},
+    directory::{CAPACITY, Records},
     grants, scope, tables,
 };
 use crate::{
@@ -66,7 +66,7 @@ impl Functions {
                 .get(id.module())
                 .ok_or(Rule::Link.invalid("patch function owner"))?;
             // The first occurrence of a key still sees its installed entry.
-            let old = records.functions.get(id);
+            let old = records.contract(id);
             if let Function::Reference(id) = function {
                 let contract = old.ok_or(Rule::Link.invalid("unknown installed function"))?;
                 let local = supplied + references.len();
@@ -101,18 +101,7 @@ impl Functions {
                 Function::Add(body) => {
                     if body.role == BodyRole::Ordinary {
                         Rule::Update.require(old.is_none(), "installed function collision")?;
-                        let next = records.functions.size();
-                        u32::try_from(next).map_err(|_| CAPACITY)?;
-                        let slot = FunctionRef::new(next);
-                        slots[local] = Some(slot);
-                        records.functions.insert_mut(
-                            body.identity.clone(),
-                            Contract {
-                                slot,
-                                signature: body.signature.clone(),
-                                access: body.access,
-                            },
-                        );
+                        slots[local] = Some(records.append(body)?);
                     }
                 }
             }

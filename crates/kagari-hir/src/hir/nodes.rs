@@ -209,21 +209,37 @@ impl HirNodes {
         })
     }
 
-    /// Visits expression addresses and source spans for only the selected body.
-    /// The returned IDs carry this exact lowering and owner, suitable for
-    /// querying the matching analyzed body without decoding unrelated nodes.
+    /// Visits expression addresses and spans belonging to this body alone.
     pub fn body_expression_sites(&self, owner: BodyOwner) -> impl Iterator<Item = (ExprId, Span)> {
-        self.entry(owner).into_iter().flat_map(move |entry| {
-            entry
-                .sources
-                .rows(BodySourceKind::Expr)
-                .iter()
-                .copied()
-                .enumerate()
-                .map(move |(slot, span)| {
-                    (ExprId::new(self.arena, HirOwner::Body(owner), slot), span)
-                })
-        })
+        self.body_sites(owner, BodySourceKind::Expr)
+            .map(move |(slot, span)| (ExprId::new(self.arena, HirOwner::Body(owner), slot), span))
+    }
+
+    /// Visits place addresses and spans belonging to this body alone.
+    pub fn body_place_sites(&self, owner: BodyOwner) -> impl Iterator<Item = (PlaceId, Span)> {
+        self.body_sites(owner, BodySourceKind::Place)
+            .map(move |(slot, span)| (PlaceId::new(self.arena, HirOwner::Body(owner), slot), span))
+    }
+
+    /// Visits pattern addresses and spans belonging to this body alone.
+    pub fn body_pattern_sites(&self, owner: BodyOwner) -> impl Iterator<Item = (PatternId, Span)> {
+        self.body_sites(owner, BodySourceKind::Pattern)
+            .map(move |(slot, span)| {
+                (
+                    PatternId::new(self.arena, HirOwner::Body(owner), slot),
+                    span,
+                )
+            })
+    }
+
+    fn body_sites(
+        &self,
+        owner: BodyOwner,
+        kind: BodySourceKind,
+    ) -> impl Iterator<Item = (usize, Span)> {
+        self.entry(owner)
+            .into_iter()
+            .flat_map(move |entry| entry.sources.rows(kind).iter().copied().enumerate())
     }
 
     /// Looks up a relative source slot in the selected body and category.
@@ -548,20 +564,13 @@ impl HirNodes {
 
     /// Visits type reference addresses and spans for the selected body only.
     pub fn body_type_ref_sites(&self, owner: BodyOwner) -> impl Iterator<Item = (TypeRefId, Span)> {
-        self.entry(owner).into_iter().flat_map(move |entry| {
-            entry
-                .sources
-                .rows(BodySourceKind::Type)
-                .iter()
-                .copied()
-                .enumerate()
-                .map(move |(slot, span)| {
-                    (
-                        TypeRefId::new(self.arena, HirOwner::Body(owner), slot),
-                        span,
-                    )
-                })
-        })
+        self.body_sites(owner, BodySourceKind::Type)
+            .map(move |(slot, span)| {
+                (
+                    TypeRefId::new(self.arena, HirOwner::Body(owner), slot),
+                    span,
+                )
+            })
     }
 
     /// Decodes syntax in the matching declaration or body arena without allocating.

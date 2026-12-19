@@ -21,7 +21,12 @@ impl Lowering<'_, '_> {
         {
             return self.range_bound(dst.value(), import, args, span);
         }
-        if let Some(adapter) = &import.result_adapter {
+        let index = self
+            .links
+            .native_import(self.module, import)
+            .ok_or_else(|| self.unsupported(span, "exact local native import"))?;
+        let installed = index < self.links.import_prefix(self.module);
+        if !installed && let Some(adapter) = &import.result_adapter {
             let owner = self.links.module_ref(adapter.implementation.key.module());
             // The native import carries the construction identity. The operand
             // still names a destination of the adapted, script-visible type.
@@ -34,7 +39,8 @@ impl Lowering<'_, '_> {
             }
         }
         for call in &import.callables {
-            if call.origin == NativeCallableOrigin::ProtocolAdapter
+            if !installed
+                && call.origin == NativeCallableOrigin::ProtocolAdapter
                 && (call.instance.module() != &self.links.mir.modules()[self.module].identity
                     || self.links.mir.function(&call.instance).is_none())
             {
@@ -45,10 +51,6 @@ impl Lowering<'_, '_> {
         if args.len() != signature.params.len() {
             return Err(self.unsupported(span, "native call signature"));
         }
-        let index = self
-            .links
-            .native_import(self.module, import)
-            .ok_or_else(|| self.unsupported(span, "exact local native import"))?;
         let [ref_base, scalar_base] = self.stage(
             args.iter().copied().zip(&signature.params),
             "native call argument type",

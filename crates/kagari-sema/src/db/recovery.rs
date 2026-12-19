@@ -27,7 +27,7 @@ impl SemanticDb {
     ) -> Result<DiagnosticView, AnalysisError> {
         let mut diagnostics = BTreeMap::new();
         let (graph, modules) =
-            self.prepare_declarations(&sources, Some(&mut diagnostics), cancel)?;
+            self.prepare_declarations(&sources, Some(&mut diagnostics), None, cancel)?;
         let data = ProjectData::new(
             self.inputs(),
             sources,
@@ -83,6 +83,7 @@ pub(crate) fn recover_invalid_identity(
         &prepared,
         &ParsedModule::with_all_diagnostics(parsed, syntax.location()),
         AnalysisPolicy {
+            prior: None,
             const_limits: Default::default(),
             max_semantic_diagnostics: DEFAULT_MAX_SEMANTIC_DIAGNOSTICS,
         },

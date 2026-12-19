@@ -1,0 +1,21 @@
+pub struct Cell<T> {
+    pub val value: T,
+}
+
+pub type IntCell = Cell<i32>;
+
+pub const FIRST: i32 = 5;
+
+pub use crate::{keep as forward, Cell as Boxed, FIRST as START, SAVED as PREVIOUS};
+
+pub static val SAVED: i32 = 9;
+pub static val ADDED: i32 = keep(2);
+
+pub fn keep(value: i32) -> i32 {
+    value + 1
+}
+
+pub fn work() -> i32 {
+    val callback = keep;
+    callback(SAVED) + ADDED + keep(3)
+}

@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     AnalysisResult, AnalyzedModule,
+    program::update::PriorBodies,
     semantic::selection::BodySelection,
     typeck::{BodyInputs, check::check_bodies_controlled, const_budget::ConstLimits},
 };
@@ -14,7 +15,7 @@ use std::sync::Arc;
 
 fn analyze_prepared(
     prepared: &SignedModule,
-    const_limits: ConstLimits,
+    policy: &AnalysisPolicy<'_>,
     environment: BodyEnvironment<'_>,
     cancel: &CancellationToken,
 ) -> Result<AnalysisResult<AnalyzedModule>, Cancelled> {
@@ -29,6 +30,25 @@ fn analyze_prepared(
         body_reuse,
     } = environment;
     let lowered = &prepared.lowered;
+    if let Some(old) = policy.prior.and_then(|prior| prior.unchanged(prepared))
+        && let Some(names) = old.names.rebind(prepared.names.facts())
+    {
+        return Ok(AnalysisResult {
+            diagnostics: prepared.names.diagnostics.clone(),
+            facts: AnalyzedModule {
+                source_diagnostics: Arc::default(),
+                aggregates,
+                lowered: lowered.clone(),
+                names,
+                declarations: prepared.declarations.retained_bindings(&old.declarations),
+                signatures: prepared.signatures.clone(),
+                imported_functions,
+                imported_statics,
+                imported_constants,
+                typed: old.typed.clone(),
+            },
+        });
+    }
     let names = resolver.finish(BodySelection::All)?;
     let declarations = prepared.declarations.with_bindings(lowered, &names, cancel);
     let signatures = prepared.signatures.clone();
@@ -38,7 +58,8 @@ fn analyze_prepared(
         &names,
         &declarations,
         BodyInputs {
-            const_limits,
+            const_limits: policy.const_limits,
+            prior: policy.prior,
             selection: BodySelection::All,
             signatures: &signatures,
             body_signatures: &body_signatures,
@@ -72,7 +93,8 @@ fn analyze_prepared(
 }
 
 /// Per-analysis constant-evaluation and semantic diagnostic limits.
-pub(super) struct AnalysisPolicy {
+pub(super) struct AnalysisPolicy<'a> {
+    pub(super) prior: Option<PriorBodies<'a>>,
     pub(super) const_limits: ConstLimits,
     pub(super) max_semantic_diagnostics: usize,
 }
@@ -81,11 +103,11 @@ pub(super) struct AnalysisPolicy {
 pub(super) fn analyze_parsed(
     prepared: &SignedModule,
     parsed: &ParsedModule,
-    policy: AnalysisPolicy,
+    policy: AnalysisPolicy<'_>,
     environment: BodyEnvironment<'_>,
     cancel: &CancellationToken,
 ) -> Result<AnalysisResult<AnalyzedModule>, Cancelled> {
-    let mut analyzed = analyze_prepared(prepared, policy.const_limits, environment, cancel)?;
+    let mut analyzed = analyze_prepared(prepared, &policy, environment, cancel)?;
 
     analyzed.facts.source_diagnostics = parsed.physical().shared_diagnostics();
 

@@ -22,7 +22,7 @@ use kagari_base::{
 };
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
-    identity::FileSpan,
+    identity::{FileId, FileSpan},
     package::PackageEnvironment,
 };
 use kagari_types::{names::NameNamespace, visibility::Visibility};
@@ -41,17 +41,20 @@ impl ModuleGraph {
 
         cancel: &CancellationToken,
     ) -> Result<Self, ImportSolveError> {
-        Self::build_with_limits(sources, &PackageEnvironment::default(), cancel, None)
+        Self::build_with_limits(sources, &PackageEnvironment::default(), cancel, None, None)
     }
 
+    /// An optional implementation order maps syntax slots to installed
+    /// occurrences. Every supplied order must be a permutation of local slots.
     pub fn build_with_limits<'a>(
         sources: impl IntoIterator<Item = &'a LoweredModule>,
 
         packages: &PackageEnvironment,
         cancel: &CancellationToken,
         limits: Option<SolverLimits>,
+        impl_orders: Option<&HashMap<FileId, Vec<u32>>>,
     ) -> Result<Self, ImportSolveError> {
-        let (units, mut base) = index_modules(sources, packages, cancel)?;
+        let (units, mut base) = index_modules(sources, packages, impl_orders, cancel)?;
 
         seed_namespaces(&units.sources, &mut base, cancel)?;
         let solved = solve(&units.sources, base, cancel, limits)?;
@@ -115,6 +118,7 @@ fn index_modules<'a>(
     sources: impl IntoIterator<Item = &'a LoweredModule>,
 
     packages: &PackageEnvironment,
+    impl_orders: Option<&HashMap<FileId, Vec<u32>>>,
     cancel: &CancellationToken,
 ) -> Result<(IndexedModules<'a>, NamespaceCatalog), ImportSolveError> {
     let mut sources = sources.into_iter().collect::<Vec<_>>();
@@ -140,7 +144,13 @@ fn index_modules<'a>(
                 .push(identity.clone());
         }
         units.push(unit);
-        declarations.insert(unit, Arc::new(SourceDeclarations::collect(module, cancel)?));
+        let order = impl_orders
+            .and_then(|orders| orders.get(&unit.file))
+            .map(Vec::as_slice);
+        declarations.insert(
+            unit,
+            Arc::new(SourceDeclarations::collect(module, order, cancel)?),
+        );
     }
     Ok((
         IndexedModules { sources, members },

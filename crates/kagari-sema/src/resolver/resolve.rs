@@ -1,7 +1,7 @@
 //! Lexical traversal, shadowing, namespace lookup and closure capture collection.
 
 use crate::resolver::resolved::{
-    Binding, QualifiedMember, ResolvedName, ResolvedNames, project_name,
+    Binding, Lookup, QualifiedMember, ResolvedName, ResolvedNames, project_name,
 };
 use crate::{semantic::selection::BodySelection, spelling::Search};
 use kagari_hir::{
@@ -157,7 +157,7 @@ impl<'a> BodyResolver<'a> {
             "function body owner mismatch"
         );
         self.scopes = self.local_scopes.remove(&function).unwrap_or_default();
-        self.push_scope(BodyOwner::Function(function));
+        self.begin_body(BodyOwner::Function(function));
         for (name, id) in params {
             self.bind_name(name, ResolvedName::Param(id), Writeability::Val);
         }
@@ -173,9 +173,33 @@ impl<'a> BodyResolver<'a> {
             HirOwner::Body(owner),
             "initializer body owner mismatch"
         );
-        self.push_scope(owner);
+        self.begin_body(owner);
         self.resolve_expr(expr);
         self.pop_scope();
+    }
+
+    fn begin_body(&mut self, owner: BodyOwner) {
+        self.push_scope(owner);
+        for (id, _) in self.module.nodes.body_type_ref_sites(owner) {
+            if self.cancel.check().is_err() {
+                break;
+            }
+            if let Some(path) = self.module.type_ref(id).kind.path() {
+                self.observe_path(path);
+            }
+        }
+    }
+
+    fn observe_path(&mut self, path: PathNames<'_>) {
+        let owner = self.scopes.last().expect("active body").owner;
+        for (index, segment) in path.iter().enumerate() {
+            let lookup = if index == 0 {
+                Lookup::Root
+            } else {
+                Lookup::Member
+            };
+            self.resolved.record_lookup(owner, segment, lookup);
+        }
     }
 
     fn resolve_block(&mut self, block_id: BlockId) {
@@ -320,7 +344,11 @@ impl<'a> BodyResolver<'a> {
                     self.resolve_expr(arg);
                 }
             }
-            ExprKind::Field { receiver, .. } => self.resolve_expr(*receiver),
+            ExprKind::Field { receiver, name } => {
+                let owner = self.scopes.last().expect("active body").owner;
+                self.resolved.record_lookup(owner, name, Lookup::Method);
+                self.resolve_expr(*receiver);
+            }
             ExprKind::Index { receiver, index } => {
                 self.resolve_expr(*receiver);
                 self.resolve_expr(*index);
@@ -482,7 +510,7 @@ impl<'a> BodyResolver<'a> {
         }
     }
 
-    fn resolve_named_fields(&self, path: PathNames<'_>) -> Option<ResolvedName> {
+    fn resolve_named_fields(&mut self, path: PathNames<'_>) -> Option<ResolvedName> {
         lookup_named_fields(
             |namespace| self.resolve_path(path, namespace),
             ResolvedName::is_variant,
@@ -596,13 +624,24 @@ impl<'a> BodyResolver<'a> {
     }
 
     /// Checks lexical/module bindings, then qualified lookup. Path roots select Type independently of locals.
-    fn resolve_path(&self, path: PathNames<'_>, namespace: NameNamespace) -> Option<ResolvedName> {
+    fn resolve_path(
+        &mut self,
+        path: PathNames<'_>,
+        namespace: NameNamespace,
+    ) -> Option<ResolvedName> {
         if let Some(binding) = path
             .single_name()
             .and_then(|name| self.binding(name, namespace))
         {
+            if !matches!(
+                binding,
+                Some(ResolvedName::Param(_) | ResolvedName::Local(_))
+            ) {
+                self.observe_path(path);
+            }
             return binding;
         }
+        self.observe_path(path);
         self.resolved
             .catalog
             .resolve_path(self.names, path, namespace, &self.cancel)

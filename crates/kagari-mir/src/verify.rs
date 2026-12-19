@@ -9,7 +9,9 @@ use crate::{
         ssa::{Definitions, TupleFields},
     },
 };
-use kagari_base::{cancellation::CancellationToken, span::Span};
+use kagari_base::{
+    cancellation::CancellationToken, identity::definition::DefinitionId, span::Span,
+};
 use kagari_exec::{
     abi::representation::ValueType,
     contracts::{self, ContractError},
@@ -216,6 +218,16 @@ pub(crate) fn verify_module(
     module: MirModule,
     cancel: &CancellationToken,
 ) -> Result<ValidatedMirModule, MirVerificationError> {
+    verify_local(module, cancel, None)
+}
+
+// A sparse source module imports existing cells by their checked contracts.
+// Their original initializer bodies remain outside the patch.
+pub(crate) fn verify_local(
+    module: MirModule,
+    cancel: &CancellationToken,
+    supplied: Option<&HashSet<&DefinitionId>>,
+) -> Result<ValidatedMirModule, MirVerificationError> {
     let context = Context {
         function: None,
         block: None,
@@ -291,7 +303,7 @@ pub(crate) fn verify_module(
             .error(MirVerificationErrorKind::InvalidInstance));
         }
     }
-    if !statics::valid_module(&module, None, context.cancel) {
+    if !statics::valid_module(&module, None, supplied, context.cancel) {
         return Err(context.error(MirVerificationErrorKind::InvalidModuleSlot));
     }
     let mut analyses = Vec::new();

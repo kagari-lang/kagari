@@ -46,7 +46,7 @@ pub(super) struct Resolved {
     /// Installed local operands only. An empty list denies all supplied bodies.
     pub(super) permitted: HashMap<Row, Vec<FunctionRef>>,
     /// Extensions of installed rows. New cells carry their grants in Static.
-    pub(super) additions: HashMap<Row, Vec<ConcreteFunctionIdentity>>,
+    pub(super) additions: HashMap<Row, Vec<(ConcreteFunctionIdentity, Visibility)>>,
 }
 
 const ALLOCATION: VerifyError = VerifyError::Limit("patch local grants");
@@ -73,6 +73,7 @@ pub(super) fn resolve<'a>(
         decoded,
         cancel,
         parents: Vec::new(),
+        local_initializers: None,
     };
     let mut result = Resolved::default();
     let mut aliases = HashMap::new();
@@ -170,6 +171,7 @@ struct Lexical<'a> {
     cancel: &'a CancellationToken,
     /// Built only for a child grant. None is unattached, Some([]) is a root.
     parents: Vec<Option<Vec<FunctionRef>>>,
+    local_initializers: Option<HashSet<FunctionRef>>,
 }
 
 impl Lexical<'_> {
@@ -214,7 +216,7 @@ impl Lexical<'_> {
         owner: &ModuleIdentity,
         permitted: &[FunctionRef],
         authorized: impl FnOnce() -> bool,
-    ) -> Result<Vec<ConcreteFunctionIdentity>, VerifyError> {
+    ) -> Result<Vec<(ConcreteFunctionIdentity, Visibility)>, VerifyError> {
         let mut explicit = HashSet::new();
         explicit
             .try_reserve(permitted.len())
@@ -246,8 +248,17 @@ impl Lexical<'_> {
                 BodyRole::Ordinary => {
                     match (scope, witness) {
                         (Scope::Existing(_), Some(old)) => {
-                            Rule::Type
-                                .require(old.matches(body), "local static named owner mismatch")?;
+                            if !old.matches(body) {
+                                // Only checked lexical evidence may extend
+                                // an existing owner to a new named local.
+                                let parent = &old.identity.declaration;
+                                let child = &body.identity.declaration;
+                                Rule::Type.require(
+                                    parent != child && parent.contains(child),
+                                    "local static named owner mismatch",
+                                )?;
+                                needs_evidence = true;
+                            }
                         }
                         (Scope::Existing(_), None) => needs_evidence = true,
                         (Scope::New(_), Some(first)) => needs_evidence |= !first.matches(body),
@@ -263,14 +274,22 @@ impl Lexical<'_> {
                         }
                     }
                     if matches!(scope, Scope::Existing(_)) {
-                        push(&mut additions, body.identity.clone())?;
+                        push(&mut additions, (body.identity.clone(), body.access))?;
                     }
                 }
-                BodyRole::Initializer => Rule::Type.require(
-                    matches!(scope, Scope::New(initializer) if initializer == id)
-                        && body.identity.module() == owner,
-                    "foreign local static initializer grant",
-                )?,
+                BodyRole::Initializer => {
+                    if !matches!(scope, Scope::New(initializer) if initializer == id) {
+                        needs_evidence = true;
+                        Rule::Type.require(
+                            self.defines_local(id)?,
+                            "foreign local static initializer grant",
+                        )?;
+                    }
+                    Rule::Type.require(
+                        body.identity.module() == owner,
+                        "foreign local static initializer grant",
+                    )?;
+                }
                 BodyRole::Captured | BodyRole::Resume | BodyRole::Helper => {
                     push(&mut children, id)?
                 }
@@ -294,6 +313,25 @@ impl Lexical<'_> {
             self.check_roots(scope, &explicit, children)?;
         }
         Ok(additions)
+    }
+
+    /// Only a cross-initializer grant needs this inverse lookup. M4
+    /// validates the supplier and body role for every defining row.
+    fn defines_local(&mut self, id: FunctionRef) -> Result<bool, VerifyError> {
+        if let Some(initializers) = &self.local_initializers {
+            return Ok(initializers.contains(&id));
+        }
+        let mut initializers = HashSet::new();
+        for part in &self.patch.modules {
+            for cell in &part.module.statics {
+                check(self.cancel)?;
+                if cell.permitted.is_some() {
+                    initializers.try_reserve(1).map_err(|_| ALLOCATION)?;
+                    initializers.insert(cell.initializer);
+                }
+            }
+        }
+        Ok(self.local_initializers.insert(initializers).contains(&id))
     }
 
     fn check_roots(

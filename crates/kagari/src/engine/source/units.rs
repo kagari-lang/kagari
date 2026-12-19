@@ -8,7 +8,7 @@ mod wire;
 use super::{
     CheckedModule, analysis::SourceAnalysis, inputs::source_error, standalone::named_root,
 };
-use crate::{CompileResult, engine::source_providers::ProviderSelection, error::EmbeddingError};
+use crate::{CompileResult, engine::source_providers::SourceProviders, error::EmbeddingError};
 use blake3::Hasher;
 use kagari_base::{
     cancellation::CancellationToken,
@@ -209,20 +209,20 @@ impl LibraryInputs {
     pub(super) fn header(
         &self,
         selection: Selection,
-        providers: &ProviderSelection,
+        providers: &SourceProviders,
         environment: &str,
         overflow: OverflowPolicy,
     ) -> CompileResult<Header> {
         if let Some((_, unit)) = self.units.first_key_value() {
             check_policy(unit.header.checked_overflow, overflow)?;
         }
-        let defaults = providers.providers.library_defaults();
+        let defaults = providers.library_defaults();
         Ok(Header {
             compiler: COMPILER_FINGERPRINT.into(),
             selection,
             environment: environment.into(),
             checked_overflow: overflow.is_checked(),
-            platform: providers.providers.unit_platform(),
+            platform: providers.unit_platform(),
             contracts: defaults.contracts.clone(),
             hosts: defaults.explicit.clone(),
             dependencies: self.direct.clone(),
@@ -261,13 +261,13 @@ impl LibraryInputs {
         &self,
         source: SourceSnapshot,
         root: &PackageId,
-        providers: &ProviderSelection,
+        providers: &SourceProviders,
         environment: &str,
         overflow: OverflowPolicy,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceSnapshot> {
         self.closure(cancel)?;
-        let defaults = providers.providers.library_defaults();
+        let defaults = providers.library_defaults();
         let mut scopes = source.packages().scopes().clone();
         let caller = scopes
             .get_mut(root)
@@ -278,7 +278,7 @@ impl LibraryInputs {
         for (owner, unit) in &self.units {
             check(cancel)?;
             let header = &unit.header;
-            if header.platform != providers.providers.unit_platform()
+            if header.platform != providers.unit_platform()
                 || header.environment != environment
                 || header.checked_overflow != overflow.is_checked()
                 || !header.contracts.is_subset(&defaults.contracts)
@@ -318,7 +318,7 @@ impl LibraryInputs {
     pub(super) fn verify(
         &self,
         snapshot: &ProjectView,
-        providers: &ProviderSelection,
+        providers: &Arc<SourceProviders>,
         cancel: &CancellationToken,
     ) -> CompileResult<()> {
         for unit in self.units.values() {

@@ -1,0 +1,17 @@
+pub fn run(flag: bool) -> i32 {
+    if flag {
+        next(true)
+    } else {
+        next(1)
+    }
+}
+
+fn next<T>(unused: T) -> i32 {
+    static var count: i32 = 0;
+    static val bias: i32 = count;
+    fn read() -> i32 {
+        count + bias
+    }
+    count += 1;
+    read()
+}

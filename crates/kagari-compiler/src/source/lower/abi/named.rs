@@ -8,12 +8,17 @@ use kagari_exec::{
     declarations::ConstDef,
     exec_types::named::{AliasContract, ImplementationContract, NamedContract, NamedDeclaration},
 };
+use kagari_hir::hir::item::{
+    Item,
+    function::{Function, FunctionImplementation, FunctionKind},
+};
 use kagari_sema::{aggregates::CatalogView, resolver::resolved::ResolvedName};
 use kagari_types::{ty::Ty, visibility::Visibility};
 
 pub(super) fn collect(
     module: &CheckedModule<'_>,
     catalog: &CatalogView<'_>,
+    selected: Option<&[Item]>,
 ) -> Vec<NamedDeclaration> {
     let headers = module.headers();
     let environment = module.environment();
@@ -25,14 +30,33 @@ pub(super) fn collect(
             .expect("admitted authored declaration")
     };
     let mut records = Vec::new();
-    for function in &headers.functions {
-        records.push(NamedDeclaration {
-            declaration: definition(ResolvedName::Function(function.id)).clone(),
-            visibility: function.visibility,
-            contract: NamedContract::Function(
-                function_abi(module, catalog, function).expect("admitted function contract"),
-            ),
+    if let Some(selected) = selected {
+        let free = selected.iter().filter_map(|item| match item {
+            Item::Function(id) => Some(*id),
+            _ => None,
         });
+        let required = headers
+            .traits
+            .iter()
+            .flat_map(|item| item.methods.iter().map(|method| method.function));
+        let provided = headers
+            .impls
+            .iter()
+            .flat_map(|item| item.methods.iter().map(|method| method.function));
+        for id in free.chain(required).chain(provided) {
+            records.push(function_record(
+                module,
+                catalog,
+                &headers.functions[id.index()],
+            ));
+        }
+    } else {
+        records.extend(
+            headers
+                .functions
+                .iter()
+                .map(|function| function_record(module, catalog, function)),
+        );
     }
     for item in &headers.consts {
         let constant = environment
@@ -65,6 +89,41 @@ pub(super) fn collect(
             }),
         });
     }
+    records.extend(implementations(module, catalog));
+    records
+}
+
+pub(in crate::source::lower) fn defer(function: &Function) -> bool {
+    matches!(
+        function.kind,
+        FunctionKind::User | FunctionKind::Local { .. }
+    ) && function.implementation == FunctionImplementation::Script
+}
+
+pub(in crate::source::lower) fn function_record(
+    module: &CheckedModule<'_>,
+    catalog: &CatalogView<'_>,
+    function: &Function,
+) -> NamedDeclaration {
+    NamedDeclaration {
+        declaration: module
+            .environment()
+            .definition(ResolvedName::Function(function.id))
+            .expect("admitted function")
+            .clone(),
+        visibility: function.visibility,
+        contract: NamedContract::Function(
+            function_abi(module, catalog, function).expect("admitted function contract"),
+        ),
+    }
+}
+
+pub(in crate::source) fn implementations(
+    module: &CheckedModule<'_>,
+    catalog: &CatalogView<'_>,
+) -> Vec<NamedDeclaration> {
+    let mut records = Vec::new();
+    let headers = module.headers();
     for header in &headers.impls {
         let implementation = module
             .implementation(header.id)

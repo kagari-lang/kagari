@@ -138,7 +138,7 @@ struct ModuleDecls {
 struct BodyBindings {
     analysis: AnalysisId,
     /// `None` before body binding; `Some` also marks a body pass with no locals.
-    records: Option<HashMap<ResolvedName, Declaration>>,
+    records: Option<Arc<HashMap<ResolvedName, Declaration>>>,
 }
 
 #[derive(Debug)]
@@ -262,6 +262,15 @@ fn next_analysis() -> AnalysisId {
 }
 
 impl Declarations {
+    /// Reuse already bound lexical slots only when the exact lowering and
+    /// resolution inputs are unchanged. Install the new declaration catalog.
+    pub(crate) fn retained_bindings(&self, earlier: &Self) -> Self {
+        Self {
+            module: self.module.clone(),
+            body: earlier.body.clone(),
+        }
+    }
+
     /// Shares prepared module declarations and assigns a fresh identity to resolved bindings.
     pub(crate) fn with_bindings(
         &self,
@@ -277,7 +286,7 @@ impl Declarations {
                 module: self.module.clone(),
                 body: BodyBindings {
                     analysis: self.body.analysis,
-                    records: Some(HashMap::default()),
+                    records: Some(Arc::default()),
                 },
             };
         }
@@ -322,7 +331,7 @@ impl Declarations {
             module: self.module.clone(),
             body: BodyBindings {
                 analysis,
-                records: Some(records),
+                records: Some(Arc::new(records)),
             },
         }
     }
@@ -764,6 +773,11 @@ impl Declarations {
             .source
             .iter()
             .flat_map(|source| source.projected.values())
-            .chain(self.body.records.iter().flat_map(HashMap::values))
+            .chain(
+                self.body
+                    .records
+                    .iter()
+                    .flat_map(|records| records.values()),
+            )
     }
 }

@@ -3,12 +3,14 @@ mod signature_preparation;
 
 use self::{schedule::Schedule, signature_preparation::SignaturePreparation};
 use super::{
-    SemanticReuse, SignatureReuse,
-    declarations::ModuleEntry,
+    SemanticReuse, SignatureReuse, SourceReuse,
+    declarations::{ModuleEntry, finish_declarations},
     full::{AnalysisPolicy, analyze_parsed},
     persistence::BodySession,
     semantic_cache::{SemanticCache, WorkspaceCache, workspace_key},
     signatures::{SignatureFacts, SignedModule, prepare_signatures},
+    source_cache::CachedLowering,
+    source_preparation::PreparedSource,
 };
 #[cfg(test)]
 use crate::tests::cancellation::{Checkpoint, checkpoint};
@@ -17,6 +19,7 @@ use crate::{
     aggregates::AggregateCatalog,
     analysis::{eligibility::BodyEligibility, error::AnalysisError, inputs::AnalysisInputs},
     declarations::{Declaration, DeclarationId, Declarations},
+    program::update::UpdatePlan,
     typeck::ModuleSignatures,
 };
 use kagari_base::{
@@ -24,7 +27,7 @@ use kagari_base::{
     identity::{ModuleIdentity, PackageId, definition::DefinitionId},
 };
 use kagari_hir::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     hir::{
         ids::{BodyOwner, FunctionId, StaticId},
         item::{Item, ModuleItems},
@@ -124,6 +127,7 @@ impl ProjectData {
         &self,
         files: impl IntoIterator<Item = FileId>,
         schedule: Option<Schedule<'_>>,
+        update: Option<&UpdatePlan<'_>>,
         cancel: &CancellationToken,
     ) -> Result<(), AnalysisError> {
         cancel.check()?;
@@ -150,6 +154,7 @@ impl ProjectData {
                 &signatures.files[&id],
                 &self.modules[&id].parsed,
                 AnalysisPolicy {
+                    prior: update.and_then(|plan| plan.prior(id)),
                     const_limits: self.inputs.const_limits(),
                     max_semantic_diagnostics: self.inputs.max_semantic_diagnostics(),
                 },
@@ -179,6 +184,18 @@ impl ProjectData {
     }
 }
 
+impl ModuleEntry {
+    fn prepared_source(&self) -> PreparedSource {
+        PreparedSource {
+            parsed: self.parsed.clone(),
+            lowering: CachedLowering {
+                lowered: self.header.lowered.clone(),
+                items_digest: self.items_digest,
+            },
+        }
+    }
+}
+
 impl ProjectView {
     pub(super) fn new(
         inputs: Arc<AnalysisInputs>,
@@ -193,9 +210,63 @@ impl ProjectView {
         )))
     }
 
+    /// Only a moved anonymous implementation needs different declaration IDs.
+    /// Keep exact source arenas, and create one coherent catalog before any
+    /// signature, method-selection or body facts are projected into the edit.
+    pub(crate) fn with_implementation_orders(
+        &self,
+        orders: &HashMap<FileId, Vec<u32>>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, AnalysisError> {
+        if orders.is_empty() {
+            return Ok(self.clone());
+        }
+        let modules = self
+            .0
+            .modules
+            .values()
+            .map(|file| file.header.lowered.as_ref());
+        let graph = ModuleGraph::build_with_limits(
+            modules,
+            self.0.sources.packages(),
+            cancel,
+            None,
+            Some(orders),
+        )?;
+        let mut prepared = BTreeMap::new();
+        for (&id, module) in &self.0.modules {
+            cancel.check()?;
+            prepared.insert(id, module.prepared_source());
+        }
+        let (graph, entries) = finish_declarations(prepared, graph, cancel)?;
+        Ok(Self::new(
+            self.0.inputs.clone(),
+            self.0.sources.clone(),
+            graph,
+            entries,
+            self.0.cache.clone(),
+            self.0.session.clone(),
+        ))
+    }
+
     /// Settings captured before any lazy query runs.
     pub fn inputs(&self) -> &Arc<AnalysisInputs> {
         &self.0.inputs
+    }
+
+    /// Retain one generation of immutable source products, grouped by physical file.
+    pub fn source_reuse(&self) -> SourceReuse {
+        let mut documents = HashMap::<_, Vec<_>>::default();
+        for module in self.0.modules.values() {
+            documents
+                .entry(module.source().origin_id())
+                .or_default()
+                .push(module.prepared_source());
+        }
+        SourceReuse {
+            limits: self.inputs().parse_limits(),
+            documents: Arc::new(documents),
+        }
     }
 
     /// Shares only bounded, source-independent query products with later analyses.
@@ -328,13 +399,14 @@ impl ProjectView {
         files: impl IntoIterator<Item = FileId>,
         cancel: &CancellationToken,
     ) -> Result<(), AnalysisError> {
-        self.0.analyze_modules(files, None, cancel)
+        self.0.analyze_modules(files, None, None, cancel)
     }
 
     pub(crate) fn analyze_program(
         &self,
         order: &[ModuleIdentity],
         jobs: NonZeroUsize,
+        update: Option<&UpdatePlan<'_>>,
         cancel: &CancellationToken,
     ) -> Result<(), AnalysisError> {
         let graph = self.module_graph();
@@ -342,7 +414,7 @@ impl ProjectView {
             .iter()
             .map(|id| graph.node(id).expect("ordered graph node").file);
         let schedule = Schedule::new(graph, order, jobs);
-        self.0.analyze_modules(files, schedule, cancel)
+        self.0.analyze_modules(files, schedule, update, cancel)
     }
 }
 
@@ -368,7 +440,7 @@ impl ProjectData {
             .modules
             .iter()
             .filter(|(_, module)| include(module.source().origin_id()));
-        self.analyze_modules(selected.clone().map(|(id, _)| *id), None, cancel)?;
+        self.analyze_modules(selected.clone().map(|(id, _)| *id), None, None, cancel)?;
         for (_, module) in selected {
             cancel.check()?;
             diagnostics
@@ -497,7 +569,7 @@ impl<'a> ModuleView<'a> {
         cancel: &CancellationToken,
     ) -> Result<&'a AnalysisResult<AnalyzedModule>, AnalysisError> {
         self.project
-            .analyze_modules([self.source().id()], None, cancel)?;
+            .analyze_modules([self.source().id()], None, None, cancel)?;
         Ok(self.entry.checked.get().expect("completed module"))
     }
 

@@ -203,6 +203,11 @@ impl<'a> LookupContext<'a> {
 }
 
 impl NamespaceCatalog {
+    /// Whether the package aliases and implicit lookup environments agree.
+    pub fn same_packages(&self, other: &Self) -> bool {
+        self.packages == other.packages
+    }
+
     /// Borrows a catalog-owned namespace's logical owner and unfiltered scope.
     pub fn namespace_scope(
         &self,

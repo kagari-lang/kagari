@@ -3,14 +3,16 @@
 
 use std::{collections::HashSet, mem, sync::Arc};
 
+use crate::compact::{jit::JitPreparationConfig, patch::Error};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+#[cfg(feature = "patch-tests")]
+use kagari_bytecode::patch::Function;
 use kagari_bytecode::{
-    patch::{self, Authority, Directory, Patch, VerifiedPatch},
+    patch::{Authority, Directory, Patch, VerifiedPatch},
     program::contract::Row,
     verify::VerifiedCompactProgram,
 };
 use kagari_exec::ids::FunctionRef;
-use thiserror::Error;
 
 use super::{
     ActiveSlot, AdmittedNatives, Bindings, BodyIndex, BodyTable, CodeLease, CompiledCode,
@@ -45,14 +47,6 @@ impl Authority for Binary<'_> {
     }
 }
 
-#[derive(Debug, Error)]
-pub(crate) enum Error {
-    #[error(transparent)]
-    Patch(#[from] patch::Error),
-    #[error(transparent)]
-    Link(#[from] LinkError),
-}
-
 impl Binary<'_> {
     pub(crate) fn prepare(
         &self,
@@ -75,7 +69,8 @@ impl StagedProgram {
     ) -> Result<Self, Error> {
         let directory =
             Directory::new(&product, cancel)?.ok_or(LinkError::MissingReloadContract)?;
-        let mut staged = Self::link_with_bindings(product, bindings, cancel)?;
+        let mut staged =
+            Self::link_initial(product, bindings, &JitPreparationConfig::default(), cancel)?;
         Arc::get_mut(&mut staged.reload)
             .expect("private cold state")
             .history = History::Incremental(Box::new(directory));
@@ -87,6 +82,33 @@ impl StagedProgram {
             History::Incremental(directory) => Ok(directory),
             History::Complete(_) => Err(LinkError::MissingReloadContract),
         }
+    }
+
+    #[cfg(feature = "patch-tests")]
+    pub(crate) fn prepare_change(
+        &self,
+        patch: Patch,
+        approval: &impl Authority,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Error> {
+        // A checked realization can add a fixed application, but can never
+        // replace code already selected by the provider installation.
+        if let Some(bindings) = &self.reload.native_bindings {
+            for entry in &patch.functions {
+                poll(cancel)?;
+                if let Function::Replace(body) = entry
+                    && bindings.library_modules.contains(body.identity.module())
+                {
+                    return Err(
+                        LinkError::FixedImplementation(body.identity.declaration.clone()).into(),
+                    );
+                }
+            }
+        }
+        let verified =
+            self.directory()?
+                .verify(patch, approval, self.image.natives.has_buffer(), cancel)?;
+        self.link_change(verified, cancel)
     }
 
     fn link_change(

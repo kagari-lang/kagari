@@ -9,15 +9,17 @@ use crate::source::{
     },
 };
 use kagari_base::identity::ModuleIdentity;
-use kagari_bytecode::evidence::Demands;
+use kagari_bytecode::{evidence::Demands, patch::Directory};
 use kagari_exec::updates::UpdateError;
-use kagari_mir::program::{ProgramError, VerifiedMirProgram};
+use kagari_mir::program::{MirChanges, ProgramError, VerifiedMirProgram};
+use kagari_sema::program::update::SourceChanges;
 
 #[cfg(test)]
 use std::time::Instant;
 
 mod boxing_evidence;
 mod candidate;
+mod changes;
 mod demand_planning;
 mod dependencies;
 mod discovery;
@@ -47,6 +49,18 @@ impl From<ProgramError> for SourceProgramError {
     fn from(error: ProgramError) -> Self {
         Self::Verification(error)
     }
+}
+
+/// Lower a source edit against the exact installed application directory.
+/// Existing ordinary callees remain symbolic. Only new or changed concrete
+/// bodies are checked, optimized and returned for Compact patch emission.
+pub fn lower_changes(
+    program: &CheckedCompilation<'_>,
+    options: &MirLoweringOptions,
+    base: &Directory,
+    changes: &SourceChanges,
+) -> Result<MirChanges, SourceProgramError> {
+    changes::lower(program, options, base, changes)
 }
 
 /// Lower a verified MIR candidate for the checked graph and optional retained update demands.

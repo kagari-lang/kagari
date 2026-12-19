@@ -21,7 +21,7 @@ use crate::{
     engine::{
         packages::PackageBuildInput,
         source::{analysis::SourceAnalysis, driver::Driver, inputs::CheckedInputs},
-        source_providers::{ProviderSelection, SourceProviders},
+        source_providers::SourceProviders,
     },
     error::{CompilationPhase, EmbeddingError},
 };
@@ -118,18 +118,18 @@ impl CheckedModule {
         &self,
         cancel: &CancellationToken,
     ) -> CompileResult<CheckedCompilation<'_>> {
-        let admitted = self
-            .inputs
-            .source_providers
-            .providers
-            .admit(&self.program, cancel);
-        admitted.map_err(|error| match error {
+        let admitted = self.inputs.source_providers.admit(&self.program, cancel);
+        admitted.map_err(Self::admission_error)
+    }
+
+    fn admission_error(error: AdmissionError) -> EmbeddingError {
+        match error {
             AdmissionError::Cancelled => EmbeddingError::Cancelled,
             error => EmbeddingError::Compilation {
                 phase: CompilationPhase::MirLowering,
                 message: format!("checked compilation admission: {error:?}"),
             },
-        })
+        }
     }
 
     pub(crate) fn inputs(&self) -> &Arc<CheckedInputs> {
@@ -412,13 +412,12 @@ impl SourceSession {
         source: SourceSnapshot,
         strict: bool,
         cancel: &CancellationToken,
-    ) -> CompileResult<(SourceSnapshot, ProviderSelection)> {
-        let (additional, providers) = self.source_providers.capture(&source, strict, cancel)?;
+    ) -> CompileResult<SourceSnapshot> {
+        let additional = self.source_providers.capture(&source, strict, cancel)?;
         let mut assembly = source.assembly();
         assembly.add_common_aliases(&FOUNDATION.aliases());
         assembly.add_files(additional);
-        let source = assembly.finish(cancel).map_err(assembly_error)?;
-        Ok((source, providers))
+        assembly.finish(cancel).map_err(assembly_error)
     }
 
     fn analyze_inputs(
@@ -427,10 +426,9 @@ impl SourceSession {
         strict: bool,
         driver: Driver<'_>,
         cancel: &CancellationToken,
-    ) -> CompileResult<(ProjectView, ProviderSelection)> {
-        let (source, providers) = self.assemble_source(source, strict, cancel)?;
-        let snapshot = driver.snapshot(self, source, cancel)?;
-        Ok((snapshot, providers))
+    ) -> CompileResult<ProjectView> {
+        let source = self.assemble_source(source, strict, cancel)?;
+        driver.snapshot(self, source, cancel)
     }
 
     /// Analyze all logical modules after assembling foundation and selected providers.
@@ -454,7 +452,6 @@ impl SourceSession {
         cancel: &CancellationToken,
     ) -> CompileResult<ProjectView> {
         self.analyze_inputs(source, false, Driver::default(), cancel)
-            .map(|(project, _)| project)
     }
 
     pub fn compile_snapshot(
@@ -474,7 +471,7 @@ impl SourceSession {
         driver: Driver<'_>,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
-        let (snapshot, providers) = self.analyze_inputs(source, false, driver, cancel)?;
-        SourceAnalysis::capture(snapshot, file, None, providers, None)
+        let snapshot = self.analyze_inputs(source, false, driver, cancel)?;
+        SourceAnalysis::capture(snapshot, file, None, self.source_providers.clone(), None)
     }
 }

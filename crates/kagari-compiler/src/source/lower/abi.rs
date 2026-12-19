@@ -7,7 +7,7 @@ mod host_tests;
 #[cfg(test)]
 mod tests;
 
-mod named;
+pub(in crate::source) mod named;
 mod traits;
 mod type_definitions;
 
@@ -17,7 +17,7 @@ use crate::source::{
 };
 use kagari_exec::{
     declarations::{
-        ConstDef, FnDecl, NativeDeclaration,
+        ConstDef, FnDecl,
         callable::{CallableImplementation, MethodPolicy},
         host::requires_host_policy,
     },
@@ -45,7 +45,7 @@ use kagari_types::{
 };
 
 // Versioned scalar encoding; float bits and UTF-8 byte length are explicit.
-fn const_abi_value(value: &ScalarValue) -> String {
+pub(in crate::source) fn const_abi_value(value: &ScalarValue) -> String {
     match value {
         ScalarValue::Unit => "const-v1:unit".to_owned(),
         ScalarValue::Bool(value) => format!("const-v1:bool:{}", u8::from(*value)),
@@ -70,12 +70,65 @@ pub(super) fn collect_module_abi(
     module: &CheckedModule<'_>,
     catalog: &CatalogView<'_>,
 ) -> Result<ModuleContract, MirLoweringError> {
+    project(module, catalog, false)
+}
+
+pub(super) fn project(
+    module: &CheckedModule<'_>,
+    catalog: &CatalogView<'_>,
+    sparse: bool,
+) -> Result<ModuleContract, MirLoweringError> {
     let headers = module.headers();
     let environment = module.environment();
     let mut public_items = Vec::new();
     let mut private_types = Vec::new();
     let mut trait_contracts = Vec::new();
-    for item in &headers.items {
+    // Admission already indexed the authorized provider functions. Preserve
+    // source order without inspecting every script signature on each edit.
+    let mut natives = Vec::new();
+    for native in module.admitted_natives() {
+        let Some(ResolvedName::Function(id)) = environment
+            .declarations()
+            .definition_target(&native.declaration)
+        else {
+            return Err(MirLoweringError::MissingHostDeclaration(
+                native.declaration.clone(),
+            ));
+        };
+        natives.push((id, native));
+    }
+    natives.sort_unstable_by_key(|(id, _)| id.index());
+    let mut selected = Vec::new();
+    let items = if sparse {
+        // Free script functions and static contracts are projected once the
+        // concrete closure is known. Member contracts are needed during discovery.
+        selected.extend(headers.structs.iter().map(|it| Item::Struct(it.id)));
+        selected.extend(
+            headers
+                .native_types
+                .iter()
+                .map(|it| Item::NativeType(it.id)),
+        );
+        selected.extend(headers.enums.iter().map(|it| Item::Enum(it.id)));
+        selected.extend(headers.traits.iter().map(|it| Item::Trait(it.id)));
+        selected.extend(
+            headers
+                .consts
+                .iter()
+                .filter(|it| it.owner.is_none())
+                .map(|it| Item::Const(it.id)),
+        );
+        selected.extend(
+            natives
+                .iter()
+                .filter(|(id, _)| headers.functions[id.index()].kind == FunctionKind::User)
+                .map(|(id, _)| Item::Function(*id)),
+        );
+        &selected
+    } else {
+        &headers.items
+    };
+    for item in items {
         match *item {
             Item::Function(id) => {
                 let function = &headers.functions[id.index()];
@@ -162,7 +215,10 @@ pub(super) fn collect_module_abi(
         ))));
     }
 
-    let native_declarations = native_declarations(module, catalog);
+    let native_declarations: Vec<_> = natives
+        .into_iter()
+        .map(|(_, native)| native.clone())
+        .collect();
     for native in &native_declarations {
         if native.function.host_policy.is_none() && requires_host_policy(&native.function) {
             let path = native.declaration.clone();
@@ -170,7 +226,7 @@ pub(super) fn collect_module_abi(
         }
     }
     Ok(ModuleContract {
-        named_declarations: named::collect(module, catalog),
+        named_declarations: named::collect(module, catalog, sparse.then_some(&selected)),
         function_origins: Vec::new(),
         // Requirements are linked against checked owners after MIR uses are known.
         native_declarations,
@@ -236,8 +292,7 @@ fn implementation_methods_abi(
             module
                 .headers()
                 .functions
-                .iter()
-                .find(|function| function.id == method.function)
+                .get(method.function.index())
                 .and_then(|function| {
                     method_abi(
                         module,
@@ -393,37 +448,6 @@ fn function_abi(
             return_type: abi_type(catalog, &typed.return_type),
         },
     })
-}
-
-/// Only authored declarations and bundled intrinsics can provide Native calls.
-pub(super) fn native_declarations(
-    module: &CheckedModule<'_>,
-    catalog: &CatalogView<'_>,
-) -> Vec<NativeDeclaration> {
-    module
-        .headers()
-        .functions
-        .iter()
-        .filter_map(move |function| {
-            let typed = module.environment().signatures().function(function.id)?;
-            let FunctionImplementation::Native = &typed.implementation else {
-                return None;
-            };
-            let declaration = module
-                .environment()
-                .definition(ResolvedName::Function(function.id))?;
-            if let Some(native) = module.admitted_native_declaration(declaration) {
-                return Some(native.clone());
-            }
-            let function = function_abi(module, catalog, function)?;
-            Some(NativeDeclaration {
-                declaration: declaration.clone(),
-                function,
-                concrete_result: None,
-                callable_requirements: Vec::new(),
-            })
-        })
-        .collect()
 }
 
 fn implementation_origins(

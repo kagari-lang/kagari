@@ -8,6 +8,7 @@ use kagari_bytecode::{
 mod arrays;
 mod async_resume;
 mod branches;
+mod changes;
 mod closures;
 mod equality;
 mod field_writes;

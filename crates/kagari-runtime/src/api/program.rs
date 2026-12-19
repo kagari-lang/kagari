@@ -28,6 +28,9 @@ use crate::{
     vm::{ExecutionError, RuntimeLimits, publication::SharedProgram as Publication},
 };
 
+#[cfg(feature = "patch-tests")]
+use crate::compact::patch::PatchBase;
+
 use super::{
     runtime::dynamic::Func,
     runtime::{
@@ -54,7 +57,7 @@ pub struct SharedProgram {
 }
 
 /// A prepared successor authorized for one exact base, not a new installation.
-pub struct Update(StagedProgram);
+pub struct Update(pub(crate) StagedProgram);
 
 /// The selected public path, signature, or Host schema was not bindable.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -394,7 +397,23 @@ impl SharedProgram {
     /// or foreign update is rejected without changing the current publication.
     /// A fallback AOT successor published from bytecode has no native image of its own.
     pub fn publish(&self, update: Update) -> Result<(), ExecutionError> {
-        self.publication.publish(update.0).map_err(Into::into)
+        self.publish_with_cancel(update, &CancellationToken::default())
+    }
+
+    /// Check cancellation while holding the publication lock at commit.
+    pub fn publish_with_cancel(
+        &self,
+        update: Update,
+        cancel: &CancellationToken,
+    ) -> Result<(), ExecutionError> {
+        self.publication
+            .publish_checked(update.0, cancel)
+            .map_err(Into::into)
+    }
+
+    #[cfg(feature = "patch-tests")]
+    pub fn patch_base(&self) -> PatchBase {
+        PatchBase(self.publication.committed())
     }
 }
 

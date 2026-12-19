@@ -1,5 +1,6 @@
 //! Source lowering, import solving and declaration identities.
 use super::{
+    SourceReuse,
     semantic_cache::Fingerprint,
     source_cache::CachedLowering,
     source_preparation::{self, ParsedModule, PreparedSource, SourcePreparer},
@@ -85,6 +86,7 @@ impl SemanticDb {
         &mut self,
         source: &SourceSnapshot,
         invalid_children: Option<&mut BTreeMap<FileId, Vec<Diagnostic>>>,
+        prior: Option<&SourceReuse>,
         cancel: &CancellationToken,
     ) -> Result<(ModuleGraph, BTreeMap<FileId, ModuleEntry>), AnalysisError> {
         cancel.check()?;
@@ -93,6 +95,7 @@ impl SemanticDb {
                 inline_ids: &mut self.inline_ids,
                 limits: self.parse_limits,
                 invalid_children,
+                prior,
             },
             &mut self.source_cache,
             source,
@@ -107,12 +110,13 @@ impl SemanticDb {
         let modules = lowered_files
             .values()
             .map(|file| file.lowering.lowered.as_ref());
-        let graph = ModuleGraph::build_with_limits(modules, source.packages(), cancel, limits)?;
+        let graph =
+            ModuleGraph::build_with_limits(modules, source.packages(), cancel, limits, None)?;
         finish_declarations(lowered_files, graph, cancel)
     }
 }
 
-fn finish_declarations(
+pub(super) fn finish_declarations(
     lowered_files: BTreeMap<FileId, PreparedSource>,
     graph: ModuleGraph,
     cancel: &CancellationToken,

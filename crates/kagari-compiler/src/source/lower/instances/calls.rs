@@ -85,7 +85,7 @@ impl InstancePlanner<'_> {
                 "direct function declaration",
             ));
         }
-        if self.owns(&declaration) {
+        if self.owns(&declaration) && !self.installed(&declaration, &arguments)? {
             Ok(CallTarget::Function(self.enqueue_declaration(
                 &declaration,
                 arguments,
@@ -96,7 +96,9 @@ impl InstancePlanner<'_> {
                 .iter()
                 .map(|ty| self.encode_type(ty))
                 .collect::<Vec<_>>();
-            self.record_foreign_origin(&declaration, &arguments, span)?;
+            if !self.owns(&declaration) {
+                self.record_foreign_origin(&declaration, &arguments, span)?;
+            }
             Ok(CallTarget::SourceFunction(Box::new(
                 SourceFunctionContract {
                     declaration,

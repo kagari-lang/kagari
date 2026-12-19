@@ -114,7 +114,7 @@ impl InstancePlanner<'_> {
         }
         if self.native_declaration(declaration).is_some() {
             self.prepare_native_slot(declaration, arguments, span)?;
-        } else {
+        } else if !self.installed(declaration, arguments)? {
             self.enqueue_declaration(declaration, arguments.to_vec(), span)?;
         }
         Ok(())

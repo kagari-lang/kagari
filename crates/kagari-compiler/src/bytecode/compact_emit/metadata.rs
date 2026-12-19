@@ -1,18 +1,22 @@
+mod changes;
 mod definitions;
 mod dependencies;
 mod exports;
 mod interfaces;
 mod publication;
 
-use crate::bytecode::symbols::Symbols;
-
-use crate::bytecode::compact_emit::{EmitError, FunctionError, check_cancel, check_limit};
+use self::{changes::Delta, interfaces::Entry};
+use crate::bytecode::{
+    compact_emit::{EmitError, FunctionError, check_cancel, check_limit},
+    symbols::Symbols,
+};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
 use kagari_bytecode::{
+    patch::Directory,
     program::{
         CompactModule, CompactProgram, CompactTarget, CompactVTable, ModuleRef, Origin,
         TypedConstant,
@@ -39,7 +43,7 @@ use kagari_mir::{
     function::MirFunction,
     ids::InstanceId,
     instruction::{CallTarget, Instruction},
-    program::VerifiedMirProgram,
+    program::MirChanges,
     verify::VerifiedMirModule,
 };
 use kagari_types::{
@@ -86,7 +90,9 @@ impl<'a> NativeImports<'a> {
 }
 
 pub(super) struct Links<'a> {
-    pub(super) mir: &'a VerifiedMirProgram,
+    pub(super) mir: &'a MirChanges,
+    delta: Option<Delta<'a>>,
+    local_grants: HashMap<&'a DefinitionId, Vec<FunctionRef>>,
     modules: HashMap<&'a ModuleIdentity, usize>,
     functions: Vec<Vec<FunctionRef>>,
     layouts: Vec<Layouts<'a>>,
@@ -103,7 +109,8 @@ pub(super) struct Links<'a> {
 
 impl<'a> Links<'a> {
     pub(super) fn new(
-        mir: &'a VerifiedMirProgram,
+        mir: &'a MirChanges,
+        base: Option<&'a Directory>,
         cancel: &CancellationToken,
     ) -> Result<Self, EmitError> {
         check_limit(
@@ -121,12 +128,18 @@ impl<'a> Links<'a> {
         let mut next = 0;
         for (index, module) in mir.modules().iter().enumerate() {
             check_cancel(cancel)?;
-            let mut parent = module.identity.parent();
-            while let Some(id) = parent {
-                if !scopes.parents.insert(id.clone()) {
-                    break;
+            if let Some(base) = base {
+                if base.is_parent(&module.identity) {
+                    scopes.parents.insert(module.identity.clone());
                 }
-                parent = id.parent();
+            } else {
+                let mut parent = module.identity.parent();
+                while let Some(id) = parent {
+                    if !scopes.parents.insert(id.clone()) {
+                        break;
+                    }
+                    parent = id.parent();
+                }
             }
             modules.insert(&module.identity, index);
             let mut local_functions = Vec::with_capacity(module.functions.len());
@@ -182,13 +195,7 @@ impl<'a> Links<'a> {
         // MIR preserves exact call requirements even if optimization removed
         // their last instruction. Those witnesses do not create new call sites.
         let evidence = mir.update_evidence();
-        let calls = evidence
-            .bodies
-            .iter()
-            .flat_map(|body| &body.requirement.calls)
-            .chain(evidence.sources.iter().flat_map(|source| &source.calls))
-            .chain(&evidence.selections);
-        for call in calls {
+        for call in evidence.preserved_calls() {
             check_cancel(cancel)?;
             if let CallRequirement::Native(witness) = call {
                 let owner =
@@ -203,6 +210,8 @@ impl<'a> Links<'a> {
 
         let mut links = Self {
             mir,
+            delta: base.map(|base| Delta::new(base, mir, next)),
+            local_grants: HashMap::new(),
             modules,
             functions,
             layouts,
@@ -220,7 +229,10 @@ impl<'a> Links<'a> {
             scopes,
             default_sources: interfaces::default_sources(mir, cancel)?,
         };
+        links.prepare_cells(cancel)?;
+        links.prepare_imports(cancel)?;
         links.vtables = links.project_vtables(cancel)?;
+        links.prepare_tables(cancel)?;
         Ok(links)
     }
 
@@ -295,23 +307,20 @@ impl<'a> Links<'a> {
         cancel: &CancellationToken,
     ) -> Result<CompactModule, EmitError> {
         let mut statics = Vec::new();
-        for slot in &module.module_slots {
+        let index = self.modules[&module.identity];
+        for (slot_id, slot) in module.module_slots.iter().enumerate() {
             check_cancel(cancel)?;
+            if self.cell_reference(index, slot_id) {
+                continue;
+            }
             let mut contract = slot.contract.clone();
             let initializer = self.function_ref(self.modules[&contract.supplier], slot.initializer);
             let permitted = if let Some(owner) = contract.local_owner() {
                 let mut permitted = vec![initializer];
-                for (at, supplier) in self.mir.modules().iter().enumerate() {
-                    for body in &supplier.functions {
-                        check_cancel(cancel)?;
-                        let id = self.function_ref(at, body.id);
-                        if id != initializer
-                            && self
-                                .authored_source(&body.instance)
-                                .is_some_and(|authored| owner.contains(authored))
-                        {
-                            permitted.push(id);
-                        }
+                for &id in self.local_grants.get(owner).into_iter().flatten() {
+                    check_cancel(cancel)?;
+                    if id != initializer {
+                        permitted.push(id);
                     }
                 }
                 Some(permitted)
@@ -330,7 +339,6 @@ impl<'a> Links<'a> {
                 arguments: vec![],
             });
         }
-        let index = self.modules[&module.identity];
         let mut host_fields = Vec::with_capacity(tables.host_fields.len());
         for reference in &tables.host_fields {
             check_cancel(cancel)?;
@@ -347,25 +355,35 @@ impl<'a> Links<'a> {
         }
         let vtables = self.vtables[index]
             .iter()
-            .map(|table| match &table.definition {
-                Some(def) => Ok(CompactVTable::Definition(def.clone())),
-                None => self.table(&table.application).map(CompactVTable::Alias),
+            .skip(self.table_prefix(index))
+            .map(|table| match &table.entry {
+                Entry::Definition(def) => Ok(CompactVTable::Definition(def.clone())),
+                Entry::Alias => self.table(&table.application).map(CompactVTable::Alias),
+                Entry::Installed(..) => unreachable!("installed table prefix"),
             })
             .collect::<Result<_, _>>()?;
         let native_imports = self.natives[index]
             .values
             .iter()
+            .skip(self.import_prefix(index))
             .map(|import| self.native(index, import, cancel))
             .collect::<Result<_, _>>()?;
         Ok(CompactModule {
-            realization_of: None,
+            realization_of: self
+                .base()
+                .and_then(|base| base.realization(&module.identity))
+                .cloned(),
             identity: module.identity.clone(),
-            dependencies: module
-                .dependencies
-                .iter()
-                .filter(|id| *id != &module.identity)
-                .map(|id| self.module_ref(id))
-                .collect(),
+            dependencies: if self.delta.is_some() {
+                vec![]
+            } else {
+                module
+                    .dependencies
+                    .iter()
+                    .filter(|id| *id != &module.identity)
+                    .map(|id| self.module_ref(id))
+                    .collect()
+            },
             layouts: vec![],
             interfaces: vec![],
             exports: vec![],
@@ -460,10 +478,9 @@ impl Links<'_> {
             check_cancel(cancel)?;
             let key = &callback.instance;
             let target = match &callback.implementation {
-                CallableImplementation::Script => self
-                    .mir
-                    .function(key)
-                    .map(|f| CompactTarget::Function(self.function_ref(f.module, f.function))),
+                CallableImplementation::Script => {
+                    Some(CompactTarget::Function(self.script_ref(key, cancel)?))
+                }
                 CallableImplementation::Native(binding) => [module, self.modules[key.module()]]
                     .into_iter()
                     .find_map(|owner| {
@@ -478,11 +495,7 @@ impl Links<'_> {
             callbacks.push(target);
         }
         Ok(Native {
-            instance: ConcreteFunctionIdentity {
-                declaration: import.binding.clone(),
-                arguments: import.instance.arguments.clone(),
-                generated: None,
-            },
+            instance: changes::import_key(import),
             access: self
                 .access
                 .get(&import.instance.declaration)
@@ -515,7 +528,7 @@ impl Links<'_> {
     }
 
     pub(super) fn close(
-        &self,
+        &mut self,
         program: &mut CompactProgram,
         roots: &[Ty],
         cancel: &CancellationToken,
@@ -524,7 +537,10 @@ impl Links<'_> {
         self.members(program, cancel)?;
         self.definitions(program, roots, cancel)?;
         self.exports(program, cancel)?;
-        self.dependencies(program, cancel)
+        if self.delta.is_none() {
+            self.dependencies(program, cancel)?;
+        }
+        Ok(())
     }
 }
 
@@ -629,6 +645,7 @@ pub(super) fn signature(function: &MirFunction) -> Signature {
 
 pub(super) struct ModuleTables<'a> {
     pub(super) constants: Constants,
+    pub(super) foreign: HashSet<FunctionRef>,
     structures: LayoutOperands<'a>,
     enumerations: LayoutOperands<'a>,
     host_schemas: HashMap<&'a DefinitionId, &'a TypeDeclaration>,
@@ -648,6 +665,7 @@ impl<'a> ModuleTables<'a> {
         }
         Ok(Self {
             constants: Constants::default(),
+            foreign: HashSet::new(),
             structures: LayoutOperands::default(),
             enumerations: LayoutOperands::default(),
             host_schemas,

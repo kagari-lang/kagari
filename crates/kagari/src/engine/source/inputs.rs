@@ -8,7 +8,7 @@ use crate::{
             CheckedModule, analysis::SourceAnalysis, analysis_error, is_foundation_file,
             is_foundation_package, units::LibraryContext,
         },
-        source_providers::ProviderSelection,
+        source_providers::SourceProviders,
     },
     error::EmbeddingError,
 };
@@ -16,7 +16,7 @@ use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_compiler::source::COMPILER_FINGERPRINT;
 use kagari_sema::{
     analysis::inputs::AnalysisInputs,
-    db::{ProjectView, SemanticReuse},
+    db::{ProjectView, SemanticReuse, SourceReuse},
 };
 use kagari_source::{
     identity::FileId,
@@ -24,7 +24,11 @@ use kagari_source::{
     source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile},
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
-use std::{borrow::Cow, collections::BTreeSet, iter, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    iter,
+    sync::Arc,
+};
 
 /// Exact authored documents and declaration environment used by one source analysis.
 /// Package acquisition is provenance, not permission to read sources again. After
@@ -36,7 +40,8 @@ pub(crate) struct CheckedInputs {
     // Detached results are an optimization shared by candidates, never a
     // source of inputs or evidence that a candidate was published.
     pub(super) semantic_reuse: SemanticReuse,
-    pub(super) source_providers: ProviderSelection,
+    source_reuse: SourceReuse,
+    pub(super) source_providers: Arc<SourceProviders>,
     root: ModuleIdentity,
     pub(super) libraries: Option<LibraryContext>,
     provenance: Option<PackageBuildInput>,
@@ -66,19 +71,12 @@ pub(crate) enum SourceEdit {
     },
 }
 
-struct DocumentInput<'a> {
-    name: Cow<'a, str>,
-    module: &'a ModuleIdentity,
-    text: &'a str,
-    foundation: bool,
-}
-
 impl CheckedInputs {
     pub(super) fn capture(
         snapshot: &ProjectView,
         root: FileId,
         provenance: Option<PackageBuildInput>,
-        source_providers: ProviderSelection,
+        source_providers: Arc<SourceProviders>,
         libraries: Option<LibraryContext>,
     ) -> CompileResult<Arc<Self>> {
         let root = snapshot
@@ -88,6 +86,7 @@ impl CheckedInputs {
             sources: snapshot.physical_sources().clone(),
             environment: snapshot.inputs().clone(),
             semantic_reuse: snapshot.semantic_reuse(),
+            source_reuse: snapshot.source_reuse(),
             source_providers,
             root: root.source().module_identity().clone(),
             provenance,
@@ -130,10 +129,7 @@ impl CheckedInputs {
             .libraries
             .as_ref()
             .is_some_and(|units| units.contains(file.module_identity().package()))
-            || self
-                .source_providers
-                .providers
-                .is_generated(file.module_identity())
+            || self.source_providers.is_generated(file.module_identity())
         {
             DiagnosticSource::Generated
         } else if self.is_foundation_document(file)
@@ -154,7 +150,6 @@ impl CheckedInputs {
             || is_foundation_package(file.module_identity().package())
             || self
                 .source_providers
-                .providers
                 .owns_package(file.module_identity().package())
     }
 
@@ -163,27 +158,6 @@ impl CheckedInputs {
             .files()
             .filter(|file| !self.is_foundation_document(file))
             .count()
-    }
-
-    fn documents(&self, cancel: &CancellationToken) -> CompileResult<Vec<DocumentInput<'_>>> {
-        self.sources
-            .files()
-            .map(|file| {
-                cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-                // Synthetic views are derived by HIR, never replayed as physical files.
-                if file.inline_range().is_some() {
-                    return Err(source_error(
-                        "compilation inputs contain a non-physical source view",
-                    ));
-                }
-                Ok(DocumentInput {
-                    name: Cow::Borrowed(file.name()),
-                    module: file.module_identity(),
-                    text: file.text(),
-                    foundation: self.is_foundation_document(file),
-                })
-            })
-            .collect()
     }
 
     /// Forms one complete candidate without changing this capture or acquiring packages.
@@ -196,64 +170,55 @@ impl CheckedInputs {
     ) -> CompileResult<Arc<Self>> {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         let mut database = self.database(cancel)?;
-        let mut documents = self.documents(cancel)?;
-        let mut targets = BTreeSet::new();
+        let mut targets = BTreeMap::new();
         let mut modified = BTreeSet::new();
+        let mut documents = Vec::new();
         for edit in edits {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
             let name = match edit {
                 #[cfg(test)]
                 SourceEdit::Document { file, text } => {
-                    let index = self
+                    let source = self
                         .sources
-                        .files()
-                        .position(|source| source.id() == *file)
+                        .file(*file)
                         .ok_or_else(|| source_error("foreign captured document"))?;
-                    if !modified.insert(index) {
-                        return Err(source_error("duplicate physical source edit"));
-                    }
-                    documents[index].replace(text)?;
+                    self.replace_document(source, text, &mut modified, &mut documents, cancel)?;
                     continue;
                 }
                 SourceEdit::Replace { name, .. } => name,
                 #[cfg(test)]
                 SourceEdit::Add { name, .. } => name,
             };
-            let key = database.source_name(name)?;
-            if !targets.insert(key.clone()) {
+            if targets
+                .insert(database.source_name(name)?, (edit, None))
+                .is_some()
+            {
                 return Err(source_error(format!(
                     "duplicate physical source edit: {name}"
                 )));
             }
-            let matches = documents
-                .iter()
-                .enumerate()
-                .filter_map(|(index, document)| {
-                    if cancel.check().is_err() {
-                        return Some(Err(EmbeddingError::Cancelled));
-                    }
-                    match database.source_name(&document.name) {
-                        Ok(name) if name == key => Some(Ok(index)),
-                        Ok(_) => None,
-                        Err(error) => Some(Err(error.into())),
-                    }
-                })
-                .collect::<CompileResult<Vec<_>>>()?;
-            if matches.len() > 1 {
-                return Err(source_error(format!("ambiguous captured document: {name}")));
+        }
+        // Equal display names can belong to distinct packages. Match all
+        // requested paths in one pass, retaining only the selected files.
+        if !targets.is_empty() {
+            for source in self.sources.files() {
+                cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+                let key = database.source_name(source.name())?;
+                if let Some((_, found)) = targets.get_mut(&key)
+                    && found.replace(source).is_some()
+                {
+                    return Err(source_error(format!("ambiguous captured document: {key}")));
+                }
             }
-            if let Some(index) = matches.first()
-                && !modified.insert(*index)
-            {
-                return Err(source_error("duplicate physical source edit"));
-            }
-            let existing = matches.first().map(|index| &mut documents[*index]);
+        }
+        for (name, (edit, existing)) in targets {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
             match (edit, existing) {
                 #[cfg(test)]
-                (SourceEdit::Document { .. }, _) => {
-                    unreachable!("resolved documents handled above")
+                (SourceEdit::Document { .. }, _) => unreachable!("resolved by file identity"),
+                (SourceEdit::Replace { text, .. }, Some(source)) => {
+                    self.replace_document(source, text, &mut modified, &mut documents, cancel)?;
                 }
-                (SourceEdit::Replace { text, .. }, Some(document)) => document.replace(text)?,
                 (SourceEdit::Replace { .. }, None) => {
                     return Err(source_error(format!("unknown captured document: {name}")));
                 }
@@ -265,7 +230,9 @@ impl CheckedInputs {
                 }
                 #[cfg(test)]
                 (SourceEdit::Add { module, text, .. }, None) => {
-                    if is_foundation_package(module.package()) {
+                    if is_foundation_package(module.package())
+                        || self.source_providers.owns_package(module.package())
+                    {
                         return Err(source_error(format!(
                             "cannot add a document to foundation package: {}",
                             module.package().as_str()
@@ -282,27 +249,23 @@ impl CheckedInputs {
                             module.package().as_str()
                         )));
                     }
-                    documents.push(DocumentInput {
-                        name: Cow::Owned(key),
-                        module,
-                        text,
-                        foundation: false,
-                    });
+                    capture_document(&mut documents, &name, module, text, cancel)?;
                 }
             }
         }
-        let documents = capture_documents(documents, cancel)?;
-        let foundation = self
+        let retained = self
             .sources
             .files()
-            .filter(|file| self.is_foundation_document(file));
+            .filter(|source| !modified.contains(&source.id()))
+            .cloned();
         let sources = database
             .replace_captured(documents, self.sources.packages().clone(), cancel)?
-            .include_files(foundation.cloned(), cancel)?;
+            .include_files(retained, cancel)?;
         Ok(Arc::new(Self {
             sources,
             environment: self.environment.clone(),
             semantic_reuse: self.semantic_reuse.clone(),
+            source_reuse: self.source_reuse.clone(),
             source_providers: self.source_providers.clone(),
             root: self.root.clone(),
             provenance: self.provenance.clone(),
@@ -310,6 +273,35 @@ impl CheckedInputs {
             edited: self.edited || !edits.is_empty(),
             compiler_contract: self.compiler_contract,
         }))
+    }
+
+    fn replace_document(
+        &self,
+        source: &SourceFile,
+        text: &str,
+        modified: &mut BTreeSet<FileId>,
+        documents: &mut Vec<CapturedSource>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<()> {
+        if !modified.insert(source.id()) {
+            return Err(source_error("duplicate physical source edit"));
+        }
+        if source.inline_range().is_some() {
+            return Err(source_error("cannot edit a non-physical source view"));
+        }
+        if self.is_foundation_document(source) {
+            return Err(source_error(format!(
+                "cannot replace packaged foundation document: {}",
+                source.name()
+            )));
+        }
+        capture_document(
+            documents,
+            source.name(),
+            source.module_identity(),
+            text,
+            cancel,
+        )
     }
 
     /// Checks the complete frozen snapshot in a fresh analysis database.
@@ -325,11 +317,13 @@ impl CheckedInputs {
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-        self.source_providers.validate(&self.sources, cancel)?;
+        // Acquisition checked the provider files. Edits cannot replace
+        // those Arcs or change the captured package environment.
         let mut database = self.environment.database()?;
         database.set_semantic_reuse(&self.semantic_reuse);
-        let snapshot = database
-            .snapshot(self.sources.clone(), cancel)
+        let snapshot = self
+            .source_reuse
+            .snapshot(&mut database, self.sources.clone(), cancel)
             .map_err(analysis_error)?;
         let root = snapshot
             .modules()
@@ -337,48 +331,33 @@ impl CheckedInputs {
             .ok_or_else(|| source_error(format!("captured root is absent: {}", self.root)))?
             .source()
             .id();
+        let inputs = Arc::new(Self {
+            source_reuse: snapshot.source_reuse(),
+            ..self.as_ref().clone()
+        });
         Ok(SourceAnalysis {
             snapshot,
             root,
-            inputs: self.clone(),
+            inputs,
         })
     }
 }
 
-impl<'a> DocumentInput<'a> {
-    fn replace(&mut self, text: &'a str) -> CompileResult<()> {
-        if self.foundation {
-            return Err(source_error(format!(
-                "cannot replace packaged foundation document: {}",
-                self.name
-            )));
-        }
-        self.text = text;
-        Ok(())
-    }
-}
-
-/// Snapshot edited documents for rechecking. Each document is copied with
-/// checked storage and cooperative cancellation.
-fn capture_documents(
-    documents: Vec<DocumentInput<'_>>,
+fn capture_document(
+    documents: &mut Vec<CapturedSource>,
+    name: &str,
+    module: &ModuleIdentity,
+    text: &str,
     cancel: &CancellationToken,
-) -> CompileResult<Vec<CapturedSource>> {
-    documents
-        .into_iter()
-        .filter(|document| !document.foundation)
-        .enumerate()
-        .map(|(index, document)| {
-            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-            Ok(CapturedSource {
-                // Display origins can coincide across packages; keys must not collapse them.
-                key: format!("capsule://document/{index}"),
-                display_name: copy_source_text(&document.name, cancel)?,
-                module: document.module.clone(),
-                text: copy_source_text(document.text, cancel)?,
-            })
-        })
-        .collect()
+) -> CompileResult<()> {
+    documents.push(CapturedSource {
+        // Display origins can coincide across packages.
+        key: format!("capsule://document/{}", documents.len()),
+        display_name: copy_source_text(name, cancel)?,
+        module: module.clone(),
+        text: copy_source_text(text, cancel)?,
+    });
+    Ok(())
 }
 
 pub(super) fn validate_source_size(bytes: usize) -> CompileResult<()> {
@@ -541,7 +520,7 @@ mod tests {
                 SourceLayer::Base,
             )
             .unwrap();
-        let (snapshot, providers) = session
+        let snapshot = session
             .analyze_inputs(
                 session.source_snapshot(),
                 false,
@@ -549,7 +528,9 @@ mod tests {
                 &cancel,
             )
             .unwrap();
-        let analysis = SourceAnalysis::capture(snapshot, file, None, providers, None).unwrap();
+        let analysis =
+            SourceAnalysis::capture(snapshot, file, None, session.source_providers.clone(), None)
+                .unwrap();
         let environment = analysis.inputs().environment().clone();
         session.set_const_limits(Default::default());
         session.set_parse_limits(Default::default());

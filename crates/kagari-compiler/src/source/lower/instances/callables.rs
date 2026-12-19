@@ -25,7 +25,8 @@ impl InstancePlanner<'_> {
         &self,
         declaration: &DefinitionId,
     ) -> Option<&NativeDeclaration> {
-        self.native_declarations.get(declaration)
+        self.declaration_module(declaration)?
+            .admitted_native_declaration(declaration)
     }
 
     pub(in crate::source::lower) fn native_getter(
@@ -226,7 +227,10 @@ impl InstancePlanner<'_> {
                 .collect::<Vec<_>>();
             self.record_interface(&implementation, &arguments, span)?;
             self.record_layout_root(&receiver, &Default::default(), span)?;
-            if kind == CallableImplementation::Script && self.owns(target) {
+            if kind == CallableImplementation::Script
+                && self.owns(target)
+                && !self.installed(target, &instance_arguments)?
+            {
                 self.enqueue_declaration(target, instance_arguments.clone(), span)?;
             }
             let instance = ConcreteFunctionIdentity {

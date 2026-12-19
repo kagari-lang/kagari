@@ -94,6 +94,7 @@ pub fn check_module(lowered: &LoweredModule, names: &ResolvedNames) -> AnalysisR
         &names,
         &declarations,
         BodyInputs {
+            prior: None,
             const_limits: Default::default(),
             selection: BodySelection::All,
             signatures: &signatures,

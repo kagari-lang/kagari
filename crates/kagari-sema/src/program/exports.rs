@@ -1,7 +1,7 @@
 //! Checked public namespace edges, canonical types and authored function declarations.
 
 use crate::{
-    program::{CheckedProgram, ProgramCheckError},
+    program::{CheckedProgram, ProgramCheckError, UpdatePlan},
     resolver::resolved::ResolvedName,
     semantic::signatures::FunctionImplementation,
 };
@@ -22,21 +22,21 @@ use kagari_hir::{
     },
 };
 use kagari_types::{names::NameNamespace, ty::Ty, visibility::Visibility};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// One public namespace, retaining independent type/module and value spellings.
 /// A module alias points to its canonical namespace rather than copying members.
 #[derive(Debug, Clone, Default)]
 pub struct ExportNamespace {
     pub modules: BTreeMap<String, ModuleIdentity>,
-    pub functions: BTreeMap<String, SourceDeclRef>,
+    pub functions: BTreeMap<String, DefinitionId>,
     /// Public constants and statics, including aliases of inaccessible modules.
     pub data: BTreeMap<String, DefinitionId>,
     pub types: BTreeMap<String, TypeExport>,
 }
 
 /// Checked meaning of a public type binding, independent of its re-export spelling.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeExport {
     /// Canonical source struct, enum, trait or opaque declaration identity.
     Declaration(DefinitionId),
@@ -56,25 +56,25 @@ pub enum TypeExport {
 /// preserve declarations, normalized closed aliases and rejection-only open aliases.
 #[derive(Debug, Clone, Default)]
 pub struct ProgramExports {
-    namespaces: BTreeMap<ModuleIdentity, ExportNamespace>,
-    entry: Option<SourceDeclRef>,
+    namespaces: BTreeMap<ModuleIdentity, Arc<ExportNamespace>>,
+    entry: Option<DefinitionId>,
 }
 
 impl ProgramExports {
-    /// Borrows public names in canonical module order; source units remain owned by the checked Program.
-    pub fn namespaces(&self) -> &BTreeMap<ModuleIdentity, ExportNamespace> {
+    /// Borrow public names and stable declaration identities in canonical module order.
+    pub fn namespaces(&self) -> &BTreeMap<ModuleIdentity, Arc<ExportNamespace>> {
         &self.namespaces
     }
 
     /// The root's zero-argument, non-generic script `main`, independently of visibility.
     /// This is a separate CLI capability and is absent from public lookup when private.
-    pub fn entry(&self) -> Option<&SourceDeclRef> {
+    pub fn entry(&self) -> Option<&DefinitionId> {
         self.entry.as_ref()
     }
 
     /// Resolves a relative public function path, including module/re-export aliases.
     /// Empty components, absent/private names and paths over the identity bound fail.
-    pub fn function(&self, root: &ModuleIdentity, path: &str) -> Option<&SourceDeclRef> {
+    pub fn function(&self, root: &ModuleIdentity, path: &str) -> Option<&DefinitionId> {
         let mut parts = path.split("::").peekable();
         let mut current = root;
         for _ in 0..MAX_IDENTITY_PATH_SEGMENTS {
@@ -93,6 +93,7 @@ impl ProgramExports {
 
     pub(super) fn collect(
         program: &CheckedProgram,
+        plan: Option<&UpdatePlan<'_>>,
         cancel: &CancellationToken,
     ) -> Result<Self, ProgramCheckError> {
         let root = program.root();
@@ -114,6 +115,29 @@ impl ProgramExports {
             let (identity, names) = catalog
                 .namespace_scope(&namespace)
                 .ok_or_else(|| ProgramCheckError::Exports("missing public namespace".into()))?;
+            if let NamespaceId::Module(source) = namespace
+                && let Some(previous) =
+                    plan.and_then(|plan| plan.shared_namespace(identity, source.file, program))
+            {
+                for target in previous.modules.values() {
+                    cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+                    pending.push(
+                        catalog
+                            .source_unit(target)
+                            .map(NamespaceId::Module)
+                            .or_else(|| catalog.installed_prefix(target))
+                            .ok_or_else(|| {
+                                ProgramCheckError::Exports(format!(
+                                    "missing public namespace {target}"
+                                ))
+                            })?,
+                    );
+                }
+                result
+                    .namespaces
+                    .insert(identity.clone(), Arc::clone(previous));
+                continue;
+            }
             let mut exported = ExportNamespace::default();
             for spelling in names.spellings() {
                 for category in NameNamespace::ALL {
@@ -123,7 +147,12 @@ impl ProgramExports {
                     };
                     match target {
                         ResolvedTarget::Source(source) if script_function(program, &source) => {
-                            exported.functions.insert(spelling.into(), source);
+                            let id = catalog.source_definition(&source).ok_or_else(|| {
+                                ProgramCheckError::Exports(format!(
+                                    "missing public function for {identity}::{spelling}"
+                                ))
+                            })?;
+                            exported.functions.insert(spelling.into(), id.clone());
                         }
                         ResolvedTarget::Source(source)
                             if matches!(
@@ -159,7 +188,9 @@ impl ProgramExports {
                     }
                 }
             }
-            result.namespaces.insert(identity.clone(), exported);
+            result
+                .namespaces
+                .insert(identity.clone(), Arc::new(exported));
         }
         result.entry = root
             .lowered
@@ -178,8 +209,13 @@ impl ProgramExports {
                     && program
                         .source_function(&source)
                         .is_some_and(|(_, signature)| signature.generic_params.is_empty()))
-                .then_some(source)
-            });
+                .then(|| {
+                    catalog.source_definition(&source).cloned().ok_or_else(|| {
+                        ProgramCheckError::Exports("missing script entry identity".into())
+                    })
+                })
+            })
+            .transpose()?;
         cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
         Ok(result)
     }

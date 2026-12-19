@@ -145,8 +145,14 @@ impl<'a> Driver<'a> {
         // Freeze the matching environment before any progress callback can
         // change session settings for a later request.
         let provenance = PackageBuildInput::capture(session, inputs, cancel)?;
-        let (snapshot, providers) = session.analyze_inputs(source, true, self, cancel)?;
-        SourceAnalysis::capture(snapshot, file, Some(provenance), providers, None)
+        let snapshot = session.analyze_inputs(source, true, self, cancel)?;
+        SourceAnalysis::capture(
+            snapshot,
+            file,
+            Some(provenance),
+            session.source_providers.clone(),
+            None,
+        )
     }
 
     /// Require a fully checked graph before lowering or exporting the package.
@@ -206,7 +212,7 @@ impl<'a> Driver<'a> {
 /// Optional text and executable outputs always refer to this exact lowering.
 pub struct Lowered<'a> {
     retained: Option<&'a Demands>,
-    compilation: CheckedCompilation<'a>,
+    pub(super) compilation: CheckedCompilation<'a>,
     mir: VerifiedMirProgram,
     options: &'a MirLoweringOptions,
     driver: Driver<'a>,

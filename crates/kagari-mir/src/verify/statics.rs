@@ -3,7 +3,10 @@ use crate::{
     function::MirModule,
     instruction::{CallTarget, Instruction},
 };
-use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
 use kagari_exec::{
     abi::representation::semantic_representation, exec_types::PublicItem, exports::ProgramExports,
     statics::validate_access,
@@ -18,7 +21,7 @@ pub(crate) fn valid(
 ) -> bool {
     modules
         .iter()
-        .all(|module| valid_module(module, Some((modules, exports)), cancel))
+        .all(|module| valid_module(module, Some((modules, exports)), None, cancel))
 }
 
 /// Standalone module verification checks owned entries and local authority. Imported
@@ -26,6 +29,7 @@ pub(crate) fn valid(
 pub(crate) fn valid_module(
     module: &MirModule,
     program: Option<(&[&MirModule], &ProgramExports)>,
+    supplied: Option<&HashSet<&DefinitionId>>,
     cancel: &CancellationToken,
 ) -> bool {
     let local = [module];
@@ -73,6 +77,9 @@ pub(crate) fn valid_module(
         };
         if !owner.module_slots.contains(descriptor) {
             return false;
+        }
+        if supplied.is_some_and(|cells| !cells.contains(&contract.declaration)) {
+            continue;
         }
         let Some(initializer) = owner.functions.get(descriptor.initializer.index()) else {
             return false;
@@ -189,6 +196,8 @@ pub(crate) fn valid_module(
                 && modules.iter().any(|owner| {
                     owner.module_slots.iter().any(|slot| {
                         slot.contract.supplier == owner.identity
+                            && supplied
+                                .is_none_or(|cells| cells.contains(&slot.contract.declaration))
                             && owner
                                 .functions
                                 .get(slot.initializer.index())

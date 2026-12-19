@@ -32,6 +32,7 @@ use kagari_exec::{
     builtin_bridges::RuntimePrimitive,
     call_contracts::interface::InterfaceCallContract,
     exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry},
+    ids::FunctionRef,
     operations::BinaryOp,
 };
 use kagari_mir::{
@@ -282,6 +283,21 @@ struct Lowering<'a, 'p> {
 }
 
 impl Lowering<'_, '_> {
+    // Resolve after all bodies have their final placement. A shared
+    // intrinsic wrapper can be defined by an earlier MIR module.
+    fn script_operand(&mut self, target: ProgramFunctionRef, callee: &MirFunction) -> FunctionRef {
+        let id = self.links.function_ref(target.module, target.function);
+        if target.module != self.module
+            || matches!(
+                callee.instance.generated.as_deref(),
+                Some(GeneratedEntry::BridgeWrapper(_))
+            )
+        {
+            self.tables.foreign.insert(id);
+        }
+        id
+    }
+
     fn instruction(
         &mut self,
         instruction: &MirInstruction,
@@ -335,12 +351,12 @@ impl Lowering<'_, '_> {
                 ref future,
             } => self.make_future(dst, function, arguments, future, span),
             MirInstruction::MakeSourceFunction { dst, ref target } => {
-                let target = self
-                    .links
-                    .mir
-                    .function(target)
-                    .expect("sealed source function value");
-                self.make_closure(dst, target, &[], span)
+                if let Some(target) = self.links.mir.function(target) {
+                    self.make_closure(dst, target, &[], span)
+                } else {
+                    let (id, signature) = self.links.installed(target, self.cancel)?;
+                    self.make_installed_function(dst, id, signature, span)
+                }
             }
             MirInstruction::MakeClosure {
                 dst,
@@ -556,6 +572,7 @@ impl Lowering<'_, '_> {
         if store && !descriptor.contract.mutable {
             return Err(self.unsupported(span, "store to immutable static"));
         }
+        let index = self.links.cell_index(self.module, index);
         check_limit(index, u16::MAX as usize, "compact static index")
             .map_err(|error| function_error(self.function, span, error))?;
         let opcode = match (store, value.bank) {
@@ -586,15 +603,30 @@ impl Lowering<'_, '_> {
                 module: self.module,
                 function: *function,
             },
-            CallTarget::SourceFunction(contract) => self
-                .links
-                .mir
-                .function(&ConcreteFunctionIdentity {
+            CallTarget::SourceFunction(contract) => {
+                let key = ConcreteFunctionIdentity {
                     declaration: contract.declaration.clone(),
                     arguments: contract.arguments.clone(),
                     generated: None,
-                })
-                .expect("sealed source call target"),
+                };
+                if let Some(local) = self.links.mir.function(&key) {
+                    local
+                } else {
+                    let (id, signature) = self.links.installed(&key, self.cancel)?;
+                    if args.len() != signature.params.len() {
+                        return Err(self.unsupported(span, "installed call arity"));
+                    }
+                    let inputs = args.iter().copied().zip(&signature.params);
+                    return self.direct_call(
+                        dst,
+                        inputs,
+                        &signature.result,
+                        Opcode::CallDirect,
+                        id,
+                        span,
+                    );
+                }
+            }
             CallTarget::Native(import) => return self.call_native(dst, import, args, span),
             CallTarget::InterfaceMethod(contract) => {
                 return self.call_interface(dst, contract, args, span);
@@ -626,21 +658,29 @@ impl Lowering<'_, '_> {
             return Err(self.unsupported(span, "async call"));
         }
         let result_ty = callee.semantic.result.as_ref().expect("sealed result type");
-        let [ref_base, scalar_base] = self.stage(
-            args.iter()
-                .enumerate()
-                .map(|(index, &arg)| (arg, &callee.semantic.params[&index])),
-            "direct call argument type",
-            span,
-        )?;
         let opcode = match callee.instance.generated.as_deref() {
             Some(GeneratedEntry::ProtocolHelper(_)) => Opcode::CallHelper,
             _ => Opcode::CallDirect,
         };
-        let target = self
-            .links
-            .function_ref(target.module, target.function)
-            .index() as u32;
+        let id = self.script_operand(target, callee);
+        let inputs = args
+            .iter()
+            .enumerate()
+            .map(|(index, &arg)| (arg, &callee.semantic.params[&index]));
+        self.direct_call(dst, inputs, result_ty, opcode, id, span)
+    }
+
+    fn direct_call<'a>(
+        &mut self,
+        dst: OperationResult,
+        inputs: impl Iterator<Item = (MirValue, &'a Ty)>,
+        result_ty: &Ty,
+        opcode: Opcode,
+        id: FunctionRef,
+        span: Span,
+    ) -> Result<(), EmitError> {
+        let [ref_base, scalar_base] = self.stage(inputs, "direct call argument type", span)?;
+        let target = id.index() as u32;
         self.emit_result(dst, result_ty, opcode, span, |result| {
             Operands::CallDirect {
                 ref_base,
