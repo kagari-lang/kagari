@@ -182,20 +182,22 @@ fn adapter_completion_navigates_to_its_authored_next_method() {
     let text =
         "fn inspect(source: Iterator<Item = i32>) { val cursor = source.map(|x| x); cursor. }";
     let (input, file) = authored_standard::capture("completion.kgr", text, false);
-    let snapshot = SemanticDb::default()
-        .snapshot(input, &Default::default())
-        .unwrap();
+    let cancel = Default::default();
+    let snapshot = SemanticDb::default().snapshot(input, &cancel).unwrap();
     let candidates = snapshot
         .queries()
-        .module(file, &Default::default())
+        .module(file, &cancel)
         .unwrap()
         .unwrap()
-        .method_completions(text.find("cursor. }").unwrap() + 7);
+        .method_completions(text.find("cursor. }").unwrap() + 7, &cancel)
+        .unwrap();
     let next = candidates
         .iter()
-        .find(|candidate| candidate.name == "next")
+        .find(|candidate| candidate.label == "next")
         .expect("next completion");
-    let declaration = snapshot.declaration(&next.declaration).unwrap();
+    let declaration = snapshot
+        .declaration(next.declaration.as_ref().unwrap())
+        .unwrap();
     let source = snapshot
         .source(declaration.source_location().unwrap().file)
         .unwrap();

@@ -1,4 +1,5 @@
 use super::hover_at;
+use crate::AnalyzerQueries;
 use kagari_base::span::Span;
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -44,6 +45,12 @@ fn hover_uses_exact_reference_spans_and_authored_docs() {
     let result = hover_at(&view, file, entry, &cancel).unwrap().unwrap();
     assert_eq!(result.range, Span::new(entry, entry + "entry".len()));
     assert_eq!(result.markdown, "```kgr\nentry: Entry\n```");
+    assert_eq!(
+        view.queries()
+            .definition_location(file, entry, &cancel)
+            .unwrap(),
+        result.declaration,
+    );
 
     let module = SOURCE.find("helpers::keep").unwrap();
     let result = hover_at(&view, file, module, &cancel).unwrap().unwrap();
@@ -52,4 +59,5 @@ fn hover_uses_exact_reference_spans_and_authored_docs() {
         result.markdown.contains("mod ") && result.markdown.ends_with("Helpers for the editor.")
     );
     assert!(result.declaration.is_some());
+    assert!(view.module(file).unwrap().checked_analysis().is_none());
 }

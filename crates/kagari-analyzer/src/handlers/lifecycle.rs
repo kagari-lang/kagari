@@ -26,6 +26,7 @@ pub(crate) enum Lifecycle {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ClientFeatures {
     pub(crate) completion_additional_edits: bool,
+    pub(crate) completion_snippets: bool,
     pub(crate) code_action_edit: bool,
     pub(crate) document_changes: bool,
     pub(crate) refresh_inlay_hints: bool,
@@ -36,10 +37,11 @@ impl ClientFeatures {
     pub(crate) fn from_initialize(params: &InitializeParams) -> Self {
         let text = params.capabilities.text_document.as_ref();
         let workspace = params.capabilities.workspace.as_ref();
+        let completion = text
+            .and_then(|text| text.completion.as_ref())
+            .and_then(|cap| cap.completion_item.as_ref());
         Self {
-            completion_additional_edits: text
-                .and_then(|text| text.completion.as_ref())
-                .and_then(|cap| cap.completion_item.as_ref())
+            completion_additional_edits: completion
                 .and_then(|item| item.resolve_support.as_ref())
                 .is_some_and(|resolve| {
                     resolve
@@ -47,6 +49,7 @@ impl ClientFeatures {
                         .iter()
                         .any(|p| p == "additionalTextEdits")
                 }),
+            completion_snippets: completion.is_some_and(|item| item.snippet_support == Some(true)),
             code_action_edit: text
                 .and_then(|text| text.code_action.as_ref())
                 .filter(|cap| cap.data_support == Some(true))

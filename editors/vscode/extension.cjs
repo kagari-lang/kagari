@@ -13,6 +13,12 @@ function schedulerSettings(settings) {
     : { mode };
   return {
     lintEnabled: settings.get('lint.enabled'),
+    completion: {
+      callableSnippets: settings.get('completion.callableSnippets', 'addParentheses'),
+    },
+    format: {
+      maxWidth: settings.get('format.maxWidth') ?? undefined,
+    },
     inlayHints: {
       bindingTypes: settings.get('inlayHints.bindingTypes'),
       closureParameterTypes: settings.get('inlayHints.closureParameterTypes'),

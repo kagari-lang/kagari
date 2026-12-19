@@ -38,7 +38,7 @@ use crate::{
 use kagari_hir::{
     collections::HashMap,
     hir::{
-        ids::{ConstId, ExprId, LocalId, ParamId, StaticId},
+        ids::{ConstId, ExprId, FunctionId, LocalId, ParamId, StaticId},
         writeability::Writeability,
     },
 };
@@ -167,6 +167,12 @@ impl ModuleSignatures {
     /// Borrows prepared callable contracts, including required/native declarations.
     pub fn functions(&self) -> &[TypedFunction] {
         &self.functions
+    }
+
+    /// Borrows a callable published in the corresponding lowered function slot.
+    /// Unavailable signature stages have no entries.
+    pub fn function(&self, id: FunctionId) -> Option<&TypedFunction> {
+        self.functions.get(id.index())
     }
 
     /// Borrows explicit static declaration types without checking or executing initializers.

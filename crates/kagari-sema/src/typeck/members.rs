@@ -2,9 +2,10 @@
 
 use crate::{
     aggregates::{
-        CatalogView, InherentMethodSignature,
+        CatalogView, InherentConstSignature, InherentMethodSignature,
         implementations::{ImplementationSearchContext, ImplementationSearchError},
     },
+    declarations::Declaration,
     language::semantics::{self as traits, ProtocolSemantics},
     typeck::{GenericBounds, generic_match, trait_solver::BODY_SEARCH_LIMITS},
     types::{TyExt, TypeSubstitution},
@@ -108,6 +109,62 @@ impl MemberQuery<'_> {
             .aggregates
             .normalize_application(&method.owner.substitute(&substitution), self.search())?;
         Ok((!owner.has_error() && !owner.conflicts_with(self.receiver)).then_some(substitution))
+    }
+
+    /// Check the authored visibility and owner of a method selected through a type path.
+    /// The ordinary call checker still checks the function's arguments and bounds.
+    pub fn inherent_associated_substitution(
+        &self,
+        method: &InherentMethodSignature,
+        importer: &ModuleIdentity,
+    ) -> Result<Option<TypeSubstitution>, ImplementationSearchError> {
+        if !method
+            .visibility
+            .allows(method.declaration.module(), importer)
+        {
+            return Ok(None);
+        }
+        self.inherent_substitution(method)
+    }
+
+    /// Source sites of constants applicable to this exact receiver and visible
+    /// from the requesting module. No constant initializer is evaluated.
+    pub fn inherent_constant_sites(
+        &self,
+        importer: &ModuleIdentity,
+    ) -> Result<Vec<&Declaration>, ImplementationSearchError> {
+        let mut result = Vec::new();
+        for item in self
+            .aggregates
+            .inherent_consts_for(self.receiver, self.cancel)
+        {
+            let (id, item) = item.map_err(|_| ImplementationSearchError::Cancelled)?;
+            if item.visibility.allows(id.module(), importer) && self.inherent_const_applies(item)? {
+                result.push(&item.site);
+            }
+        }
+        Ok(result)
+    }
+
+    pub(super) fn inherent_const_applies(
+        &self,
+        item: &InherentConstSignature,
+    ) -> Result<bool, ImplementationSearchError> {
+        let mut substitution = TypeSubstitution::default();
+        generic_match::infer(
+            &item.owner,
+            self.receiver,
+            &item.generic_params,
+            &mut substitution,
+            self.cancel,
+            None,
+        )?;
+        Ok(item.owner.substitute(&substitution) == *self.receiver
+            && item
+                .generic_params
+                .iter()
+                .all(|param| substitution.contains_key(param))
+            && self.bounds_allow(&item.bounds, &substitution, None, false)?)
     }
 
     /// Match an instance method's receiver and visibility at the requesting module.

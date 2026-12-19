@@ -12,9 +12,11 @@ use kagari_source::{
 use lsp_server::ErrorCode;
 use lsp_types::{
     ClientCapabilities, CodeAction, CodeActionContext, CodeActionKind, CodeActionOrCommand,
-    CodeActionParams, CompletionItem, CompletionParams, CompletionResponse, CompletionTextEdit,
-    Diagnostic, DocumentChanges, Location, MessageType, NumberOrString, OneOf, Position, Range,
-    TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri,
+    CodeActionParams, CompletionItem, CompletionList, CompletionParams, CompletionResponse,
+    CompletionTextEdit, Diagnostic, DidChangeConfigurationParams, DocumentChanges, Documentation,
+    InsertTextFormat, Location, MarkupContent, MarkupKind, MessageType, NumberOrString, OneOf,
+    Position, Range, TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri,
+    notification::DidChangeConfiguration,
     request::{CodeActionRequest, CodeActionResolveRequest, Completion, ResolveCompletionItem},
 };
 use serde_json::{from_value, json};
@@ -27,6 +29,163 @@ const COMPLETION: &str = include_str!("../../tests/fixtures/lsp/actions-completi
 const CONFLICT: &str = include_str!("../../tests/fixtures/lsp/actions-namespace-conflict.kgr");
 const TRAIT: &str = include_str!("../../tests/fixtures/lsp/actions-trait.kgr");
 const ORGANIZE: &str = include_str!("../../tests/fixtures/lsp/actions-organize.kgr");
+const RENDER: &str = include_str!("../../tests/fixtures/lsp/completion-render.kgr");
+
+#[test]
+fn completion_ranks_checked_types_and_applies_negotiated_callable_snippets() {
+    for support in [false, true] {
+        let scratch = Scratch::new();
+        let root = scratch.package("render", RENDER);
+        let file = file_uri(&root.join("root.kgr"));
+        let capabilities: ClientCapabilities = from_value(json!({
+            "textDocument": {"completion": {"completionItem": {"snippetSupport": support}}}
+        }))
+        .unwrap();
+        let mut client = TestLspClient::start_with_capabilities(
+            &scratch.0,
+            &[&root],
+            Hooks::default(),
+            capabilities,
+        );
+        client.open(&file, 1, RENDER);
+        let read = |client: &mut TestLspClient, marker, label| {
+            items(client, &file, find_range(RENDER, marker).end)
+                .into_iter()
+                .find(|item| item.label == label)
+                .expect("completion candidate")
+        };
+        let choose = read(&mut client, "candidate = palette::CHOO", "choose");
+        assert_eq!(choose.detail.as_deref(), Some("fn(index: i32) -> Color"));
+        assert_eq!(choose.filter_text.as_deref(), Some("choose"));
+        assert!(choose.documentation.is_none());
+        check_primary(&choose, support, "choose($1)$0", "choose");
+        check_primary(
+            &read(&mut client, "preset = palette::EM", "empty"),
+            support,
+            "empty()$0",
+            "empty",
+        );
+        for marker in [
+            "existing = palette::CHOO",
+            "-> Color = palette::choose",
+            "palette::{choose",
+        ] {
+            check_primary(&read(&mut client, marker, "choose"), false, "", "choose");
+        }
+        let callback = read(&mut client, "-> Color = palette::choose", "choose");
+        assert!(callback.sort_text.as_deref().unwrap().starts_with("0_"));
+        let mut round_tripped = choose.clone();
+        if !support {
+            round_tripped.insert_text_format = None;
+        }
+        let applicable = client
+            .roundtrip::<ResolveCompletionItem>(round_tripped)
+            .unwrap();
+        assert_eq!(applicable.text_edit, choose.text_edit);
+        assert_eq!(applicable.detail, choose.detail);
+        assert_eq!(applicable.sort_text, choose.sort_text);
+        assert_eq!(
+            applicable.documentation,
+            Some(Documentation::MarkupContent(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: "Selects a color from the requested index.".into(),
+            }))
+        );
+        if support {
+            for (value, enabled) in [("none", false), ("addParentheses", true)] {
+                client.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
+                    settings: json!({"kagari": {"completion": {"callableSnippets": value}}}),
+                });
+                check_primary(
+                    &read(&mut client, "candidate = palette::CHOO", "choose"),
+                    enabled,
+                    "choose($1)$0",
+                    "choose",
+                );
+            }
+            let list = items(&mut client, &file, find_range(RENDER, "= shade").end);
+            for (label, prefix) in [
+                ("near", "0_"),
+                ("Red", "0_"),
+                ("choose", "0_"),
+                ("number", "1_"),
+            ] {
+                let item = list.iter().find(|item| item.label == label).unwrap();
+                assert!(
+                    item.sort_text.as_deref().unwrap().starts_with(prefix),
+                    "{item:?}"
+                );
+            }
+        }
+        client.shutdown();
+    }
+}
+
+fn check_primary(item: &CompletionItem, snippets: bool, snippet: &str, plain: &str) {
+    let Some(CompletionTextEdit::Edit(edit)) = &item.text_edit else {
+        panic!("{item:?}");
+    };
+    if snippets {
+        assert_eq!(item.insert_text_format, Some(InsertTextFormat::SNIPPET));
+        assert_eq!(edit.new_text, snippet);
+    } else {
+        assert_eq!(item.insert_text_format, Some(InsertTextFormat::PLAIN_TEXT));
+        assert_eq!(edit.new_text, plain);
+    }
+}
+
+#[test]
+fn auto_import_limit_applies_after_checked_selection_and_is_retriggerable() {
+    const INPUT: &str = "mod api;\n\nfn fetch() {\n    NOMINAL_BOUNDARY;\n}\n";
+    let scratch = Scratch::new();
+    let root = scratch.package("boundary", INPUT);
+    let provider = |count| {
+        let mut source = (0..count)
+            .map(|index| format!("pub fn nominal_boundary_{index:03}() {{}}\n"))
+            .collect::<String>();
+        source.push_str("fn nominal_boundary_hidden() {}\n");
+        source
+    };
+    let api = root.join("api.kgr");
+    fs::write(&api, provider(65)).unwrap();
+    let api = file_uri(&api);
+    let file = file_uri(&root.join("root.kgr"));
+    let mut client = TestLspClient::start(&scratch.0, &[&root], Hooks::default());
+    client.open(&api, 1, &provider(65));
+    client.open(&file, 1, INPUT);
+    let token = find_range(INPUT, "NOMINAL_BOUNDARY");
+    let imports = |list: CompletionList| {
+        let names = list
+            .items
+            .into_iter()
+            .filter(|item| item.sort_text.as_deref().unwrap().starts_with("4_"))
+            .map(|item| item.label)
+            .collect::<Vec<_>>();
+        (list.is_incomplete, names)
+    };
+    assert_eq!(
+        imports(completion_list(&mut client, &file, token.start)),
+        (true, Vec::new())
+    );
+    let first = imports(completion_list(&mut client, &file, token.end));
+    assert_eq!(
+        first,
+        (
+            true,
+            (0..64)
+                .map(|i| format!("nominal_boundary_{i:03}"))
+                .collect()
+        )
+    );
+    assert_eq!(
+        imports(completion_list(&mut client, &file, token.end)),
+        first
+    );
+    client.change(&api, 2, &provider(64));
+    let exact = imports(completion_list(&mut client, &file, token.end));
+    assert_eq!(exact, (false, first.1));
+    client.shutdown();
+}
 
 #[test]
 fn completion_auto_import_negotiates_additional_edits_and_resolves_after_application() {
@@ -56,11 +215,35 @@ fn completion_auto_import_negotiates_additional_edits_and_resolves_after_applica
             .find(|item| item.label == "helper")
             .expect("auto-import helper");
         assert_eq!(item.additional_text_edits.is_none(), deferred);
-        let applicable = if deferred {
-            client.roundtrip::<ResolveCompletionItem>(item).unwrap()
-        } else {
-            item
-        };
+        let mut altered = item.clone();
+        altered.additional_text_edits = Some(vec![TextEdit::new(
+            Range::new(Position::new(0, 0), Position::new(0, 0)),
+            "use crate::api::hidden;\n".into(),
+        )]);
+        let rejected = client
+            .roundtrip::<ResolveCompletionItem>(altered)
+            .unwrap_err();
+        assert_eq!(rejected.code, ErrorCode::RequestFailed as i32);
+        assert!(
+            rejected
+                .message
+                .contains(if deferred { "edits" } else { "identity" })
+        );
+        let applicable = client
+            .roundtrip::<ResolveCompletionItem>(item.clone())
+            .unwrap();
+        assert_eq!(applicable.text_edit, item.text_edit);
+        assert_eq!(applicable.sort_text, item.sort_text);
+        assert_eq!(
+            applicable.documentation,
+            Some(Documentation::MarkupContent(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: "Returns the provider value.".into(),
+            }))
+        );
+        if !deferred {
+            assert_eq!(applicable.additional_text_edits, item.additional_text_edits);
+        }
         let edited = apply_completion(COMPLETION, applicable);
         let expected = COMPLETION
             .replacen("mod api;", "use crate::api::helper;\nmod api;", 1)
@@ -99,7 +282,12 @@ fn completion_uses_a_primary_qualified_edit_when_the_other_namespace_is_occupied
         )))
     );
     assert!(item.additional_text_edits.is_none());
-    let edited = apply_completion(CONFLICT, item);
+    let resolved = client
+        .roundtrip::<ResolveCompletionItem>(item.clone())
+        .unwrap();
+    assert_eq!(resolved.text_edit, item.text_edit);
+    assert!(resolved.additional_text_edits.is_none());
+    let edited = apply_completion(CONFLICT, resolved);
     assert_eq!(edited, CONFLICT.replace("Tok)", "crate::api::Token)"));
     client.change(&file, 2, &edited);
     assert_eq!(
@@ -557,6 +745,10 @@ fn actions(
 }
 
 fn items(client: &mut TestLspClient, file: &Uri, position: Position) -> Vec<CompletionItem> {
+    completion_list(client, file, position).items
+}
+
+fn completion_list(client: &mut TestLspClient, file: &Uri, position: Position) -> CompletionList {
     match client
         .roundtrip::<Completion>(CompletionParams {
             text_document_position: TextDocumentPositionParams::new(
@@ -570,8 +762,8 @@ fn items(client: &mut TestLspClient, file: &Uri, position: Position) -> Vec<Comp
         .unwrap()
         .unwrap()
     {
-        CompletionResponse::List(list) => list.items,
-        CompletionResponse::Array(items) => items,
+        CompletionResponse::List(list) => list,
+        CompletionResponse::Array(items) => panic!("expected CompletionList, got {items:?}"),
     }
 }
 

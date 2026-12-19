@@ -226,12 +226,11 @@ impl<'a> BodyChecker<'a> {
         for method in self.queries().inherent_methods(&ty, self.cancel) {
             let method = method.ok()?;
             if method.function.name != member
-                || !method.visibility.allows(
-                    method.declaration.module(),
-                    self.lowered.source.module_identity(),
-                )
                 || self
-                    .checked_query(self.member_query(&ty).inherent_substitution(method))
+                    .checked_query(self.member_query(&ty).inherent_associated_substitution(
+                        method,
+                        self.lowered.source.module_identity(),
+                    ))
                     .ok()?
                     .is_none()
             {

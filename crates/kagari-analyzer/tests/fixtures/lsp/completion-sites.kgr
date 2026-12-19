@@ -1,0 +1,32 @@
+use crate::{nested::{query}, tally};
+
+mod nested {
+    pub fn query() -> i32 {
+        1
+    }
+}
+
+fn tally() -> i32 {
+    2
+}
+
+struct Point {
+    val x: i32,
+    val y: i32,
+}
+
+trait Check {
+    fn probe(self) -> i32;
+}
+
+impl Check for Point {}
+
+#[tool::allow("unused_parameter")]
+fn focus<T>(point: Point) -> i32 where T: Check {
+    val count: i32 = crate::nested::query();
+    val pair = Point { x: count, y: tally() };
+    val Point { x: first, y } = pair;
+    val message = "report {first}";
+    // field comment
+    point.x
+}

@@ -1,11 +1,6 @@
 //! Finish program edges after import precedence and re-exports have settled.
 use crate::{
-    hir::{
-        expr::ExprKind,
-        path::PathNames,
-        pattern::{PatternBound, PatternKind},
-        place::PlaceKind,
-    },
+    hir::{nodes::qualified_paths::PathRole, path::PathNames},
     imports::scope::{NameTable, lookup_named_fields},
     imports::{
         BindingOrigin, ImportKind, ModuleImportFacts, NamespaceId, ResolvedTarget, SourceItem,
@@ -39,10 +34,16 @@ pub(super) fn add_references(
             facts.dependencies.push(hub.clone());
         }
     }
-    let References {
-        paths,
-        constructs_future,
-    } = collect_references(module, cancel)?;
+    let (mut constructs_future, paths) = module.module.nodes.qualified_paths(cancel)?;
+    if !constructs_future {
+        for function in &module.module.headers.functions {
+            cancel.check()?;
+            if function.is_async {
+                constructs_future = true;
+                break;
+            }
+        }
+    }
     let mut hash = Hasher::new_derive_key("kagari hir import participation v1");
     hash.update(&[u8::from(constructs_future)]);
     // Async introduces a nominal return type without a written path. Require an
@@ -55,8 +56,9 @@ pub(super) fn add_references(
             .dependencies
             .extend(catalog.module_for_unit(&unit).cloned());
     }
-    for path in paths {
+    for (path, role) in paths {
         cancel.check()?;
+        let path = ReferencePath(path, role);
         path.fingerprint(&mut hash);
         if let Some(hit) = path.lookup(catalog, &facts.scope, cancel)? {
             for origin in hit.via {
@@ -109,22 +111,16 @@ pub(super) fn method_traits(
     Ok(traits)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum PathLookup {
-    Name(NameNamespace),
-    NamedFields,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct ReferencePath<'a>(PathNames<'a>, PathLookup);
+#[derive(Clone, Copy)]
+struct ReferencePath<'a>(PathNames<'a>, PathRole);
 
 impl ReferencePath<'_> {
     fn fingerprint(self, hash: &mut Hasher) {
         let Self(path, lookup) = self;
         hash.update(&[match lookup {
-            PathLookup::Name(NameNamespace::Type) => 0,
-            PathLookup::Name(NameNamespace::Value) => 1,
-            PathLookup::NamedFields => 2,
+            PathRole::Name(NameNamespace::Type) => 0,
+            PathRole::Name(NameNamespace::Value) => 1,
+            PathRole::NamedFields => 2,
         }]);
         hash.update(&(path.len() as u64).to_le_bytes());
         for name in path.iter() {
@@ -141,10 +137,8 @@ impl ReferencePath<'_> {
     ) -> Result<Option<LookupHit>, Cancelled> {
         let Self(path, lookup) = self;
         let hit = match lookup {
-            PathLookup::Name(namespace) => {
-                catalog.lookup_path(scope, path, namespace, cancel)?.hit()
-            }
-            PathLookup::NamedFields => lookup_named_fields(
+            PathRole::Name(namespace) => catalog.lookup_path(scope, path, namespace, cancel)?.hit(),
+            PathRole::NamedFields => lookup_named_fields(
                 |namespace| catalog.resolve_path(scope, path, namespace, cancel),
                 |hit| matches!(hit.target, ResolvedTarget::Source(source) if matches!(source.item, SourceItem::Variant(_))),
             ),
@@ -158,77 +152,4 @@ impl ReferencePath<'_> {
             .hit()
             .filter(|hit| matches!(hit.target, ResolvedTarget::Source(_))))
     }
-}
-
-struct References<'a> {
-    paths: BTreeSet<ReferencePath<'a>>,
-    constructs_future: bool,
-}
-
-fn collect_references<'a>(
-    module: &'a LoweredModule,
-    cancel: &CancellationToken,
-) -> Result<References<'a>, Cancelled> {
-    let mut constructs_future = false;
-    for function in &module.module.headers.functions {
-        cancel.check()?;
-        if function.is_async {
-            constructs_future = true;
-            break;
-        }
-    }
-    let mut paths = BTreeSet::new();
-    let nodes = &module.module.nodes;
-    let mut record = |reference: ReferencePath<'a>| {
-        if !reference.0.qualifier().is_empty() {
-            paths.insert(reference);
-        }
-    };
-    let value = PathLookup::Name(NameNamespace::Value);
-    for (_, ty) in nodes.types() {
-        cancel.check()?;
-        if let Some(path) = ty.kind.path() {
-            record(ReferencePath(path, PathLookup::Name(NameNamespace::Type)));
-        }
-    }
-    for (_, expr) in nodes.expressions() {
-        cancel.check()?;
-        match &expr.kind {
-            ExprKind::Name { path } => record(ReferencePath(path.names(nodes), value)),
-            ExprKind::StructInit { path, .. } => {
-                record(ReferencePath(path.names(nodes), PathLookup::NamedFields))
-            }
-            ExprKind::AsyncBlock { .. } | ExprKind::Closure { is_async: true, .. } => {
-                constructs_future = true;
-            }
-            _ => {}
-        }
-    }
-    for (_, place) in nodes.places() {
-        cancel.check()?;
-        if let PlaceKind::Name(path) = place.kind {
-            record(ReferencePath(path, value));
-        }
-    }
-    for (_, pattern) in nodes.patterns() {
-        cancel.check()?;
-        match pattern.kind {
-            PatternKind::Struct { path, .. } => {
-                record(ReferencePath(path, PathLookup::NamedFields))
-            }
-            PatternKind::EnumVariant { path, .. } => record(ReferencePath(path, value)),
-            PatternKind::Range { start, end, .. } => {
-                for bound in [start, end] {
-                    if let PatternBound::Path(path) = bound {
-                        record(ReferencePath(path, value));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(References {
-        paths,
-        constructs_future,
-    })
 }

@@ -11,44 +11,49 @@ use kagari_hir::{
         BindingOrigin, DirectiveResolution, ImportKind, ResolvedTarget,
         bindings::LookupOutcome,
         catalog::{LookupContext, LookupHit, LookupResult},
+        scope::DeclarationNames,
     },
+    lower::LoweredModule,
 };
 use kagari_sema::{
-    AnalyzedModule, analysis::error::AnalysisError, db::ModuleView,
-    resolver::resolved::project_name, typeck::table::ResolvedTypeTarget,
+    analysis::error::AnalysisError,
+    db::ModuleView,
+    resolver::resolved::{ResolvedNames, project_name},
+    typeck::table::{ResolvedTypeTarget, TypeReferenceFacts},
 };
 use kagari_types::names::NameNamespace;
 
 fn type_hits(
-    facts: &AnalyzedModule,
+    module: ModuleView<'_>,
+    table: &impl TypeReferenceFacts,
+    offset: Option<usize>,
     sites: &SourceSites<'_>,
     cancel: &CancellationToken,
 ) -> Result<Vec<(Span, LookupHit)>, Cancelled> {
     let mut hits = Vec::new();
-    for (id, reference) in facts.lowered.module.nodes.types() {
+    let lowered = &module.lowered().module;
+    let names = module.names();
+    for (id, span) in lowered.nodes.type_ref_sites() {
         cancel.check()?;
+        if !at_offset(span, offset) {
+            continue;
+        }
+        let reference = lowered.type_ref(id);
         let Some(path) = reference.kind.path() else {
             continue;
         };
-        let Some(target) = facts
-            .typed
-            .type_table()
-            .type_ref(id)
-            .and_then(|ty| ty.target.as_ref())
-        else {
+        let Some(target) = table.type_ref(id).and_then(|ty| ty.target.as_ref()) else {
             continue;
         };
-        let Some(hit) =
-            facts
-                .names
-                .catalog
-                .resolve_path(&facts.names.items, path, NameNamespace::Type, cancel)
+        let Some(hit) = names
+            .catalog
+            .resolve_path(&names.items, path, NameNamespace::Type, cancel)
         else {
             continue;
         };
         let admitted = match (target, &hit.target) {
             (ResolvedTypeTarget::Source(expected), ResolvedTarget::Source(source)) => {
-                facts.names.catalog.source_definition(source) == Some(expected)
+                names.catalog.source_definition(source) == Some(expected)
             }
             _ => false,
         };
@@ -61,12 +66,14 @@ fn type_hits(
         }
         for (index, &span) in spans.iter().enumerate() {
             cancel.check()?;
-            if let Some(hit) = facts.names.catalog.resolve_path(
-                &facts.names.items,
-                path.prefix(index + 1),
-                NameNamespace::Type,
-                cancel,
-            ) {
+            if at_offset(span, offset)
+                && let Some(hit) = names.catalog.resolve_path(
+                    &names.items,
+                    path.prefix(index + 1),
+                    NameNamespace::Type,
+                    cancel,
+                )
+            {
                 hits.push((span, hit));
             }
         }
@@ -75,14 +82,18 @@ fn type_hits(
 }
 
 fn expression_hits(
-    facts: &AnalyzedModule,
+    lowered: &LoweredModule,
+    names: &ResolvedNames,
+    offset: Option<usize>,
     sites: &SourceSites<'_>,
     hits: &mut Vec<(Span, LookupHit)>,
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
-    let names = &facts.names;
-    for (id, expr) in facts.lowered.module.nodes.expressions() {
+    for (id, expr) in lowered.module.nodes.expressions() {
         cancel.check()?;
+        if !at_offset(lowered.module.expr_span(id), offset) {
+            continue;
+        }
         let ExprKind::Name { path } = &expr.kind else {
             continue;
         };
@@ -91,7 +102,7 @@ fn expression_hits(
         if matches!(path, ExprPath::Qualified { .. }) {
             continue;
         }
-        let path = path.names(&facts.lowered.module.nodes);
+        let path = path.names(&lowered.module.nodes);
         let qualify = |path| {
             names
                 .catalog
@@ -125,11 +136,15 @@ fn expression_hits(
         if spans.len() == path.len() {
             for (index, &span) in spans.iter().take(path.qualifier().len()).enumerate() {
                 cancel.check()?;
-                if let Some(hit) = qualify(path.prefix(index + 1)) {
+                if at_offset(span, offset)
+                    && let Some(hit) = qualify(path.prefix(index + 1))
+                {
                     hits.push((span, hit));
                 }
             }
-            if let (Some(&span), Some(hit)) = (spans.last(), full) {
+            if let (Some(&span), Some(hit)) = (spans.last(), full)
+                && at_offset(span, offset)
+            {
                 hits.push((span, hit));
             }
         } else if spans.is_empty()
@@ -138,20 +153,22 @@ fn expression_hits(
             // Synthetic shorthand name expressions have no PathExpr syntax.
             let span = sites
                 .expr_reference_span(id)
-                .unwrap_or_else(|| facts.lowered.module.expr_span(id));
-            hits.push((span, hit));
+                .unwrap_or_else(|| lowered.module.expr_span(id));
+            if at_offset(span, offset) {
+                hits.push((span, hit));
+            }
         }
     }
     Ok(())
 }
 
 fn import_hits(
-    facts: &AnalyzedModule,
+    names: &DeclarationNames,
+    offset: Option<usize>,
     sites: &SourceSites<'_>,
     hits: &mut Vec<(Span, LookupHit)>,
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
-    let names = &facts.names;
     for (slot, directive) in names.imports.directives.iter().enumerate() {
         cancel.check()?;
         let Some(path_sites) = sites.imports.get(slot) else {
@@ -159,6 +176,9 @@ fn import_hits(
         };
         for (end, span) in path_sites {
             cancel.check()?;
+            if !at_offset(*span, offset) {
+                continue;
+            }
             let prefix = &directive.segments[..*end];
             let terminal = *end == directive.segments.len();
             for namespace in NameNamespace::ALL {
@@ -241,9 +261,16 @@ impl<'a> NavigationIndex<'a> {
         cancel.check()?;
         let facts = analysis.analyze(cancel)?.facts();
         let sites = SourceSites::build(&facts.lowered, &analysis.syntax(), cancel)?;
-        let mut hits = type_hits(facts, &sites, cancel)?;
-        expression_hits(facts, &sites, &mut hits, cancel)?;
-        import_hits(facts, &sites, &mut hits, cancel)?;
+        let mut hits = type_hits(analysis, facts.typed.type_table(), None, &sites, cancel)?;
+        expression_hits(
+            &facts.lowered,
+            &facts.names,
+            None,
+            &sites,
+            &mut hits,
+            cancel,
+        )?;
+        import_hits(analysis.names(), None, &sites, &mut hits, cancel)?;
         cancel.check()?;
         Ok(Self { analysis, hits })
     }
@@ -256,4 +283,33 @@ impl<'a> NavigationIndex<'a> {
     pub(crate) fn hits(&self) -> &[(Span, LookupHit)] {
         &self.hits
     }
+}
+
+/// Cursor-local path provenance, using the applicable body or header facts.
+pub(crate) fn cursor_hits(
+    module: ModuleView<'_>,
+    names: Option<&ResolvedNames>,
+    table: &impl TypeReferenceFacts,
+    offset: usize,
+    sites: &SourceSites<'_>,
+    cancel: &CancellationToken,
+) -> Result<Vec<(Span, LookupHit)>, Cancelled> {
+    let mut hits = type_hits(module, table, Some(offset), sites, cancel)?;
+    if let Some(names) = names {
+        expression_hits(
+            module.lowered(),
+            names,
+            Some(offset),
+            sites,
+            &mut hits,
+            cancel,
+        )?;
+    }
+    import_hits(module.names(), Some(offset), sites, &mut hits, cancel)?;
+    cancel.check()?;
+    Ok(hits)
+}
+
+fn at_offset(span: Span, offset: Option<usize>) -> bool {
+    offset.is_none_or(|offset| span.start <= offset && offset < span.end)
 }

@@ -4,12 +4,17 @@ mod authored;
 #[cfg(test)]
 mod tests;
 
-use crate::{AnalyzerQueries, file::FileQueries};
+use crate::{
+    AnalyzerQueries,
+    file::{FileQueries, SelectedBody},
+    snapshot::CursorTarget,
+};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::DefinitionKind,
     span::Span,
 };
+use kagari_hir::imports::NamespaceId;
 use kagari_sema::{
     analysis::error::AnalysisError,
     callable::CallableSignature,
@@ -54,13 +59,40 @@ pub fn hover_at(
         return Ok(None);
     };
     let offset = range.start;
-    let declaration = queries.definition_at(file, offset, cancel)?;
+    let selected = SelectedBody::at(module, offset, cancel)?;
+    let query = selected.as_ref().map(|body| body.queries(cancel));
+    let target = queries.cursor_target(module, query.as_ref(), offset, cancel)?;
+    if let Some(CursorTarget::Parameter(site)) = &target {
+        let parameter = site.parameter;
+        let ty = (!parameter.ty.is_unresolved()).then(|| parameter.ty.clone());
+        let label = if let Some(ty) = &ty {
+            let declarations = module.signature_declarations(cancel)?;
+            format!("{}: {}", parameter.name, declarations.display_type(ty))
+        } else {
+            parameter.name.clone()
+        };
+        cancel.check()?;
+        return Ok(Some(HoverInfo {
+            range,
+            markdown: code_block(&label),
+            declaration: Some(site.origin),
+            ty,
+        }));
+    }
+    let declaration = match target.as_ref() {
+        Some(CursorTarget::Declaration(declaration)) => Some(declaration),
+        _ => None,
+    };
     if declaration.is_none()
         || declaration.is_some_and(|declaration| {
             matches!(&declaration.id, DeclarationId::Definition(id) if id.kind() == Some(DefinitionKind::Module))
         })
     {
-        let docs = queries.module_documentation_at(file, offset, cancel)?.or_else(|| {
+        let docs = match target.as_ref() {
+            Some(CursorTarget::Namespace(NamespaceId::Module(unit))) => view.module_graph().catalog
+                .module_for_unit(unit).and_then(|identity| queries.module_documentation(identity)),
+            _ => None,
+        }.or_else(|| {
             let name = &syntax.source().text()[range.start..range.end];
             // A module header is a declaration, not a use in the navigation index.
             let declaration = declaration?;
@@ -77,7 +109,6 @@ pub fn hover_at(
             }));
         }
     }
-    let file = FileQueries::new(module, cancel)?;
     let mut declaration = declaration;
     let mut authored = if let Some(declaration) = declaration {
         authored::at(&queries, declaration, cancel)?
@@ -86,6 +117,7 @@ pub fn hover_at(
     };
     if authored.is_none()
         && declaration.is_none_or(is_callable)
+        && let Some(file) = query.as_ref()
         && let Some(function) = file.source_function_at(offset)
         && declaration.is_none_or(|declaration| declaration.id == function.site.id)
     {
@@ -93,36 +125,46 @@ pub fn hover_at(
             authored = authored::at(&queries, function.site, cancel)?;
         }
         declaration = Some(function.site);
-        authored.get_or_insert_with(|| checked_header(&file, function.signature));
+        authored.get_or_insert_with(|| checked_header(file, function.signature));
     }
     // Unmaterialized named callees may have only the enclosing call's result
     // type at this offset (which can itself be callable). Show their signature.
     let ty = if declaration.is_some_and(is_callable) {
         None
     } else {
-        let ty = file.type_at(offset).filter(|ty| !ty.is_unresolved());
-        match declaration {
-            Some(declaration)
-                if matches!(declaration.id, DeclarationId::Binding(_))
-                    && (ty.is_none()
-                        || syntax.source().span(range) == Some(declaration.origin)) =>
-            {
-                binding_type(&file, declaration, cancel)?
-                    .filter(|ty| !ty.is_unresolved())
-                    .or(ty)
-            }
-            _ => ty,
+        let ty = if let Some(file) = &query {
+            file.type_at(offset)
+        } else {
+            queries.signature_type_at(module, offset, cancel)?
+        }
+        .filter(|ty| !ty.is_unresolved());
+        if let Some(declaration) = declaration
+            && matches!(declaration.id, DeclarationId::Binding(_))
+            && (ty.is_none() || syntax.source().span(range) == Some(declaration.origin))
+            && let Some(file) = &query
+        {
+            binding_type(file, declaration, cancel)?
+                .filter(|ty| !ty.is_unresolved())
+                .or(ty)
+        } else {
+            ty
         }
     };
-    let type_label = ty.as_ref().map(|ty| {
-        let label = file.facts.declarations.display_type(ty);
-        match declaration {
+    let type_label = if let Some(ty) = ty.as_ref() {
+        let declarations = match &query {
+            Some(file) => file.facts().declarations,
+            None => module.signature_declarations(cancel)?,
+        };
+        let label = declarations.display_type(ty);
+        Some(match declaration {
             Some(declaration) if matches!(declaration.id, DeclarationId::Binding(_)) => {
                 format!("{}: {label}", declaration.name)
             }
             _ => label,
-        }
-    });
+        })
+    } else {
+        None
+    };
     let mut header = authored.as_ref().map(|source| source.header.as_str());
     if header.is_none() && type_label.is_none() {
         header = declaration.map(|declaration| declaration.name.as_str());
@@ -148,7 +190,7 @@ fn checked_header(
     file: &FileQueries<'_>,
     signature: &impl CallableSignature,
 ) -> authored::DeclarationText {
-    let types = &file.facts.declarations;
+    let types = file.facts().declarations;
     let params = signature
         .parameters()
         .map(|(name, ty)| format!("{name}: {}", types.display_type(ty)))
@@ -169,7 +211,7 @@ fn binding_type(
     declaration: &Declaration,
     cancel: &CancellationToken,
 ) -> Result<Option<Ty>, Cancelled> {
-    let facts = file.facts;
+    let facts = file.facts();
     for binding in facts.names.bindings() {
         cancel.check()?;
         if facts.declarations.target(binding.resolved.clone()) != Some(declaration) {

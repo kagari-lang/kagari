@@ -5,7 +5,7 @@ pub(super) mod semantic_tokens;
 use crate::{
     coordinator::ContextOutcome,
     handlers::{
-        DocumentRequest, REFRESH_DECLARATIONS, RUN_CHECK, RequestInput, decode,
+        DocumentRequest, REFRESH_DECLARATIONS, RUN_CHECK, RequestInput, decode, formatting,
         lifecycle::{self, ClientFeatures, Lifecycle},
         refactoring::{self, WorkspaceInputs},
     },
@@ -17,7 +17,10 @@ use crate::{
 use kagari_analyzer::workspace::{ProjectionError, discovery::DeclarationScan};
 use kagari_base::cancellation::CancellationToken;
 use kagari_sema::db::ProjectView;
-use kagari_source::source::SourceFile;
+use kagari_source::{
+    identity::{FileId, Revision},
+    source::SourceFile,
+};
 use lsp_server::{ErrorCode, Request, RequestId, Response};
 use lsp_types::{
     InitializeParams, RenameFilesParams, WorkspaceSymbolParams,
@@ -46,6 +49,8 @@ struct Active {
     // None denotes a dispatched worker, still cancellable by ID.
     pending: Option<Pending>,
     edit_generation: Option<u64>,
+    completion: Option<CompletionInput>,
+    format_revision: Option<FormatInput>,
 }
 
 struct RequestTrace {
@@ -77,11 +82,30 @@ struct WaitingDocument {
     waited: bool,
 }
 
+struct CompletionInput {
+    file: FileId,
+    revision: Revision,
+    owners: BTreeMap<ContextKey, ContextVersion>,
+}
+
+struct FormatInput {
+    file: FileId,
+    revision: Revision,
+    open_epoch: Option<u64>,
+}
+
+#[derive(Default)]
+struct DocumentInputs {
+    views: Vec<Arc<ProjectView>>,
+    owner_versions: Vec<ContextVersion>,
+    workspace: Option<WorkspaceInputs>,
+}
+
 enum Admission {
     Wait,
     Empty,
     Error(ErrorCode, String),
-    Document(Vec<Arc<ProjectView>>, Option<WorkspaceInputs>),
+    Document(DocumentInputs),
 }
 
 impl MainLoop<'_> {
@@ -129,6 +153,8 @@ impl MainLoop<'_> {
                 cancel: CancellationToken::default(),
                 pending: None,
                 edit_generation: None,
+                completion: None,
+                format_revision: None,
             },
         );
         let method = self.requests.active[&id].trace.method.clone();
@@ -264,7 +290,7 @@ impl MainLoop<'_> {
             return Ok(());
         };
         if request.is_text_only() {
-            self.dispatch(id.clone(), request, file, Vec::new(), None, None);
+            self.dispatch(id.clone(), request, file, DocumentInputs::default(), None);
             return Ok(());
         }
         self.requests
@@ -357,16 +383,23 @@ impl MainLoop<'_> {
             Admission::Error(code, error) => {
                 self.respond(Response::new_err(id, code as i32, error))
             }
-            Admission::Document(views, workspace) => {
+            Admission::Document(inputs) => {
                 let Pending::Document(document) = work else {
                     unreachable!("document admission")
                 };
+                if document.request.needs_completion_owners() {
+                    let active = self.requests.active.get_mut(&id).expect("active request");
+                    active.completion = Some(CompletionInput {
+                        file: document.file.id(),
+                        revision: document.file.revision(),
+                        owners: document.contexts,
+                    });
+                }
                 self.dispatch(
                     id,
                     document.request,
                     document.file,
-                    views,
-                    workspace,
+                    inputs,
                     Some(if document.waited { "miss" } else { "hit" }),
                 );
             }
@@ -441,7 +474,8 @@ impl MainLoop<'_> {
             document.waited = true;
             return Admission::Wait;
         }
-        let mut views = Vec::new();
+        let mut inputs = DocumentInputs::default();
+        let needs_versions = document.request.needs_completion_owners();
         let mut consumers = Vec::new();
         let mut waiting = false;
         for (key, version) in &document.contexts {
@@ -454,7 +488,10 @@ impl MainLoop<'_> {
                         return modified();
                     }
                     if owners.contains(key) {
-                        views.push(view.clone());
+                        inputs.views.push(view.clone());
+                        if needs_versions {
+                            inputs.owner_versions.push(*version);
+                        }
                     }
                     if needs_workspace {
                         consumers.push(view.clone());
@@ -479,10 +516,8 @@ impl MainLoop<'_> {
             document.waited = true;
             Admission::Wait
         } else {
-            Admission::Document(
-                views,
-                needs_workspace.then(|| self.workspace_inputs(consumers)),
-            )
+            inputs.workspace = needs_workspace.then(|| self.workspace_inputs(consumers));
+            Admission::Document(inputs)
         }
     }
 
@@ -571,10 +606,14 @@ impl MainLoop<'_> {
         id: RequestId,
         request: DocumentRequest,
         file: Arc<SourceFile>,
-        views: Vec<Arc<ProjectView>>,
-        workspace: Option<WorkspaceInputs>,
+        inputs: DocumentInputs,
         cache: Option<&'static str>,
     ) {
+        let DocumentInputs {
+            views,
+            owner_versions,
+            workspace,
+        } = inputs;
         if let DocumentRequest::SemanticTokens(tokens) = request {
             self.dispatch_semantic_tokens(id, *tokens, file, views, cache);
             return;
@@ -582,6 +621,21 @@ impl MainLoop<'_> {
         let active = self.requests.active.get_mut(&id).expect("active request");
         active.trace.cache = cache;
         active.edit_generation = workspace.is_some().then_some(self.world.generation);
+        let format = request.is_formatting().then(|| {
+            active.format_revision = Some(FormatInput {
+                file: file.id(),
+                revision: file.revision(),
+                open_epoch: self
+                    .text
+                    .open
+                    .get(&file.id())
+                    .map(|document| document.epoch),
+            });
+            formatting::Settings {
+                projects: self.roots.format_options(file.name()),
+                max_width: self.config.format_width.clone(),
+            }
+        });
         let serial = active.serial;
         let tracing = active.trace.started.is_some();
         let cancel = active.cancel.clone();
@@ -590,6 +644,7 @@ impl MainLoop<'_> {
         let client = self.client;
         let inlay_hints = self.config.inlay_hints;
         let code_lens = self.config.code_lens;
+        let completion = self.config.completion;
         let generation = self.world.generation;
         let lexical = request
             .uses_lexical_index()
@@ -612,11 +667,14 @@ impl MainLoop<'_> {
             }
             let input = RequestInput {
                 views: &views,
+                owner_versions: &owner_versions,
                 lexical: lexical.as_deref(),
                 client,
                 workspace: workspace.as_ref(),
                 inlay_hints,
                 code_lens,
+                completion,
+                format: format.as_ref(),
                 generation,
             };
             let reply = match request.run(&file, &input, &cancel) {
@@ -703,20 +761,59 @@ impl MainLoop<'_> {
         else {
             return;
         };
-        let response = if active
+        active.trace.signature_reuse = signature_reuse;
+        let format_changed = active.format_revision.take().is_some_and(|input| {
+            self.text
+                .snapshot()
+                .file(input.file)
+                .is_none_or(|file| file.revision() != input.revision)
+                || self
+                    .text
+                    .open
+                    .get(&input.file)
+                    .map(|document| document.epoch)
+                    != input.open_epoch
+        });
+        let workspace_changed = active
             .edit_generation
-            .is_some_and(|generation| generation != self.world.generation)
-        {
+            .is_some_and(|generation| generation != self.world.generation);
+        let completion_changed = active
+            .completion
+            .take()
+            .is_some_and(|input| !self.completion_current(&input));
+        let response = if format_changed {
+            Response::new_err(
+                response.id,
+                ErrorCode::ContentModified as i32,
+                "document changed during formatting".into(),
+            )
+        } else if workspace_changed || completion_changed {
             Response::new_err(
                 response.id,
                 ErrorCode::ContentModified as i32,
                 "workspace changed during the request".into(),
             )
         } else {
-            active.trace.signature_reuse = signature_reuse;
             response
         };
         self.respond(response);
+    }
+
+    fn completion_current(&self, input: &CompletionInput) -> bool {
+        let Some(file) = self.world.sources.file(input.file) else {
+            return false;
+        };
+        if file.revision() != input.revision {
+            return false;
+        }
+        let owners = self.context_keys(file);
+        owners.len() == input.owners.len()
+            && owners.iter().all(|key| {
+                input
+                    .owners
+                    .get(key)
+                    .is_some_and(|&version| self.live_version(key) == Some(version))
+            })
     }
 
     fn respond(&mut self, response: Response) {

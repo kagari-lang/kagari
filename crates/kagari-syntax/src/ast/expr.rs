@@ -187,6 +187,24 @@ pub enum BinaryOp {
     GreaterEqual,
 }
 
+impl BinaryOp {
+    /// Binding precedence shared by parsing and formatting. Higher values bind tighter.
+    pub fn precedence(self) -> u8 {
+        match self {
+            Self::Or => 0,
+            Self::And => 1,
+            Self::Equal | Self::NotEqual | Self::IdentityEqual | Self::IdentityNotEqual => 2,
+            Self::Less | Self::LessEqual | Self::Greater | Self::GreaterEqual => 3,
+            Self::BitOr => 4,
+            Self::BitXor => 5,
+            Self::BitAnd => 6,
+            Self::ShiftLeft | Self::ShiftRight => 8,
+            Self::Add | Self::Subtract => 9,
+            Self::Multiply | Self::Divide | Self::Remainder => 10,
+        }
+    }
+}
+
 node!(
     /// A binary operation with explicit left and right child roles.
     ///

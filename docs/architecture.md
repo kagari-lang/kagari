@@ -1902,6 +1902,18 @@ overlay. Published package bindings and Host export identities belong to each co
 not the shared physical file. A loose file under a root uses its exports; an
 `untitled:` or other rootless file uses only the bundled foundation.
 
+Ordinary edits use the committed disk observations and the current overlays.
+The package loader records the ordered module declarations that drove its search
+and the remaining byte capacity. A worker inspects edited sources in their
+existing roots. If declarations and bounds still admit the same graph, Main
+replaces the edited text in affected projections using their existing bindings
+and package scopes. A malformed leaf can keep its bindings. Recovery in an
+ancestor that used to declare children requires renewed discovery. Opening,
+closing, saving, program-input watch events and explicit refresh still acquire
+disk inputs. A silent disk change can remain invisible through subsequent typing
+until one of these refreshes observes it. Accepted observations also invalidate
+other roots that consume the changed shared base.
+
 The semantic coordinator initializes and mutates Sema databases and returns
 immutable views. Each live context keeps its database across input revisions.
 Removing a context releases its handle and cancels the outstanding build;
@@ -1914,7 +1926,12 @@ The main loop publishes ready views alongside the captured physical snapshot. An
 interactive request retains only the source and owning views it actually uses. A
 request awaiting those views occupies no worker and cannot adopt a newer text revision
 or silently switch an already bound root/context. Syntax-only requests use a separate
-interactive worker. The open-file diagnostic lane debounces independently, merges
+serial worker. For formatting, workspace creation and option-file notifications
+queue an immutable snapshot of just the root's layout options on that worker.
+Both formatting methods use the snapshots ordered ahead of their admission.
+Settings-only changes do not refresh executable or semantic inputs. Before
+returning a verified edit, Main checks the exact source revision and open-document
+epoch. The open-file diagnostic lane debounces independently, merges
 Sema and optional `kagari-lint` contributions by context, and rejects mismatched
 run, context or buffer versions. Lint checks only the selected open files and
 inherits policy from the ancestor declarations. `kagari.lintEnabled` defaults
@@ -1932,6 +1949,27 @@ downstream package selections. An incomplete index falls back to checking the
 eligible scope. Workspace symbols use the syntax outlines without preparing
 semantic views. Auto-import actions resolve qualified paths with module
 visibility and both name namespaces checked before inserting a `use`.
+
+Completion classifies the cursor from the retained physical syntax and uses
+the current module's names and checked body or signature facts. It supports
+lexical and qualified names, receiver members, field keys, missing trait impl
+members and registered attributes. The latter two use the same stub and lint
+contracts as code actions. Local and member lists allow client-side matching.
+Auto-import matches reachable spellings case-insensitively. Lexical postings
+exclude only semantic sources they cover at the selected physical revision.
+The response defers empty-prefix auto-imports and limits published import items
+after all owning views agree. This limit does not apply to program validity.
+
+The initial completion response includes checked type or signature detail
+where available. Fixed sorting tiers give priority to the known destination
+type, local candidates and the active scope. Markdown is resolved on demand.
+Resolve authenticates the issued target and edits without rebuilding candidate
+lists. Both completion replies and Resolve replies check the document revision
+and owning views before publishing their edits. When supported
+by the client, `kagari.completion.callableSnippets` controls adding parentheses
+at callable sites. The default is `addParentheses`. The value `none`, an
+already-written argument list, and known function-value or import positions
+use plain text.
 
 The workspace check lane runs on save, manifest or lock change, and
 `kagari/runCheck`. It pins context generations separately from open-file

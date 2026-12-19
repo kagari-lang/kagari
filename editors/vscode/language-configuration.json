@@ -21,5 +21,24 @@
     ["(", ")"],
     ["\"", "\""],
     ["'", "'"]
+  ],
+  "indentationRules": {
+    "increaseIndentPattern": "^(?!\\s*(?://|/\\*|\\*)).*?(?:\\{|\\[|\\()\\s*$",
+    "decreaseIndentPattern": "^\\s*(?:\\}|\\]|\\))"
+  },
+  "onEnterRules": [
+    {
+      "beforeText": "^\\s*///(?!/)",
+      "action": { "indent": "none", "appendText": "/// " }
+    },
+    {
+      "beforeText": "^\\s*//!",
+      "action": { "indent": "none", "appendText": "//! " }
+    },
+    {
+      "beforeText": "^(?!\\s*(?:/\\*|\\*))(?:[^/]|/(?!/))*\\{\\s*$",
+      "afterText": "^\\s*\\}",
+      "action": { "indent": "indentOutdent" }
+    }
   ]
 }

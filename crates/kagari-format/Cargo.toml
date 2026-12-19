@@ -8,6 +8,7 @@ license.workspace = true
 kagari-base.workspace = true
 kagari-source.workspace = true
 kagari-syntax.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

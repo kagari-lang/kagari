@@ -3,6 +3,7 @@ use crate::report::{Color, MessageFormat, terminal::Progress};
 use clap::{Error, error::ErrorKind};
 use kagari::engine::source::driver::Profile;
 use kagari_bytecode::artifact::ArtifactKind;
+use kagari_format::IndentStyle;
 use kagari_lint::{policy::Level, registry::LintId};
 use rstest::rstest;
 use std::iter;
@@ -70,7 +71,7 @@ fn argument_errors_do_not_echo_control_characters(#[case] args: &[&str]) {
 #[rstest]
 #[case::frozen_build(&["build", "--frozen", "-p", "game", "--manifest-path", "project/Kagari.toml"], Command::Project { action: ProjectAction::Build(ArtifactKind::Package), options: ProjectArgs { packages: vec!["game".into()], locked: true, offline: true, manifest: Some("project/Kagari.toml".into()), ..Default::default() } })]
 #[case::project_check(&["check", "--workspace"], Command::CheckProject { project: ProjectArgs { workspace: true, ..Default::default() } })]
-#[case::fmt_dash(&["fmt", "-", "--max-width", "80"], Command::Format { source: "-".into(), options: FormatArgs { max_width: Some(80), ..Default::default() } })]
+#[case::fmt_dash(&["fmt", "-", "--max-width", "80", "--indent-style", "tabs"], Command::Format { source: "-".into(), options: FormatArgs { max_width: Some(80), indent_style: Some(IndentStyle::Tabs), ..Default::default() } })]
 #[case::fmt_stdin_flag(&["fmt", "--stdin"], Command::Format { source: "-".into(), options: FormatArgs::default() })]
 fn project_source_and_stdin_modes(#[case] args: &[&str], #[case] expected: Command) {
     assert_eq!(parse(args).unwrap().command, expected);
@@ -228,7 +229,7 @@ fn unsupported_diagnostic_output_is_a_usage_error(#[case] args: &[&str], #[case]
 #[case::stdin_flag_check(&["fmt", "--stdin", "--check"])]
 #[case::stdin_dash_check(&["fmt", "-", "--check"])]
 #[case::fmt_rejects_resolution(&["fmt", "--workspace", "--frozen"])]
-#[case::zero_max_width(&["fmt", "file.kgr", "--max-width", "0"])]
+#[case::invalid_indent_style(&["fmt", "file.kgr", "--indent-style", "tab"])]
 #[case::lint_help_with_resolution(&["lint", "--list-rules", "--locked"])]
 #[case::lint_help_with_json(&["lint", "--list-rules", "--message-format", "json"])]
 #[case::lint_help_with_override(&["lint", "--list-rules", "-D", "warnings"])]

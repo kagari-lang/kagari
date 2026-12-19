@@ -65,6 +65,14 @@
           "type": "boolean", "default": true, "scope": "window",
           "description": "Publish Kagari lint diagnostics for open files."
         },
+        "kagari.completion.callableSnippets": {
+          "type": "string", "enum": ["addParentheses", "none"], "default": "addParentheses", "scope": "window",
+          "description": "Add parentheses and argument tab stops to function and method completions in call positions."
+        },
+        "kagari.format.maxWidth": {
+          "type": ["integer", "null"], "minimum": 20, "maximum": 1000, "default": null, "scope": "window",
+          "description": "Override the Kagari formatter's target line width. Leave unset to use the project's width."
+        },
         "kagari.inlayHints.bindingTypes": {
           "type": "boolean", "default": true, "scope": "window",
           "description": "Show inferred local binding types."

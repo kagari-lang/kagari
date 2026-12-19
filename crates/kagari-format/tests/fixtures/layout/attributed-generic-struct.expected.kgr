@@ -1,4 +1,4 @@
 #[tool::allow("unused_parameter")]
 struct Boxed<T> {
-    var value: T
+    var value: T,
 }

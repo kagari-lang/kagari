@@ -113,7 +113,7 @@ fn core_and_local_variants_share_checked_constructor_and_pattern_facts() {
         .unwrap()
         .unwrap();
     assert_ne!(core.id, script.id);
-    assert_source_spelling(&snapshot, core, "kagari-core:///core/option.kgr", "Some");
+    assert_source_spelling(&snapshot, &core, "kagari-core:///core/option.kgr", "Some");
     assert_eq!(script.source_location().unwrap().file, file);
 }
 
@@ -159,7 +159,7 @@ fn explicit_variant_imports_shadow_prelude_in_calls_patterns_and_navigation() {
         } else {
             analysis.source().name()
         };
-        assert_source_spelling(&snapshot, declaration, uri, spelling);
+        assert_source_spelling(&snapshot, &declaration, uri, spelling);
         let DeclarationId::Definition(id) = &declaration.id else {
             panic!("variant declaration")
         };

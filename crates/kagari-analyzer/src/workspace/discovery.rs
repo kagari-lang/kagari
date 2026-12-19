@@ -13,7 +13,7 @@ use kagari_package::{
     filesystem::FilesystemSources,
     identity::PackageSelection,
     manifest::MANIFEST_NAME,
-    modules::{ModuleLimits, SourceInput},
+    modules::{ModuleDeclarations, ModuleLimits, SourceInput},
 };
 use kagari_source::{
     identity::FileId,
@@ -48,6 +48,7 @@ pub struct DiscoveredGraphDelta {
     exports: BTreeMap<String, ModuleIdentity>,
     export_inputs: ExportInputs,
     bases: BTreeMap<String, Option<String>>,
+    topology: OverlayTopology,
 }
 
 /// One root's bindings into the shared physical database; this does not own the texts.
@@ -59,6 +60,14 @@ pub struct CommittedProjectGraph {
     declarations: Option<Declarations>,
     exports: BTreeMap<FileId, ModuleIdentity>,
     export_inputs: ExportInputs,
+    topology: OverlayTopology,
+}
+
+#[derive(Default)]
+struct OverlayTopology {
+    declarations: BTreeMap<String, (usize, ModuleDeclarations)>,
+    byte_headroom: usize,
+    lookup_bytes: BTreeMap<String, Option<usize>>,
 }
 
 /// Which input closure to assemble. The caller routes rootless files separately.
@@ -76,7 +85,7 @@ pub enum ProjectContext<'a> {
 ///
 /// `previous` is the last committed graph of this root, if any. Paths no longer in the
 /// graph lose their base only if disk absence is observed, not merely on detachment.
-/// All refreshes currently discover the full root. Syntax and missing modules remain
+/// Syntax and missing modules remain
 /// recoverable editor inputs; manifest, declaration-tree and disk-read errors abort.
 pub fn discover_project(
     root: &Path,
@@ -93,7 +102,7 @@ pub fn discover_project(
     let capture = capture_project(&root, Some(overlays), cancel)?;
     let mut bases = BTreeMap::new();
     let mut exports = BTreeMap::new();
-    let (graph, manifests, declarations) = if let Some(mut capture) = capture {
+    let (graph, manifests, declarations, topology) = if let Some(mut capture) = capture {
         let required = capture.declarations.required
             && matches!(declaration_scan, DeclarationScan::RequireConfigured);
         let (declarations, evidence) =
@@ -109,7 +118,7 @@ pub fn discover_project(
             let text = if overlays.contains_key(path) {
                 read_base(&capture.disk, &capture.volume, path, cancel)?
             } else {
-                capture.texts.get(path).map(ToString::to_string)
+                capture.sources.texts.get(path).map(ToString::to_string)
             };
             bases.insert(path.clone(), text);
         }
@@ -124,7 +133,16 @@ pub fn discover_project(
                 bases.insert(path, Some(export.text));
             }
         }
-        (capture.graph, capture.manifests, Some(capture.declarations))
+        (
+            capture.graph,
+            capture.manifests,
+            Some(capture.declarations),
+            OverlayTopology {
+                declarations: capture.sources.declarations,
+                byte_headroom: capture.sources.byte_headroom,
+                lookup_bytes: capture.lookup_bytes,
+            },
+        )
     } else {
         (
             PackageGraph {
@@ -133,6 +151,7 @@ pub fn discover_project(
             },
             [manifest].into(),
             None,
+            OverlayTopology::default(),
         )
     };
     let mut loose = overlays
@@ -181,6 +200,7 @@ pub fn discover_project(
         exports,
         export_inputs,
         bases,
+        topology,
     })
 }
 
@@ -196,6 +216,15 @@ impl DiscoveredGraphDelta {
         self.bases
             .iter()
             .map(|(name, text)| (name.as_str(), text.as_deref()))
+    }
+
+    /// Module lookup paths for which the graph committed no physical base.
+    pub fn unbound_lookups(&self) -> impl Iterator<Item = (&str, Option<usize>)> {
+        self.topology
+            .lookup_bytes
+            .iter()
+            .filter(|(path, _)| !self.bases.contains_key(*path))
+            .map(|(path, bytes)| (path.as_str(), *bytes))
     }
 
     /// Configured export directory for the worker's watch probe, if any.
@@ -238,6 +267,7 @@ impl DiscoveredGraphDelta {
             declarations: self.declarations,
             exports,
             export_inputs: self.export_inputs,
+            topology: self.topology,
         })
     }
 }
@@ -282,8 +312,42 @@ impl CommittedProjectGraph {
         normalize_source_name(name).is_ok_and(|name| {
             self.paths.contains(&name)
                 || self.manifests.contains(&name)
+                || self.topology.lookup_bytes.contains_key(&name)
                 || self.contains_declaration_path(&name)
         })
+    }
+
+    /// Number of bytes returned by a declared module lookup. A missing
+    /// candidate is recorded separately from a path outside this capture.
+    pub fn lookup_bytes(&self, name: &str) -> Option<Option<usize>> {
+        self.topology.lookup_bytes.get(name).copied()
+    }
+
+    /// Whether an overlay must supply updated module declarations for this file.
+    pub fn inspects_overlay(&self, file: &SourceFile) -> bool {
+        self.topology.declarations.contains_key(file.name())
+    }
+
+    /// Return additional bytes relative to discovery if the edited source can
+    /// keep its captured bindings. An unbound lookup, reserved source without
+    /// captured text, or edited export requires discovery.
+    pub fn overlay_growth(
+        &self,
+        file: &SourceFile,
+        declarations: Option<&ModuleDeclarations>,
+    ) -> Option<usize> {
+        let Some((bytes, expected)) = self.topology.declarations.get(file.name()) else {
+            return (!self.contains_path(file.name())).then_some(0);
+        };
+        (file.text().len() <= ModuleLimits::default().max_file_bytes
+            && declarations == Some(expected))
+        .then(|| file.text().len().saturating_sub(*bytes))
+    }
+
+    /// Can every discovery read still fit? A growing source may be counted once
+    /// against earlier trees' shared budget and once within the current tree.
+    pub fn fits_overlay_growth(&self, growth: usize) -> bool {
+        growth <= self.topology.byte_headroom / 2
     }
 
     /// Whether this absolute path or local file URI was a manifest input (including the

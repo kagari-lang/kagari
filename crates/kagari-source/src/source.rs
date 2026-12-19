@@ -160,6 +160,15 @@ impl SourceFile {
         &self.content.text
     }
 
+    /// Returns the complete physical source text, including for an inline module.
+    /// Reuses the string allocation when no other source snapshot retains it.
+    pub fn into_text(self) -> String {
+        match Arc::try_unwrap(self.content) {
+            Ok(content) => content.text,
+            Err(content) => content.text.clone(),
+        }
+    }
+
     pub fn id(&self) -> FileId {
         self.id
     }

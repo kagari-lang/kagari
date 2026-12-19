@@ -31,13 +31,14 @@ fn extension_completion_requires_a_trait_import() {
             .unwrap();
         let methods = FileQueries::new(snapshot.module(app.id()).unwrap(), &Default::default())
             .unwrap()
-            .method_completions(offset);
+            .method_completions(offset, &Default::default())
+            .unwrap();
         assert!(
-            methods.iter().any(|method| method.name == "abs"),
+            methods.iter().any(|method| method.label == "abs"),
             "{methods:?}"
         );
         assert_eq!(
-            methods.iter().any(|method| method.name == "sin"),
+            methods.iter().any(|method| method.label == "sin"),
             has_extension,
             "{methods:?}"
         );
@@ -74,7 +75,8 @@ fn generic<T: Read>(value: T) { value. }
     let file = snapshot.module(id).unwrap();
     let candidates = FileQueries::new(file, &Default::default())
         .unwrap()
-        .method_completions(text.find("value. }").unwrap() + 6);
+        .method_completions(text.find("value. }").unwrap() + 6, &Default::default())
+        .unwrap();
     for (name, owner, expected_docs) in [
         ("inherited", DefinitionKind::Trait, "Inherited body."),
         ("read", DefinitionKind::Impl, "Concrete body."),
@@ -86,15 +88,19 @@ fn generic<T: Read>(value: T) { value. }
     ] {
         let matching = candidates
             .iter()
-            .filter(|candidate| candidate.name == name)
+            .filter(|candidate| candidate.label == name)
             .collect::<Vec<_>>();
         assert_eq!(matching.len(), 1, "{name}: {candidates:?}");
         let candidate = matching[0];
-        let DeclarationId::Definition(identity) = &candidate.declaration else {
+        assert_eq!(candidate.call_arguments(), Some(false));
+        assert_eq!(candidate.detail.as_deref(), Some("fn() -> i32"));
+        let DeclarationId::Definition(identity) = candidate.declaration.as_ref().unwrap() else {
             panic!("source identity")
         };
         assert_eq!(identity.segments().first().unwrap().kind, owner);
-        let declaration = snapshot.declaration(&candidate.declaration).unwrap();
+        let declaration = snapshot
+            .declaration(candidate.declaration.as_ref().unwrap())
+            .unwrap();
         assert_eq!(declaration.source_location().unwrap().file, id);
         assert_eq!(
             &text[declaration.source_location().unwrap().range.start
@@ -104,7 +110,7 @@ fn generic<T: Read>(value: T) { value. }
         assert_eq!(
             snapshot
                 .queries()
-                .documentation(&candidate.declaration)
+                .documentation(candidate.declaration.as_ref().unwrap())
                 .unwrap()
                 .documentation,
             expected_docs
@@ -112,13 +118,14 @@ fn generic<T: Read>(value: T) { value. }
     }
     let generic = FileQueries::new(file, &Default::default())
         .unwrap()
-        .method_completions(text.rfind("value. }").unwrap() + 6);
+        .method_completions(text.rfind("value. }").unwrap() + 6, &Default::default())
+        .unwrap();
     for name in ["inherited", "read"] {
         let method = generic
             .iter()
-            .find(|candidate| candidate.name == name)
+            .find(|candidate| candidate.label == name)
             .unwrap();
-        let DeclarationId::Definition(identity) = &method.declaration else {
+        let DeclarationId::Definition(identity) = method.declaration.as_ref().unwrap() else {
             panic!("trait identity")
         };
         assert_eq!(
@@ -129,7 +136,7 @@ fn generic<T: Read>(value: T) { value. }
     assert!(
         !generic
             .iter()
-            .any(|candidate| candidate.name == "len_bytes")
+            .any(|candidate| candidate.label == "len_bytes")
     );
 }
 
@@ -161,15 +168,18 @@ fn floats(value: Box<f64>) { value. }
     ] {
         let methods = FileQueries::new(file, &Default::default())
             .unwrap()
-            .method_completions(offset);
+            .method_completions(offset, &Default::default())
+            .unwrap();
         assert_eq!(
-            methods.iter().any(|method| method.name == "ordered"),
+            methods.iter().any(|method| method.label == "ordered"),
             ordered,
             "{methods:?}"
         );
-        assert!(
-            methods.iter().any(|method| method.name == "choose"),
-            "{methods:?}"
-        );
+        let choose = methods
+            .iter()
+            .find(|method| method.label == "choose")
+            .expect("generic method remains available");
+        assert_eq!(choose.call_arguments(), Some(true));
+        assert_eq!(choose.detail.as_deref(), Some("fn(value: U) -> U"));
     }
 }

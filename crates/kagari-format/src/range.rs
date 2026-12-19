@@ -1,5 +1,7 @@
 //! Selection of complete syntax siblings using their physical byte spans.
 
+pub(crate) mod recovery;
+
 use crate::{
     comments::{Attachment, Comments, is_comment},
     syntax::declaration_child,
@@ -49,14 +51,11 @@ pub(crate) fn find<'a>(
     ) {
         return Ok(None);
     }
-    let mut parts = Vec::new();
-    for element in elements {
-        cancel.check()?;
-        if let Some(part) = Part::new(owner, element, comments) {
-            parts.push(part);
-        }
-    }
-    Ok(fragment(owner, selection, &parts))
+    let parts = collect_parts(owner, elements, comments, cancel)?;
+    let Some((first, last)) = selected_bounds(selection, &parts) else {
+        return Ok(None);
+    };
+    Ok(Some(fragment(owner, &parts[first..=last])))
 }
 
 fn covers(outer: Span, inner: Span) -> bool {
@@ -112,7 +111,7 @@ impl<'a> Part<'a> {
                 PartKind::Comment(comments.attachment(&token)?),
             ),
             ElementRef::Token(token) => (token.span(), PartKind::Other),
-            ElementRef::Missing { .. } => unreachable!("formatter rejects malformed source"),
+            ElementRef::Missing { at } => (Span::new(at as usize, at as usize), PartKind::Other),
         };
         Some(Self {
             element,
@@ -122,7 +121,23 @@ impl<'a> Part<'a> {
     }
 }
 
-fn fragment<'a>(owner: NodeRef<'a>, selection: Span, parts: &[Part<'a>]) -> Option<Fragment<'a>> {
+fn collect_parts<'a>(
+    owner: NodeRef<'a>,
+    elements: Vec<ElementRef<'a>>,
+    comments: &Comments,
+    cancel: &CancellationToken,
+) -> Result<Vec<Part<'a>>, Cancelled> {
+    let mut parts = Vec::new();
+    for element in elements {
+        cancel.check()?;
+        if let Some(part) = Part::new(owner, element, comments) {
+            parts.push(part);
+        }
+    }
+    Ok(parts)
+}
+
+fn selected_bounds(selection: Span, parts: &[Part<'_>]) -> Option<(usize, usize)> {
     let mut first = parts
         .iter()
         .position(|part| intersects(part.span, selection))?;
@@ -145,9 +160,16 @@ fn fragment<'a>(owner: NodeRef<'a>, selection: Span, parts: &[Part<'a>]) -> Opti
     {
         return None;
     }
-    Some(Fragment {
+    Some((first, last))
+}
+
+fn fragment<'a>(owner: NodeRef<'a>, siblings: &[Part<'a>]) -> Fragment<'a> {
+    Fragment {
         owner,
-        span: Span::new(parts[first].span.start, parts[last].span.end),
+        span: Span::new(
+            siblings.first().expect("selected sibling").span.start,
+            siblings.last().expect("selected sibling").span.end,
+        ),
         elements: siblings.iter().map(|part| part.element).collect(),
-    })
+    }
 }

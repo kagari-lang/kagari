@@ -60,8 +60,8 @@ impl HostChecks {
         }
     }
 
-    // LSP rediscovers a graph on ordinary edits. Decisions still check the
-    // exact source revision and effective import scope before reuse.
+    // A refreshed graph can share decisions if the publication is unchanged.
+    // Validation still keys each decision on source revision and import scope.
     pub(super) fn reuse(&mut self, previous: &Self) {
         if self.published == previous.published && self.supplied == previous.supplied {
             self.checked = previous.checked.clone();

@@ -1,15 +1,17 @@
 use crate::snapshot::SnapshotQueries;
-use kagari_base::cancellation::CancellationToken;
-use kagari_sema::{analysis::error::AnalysisError, db::ModuleView};
-
-use kagari_hir::imports::{NamespaceId, ResolvedTarget};
-use kagari_sema::declarations::{Declaration, DeclarationId};
-use kagari_syntax::ast::borrow::AstNode;
-
-use {
-    kagari_base::identity::ModuleIdentity,
-    kagari_source::identity::{FileId, FileSpan},
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::ModuleIdentity,
+    span::Span,
 };
+use kagari_hir::imports::{NamespaceId, ResolvedTarget};
+use kagari_sema::{
+    analysis::error::AnalysisError,
+    db::ModuleView,
+    declarations::{Declaration, DeclarationId},
+};
+use kagari_source::identity::{FileId, FileSpan};
+use kagari_syntax::ast::{borrow::AstNode, module::ModuleSyntax, visit::NodeRef};
 
 #[cfg(test)]
 mod tests;
@@ -40,9 +42,7 @@ pub struct ModuleDocumentation {
 impl SnapshotQueries<'_> {
     /// Reads a module's authored documentation without checking signatures or bodies.
     pub fn module_documentation(&self, module: &ModuleIdentity) -> Option<ModuleDocumentation> {
-        let file = self
-            .analysis
-            .module(self.analysis.module_graph().node(module)?.file)?;
+        let file = self.analysis.module_by_identity(module)?;
         let syntax = file.syntax();
         Some(ModuleDocumentation {
             module: module.clone(),
@@ -53,11 +53,37 @@ impl SnapshotQueries<'_> {
 
     /// Reads documentation for an exact declared identity without checking bodies.
     pub fn documentation(&self, id: &DeclarationId) -> Option<DeclarationDocumentation> {
-        let declaration = self.analysis.declaration(id)?;
-        self.analysis.modules().find_map(|module| {
-            module.declarations().get(id)?;
-            declaration_documentation(module, declaration)
-        })
+        let owner = match id {
+            DeclarationId::Definition(id) | DeclarationId::GenericParameter { owner: id, .. } => {
+                id.module()
+            }
+            DeclarationId::Binding(_) => return None,
+        };
+        let module = self.analysis.module_by_identity(owner)?;
+        declaration_documentation(module, module.declarations().get(id)?)
+    }
+
+    /// Reads only Markdown for a known declaration's authored site.
+    ///
+    /// The caller supplies the logical owner to retain copied-source mappings and
+    /// to distinguish the same physical file mounted under different module names.
+    /// Returns no text when the site does not identify an authored declaration in
+    /// that module. Returns an error if the request was cancelled.
+    pub fn declaration_markdown(
+        &self,
+        owner: &ModuleIdentity,
+        origin: FileSpan,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, Cancelled> {
+        cancel.check()?;
+        let Some(module) = self.analysis.module_by_identity(owner) else {
+            return Ok(None);
+        };
+        let Some(range) = module.source().local_range(origin) else {
+            return Ok(None);
+        };
+        let syntax = module.syntax();
+        Ok(declaration_node(&syntax, range, cancel)?.map(|node| node.documentation()))
     }
 
     /// Resolves a position to a module namespace and reads its documentation.
@@ -103,10 +129,7 @@ fn declaration_documentation(
         .source()
         .local_range(declaration.source_location()?)?;
     let syntax = module.syntax();
-    let node = syntax.descendants().find(|node| {
-        node.declaration_name()
-            .is_some_and(|name| name.body_span() == local_range)
-    })?;
+    let node = declaration_node(&syntax, local_range, &CancellationToken::default()).ok()??;
     let documentation = node.documentation();
     let written_signature = node.text().to_owned();
     Some(DeclarationDocumentation {
@@ -114,4 +137,31 @@ fn declaration_documentation(
         documentation,
         written_signature,
     })
+}
+
+fn declaration_node<'a>(
+    syntax: &'a ModuleSyntax,
+    range: Span,
+    cancel: &CancellationToken,
+) -> Result<Option<NodeRef<'a>>, Cancelled> {
+    let mut found = None;
+    syntax.visit_owned(&mut |node| {
+        if found.is_some() || cancel.check().is_err() {
+            return false;
+        }
+        let body = node.body_span();
+        if range.start < body.start || range.end > body.end {
+            return false;
+        }
+        if node
+            .declaration_name()
+            .is_some_and(|name| name.body_span() == range)
+        {
+            found = Some(node);
+            return false;
+        }
+        true
+    });
+    cancel.check()?;
+    Ok(found)
 }

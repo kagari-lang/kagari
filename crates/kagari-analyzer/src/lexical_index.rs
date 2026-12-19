@@ -12,6 +12,7 @@ use kagari_base::{
 };
 use kagari_source::{
     identity::{FileId, Revision},
+    source::SourceFile,
     source_database::SourceSnapshot,
 };
 use std::{
@@ -144,20 +145,46 @@ impl LexicalIndex {
             .flat_map(|(_, entries)| entries.iter())
     }
 
-    /// Visit files spelling any identifier with this prefix. A file can appear
-    /// more than once when multiple identifiers match. This includes written
-    /// import aliases, which are not declarations in the outline.
-    pub fn files_with_prefix<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = FileId> + 'a {
-        self.postings
-            .range(Arc::<str>::from(prefix)..)
-            .take_while(move |(name, _)| name.starts_with(prefix))
-            .flat_map(|(_, files)| files.iter().copied())
+    /// Includes matching declarations, written aliases and files with a glob
+    /// that could expose a spelling absent from their own tokens.
+    pub(crate) fn matching_files(
+        &self,
+        exact: Option<&str>,
+        mut matches: impl FnMut(&str) -> bool,
+        cancel: &CancellationToken,
+    ) -> Result<BTreeSet<FileId>, Cancelled> {
+        let mut matches_files = self.glob_files.clone();
+        if let Some(name) = exact {
+            for &file in self
+                .postings
+                .get(name)
+                .into_iter()
+                .flat_map(|files| files.iter())
+            {
+                cancel.check()?;
+                matches_files.insert(file);
+            }
+        } else {
+            for (name, files) in &self.postings {
+                cancel.check()?;
+                if !matches(name) {
+                    continue;
+                }
+                for &file in files.iter() {
+                    cancel.check()?;
+                    matches_files.insert(file);
+                }
+            }
+        }
+        cancel.check()?;
+        Ok(matches_files)
     }
 
-    /// Visit files with a written path glob, which can export a name without
-    /// spelling it. Resolve each prospective re-export before showing it.
-    pub fn glob_files(&self) -> impl Iterator<Item = FileId> + '_ {
-        self.glob_files.iter().copied()
+    /// Whether this logical module's current authored text is indexed.
+    pub(crate) fn covers_origin(&self, source: &SourceFile) -> bool {
+        self.files
+            .get(&source.origin_id())
+            .is_some_and(|file| file.revision == source.revision())
     }
 
     fn insert(

@@ -3,3 +3,7 @@ mod helper;
 fn main() {
     crate::helper::answer();
 }
+
+fn completion_probe() -> i32 {
+    crate::helper::answer()
+}

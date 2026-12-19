@@ -46,7 +46,7 @@ impl BodyBuilder {
                         module
                             .declarations
                             .imported_types()
-                            .target(id)
+                            .resolved(&name)
                             .map(|item| &item.declaration)
                     })
             } else {

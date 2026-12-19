@@ -355,6 +355,7 @@ without ancestor configuration discovery. Tables and fields are strict:
 
 ```toml
 [format]
+indent_style = "spaces"
 indent_width = 4
 max_width = 100
 newline = "preserve"
@@ -368,12 +369,23 @@ non_upper_camel_case = "warn"
 non_upper_case_globals = "warn"
 ```
 
-Indent width accepts 1–16; maximum width accepts 20–1000. Newline accepts
-`preserve`, `lf` or `crlf`. Preserve selects CRLF only if every existing newline
-is CRLF; mixed, empty and newline-free input selects LF. CLI `--indent-width`,
-`--max-width` and `--newline` override configuration. Width is a target: literals,
-comments and other indivisible text may exceed it. Style settings are not
-executable inputs and do not affect compiler fingerprints.
+Indent style accepts `spaces` or `tabs`. Indent width accepts 1–16 and sets the
+visual tab-stop width. Maximum width accepts 20–1000. Newline accepts `preserve`,
+`lf` or `crlf`. Preserve selects CRLF when every existing newline is CRLF. Mixed,
+empty and newline-free input selects LF. CLI `--indent-style`, `--indent-width`,
+`--max-width` and `--newline` override project settings. The formatter checks
+effective values before parsing. Literal, comment and other indivisible text may
+exceed the target width. Style settings do not affect compiler fingerprints.
+
+For editor formatting, the language server starts with the active workspace
+root's `[format]` settings. An explicit `kagari.format.maxWidth` overrides
+the project width. Omit it on startup to inherit the project width. A sent
+empty `format` object or `maxWidth: null` clears a prior override. Each
+formatting request's `insertSpaces` and `tabSize` determine indentation style
+and width. Rootless documents start from defaults. If the known owning roots
+disagree after overrides, or effective settings are invalid, the server rejects
+the request without an edit. Adding, changing or deleting the root's options
+file updates subsequent requests on clients that supply watched-file events.
 
 Each rule accepts `allow`, `warn` or `deny`. Levels apply in this order:
 
@@ -452,10 +464,17 @@ patterns, async/await, propagation, literals and interpolation. Syntax construct
 layout documents, comment attachment is tracked separately, and a dedicated printer
 chooses line breaks. See [syntax architecture](../architecture/syntax.md#formatting).
 
-Formatting changes whitespace only. It preserves non-whitespace tokens **including
-comments**, literal spelling and interpolation text; it performs no import sorting,
-parenthesis removal or comma insertion. Single-line import groups keep no padding
-inside their braces: `use pkg::{first, second};`. Comments retain their text/order and
+Formatting changes whitespace and optional final commas in supported list roles.
+It preserves all other tokens, their order, literal spelling and interpolation
+text. The formatter emits an optional final comma when an eligible list uses an
+expanded layout and omits it in a flat or hugged list. Eligible lists include
+call arguments, value/type/closure parameters, fields, variants and payloads,
+array elements, tuple elements, grouped imports, pattern fields and arguments,
+and match arms. The formatter preserves interior separators, the required comma
+in a singleton tuple, grouping parentheses and the final `..base` of a struct
+update without a comma. Commas in generic arguments, attribute arguments, and
+`where` clauses retain their spelling. Single-line import groups keep no padding
+inside their braces, as in `use pkg::{first, second};`. Comments retain their text/order and
 leading/trailing/dangling attachment; prose is not reflowed. In a file or inline
 module with items, one blank line follows the last `//!` in the module header,
 before the first item's outer docs, attributes or declaration. A doc-only module
@@ -466,8 +485,19 @@ In traits and impls, a method is separated from each adjacent member by one blan
 line even without documentation. Consecutive undocumented associated types and
 constants stay compact. Leading comments and attributes stay with their method;
 trailing comments stay with the preceding member. These rules add no padding
-before the first member, between undocumented fields or variants, or in statements
-and expression lists.
+before the first member or between undocumented fields or variants. Consecutive
+single-line module siblings of the same import, constant, static or type-alias
+family stay compact unless there is an authored blank line or a leading item
+comment. Block declarations are separated by one blank line before the leading
+comments and attributes of the next sibling. In statement blocks, an authored
+gap between statements becomes one blank line.
+
+Callable signatures place spaces around `->`. Long argument lists use one
+argument per line. When the opening line fits and comments retain their
+attachment, a sole block-like argument or a trailing multiline closure can
+share the call's opening and closing lines. Long member chains align dot
+segments one indentation level beyond the receiver. Broken binary expressions
+break after the operator, with continuation indentation determined by precedence.
 
 Complete interpolated strings are preserved verbatim, including physical newlines,
 continuation whitespace and delimiter spelling, even when layout requests a
@@ -475,11 +505,28 @@ different newline style.
 Holes accept only identifiers with optional `:?`, not expressions or comments.
 Output has a final newline. Reformatting with the same options is idempotent.
 
-Before returning output, the library reparses it and verifies the token sequence
-and normalized typed grammar structure, including interpreted operators. Both
-checks matter: equal lexer tokens alone do not preserve adjacency-sensitive shifts, generic closers or closures. Malformed input
-or a preservation failure leaves the file unchanged with diagnostics. Semantic
-errors alone do not block formatting, so `fn answer()->i32{true}` is formattable.
+When the printed bytes match the original, the formatter checks cancellation and
+returns them without a second parse. For changed bytes, it parses the final
+document once. It classifies eligible commas from each actual parse and compares
+the retained lexical streams, comment attachment and typed grammar. The typed
+comparison keeps the interpretation of
+adjacency-sensitive shifts, generic closers and closures. Syntax diagnostics or a
+preservation failure prevent writes. Semantic errors alone do not block formatting,
+so `fn answer()->i32{true}` is formattable.
+
+Range formatting uses half-open UTF-8 byte spans. A clean selection can expand
+to the smallest complete unit or contiguous siblings. With syntax diagnostics,
+the formatter can edit one complete top-level item before an independently
+malformed sibling. It requires unambiguous comment ownership and stable token
+boundaries on both sides. Earlier errors, selections crossing recovery, parser
+limits and ranges splitting UTF-8 or CRLF boundaries prevent the edit. The
+final parse must retain the item, its grammar and attachment, and the same
+later diagnostics at shifted source locations. Text outside the edit stays
+byte-identical. Full-document formatting requires a clean parse.
+
+The language server maps ranges on the captured document using UTF-16 and
+returns edits only while that document revision and open lifetime match. A
+refused range in malformed input returns no edit.
 
 Only changed files are written. Reads retain captured contents, metadata and file
 identity; writeback rechecks all three. A sibling temporary file is written,

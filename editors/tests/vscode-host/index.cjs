@@ -155,12 +155,174 @@ async function checkCodeLens(uri) {
       const lenses = await vscode.commands.executeCommand('vscode.executeCodeLensProvider', uri, 10);
       return lenses?.find((item) => item.command?.command === 'kagari.peekReferences' && item.command.title === '1 reference');
     });
-    assert.equal(lens.command.arguments[0], uri.toString());
+    assert.equal(vscode.Uri.parse(lens.command.arguments[0]).toString(), uri.toString());
     assert.equal(lens.command.arguments[2].length, 1);
     await vscode.commands.executeCommand(lens.command.command, ...lens.command.arguments);
     await record('[kagari-host] live CodeLens setting, reference count and editor peek command passed');
   } finally {
     await settings.update('codeLens.references', undefined, vscode.ConfigurationTarget.Global);
+  }
+}
+
+async function checkCallableCompletion(editor, original) {
+  const document = editor.document;
+  const settings = vscode.workspace.getConfiguration('kagari');
+  const option = 'completion.callableSnippets';
+  const label = 'smoke_answer';
+  const call = `${label}(41)`;
+  const prefix = 'SMOKE_A';
+  const offset = original.indexOf(call);
+  assert.ok(offset >= 0);
+  const draft = original.replace(call, prefix);
+  const position = () => document.positionAt(offset + prefix.length);
+  const completions = (resolveCount) => vscode.commands.executeCommand(
+    'vscode.executeCompletionItemProvider', document.uri, position(), undefined, resolveCount);
+  const itemName = (item) => typeof item.label === 'string' ? item.label : item.label.label;
+  const getItem = async (snippets) => {
+    const { list, index } = await waitFor('configured callable completion', async () => {
+      const list = await completions(0);
+      const index = list?.items.findIndex((item) => itemName(item) === label) ?? -1;
+      if (index < 0) return false;
+      const item = list.items[index];
+      return snippets === (item.insertText instanceof vscode.SnippetString) && { list, index };
+    });
+    const initial = list.items[index];
+    assert.match(initial.detail, /fn.*i32.*i32/);
+    assert.equal(initial.documentation, undefined);
+    const item = (await completions(index + 1)).items.find((item) => itemName(item) === label);
+    assert.equal(item.detail, initial.detail);
+    assert.equal(item.documentation?.value, 'Adds one to a seed.');
+    if (snippets) assert.equal(item.insertText?.value, `${label}($1)$0`);
+    else assert.equal(item.insertText, label);
+  };
+
+  async function accept(expected) {
+    await vscode.commands.executeCommand('editor.action.triggerSuggest');
+    await waitFor('suggestion to be inserted', async () => {
+      await vscode.commands.executeCommand('acceptSelectedSuggestion');
+      const text = document.getText();
+      if (text === draft) return false;
+      assert.equal(text, original.replace(call, expected));
+      return true;
+    });
+  }
+
+  try {
+    await replace(editor, draft, offset + prefix.length);
+    await getItem(true);
+    await accept(`${label}()`);
+    assert.equal(document.offsetAt(editor.selection.active), offset + label.length + 1);
+    await vscode.commands.executeCommand('type', { text: '41' });
+    assert.equal(document.getText(), original);
+
+    await settings.update(option, 'none', vscode.ConfigurationTarget.Global);
+    await replace(editor, draft, offset + prefix.length);
+    await getItem(false);
+    await accept(label);
+
+    await settings.update(option, undefined, vscode.ConfigurationTarget.Global);
+    await replace(editor, draft, offset + prefix.length);
+    await getItem(true);
+    await record('[kagari-host] callable completion, lazy docs, tab stop, and live settings/reset passed');
+  } finally {
+    await settings.update(option, undefined, vscode.ConfigurationTarget.Global);
+    await replace(editor, original);
+  }
+}
+
+async function checkIndentation(editor) {
+  const document = editor.document;
+  const type = async text => {
+    // Replacing the entire draft invalidates tokenization on every line at once.
+    // VS Code falls back to inherited indentation until the preceding state is ready.
+    await vscode.commands.executeCommand('editor.action.forceRetokenize');
+    await vscode.commands.executeCommand('type', { text });
+  };
+  const example = 'fn example() {}';
+  await replace(editor, example, example.indexOf('}'));
+  await type('\n');
+  assert.equal(document.getText(), 'fn example() {\n    \n}');
+  assert.ok(editor.selection.active.isEqual(new vscode.Position(1, 4)));
+
+  for (const [open, close] of [['[', ']'], ['(', ')'], ['{', '}']]) {
+    await replace(editor, `fn example() {\n    val value = ${open}`);
+    await type('\n');
+    assert.equal(document.lineAt(2).text, '        ', `Enter after ${open}`);
+    await type(close);
+    assert.equal(document.lineAt(2).text, `    ${close}`, `Type ${close} on the indented line`);
+  }
+  for (const marker of ['///', '//!']) {
+    await replace(editor, `    ${marker} Explains the next declaration.`);
+    await type('\n');
+    assert.equal(document.lineAt(1).text, `    ${marker} `);
+  }
+  await replace(editor, '//// Ordinary comment');
+  await type('\n');
+  assert.equal(document.lineAt(1).text, '');
+  await record('[kagari-host] Enter splits braces, indents open delimiters, dedents closers and continues doc comments');
+}
+
+async function checkFormatting(folder, runDirectory) {
+  const document = await vscode.workspace.openTextDocument(vscode.Uri.joinPath(folder.uri, 'root.kgr'));
+  const editor = await vscode.window.showTextDocument(document, { preview: false });
+  const projectFile = vscode.Uri.joinPath(folder.uri, 'Kagari.tools.toml').fsPath;
+  const project = await fs.readFile(projectFile, 'utf8');
+  const draft = await fs.readFile(path.join(runDirectory, 'formatting-draft.kgr'), 'utf8');
+  const original = document.getText();
+  const settings = vscode.workspace.getConfiguration('kagari');
+  const option = 'format.maxWidth';
+  const request = { tabSize: 3, insertSpaces: false };
+  const narrow = 'fn invoke() {\n\tconsume(\n\t\tfirst_argument,\n\t\tsecond_argument,\n\t\tthird_argument,\n\t);\n}\n';
+  const wide = 'fn invoke() {\n\tconsume(first_argument, second_argument, third_argument);\n}\n';
+  async function offeredFormat(description, expected) {
+    let observed;
+    try {
+      await waitFor(description, async () => {
+        const edits = await vscode.commands.executeCommand('vscode.executeFormatDocumentProvider', document.uri, request);
+        if (!edits?.length) return false;
+        const replacements = edits.map(({ range, newText }) => ({
+          start: document.offsetAt(range.start), end: document.offsetAt(range.end), newText,
+        })).sort((left, right) => right.start - left.start);
+        observed = document.getText();
+        for (const { start, end, newText } of replacements) {
+          observed = observed.slice(0, start) + newText + observed.slice(end);
+        }
+        return observed === expected;
+      });
+    } catch (error) {
+      throw new Error(`${description} last returned ${JSON.stringify(observed)}`, { cause: error });
+    }
+  }
+
+  try {
+    assert.equal(settings.get(option), null, 'Project width applies without a user override');
+    editor.options = request;
+    await replace(editor, draft);
+    await offeredFormat('initial project width with request tabs', narrow);
+    await vscode.commands.executeCommand('editor.action.formatDocument');
+    assert.equal(document.getText(), narrow, 'Format Document applies real analyzer edits with request tabs');
+    await replace(editor, draft);
+
+    await settings.update(option, 120, vscode.ConfigurationTarget.Global);
+    await offeredFormat('live width override', wide);
+    await settings.update(option, undefined, vscode.ConfigurationTarget.Global);
+    await offeredFormat('project width after override removal', narrow);
+
+    const version = document.version;
+    await fs.writeFile(projectFile, '[format]\nmax_width = 120\n');
+    await offeredFormat('disk-only project width update', wide);
+    await fs.writeFile(projectFile, project);
+    await offeredFormat('disk-only project width restoration', narrow);
+    await fs.unlink(projectFile);
+    await offeredFormat('project width fallback after deletion', wide);
+    assert.equal(document.version, version, 'Watcher results apply without another buffer revision');
+    assert.equal(await fs.readFile(document.fileName, 'utf8'), original, 'Draft remains unsaved');
+    await record('[kagari-host] Format Document, request tabs, live width override/reset and disk-only style changes passed');
+  } finally {
+    await settings.update(option, undefined, vscode.ConfigurationTarget.Global);
+    await fs.writeFile(projectFile, project);
+    await replace(editor, original);
+    await document.save();
   }
 }
 
@@ -200,10 +362,13 @@ exports.run = async function run() {
   await waitFor('Kagari activation', () => extension.isActive);
   await record(`[kagari-host] standalone .kgr recognized; analyzer=${process.env.KAGARI_HOST_ANALYZER}`);
   await checkCodeLens(await checkWorkspaceDefinitions(folders));
+  await checkFormatting(folders[0], runDirectory);
   const editor = await vscode.window.showTextDocument(document, { preview: false });
   const original = document.getText();
   const themes = [];
   try {
+    await checkCallableCompletion(editor, original);
+    await checkIndentation(editor);
     themes.push(await checkTheme(editor, 'Default Light Modern', vscode.ColorThemeKind.Light));
     themes.push(await checkTheme(editor, 'Default Dark Modern', vscode.ColorThemeKind.Dark));
     await replace(editor, original);
@@ -214,6 +379,7 @@ exports.run = async function run() {
       standaloneLanguageId: document.languageId,
       extensionActive: extension.isActive, themes,
       workspaceDefinitions: folders.map((folder) => folder.name), incrementalDefinition: true, codeLens: true,
+      callableCompletion: true, indentation: true, formatting: true,
       limits: 'No public TextMate token-scope API. Automated editing checks do not establish visual or token-inspector acceptance.',
     };
     await fs.writeFile(path.join(runDirectory, 'result.json'), JSON.stringify(report, null, 2) + '\n');

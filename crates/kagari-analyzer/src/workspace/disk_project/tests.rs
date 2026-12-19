@@ -359,7 +359,7 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
             .queries()
             .definition_at(file, call, &Default::default())
             .unwrap(),
-        Some(target)
+        Some(target.clone())
     );
     let contexts = workspace.analyze_files([file], &cancel).unwrap();
     contexts[0].snapshot.check_program(file, &cancel).unwrap();

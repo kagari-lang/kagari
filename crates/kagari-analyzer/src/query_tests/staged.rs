@@ -356,6 +356,24 @@ fn selected_local_function_reconstructs_static_ancestry_without_checking_parent(
             .iter()
             .all(|binding| binding.name != "hidden" && binding.name != "broken")
     );
+    let use_offset = text.find("helper()").unwrap();
+    let navigation = result_project
+        .queries()
+        .definition_at(file, use_offset, &Default::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(navigation.name, "helper");
+    assert_eq!(
+        navigation.origin.range.start,
+        text.rfind("helper()").unwrap()
+    );
+    assert!(
+        result_project
+            .module(file)
+            .unwrap()
+            .checked_analysis()
+            .is_none()
+    );
 
     let complete = db
         .snapshot(sources.snapshot(), &Default::default())

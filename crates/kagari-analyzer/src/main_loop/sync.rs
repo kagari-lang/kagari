@@ -49,6 +49,7 @@ impl MainLoop<'_> {
             }
             decode::<InitializedParams>(params)?;
             self.lifecycle = Lifecycle::Running;
+            self.register_format_watch();
             for id in self.roots.entries.keys().copied().collect::<Vec<_>>() {
                 self.begin_discovery(id, DeclarationScan::RequireConfigured);
             }
@@ -73,7 +74,7 @@ impl MainLoop<'_> {
                 }
                 let name = changed?;
                 if before != self.text.snapshot().revision() {
-                    self.refresh_document(&name, self.config.debounce);
+                    self.changed_overlay(&name, self.config.debounce);
                 } else {
                     // Identical source revisions can carry a new client version.
                     self.publication.restart(self.config.debounce);
@@ -97,6 +98,9 @@ impl MainLoop<'_> {
                 let previous_check = self.config.check_on_save.clone();
                 let previous_hints = self.config.inlay_hints;
                 let previous_lenses = self.config.code_lens;
+                let previous_debounce = self.config.debounce;
+                let previous_threads = self.config.max_check_threads;
+                let previous_lint = self.config.lint_enabled;
                 self.config.update(params.settings)?;
                 self.refresh_presentation(
                     previous_hints != self.config.inlay_hints,
@@ -106,8 +110,14 @@ impl MainLoop<'_> {
                     self.stop_checks();
                     self.prune_diagnostics();
                 }
-                self.publication.restart(self.config.debounce);
-                if !self.config.lint_enabled {
+                if previous_debounce != self.config.debounce
+                    || previous_threads != self.config.max_check_threads
+                    || previous_lint != self.config.lint_enabled
+                    || previous_check != self.config.check_on_save
+                {
+                    self.publication.restart(self.config.debounce);
+                }
+                if previous_lint && !self.config.lint_enabled {
                     self.clear_lint();
                 }
             }

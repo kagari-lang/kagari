@@ -1,27 +1,46 @@
 //! Completion from retained syntax and checked facts. Documentation and protocol edits
 //! are not part of candidate collection.
 
-mod cursor;
+mod attributes;
+mod context;
+mod detail;
+mod expected;
+mod impl_members;
+mod names;
+mod struct_fields;
 
+#[cfg(test)]
+mod specialized_tests;
 #[cfg(test)]
 mod tests;
 
-use self::cursor::{CompletionSite, SiteKind, import_namespace};
-use crate::{file::FileQueries, snapshot::SnapshotQueries};
-use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
+use self::context::{CompletionSite, NameRole, SiteKind};
+use crate::{
+    file::{FileQueries, SelectedBody},
+    ide::imports::{self, ImportQuery, ImportSuggestion},
+    lexical_index::LexicalIndex,
+    snapshot::SnapshotQueries,
+};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::{DefinitionKind, definition::DefinitionId},
+    span::Span,
+};
 use kagari_sema::{
     aggregates::FieldSignature,
     analysis::error::AnalysisError,
+    db::ProjectView,
     declarations::{Declaration, DeclarationId},
 };
 use kagari_source::identity::{FileId, FileSpan};
-use kagari_types::{names::NameNamespace, ty::TyKind};
-
-const KEYWORDS: &[&str] = &[
-    "Self", "as", "async", "await", "break", "const", "continue", "crate", "else", "enum", "false",
-    "fn", "for", "if", "impl", "in", "loop", "match", "mod", "native", "pub", "return", "self",
-    "static", "struct", "super", "trait", "true", "type", "use", "val", "var", "where", "while",
-];
+use kagari_types::{
+    names::NameNamespace,
+    ty::{
+        NominalTy, Ty, TyKind,
+        substitution::{TypeSubstitution, TypeTransformError},
+    },
+};
+use std::fmt::Write;
 
 /// Editor-facing classification of a completion candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -31,6 +50,28 @@ pub enum CompletionKind {
     Function,
     Keyword,
     Method,
+    Module,
+    Struct,
+    Enum,
+    Trait,
+    Variant,
+    Const,
+    Static,
+    TypeAlias,
+    TypeParameter,
+    Primitive,
+    Attribute,
+    Stub,
+}
+
+/// Relevance tiers within the available semantic scope, strongest first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CompletionRelevance {
+    Expected,
+    Local,
+    #[default]
+    Scope,
+    Implicit,
 }
 
 /// A lightweight insertion candidate scoped to the originating semantic snapshot.
@@ -43,6 +84,56 @@ pub struct CompletionCandidate {
     pub declaration: Option<DeclarationId>,
     /// Revision-bearing authored site, when known, for agreement across views.
     pub origin: Option<FileSpan>,
+    /// An authored replacement when the source insertion differs from the label.
+    pub insertion: Option<String>,
+    /// Checked value type, including the full function type of a callable.
+    pub ty: Option<Ty>,
+    /// Display text computed without loading declaration documentation.
+    pub detail: Option<String>,
+    pub relevance: CompletionRelevance,
+}
+
+impl CompletionCandidate {
+    pub(crate) fn plain(label: impl Into<String>, kind: CompletionKind) -> Self {
+        Self {
+            label: label.into(),
+            kind,
+            declaration: None,
+            origin: None,
+            insertion: None,
+            ty: None,
+            detail: None,
+            relevance: if matches!(kind, CompletionKind::Keyword | CompletionKind::Primitive) {
+                CompletionRelevance::Implicit
+            } else {
+                CompletionRelevance::Scope
+            },
+        }
+    }
+
+    /// Returns whether a callable requires an argument placeholder.
+    pub fn call_arguments(&self) -> Option<bool> {
+        match self.callable()? {
+            TyKind::Function { params, .. } => Some(!params.is_empty()),
+            _ => None,
+        }
+    }
+
+    fn callable(&self) -> Option<&TyKind> {
+        if matches!(self.kind, CompletionKind::Function | CompletionKind::Method) {
+            self.ty.as_ref().map(Ty::kind)
+        } else {
+            None
+        }
+    }
+
+    fn ranking_type(&self, function_value: bool) -> Option<&Ty> {
+        if !function_value && let Some(TyKind::Function { result, .. }) = self.callable() {
+            Some(result)
+        } else {
+            self.ty.as_ref()
+        }
+    }
 }
 
 /// Candidates sharing a physical UTF-8 byte replacement range in the requested file.
@@ -51,13 +142,20 @@ pub struct CompletionList {
     /// The whole name token, or the zero-width cursor when there is none.
     pub replacement: Span,
     pub candidates: Vec<CompletionCandidate>,
-    /// Namespace of an unqualified nonempty prefix that can receive an auto-import.
-    pub import_namespace: Option<NameNamespace>,
+    /// Suggestions for a site that can receive an auto-import, ordered by label and target.
+    pub imports: Vec<ImportSuggestion>,
+    /// Whether the written name already has a following argument list.
+    pub following_paren: bool,
+    /// Calls would change the role of a value or import instead of filling it.
+    pub allow_call: bool,
+    /// Auto-import providers defer their search until a prefix is present.
+    pub deferred_imports: bool,
 }
 
 impl SnapshotQueries<'_> {
-    /// Completes an ordinary name or the member after `.` (even with no name yet).
-    /// Qualified paths and auto-import candidates are not collected here.
+    /// Completes names, paths, fields and authored constructs using the syntax
+    /// and semantic context at the physical cursor.
+    /// An optional lexical index narrows the search for accessible imports.
     ///
     /// Returns `None` for an unavailable file, invalid offset or suppressed cursor
     /// (for example, inside a comment). The offset is in the retained physical file.
@@ -68,6 +166,7 @@ impl SnapshotQueries<'_> {
         &self,
         file: FileId,
         offset: usize,
+        lexical: Option<&LexicalIndex>,
         cancel: &CancellationToken,
     ) -> Result<Option<CompletionList>, AnalysisError> {
         cancel.check()?;
@@ -81,22 +180,120 @@ impl SnapshotQueries<'_> {
         let Some(module) = self.analysis_at(file, offset) else {
             return Ok(None);
         };
-        let query = FileQueries::new(module, cancel)?;
-        let import_namespace = (matches!(site.kind, SiteKind::Lexical) && !site.prefix.is_empty())
-            .then(|| import_namespace(&syntax, site.replacement, cancel))
-            .transpose()?;
-        let mut candidates = match site.kind {
-            SiteKind::Lexical => lexical_candidates(&query, offset, site.prefix, cancel)?,
-            SiteKind::Member(anchor) => {
-                self.member_candidates(&query, anchor, site.prefix, cancel)?
+        let query_offset = match &site.kind {
+            SiteKind::Member(anchor) => Some(*anchor),
+            SiteKind::Names(NameRole::Expression | NameRole::Statement)
+            | SiteKind::Path {
+                namespace: Some(NameNamespace::Value),
+                import: false,
+                ..
             }
+            | SiteKind::StructField(_) => Some(offset),
+            SiteKind::Names(NameRole::Type | NameRole::Bound) if !site.prefix.is_empty() => {
+                Some(offset)
+            }
+            _ => None,
+        };
+        let selected = query_offset
+            .map(|offset| SelectedBody::at(module, offset, cancel))
+            .transpose()?
+            .flatten();
+        let query = selected.as_ref().map(|body| body.queries(cancel));
+        let expected = expected::at(module, &site, query.as_ref(), cancel)?;
+        let function_value = expected
+            .as_ref()
+            .is_some_and(|ty| matches!(ty.kind(), TyKind::Function { .. }));
+        let mut imports = Vec::new();
+        let mut deferred_imports = false;
+        let mut candidates = match &site.kind {
+            SiteKind::Names(role) => {
+                let role = *role;
+                let locals = query
+                    .as_ref()
+                    .map(|query| query.visible_bindings(offset))
+                    .unwrap_or_default();
+                let candidates = names::in_scope(
+                    self.analysis,
+                    module,
+                    role,
+                    &site.enclosing,
+                    &locals,
+                    cancel,
+                )?;
+                if site.prefix.is_empty() && !matches!(role, NameRole::Module) {
+                    deferred_imports = true;
+                } else if !matches!(role, NameRole::Module) {
+                    let namespace = if matches!(role, NameRole::Type | NameRole::Bound) {
+                        NameNamespace::Type
+                    } else {
+                        NameNamespace::Value
+                    };
+                    let import = ImportQuery {
+                        span: site.replacement,
+                        spelling: site.prefix,
+                        namespace,
+                        exact: false,
+                    };
+                    imports = imports::suggestions_at(
+                        self.analysis,
+                        module,
+                        physical.source(),
+                        import,
+                        lexical,
+                        &locals,
+                        cancel,
+                    )?;
+                    if matches!(role, NameRole::Bound) {
+                        imports.retain(|candidate| {
+                            candidate.target.kind() == Some(DefinitionKind::Trait)
+                        });
+                    }
+                }
+                candidates
+            }
+            SiteKind::Member(anchor) => match &query {
+                Some(query) => self.member_candidates(query, *anchor, cancel)?,
+                None => Vec::new(),
+            },
+            SiteKind::Path { .. } => {
+                names::in_path(self.analysis, module, &site, query.as_ref(), cancel)?
+            }
+            SiteKind::StructField(node) => match &query {
+                Some(query) => {
+                    struct_fields::candidates(module, *node, site.replacement, query, cancel)?
+                }
+                None => Vec::new(),
+            },
+            SiteKind::ImplMember(node) => {
+                impl_members::candidates(self.analysis, module, *node, site.replacement, cancel)?
+            }
+            SiteKind::Attribute { segments } => attributes::candidates(segments, module),
         };
         candidates.sort_by(|a, b| (&a.label, a.kind).cmp(&(&b.label, b.kind)));
+        candidates.dedup();
+        for candidate in &mut candidates {
+            cancel.check()?;
+            detail::enrich(self.analysis, candidate, cancel)?;
+            if let Some(expected) = &expected
+                && (candidate.ranking_type(function_value) == Some(expected)
+                    || variant_of(candidate, expected))
+            {
+                candidate.relevance = CompletionRelevance::Expected;
+            }
+        }
         cancel.check()?;
         Ok(Some(CompletionList {
             replacement: site.replacement,
             candidates,
-            import_namespace,
+            imports,
+            following_paren: site.following_paren,
+            allow_call: !function_value
+                && !matches!(
+                    site.kind,
+                    SiteKind::Path { import: true, .. }
+                        | SiteKind::Names(NameRole::Type | NameRole::Bound | NameRole::Module)
+                ),
+            deferred_imports,
         }))
     }
 
@@ -104,91 +301,111 @@ impl SnapshotQueries<'_> {
         &self,
         file: &FileQueries<'_>,
         anchor: usize,
-        prefix: &str,
         cancel: &CancellationToken,
     ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
         let Some(receiver) = file.member_receiver_type(anchor) else {
             return Ok(Vec::new());
         };
-        let catalog = file.facts.aggregates.scope(cancel)?;
-        let fields: Option<&[FieldSignature]> = match receiver.kind() {
+        let catalog = file.facts().aggregates.scope(cancel)?;
+        let fields: Option<(&[FieldSignature], &NominalTy)> = match receiver.kind() {
             TyKind::Struct(ty) => catalog
                 .structure(&ty.declaration)
                 .filter(|owner| owner.generic_params.len() == ty.arguments.len())
-                .map(|owner| owner.fields.as_slice()),
+                .map(|owner| (owner.fields.as_slice(), ty)),
             TyKind::Host(ty) | TyKind::NativeObject(ty) => catalog
                 .native_type(&ty.declaration)
                 .filter(|owner| owner.generic_params.len() == ty.arguments.len())
-                .map(|owner| owner.fields.as_slice()),
+                .map(|owner| (owner.fields.as_slice(), ty)),
             _ => None,
         };
         let module = file.module.source().module_identity();
         let mut candidates = Vec::new();
-        for field in fields.unwrap_or_default() {
-            cancel.check()?;
-            if field.name.starts_with(prefix)
-                && field.visibility.allows(field.owner.module(), module)
-            {
-                candidates.push(candidate(&field.declaration, CompletionKind::Field));
+        if let Some((fields, receiver)) = fields {
+            let substitution =
+                TypeSubstitution::for_owner(receiver.declaration.clone(), &receiver.arguments);
+            for field in fields {
+                cancel.check()?;
+                if field.visibility.allows(field.owner.module(), module) {
+                    let mut item = candidate(&field.declaration, CompletionKind::Field);
+                    match substitution.apply(&field.ty, cancel) {
+                        Ok(ty) => {
+                            item.detail = Some(file.facts().declarations.display_type(&ty));
+                            item.ty = Some(ty);
+                        }
+                        Err(TypeTransformError::Cancelled) => return Err(Cancelled.into()),
+                        Err(_) => {}
+                    }
+                    item.relevance = CompletionRelevance::Local;
+                    candidates.push(item);
+                }
             }
         }
         cancel.check()?;
-        for method in file.method_completions(anchor) {
+        for mut method in file.methods_for(&catalog, &receiver, anchor, cancel)? {
             cancel.check()?;
-            if method.name.starts_with(prefix) {
-                candidates.push(CompletionCandidate {
-                    label: method.name,
-                    kind: CompletionKind::Method,
-                    origin: self
-                        .analysis
-                        .declaration(&method.declaration)
-                        .map(|decl| decl.origin),
-                    declaration: Some(method.declaration),
-                });
+            if method.origin.is_none() {
+                method.origin = method
+                    .declaration
+                    .as_ref()
+                    .and_then(|id| self.analysis.declaration(id))
+                    .map(|decl| decl.origin);
             }
+            candidates.push(method);
         }
         Ok(candidates)
     }
 }
 
-fn lexical_candidates(
-    file: &FileQueries<'_>,
-    offset: usize,
-    prefix: &str,
-    cancel: &CancellationToken,
-) -> Result<Vec<CompletionCandidate>, AnalysisError> {
-    let mut candidates = Vec::new();
-    for binding in file.visible_bindings(offset) {
-        cancel.check()?;
-        let declaration = &binding.declaration;
-        if declaration.name.starts_with(prefix) {
-            let kind = match &declaration.id {
-                DeclarationId::Definition(id) if id.kind() == Some(DefinitionKind::Function) => {
-                    CompletionKind::Function
-                }
-                _ => CompletionKind::Binding,
-            };
-            candidates.push(candidate(declaration, kind));
-        }
-    }
-    for &keyword in KEYWORDS {
-        if keyword.starts_with(prefix) && !candidates.iter().any(|it| it.label == keyword) {
-            candidates.push(CompletionCandidate {
-                label: keyword.into(),
-                kind: CompletionKind::Keyword,
-                declaration: None,
-                origin: None,
-            });
-        }
-    }
-    Ok(candidates)
+fn variant_of(item: &CompletionCandidate, expected: &Ty) -> bool {
+    item.kind == CompletionKind::Variant
+        && matches!((&item.declaration, expected.kind()),
+            (Some(DeclarationId::Definition(variant)), TyKind::Enum(nominal))
+                if variant.parent() == Some(&nominal.declaration))
 }
 
-fn candidate(declaration: &Declaration, kind: CompletionKind) -> CompletionCandidate {
-    CompletionCandidate {
-        label: declaration.name.clone(),
-        kind,
-        declaration: Some(declaration.id.clone()),
-        origin: Some(declaration.origin),
+/// Returns the argument placeholder policy for a callable selected by auto-import.
+/// This borrows its signature without analyzing the body or loading documentation.
+pub fn imported_call_arguments(
+    view: &ProjectView,
+    id: &DefinitionId,
+    cancel: &CancellationToken,
+) -> Result<Option<bool>, AnalysisError> {
+    if id.kind() != Some(DefinitionKind::Function) {
+        return Ok(None);
     }
+    let Some(owner) = view.module_by_identity(id.module()) else {
+        return Ok(None);
+    };
+    Ok(detail::function(owner, id, cancel)?.map(|signature| !signature.params.is_empty()))
+}
+
+pub(crate) fn candidate(declaration: &Declaration, kind: CompletionKind) -> CompletionCandidate {
+    let mut item = CompletionCandidate::plain(&declaration.name, kind);
+    item.declaration = Some(declaration.id.clone());
+    item.origin = Some(declaration.origin);
+    item
+}
+
+pub(crate) fn callable_detail<'a>(
+    display: impl Fn(&Ty) -> String,
+    parameters: impl IntoIterator<Item = (&'a str, &'a Ty)>,
+    result: &Ty,
+) -> String {
+    let mut label = String::from("fn(");
+    for (index, (name, ty)) in parameters.into_iter().enumerate() {
+        if index != 0 {
+            label.push_str(", ");
+        }
+        if name == "self" {
+            label.push_str(name);
+        } else {
+            if !name.is_empty() {
+                label.push_str(name);
+                label.push_str(": ");
+            }
+            label.push_str(&display(ty));
+        }
+    }
+    write!(label, ") -> {}", display(result)).expect("write to String");
+    label
 }

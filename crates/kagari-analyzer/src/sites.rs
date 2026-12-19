@@ -65,6 +65,25 @@ impl<'a> SourceSites<'a> {
         syntax: &ModuleSyntax,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
+        Self::collect(lowered, syntax, None, cancel)
+    }
+
+    /// Builds only syntax sites relevant to this cursor; imports retain leaf order.
+    pub(crate) fn at(
+        lowered: &'a LoweredModule,
+        syntax: &ModuleSyntax,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Cancelled> {
+        Self::collect(lowered, syntax, Some(offset), cancel)
+    }
+
+    fn collect(
+        lowered: &'a LoweredModule,
+        syntax: &ModuleSyntax,
+        offset: Option<usize>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Cancelled> {
         cancel.check()?;
         let mut sites = Self {
             lowered,
@@ -76,6 +95,18 @@ impl<'a> SourceSites<'a> {
         syntax.visit_owned(&mut |node| {
             if cancel.check().is_err() {
                 return false;
+            }
+            if let NodeRef::UseDecl(declaration) = node {
+                if let Some(tree) = declaration.tree() {
+                    sites.import_tree(&tree, Vec::new(), cancel);
+                }
+                return false;
+            }
+            if let Some(offset) = offset {
+                let span = node.body_span();
+                if offset < span.start || span.end < offset {
+                    return false;
+                }
             }
             match node {
                 NodeRef::FieldExpr(field) => {
@@ -215,11 +246,6 @@ impl<'a> SourceSites<'a> {
                             ..Default::default()
                         },
                     );
-                }
-                NodeRef::UseDecl(declaration) => {
-                    if let Some(tree) = declaration.tree() {
-                        sites.import_tree(&tree, Vec::new(), cancel);
-                    }
                 }
                 _ => {}
             }

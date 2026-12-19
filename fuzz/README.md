@@ -82,11 +82,15 @@ recorded separately from semantic divergence.
 
 ## Formatter, frontend, differential and metamorphic targets
 
-- **`formatter`**: checks whole-file formatting, reparsing, ordered grammar and
-  token-spelling preservation, whole-file idempotence, and revision-bound range
-  edits (valid UTF-8 boundaries, untouched prefix/suffix, token-position
-  remapping and range idempotence). Invalid UTF-8 and inputs over 8 KiB are
-  skipped.
+- **`formatter`**: checks whole-file formatting, reparsing, ordered grammar,
+  interpreted operators, and exact token spelling apart from optional final
+  commas. It checks whole-file idempotence and revision-bound range edits with
+  valid UTF-8 boundaries, untouched prefix/suffix, selection remapping through
+  surviving tokens, and range idempotence. On malformed input it checks that
+  whole-file and whole-range requests return diagnostics. It also tries the first
+  complete root item before a damaged sibling, checking the isolated prefix,
+  shifted diagnostics and sibling boundary, and range idempotence on success.
+  Invalid UTF-8 and inputs over 8 KiB are skipped.
 - **`frontend`**: exercises syntax, HIR, sema, admission, MIR lowering, Compact
   emission and independent verification across valid structured programs,
   targeted syntax/type error controls and raw UTF-8 source (`<= 8 KiB`).

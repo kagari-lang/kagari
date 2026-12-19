@@ -63,6 +63,7 @@ impl Example {
 
     fn offers(&self, candidates: Vec<Candidate>) -> Vec<Offer> {
         let request = RequestInput {
+            owner_versions: &[],
             views: &[],
             lexical: None,
             client: ClientFeatures {
@@ -73,6 +74,8 @@ impl Example {
             workspace: Some(&self.workspace),
             inlay_hints: Default::default(),
             code_lens: Default::default(),
+            completion: Default::default(),
+            format: None,
             generation: 1,
         };
         edits::offers(

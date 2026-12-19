@@ -11,6 +11,8 @@ const repository = fileURLToPath(new URL('../../', import.meta.url));
 const extensionSource = path.join(repository, 'editors', 'vscode');
 const hostTests = path.join(repository, 'editors', 'tests', 'vscode-host', 'index.cjs');
 const fixtures = path.join(path.dirname(hostTests), 'fixtures');
+const formattingFixture = path.join(repository,
+  'crates/kagari-analyzer/tests/fixtures/lsp/project-format-unformatted.kgr');
 const artifacts = path.join(repository, 'target', 'editors');
 
 function cleanEnvironment() {
@@ -168,6 +170,9 @@ async function createWorkspace(directory) {
       `[package]\nname = '${name}'\nversion = '0.1.0'\nroot = 'root.kgr'\n`);
     await copyFile(path.join(fixtures, 'root.kgr'), path.join(folder, 'root.kgr'));
     await copyFile(path.join(fixtures, `${name}-values.kgr`), path.join(folder, 'values.kgr'));
+    if (name === 'first') {
+      await writeFile(path.join(folder, 'Kagari.tools.toml'), '[format]\nmax_width = 28\nindent_width = 7\n');
+    }
   }
   await writeFile(workspace, JSON.stringify({ folders: folders.map((folder) => ({ path: folder })) }, null, 2) + '\n');
   return workspace;
@@ -181,6 +186,7 @@ async function runMode(mode, executable, cli, vsix, analyzer, timeoutMs) {
   await mkdir(path.join(userData, 'User'), { recursive: true });
   await mkdir(extensions);
   await copyFile(path.join(fixtures, 'standalone.kgr'), sample);
+  await copyFile(formattingFixture, path.join(directory, 'formatting-draft.kgr'));
   const workspace = await createWorkspace(directory);
   await writeFile(path.join(userData, 'User', 'settings.json'), JSON.stringify({
     'telemetry.telemetryLevel': 'off',
@@ -194,8 +200,13 @@ async function runMode(mode, executable, cli, vsix, analyzer, timeoutMs) {
     'window.restoreWindows': 'none',
     'editor.autoClosingBrackets': 'languageDefined',
     'editor.autoClosingQuotes': 'languageDefined',
+    'editor.autoIndent': 'full',
     'editor.autoSurround': 'languageDefined',
+    'editor.detectIndentation': false,
+    'editor.insertSpaces': true,
+    'editor.tabSize': 4,
     'editor.comments.insertSpace': true,
+    'editor.wordBasedSuggestions': 'off',
     'files.autoSave': 'off',
     'git.enabled': false,
     'chat.disableAIFeatures': true,
@@ -281,6 +292,9 @@ async function runMode(mode, executable, cli, vsix, analyzer, timeoutMs) {
   assert.deepEqual(result.workspaceDefinitions, ['first', 'second']);
   assert.equal(result.incrementalDefinition, true);
   assert.equal(result.codeLens, true);
+  assert.equal(result.callableCompletion, true);
+  assert.equal(result.indentation, true);
+  assert.equal(result.formatting, true);
   assert.equal(result.themes.length, 2);
   assert.ok(result.themes.every((theme) => theme.comments && theme.pairs && theme.bracketJump));
   console.log(`[kagari-host] verified ${mode}: ${path.join(directory, 'result.json')}`);

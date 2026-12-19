@@ -3,7 +3,10 @@ use super::{
 };
 use crate::{AnalyzerQueries, workspace::tests::TestProject};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_package::identity::PackageSelection;
+use kagari_package::{
+    identity::PackageSelection,
+    modules::{ModuleDeclarations, ModuleLimits},
+};
 use kagari_sema::db::SemanticDb;
 use kagari_source::{
     declaration_tree::{DEFAULT_DIRECTORY, publish},
@@ -15,6 +18,7 @@ use std::{collections::BTreeMap, fs, path::Path, slice, sync::Arc};
 const CALLER: &str = include_str!("../../../tests/fixtures/score.kgr");
 const NUMBER: &str = include_str!("../../../tests/fixtures/native-number.kgr");
 const UPDATED: &str = include_str!("../../../tests/fixtures/native-number-updated.kgr");
+const INLINE_PARENT: &str = include_str!("../../../tests/fixtures/lsp/graph-inline-parent.kgr");
 
 fn capture(
     root: &Path,
@@ -58,6 +62,144 @@ fn selection<'a>(graph: &'a CommittedProjectGraph, name: &str) -> &'a PackageSel
         .selections()
         .find(|selection| selection.family.name() == name)
         .unwrap()
+}
+
+#[test]
+fn overlay_inspection_matches_frozen_discovery_and_tracks_inline_lookup_paths() {
+    let project = TestProject::new();
+    let root = &project.0;
+    package(root, "app", "", INLINE_PARENT);
+    let main = root.join("main.kgr");
+    let left = root.join("left/child.kgr");
+    let right = root.join("right/child.kgr");
+    let alternate = root.join("right/child/mod.kgr");
+    fs::create_dir_all(left.parent().unwrap()).unwrap();
+    fs::create_dir_all(alternate.parent().unwrap()).unwrap();
+    fs::write(&left, NUMBER).unwrap();
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::new(root.to_str().unwrap()).unwrap();
+    let mut overlays = BTreeMap::new();
+    let committed = capture(root, &overlays, None)
+        .unwrap()
+        .commit(&mut sources, &cancel)
+        .unwrap();
+    let main_id = sources.file_id("main.kgr").unwrap();
+    let left_id = sources.file_id("left/child.kgr").unwrap();
+    let project = |graph: &CommittedProjectGraph, sources: &SourceDatabase| {
+        graph
+            .project_inputs(
+                &sources.snapshot(),
+                ProjectContext::Package(selection(graph, "app")),
+                &cancel,
+            )
+            .unwrap()
+    };
+    let previous = project(&committed, &sources);
+    let overlay_growth = |graph: &CommittedProjectGraph, sources: &SourceDatabase, id| {
+        let snapshot = sources.snapshot();
+        let file = snapshot.file(id).unwrap();
+        let parsed = ModuleDeclarations::inspect(file, &cancel).unwrap();
+        graph.overlay_growth(file, Some(&parsed))
+    };
+
+    // Changing offsets, and recovery in a leaf, preserve all physical bindings.
+    set_overlay(
+        &mut sources,
+        &mut overlays,
+        &main,
+        &format!("\n{INLINE_PARENT}"),
+    );
+    set_overlay(&mut sources, &mut overlays, &left, "fn incomplete(");
+    let growth = overlay_growth(&committed, &sources, main_id).unwrap()
+        + overlay_growth(&committed, &sources, left_id).unwrap();
+    assert!(committed.fits_overlay_growth(growth));
+    let cold = capture(root, &overlays, None)
+        .unwrap()
+        .commit(&mut sources, &cancel)
+        .unwrap();
+    let physical = sources.snapshot();
+    let projected = previous
+        .with_projected_edits(physical.revision(), overlays.values())
+        .unwrap();
+    assert!(projected.same_projected_inputs(&project(&cold, &sources)));
+    assert_eq!(committed.owners(left_id), cold.owners(left_id));
+    assert!(
+        projected
+            .file(left_id)
+            .unwrap()
+            .module_identity()
+            .path_eq(&["left", "child"])
+    );
+    assert_eq!(projected.file(left_id).unwrap().text(), "fn incomplete(");
+
+    // Recovery at the parent removes the child; moving its declaration changes
+    // both candidate paths even though the final segment stays identical.
+    let broken = INLINE_PARENT.trim_end_matches(['\n', '\r', '}']);
+    let moved = INLINE_PARENT
+        .replace("    mod child;\n", "")
+        .replace("mod right {}", "mod right { mod child; }");
+    for text in [broken, &moved] {
+        set_overlay(&mut sources, &mut overlays, &main, text);
+        assert_eq!(overlay_growth(&committed, &sources, main_id), None);
+    }
+    let missing = capture(root, &overlays, None)
+        .unwrap()
+        .commit(&mut sources, &cancel)
+        .unwrap();
+    assert!(missing.contains_path(right.to_str().unwrap()));
+    assert!(missing.contains_path(alternate.to_str().unwrap()));
+    assert!(missing.owners(left_id).is_empty());
+
+    fs::write(&right, NUMBER).unwrap();
+    let present = capture(root, &overlays, None)
+        .unwrap()
+        .commit(&mut sources, &cancel)
+        .unwrap();
+    let right_id = sources.file_id("right/child.kgr").unwrap();
+    assert!(
+        project(&present, &sources)
+            .file(right_id)
+            .unwrap()
+            .module_identity()
+            .path_eq(&["right", "child"])
+    );
+    fs::write(&alternate, NUMBER).unwrap();
+    let ambiguous = capture(root, &overlays, None)
+        .unwrap()
+        .commit(&mut sources, &cancel)
+        .unwrap();
+    assert!(
+        !ambiguous
+            .owned_files(selection(&ambiguous, "app"))
+            .unwrap()
+            .any(|id| id == right_id)
+    );
+
+    // The existing per-file limit still rejects a topology-preserving overlay.
+    let limit = ModuleLimits::default().max_file_bytes;
+    let before = sources.snapshot();
+    let declarations = ModuleDeclarations::inspect(before.file(main_id).unwrap(), &cancel).unwrap();
+    let mut at_limit = moved;
+    at_limit.push_str(&" ".repeat(limit - at_limit.len()));
+    set_overlay(&mut sources, &mut overlays, &main, &at_limit);
+    let snapshot = sources.snapshot();
+    let file = snapshot.file(main_id).unwrap();
+    assert!(
+        ambiguous
+            .overlay_growth(file, Some(&declarations))
+            .is_some()
+    );
+    at_limit.push(' ');
+    set_overlay(&mut sources, &mut overlays, &main, &at_limit);
+    let snapshot = sources.snapshot();
+    let file = snapshot.file(main_id).unwrap();
+    assert_eq!(ambiguous.overlay_growth(file, Some(&declarations)), None);
+    assert!(
+        capture(root, &overlays, None)
+            .err()
+            .unwrap()
+            .contains("source exceeds byte limit")
+    );
 }
 
 #[test]

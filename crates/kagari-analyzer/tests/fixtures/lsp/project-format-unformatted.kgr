@@ -1,0 +1,1 @@
+fn invoke(){consume(first_argument,second_argument,third_argument);}

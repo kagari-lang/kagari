@@ -49,6 +49,7 @@ fn project_into(
     )
     .map_err(package_error)?;
     let config = ToolConfig::load(&input.root().join(&workspace.directory))?;
+    let effective = options(format, &config.format);
     let selection = if args.workspace {
         MemberSelection::Workspace
     } else if args.packages.is_empty() {
@@ -113,7 +114,7 @@ fn project_into(
                     SourceFile::new(&source.origin, source.text.as_ref()),
                     Some(captured),
                     format.check,
-                    options(format, &config.format),
+                    effective,
                     report,
                 )
             });
@@ -137,6 +138,7 @@ fn package_error(error: PackageError) -> CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kagari_format::IndentStyle;
     use std::{
         fs, process,
         time::{SystemTime, UNIX_EPOCH},
@@ -159,7 +161,10 @@ mod tests {
                 "Kagari.toml",
                 "[workspace]\nmembers=['a','b']\ndefault-members=['a']",
             ),
-            ("Kagari.tools.toml", "[format]\nindent_width=2"),
+            (
+                "Kagari.tools.toml",
+                "[format]\nindent_style='tabs'\nindent_width=2",
+            ),
             (
                 "a/Kagari.toml",
                 "[package]\nname='a'\nversion='1.0.0'\n[dependencies]\nmissing={path='../not-present'}",
@@ -176,8 +181,27 @@ mod tests {
         }
         let root = root.canonicalize().unwrap();
         run_from(&Default::default(), &Default::default(), &root).unwrap();
+        let entry = root.join("a/src/lib.kgr");
+        let tabs = "mod child;\n\nfn answer() -> i32 {\n\ttrue\n}\n";
+        assert_eq!(fs::read_to_string(&entry).unwrap(), tabs);
+        let spaces = FormatArgs {
+            indent_style: Some(IndentStyle::Spaces),
+            ..Default::default()
+        };
+        let invalid = FormatArgs {
+            max_width: Some(19),
+            ..spaces.clone()
+        };
         assert_eq!(
-            fs::read_to_string(root.join("a/src/lib.kgr")).unwrap(),
+            run_from(&Default::default(), &invalid, &root)
+                .unwrap_err()
+                .exit_code(),
+            2
+        );
+        assert_eq!(fs::read_to_string(&entry).unwrap(), tabs);
+        run_from(&Default::default(), &spaces, &root).unwrap();
+        assert_eq!(
+            fs::read_to_string(&entry).unwrap(),
             "mod child;\n\nfn answer() -> i32 {\n  true\n}\n"
         );
         assert_eq!(

@@ -1,6 +1,7 @@
 //! Strict project tooling configuration; never part of executable input identity.
 
 use crate::CliError;
+use kagari_format::Options;
 use kagari_lint::{
     policy::{Level, Policy},
     registry::LintId,
@@ -14,35 +15,8 @@ pub(crate) const CONFIG_NAME: &str = "Kagari.tools.toml";
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct ToolConfig {
-    pub format: FormatConfig,
+    pub format: Options,
     pub lint: LintConfig,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub(crate) struct FormatConfig {
-    pub indent_width: usize,
-    pub max_width: usize,
-    pub newline: Newline,
-}
-
-impl Default for FormatConfig {
-    fn default() -> Self {
-        Self {
-            indent_width: 4,
-            max_width: 100,
-            newline: Newline::Preserve,
-        }
-    }
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Newline {
-    #[default]
-    Preserve,
-    Lf,
-    Crlf,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -85,13 +59,7 @@ impl ToolConfig {
     }
 
     fn parse(text: &str) -> Result<Self, String> {
-        let config: Self = from_str(text).map_err(|error| error.to_string())?;
-        if !(1..=16).contains(&config.format.indent_width)
-            || !(20..=1000).contains(&config.format.max_width)
-        {
-            return Err("indent_width must be 1..=16 and max_width must be 20..=1000".into());
-        }
-        Ok(config)
+        from_str(text).map_err(|error| error.to_string())
     }
 }
 
@@ -113,7 +81,7 @@ mod tests {
     #[rstest]
     #[case::unknown_root("unknown=1")]
     #[case::unknown_format_key("[format]\nwidth=80")]
-    #[case::invalid_indent_width("[format]\nindent_width=0")]
+    #[case::unknown_indent_style("[format]\nindent_style='tab'")]
     #[case::unknown_lint_key("[lint]\nunused='allow'")]
     #[case::invalid_lint_level("[lint]\nunused_binding='off'")]
     fn config_rejects_invalid_fields_and_levels(#[case] text: &str) {

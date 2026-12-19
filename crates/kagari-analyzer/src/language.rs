@@ -59,9 +59,8 @@ fn common_definition(
         }
         let target = view
             .queries()
-            .definition_at(input.id(), offset, cancel)
-            .map_err(|error| error.to_string())?
-            .and_then(|declaration| declaration.source_location());
+            .definition_location(input.id(), offset, cancel)
+            .map_err(|error| error.to_string())?;
         let Some(target) = target else {
             return Ok(None);
         };

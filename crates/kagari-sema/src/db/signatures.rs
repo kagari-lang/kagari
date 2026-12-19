@@ -30,7 +30,8 @@ use kagari_base::{
     span::Span,
 };
 use kagari_hir::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    hir::item::function::FunctionKind,
     imports::{ModuleGraph, declared::DeclarationBudget, scope::DeclarationNames},
     lower::LoweredModule,
 };
@@ -88,10 +89,27 @@ pub(crate) struct SignatureFacts {
 #[derive(Debug)]
 pub(super) struct PureSignatures {
     types: PureTypeSurfaces,
-    functions: HashMap<ModuleIdentity, CallableContracts>,
+    modules: HashMap<ModuleIdentity, PureModuleSignatures>,
+}
+
+#[derive(Debug)]
+struct PureModuleSignatures {
+    callables: CallableContracts,
+    // The validation produced no diagnostics from the exact workspace headers.
+    validated: bool,
 }
 
 impl SignedModule {
+    fn validation_depends_only_on_workspace_headers(&self) -> bool {
+        let headers = &self.lowered.module.headers;
+        let local_function = headers
+            .functions
+            .iter()
+            .any(|function| matches!(function.kind, FunctionKind::Local { .. }));
+        let local_static = headers.statics.iter().any(|item| item.owner.is_some());
+        self.signatures.diagnostics().is_empty() && !local_function && !local_static
+    }
+
     /// Validates signature contracts that require all modules' aggregate declarations to exist.
     fn completed_signatures(
         &self,
@@ -213,7 +231,7 @@ pub(super) fn prepare_signatures(
         .then(|| -> Result<PureSignatures, Cancelled> {
             Ok(PureSignatures {
                 types: surfaces.pure_surfaces(cancel)?,
-                functions: HashMap::default(),
+                modules: HashMap::default(),
             })
         })
         .transpose()?;
@@ -221,34 +239,40 @@ pub(super) fn prepare_signatures(
         type_surfaces: cached.is_some(),
         callable_contracts: 0,
     };
-    let mut imported_types = HashMap::default();
-    for (id, file) in declared.iter() {
-        cancel.check()?;
-        imported_types.insert(*id, surfaces.bindings(file.header.names.facts(), cancel)?);
-    }
+    let imported_types = surfaces.imported_types();
     let mut files = BTreeMap::new();
+    let mut needs_validation = HashSet::default();
     let mut budget = graph.catalog.remaining_declarations();
     for (id, declaration) in declared.iter() {
         cancel.check()?;
-        let imported = imported_types.remove(id).expect("declared type bindings");
         let identity = declaration.source().module_identity();
-        let contracts = cached
-            .as_ref()
-            .and_then(|pure| pure.functions.get(identity));
-        let signed =
-            declaration
-                .header
-                .check_signatures(imported, &mut budget, contracts, cancel)?;
+        let replay = cached.as_ref().and_then(|pure| pure.modules.get(identity));
+        let signed = declaration.header.check_signatures(
+            imported_types.clone(),
+            &mut budget,
+            replay.map(|replayed| &replayed.callables),
+            cancel,
+        )?;
+        // The workspace key excludes local function and static declarations.
+        // Other completed contracts use exactly the rebound workspace headers.
+        if !replay.is_some_and(|replayed| replayed.validated)
+            || !signed.validation_depends_only_on_workspace_headers()
+        {
+            needs_validation.insert(*id);
+        }
         reuse.callable_contracts += signed.signatures.facts().reused_callable_contracts;
         if let Some(pure) = &mut pending {
-            pure.functions.insert(
+            pure.modules.insert(
                 identity.clone(),
-                CallableContracts::collect(
-                    &signed.lowered.module,
-                    &signed.declarations,
-                    signed.signatures.facts(),
-                    cancel,
-                )?,
+                PureModuleSignatures {
+                    callables: CallableContracts::collect(
+                        &signed.lowered.module,
+                        &signed.declarations,
+                        signed.signatures.facts(),
+                        cancel,
+                    )?,
+                    validated: false,
+                },
             );
         }
         files.insert(*id, signed);
@@ -263,17 +287,30 @@ pub(super) fn prepare_signatures(
         )?;
     }
     let aggregates = builder.finish(graph, cancel)?;
-    let workspace = aggregates.scope(cancel)?;
     let mut overlaps = ImplementationOverlapIndex::default();
-    for file in files.values() {
-        overlaps.add_module(file.lowered(), file.declarations(), &workspace, cancel)?;
+    if !needs_validation.is_empty() {
+        let workspace = aggregates.scope(cancel)?;
+        for file in files.values() {
+            overlaps.add_module(file.lowered(), file.declarations(), &workspace, cancel)?;
+        }
     }
     let mut shared_valid = true;
     for (id, file) in &mut files {
-        let visible = aggregates.for_module(file.source().module_identity(), cancel)?;
-        let catalog = visible.scope(cancel)?;
-        if let Some(signatures) = file.completed_signatures(&catalog, &mut overlaps, cancel)? {
-            file.signatures = signatures;
+        cancel.check()?;
+        if needs_validation.contains(id) {
+            let identity = file.source().module_identity();
+            let visible = aggregates.for_module(identity, cancel)?;
+            let catalog = visible.scope(cancel)?;
+            if let Some(signatures) = file.completed_signatures(&catalog, &mut overlaps, cancel)? {
+                file.signatures = signatures;
+            } else if let Some(pure) = &mut pending
+                && file.validation_depends_only_on_workspace_headers()
+            {
+                pure.modules
+                    .get_mut(identity)
+                    .expect("prepared module contracts")
+                    .validated = true;
+            }
         }
         let declaration = &declared[id];
         shared_valid &= declaration.parsed.physical_diagnostics().is_empty()

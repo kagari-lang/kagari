@@ -48,6 +48,8 @@ VSIX test, including real definitions and quote pairing.
 | `kagari.server.debugTcpAddress` | Attach to a running loopback analyzer, for example `127.0.0.1:9257`. |
 | `kagari.server.trace` | `off`, `stderr` in the **Kagari Language Server** output, or an absolute trace file path. |
 | `kagari.lint.enabled` | Toggle open-file lint diagnostics. |
+| `kagari.completion.callableSnippets` | `addParentheses` adds parentheses and argument tab stops in call positions. Use `none` to insert only the callable name. |
+| `kagari.format.maxWidth` | Override the formatter's target line width from 20 to 1000 columns. Reset the setting to use the project's width. |
 | `kagari.inlayHints.*` | Independently toggle local binding, closure parameter and chained expression type hints. |
 | `kagari.codeLens.*` | Enable reference or implementation counts, each off by default. |
 | `kagari.checkOnSave.*` | Choose the in-process checker, a configured external command, or disabled checks. |
@@ -61,6 +63,12 @@ server session.
 Use **Kagari: Refresh Host Declarations** after externally exporting declarations
 or **Kagari: Check Workspace** to start a check. Selecting a CodeLens count opens
 the editor's location peek view.
+
+**Format Document** and **Format Selection** use the analyzer. The project
+`[format]` section in `Kagari.tools.toml` supplies formatting defaults. VS Code
+passes the active editor's indentation style and tab size with each request.
+Enter between braces splits them onto separate lines and places the cursor on
+the indented line. Enter also continues `///` and `//!` doc comments.
 
 ## Scope and maintenance
 

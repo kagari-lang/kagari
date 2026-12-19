@@ -625,6 +625,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "toml",
 ]
 
 [[package]]
@@ -824,6 +825,7 @@ dependencies = [
  "kagari-syntax",
  "proptest",
  "rstest",
+ "serde",
 ]
 
 [[package]]

@@ -1,0 +1,22 @@
+const LIMIT: i32 = 3;
+
+fn measure(score: i32, enabled: bool) -> i32 {
+    if enabled {
+        score
+    } else {
+        0
+    }
+}
+
+fn choose() -> i32 {
+    val tally: i32 = LIMIT;
+    val enabled: bool = true;
+    val callback: fn() -> i32 = choose;
+    val inferred = tally;
+    measure(tally, enabled);
+    return tally;
+}
+
+fn enabled() -> bool {
+    true
+}

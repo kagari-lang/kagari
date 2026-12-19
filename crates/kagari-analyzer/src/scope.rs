@@ -1,6 +1,6 @@
 //! Demand-built lexical visibility over structural HIR and canonical binding identities.
 
-use kagari_base::span::Span;
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_hir::{
     hir::{
         expr::{Condition, ExprKind},
@@ -30,14 +30,34 @@ pub(crate) struct ScopeIndex<'a> {
     lowered: &'a LoweredModule,
     names: &'a ResolvedNames,
     scopes: Vec<Scope<'a>>,
+    point: Option<(usize, &'a CancellationToken)>,
 }
 
 impl<'a> ScopeIndex<'a> {
+    #[cfg(test)]
     pub(crate) fn new(lowered: &'a LoweredModule, names: &'a ResolvedNames) -> Self {
+        Self::build(lowered, names, None)
+    }
+
+    pub(crate) fn at(
+        lowered: &'a LoweredModule,
+        names: &'a ResolvedNames,
+        offset: usize,
+        cancel: &'a CancellationToken,
+    ) -> Self {
+        Self::build(lowered, names, Some((offset, cancel)))
+    }
+
+    fn build(
+        lowered: &'a LoweredModule,
+        names: &'a ResolvedNames,
+        point: Option<(usize, &'a CancellationToken)>,
+    ) -> Self {
         let mut index = Self {
             lowered,
             names,
             scopes: Vec::new(),
+            point,
         };
         for function in &lowered.module.headers.functions {
             if !matches!(function.kind, FunctionKind::Local { .. }) {
@@ -60,6 +80,12 @@ impl<'a> ScopeIndex<'a> {
             );
         }
         index
+    }
+
+    fn contains_cursor(&self, span: Span) -> bool {
+        self.point.is_none_or(|(offset, cancel)| {
+            span.start <= offset && offset < span.end && cancel.check().is_ok()
+        })
     }
 
     pub(crate) fn visible_bindings(&self, offset: usize) -> Vec<&'a Binding> {
@@ -134,20 +160,24 @@ impl<'a> ScopeIndex<'a> {
     }
 
     fn initializer(&mut self, owner: BodyOwner, root: ExprId) {
-        let scope = self.scope(owner, self.lowered.module.expr_span(root), None);
+        let span = self.lowered.module.expr_span(root);
+        if !self.contains_cursor(span) {
+            return;
+        }
+        let scope = self.scope(owner, span, None);
         self.expr(root, scope);
     }
 
     fn function(&mut self, id: FunctionId, parent: Option<usize>) {
         let function = &self.lowered.module.headers.functions[id.index()];
+        let span = self.lowered.module.item_site(Item::Function(id)).full;
+        if !self.contains_cursor(span) {
+            return;
+        }
         let Some(body) = self.lowered.module.function_body(id) else {
             return;
         };
-        let scope = self.scope(
-            BodyOwner::Function(id),
-            self.lowered.module.item_site(Item::Function(id)).full,
-            parent,
-        );
+        let scope = self.scope(BodyOwner::Function(id), span, parent);
         for param in &function.params {
             self.binding(
                 scope,
@@ -161,6 +191,9 @@ impl<'a> ScopeIndex<'a> {
     fn block(&mut self, id: BlockId, parent: usize) {
         let block = self.lowered.module.block(id);
         let span = self.lowered.module.block_span(id);
+        if !self.contains_cursor(span) {
+            return;
+        }
         let scope = self.child(parent, span);
         // Local function names are hoisted, but their non-capturing environments
         // see only the lexical prefix at their own declaration.
@@ -170,6 +203,11 @@ impl<'a> ScopeIndex<'a> {
             }
         }
         for stmt in block.statements() {
+            if self.point.is_some_and(|(offset, cancel)| {
+                offset < self.lowered.module.stmt_span(stmt).start || cancel.check().is_err()
+            }) {
+                break;
+            }
             self.stmt(stmt, scope);
         }
         if let Some(expr) = block.tail_expr() {
@@ -225,6 +263,9 @@ impl<'a> ScopeIndex<'a> {
     }
 
     fn expr(&mut self, id: ExprId, scope: usize) {
+        if !self.contains_cursor(self.lowered.module.expr_span(id)) {
+            return;
+        }
         match &self.lowered.module.expr(id).kind {
             ExprKind::Missing | ExprKind::Name { .. } | ExprKind::Literal(_) => {}
             ExprKind::FormatPart { expr, .. }

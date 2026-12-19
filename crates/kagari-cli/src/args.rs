@@ -15,7 +15,7 @@ use clap::{
 use kagari::engine::source::{ArtifactOptions, driver::Profile};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::ArtifactKind;
-use kagari_format::Newline;
+use kagari_format::{IndentStyle, Newline};
 use kagari_lint::{
     policy::{Level, Policy},
     registry::LintId,
@@ -186,11 +186,15 @@ pub(crate) struct FormatArgs {
     pub check: bool,
 
     /// Set the indentation width (1–16).
-    #[arg(long, value_name = "N", value_parser = width::<1, 16>)]
+    #[arg(long, value_name = "N")]
     pub indent_width: Option<usize>,
 
+    /// Indent with spaces or tabs.
+    #[arg(long, value_parser = indent_style)]
+    pub indent_style: Option<IndentStyle>,
+
     /// Set the target line width (20–1000).
-    #[arg(long, value_name = "N", value_parser = width::<20, 1000>)]
+    #[arg(long, value_name = "N")]
     pub max_width: Option<usize>,
 
     /// Set the line ending policy: preserve, lf, or crlf.
@@ -853,12 +857,12 @@ fn deny_lint(name: &str) -> Result<DenyLint, String> {
     }
 }
 
-fn width<const MIN: usize, const MAX: usize>(value: &str) -> Result<usize, String> {
-    value
-        .parse()
-        .ok()
-        .filter(|width| (MIN..=MAX).contains(width))
-        .ok_or_else(|| format!("width must be an integer in {MIN}..={MAX}"))
+fn indent_style(value: &str) -> Result<IndentStyle, &'static str> {
+    match value {
+        "spaces" => Ok(IndentStyle::Spaces),
+        "tabs" => Ok(IndentStyle::Tabs),
+        _ => Err("indent style must be spaces or tabs"),
+    }
 }
 
 fn newline(value: &str) -> Result<Newline, &'static str> {

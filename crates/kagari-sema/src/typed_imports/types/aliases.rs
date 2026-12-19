@@ -118,7 +118,7 @@ impl TypeCatalogDraft<'_> {
         }
         for (id, &(module, alias)) in &owners {
             if !admitted.contains(&id) {
-                self.data.aliases.insert(id.clone(), CanonicalAlias {
+                self.data.set_alias(id.clone(), CanonicalAlias {
                     parameters: module.declarations.parameters_of(id),
                     target: Ty::error(),
                     bounds: Default::default(),
@@ -193,12 +193,12 @@ impl TypeCatalogDraft<'_> {
             if result.error.is_none() {
                 let declarations = module
                     .declarations
-                    .with_imported_types(self.data.bindings(module.names.facts(), cancel)?);
+                    .with_imported_types(self.data.imported_types());
                 result = aliases::prepare(&module.lowered, alias, &declarations, cancel);
             }
             active.remove(&id);
         }
-        self.data.aliases.insert(id, result);
+        self.data.set_alias(id, result);
         Ok(())
     }
 

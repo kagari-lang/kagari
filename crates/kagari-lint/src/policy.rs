@@ -23,6 +23,26 @@ pub enum Level {
     Deny,
 }
 
+/// The tool namespace and its recognized policy attribute names.
+pub const POLICY_NAMESPACE: &str = "tool";
+
+/// Unqualified policy attribute names and the levels they apply.
+pub const POLICY_ATTRIBUTES: [(&str, Level); 3] = [
+    ("allow", Level::Allow),
+    ("warn", Level::Warn),
+    ("deny", Level::Deny),
+];
+
+/// Finds the policy level for a two-segment attribute name.
+pub fn attribute_level(namespace: &str, name: &str) -> Option<Level> {
+    if namespace != POLICY_NAMESPACE {
+        return None;
+    }
+    POLICY_ATTRIBUTES
+        .iter()
+        .find_map(|(spelling, level)| (*spelling == name).then_some(*level))
+}
+
 /// External levels never mutate or invalidate semantic analysis inputs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Policy {
@@ -49,11 +69,12 @@ pub(crate) fn scopes(
     let mut scopes = Vec::new();
     for (attribute, span) in file.lowered().module.attributes() {
         cancel.check()?;
-        let level = match attribute.name.as_str() {
-            "tool::allow" => Level::Allow,
-            "tool::warn" => Level::Warn,
-            "tool::deny" => Level::Deny,
-            _ => continue,
+        let Some(level) = attribute
+            .name
+            .split_once("::")
+            .and_then(|(namespace, name)| attribute_level(namespace, name))
+        else {
+            continue;
         };
         let site =
             attributes::policy_site(file, attribute.target).map_err(LintError::ModuleIdentity)?;

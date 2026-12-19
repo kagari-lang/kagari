@@ -636,8 +636,8 @@ are implemented. CLI owns arguments and IO; formatting uses lossless syntax with
 dependency resolution, and check/lint share HIR analysis and strict language checks.
 Required diagnostics cannot be disabled through optional-rule policy.
 
-Deferred source-tool work: range/on-type formatting, comment reflow, import sorting,
-skip regions, check/lint stdin overlays, watch/daemon, full IDE/LSP features,
+Deferred source-tool work includes on-type formatting, comment reflow, import sorting,
+skip regions, check/lint stdin overlays, watch/daemon,
 per-path configuration, custom rules, autofix and persistent caches. Further lint
 candidates include unused
 imports, dead declarations, ignored Results, unreachable code, dead stores,
@@ -645,57 +645,31 @@ expression simplification and measured performance advice. Each requires its own
 semantic justification for exports, trait lookup, traps and side effects; none is
 part of the six-rule release.
 
-The [LSP plan](lsp-implementation-plan.md) records implementation and acceptance
-for the language server and both editor clients. Current ownership belongs in
-[architecture](architecture.md#language-server-foundation). The
-[editor guide](../editors/README.md) owns launch and installation, including
-the packaged VSIX and staged Zed extension. Marketplace publication is out of scope.
-Both installed hosts resolved exact definitions locally on macOS arm64. The
-VS Code host and Zed checklist now expect single-quote pairing for character
-literals. Theme token-inspector and editing coverage still have their own scope.
-The complete editor-tooling CI job, full syntax-example inventory, clean Linux
-installation and broader editor/platform matrix remain pending CI.
+LSP01–LSP08 passed local acceptance. The [language server architecture](architecture.md#language-server-foundation)
+owns workspace and interactive query behavior. The [LSP architecture guide](lsp-architecture-design.md#performance-targets-illustrative-budgets-for-a-300k-loc-warm-session)
+owns warm-session budgets and the initial acquisition measurement method. The
+[matched stdio results](performance-baseline.md#lsp06-stdio-at-40k-100k-and-300k-loc-on-windows)
+cover 200, 500, and 1,500 files on Windows. The
+[final confirmation](performance-baseline.md#final-lsp-and-formatter-confirmation-on-windows)
+repeated the 1,500-file workload against the same release used by both editors.
+Full workspace and full editor-tooling CI, clean Linux editor
+installation, the complete syntax-example inventory and broader platform/editor
+matrices remain open. Coordinated trait-method rename and associated-type
+choice fixes require additional language-aware edits. Marketplace publication
+is outside this scope. The [editor guide](../editors/README.md) owns installation
+and host checks for the VSIX and staged Zed extension.
 
-The [100k/300k LSP baseline](performance-baseline.md#lsp05-stdio-at-100k-and-300k-loc-on-macos-arm64)
-found latency above the interactive and diagnostics budgets after the editor
-integration. Benchmark follow-up starts with package-tree acquisition and lazy
-type-surface imports. Workspace discovery still captures and parses a complete
-root for an ordinary body edit. Preserve exact overlay, module, package and Host
-export observations when isolating topology changes. Sema still expands import
-visibility for every module in the lazy signature stage after contract replay.
-Any granularity change must preserve source provenance, exact signatures and
-diagnostics, and cooperative cancellation across the interactive and diagnostic
-lanes. Remeasure the stdio cohorts after each ownership change.
+FMT01–FMT04 passed local acceptance. The [formatter architecture](architecture/syntax.md#formatting)
+owns syntax-driven layout, final-document preservation and isolated range
+recovery. The [tool specification](spec/toolchain-tools.md#formatting-guarantees-and-writeback)
+owns current behavior. The complete grammar fixture inventory, broader editor
+and platform coverage, and full workspace tests remain in CI.
 
-Queued formatter and LSP completion/reactivity follow-ups (recorded 2026-12-19,
-unstarted):
-
-- **[Lossless-CST node-driven formatter (`FMT01`–`FMT04`)](formatter-architecture-design.md):**
-  replaces `kagari-format`'s token-pair `separator()` printer with a minimal
-  7-variant Wadler-Lindig Format IR (`Text`, `Line`, `Indent`, `Group`,
-  `IfBreak`, `LineSuffix`, `Verbatim`), per-node formatting over existing typed
-  lossless `kagari-syntax`, a zero-`HashMap` monotonic `comment_cursor` with
-  O(1) zero-dropped-comments invariant (keeping deep reparse verification for
-  CLI writeback / debug / tests), authored blank-line preservation (at most 1
-  blank line), canonical trailing commas (updating
-  [spec/toolchain-tools.md](spec/toolchain-tools.md#formatting-guarantees-and-writeback)),
-  closure argument hugging and method-chain layout, error-tolerant LSP
-  `format_range`, `insert_spaces`/`max_width` support, and VS Code
-  `indentationRules` / Zed `indents.scm`.
-- **[LSP reactivity & full-context completion (`LSP06`–`LSP08`)](lsp-implementation-plan.md#6-phase-lsp06--interactive-reactivity--incremental-didchange-fast-path):**
-  extends [lsp-architecture-design.md](lsp-architecture-design.md#57-full-context-completion-engine--interactive-reactivity-lsp06lsp08)
-  with incremental `didChange` skipping full disk discovery when `mod` edges and
-  manifests are unchanged, single-body `ModuleView::body()` + cached
-  `SourceSites`, single-flight `signature_facts()`, primary-context completion
-  and direct O(1) `completionItem/resolve` (retiring `RESOLVE_STAMPS`), internal
-  consolidation (workspace loaders, call-signature projection, multi-context
-  agreement helper, test-only `staged.rs`), a 6-variant `CompletionContext`
-  (`Dot` over fields/inherent/visible traits only, `Path` `::`, `StructField`,
-  `Type`, `ExprOrStmt` with module/import/prelude/primitive/generic scopes and
-  `impl Trait` stubs, `Attribute`, `core`/`std` auto-import, and syntactic
-  recovery fallback), 5-bucket `sort_text` ordering (`0_`–`4_`), eager `detail`
-  signatures, and `snippetSupport`-gated callable snippets (`addParentheses`
-  default, configurable).
+Project formatting releases each discovery parse after deriving module
+declarations. It starts per-file formatting after acquisition has accepted the
+member, so this route still parses clean sources again. Any parse handoff must
+preserve member-level acquisition failure before writeback and bound retention
+of syntax and pending output. Evaluate it with a project-format workload.
 
 Old analyzer repository retirement remains a separately authorized administrative
 action. Its public tree at `4a05bc564dd56c5e32f68c7f0138ddc83840cec2` and public

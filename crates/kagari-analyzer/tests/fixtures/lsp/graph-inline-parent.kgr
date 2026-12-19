@@ -1,0 +1,5 @@
+mod left {
+    mod child;
+}
+
+mod right {}

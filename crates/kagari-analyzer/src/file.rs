@@ -1,8 +1,10 @@
-//! Cursor projections borrowing one fixed full-file semantic result.
+//! Cursor projections borrowing exact semantic facts at the requested depth.
 
-use crate::{declarations::DeclarationQueries, scope::ScopeIndex, sites::SourceSites};
+use crate::{
+    declarations::DeclarationQueries, scope::ScopeIndex, sites::SourceSites, staged::body_at,
+};
 use kagari_base::{
-    cancellation::CancellationToken,
+    cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_hir::{
@@ -11,14 +13,21 @@ use kagari_hir::{
 };
 use kagari_sema::{
     AnalyzedModule,
+    aggregates::AggregateCatalog,
     analysis::error::AnalysisError,
-    db::ModuleView,
+    db::{BodyView, ModuleView},
     declarations::{Declaration, DeclarationId, Declarations},
-    resolver::resolved::{ResolvedName, project_name},
+    resolver::resolved::{ResolvedName, ResolvedNames, project_name},
+    semantic::body::ModuleFacts,
     typeck::table::{CallTarget, ResolvedTypeTarget, TypeReferenceFacts, TypeTable},
-    typed_imports::functions::SourceFunction,
+    typed_imports::{
+        constants::ImportedConstants,
+        functions::{ImportedFunctions, SourceFunction},
+        statics::ImportedStatics,
+    },
 };
 use kagari_types::ty::Ty;
+use std::cell::OnceCell;
 
 /// A visible lexical declaration paired with its checked type in this snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,15 +38,114 @@ pub struct VisibleBinding {
     pub declaration: Declaration,
 }
 
-/// Editor queries over a matching full-file semantic owner.
+/// Editor queries over one module or a selected body in its exact lowering.
 ///
 /// Offsets are UTF-8 byte offsets in the retained source, including CRLF bytes.
 /// Named declarations use canonical IDs; binding IDs are local to the analysis.
 /// Recovery facts remain queryable after source errors without conferring compilation authority.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct FileQueries<'a> {
     pub(crate) module: ModuleView<'a>,
-    pub(crate) facts: &'a AnalyzedModule,
+    facts: FileFacts<'a>,
+    cancel: CancellationToken,
+    offset: Option<usize>,
+    sites: OnceCell<SourceSites<'a>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct SelectedBody<'a> {
+    module: ModuleView<'a>,
+    checked: Checked<'a>,
+    offset: usize,
+}
+
+#[derive(Debug)]
+enum Checked<'a> {
+    Module(&'a AnalyzedModule),
+    Body(Box<BodyView<'a>>),
+}
+
+/// Common facts consumed by the same cursor projections at either body depth.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FileFacts<'a> {
+    pub(crate) lowered: &'a LoweredModule,
+    pub(crate) typed: &'a ModuleFacts,
+    pub(crate) names: &'a ResolvedNames,
+    pub(crate) declarations: &'a Declarations,
+    pub(crate) aggregates: &'a AggregateCatalog,
+    pub(crate) imported_functions: &'a ImportedFunctions,
+    pub(crate) imported_statics: &'a ImportedStatics,
+    pub(crate) imported_constants: &'a ImportedConstants,
+}
+
+impl<'a> SelectedBody<'a> {
+    /// Checks only the body containing the cursor, including its prerequisites.
+    pub(crate) fn at(
+        module: ModuleView<'a>,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Self>, AnalysisError> {
+        let Some(owner) = body_at(module.lowered(), offset, cancel)? else {
+            return Ok(None);
+        };
+        Self::for_owner(module, owner, offset, cancel)
+    }
+
+    pub(crate) fn for_owner(
+        module: ModuleView<'a>,
+        owner: ResolvedName,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Self>, AnalysisError> {
+        if let Some(result) = module.checked_analysis() {
+            return Ok(Some(Self {
+                module,
+                checked: Checked::Module(result.facts()),
+                offset,
+            }));
+        }
+        let declarations = module.signature_declarations(cancel)?;
+        let Some(definition) = declarations.definition(owner) else {
+            return Ok(None);
+        };
+        Ok(module.body(definition, cancel)?.map(|body| Self {
+            module,
+            checked: Checked::Body(Box::new(body)),
+            offset,
+        }))
+    }
+
+    pub(crate) fn queries(&self, cancel: &CancellationToken) -> FileQueries<'_> {
+        let facts = match &self.checked {
+            Checked::Module(facts) => FileFacts::checked(facts),
+            Checked::Body(body) => FileFacts {
+                lowered: body.lowered(),
+                typed: body.facts(),
+                names: body.names(),
+                declarations: body.declarations(),
+                aggregates: body.aggregates(),
+                imported_functions: body.imported_functions(),
+                imported_statics: body.imported_statics(),
+                imported_constants: body.imported_constants(),
+            },
+        };
+        FileQueries::with_facts(self.module, facts, Some(self.offset), cancel)
+    }
+}
+
+impl<'a> FileFacts<'a> {
+    fn checked(facts: &'a AnalyzedModule) -> Self {
+        Self {
+            lowered: &facts.lowered,
+            typed: &facts.typed,
+            names: &facts.names,
+            declarations: &facts.declarations,
+            aggregates: &facts.aggregates,
+            imported_functions: &facts.imported_functions,
+            imported_statics: &facts.imported_statics,
+            imported_constants: &facts.imported_constants,
+        }
+    }
 }
 
 impl<'a> FileQueries<'a> {
@@ -46,10 +154,45 @@ impl<'a> FileQueries<'a> {
         module: ModuleView<'a>,
         cancel: &CancellationToken,
     ) -> Result<Self, AnalysisError> {
-        Ok(Self {
+        Ok(Self::with_facts(
             module,
-            facts: module.analyze(cancel)?.facts(),
-        })
+            FileFacts::checked(module.analyze(cancel)?.facts()),
+            None,
+            cancel,
+        ))
+    }
+
+    fn with_facts(
+        module: ModuleView<'a>,
+        facts: FileFacts<'a>,
+        offset: Option<usize>,
+        cancel: &CancellationToken,
+    ) -> Self {
+        Self {
+            module,
+            facts,
+            cancel: cancel.clone(),
+            offset,
+            sites: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn facts(&self) -> FileFacts<'a> {
+        self.facts
+    }
+
+    pub(crate) fn sites(&self) -> Result<&SourceSites<'a>, Cancelled> {
+        self.cancel.check()?;
+        if let Some(sites) = self.sites.get() {
+            return Ok(sites);
+        }
+        let syntax = self.module.syntax();
+        let lowered = self.module.lowered();
+        let sites = match self.offset {
+            Some(offset) => SourceSites::at(lowered, &syntax, offset, &self.cancel)?,
+            None => SourceSites::build(lowered, &syntax, &self.cancel)?,
+        };
+        Ok(self.sites.get_or_init(|| sites))
     }
 
     /// Return the checked field identity selected at a member name.
@@ -59,13 +202,8 @@ impl<'a> FileQueries<'a> {
     /// retain an identity without a source declaration location; the owning shared
     /// type schema supplies its declaration.
     pub fn field_at(&self, offset: usize) -> Option<DefinitionId> {
-        let facts = self.facts;
-        let sites = SourceSites::build(
-            &facts.lowered,
-            &self.module.syntax(),
-            &CancellationToken::default(),
-        )
-        .expect("uncancelled source sites");
+        let facts = self.facts();
+        let sites = self.sites().ok()?;
         let expressions = facts
             .lowered
             .module
@@ -97,7 +235,7 @@ impl<'a> FileQueries<'a> {
 
     /// Projects an identity already selected by lexical resolution or call checking.
     pub(crate) fn source_function(&self, id: &DefinitionId) -> Option<SourceFunction<'a>> {
-        let facts = self.facts;
+        let facts = self.facts();
         if id.kind() == Some(DefinitionKind::Method) {
             facts
                 .aggregates
@@ -114,13 +252,8 @@ impl<'a> FileQueries<'a> {
     /// Borrows the defining contract of an imported function or inherent method at a
     /// reference, checked call or import directive. The contract is unapplied.
     pub fn source_function_at(&self, offset: usize) -> Option<SourceFunction<'a>> {
-        let facts = self.facts;
-        let sites = SourceSites::build(
-            &facts.lowered,
-            &self.module.syntax(),
-            &CancellationToken::default(),
-        )
-        .expect("uncancelled source sites");
+        let facts = self.facts();
+        let sites = self.sites().ok()?;
         facts
             .lowered
             .module
@@ -188,23 +321,23 @@ impl<'a> FileQueries<'a> {
 
     /// Returns the most specific available checked type at a source byte offset.
     pub fn type_at(&self, offset: usize) -> Option<Ty> {
-        let facts = self.facts;
-        let ty = type_at_in(&facts.lowered, facts.typed.type_table(), offset)?;
+        let facts = self.facts();
+        let ty = type_at_in(facts.lowered, facts.typed.type_table(), offset)?;
         Some(ty)
     }
 
     /// Returns the checked receiver type for member access at this byte offset.
     pub fn member_receiver_type(&self, offset: usize) -> Option<Ty> {
-        let facts = self.facts;
-        let ty = member_receiver_type_in(&facts.lowered, facts.typed.type_table(), offset)?;
+        let facts = self.facts();
+        let ty = member_receiver_type_in(facts.lowered, facts.typed.type_table(), offset)?;
         Some(ty)
     }
 
     /// Finds a declaration site or the declaration selected by a checked source reference.
     pub fn definition_at(&self, offset: usize) -> Option<&'a Declaration> {
-        let facts = self.facts;
+        let facts = self.facts();
         if let Some(declaration) =
-            DeclarationQueries::new(&facts.lowered, &facts.declarations).site_at(offset)
+            DeclarationQueries::new(facts.lowered, facts.declarations).site_at(offset)
         {
             return Some(declaration);
         }
@@ -225,12 +358,7 @@ impl<'a> FileQueries<'a> {
         {
             return Some(&member.declaration);
         }
-        let sites = SourceSites::build(
-            &facts.lowered,
-            &self.module.syntax(),
-            &CancellationToken::default(),
-        )
-        .expect("uncancelled source sites");
+        let sites = self.sites().ok()?;
         let declaration = |target: ResolvedName| {
             if let ResolvedName::Definition(id) = &target
                 && let Some(item) = facts.imported_statics.get(id)
@@ -415,10 +543,10 @@ impl<'a> FileQueries<'a> {
             .map(|(_, target)| target)
             .or_else(|| {
                 type_reference_at(
-                    &facts.lowered,
-                    &sites,
+                    facts.lowered,
+                    sites,
                     facts.typed.type_table(),
-                    &facts.declarations,
+                    facts.declarations,
                     offset,
                 )
                 .flatten()
@@ -427,8 +555,8 @@ impl<'a> FileQueries<'a> {
 
     /// Collects visible lexical bindings and their checked types at a source byte offset.
     pub fn visible_bindings(&self, offset: usize) -> Vec<VisibleBinding> {
-        let facts = self.facts;
-        ScopeIndex::new(&facts.lowered, &facts.names)
+        let facts = self.facts();
+        ScopeIndex::at(facts.lowered, facts.names, offset, &self.cancel)
             .visible_bindings(offset)
             .into_iter()
             .filter_map(|binding| {

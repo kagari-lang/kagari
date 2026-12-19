@@ -189,17 +189,19 @@ fn offline_native_queries_retain_real_declarations_and_complete_script_origins()
             .unwrap();
         assert_eq!(signature.result, Ty::builtin(BuiltinType::I32));
     }
-    let candidates = queries.method_completions(CLIENT.find("counter.read").unwrap());
-    assert!(candidates.iter().any(|candidate| candidate.name == "echo"));
+    let candidates = queries
+        .method_completions(CLIENT.find("counter.read").unwrap(), &Default::default())
+        .unwrap();
+    assert!(candidates.iter().any(|candidate| candidate.label == "echo"));
     assert!(
         candidates
             .iter()
-            .any(|candidate| candidate.name == "defaulted")
+            .any(|candidate| candidate.label == "defaulted")
     );
     assert!(
         !candidates
             .iter()
-            .any(|candidate| candidate.name == "hidden")
+            .any(|candidate| candidate.label == "hidden")
     );
 
     let signature_file = snapshot.module(library).unwrap();

@@ -1,45 +1,135 @@
-//! Small layout documents and the sole owner of width decisions.
+//! Borrowed layout documents and the sole owner of width decisions.
 
-use crate::Options;
+use crate::{IndentStyle, Options};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
+use std::iter::repeat_n;
 
-#[derive(Debug, Clone)]
-pub(crate) enum Doc {
-    Text(String),
-    RequiredLine,
-    Line { flat: &'static str, hard: bool },
-    Concat(Vec<Doc>),
-    Indent(Box<Doc>),
-    Group(Box<Doc>),
+#[derive(Debug)]
+pub(crate) enum Doc<'a> {
+    Text(&'a str),
+    SoftLine(&'static str),
+    HardLine,
+    BlankLine,
+    LineSuffix(&'a str),
+    IfBreak(&'static str),
+    ItemLine { previous: usize, next: usize },
+    Concat(Vec<Doc<'a>>),
+    Indent(Box<Doc<'a>>),
+    IndentIfBreak(Box<Doc<'a>>),
+    Hug(Box<Doc<'a>>),
+    HugPoint,
+    Group(Box<Group<'a>>),
 }
 
-impl Doc {
-    pub fn text(text: impl Into<String>) -> Self {
-        Self::Text(text.into())
+#[derive(Debug)]
+pub(crate) struct Group<'a> {
+    doc: Doc<'a>,
+    summary: FlatSummary,
+    hug_tail: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FlatSummary {
+    Fixed(usize),
+    Dynamic,
+    Broken,
+}
+
+impl<'a> Doc<'a> {
+    pub fn text(text: &'a str) -> Self {
+        Self::Text(text)
     }
 
     pub fn soft(flat: &'static str) -> Self {
-        Self::Line { flat, hard: false }
+        Self::SoftLine(flat)
     }
 
     pub fn hard() -> Self {
-        Self::Line {
-            flat: " ",
-            hard: true,
-        }
+        Self::HardLine
     }
 
-    pub fn group(self) -> Self {
-        Self::Group(Box::new(self))
+    pub fn group(self, cancel: &CancellationToken) -> Result<Self, Cancelled> {
+        self.group_with_tail(false, cancel)
+    }
+
+    pub fn group_with_tail(
+        self,
+        hug_tail: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Cancelled> {
+        // Once built, a child group supplies its flat summary to every parent.
+        // Only tabs and suffixes need the actual column or following document.
+        let summary = self.flat_summary(cancel)?;
+        Ok(Self::Group(Box::new(Group {
+            doc: self,
+            summary,
+            hug_tail,
+        })))
     }
 
     pub fn indent(self) -> Self {
         Self::Indent(Box::new(self))
     }
+
+    pub fn fixed_width(&self, cancel: &CancellationToken) -> Result<Option<usize>, Cancelled> {
+        Ok(match self.flat_summary(cancel)? {
+            FlatSummary::Fixed(width) => Some(width),
+            FlatSummary::Dynamic | FlatSummary::Broken => None,
+        })
+    }
+
+    fn flat_summary(&self, cancel: &CancellationToken) -> Result<FlatSummary, Cancelled> {
+        cancel.check()?;
+        Ok(match self {
+            Self::Text(text) => fixed_text_width(text, cancel)?,
+            Self::SoftLine(text) => FlatSummary::Fixed(text.len()),
+            Self::IfBreak(_) | Self::HugPoint => FlatSummary::Fixed(0),
+            Self::HardLine | Self::BlankLine | Self::ItemLine { .. } => FlatSummary::Broken,
+            Self::LineSuffix(_) => FlatSummary::Dynamic,
+            Self::Group(group) => group.summary,
+            Self::Indent(inner) | Self::IndentIfBreak(inner) | Self::Hug(inner) => {
+                inner.flat_summary(cancel)?
+            }
+            Self::Concat(parts) => {
+                let mut summary = FlatSummary::Fixed(0);
+                for part in parts {
+                    summary = match (summary, part.flat_summary(cancel)?) {
+                        (_, FlatSummary::Broken) => return Ok(FlatSummary::Broken),
+                        (FlatSummary::Fixed(left), FlatSummary::Fixed(right)) => {
+                            FlatSummary::Fixed(left.saturating_add(right))
+                        }
+                        _ => FlatSummary::Dynamic,
+                    };
+                }
+                summary
+            }
+        })
+    }
+}
+
+fn fixed_text_width(text: &str, cancel: &CancellationToken) -> Result<FlatSummary, Cancelled> {
+    let mut width = 0;
+    let mut has_tab = false;
+    for chunk in text.as_bytes().chunks(4096) {
+        cancel.check()?;
+        for &byte in chunk {
+            match byte {
+                b'\r' | b'\n' => return Ok(FlatSummary::Broken),
+                b'\t' => has_tab = true,
+                byte if byte & 0xc0 != 0x80 => width += 1,
+                _ => {}
+            }
+        }
+    }
+    Ok(if has_tab {
+        FlatSummary::Dynamic
+    } else {
+        FlatSummary::Fixed(width)
+    })
 }
 
 pub(crate) fn print(
-    doc: &Doc,
+    doc: &Doc<'_>,
     options: Options,
     newline: &str,
     fragment_prefix: Option<&str>,
@@ -47,21 +137,23 @@ pub(crate) fn print(
 ) -> Result<String, Cancelled> {
     let prefix = fragment_prefix.unwrap_or("");
     let line_indent = &prefix[..prefix.len() - prefix.trim_start_matches([' ', '\t']).len()];
-    let column = measured_column(prefix, options.indent_width);
-    let alignment = column - measured_column(line_indent, options.indent_width);
+    let column = advance_column(0, prefix, options.indent_width);
     let mut printer = Printer {
         output: String::new(),
         column,
         pending_indent: None,
+        breaks: 0,
+        suffixes: Vec::new(),
         line_indent,
+        line_indent_column: advance_column(0, line_indent, options.indent_width),
         base_column: column,
-        alignment,
-        width: options.max_width,
-        indent: options.indent_width,
+        options,
         newline,
         cancel,
     };
     printer.write(doc, 0, false)?;
+    printer.flush_suffixes()?;
+    debug_assert!(printer.suffixes.is_empty());
     if fragment_prefix.is_none() {
         while printer.output.ends_with(['\r', '\n']) {
             printer.output.pop();
@@ -72,55 +164,55 @@ pub(crate) fn print(
     Ok(printer.output)
 }
 
-fn measured_column(text: &str, tab_size: usize) -> usize {
-    text.chars().fold(0, |column, ch| match ch {
-        '\t' => column + tab_size - column % tab_size,
-        _ => column + 1,
-    })
+fn advance_column(column: usize, text: &str, tab_width: usize) -> usize {
+    let advance = |column: usize, ch| {
+        let step = match ch {
+            '\t' => tab_width - column % tab_width,
+            _ => 1,
+        };
+        column.saturating_add(step)
+    };
+    if let Some((_, tail)) = text.rsplit_once(['\r', '\n']) {
+        tail.chars().fold(0usize, advance)
+    } else {
+        text.chars().fold(column, advance)
+    }
 }
 
-struct Printer<'a> {
+struct Printer<'text, 'run> {
     output: String,
     column: usize,
     pending_indent: Option<usize>,
-    line_indent: &'a str,
+    breaks: usize,
+    suffixes: Vec<&'text str>,
+    line_indent: &'run str,
+    line_indent_column: usize,
     base_column: usize,
-    alignment: usize,
-    width: usize,
-    indent: usize,
-    newline: &'a str,
-    cancel: &'a CancellationToken,
+    options: Options,
+    newline: &'run str,
+    cancel: &'run CancellationToken,
 }
 
-impl Printer<'_> {
-    fn write(&mut self, doc: &Doc, depth: usize, flat: bool) -> Result<(), Cancelled> {
+impl<'text> Printer<'text, '_> {
+    fn write(&mut self, doc: &Doc<'text>, depth: usize, flat: bool) -> Result<(), Cancelled> {
         self.cancel.check()?;
         match doc {
-            Doc::Text(text) => {
-                if !text.is_empty() {
-                    if let Some(indent) = self.pending_indent.take() {
-                        self.output.push_str(self.line_indent);
-                        self.output.push_str(&" ".repeat(self.alignment + indent));
-                        self.column = self.base_column + indent;
-                    }
-                    self.output.push_str(text);
-                    self.column = text
-                        .rsplit_once('\n')
-                        .map_or(self.column + text.chars().count(), |(_, tail)| {
-                            tail.chars().count()
-                        });
-                }
+            Doc::Text(text) => self.write_text(text, depth)?,
+            Doc::LineSuffix(text) => self.suffixes.push(text),
+            Doc::IfBreak(text) if !flat => self.write_text(text, depth)?,
+            Doc::IfBreak(_) => {}
+            Doc::SoftLine(text) if flat && self.suffixes.is_empty() => {
+                self.write_text(text, depth)?
             }
-            Doc::RequiredLine => self.line_break(depth),
-            Doc::Line {
-                flat: replacement,
-                hard,
-            } => {
-                if flat && !hard {
-                    self.write(&Doc::text(*replacement), depth, flat)?;
-                } else {
-                    self.line_break(depth);
-                }
+            Doc::SoftLine(_) | Doc::HardLine => self.line_break(depth, 1)?,
+            Doc::BlankLine => self.line_break(depth, 2)?,
+            Doc::ItemLine { previous, next } => {
+                let next_column = self
+                    .base_column
+                    .saturating_add(depth.saturating_mul(self.options.indent_width));
+                let compact =
+                    next_column.saturating_add((*previous).max(*next)) <= self.options.max_width;
+                self.line_break(depth, if compact { 1 } else { 2 })?;
             }
             Doc::Concat(parts) => {
                 for part in parts {
@@ -128,51 +220,229 @@ impl Printer<'_> {
                 }
             }
             Doc::Indent(inner) => self.write(inner, depth + 1, flat)?,
-            Doc::Group(inner) => {
-                let column = self
-                    .pending_indent
-                    .map_or(self.column, |indent| self.base_column + indent);
-                let remaining = self.width.saturating_sub(column);
-                let fits = flat || flat_width(inner, remaining, self.cancel)?.is_some();
-                self.write(inner, depth, fits)?;
+            Doc::IndentIfBreak(inner) => self.write(inner, depth + usize::from(!flat), flat)?,
+            Doc::Hug(inner) => self.write(inner, depth, false)?,
+            Doc::HugPoint => {}
+            Doc::Group(group) => {
+                let column = self.pending_indent.map_or(self.column, |indent| {
+                    self.base_column.saturating_add(indent)
+                });
+                let fits = flat
+                    || self.suffixes.is_empty() && group.fits(column, self.options, self.cancel)?;
+                self.write(&group.doc, depth, fits)?;
             }
         }
         Ok(())
     }
 
-    fn line_break(&mut self, depth: usize) {
-        self.output.push_str(self.newline);
+    fn write_text(&mut self, text: &str, depth: usize) -> Result<(), Cancelled> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        // A deferred line comment must reach the output before any later text.
+        // Width decisions never consume the suffix queue.
+        if !self.suffixes.is_empty() {
+            if text == " " {
+                return Ok(());
+            }
+            self.line_break(depth, 1)?;
+        }
+        self.write_indent();
+        self.output.push_str(text);
+        self.column = advance_column(self.column, text, self.options.indent_width);
+        self.breaks = 0;
+        Ok(())
+    }
+
+    fn write_indent(&mut self) {
+        let Some(indent) = self.pending_indent.take() else {
+            return;
+        };
+        self.output.push_str(self.line_indent);
+        let mut column = self.line_indent_column;
+        let block_column = column.saturating_add(indent);
+        let tab_width = self.options.indent_width;
+        if self.options.indent_style == IndentStyle::Tabs {
+            while tab_width - column % tab_width <= block_column - column {
+                self.output.push('\t');
+                column += tab_width - column % tab_width;
+            }
+        }
+        self.column = self.base_column.saturating_add(indent);
+        self.output.extend(repeat_n(' ', self.column - column));
+    }
+
+    fn flush_suffixes(&mut self) -> Result<(), Cancelled> {
+        if self.suffixes.is_empty() {
+            return Ok(());
+        }
+        self.write_indent();
+        for suffix in self.suffixes.drain(..) {
+            self.cancel.check()?;
+            self.output.push(' ');
+            self.output.push_str(suffix);
+            self.column = advance_column(
+                self.column.saturating_add(1),
+                suffix,
+                self.options.indent_width,
+            );
+        }
+        self.breaks = 0;
+        Ok(())
+    }
+
+    fn line_break(&mut self, depth: usize, lines: usize) -> Result<(), Cancelled> {
+        self.flush_suffixes()?;
+        for _ in self.breaks..lines {
+            self.output.push_str(self.newline);
+        }
+        self.breaks = self.breaks.max(lines);
         self.column = 0;
-        self.pending_indent = Some(depth * self.indent);
+        self.pending_indent = Some(depth.saturating_mul(self.options.indent_width));
+        Ok(())
     }
 }
 
-fn flat_width(
-    doc: &Doc,
-    budget: usize,
-    cancel: &CancellationToken,
-) -> Result<Option<usize>, Cancelled> {
-    cancel.check()?;
-    let width = match doc {
-        Doc::Text(text) if !text.contains(['\r', '\n']) => Some(text.chars().count()),
-        Doc::Text(_) | Doc::RequiredLine | Doc::Line { hard: true, .. } => None,
-        Doc::Line { flat, .. } => Some(flat.len()),
-        Doc::Indent(inner) | Doc::Group(inner) => flat_width(inner, budget, cancel)?,
-        Doc::Concat(parts) => {
-            let mut used = 0;
-            for part in parts {
-                let Some(width) = flat_width(part, budget.saturating_sub(used), cancel)? else {
-                    return Ok(None);
-                };
-                used += width;
-                if used > budget {
-                    return Ok(None);
+impl Group<'_> {
+    fn fits(
+        &self,
+        column: usize,
+        options: Options,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Cancelled> {
+        let flat = match self.summary {
+            FlatSummary::Fixed(width) => Ok(column.saturating_add(width) <= options.max_width),
+            FlatSummary::Broken => Ok(false),
+            FlatSummary::Dynamic => FlatProbe::new(column, options, cancel).visit(&self.doc),
+        }?;
+        if flat || !self.hug_tail {
+            return Ok(flat);
+        }
+        let mut probe = FlatProbe::new(column, options, cancel);
+        probe.hug_head = true;
+        Ok(probe.visit(&self.doc)? && probe.reached_point)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FlatProbe<'a> {
+    column: usize,
+    limit: usize,
+    tab_width: usize,
+    suffix: bool,
+    hug_head: bool,
+    in_hug: bool,
+    reached_point: bool,
+    cancel: &'a CancellationToken,
+}
+
+impl<'a> FlatProbe<'a> {
+    fn new(column: usize, options: Options, cancel: &'a CancellationToken) -> Self {
+        Self {
+            column,
+            limit: options.max_width,
+            tab_width: options.indent_width,
+            suffix: false,
+            hug_head: false,
+            in_hug: false,
+            reached_point: false,
+            cancel,
+        }
+    }
+
+    fn visit(&mut self, doc: &Doc<'_>) -> Result<bool, Cancelled> {
+        self.cancel.check()?;
+        match doc {
+            Doc::Text(text) => self.text(text),
+            Doc::IfBreak(_) => Ok(true),
+            Doc::HugPoint => {
+                self.reached_point = self.in_hug;
+                Ok(true)
+            }
+            Doc::SoftLine(text) => {
+                if self.suffix {
+                    Ok(false)
+                } else {
+                    self.text(text)
                 }
             }
-            Some(used)
+            Doc::HardLine | Doc::BlankLine | Doc::ItemLine { .. } => Ok(false),
+            Doc::LineSuffix(text) => {
+                self.column = self.column.saturating_add(1);
+                let fits = self.text_width(text)?;
+                self.suffix = true;
+                Ok(fits)
+            }
+            Doc::Indent(inner) | Doc::IndentIfBreak(inner) => self.visit(inner),
+            Doc::Hug(inner) => {
+                if self.hug_head && !self.in_hug {
+                    let mut whole_argument = *self;
+                    whole_argument.hug_head = false;
+                    if whole_argument.visit(inner)? {
+                        // The argument itself would stay flat. The complete
+                        // list only overflowed once its closing tokens counted.
+                        return Ok(false);
+                    }
+                }
+                let was_inside = self.in_hug;
+                self.in_hug |= self.hug_head;
+                let fits = self.visit(inner);
+                self.in_hug = was_inside;
+                fits
+            }
+            Doc::Group(group) if self.hug_head => self.visit(&group.doc),
+            Doc::Group(group) => match group.summary {
+                FlatSummary::Fixed(0) if self.suffix => self.visit(&group.doc),
+                FlatSummary::Fixed(width) => Ok(self.advance(width)),
+                FlatSummary::Broken => Ok(false),
+                FlatSummary::Dynamic => self.visit(&group.doc),
+            },
+            Doc::Concat(parts) => {
+                for part in parts {
+                    if !self.visit(part)? {
+                        return Ok(false);
+                    }
+                    if self.reached_point {
+                        break;
+                    }
+                }
+                Ok(true)
+            }
         }
-    };
-    Ok(width.filter(|width| *width <= budget))
+    }
+
+    fn advance(&mut self, width: usize) -> bool {
+        self.column = self.column.saturating_add(width);
+        (width == 0 || !self.suffix) && self.column <= self.limit
+    }
+
+    fn text(&mut self, text: &str) -> Result<bool, Cancelled> {
+        if self.suffix && !text.is_empty() {
+            return Ok(false);
+        }
+        self.text_width(text)
+    }
+
+    fn text_width(&mut self, text: &str) -> Result<bool, Cancelled> {
+        for (index, ch) in text.chars().enumerate() {
+            if index.is_multiple_of(1024) {
+                self.cancel.check()?;
+            }
+            match ch {
+                '\r' | '\n' => return Ok(false),
+                '\t' => {
+                    self.column = self
+                        .column
+                        .saturating_add(self.tab_width - self.column % self.tab_width)
+                }
+                _ => self.column = self.column.saturating_add(1),
+            }
+            if self.column > self.limit {
+                return Ok(false);
+            }
+        }
+        Ok(self.column <= self.limit)
+    }
 }
 
 #[cfg(test)]
@@ -196,7 +466,7 @@ mod tests {
                 Doc::Concat(vec![Doc::soft(""), Doc::text(&comment), Doc::soft(" "), Doc::text("value")]).indent(),
                 Doc::soft(""),
                 Doc::text(")"),
-            ]).group();
+            ]).group(&CancellationToken::default()).unwrap();
             let flat = format!("call({comment} value)");
             let fit = flat.chars().count();
             let render = |max_width| print(
@@ -229,7 +499,8 @@ mod tests {
             Doc::soft(""),
             Doc::text(")"),
         ])
-        .group();
+        .group(&CancellationToken::default())
+        .unwrap();
         assert_eq!(
             print(&list, Options::default(), "\n", None, &Default::default()).unwrap(),
             "call(first, second)\n"
@@ -252,5 +523,81 @@ mod tests {
             print(&literal, width_one, "\r\n", None, &Default::default()).unwrap(),
             "\r\n    \"first\n  second\n\"\r\n"
         );
+    }
+
+    #[test]
+    fn suffixes_are_measured_and_drain_before_code_or_eof() {
+        let cancel = CancellationToken::default();
+        let suffix = Doc::Concat(vec![
+            Doc::text("a"),
+            Doc::soft(" "),
+            Doc::text("b"),
+            Doc::LineSuffix("// c"),
+        ])
+        .group(&cancel)
+        .unwrap();
+        let render = |width| {
+            print(
+                &suffix,
+                Options {
+                    max_width: width,
+                    ..Options::default()
+                },
+                "\n",
+                None,
+                &cancel,
+            )
+            .unwrap()
+        };
+        assert_eq!(render(8), "a b // c\n");
+        assert_eq!(render(7), "a\nb // c\n");
+
+        let doc = Doc::Concat(vec![
+            Doc::text("first"),
+            Doc::LineSuffix("// first"),
+            Doc::LineSuffix("// second"),
+            Doc::BlankLine,
+            Doc::BlankLine,
+            Doc::text("next"),
+            Doc::LineSuffix("// before literal"),
+            Doc::text("\"line\nstill\""),
+            Doc::LineSuffix("// at end"),
+        ]);
+        assert_eq!(
+            print(&doc, Options::default(), "\r\n", Some(""), &cancel).unwrap(),
+            "first // first // second\r\n\r\nnext // before literal\r\n\"line\nstill\" // at end",
+        );
+        cancel.cancel();
+        assert!(print(&doc, Options::default(), "\n", None, &cancel).is_err());
+    }
+
+    #[test]
+    fn tab_stops_measure_the_existing_prefix_and_preserve_range_alignment() {
+        let cancel = CancellationToken::default();
+        let doc = Doc::Concat(vec![
+            Doc::text("f("),
+            Doc::Concat(vec![Doc::soft(""), Doc::text("\tx")]).indent(),
+            Doc::soft(""),
+            Doc::text(")"),
+        ])
+        .group(&cancel)
+        .unwrap();
+        let render = |width| {
+            print(
+                &doc,
+                Options {
+                    indent_style: IndentStyle::Tabs,
+                    indent_width: 4,
+                    max_width: width,
+                    ..Options::default()
+                },
+                "\n",
+                Some("  x"),
+                &cancel,
+            )
+            .unwrap()
+        };
+        assert_eq!(render(10), "f(\tx)");
+        assert_eq!(render(9), "f(\n  \t   \tx\n   )");
     }
 }

@@ -14,7 +14,7 @@ use kagari_analyzer::ide::{
     code_actions::{self, EditPlan},
     imports,
 };
-use kagari_base::{cancellation::CancellationToken, identifier::is_identifier, span::Span};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_lint::{lint_files, policy::Policy};
 use kagari_sema::db::ProjectView;
 use kagari_source::{
@@ -231,7 +231,7 @@ fn fixes(
             poll(cancel)?;
             if let Some(span) = diagnostic.span
                 && requested(&query.compiler, diagnostic.kind.code(), span)
-                && let Some(spelling) = input.text().get(span.start..span.end)
+                && input.text().get(span.start..span.end).is_some()
             {
                 if request.client.document_changes {
                     let record = view.diagnostic_record(input.id(), &diagnostic, |source| {
@@ -245,12 +245,8 @@ fn fixes(
                         plans.extend(Candidate::suggestions(record));
                     }
                 }
-                let files = request
-                    .lexical
-                    .filter(|_| is_identifier(spelling))
-                    .map(|index| imports::candidate_files(index, spelling));
                 plans.extend(
-                    code_actions::semantic_fixes(view, input, &diagnostic, files.as_ref(), cancel)
+                    code_actions::semantic_fixes(view, input, &diagnostic, request.lexical, cancel)
                         .map_err(|error| error.to_string())?
                         .into_iter()
                         .map(|plan| Candidate::indexed(input, CodeActionKind::QUICKFIX, plan)),

@@ -3,7 +3,7 @@
 use crate::{
     coordinator::{BuildJob, ContextOutcome},
     main_loop::{MainLoop, discovery::DiscoveryState},
-    state::{ContextInput, ContextKey, ContextSlot, ContextVersion},
+    state::{ContextKey, ContextSlot, ContextVersion},
 };
 use kagari_analyzer::workspace::{ProjectionError, discovery::ProjectContext};
 use kagari_base::cancellation::CancellationToken;
@@ -27,6 +27,52 @@ impl MainLoop<'_> {
         self.publication.restart(debounce);
         self.synchronize_contexts();
         self.prune_diagnostics();
+    }
+
+    pub(super) fn changed_overlay(&mut self, name: &str, debounce: Duration) {
+        let pending_root = self.edit_overlay(name);
+        self.next_generation();
+        self.publication.restart(debounce);
+        if pending_root {
+            self.refresh_ready_views();
+        } else {
+            let file = self.text.sources.file_id(name).expect("changed overlay");
+            self.update_edited_contexts(None, [file]);
+        }
+        self.prune_diagnostics();
+    }
+
+    pub(super) fn update_edited_contexts(
+        &mut self,
+        root: Option<u64>,
+        files: impl IntoIterator<Item = FileId>,
+    ) {
+        let physical = &self.world.sources;
+        let edited: Vec<_> = files
+            .into_iter()
+            .map(|id| physical.file(id).expect("accepted edits own live overlays"))
+            .collect();
+        let updated: Vec<_> = self
+            .contexts
+            .iter()
+            .filter_map(|(key, slot)| {
+                if key.root() != root {
+                    return None;
+                }
+                // The retained projection already establishes membership, dependencies
+                // and Host scopes, even while a semantic build is still in progress.
+                let previous = slot.input.as_ref().ok()?;
+                let started = self.trace.is_enabled().then(Instant::now);
+                let source =
+                    previous.with_projected_edits(physical.revision(), edited.iter().copied())?;
+                self.trace_projection(started, "ok");
+                Some((key.clone(), slot.files.clone(), source))
+            })
+            .collect();
+        for (key, files, source) in updated {
+            self.submit_context(key, files, Ok(source));
+        }
+        self.refresh_ready_views();
     }
 
     pub(super) fn context_keys(&self, file: &SourceFile) -> Vec<ContextKey> {
@@ -134,10 +180,7 @@ impl MainLoop<'_> {
                     graph.project_inputs(&physical, project, &cancel)
                 }
             };
-            if let Some(started) = started {
-                let status = if source.is_ok() { "ok" } else { "error" };
-                self.record_phase("projectionAssembly", started.elapsed(), status, None);
-            }
+            self.trace_projection(started, if source.is_ok() { "ok" } else { "error" });
             if let Err(ProjectionError::StaleHost { message: error, .. }) = &source
                 && reported.insert(error.clone())
             {
@@ -154,6 +197,16 @@ impl MainLoop<'_> {
             }
             self.update_context(key, files, source);
         }
+        self.refresh_ready_views();
+    }
+
+    fn trace_projection(&self, started: Option<Instant>, status: &str) {
+        if let Some(started) = started {
+            self.record_phase("projectionAssembly", started.elapsed(), status, None);
+        }
+    }
+
+    fn refresh_ready_views(&mut self) {
         // Restore a still-valid ready view after a root commits, but never expose
         // one from a currently pending or failed discovery.
         Arc::make_mut(&mut self.world).ready = self
@@ -195,14 +248,22 @@ impl MainLoop<'_> {
         files: BTreeSet<FileId>,
         source: Result<SourceSnapshot, ProjectionError>,
     ) {
-        let input = source.as_ref().map(ContextInput::new).map_err(Clone::clone);
         if let Some(existing) = self.contexts.get_mut(&key)
-            && input.is_ok()
-            && input == existing.input
+            && let (Ok(old), Ok(new)) = (&existing.input, &source)
+            && old.same_projected_inputs(new)
         {
             existing.files = files;
             return;
         }
+        self.submit_context(key, files, source);
+    }
+
+    fn submit_context(
+        &mut self,
+        key: ContextKey,
+        files: BTreeSet<FileId>,
+        input: Result<SourceSnapshot, ProjectionError>,
+    ) {
         self.next_context += 1;
         let version = ContextVersion(self.next_context);
         let cancel = CancellationToken::default();
@@ -213,13 +274,13 @@ impl MainLoop<'_> {
             .remove(&key)
             .map(|slot| slot.cache.clone())
             .unwrap_or_default();
-        let outcome = match source {
+        let outcome = match &input {
             Ok(source) => self
                 .coordinator
                 .submit(BuildJob {
                     key: key.clone(),
                     version,
-                    source,
+                    source: source.clone(),
                     cancel: cancel.clone(),
                     cache: cache.clone(),
                     #[cfg(test)]

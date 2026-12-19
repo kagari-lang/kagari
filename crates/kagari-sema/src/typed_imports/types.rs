@@ -10,12 +10,11 @@ use crate::{
 };
 use kagari_hir::{
     collections::HashMap,
-    imports::scope::DeclarationNames,
     imports::{SourceDeclRef, SourceItem},
 };
-use kagari_types::ty::{NominalTy, Ty, TyKind};
+use kagari_types::ty::{NominalTy, Ty};
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, mem, sync::Arc};
 use {
     kagari_base::{
         cancellation::{CancellationToken, Cancelled},
@@ -24,7 +23,7 @@ use {
     kagari_source::identity::FileId,
 };
 
-/// A foreign nominal declaration surface prepared before function signature checking.
+/// A canonical declaration surface prepared before function signature checking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedType {
     /// Installed storage/type descriptor when this is a registered native-backed type.
@@ -54,15 +53,14 @@ pub struct ImportedTraitMethod {
     pub declaration: DefinitionId,
 }
 
-/// Canonical type/variant projections shared across importer aliases.
+/// Canonical semantic type surfaces shared by one signature generation.
+/// Source name selection and visibility belong to the namespace catalog. These
+/// lookups consume identities already selected by name resolution or checked types.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ImportedTypes {
-    // Canonical declarations share one surface across local import spellings.
-    resolutions: HashMap<DefinitionId, ImportedType>,
-    nominal_types: HashMap<DefinitionId, ImportedType>,
-    variants: HashMap<DefinitionId, Declaration>,
-    /// Canonical templates, including this unit's aliases and dependency aliases.
-    pub(crate) aliases: HashMap<DefinitionId, aliases::CanonicalAlias>,
+    surfaces: Arc<HashMap<DefinitionId, ImportedType>>,
+    variants: Arc<HashMap<DefinitionId, Declaration>>,
+    aliases: Arc<HashMap<DefinitionId, aliases::CanonicalAlias>>,
 }
 
 /// Complete type surfaces tied to the exact declaration-stage modules of one workspace.
@@ -74,14 +72,15 @@ struct TypeCatalogDraft<'a> {
 
 struct TypeSurfaceData<'a> {
     modules: HashMap<FileId, &'a DeclaredModule>,
-    surfaces: HashMap<DefinitionId, ImportedType>,
-    aliases: HashMap<DefinitionId, aliases::CanonicalAlias>,
+    surfaces: Arc<HashMap<DefinitionId, ImportedType>>,
+    variants: Arc<HashMap<DefinitionId, Declaration>>,
+    aliases: Arc<HashMap<DefinitionId, aliases::CanonicalAlias>>,
 }
 
 /// Refined import data independent of declaration/navigation records.
 #[derive(Debug, Default)]
 pub(crate) struct PureTypeSurfaces {
-    aliases: HashMap<DefinitionId, aliases::CanonicalAlias>,
+    aliases: Arc<HashMap<DefinitionId, aliases::CanonicalAlias>>,
     traits: HashMap<DefinitionId, TraitPredicates>,
 }
 
@@ -106,10 +105,12 @@ impl<'a> WorkspaceTypeSurfaces<'a> {
                     .into_iter()
                     .map(|module| (module.lowered.source.id(), module))
                     .collect(),
-                surfaces: HashMap::default(),
-                aliases: HashMap::default(),
+                surfaces: Arc::default(),
+                variants: Arc::default(),
+                aliases: Arc::default(),
             },
         };
+        draft.seed_surfaces(cancel)?;
         let restored = match replay {
             Some(pure) => draft.restore_surfaces(pure, cancel)?,
             None => false,
@@ -121,13 +122,9 @@ impl<'a> WorkspaceTypeSurfaces<'a> {
         Ok((Self(draft.data), restored))
     }
 
-    /// Projects reachable type/variant declarations and required parent trait surfaces for an importer.
-    pub(crate) fn bindings(
-        &self,
-        names: &DeclarationNames,
-        cancel: &CancellationToken,
-    ) -> Result<ImportedTypes, Cancelled> {
-        self.0.bindings(names, cancel)
+    /// Shares the exact workspace's completed type surfaces with each signed module.
+    pub(crate) fn imported_types(&self) -> ImportedTypes {
+        self.0.imported_types()
     }
 
     pub(crate) fn pure_surfaces(
@@ -138,6 +135,7 @@ impl<'a> WorkspaceTypeSurfaces<'a> {
             .0
             .surfaces
             .iter()
+            .filter(|(_, surface)| matches!(surface.id.item, SourceItem::Trait(_)))
             .map(|(id, surface)| {
                 cancel.check()?;
                 Ok((
@@ -156,135 +154,25 @@ impl<'a> WorkspaceTypeSurfaces<'a> {
 }
 
 impl TypeSurfaceData<'_> {
-    fn bindings(
-        &self,
-        names: &DeclarationNames,
-        cancel: &CancellationToken,
-    ) -> Result<ImportedTypes, Cancelled> {
-        let mut result = ImportedTypes {
+    fn imported_types(&self) -> ImportedTypes {
+        ImportedTypes {
+            surfaces: self.surfaces.clone(),
+            variants: self.variants.clone(),
             aliases: self.aliases.clone(),
-            ..Default::default()
-        };
-        for source in names.catalog.reachable_sources(&names.items, cancel)? {
-            cancel.check()?;
-            if let Some(ty) = self.resolve(&source, cancel)?
-                && let DeclarationId::Definition(id) = &ty.declaration.id
-            {
-                result.resolutions.insert(id.clone(), ty);
-            }
-            if let SourceItem::Variant(variant) = source.item
-                && let Some(module) = self.modules.get(&source.unit.file)
-                && source
-                    .unit
-                    .matches(&module.lowered, &module.names.facts.catalog)
-                && let Some(declaration) = module.declarations.variant(variant)
-                && let DeclarationId::Definition(id) = &declaration.id
-            {
-                result.variants.insert(id.clone(), declaration.clone());
-            }
         }
-        let mut pending = result
-            .resolutions
-            .values()
-            .filter_map(|item| match item.ty.kind() {
-                TyKind::Trait(ty) => Some(ty.declaration.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        // Local projections must observe the same refined generation as imports,
-        // including during alias preparation when the draft has only some aliases.
-        if let Some(unit) = names.items.source_unit() {
-            pending.extend(
-                self.surfaces
-                    .iter()
-                    .filter(|(_, surface)| &surface.id.unit == unit)
-                    .map(|(id, _)| id.clone()),
-            );
-        }
-        while let Some(id) = pending.pop() {
-            cancel.check()?;
-            if result.nominal_types.contains_key(&id) {
-                continue;
-            }
-            let Some(item) = self.surfaces.get(&id) else {
-                continue;
-            };
-            pending.extend(
-                item.supertraits
-                    .iter()
-                    .map(|parent| parent.declaration.clone()),
-            );
-            for inputs in item.family_inputs.values() {
-                for constraints in inputs.bounds.values() {
-                    pending.extend(constraints.iter().map(|bound| bound.declaration.clone()));
-                }
-            }
-            result.nominal_types.insert(id, item.clone());
-        }
-        Ok(result)
     }
 
-    fn resolve(
-        &self,
-        target: &SourceDeclRef,
-        cancel: &CancellationToken,
-    ) -> Result<Option<ImportedType>, Cancelled> {
-        cancel.check()?;
-        let Some(module) = self.modules.get(&target.unit.file) else {
-            return Ok(None);
-        };
-        if !target
-            .unit
-            .matches(&module.lowered, &module.names.facts.catalog)
-        {
-            return Ok(None);
+    fn set_alias(&mut self, id: DefinitionId, template: aliases::CanonicalAlias) {
+        if let Some(surface) = Arc::make_mut(&mut self.surfaces).get_mut(&id) {
+            surface.ty = template.target.clone();
         }
-        let item = target.item;
-        let source = *target;
-        if let SourceItem::TypeAlias(id) = item {
-            let declaration = module
-                .declarations
-                .target(ResolvedName::TypeAlias(id))
-                .cloned();
-            return Ok(declaration.map(|declaration| {
-                let identity = module
-                    .declarations
-                    .definition(ResolvedName::TypeAlias(id))
-                    .expect("alias declaration");
-                ImportedType {
-                    native_type: None,
-                    family_inputs: Default::default(),
-                    id: source,
-                    declaration,
-                    ty: self
-                        .aliases
-                        .get(identity)
-                        .map_or(Ty::error(), |alias| alias.target.clone()),
-                    trait_methods: Vec::new(),
-                    associated_types: Vec::new(),
-                    supertraits: Vec::new(),
-                }
-            }));
-        }
-        let Some(surface) = Self::surface(module, source) else {
-            return Ok(None);
-        };
-        let imported = module
-            .declarations
-            .definition(match item {
-                SourceItem::Struct(id) => ResolvedName::Struct(id),
-                SourceItem::Enum(id) => ResolvedName::Enum(id),
-                SourceItem::Trait(id) => ResolvedName::Trait(id),
-                _ => return Ok(Some(surface)),
-            })
-            .and_then(|id| self.surfaces.get(id))
-            .cloned();
-        Ok(Some(imported.unwrap_or(surface)))
+        Arc::make_mut(&mut self.aliases).insert(id, template);
     }
 
     fn surface(module: &DeclaredModule, source: SourceDeclRef) -> Option<ImportedType> {
         let item = source.item;
         let resolved = match item {
+            SourceItem::TypeAlias(id) => ResolvedName::TypeAlias(id),
             SourceItem::NativeType(id) => ResolvedName::NativeType(id),
             SourceItem::Struct(id) => ResolvedName::Struct(id),
             SourceItem::Enum(id) => ResolvedName::Enum(id),
@@ -310,6 +198,7 @@ impl TypeSurfaceData<'_> {
                 .collect(),
         };
         let ty = match item {
+            SourceItem::TypeAlias(_) => Ty::error(),
             _ if native_type.is_some() => native_type.clone()?.apply(&nominal.arguments)?,
             SourceItem::NativeType(_) => Ty::native_object(nominal),
             SourceItem::Struct(_) => Ty::structure(nominal),
@@ -391,31 +280,57 @@ impl TypeSurfaceData<'_> {
 }
 
 impl TypeCatalogDraft<'_> {
-    fn initial_surfaces(
-        &self,
-        cancel: &CancellationToken,
-    ) -> Result<HashMap<DefinitionId, ImportedType>, Cancelled> {
-        let mut initial = HashMap::default();
+    fn seed_surfaces(&mut self, cancel: &CancellationToken) -> Result<(), Cancelled> {
+        let surfaces = Arc::make_mut(&mut self.data.surfaces);
+        let variants = Arc::make_mut(&mut self.data.variants);
         for module in self.data.modules.values() {
             cancel.check()?;
             let Some(unit) = module.declarations.source_unit(&module.lowered) else {
                 continue;
             };
-            for item in &module.lowered.module.headers.traits {
+            let headers = &module.lowered.module.headers;
+            let items = headers
+                .traits
+                .iter()
+                .map(|item| SourceItem::Trait(item.id))
+                .chain(
+                    headers
+                        .structs
+                        .iter()
+                        .map(|item| SourceItem::Struct(item.id)),
+                )
+                .chain(headers.enums.iter().map(|item| SourceItem::Enum(item.id)))
+                .chain(
+                    headers
+                        .native_types
+                        .iter()
+                        .map(|item| SourceItem::NativeType(item.id)),
+                )
+                .chain(
+                    headers
+                        .type_aliases
+                        .iter()
+                        .map(|item| SourceItem::TypeAlias(item.id)),
+                );
+            for item in items {
                 cancel.check()?;
-                let source = SourceDeclRef {
-                    unit,
-                    item: SourceItem::Trait(item.id),
-                };
-                if let Some(surface) = TypeSurfaceData::surface(module, source) {
-                    let TyKind::Trait(ty) = surface.ty.kind() else {
-                        unreachable!("trait surface");
-                    };
-                    initial.insert(ty.declaration.clone(), surface);
+                if let Some(surface) =
+                    TypeSurfaceData::surface(module, SourceDeclRef { unit, item })
+                    && let DeclarationId::Definition(id) = &surface.declaration.id
+                {
+                    surfaces.insert(id.clone(), surface);
+                }
+            }
+            for variant in headers.enums.iter().flat_map(|item| &item.variants) {
+                cancel.check()?;
+                if let Some(declaration) = module.declarations.variant(variant.id)
+                    && let DeclarationId::Definition(id) = &declaration.id
+                {
+                    variants.insert(id.clone(), declaration.clone());
                 }
             }
         }
-        Ok(initial)
+        Ok(())
     }
 
     fn restore_surfaces(
@@ -423,56 +338,47 @@ impl TypeCatalogDraft<'_> {
         pure: &PureTypeSurfaces,
         cancel: &CancellationToken,
     ) -> Result<bool, Cancelled> {
-        let mut surfaces = self.initial_surfaces(cancel)?;
-        if surfaces.len() != pure.traits.len() {
+        let mut traits = 0;
+        let mut aliases = 0;
+        for (id, surface) in self.data.surfaces.iter() {
+            cancel.check()?;
+            match surface.id.item {
+                SourceItem::Trait(_) if pure.traits.contains_key(id) => traits += 1,
+                SourceItem::TypeAlias(_) if pure.aliases.contains_key(id) => aliases += 1,
+                SourceItem::Trait(_) | SourceItem::TypeAlias(_) => return Ok(false),
+                _ => {}
+            }
+        }
+        if traits != pure.traits.len() || aliases != pure.aliases.len() {
             return Ok(false);
         }
-        for (id, surface) in &mut surfaces {
+        let surfaces = Arc::make_mut(&mut self.data.surfaces);
+        for (id, predicates) in &pure.traits {
             cancel.check()?;
-            let Some(predicates) = pure.traits.get(id) else {
-                return Ok(false);
-            };
+            let surface = surfaces.get_mut(id).expect("rebound trait surface");
             surface.supertraits.clone_from(&predicates.parents);
             surface.family_inputs.clone_from(&predicates.families);
         }
-        let mut aliases = 0;
-        for module in self.data.modules.values() {
-            for alias in &module.lowered.module.headers.type_aliases {
-                cancel.check()?;
-                let Some(id) = module
-                    .declarations
-                    .definition(ResolvedName::TypeAlias(alias.id))
-                else {
-                    return Ok(false);
-                };
-                if !pure.aliases.contains_key(id) {
-                    return Ok(false);
-                }
-                aliases += 1;
-            }
-        }
-        if aliases != pure.aliases.len() {
-            return Ok(false);
+        for (id, alias) in pure.aliases.iter() {
+            cancel.check()?;
+            surfaces.get_mut(id).expect("rebound alias surface").ty = alias.target.clone();
         }
         self.data.aliases = pure.aliases.clone();
-        self.data.surfaces = surfaces;
         Ok(true)
     }
 
     fn prepare_surfaces(&mut self, cancel: &CancellationToken) -> Result<(), Cancelled> {
-        self.data.surfaces = self.initial_surfaces(cancel)?;
         self.prepare_aliases(cancel)?;
         // Alias targets can project inherited members, while parent arguments
         // can contain aliases. Refine both against the preceding surface rather
         // than permanently caching failures from an incomplete dependency view.
         for _ in 0..64 {
-            let previous_aliases = self.data.aliases.clone();
-            let mut next = self.data.surfaces.clone();
+            let mut next = self.data.surfaces.as_ref().clone();
             for module in self.data.modules.values() {
                 cancel.check()?;
                 let declarations = module
                     .declarations
-                    .with_imported_types(self.data.bindings(module.names.facts(), cancel)?);
+                    .with_imported_types(self.data.imported_types());
                 for item in &module.lowered.module.headers.traits {
                     let Some(id) = declarations.definition(ResolvedName::Trait(item.id)) else {
                         continue;
@@ -495,16 +401,28 @@ impl TypeCatalogDraft<'_> {
                     }
                 }
             }
-            let unchanged = next == self.data.surfaces;
-            self.data.surfaces = next;
-            self.data.aliases.clear();
+            let unchanged = next == *self.data.surfaces;
+            self.data.surfaces = Arc::new(next);
+            let previous_aliases = mem::take(&mut self.data.aliases);
+            let surfaces = Arc::make_mut(&mut self.data.surfaces);
+            for id in previous_aliases.keys() {
+                cancel.check()?;
+                if let Some(surface) = surfaces.get_mut(id) {
+                    surface.ty = Ty::error();
+                }
+            }
             self.prepare_aliases(cancel)?;
             if unchanged && self.data.aliases == previous_aliases {
                 return Ok(());
             }
         }
-        for alias in self.data.aliases.values_mut() {
+        let surfaces = Arc::make_mut(&mut self.data.surfaces);
+        for (id, alias) in Arc::make_mut(&mut self.data.aliases).iter_mut() {
+            cancel.check()?;
             alias.target = Ty::error();
+            if let Some(surface) = surfaces.get_mut(id) {
+                surface.ty = Ty::error();
+            }
             alias.error = Some(
                 "alias and supertrait dependencies did not converge within 64 refinement rounds"
                     .into(),
@@ -530,19 +448,14 @@ impl ImportedTypes {
     /// Looks up a qualified source type name; other resolver target kinds return `None`.
     pub fn resolved(&self, name: &ResolvedName) -> Option<&ImportedType> {
         match name {
-            ResolvedName::Definition(id) => self.target(id),
+            ResolvedName::Definition(id) => self.by_declaration(id),
             _ => None,
         }
     }
 
-    /// Finds an access-checked imported type by definition identity.
-    pub fn target(&self, id: &DefinitionId) -> Option<&ImportedType> {
-        self.resolutions.get(id)
-    }
-
-    /// Finds a projected nominal surface by semantic definition identity.
+    /// Borrows a type surface for a canonical identity from checked facts.
     pub fn by_declaration(&self, id: &DefinitionId) -> Option<&ImportedType> {
-        self.target(id).or_else(|| self.nominal_types.get(id))
+        self.surfaces.get(id)
     }
 }
 

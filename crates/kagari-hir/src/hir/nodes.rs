@@ -1,9 +1,14 @@
 //! Owner-local node and source storage for one lowering.
 
+pub(crate) mod qualified_paths;
 mod sources;
 pub(crate) mod storage;
 
-use std::{collections::HashMap, iter, sync::Arc};
+use std::{
+    collections::HashMap,
+    iter,
+    sync::{Arc, OnceLock},
+};
 
 use blake3::Hasher;
 use kagari_base::span::Span;
@@ -15,6 +20,7 @@ use crate::hir::{
         PlaceId, StaticId, StmtId, TypeRefId,
     },
     nodes::{
+        qualified_paths::QualifiedPaths,
         sources::BodySourceMap,
         storage::{
             Body, BodyBuilder,
@@ -108,6 +114,7 @@ pub struct HirNodes {
     // These links depend on module declaration order, unlike the body payloads.
     local_functions: HashMap<BodyOwner, Vec<FunctionId>>,
     local_statics: HashMap<BodyOwner, Vec<StaticId>>,
+    qualified_paths: OnceLock<QualifiedPaths>,
 }
 
 impl HirNodes {

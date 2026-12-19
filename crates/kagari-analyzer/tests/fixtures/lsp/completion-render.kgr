@@ -1,0 +1,32 @@
+pub enum Color {
+    Red,
+    Blue,
+}
+
+mod palette {
+    /// Selects a color from the requested index.
+    pub fn choose(index: i32) -> super::Color {
+        if index == 0 {
+            super::Color::Red
+        } else {
+            super::Color::Blue
+        }
+    }
+
+    pub fn empty() -> super::Color {
+        super::Color::Red
+    }
+}
+
+use self::Color::Red;
+
+use self::palette::{choose};
+
+fn paint(near: Color, number: i32) -> Color {
+    val chosen: Color = shade;
+    val candidate = palette::CHOO;
+    val preset = palette::EM;
+    val existing = palette::CHOO(1);
+    val callback: fn(i32) -> Color = palette::choose;
+    chosen
+}

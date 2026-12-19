@@ -26,6 +26,7 @@ use kagari_analyzer::lexical_index::LexicalIndex;
 use kagari_base::cancellation::Cancelled;
 use kagari_source::{identity::Revision, source_database::SourceDatabase};
 use lsp_server::{Connection, Message, Response};
+use serde::Serialize;
 use std::{
     collections::BTreeMap,
     io::{self, Error, ErrorKind},
@@ -38,7 +39,7 @@ use std::{
 
 use self::{
     checks::Checks,
-    discovery::{DiscoveryReport, Roots},
+    discovery::{DiscoveryReport, OverlayReport, Roots},
     indexing::Indexing,
     publication::Publication,
     requests::{Requests, semantic_tokens::TokenReply},
@@ -55,6 +56,11 @@ enum Event {
         root: u64,
         discovery: u64,
         result: Result<Box<DiscoveryReport>, String>,
+    },
+    OverlayInspected {
+        root: u64,
+        discovery: u64,
+        report: OverlayReport,
     },
     Context(
         ContextKey,
@@ -268,6 +274,11 @@ impl<'a> MainLoop<'a> {
                 discovery,
                 result,
             } => self.commit_discovery(root, discovery, result),
+            Event::OverlayInspected {
+                root,
+                discovery,
+                report,
+            } => self.commit_overlay(root, discovery, report),
             Event::Context(key, version, outcome, metrics) => {
                 if let Some(metrics) = metrics {
                     self.record_phase(
@@ -351,7 +362,7 @@ impl<'a> MainLoop<'a> {
         });
     }
 
-    fn record_trace(&self, event: TraceEvent<'_>) {
+    fn record_trace(&self, event: impl Serialize) {
         if let Err(error) = self.trace.record(event) {
             eprintln!("kagari-analyzer: could not write trace: {error}");
         }

@@ -9,7 +9,7 @@ const config = parseToml(readFileSync(new URL('config.toml', languageDirectory),
 const manifest = parseToml(readFileSync(new URL('../../zed/extension.toml', import.meta.url), 'utf8'));
 
 test('all shipped queries compile against the shipped grammar', () => {
-  for (const file of ['highlights.scm', 'brackets.scm', 'overrides.scm']) assert.ok(query(file));
+  for (const file of ['highlights.scm', 'brackets.scm', 'overrides.scm', 'indents.scm']) assert.ok(query(file));
   assert.equal(manifest.grammars.kagari.path, 'editors/tree-sitter-kagari');
   assert.deepEqual({ ...manifest.language_servers['kagari-analyzer'] }, {
     name: 'Kagari Language Server', languages: ['Kagari'],
@@ -22,6 +22,27 @@ test('all shipped queries compile against the shipped grammar', () => {
   assert.equal(config.autoclose_before, ')]}', 'Allow pairing before existing closers, including an interpolation boundary');
   assert.deepEqual(config.brackets.map(pair => pair.start), ['(', '[', '{', '"', "'"]);
   for (const pair of config.brackets) assert.deepEqual(pair.not_in, ['string', 'comment']);
+});
+
+test('indent ranges begin after code openers and end before their own closers', () => {
+  const fixture = readFileSync(new URL('fixtures/lsp/src/indent.kgr', import.meta.url), 'utf8');
+  const tree = parse(fixture);
+  assert.equal(tree.rootNode.hasError, false);
+  const ranges = query('indents.scm').matches(tree.rootNode).map(({ captures }) => {
+    const byName = Object.fromEntries(captures.map(({ name, node }) => [name, node]));
+    assert.ok(byName.indent.startIndex <= byName.start.startIndex);
+    assert.ok(byName.start.endIndex <= byName.end.startIndex);
+    assert.ok(byName.end.endIndex <= byName.indent.endIndex);
+    return [byName.indent.type, byName.start.text, byName.end.text];
+  });
+  for (const expected of [
+    ['use_group', '{', '}'], ['field_declarations', '{', '}'], ['enum_item', '{', '}'],
+    ['enum_variant', '(', ')'], ['parameters', '(', ')'], ['block', '{', '}'],
+    ['array_expression', '[', ']'], ['arguments', '(', ')'], ['struct_expression', '{', '}'],
+    ['match_expression', '{', '}'],
+  ]) {
+    assert.ok(ranges.some(range => range.every((part, index) => part === expected[index])), expected.join(' '));
+  }
 });
 
 for (const fixture of cases) {

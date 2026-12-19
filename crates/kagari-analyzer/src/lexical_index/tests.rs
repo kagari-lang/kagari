@@ -47,10 +47,17 @@ fn aliases_select_only_token_candidates_and_keep_other_owners_during_an_edit() {
     let name = index.named("calculate").next().unwrap();
     assert_eq!(&DEFINITION[name.span.start..name.span.end], "calculate");
     assert_eq!(
-        index.files_with_prefix("imp").collect::<BTreeSet<_>>(),
-        [files[3], files[4]].into()
+        index
+            .matching_files(None, |name| name.starts_with("imp"), &cancel)
+            .unwrap(),
+        [files[3], files[4], files[6]].into()
     );
-    assert_eq!(index.glob_files().collect::<Vec<_>>(), [files[6]]);
+    assert_eq!(
+        index
+            .matching_files(Some("no_literal"), |_| false, &cancel)
+            .unwrap(),
+        [files[6]].into()
+    );
 
     db.close_overlay(names[1]).unwrap();
     let removed = db.snapshot();

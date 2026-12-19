@@ -5,6 +5,7 @@ use super::views::ModuleView;
 use crate::tests::cancellation::{Checkpoint, checkpoint};
 use crate::{
     AnalysisResult,
+    aggregates::AggregateCatalog,
     analysis::{eligibility::BodyEligibility, error::AnalysisError},
     declarations::Declarations,
     resolver::resolved::{ResolvedName, ResolvedNames},
@@ -13,6 +14,9 @@ use crate::{
         BodyInputs,
         check::check_bodies_controlled,
         table::{ResolvedCall, ResolvedTypeRef, TypeTable},
+    },
+    typed_imports::{
+        constants::ImportedConstants, functions::ImportedFunctions, statics::ImportedStatics,
     },
 };
 use kagari_base::{
@@ -44,6 +48,10 @@ pub struct BodyView<'a> {
     names: ResolvedNames,
     declarations: Declarations,
     typed: AnalysisResult<ModuleFacts>,
+    aggregates: AggregateCatalog,
+    imported_functions: ImportedFunctions,
+    imported_statics: ImportedStatics,
+    imported_constants: ImportedConstants,
 }
 
 impl<'a> ModuleView<'a> {
@@ -124,6 +132,10 @@ impl<'a> ModuleView<'a> {
             names,
             declarations,
             typed,
+            aggregates: environment.aggregates,
+            imported_functions: environment.imported_functions,
+            imported_statics: environment.imported_statics,
+            imported_constants: environment.imported_constants,
         }))
     }
 }
@@ -251,6 +263,31 @@ impl<'a> BodyView<'a> {
 
     /// Borrows the typed facts, including the prerequisites used by this body.
     pub fn type_table(&self) -> &TypeTable {
-        self.typed.facts().type_table()
+        self.facts().type_table()
+    }
+
+    /// Borrows the selected body's facts and normalized prerequisite signatures.
+    pub fn facts(&self) -> &ModuleFacts {
+        self.typed.facts()
+    }
+
+    /// Aggregate and implementation contracts visible to this body.
+    pub fn aggregates(&self) -> &AggregateCatalog {
+        &self.aggregates
+    }
+
+    /// Callable contracts available through this body's imports.
+    pub fn imported_functions(&self) -> &ImportedFunctions {
+        &self.imported_functions
+    }
+
+    /// Runtime static contracts available through this body's imports.
+    pub fn imported_statics(&self) -> &ImportedStatics {
+        &self.imported_statics
+    }
+
+    /// Constant contracts checked as prerequisites for this body.
+    pub fn imported_constants(&self) -> &ImportedConstants {
+        &self.imported_constants
     }
 }

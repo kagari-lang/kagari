@@ -92,13 +92,10 @@ impl ContextAnalysis {
             .iter()
             .filter(|context| context.files.contains(&file))
             .map(|context| {
-                Ok::<_, AnalysisError>(
-                    context
-                        .snapshot
-                        .queries()
-                        .definition_at(file, offset, cancel)?
-                        .and_then(|declaration| declaration.source_location()),
-                )
+                context
+                    .snapshot
+                    .queries()
+                    .definition_location(file, offset, cancel)
             });
         let Some(first) = targets.next().transpose()?.flatten() else {
             return Ok(None);

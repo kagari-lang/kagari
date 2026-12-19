@@ -420,7 +420,8 @@ fn authored_native_docs_and_navigation_keep_snapshot_owned_locations() {
         assert_eq!(
             queries
                 .definition_at(root, offset, &Default::default())
-                .unwrap(),
+                .unwrap()
+                .as_ref(),
             Some(&docs.declaration)
         );
         assert_eq!(

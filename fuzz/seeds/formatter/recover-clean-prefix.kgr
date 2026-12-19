@@ -1,0 +1,2 @@
+fn intact(){val text="雪";consume(text,);}
+fn unfinished(

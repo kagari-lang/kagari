@@ -14924,3 +14924,201 @@ executable memory or RSS. The harness emits raw frame counts, checksums,
 per-image preparation/text and environment metadata alongside the Markdown
 report under `target/bench/runs/` (historically `target/lua-comparison/`).
 Platform coverage beyond this Windows run is CI work.
+
+## LSP06 stdio at 40k, 100k and 300k LOC on Windows
+
+Matched runs on an Intel Core i9-12900K (16 cores, 24 logical CPUs, 63.746 GiB)
+with Windows 11 Pro 10.0.26300 x64, Rust 1.100.1 (LLVM 23.1.5), and Python
+3.13.16. Both ran the default-feature Cargo release binaries built with
+default parallelism. The baseline is `98c7ad1ce` (binary SHA-256
+`26dddc9803fa235464fb610c228d6126d7c60ffca3f040b2fd80e359e8faa812`).
+The candidate is that revision with the LSP06 working-tree changes (binary
+SHA-256
+`620f8aae5cf8c842c8b4ef4ca4a0f904f076bee1b368def8f8163c0ac13e394b`).
+The candidate build took 39.12 s with a warm dependency cache. The baseline
+build time was unrecorded. Each run started a fresh analyzer, completed the
+cold workspace and index checks, then took 20 navigation samples per method
+after two warmups. The 12 packages used 200 authored lines per file, zero
+diagnostic debounce and one workspace-check thread. The timed runs had no
+Cargo or editor work in parallel. See the [stdio recipe](frontend-benchmarks.md#lsp-synthetic-multi-package-workspace-over-stdio).
+
+Edit-to-reply and publication latency in milliseconds at p95. Peak working
+set covers the complete analyzer process.
+
+| Operation | 200 before → after | 500 before → after | 1,500 before → after |
+| --- | ---: | ---: | ---: |
+| Text ingestion | 0.048 → 0.048 | 0.060 → 0.065 | 0.120 → 0.132 |
+| Completion | 100.657 → 8.398 | 222.531 → 10.636 | 1,040.535 → 25.169 |
+| Hover | 90.216 → 8.074 | 199.717 → 10.671 | 677.370 → 24.518 |
+| Definition | 93.054 → 8.161 | 208.589 → 10.849 | 662.547 → 19.023 |
+| Signature help | 88.375 → 8.819 | 213.723 → 12.005 | 832.033 → 27.533 |
+| Diagnostic compute after edit | 29.659 → 3.081 | 50.754 → 3.629 | 250.946 → 6.101 |
+| Edit to current-version diagnostics | 102.803 → 8.496 | 224.673 → 10.678 | 1,022.508 → 25.176 |
+| Warm Markdown resolve | 0.220 → 0.126 | 0.287 → 0.120 | 0.243 → 0.256 |
+| Cancel-to-response | 0.264 → 0.159 | 0.134 → 0.117 | 0.132 → 0.293 |
+| Peak working set (MiB) | 173.504 → 126.332 | 248.055 → 177.031 | 509.234 → 339.422 |
+
+Each cohort went from 80 full discoveries to zero. Every candidate edit
+carried a reuse trace for its root and source revision, with zero disk
+probes. The legacy trace did not count individual probes. At 1,500 files,
+full discovery took 492.529 ms at p95. Candidate inspection took 0.181 ms.
+Each edit updated one affected projection instead of assembling all 12.
+Projection p95 went from 2.075 to 0.014 ms. Sema preparation took 16.134 and
+18.358 ms at p95. The traces are separate distributions.
+
+The navigation workload met the 5 ms ingestion, 30 ms request, and 100 ms
+current-version diagnostic budgets after initial analysis. The first open at
+1,500 files took 781.458 ms to publish with 17.514 ms of diagnostic computation. Opening
+still runs full disk acquisition. The cold workspace and index gate took
+598.575 ms before that open. A save-triggered workspace check took
+1,614.320 ms, and p95 hover was 0.410 ms over 20 confirmed overlaps. The
+small warm Resolve sample showed negligible change at this scale. Protocol
+tests separately verify that a documentation resolve checks its admitted
+owner versions without rebuilding candidate or import sets.
+
+A separate first-open attribution used an unchanged 1,500-file fixture and a
+release probe around `WorkspaceInputs::load`, `resolve_local_sources`, and
+`ModuleDiscovery::load` for each of the 12 distinct package roots. The probe
+delegated every source read to `FilesystemSources::read`, accumulated its wall
+time, and checked that each discovery was complete. Six sequential trials each
+observed 1,500 files and 1,488 absent alternate paths. Workspace manifests and
+dependency resolution took 3.091–8.289 ms. Module acquisition took
+446.147–952.759 ms, of which source reads took 339.623–761.447 ms. The remainder,
+including declaration parsing and traversal, took 106.523–191.312 ms. These
+trials diagnose the acquisition route separately from stdio. Initial acquisition
+and publication are reported as scale measurements. Warm interaction keeps
+the fixed latency budgets. The refresh contract includes actual disk sources
+and both candidate paths.
+
+Rotation ran a separate process, rotating through all 12 packages twice and
+editing each package again before moving on. The independent definition
+oracle passed every edit. Both sizes had 48 legacy scans and zero candidate
+scans or probes. Each edit missed just its changed source in the Sema cache,
+with no evictions or unchanged-source misses.
+
+| Files | Rotated p95 ms before → after | Repeated p95 ms before → after | Peak working set MiB before → after |
+| --- | ---: | ---: | ---: |
+| 500 | 218.442 → 14.226 | 235.777 → 11.945 | 239.195 → 156.180 |
+| 1,500 | 636.635 → 18.201 | 681.882 → 17.144 | 467.441 → 285.465 |
+
+The LSP08 editor-validation image (SHA-256
+`8be6eb4aa1a9b8cddcc86eb2a53e0ca84bb7f80252e14f38de598e9bbf9feaa6`)
+also passed the matched 1,500-file stdio workload. The warm Cargo release
+build took 32.84 s. The 80 edits performed zero full discoveries and zero
+disk probes. p95 in milliseconds was 0.071 for ingestion, 17.703 for
+completion, 16.073 for hover, 18.636 for definition, 16.950 for signature
+help, 17.662 for edit to current-version diagnostics and 0.179 for Markdown
+resolve. Peak working set was 338.488 MiB. The first-open diagnostic publish
+took 459.861 ms.
+
+## FMT01 paired release workloads on Windows
+
+The formatter comparison used the same Windows 11 system and Rust 1.100.1
+toolchain as the LSP runs above. The baseline was `98c7ad1ce`, SHA-256
+`f5f759c9453ced48ef8d7cf0f685cc7c9b2f6aa0ec54260f8358e25ff051703f`. The candidate
+included the FMT01 working-tree changes, SHA-256
+`a15f49d54753882783a73ddb83863dd93c15c5b4470880ec7a8cd1994fc4f2cd`. Warm-cache
+release builds took 12.04 s and 6.64 s with Cargo's default parallelism and
+features. Formatter invocations ran serially with width 100, four-space indent,
+newline preservation and no concurrent builds or editor tests.
+
+The harness alternated three baseline and three candidate processes. Each case
+used three warmups followed by eleven timing blocks of eight invocations.
+The p95 below is the median of the three process p95s of those block means.
+The counting allocator ran separately for one invocation of each route and
+recorded allocation and reallocation requests and their requested sizes.
+Generated inputs include nested calls of depths 8–28, calls of 32 or 256
+positional arguments, 64 arguments with line comments, a chain of 56 method
+calls, and 512 functions each with two bindings and a return expression.
+The real sources were [DeltaBlue](../benchmarks/suites/awfy/macro/deltablue.kgr)
+and [Core operators](../library/core/core/ops.kgr). Each process required exact
+second-pass equality. Paired output lengths matched across all cases.
+
+| Workload | Changed p95 ms before → after | Unchanged p95 ms before → after |
+| --- | ---: | ---: |
+| Nested calls, depth 8 | 0.118 → 0.042 | 0.114 → 0.022 |
+| Nested calls, depth 28 | 0.696 → 0.106 | 0.731 → 0.078 |
+| 256 arguments | 1.161 → 0.386 | 1.148 → 0.237 |
+| 64 line suffixes | 0.433 → 0.173 | 0.466 → 0.081 |
+| 56 method calls | 4.492 → 0.302 | 4.213 → 0.141 |
+| 512 functions | 42.867 → 16.851 | 44.051 → 10.470 |
+| DeltaBlue | 8.247 → 1.736 | 8.816 → 1.789 |
+| Core operators | 3.879 → 1.017 | 3.999 → 1.000 |
+
+The changed 512-function route went from 814,846 to 262,817 allocator requests
+and from 83,273,609 to 39,607,378 requested bytes. For byte-identical output,
+the same workload went from 821,004 to 144,978 requests and from 88,411,685 to
+24,713,364 requested bytes. The changed 56-call chain dropped from 84,231 to
+3,849 requests. Borrowed source slices and moved child documents eliminate
+subtree cloning. Cached group widths belong to the invocation and reuse fixed
+subtree summaries. Changed output still pays for a fresh parse and the paired
+typed and lexical comparison.
+
+A separate instrumented build counted entries to the parser and lexer for one
+changed source, its byte-identical second pass, malformed syntax and cancellation.
+The baseline parsed twice and lexed four times on both successful routes.
+The candidate parsed and lexed twice for changed output and once for unchanged
+output. The malformed and cancelled controls each entered both functions once.
+Both images produced the expected bytes, the same malformed diagnostic codes and
+positions, and a cancelled result without output. Timing binaries excluded
+entry instrumentation.
+
+Separate width counters observed 251, 13,395 and 28,115 recursive width visits
+in the baseline for depth 8, depth 28 and the 56-call chain respectively. The
+candidate visited 122, 362 and 1,034 nodes while building fixed summaries.
+It made 4, 60 and 157 group-fit decisions with zero dynamic width visits on
+these three inputs. This probe compared the formatted bytes between images.
+
+## Final LSP and formatter confirmation on Windows
+
+The final release analyzer used by both native editors has SHA-256
+`81bcb65e01a51d422aa68d7b6ac13e60653b4010eb4445967d2a116f711e7f9a`.
+Its incremental Cargo release build took 21.60 s. A quiet stdio run repeated
+the [same 1,500-file, 300,000-line workload](frontend-benchmarks.md#lsp-synthetic-multi-package-workspace-over-stdio)
+with 12 packages, 20 samples per method, two warmups, zero debounce and one
+workspace-check thread. All 80 measured body edits reused committed discovery
+with zero full scans and disk probes. Each edit missed only its own source in
+the cache. Peak working set was 337.008 MiB.
+
+| Warm operation | p95 ms |
+| --- | ---: |
+| Text ingestion | 0.121 |
+| Completion | 24.357 |
+| Hover | 23.520 |
+| Definition | 28.162 |
+| Signature help | 22.375 |
+| Edit to current-version diagnostics | 24.799 |
+| Diagnostic compute | 6.016 |
+| Markdown resolve | 0.246 |
+| Cancellation reply | 0.188 |
+
+The initial workspace-open gate took 779.056 ms, with 651.778 ms in discovery
+and 115.055 ms in lexical indexing. The first file open subsequently took
+585.747 ms through diagnostic publication, with 564.226 ms in discovery and
+11.412 ms in diagnostic computation. A save-triggered refresh ran discovery for
+574.175 ms. The hover admitted during that refresh took 584.697 ms, while the
+remaining 19 overlapping hovers returned in at most 0.453 ms. The workspace
+check took 1,746.877 ms. These observations retain the cost of acquiring new
+inputs separately from the warm interactive budgets.
+
+The completed formatter repeated the earlier alternating release protocol with
+the same baseline image, inputs, environment and sampling method. Its probe
+SHA-256 was `61ff6f1f899efeeea72e755526a556c757ab1872f0d51b8ae87f9ec63777a54`.
+The warm Cargo release build took 8.50 s. Typed layout and grammar-specific
+commas change the output lengths for some cases. Every case verified final
+content and exact second-pass equality for its own image.
+
+| Workload | Changed p95 ms before → after | Unchanged p95 ms before → after |
+| --- | ---: | ---: |
+| Nested calls, depth 28 | 0.876 → 0.139 | 0.878 → 0.091 |
+| 56 method calls | 5.943 → 0.400 | 6.125 → 0.226 |
+| 512 functions | 57.450 → 28.805 | 60.559 → 16.077 |
+| DeltaBlue | 11.845 → 4.645 | 11.671 → 2.067 |
+| Core operators | 4.859 → 2.027 | 4.127 → 1.283 |
+
+The changed 512-function route required 271,009 allocation requests after
+814,846 in the baseline, with cumulative requested bytes falling from
+83,273,609 to 41,868,314. The unchanged route required 154,706 requests after
+821,004. These allocation totals measure requested bytes separately from the
+analyzer's peak working set. Each row uses the baseline collected in the same
+alternating trial as its candidate.

@@ -1,7 +1,6 @@
 //! Canonical imported constant facts, never initializer syntax or alias-based identities.
 
 use crate::{
-    aggregates::CatalogView,
     db::signatures::SignedModule,
     declarations::{Declaration, DeclarationId},
     resolver::resolved::ResolvedName,
@@ -11,8 +10,12 @@ use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::definition::DefinitionId,
 };
-use kagari_hir::{collections::HashMap, imports::SourceItem, imports::scope::DeclarationNames};
+use kagari_hir::{
+    collections::{HashMap, HashSet},
+    imports::{SourceDeclRef, SourceItem},
+};
 use kagari_source::identity::FileId;
+use std::collections::BTreeMap;
 
 /// A checked scalar and its original declaration, shared by every import alias.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,26 +39,12 @@ impl ImportedConstants {
     }
 
     pub(crate) fn bindings(
-        modules: &HashMap<FileId, &SignedModule>,
+        modules: &BTreeMap<FileId, SignedModule>,
         checked: &HashMap<FileId, OwnerConstants>,
-        names: &DeclarationNames,
-        aggregates: &CatalogView<'_>,
+        sources: &HashSet<SourceDeclRef>,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         let mut result = Self::default();
-        let mut sources = names.catalog.reachable_sources(&names.items, cancel)?;
-        if let Some(importer) = names.items.source_unit() {
-            for (_, member) in aggregates.inherent_consts() {
-                cancel.check()?;
-                if member.source.unit != *importer
-                    && names
-                        .catalog
-                        .allows(member.visibility, &member.source.unit, importer)
-                {
-                    sources.insert(member.source);
-                }
-            }
-        }
         for source in sources {
             cancel.check()?;
             let SourceItem::Const(id) = source.item else {
@@ -64,12 +53,6 @@ impl ImportedConstants {
             let Some(module) = modules.get(&source.unit.file) else {
                 continue;
             };
-            if !source
-                .unit
-                .matches(&module.lowered, &module.names.facts.catalog)
-            {
-                continue;
-            }
             let Some(facts) = checked.get(&source.unit.file) else {
                 continue;
             };

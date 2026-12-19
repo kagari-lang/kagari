@@ -16,34 +16,31 @@ use crate::{
         constant_facts::{CheckedConstants, OwnerConstants, PureConstants},
     },
     typed_imports::{
-        constants::ImportedConstants,
-        functions::{FunctionCatalog, ImportedFunctions},
-        statics::ImportedStatics,
+        constants::ImportedConstants, functions::ImportedFunctions, statics::ImportedStatics,
     },
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_hir::{
     collections::{HashMap, HashSet},
     hir::ids::BodyOwner,
-    imports::SourceItem,
+    imports::{SourceDeclRef, SourceItem},
 };
 use kagari_source::identity::FileId;
-use std::sync::Arc;
+use std::{mem, sync::Arc};
 
 impl SignedModule {
-    pub(super) fn required_constant_owners(
+    fn accessible_constants(
         &self,
+        sources: HashSet<SourceDeclRef>,
         aggregates: &CatalogView<'_>,
         cancel: &CancellationToken,
-    ) -> Result<HashSet<FileId>, Cancelled> {
-        let mut owners = HashSet::default();
-        owners.insert(self.source().id());
+    ) -> Result<HashSet<SourceDeclRef>, Cancelled> {
         let names = &self.names.facts;
-        // ImportedConstants still validates exact source units and checked values.
-        for source in names.catalog.reachable_sources(&names.items, cancel)? {
+        let mut constants = HashSet::default();
+        for source in sources {
             cancel.check()?;
             if matches!(source.item, SourceItem::Const(_)) {
-                owners.insert(source.unit.file);
+                constants.insert(source);
             }
         }
         if let Some(importer) = names.items.source_unit() {
@@ -54,14 +51,15 @@ impl SignedModule {
                         .catalog
                         .allows(member.visibility, &member.source.unit, importer)
                 {
-                    owners.insert(member.source.unit.file);
+                    constants.insert(member.source);
                 }
             }
         }
-        Ok(owners)
+        cancel.check()?;
+        Ok(constants)
     }
 
-    fn constant_key(
+    pub(super) fn constant_key(
         &self,
         workspace: &WorkspaceCache,
         limits: ConstLimits,
@@ -101,8 +99,9 @@ impl SignatureFacts {
     ) -> Result<HashMap<FileId, BodyEnvironment<'_>>, AnalysisError> {
         cancel.check()?;
         let mut owners = HashSet::default();
-        let mut required = HashMap::default();
-        let mut visible = HashMap::default();
+        let mut dependencies = HashMap::default();
+        // Both the namespace catalog and signed-file index use the project graph's
+        // exact lowering addresses. Project contracts from those checked targets.
         for id in selected {
             cancel.check()?;
             let file = &self.files[id];
@@ -110,21 +109,38 @@ impl SignatureFacts {
                 .aggregates
                 .for_module(file.source().module_identity(), cancel)?;
             let catalog = aggregates.scope(cancel)?;
-            let dependencies = file.required_constant_owners(&catalog, cancel)?;
-            owners.extend(dependencies.iter().copied());
-            required.insert(*id, dependencies);
-            visible.insert(*id, aggregates);
+            let names = &file.names.facts;
+            let sources = names.catalog.reachable_sources(&names.items, cancel)?;
+            let functions = ImportedFunctions::bindings(&self.files, &sources, cancel)?;
+            let statics = ImportedStatics::bindings(&self.files, &sources, cancel)?;
+            let constants = file.accessible_constants(sources, &catalog, cancel)?;
+            let required: HashSet<_> = constants
+                .iter()
+                .map(|source| source.unit.file)
+                .chain([*id])
+                .collect();
+            owners.extend(required.iter().copied());
+            dependencies.insert(
+                *id,
+                BodyDependencies {
+                    aggregates,
+                    functions,
+                    statics,
+                    constants,
+                    required,
+                },
+            );
         }
-        let functions = FunctionCatalog::new(self.files.values());
-        let modules = self.files.iter().map(|(id, file)| (*id, file)).collect();
         let mut owner_keys = HashMap::default();
         let mut checked = HashMap::default();
         let mut result = HashMap::default();
-        for (id, record) in &self.files {
+        let mut owners = owners.into_iter().collect::<Vec<_>>();
+        owners.sort_unstable();
+        for id in &owners {
             cancel.check()?;
-            if !owners.contains(id) {
+            let Some(record) = self.files.get(id) else {
                 continue;
-            }
+            };
             let key = match &self.cache {
                 Some(cache) => record.constant_key(cache, const_limits, cancel)?,
                 None => None,
@@ -144,16 +160,25 @@ impl SignatureFacts {
                 owner_keys.insert(*id, key.expect("cached owner key"));
                 continue;
             }
-            let aggregates = match visible.remove(id) {
-                Some(aggregates) => aggregates,
-                None => self
-                    .aggregates
-                    .for_module(record.source().module_identity(), cancel)?,
+            let (aggregates, imported_functions, imported_statics) = match dependencies.get_mut(id)
+            {
+                Some(imports) => (
+                    imports.aggregates.clone(),
+                    mem::take(&mut imports.functions),
+                    mem::take(&mut imports.statics),
+                ),
+                None => {
+                    let names = &record.names.facts;
+                    let sources = names.catalog.reachable_sources(&names.items, cancel)?;
+                    (
+                        self.aggregates
+                            .for_module(record.source().module_identity(), cancel)?,
+                        ImportedFunctions::bindings(&self.files, &sources, cancel)?,
+                        ImportedStatics::bindings(&self.files, &sources, cancel)?,
+                    )
+                }
             };
             let catalog = aggregates.scope(cancel)?;
-            let imported_functions = functions.bindings(&record.names.facts, cancel)?;
-            let imported_statics =
-                ImportedStatics::bindings(&modules, &record.names.facts, cancel)?;
             let signatures = prepare_body_signatures(
                 record.signatures.facts(),
                 &record.declarations,
@@ -201,16 +226,14 @@ impl SignatureFacts {
             }
         }
         for (id, environment) in &mut result {
-            let catalog = environment.aggregates.scope(cancel)?;
-            environment.imported_constants = ImportedConstants::bindings(
-                &modules,
-                &checked,
-                &self.files[id].names.facts,
-                &catalog,
-                cancel,
-            )?;
+            let imports = dependencies
+                .remove(id)
+                .expect("selected module dependencies");
+            environment.imported_constants =
+                ImportedConstants::bindings(&self.files, &checked, &imports.constants, cancel)?;
             if let Some(cache) = &self.cache
-                && let Some(mut keys) = required[id]
+                && let Some(mut keys) = imports
+                    .required
                     .iter()
                     .map(|owner| owner_keys.get(owner).copied())
                     .collect::<Option<Vec<_>>>()
@@ -222,6 +245,14 @@ impl SignatureFacts {
         cancel.check()?;
         Ok(result)
     }
+}
+
+struct BodyDependencies {
+    aggregates: AggregateCatalog,
+    functions: ImportedFunctions,
+    statics: ImportedStatics,
+    constants: HashSet<SourceDeclRef>,
+    required: HashSet<FileId>,
 }
 
 /// Semantic dependencies required to check one file's bodies, bound to this snapshot.

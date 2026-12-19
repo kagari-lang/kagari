@@ -74,14 +74,7 @@ fn nominal_site(
     offset: usize,
     cancel: &CancellationToken,
 ) -> Result<Option<FileSpan>, AnalysisError> {
-    let queries = view.queries();
-    let Some(module) = queries.analysis_at(input.id(), offset) else {
-        return Ok(None);
-    };
-    let Some(ty) = queries
-        .module(module.source().id(), cancel)?
-        .and_then(|query| query.type_at(offset))
-    else {
+    let Some(ty) = view.queries().type_at(input.id(), offset, cancel)? else {
         return Ok(None);
     };
     let definition = match ty.kind() {

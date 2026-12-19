@@ -54,6 +54,9 @@ below; the public Pages site has not been activated by this work.
   acceptance stays in the roadmap.
 - [Editor tooling and installation](../editors/README.md): standalone Zed/VS Code
   syntax adapters and the separate [stdio analyzer foundation](architecture.md#language-server-foundation).
+- [Formatter architecture](architecture/syntax.md#formatting) and the
+  [formatting contract](spec/toolchain-tools.md#formatting-guarantees-and-writeback)
+  describe typed layout, grammar-specific commas and verified range recovery.
 - [Performance measurements](performance-baseline.md), including the completed
   [typed AST acceptance](performance-baseline.md#strongly-typed-ast-replacement-macos-2026-11-05),
   [runtime storage evaluation](performance-baseline.md#runtime-storage-2026-10-16) and
@@ -222,23 +225,10 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   owns the API and finite generic/layout limits. Remaining preparation/tooling and
   repair linking have separate existing owners.
 - [Editor follow-ups](implementation-roadmap.md#toolchain-distribution-and-modes):
-  complete CI/platform acceptance, marketplace publication and separately
-  authorized old-repository administration. The syntax-adapter implementation,
-  `LSP01`–`LSP05`, and selected local acceptance are complete.
-- [Lossless-CST formatter redesign](formatter-architecture-design.md): queued
-  design (`FMT01`–`FMT04`) replacing token-pair formatting in `kagari-format`
-  with a minimal 7-variant Wadler-Lindig IR, monotonic `comment_cursor`,
-  per-node CST formatters over `kagari-syntax`, blank-line preservation,
-  canonical trailing commas, error-tolerant LSP range formatting, and
-  VS Code/Zed auto-indentation rules; not implemented.
-- [LSP completion engine & reactivity](lsp-architecture-design.md#57-full-context-completion-engine--interactive-reactivity-lsp06lsp08):
-  queued phases [`LSP06`–`LSP08`](lsp-implementation-plan.md#6-phase-lsp06--interactive-reactivity--incremental-didchange-fast-path)
-  adding incremental `didChange` (skipping redundant disk discovery), single-body
-  queries, primary-context completion & direct O(1) resolve, 6-variant
-  `CompletionContext` (`::` paths, module/import/prelude/type/struct-field/
-  trait-stub/attribute/Core+Std auto-import, recovery fallback), 5-bucket
-  `sort_text` ranking, eager `detail`, and `snippetSupport` callable snippets;
-  not implemented.
+  complete broader CI/platform acceptance and separately authorized old-repository
+  administration. LSP01–LSP08 and selected local acceptance are complete. The
+  [language server architecture](architecture.md#language-server-foundation)
+  owns edits over committed snapshots, completion and resolve.
 - [KBC disassembly CI follow-up](implementation-roadmap.md#kbc-disassembly): the
   [offline command and selection contract](spec/toolchain-tools.md#kbc-disassembly)
   is implemented; full workspace and feature/backend/platform acceptance remains

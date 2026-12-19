@@ -432,17 +432,53 @@ without HIR, dependency resolution, runtime or filesystem access. The
 [tool contract](../spec/toolchain-tools.md#formatting-guarantees-and-writeback)
 owns style and guarded writeback.
 
-`comments.rs` classifies original token attachments. `syntax.rs` maps typed node
-families and punctuation into layout documents. `layout.rs` owns printing and
-width. Complete interpolated strings retain their original source text verbatim.
-Comments and literal spellings remain exact.
+`comments.rs` classifies attachment from the retained lexical neighbors.
+`syntax.rs` maps typed families and punctuation into documents that borrow the
+source. Parser binding and formatter continuation use the precedence carried by
+`BinaryOp`. `comma.rs` identifies eligible final separators from the grammar
+roles of each parsed node. `layout.rs` owns width, indentation and the queue of
+line suffixes. The surrounding list group's layout controls conditional commas.
+Fixed-width group summaries last for one formatting operation. Tabs and line
+suffixes can require the current column when measuring a group. Complete
+interpolated strings and literal and comment spellings remain exact.
 
-The library rejects syntax diagnostics, prints, reparses, compares every
-non-whitespace lexical token including comments, then compares canonical typed
-enter/leave/token/operator shape. Shifts and nested generic arguments retain their
-interpretation. Expected output establishes style; token/shape equivalence and
-idempotence establish preservation. The ignored complete grammar inventory belongs
-to CI; local iteration selects representative affected fixtures.
+The printer drains deferred line comments at the next physical line break or
+at end of output. The same mechanism appears in Prettier 3.5.3. Kagari derives
+attachment from retained lexical neighbors and verifies it on the final parse.
+[Prettier 3.5.3 printer](https://github.com/prettier/prettier/blob/3.5.3/src/document/printer.js#L539-L605)
+
+Typed postfix operands establish one chain. A call may share its delimiters
+with an eligible final braced argument if the opening line fits. Rustfmt 1.8.0
+uses typed receiver walks and measures the first line of an overflowing final
+argument. Kagari measures the borrowed layout at the actual print column,
+preserving the written braces, receiver parentheses and direct suffix tokens.
+[Rustfmt chains](https://github.com/rust-lang/rustfmt/blob/b23b69900eab1260be510b2bd8922f4b6de6cf1e/src/chains.rs#L459-L486)
+[Rustfmt argument overflow](https://github.com/rust-lang/rustfmt/blob/b23b69900eab1260be510b2bd8922f4b6de6cf1e/src/overflow.rs#L456-L519)
+
+The clean formatting path rejects syntax diagnostics before layout. Byte-identical
+output needs no reparse. When output changes, `preserve.rs` parses the final text
+once. It walks both typed trees together to verify node membership and operator
+roles and identifies optional final commas independently in each tree through
+the shared rule. It compares retained lexical spellings and attachment of
+comments to surviving tokens.
+
+For range formatting, `range.rs` selects a complete unit from the input parse
+and reuses its enclosing layout context. `range/recovery.rs` handles the narrow
+case of a clean top-level item followed by a damaged sibling. It captures the
+item, its neighboring tokens and the following sibling's grammar boundary. The
+single final splice parse rebinds those anchors and checks the shifted suffix
+diagnostics. Preservation compares the edited grammar and the lexical window
+between the two anchors. The unchanged outer bytes follow from splice
+construction. Whole-file formatting requires clean input.
+
+Prettier 3.5.3 uses the initial AST for range selection and reparses the selected
+fragment before splicing. Kagari retains the original typed context and uses the
+final full parse to prove both seams of a recovered edit. [Prettier selection](https://github.com/prettier/prettier/blob/3.5.3/src/main/range-util.js#L185-L245)
+[Prettier range formatting](https://github.com/prettier/prettier/blob/3.5.3/src/main/core.js#L166-L209)
+
+Style fixtures verify expected output, and independent equivalence and idempotence
+tests exercise preservation. Local iteration selects affected fixtures. The complete
+grammar inventory runs in CI.
 
 ## Implementation and verification
 

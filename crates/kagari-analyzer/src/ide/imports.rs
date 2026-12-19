@@ -2,27 +2,29 @@
 
 mod layout;
 
-use crate::{AnalyzerQueries, file::FileQueries, lexical_index::LexicalIndex};
+use crate::{
+    AnalyzerQueries,
+    file::{SelectedBody, VisibleBinding},
+    lexical_index::LexicalIndex,
+};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
-use kagari_hir::imports::{ResolvedTarget, scope::NameResolution};
+use kagari_hir::imports::{ResolvedTarget, catalog::LookupResult};
 use kagari_sema::{
     analysis::error::AnalysisError,
     db::{ModuleView, ProjectView},
     declarations::DeclarationId,
 };
-use kagari_source::{
-    identity::{FileId, FileSpan},
-    source::SourceFile,
-};
+use kagari_source::{identity::FileSpan, source::SourceFile};
 use kagari_types::names::NameNamespace;
-use std::collections::{BTreeMap, BTreeSet};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// A replacement in the captured physical document, in UTF-8 bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct SourceEdit {
     pub span: Span,
     pub text: String,
@@ -48,14 +50,6 @@ pub struct ImportQuery<'a> {
     pub exact: bool,
 }
 
-/// Includes both authored name matches and glob import owners that can re-export them.
-pub fn candidate_files(index: &LexicalIndex, prefix: &str) -> BTreeSet<FileId> {
-    index
-        .files_with_prefix(prefix)
-        .chain(index.glob_files())
-        .collect()
-}
-
 /// Finds items offered through access-checked paths in this exact project view.
 /// A lexical shortlist narrows discovery to matching authored files. Semantic
 /// identity and access are always determined by the requesting module's catalog.
@@ -63,30 +57,57 @@ pub fn suggestions(
     view: &ProjectView,
     source: &SourceFile,
     query: ImportQuery<'_>,
-    files: Option<&BTreeSet<FileId>>,
+    lexical: Option<&LexicalIndex>,
     cancel: &CancellationToken,
 ) -> Result<Vec<ImportSuggestion>, AnalysisError> {
     let Some(importer) = view.queries().analysis_at(source.id(), query.span.start) else {
         return Ok(Vec::new());
     };
-    let scoped = FileQueries::new(importer, cancel)?;
-    let locals = scoped.visible_bindings(query.span.start);
+    let selected = SelectedBody::at(importer, query.span.start, cancel)?;
+    let locals = selected
+        .as_ref()
+        .map(|body| body.queries(cancel).visible_bindings(query.span.start))
+        .unwrap_or_default();
+    suggestions_at(view, importer, source, query, lexical, &locals, cancel)
+}
+
+pub(super) fn suggestions_at(
+    view: &ProjectView,
+    importer: ModuleView<'_>,
+    source: &SourceFile,
+    query: ImportQuery<'_>,
+    lexical: Option<&LexicalIndex>,
+    locals: &[VisibleBinding],
+    cancel: &CancellationToken,
+) -> Result<Vec<ImportSuggestion>, AnalysisError> {
+    let folded = (!query.exact).then(|| query.spelling.to_lowercase());
+    let matches = |name: &str| match &folded {
+        Some(needle) => name.contains(query.spelling) || name.to_lowercase().contains(needle),
+        None => name == query.spelling,
+    };
+    let shortlist = lexical
+        .map(|index| index.matching_files(query.exact.then_some(query.spelling), matches, cancel))
+        .transpose()?;
     let mut suggestions = BTreeMap::new();
     for module in view.modules() {
         cancel.check()?;
         if module.identity() == importer.identity()
-            || module.source().name().starts_with("kagari-core:")
-            || module.source().name().starts_with("kagari-std:")
-            || files.is_some_and(|files| !files.contains(&module.source().origin_id()))
+            || lexical
+                .zip(shortlist.as_ref())
+                .is_some_and(|(index, files)| {
+                    index.covers_origin(module.source())
+                        && !files.contains(&module.source().origin_id())
+                })
         {
             continue;
         }
         let prefixes = module_prefixes(view, importer.identity(), module.identity());
+        if prefixes.is_empty() {
+            continue;
+        }
         for name in module.names().items.spellings() {
             cancel.check()?;
-            if (query.exact && name != query.spelling)
-                || (!query.exact && !name.starts_with(query.spelling))
-            {
+            if !matches(name) {
                 continue;
             }
             if module
@@ -112,22 +133,31 @@ pub fn suggestions(
                 else {
                     continue;
                 };
-                let current = importer.names().items.lookup(name, query.namespace);
-                let already_bound = current.is_some_and(|resolution| {
-                    resolution
-                        .target()
-                        .and_then(|target| definition(importer, target))
-                        == Some(target.clone())
-                });
+                let shadowed = locals
+                    .iter()
+                    .any(|binding| binding.declaration.name == name);
+                let names = importer.names();
+                let current =
+                    names
+                        .catalog
+                        .lookup_name(&names.items, name, query.namespace, cancel)?;
+                let already_bound = !(shadowed && query.namespace == NameNamespace::Value)
+                    && matches!(&current, LookupResult::Found(hit)
+                        if definition(importer, &hit.target) == Some(&target));
                 if already_bound {
                     continue;
                 }
-                let conflict = locals
-                    .iter()
-                    .any(|binding| binding.declaration.name == name)
-                    || [NameNamespace::Type, NameNamespace::Value]
-                        .into_iter()
-                        .any(|category| occupied(importer, name, category));
+                let other = match query.namespace {
+                    NameNamespace::Type => NameNamespace::Value,
+                    NameNamespace::Value => NameNamespace::Type,
+                };
+                let conflict = shadowed
+                    || occupied(&current)
+                    || occupied(
+                        &names
+                            .catalog
+                            .lookup_name(&names.items, name, other, cancel)?,
+                    );
                 let import = (!conflict)
                     .then(|| layout::insert(importer, source, &path))
                     .flatten()
@@ -150,10 +180,10 @@ pub fn suggestions(
     Ok(suggestions.into_values().collect())
 }
 
-fn occupied(module: ModuleView<'_>, name: &str, namespace: NameNamespace) -> bool {
+fn occupied(resolution: &LookupResult) -> bool {
     matches!(
-        module.names().items.lookup(name, namespace),
-        Some(NameResolution::Unique(_) | NameResolution::Ambiguous | NameResolution::Unresolved)
+        resolution,
+        LookupResult::Found(_) | LookupResult::Ambiguous(_) | LookupResult::Unresolved
     )
 }
 
@@ -168,14 +198,12 @@ pub(super) fn resolve(
         .catalog
         .lookup_name(&names.items, name, namespace, cancel)?
         .hit()
-        .and_then(|hit| definition(importer, hit.target)))
+        .and_then(|hit| definition(importer, &hit.target).cloned()))
 }
 
-fn definition(importer: ModuleView<'_>, target: ResolvedTarget) -> Option<DefinitionId> {
+fn definition<'a>(importer: ModuleView<'a>, target: &ResolvedTarget) -> Option<&'a DefinitionId> {
     match target {
-        ResolvedTarget::Source(target) => {
-            importer.names().catalog.source_definition(&target).cloned()
-        }
+        ResolvedTarget::Source(target) => importer.names().catalog.source_definition(target),
         ResolvedTarget::Namespace(_) => None,
     }
 }

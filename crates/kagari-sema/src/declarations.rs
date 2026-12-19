@@ -3,13 +3,13 @@
 use kagari_types::{
     language::role::LangRole,
     names::NameNamespace,
-    ty::{GenericParam, Ty},
+    ty::{GenericParam, Ty, TyKind},
 };
 
 use crate::{
     language::types::TypeConstructor,
     resolver::resolved::{ResolvedName, ResolvedNames, project_name},
-    typed_imports::types::ImportedTypes,
+    typed_imports::types::{ImportedTypes, aliases::resolved_alias},
     types::NamedGenericParam,
 };
 use kagari_base::{
@@ -437,14 +437,52 @@ impl Declarations {
     }
 
     pub(crate) fn resolve_type_path(&self, path: PathNames<'_>) -> Option<ResolvedName> {
+        self.lookup_type_path(path, &CancellationToken::default())
+            .ok()
+            .flatten()
+    }
+
+    fn lookup_type_path(
+        &self,
+        path: PathNames<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<ResolvedName>, Cancelled> {
         let module = &self.module;
-        let hit = module.catalog.resolve_path(
-            &module.names,
-            path,
-            NameNamespace::Type,
-            &Default::default(),
-        )?;
-        project_name(&module.catalog, &hit.target, module.names.source_unit())
+        let result =
+            module
+                .catalog
+                .lookup_path(&module.names, path, NameNamespace::Type, cancel)?;
+        Ok(result
+            .hit()
+            .and_then(|hit| project_name(&module.catalog, &hit.target, module.names.source_unit())))
+    }
+
+    /// Selects a script struct through ordinary type path resolution, including aliases.
+    /// Native and Host declarations are not script struct constructors.
+    pub fn struct_definition(
+        &self,
+        path: PathNames<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<&DefinitionId>, Cancelled> {
+        let Some(name) = self.lookup_type_path(path, cancel)? else {
+            return Ok(None);
+        };
+        let definition = (|| {
+            if matches!(name, ResolvedName::Struct(_)) {
+                return self.definition(name);
+            }
+            let ty = if let Some((_, alias)) = resolved_alias(self, &name) {
+                &alias.target
+            } else {
+                &self.imported_types().resolved(&name)?.ty
+            };
+            let TyKind::Struct(nominal) = ty.kind() else {
+                return None;
+            };
+            Some(&nominal.declaration)
+        })();
+        cancel.check()?;
+        Ok(definition)
     }
 
     pub(crate) fn source_unit(&self, lowered: &LoweredModule) -> Option<SourceUnit> {
@@ -538,14 +576,17 @@ impl Declarations {
         if namespace != NameNamespace::Type {
             return Ok(None);
         }
-        // Some nominal surfaces are retained only for transitive checking (e.g.
-        // a supertrait). Only the normal, access-checked import projection counts.
-        let resolved = self
-            .imported_types()
-            .target(declaration)
-            .map(|_| ResolvedName::Definition(declaration.clone()));
+        // A supplied identity has no source spelling or resolved origin. Check
+        // actual reachability, including public re-exports of otherwise hidden
+        // types. The canonical type surface alone supplies no access authority.
+        let Some(surface) = self.imported_types().by_declaration(declaration) else {
+            return Ok(None);
+        };
+        let reachable = catalog.reachable_sources(&self.module.names, cancel)?;
         cancel.check()?;
-        Ok(resolved)
+        Ok(reachable
+            .contains(&surface.id)
+            .then(|| ResolvedName::Definition(declaration.clone())))
     }
 
     pub(crate) fn resolved_variant(&self, name: &ResolvedName) -> Option<&Declaration> {

@@ -3,7 +3,7 @@
 mod code_actions;
 mod code_lens;
 mod completion;
-mod formatting;
+pub(crate) mod formatting;
 mod hierarchy;
 mod hover;
 mod inlay_hints;
@@ -15,11 +15,11 @@ mod signature;
 mod symbols;
 pub(crate) mod workspace_symbols;
 
-use self::semantic_tokens::TokenRequest;
+use self::{completion::ResolveRequest, semantic_tokens::TokenRequest};
 use crate::{
     handlers::lifecycle::ClientFeatures,
     language,
-    state::{CodeLensConfig, InlayHintConfig},
+    state::{CodeLensConfig, CompletionConfig, ContextVersion, InlayHintConfig},
 };
 use kagari_analyzer::lexical_index::LexicalIndex;
 use kagari_base::cancellation::CancellationToken;
@@ -57,7 +57,7 @@ pub(crate) fn decode<T: DeserializeOwned>(params: Value) -> Result<T, String> {
 
 pub(crate) enum DocumentRequest {
     Semantic(SemanticRequest, TextDocumentPositionParams),
-    Resolve(Uri, Box<CompletionItem>),
+    Resolve(Box<ResolveRequest>),
     CodeActions(Box<CodeActionParams>),
     ResolveAction(Uri, Box<CodeAction>),
     Symbols(DocumentSymbolParams),
@@ -92,11 +92,14 @@ pub(crate) enum SemanticRequest {
 
 pub(crate) struct RequestInput<'a> {
     pub(crate) views: &'a [Arc<ProjectView>],
+    pub(crate) owner_versions: &'a [ContextVersion],
     pub(crate) lexical: Option<&'a LexicalIndex>,
     pub(crate) client: ClientFeatures,
     pub(crate) workspace: Option<&'a refactoring::WorkspaceInputs>,
     pub(crate) inlay_hints: InlayHintConfig,
     pub(crate) code_lens: CodeLensConfig,
+    pub(crate) completion: CompletionConfig,
+    pub(crate) format: Option<&'a formatting::Settings>,
     pub(crate) generation: u64,
 }
 
@@ -137,12 +140,10 @@ impl DocumentRequest {
             Completion::METHOD => decode::<CompletionParams>(params).map(|params| {
                 Self::Semantic(SemanticRequest::Completion, params.text_document_position)
             }),
-            ResolveCompletionItem::METHOD => decode::<CompletionItem>(params).and_then(|item| {
-                Ok(Self::Resolve(
-                    completion::resolve_uri(&item)?,
-                    Box::new(item),
-                ))
-            }),
+            ResolveCompletionItem::METHOD => decode::<CompletionItem>(params)
+                .and_then(ResolveRequest::parse)
+                .map(Box::new)
+                .map(Self::Resolve),
             CodeActionRequest::METHOD => decode(params).map(Box::new).map(Self::CodeActions),
             CodeActionResolveRequest::METHOD => decode::<CodeAction>(params).and_then(|action| {
                 Ok(Self::ResolveAction(
@@ -247,7 +248,7 @@ impl DocumentRequest {
     pub(crate) fn uri(&self) -> &Uri {
         match self {
             Self::Semantic(_, params) => &params.text_document.uri,
-            Self::Resolve(uri, _) => uri,
+            Self::Resolve(request) => request.uri(),
             Self::CodeActions(params) => &params.text_document.uri,
             Self::ResolveAction(uri, _) => uri,
             Self::Symbols(params) => &params.text_document.uri,
@@ -307,10 +308,18 @@ impl DocumentRequest {
 
     pub(crate) fn uses_lexical_index(&self) -> bool {
         self.needs_workspace_inputs()
-            || matches!(
-                self,
-                Self::Resolve(..) | Self::Semantic(SemanticRequest::Completion, _)
-            )
+            || matches!(self, Self::Semantic(SemanticRequest::Completion, _))
+    }
+
+    pub(crate) fn needs_completion_owners(&self) -> bool {
+        matches!(
+            self,
+            Self::Resolve(..) | Self::Semantic(SemanticRequest::Completion, _)
+        )
+    }
+
+    pub(crate) fn is_formatting(&self) -> bool {
+        matches!(self, Self::Formatting(_) | Self::RangeFormatting(_))
     }
 
     pub(crate) fn run(
@@ -348,7 +357,7 @@ impl DocumentRequest {
                     method => refactoring::run(method, input, request, position, cancel),
                 }
             }
-            Self::Resolve(_, item) => completion::resolve(input, request, *item, cancel),
+            Self::Resolve(resolve) => resolve.run(input, request, cancel),
             Self::CodeActions(params) => code_actions::run(input, request, *params, cancel),
             Self::ResolveAction(_, action) => {
                 code_actions::resolve(input, request, *action, cancel)
@@ -356,9 +365,19 @@ impl DocumentRequest {
             Self::Symbols(_) => symbols::document_symbols(input, cancel),
             Self::Folding(_) => symbols::folding_ranges(input, cancel),
             Self::Selection(params) => symbols::selection_ranges(input, params.positions, cancel),
-            Self::Formatting(params) => formatting::run(input, params.options, cancel),
+            Self::Formatting(params) => {
+                let options = request
+                    .format
+                    .expect("format settings captured")
+                    .options(params.options)?;
+                formatting::run(input, options, cancel)
+            }
             Self::RangeFormatting(params) => {
-                formatting::run_range(input, params.range, params.options, cancel)
+                let options = request
+                    .format
+                    .expect("format settings captured")
+                    .options(params.options)?;
+                formatting::run_range(input, params.range, options, cancel)
             }
             Self::SemanticTokens(_) => unreachable!("tokens support main-owned result history"),
             Self::InlayHints(params) => inlay_hints::run(input, request, params.range, cancel),

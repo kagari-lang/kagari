@@ -4,14 +4,10 @@ pub(crate) mod text;
 
 use crate::coordinator::{ContextCache, ContextOutcome};
 use kagari_analyzer::{lexical_index::LexicalIndex, workspace::ProjectionError};
-use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::cancellation::CancellationToken;
 use kagari_package::identity::PackageSelection;
 use kagari_sema::db::ProjectView;
-use kagari_source::{
-    identity::{FileId, Revision},
-    package::PackageEnvironment,
-    source_database::SourceSnapshot,
-};
+use kagari_source::{identity::FileId, source_database::SourceSnapshot};
 use serde::Deserialize;
 use serde_json::{Value, from_value};
 use std::{
@@ -43,25 +39,6 @@ pub(crate) struct ContextVersion(pub(crate) u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct RunId(pub(crate) u64);
 
-/// Structural equality deliberately excludes the unrelated physical world revision.
-#[derive(PartialEq, Eq)]
-pub(crate) struct ContextInput {
-    files: Vec<(FileId, Revision, ModuleIdentity)>,
-    packages: PackageEnvironment,
-}
-
-impl ContextInput {
-    pub(crate) fn new(source: &SourceSnapshot) -> Self {
-        Self {
-            files: source
-                .files()
-                .map(|file| (file.id(), file.revision(), file.module_identity().clone()))
-                .collect(),
-            packages: source.packages().clone(),
-        }
-    }
-}
-
 /// Immutable publication at one world generation. Interactive work retains only
 /// its physical file and exact owning views, not the unrelated roots in this map.
 #[derive(Clone, Default)]
@@ -74,7 +51,7 @@ pub(crate) struct WorldSnapshot {
 
 pub(crate) struct ContextSlot {
     pub(crate) version: ContextVersion,
-    pub(crate) input: Result<ContextInput, ProjectionError>,
+    pub(crate) input: Result<SourceSnapshot, ProjectionError>,
     pub(crate) files: BTreeSet<FileId>,
     pub(crate) outcome: Option<ContextOutcome>,
     pub(crate) cancel: CancellationToken,
@@ -95,6 +72,8 @@ pub(crate) struct ServerConfig {
     pub(crate) check_on_save: CheckOnSaveMode,
     pub(crate) inlay_hints: InlayHintConfig,
     pub(crate) code_lens: CodeLensConfig,
+    pub(crate) completion: CompletionConfig,
+    pub(crate) format_width: Result<Option<usize>, String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -118,6 +97,20 @@ impl Default for InlayHintConfig {
 pub(crate) struct CodeLensConfig {
     pub(crate) references: bool,
     pub(crate) implementations: bool,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct CompletionConfig {
+    pub(crate) callable_snippets: CallableSnippets,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum CallableSnippets {
+    #[default]
+    AddParentheses,
+    None,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -151,6 +144,14 @@ struct ConfigUpdate {
     check_on_save: Option<CheckOnSaveMode>,
     inlay_hints: HintUpdate,
     code_lens: LensUpdate,
+    completion: Option<CompletionConfig>,
+    format: Option<Value>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct FormatUpdate {
+    max_width: Option<usize>,
 }
 
 #[derive(Default, Deserialize)]
@@ -176,6 +177,8 @@ impl ServerConfig {
             check_on_save: CheckOnSaveMode::default(),
             inlay_hints: InlayHintConfig::default(),
             code_lens: CodeLensConfig::default(),
+            completion: CompletionConfig::default(),
+            format_width: Ok(None),
             max_check_threads: NonZeroUsize::new(max_check_threads)
                 .expect("validated thread count"),
         }
@@ -209,6 +212,12 @@ impl ServerConfig {
         self.code_lens.implementations = lens
             .implementations
             .unwrap_or(self.code_lens.implementations);
+        self.completion = update.completion.unwrap_or(self.completion);
+        if let Some(format) = update.format {
+            self.format_width = from_value::<FormatUpdate>(format)
+                .map(|settings| settings.max_width)
+                .map_err(|error| format!("invalid kagari.format settings: {error}"));
+        }
         if let Some(mode) = update.check_on_save {
             self.check_on_save = mode;
         }

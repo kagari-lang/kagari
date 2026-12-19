@@ -1,17 +1,24 @@
 use super::CompletionKind;
-use crate::{AnalyzerQueries, query_tests::with_foundation};
-use kagari_base::{cancellation::CancellationToken, span::Span};
+use crate::{
+    AnalyzerQueries,
+    lexical_index::LexicalIndex,
+    query_tests::{standard_documents, with_foundation, with_standard_sources},
+};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, span::Span};
+use kagari_core_source::add_foundation;
 use kagari_sema::{
     analysis::error::AnalysisError,
     db::{ProjectView, SemanticDb},
 };
 use kagari_source::{
     identity::FileId,
-    source_database::{SourceDatabase, SourceLayer},
+    source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
+use kagari_std_source::LIBRARY;
 
 const ITEMS: &str = include_str!("../../../tests/fixtures/lsp/completion-items.kgr");
 const SCOPE: &str = include_str!("../../../tests/fixtures/lsp/completion-scope.kgr");
+const SCOPES: &str = include_str!("../../../tests/fixtures/lsp/completion-scope-depth.kgr");
 
 #[test]
 fn incomplete_nested_receiver_offers_accessible_fields_and_trait_methods() {
@@ -19,7 +26,7 @@ fn incomplete_nested_receiver_offers_accessible_fields_and_trait_methods() {
     let queries = view.queries();
     let cursor = ITEMS.find("container.items.").unwrap() + "container.items.".len();
     let list = queries
-        .completion(file, cursor, &Default::default())
+        .completion(file, cursor, None, &Default::default())
         .unwrap()
         .unwrap();
     assert_eq!(list.replacement, Span::new(cursor, cursor));
@@ -49,7 +56,7 @@ fn lexical_completion_uses_shadowing_prefix_and_cursor_context() {
     let queries = view.queries();
     let start = SCOPE.find("candidate;").unwrap();
     let list = queries
-        .completion(file, start, &Default::default())
+        .completion(file, start, None, &Default::default())
         .unwrap()
         .unwrap();
     assert!(
@@ -65,17 +72,18 @@ fn lexical_completion_uses_shadowing_prefix_and_cursor_context() {
     assert!(!list.candidates.iter().any(|it| it.label == "later"));
 
     let list = queries
-        .completion(file, start + 4, &Default::default())
+        .completion(file, start + 4, None, &Default::default())
         .unwrap()
         .unwrap();
     assert_eq!(
         list.replacement,
         Span::new(start, start + "candidate".len())
     );
-    let [candidate] = list.candidates.as_slice() else {
-        panic!("{list:?}")
-    };
-    assert_eq!(candidate.label, "candidate");
+    let candidate = list
+        .candidates
+        .iter()
+        .find(|item| item.label == "candidate")
+        .unwrap();
     assert_eq!(
         candidate.origin.unwrap().range.start,
         SCOPE.find("candidate = 1").unwrap()
@@ -84,25 +92,317 @@ fn lexical_completion_uses_shadowing_prefix_and_cursor_context() {
     let cursor = SCOPE.find("// candidate.").unwrap() + "// candidate.".len();
     assert!(
         queries
-            .completion(file, cursor, &Default::default())
+            .completion(file, cursor, None, &Default::default())
             .unwrap()
             .is_none()
     );
     let cancel = CancellationToken::default();
     cancel.cancel();
     assert_eq!(
-        queries.completion(file, cursor, &cancel),
+        queries.completion(file, cursor, None, &cancel),
         Err(AnalysisError::Cancelled)
     );
 }
 
+#[test]
+fn module_names_binders_and_qualified_members_use_their_own_namespace() {
+    let (file, view) = analyze_with(SCOPES, with_standard_sources);
+    let queries = view.queries();
+    let cancel = CancellationToken::default();
+    let complete = |anchor: &str, delta| {
+        let offset = SCOPES.find(anchor).unwrap() + delta;
+        queries
+            .completion(file, offset, None, &cancel)
+            .unwrap()
+            .unwrap()
+    };
+    let expression = complete("Some(count)", 0);
+    let offered = |label, kind| {
+        expression
+            .candidates
+            .iter()
+            .any(|item| item.label == label && item.kind == kind)
+    };
+    for (name, kind) in [
+        ("top", CompletionKind::Function),
+        ("Double", CompletionKind::Binding),
+        ("number", CompletionKind::Binding),
+        ("Record", CompletionKind::Struct),
+        ("Weight", CompletionKind::Const),
+        ("LIMIT", CompletionKind::Const),
+        ("Some", CompletionKind::Variant),
+        ("Option", CompletionKind::Enum),
+        ("None", CompletionKind::Variant),
+        ("Result", CompletionKind::Enum),
+        ("Ok", CompletionKind::Variant),
+        ("Err", CompletionKind::Variant),
+    ] {
+        assert!(offered(name, kind), "missing {name}");
+    }
+    assert!(!offered("Double", CompletionKind::Function));
+    assert!(!offered("hidden", CompletionKind::Function));
+
+    let annotation = complete("parameter: Generic", "parameter: ".len());
+    for name in ["Generic", "String", "Option"] {
+        assert!(
+            annotation.candidates.iter().any(|item| item.label == name),
+            "{annotation:?}"
+        );
+    }
+    assert!(!annotation.candidates.iter().any(|item| matches!(
+        item.kind,
+        CompletionKind::Binding | CompletionKind::Function | CompletionKind::Keyword
+    )));
+
+    let qualifier = complete("math::twice", "math::".len());
+    assert!(
+        qualifier
+            .candidates
+            .iter()
+            .any(|item| item.label == "twice" && item.kind == CompletionKind::Function)
+    );
+    assert!(
+        !qualifier
+            .candidates
+            .iter()
+            .any(|item| item.label == "hidden")
+    );
+    assert!(qualifier.following_paren);
+    for (anchor, head, label, kind, detail, arguments) in [
+        (
+            "local = identity",
+            "local = ",
+            "identity",
+            CompletionKind::Function,
+            "fn(value: i32) -> i32",
+            true,
+        ),
+        (
+            "SizedValue<i32>::same",
+            "SizedValue<i32>::",
+            "same",
+            CompletionKind::Method,
+            "fn(item: i32) -> i32",
+            true,
+        ),
+        (
+            "<Reader as Read>::fallback",
+            "<Reader as Read>::",
+            "fallback",
+            CompletionKind::Method,
+            "fn() -> i32",
+            false,
+        ),
+    ] {
+        let list = complete(anchor, head.len());
+        let mut matching = list
+            .candidates
+            .iter()
+            .filter(|item| item.label == label && item.kind == kind);
+        let candidate = matching
+            .next()
+            .unwrap_or_else(|| panic!("{anchor}: {list:?}"));
+        assert!(
+            matching.next().is_none(),
+            "duplicate candidate for {anchor}"
+        );
+        assert_eq!(candidate.detail.as_deref(), Some(detail), "{anchor}");
+        assert_eq!(candidate.call_arguments(), Some(arguments), "{anchor}");
+    }
+    for (anchor, head, label, kind) in [
+        ("super::twice", "super::", "twice", CompletionKind::Function),
+        ("crate::math", "crate::", "math", CompletionKind::Module),
+        ("core::array", "core::", "array", CompletionKind::Module),
+        (
+            "f64::from_bits",
+            "f64::",
+            "from_bits",
+            CompletionKind::Method,
+        ),
+        ("math::{Choice", "math::{", "Choice", CompletionKind::Enum),
+        (
+            "Reader::Output",
+            "Reader::",
+            "Output",
+            CompletionKind::TypeAlias,
+        ),
+        (
+            "Self::Output",
+            "Self::",
+            "Output",
+            CompletionKind::TypeAlias,
+        ),
+        (
+            "<Reader as Read>::Output",
+            "<Reader as Read>::",
+            "Output",
+            CompletionKind::TypeAlias,
+        ),
+        (
+            "SizedValue<i32>::MAX_SIZE",
+            "SizedValue<i32>::",
+            "MAX_SIZE",
+            CompletionKind::Const,
+        ),
+    ] {
+        let list = complete(anchor, head.len());
+        assert!(
+            list.candidates
+                .iter()
+                .any(|item| item.label == label && item.kind == kind),
+            "{anchor}: {list:?}"
+        );
+    }
+    let member = complete("Choice::oNe", "Choice::oN".len());
+    assert_eq!(
+        member
+            .candidates
+            .iter()
+            .map(|item| (item.label.as_str(), item.kind))
+            .collect::<Vec<_>>(),
+        [
+            ("One", CompletionKind::Variant),
+            ("Two", CompletionKind::Variant)
+        ]
+    );
+    let start = SCOPES.find("oNe").unwrap();
+    assert_eq!(member.replacement, Span::new(start, start + "oNe".len()));
+
+    let source = view.physical_sources().file(file).unwrap();
+    let index =
+        LexicalIndex::update(None, &SourceSnapshot::single_file(source.clone()), &cancel).unwrap();
+    let offset = SCOPES.find("ROM_F").unwrap() + "ROM_F".len();
+    let unfiltered = queries
+        .completion(file, offset, None, &cancel)
+        .unwrap()
+        .unwrap();
+    let indexed = queries
+        .completion(file, offset, Some(&index), &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(indexed.imports, unfiltered.imports);
+    let import = indexed
+        .imports
+        .iter()
+        .find(|item| item.path == "core::array::from_fn")
+        .expect("unimported foundation function absent from the physical index");
+    assert_eq!(import.label, "from_fn");
+    assert!(
+        import
+            .import
+            .as_ref()
+            .is_some_and(|edit| edit.text.contains("use core::array::from_fn;"))
+    );
+    let (core_file, foundation) = analyze(SCOPES);
+    let (std_file, standard) = analyze_with(SCOPES, |source| {
+        let packages = source.package_ids();
+        let mut assembly = source.assembly();
+        add_foundation(&mut assembly);
+        assembly.add_files(standard_documents().iter().cloned());
+        assembly.add_aliases(&packages, &LIBRARY.aliases());
+        assembly.finish(&Default::default()).unwrap()
+    });
+    let standard_input = standard.physical_sources().file(std_file).unwrap();
+    let standard_index = LexicalIndex::update(
+        None,
+        &SourceSnapshot::single_file(standard_input.clone()),
+        &cancel,
+    )
+    .unwrap();
+    for ty in ["vector: vec", "middle: ec"] {
+        let offset = SCOPES.find(ty).unwrap() + ty.len();
+        let find_imports = |lexical| {
+            standard
+                .queries()
+                .completion(std_file, offset, lexical, &cancel)
+                .unwrap()
+                .unwrap()
+                .imports
+        };
+        let baseline = find_imports(None);
+        assert_eq!(find_imports(Some(&standard_index)), baseline);
+        assert_eq!(
+            baseline
+                .iter()
+                .filter(|suggestion| suggestion.label == "Vec")
+                .count(),
+            1
+        );
+        assert!(
+            !foundation
+                .queries()
+                .completion(core_file, offset, None, &cancel)
+                .unwrap()
+                .unwrap()
+                .imports
+                .iter()
+                .any(|suggestion| suggestion.label == "Vec")
+        );
+    }
+}
+
 fn analyze(text: &str) -> (FileId, ProjectView) {
+    analyze_with(text, with_foundation)
+}
+
+#[test]
+fn source_revision_controls_import_exclusion() {
+    const ROOT: &str = include_str!("../../../tests/fixtures/lsp/actions-completion.kgr");
+    const API: &str = include_str!("../../../tests/fixtures/lsp/actions-api.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let module = ModuleIdentity::root("completion-index");
+    let path = "/completion-index/root.kgr";
+    let provider = "/completion-index/api.kgr";
+    sources.bind_module(path, module.clone()).unwrap();
+    sources
+        .bind_module(provider, module.child("api").unwrap())
+        .unwrap();
+    let file = sources
+        .set(path, ROOT.into(), SourceLayer::Overlay)
+        .unwrap();
+    sources
+        .set(provider, String::new(), SourceLayer::Overlay)
+        .unwrap();
+    let stale = LexicalIndex::update(None, &sources.snapshot(), &cancel).unwrap();
+    sources
+        .set(provider, API.into(), SourceLayer::Overlay)
+        .unwrap();
+    let physical = sources.snapshot();
+    let current = LexicalIndex::update(Some(&stale), &physical, &cancel).unwrap();
+    let view = SemanticDb::default()
+        .snapshot(with_foundation(physical), &cancel)
+        .unwrap();
+    let byte = ROOT.find("hel()").unwrap() + "hel".len();
+    let imports = |lexical| {
+        view.queries()
+            .completion(file, byte, lexical, &cancel)
+            .unwrap()
+            .unwrap()
+            .imports
+    };
+    let unfiltered = imports(None);
+    assert_eq!(
+        unfiltered
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>(),
+        ["crate::api::helper"]
+    );
+    assert_eq!(imports(Some(&stale)), unfiltered);
+    assert_eq!(imports(Some(&current)), unfiltered);
+}
+
+fn analyze_with(
+    text: &str,
+    assemble: fn(SourceSnapshot) -> SourceSnapshot,
+) -> (FileId, ProjectView) {
     let mut sources = SourceDatabase::default();
     let file = sources
         .set("completion.kgr", text.into(), SourceLayer::Overlay)
         .unwrap();
     let view = SemanticDb::default()
-        .snapshot(with_foundation(sources.snapshot()), &Default::default())
+        .snapshot(assemble(sources.snapshot()), &Default::default())
         .unwrap();
     (file, view)
 }

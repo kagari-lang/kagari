@@ -16,6 +16,7 @@ use kagari_source::{
 };
 use kagari_types::{names::NameNamespace, visibility::Visibility};
 use std::{
+    borrow::Borrow,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -194,15 +195,26 @@ pub struct LocalName(String);
 impl LocalName {
     /// Accepts a nonempty identifier-like spelling; rejects path separators and invalid characters.
     pub(crate) fn new(name: &str) -> Option<Self> {
+        Self::valid(name).then(|| Self(name.into()))
+    }
+
+    fn valid(name: &str) -> bool {
         let mut chars = name.chars();
-        let first = chars.next()?;
-        ((first == '_' || first.is_alphabetic()) && chars.all(|c| c == '_' || c.is_alphanumeric()))
-            .then(|| Self(name.into()))
+        chars
+            .next()
+            .is_some_and(|first| first == '_' || first.is_alphabetic())
+            && chars.all(|c| c == '_' || c.is_alphanumeric())
     }
 
     /// Borrows the unqualified binding spelling.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl Borrow<str> for LocalName {
+    fn borrow(&self) -> &str {
+        self.as_str()
     }
 }
 

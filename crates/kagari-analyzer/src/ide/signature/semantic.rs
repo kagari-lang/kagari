@@ -20,7 +20,18 @@ pub(super) fn signature(
     site: ActiveCall,
     cancel: &CancellationToken,
 ) -> Result<Option<SignatureInfo>, Cancelled> {
-    let facts = file.facts;
+    with_contract(&file, site, cancel, |contract| {
+        contract.render(queries, site.parameter)
+    })
+}
+
+pub(super) fn with_contract<T>(
+    file: &FileQueries<'_>,
+    site: ActiveCall,
+    cancel: &CancellationToken,
+    use_contract: impl FnOnce(&Contract<'_>) -> T,
+) -> Result<Option<T>, Cancelled> {
+    let facts = file.facts();
     let module = &facts.lowered.module;
     for (id, expression) in module.nodes.expressions() {
         cancel.check()?;
@@ -54,7 +65,7 @@ pub(super) fn signature(
                     TyKind::Function { params, result } => Some(Contract::value(params, result)),
                     _ => None,
                 });
-                return Ok(contract.map(|contract| contract.render(queries, site.parameter)));
+                return Ok(contract.as_ref().map(use_contract));
             }
             CallTarget::TraitMethod { method, .. } => {
                 facts
@@ -79,25 +90,29 @@ pub(super) fn signature(
                         .and_then(|name| facts.declarations.target(name));
                     contract
                 });
-                return Ok(contract.map(|contract| contract.render(queries, site.parameter)));
+                return Ok(contract.as_ref().map(use_contract));
             }
             CallTarget::TerminatingCallee => None,
         };
         return Ok(contract.as_mut().map(|contract| {
             contract.apply(applied, receiver);
-            contract.render(queries, site.parameter)
+            use_contract(contract)
         }));
     }
     Ok(None)
 }
 
-struct Contract<'a> {
+pub(super) struct Contract<'a> {
     declaration: Option<&'a Declaration>,
     parameters: Vec<(&'a str, &'a Ty)>,
     result: &'a Ty,
 }
 
 impl<'a> Contract<'a> {
+    pub(super) fn parameter_type(&self, parameter: usize) -> Option<Ty> {
+        self.parameters.get(parameter).map(|(_, ty)| (*ty).clone())
+    }
+
     fn named(declaration: &'a Declaration, signature: &'a impl CallableSignature) -> Self {
         Self {
             declaration: Some(declaration),

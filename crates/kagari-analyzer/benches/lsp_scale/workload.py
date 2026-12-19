@@ -68,8 +68,17 @@ def found(source, literal, start=0):
     return {"start": position(source, offset), "end": position(source, offset + len(literal))}
 
 
+def file_uri(path):
+    uri = path.as_uri()
+    if path.drive and len(path.drive) == 2 and path.drive.endswith(":"):
+        # The server's file URLs canonicalize the drive letter to lowercase.
+        drive = len("file:///")
+        return uri[:drive] + uri[drive].lower() + uri[drive + 1:]
+    return uri
+
+
 def location(path, source, literal, start=0):
-    return {"uri": path.as_uri(), "range": found(source, literal, start)}
+    return {"uri": file_uri(path), "range": found(source, literal, start)}
 
 
 @dataclass(frozen=True)

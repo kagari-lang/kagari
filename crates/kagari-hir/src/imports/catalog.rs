@@ -218,6 +218,25 @@ impl NamespaceCatalog {
         Some((&table.owner, &table.names))
     }
 
+    /// Enumerates potential unqualified spellings, including package aliases
+    /// contributed by this scope. Call lookup to establish the selected target.
+    pub fn scope_spellings<'a>(&'a self, names: &'a NameTable) -> impl Iterator<Item = &'a str> {
+        names
+            .source_unit()
+            .into_iter()
+            .flat_map(|unit| self.namespace_names(&NamespaceId::Module(*unit), names))
+    }
+
+    /// Enumerates the written and implicit spellings of an exact namespace.
+    /// The importer still needs to select its accessible member in each category.
+    pub fn member_spellings<'a>(&'a self, ns: &NamespaceId) -> impl Iterator<Item = &'a str> {
+        let ns = *ns;
+        self.namespaces
+            .get(&ns)
+            .into_iter()
+            .flat_map(move |table| self.namespace_names(&ns, &table.names))
+    }
+
     /// Borrow the immutable scoped declaration table retained by this catalog.
     pub fn source_declarations(&self, unit: &SourceUnit) -> Option<&Arc<SourceDeclarations>> {
         self.declarations.get(unit)
@@ -419,6 +438,22 @@ impl NamespaceCatalog {
         let Some(table) = self.namespaces.get(ns) else {
             return Ok(LookupResult::NotNamespace);
         };
+        Ok(
+            self.select_member(ctx, ns, table, name, namespace, |outcome, candidates| {
+                NameTable::describe(outcome, candidates.iter().copied())
+            }),
+        )
+    }
+
+    fn select_member<T>(
+        &self,
+        ctx: &LookupContext<'_>,
+        ns: &NamespaceId,
+        table: &NamespaceTable,
+        name: &str,
+        namespace: NameNamespace,
+        project: impl FnOnce(LookupOutcome, &[&BindingCandidate]) -> T,
+    ) -> T {
         let aliases = match ns {
             NamespaceId::Module(_) => self.implicit_alias_tier(&table.names, name, namespace),
             _ => None,
@@ -433,10 +468,10 @@ impl NamespaceCatalog {
                 .iter()
                 .any(|candidate| self.admits(ctx, candidate))
         {
-            return Ok(LookupResult::Unresolved);
+            return project(LookupOutcome::Pending, &[]);
         }
         let Some((candidates, strong)) = selected else {
-            return Ok(LookupResult::Missing);
+            return project(LookupOutcome::Absent, &[]);
         };
         if strong
             && candidates.len() > 1
@@ -444,32 +479,34 @@ impl NamespaceCatalog {
                 .iter()
                 .any(|candidate| candidate.resolution == LookupOutcome::Pending)
         {
-            return Ok(LookupResult::Unresolved);
+            return project(LookupOutcome::Pending, &[]);
         }
         if strong && candidates.len() > 1 {
-            return Ok(LookupResult::Ambiguous(candidates.to_vec()));
+            let original: SmallVec<[_; 1]> = candidates.iter().collect();
+            return project(LookupOutcome::Ambiguous, &original);
         }
-        let admitted = candidates
+        let mut has_admitted = false;
+        let acyclic = candidates
             .iter()
             .filter(|candidate| self.admits(ctx, candidate))
-            .cloned()
-            .collect::<Vec<_>>();
-        if admitted.is_empty() {
-            return Ok(LookupResult::Inaccessible(candidates.to_vec()));
-        }
-        let acyclic = admitted
-            .iter()
+            .inspect(|_| has_admitted = true)
             .filter(|candidate| {
                 ctx.avoid
                     .as_ref()
                     .is_none_or(|key| !candidate.support.contains(key))
             })
-            .cloned()
-            .collect::<Vec<_>>();
-        if acyclic.is_empty() {
-            return Ok(LookupResult::Unresolved);
+            .collect::<SmallVec<[_; 1]>>();
+        if !has_admitted {
+            let original: SmallVec<[_; 1]> = candidates.iter().collect();
+            return project(LookupOutcome::Inaccessible, &original);
         }
-        Ok(NameTable::select(&acyclic, strong))
+        if acyclic.is_empty() {
+            return project(LookupOutcome::Pending, &[]);
+        }
+        project(
+            NameTable::outcome(acyclic.iter().copied(), strong),
+            &acyclic,
+        )
     }
 
     /// Obtains a target's member-container identity, checking qualified source units.
@@ -654,16 +691,21 @@ impl NamespaceCatalog {
             let name = current.last_segment().expect("child");
             if let Some(units) = self.modules.get(&parent) {
                 for unit in units {
-                    if matches!(
-                        self.lookup_member(
-                            ctx,
-                            &NamespaceId::Module(*unit),
-                            name,
-                            NameNamespace::Type,
-                            cancel
-                        )?,
-                        LookupResult::Inaccessible(_)
-                    ) {
+                    cancel.check()?;
+                    let namespace = NamespaceId::Module(*unit);
+                    ctx.observe(Observation::Namespace(namespace));
+                    let Some(table) = self.namespaces.get(&namespace) else {
+                        continue;
+                    };
+                    let access = self.select_member(
+                        ctx,
+                        &namespace,
+                        table,
+                        name,
+                        NameNamespace::Type,
+                        |outcome, _| outcome,
+                    );
+                    if access == LookupOutcome::Inaccessible {
                         return Ok(false);
                     }
                 }
@@ -687,9 +729,9 @@ impl NamespaceCatalog {
             .namespace_names(&NamespaceId::Module(*unit), names)
             .flat_map(|name| {
                 NameNamespace::ALL.into_iter().filter_map(move |namespace| {
-                    self.scope_hit(names, name, namespace)
-                        .hit()
-                        .map(|hit| hit.target)
+                    self.select_scope(names, name, namespace, |outcome, _| {
+                        outcome.target().copied()
+                    })
                 })
             })
             .collect::<Vec<_>>();
@@ -700,8 +742,9 @@ impl NamespaceCatalog {
             cancel.check()?;
             if let ResolvedTarget::Source(source) = &target
                 && source.unit != *unit
+                && !sources.insert(*source)
             {
-                sources.insert(*source);
+                continue;
             }
             let NamespaceResult::Found(ns) = self.namespace_of(&ctx, &target, cancel)? else {
                 continue;
@@ -712,11 +755,13 @@ impl NamespaceCatalog {
             if let Some(table) = self.namespaces.get(&ns) {
                 for name in self.namespace_names(&ns, &table.names) {
                     for namespace in NameNamespace::ALL {
-                        if let Some(hit) = self
-                            .lookup_member(&ctx, &ns, name, namespace, cancel)?
-                            .hit()
+                        cancel.check()?;
+                        if let Some(target) =
+                            self.select_member(&ctx, &ns, table, name, namespace, |outcome, _| {
+                                outcome.target().copied()
+                            })
                         {
-                            pending.push(hit.target);
+                            pending.push(target);
                         }
                     }
                 }
@@ -815,18 +860,26 @@ impl NamespaceCatalog {
         let Some(importer) = self.module_for_unit(ctx.importer) else {
             return Ok(());
         };
-        let dependency_aliases = self.package_aliases(importer);
-        for (identity, units) in &self.modules {
+        let package = importer.package();
+        let root = ModuleIdentity::root(package.clone());
+        for (identity, units) in self
+            .modules
+            .range(root..)
+            .take_while(|(identity, _)| identity.package() == package)
+        {
             cancel.check()?;
-            let own = identity.package() == importer.package();
-            let direct = dependency_aliases
-                .clone()
-                .any(|(_, package)| package == identity.package());
-            if (own || (direct && identity.is_root()))
-                && units.len() == 1
+            if let [unit] = units.as_slice()
                 && self.module_accessible(ctx, identity, cancel)?
             {
-                pending.push(ResolvedTarget::Namespace(NamespaceId::Module(units[0])));
+                pending.push(ResolvedTarget::Namespace(NamespaceId::Module(*unit)));
+            }
+        }
+        for (_, dependency) in self.package_aliases(importer) {
+            cancel.check()?;
+            if dependency != package
+                && let Some(unit) = self.source_unit(&ModuleIdentity::root(dependency.clone()))
+            {
+                pending.push(ResolvedTarget::Namespace(NamespaceId::Module(unit)));
             }
         }
         Ok(())
@@ -917,8 +970,10 @@ impl NamespaceCatalog {
         }
         let unit = names.source_unit()?;
         let package = self.package_alias(self.module_for_unit(unit)?, name)?;
-        let name = LocalName::new(name)?;
-        let entry = names.entries.get(&name).map(|slots| &slots[namespace]);
+        if !LocalName::valid(name) {
+            return None;
+        }
+        let entry = names.entry(name, namespace);
         if entry.is_some_and(|entry| !entry.strong.is_empty() || !entry.globs.is_empty()) {
             return None;
         }
@@ -945,11 +1000,25 @@ impl NamespaceCatalog {
     }
 
     fn scope_hit(&self, names: &NameTable, name: &str, namespace: NameNamespace) -> LookupResult {
-        self.implicit_alias_tier(names, name, namespace)
-            .map_or_else(
-                || names.hit(name, namespace),
-                |tier| NameTable::select(&tier, false),
-            )
+        self.select_scope(names, name, namespace, |outcome, candidates| {
+            NameTable::describe(outcome, candidates.iter())
+        })
+    }
+
+    fn select_scope<T>(
+        &self,
+        names: &NameTable,
+        name: &str,
+        namespace: NameNamespace,
+        project: impl FnOnce(LookupOutcome, &[BindingCandidate]) -> T,
+    ) -> T {
+        let aliases = self.implicit_alias_tier(names, name, namespace);
+        let (candidates, strong) = aliases
+            .as_deref()
+            .map(|tier| (tier, false))
+            .or_else(|| names.candidates(name, namespace))
+            .unwrap_or((&[], false));
+        project(NameTable::outcome(candidates.iter(), strong), candidates)
     }
 
     fn package_namespace(&self, package: &PackageId) -> Option<NamespaceId> {
@@ -968,7 +1037,7 @@ impl NamespaceCatalog {
         &'a self,
         ns: &NamespaceId,
         names: &'a NameTable,
-    ) -> impl Iterator<Item = &'a str> {
+    ) -> impl Iterator<Item = &'a str> + use<'a> {
         let aliases = match ns {
             NamespaceId::Module(unit) => self
                 .module_for_unit(unit)
@@ -984,8 +1053,8 @@ impl NamespaceCatalog {
                     .into_iter()
                     .flatten()
                     .filter_map(move |(alias, package)| {
-                        let name = LocalName::new(alias)?;
-                        (!names.entries.contains_key(&name)
+                        (LocalName::valid(alias)
+                            && !names.entries.contains_key(alias)
                             && self.package_namespace(package).is_some())
                         .then_some(alias)
                     }),

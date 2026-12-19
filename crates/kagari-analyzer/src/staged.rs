@@ -2,20 +2,133 @@
 
 use crate::{
     declarations::DeclarationQueries,
-    file::{member_receiver_type_in, type_annotations_at, type_at_in, type_reference_at},
+    file::{
+        SelectedBody, member_receiver_type_in, type_annotations_at, type_at_in, type_reference_at,
+    },
     sites::SourceSites,
     snapshot::SnapshotQueries,
 };
-use kagari_base::cancellation::CancellationToken;
-use kagari_hir::hir::{ids::BodyOwner, item::Item};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_hir::{
+    hir::{ids::BodyOwner, item::Item, nodes::BodyRoot},
+    lower::LoweredModule,
+};
 use kagari_sema::{
     analysis::error::AnalysisError,
     db::{BodyView, ModuleView},
     declarations::Declaration,
+    resolver::resolved::ResolvedName,
+    semantic::signatures::TypedParameter,
+    typeck::ModuleSignatures,
 };
+use kagari_source::identity::{FileId, FileSpan};
 use kagari_types::ty::Ty;
 
+pub(crate) fn body_at(
+    lowered: &LoweredModule,
+    offset: usize,
+    cancel: &CancellationToken,
+) -> Result<Option<ResolvedName>, Cancelled> {
+    let module = &lowered.module;
+    let headers = &module.headers;
+    let owners = headers
+        .functions
+        .iter()
+        .map(|item| BodyOwner::Function(item.id))
+        .chain(headers.consts.iter().map(|item| BodyOwner::Const(item.id)))
+        .chain(
+            headers
+                .statics
+                .iter()
+                .map(|item| BodyOwner::Static(item.id)),
+        );
+    let mut best = None;
+    for owner in owners {
+        cancel.check()?;
+        let Some(root) = module.nodes.body_root(owner) else {
+            continue;
+        };
+        let span = match root {
+            BodyRoot::Block(id) => module.block_span(id),
+            BodyRoot::Expr(id) => module.expr_span(id),
+        };
+        let len = span.end - span.start;
+        if span.start <= offset
+            && offset <= span.end
+            && best.as_ref().is_none_or(|(best_len, _)| len < *best_len)
+        {
+            best = Some((
+                len,
+                match owner {
+                    BodyOwner::Function(id) => ResolvedName::Function(id),
+                    BodyOwner::Const(id) => ResolvedName::Const(id),
+                    BodyOwner::Static(id) => ResolvedName::Static(id),
+                },
+            ));
+        }
+    }
+    Ok(best.map(|(_, name)| name))
+}
+
+pub(crate) struct DeclaredParameter<'a> {
+    pub(crate) parameter: &'a TypedParameter,
+    pub(crate) origin: FileSpan,
+}
+
+pub(crate) fn declared_parameter_at<'a>(
+    module: ModuleView<'a>,
+    signatures: &'a ModuleSignatures,
+    offset: usize,
+    cancel: &CancellationToken,
+) -> Result<Option<DeclaredParameter<'a>>, Cancelled> {
+    let lowered = &module.lowered().module;
+    for function in signatures.functions() {
+        cancel.check()?;
+        let span = lowered.item_site(Item::Function(function.id)).full;
+        if !(span.start <= offset && offset < span.end) {
+            continue;
+        }
+        for parameter in &function.params {
+            cancel.check()?;
+            if let Some(span) = lowered.parameter_site(parameter.id).name
+                && span.start <= offset
+                && offset < span.end
+                && let Some(origin) = module.source().span(span)
+            {
+                return Ok(Some(DeclaredParameter { parameter, origin }));
+            }
+        }
+    }
+    Ok(None)
+}
+
 impl<'a> SnapshotQueries<'a> {
+    /// Returns the narrowest checked type at a physical cursor position.
+    pub fn type_at(
+        &self,
+        file: FileId,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Ty>, AnalysisError> {
+        let Some(module) = self.analysis_at(file, offset) else {
+            return Ok(None);
+        };
+        let ty = match SelectedBody::at(module, offset, cancel)? {
+            Some(body) => body.queries(cancel).type_at(offset),
+            None => {
+                let signatures = module.signatures(cancel)?;
+                if let Some(parameter) = declared_parameter_at(module, signatures, offset, cancel)?
+                {
+                    Some(parameter.parameter.ty.clone())
+                } else {
+                    signature_annotation_at(module, signatures, offset)
+                }
+            }
+        };
+        cancel.check()?;
+        Ok(ty)
+    }
+
     /// Finds a declared member at the given position without checking signatures.
     pub fn declared_member_at(
         &self,
@@ -57,11 +170,7 @@ impl<'a> SnapshotQueries<'a> {
         cancel: &CancellationToken,
     ) -> Result<Option<Ty>, AnalysisError> {
         let signatures = module.signatures(cancel)?;
-        Ok(
-            type_annotations_at(module.lowered(), signatures.signature_facts(), offset)
-                .min_by_key(|(len, _)| *len)
-                .map(|(_, ty)| ty),
-        )
+        Ok(signature_annotation_at(module, signatures, offset))
     }
 
     /// Returns types only within the selected body's authored lexical extent.
@@ -77,6 +186,16 @@ impl<'a> SnapshotQueries<'a> {
             .then(|| member_receiver_type_in(body.lowered(), body.type_table(), offset))
             .flatten()
     }
+}
+
+fn signature_annotation_at(
+    module: ModuleView<'_>,
+    signatures: &ModuleSignatures,
+    offset: usize,
+) -> Option<Ty> {
+    type_annotations_at(module.lowered(), signatures.signature_facts(), offset)
+        .min_by_key(|(len, _)| *len)
+        .map(|(_, ty)| ty)
 }
 
 fn body_contains(body: &BodyView<'_>, offset: usize) -> bool {

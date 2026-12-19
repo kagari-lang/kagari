@@ -27,7 +27,8 @@ The [LSP scale runner](../crates/kagari-analyzer/benches/lsp_scale/) drives the
 release `kagari-analyzer` process through its standard LSP transport. Use the
 500-file and 1,500-file workloads to measure 100,000 and 300,000 authored lines
 across twelve packages. The dispatcher builds the release executable before
-measurement unless given `--binary PATH`. Run the rotation control separately.
+measurement unless given `--binary PATH`. Use `--files 200` for an iteration run
+using the same multi-package recipe. Run the rotation control separately.
 
 ```sh
 uv run python scripts/bench.py run frontend --group lsp --files 500 --output target/lsp-scale/100k
@@ -36,12 +37,22 @@ uv run python crates/kagari-analyzer/benches/lsp_scale/rotation.py --files 500 -
 ```
 
 The runner divides client-observed latency from server timings. Source cache
-counts measure parses owned by Sema, and workspace discovery has its own phase.
+counts measure parses owned by Sema. Cold discovery requires a completed scan,
+and each measured body edit requires root and revision evidence for overlay reuse
+or completed discovery. Overlay inspection, completed scans, and available disk
+probe counts are reported separately. To measure a frozen pre-LSP06 executable
+with `--binary`, explicitly pass `--legacy-discovery-trace` to either driver.
+This mode requires a full discovery trace per edit and reports disk probes as
+unavailable. The normal driver also measures a warm documentation resolve
+against an issued completion and asserts that the replacement survives.
 Versioned diagnostic notifications establish the end-to-end edit latency, while
 the worker trace measures compute. The trace timestamps also identify hover
 samples that overlap actual workspace-check work. Cold sessions start with a new
-language server process. Record OS file-cache conditions separately. The rotation
-control visits all twelve package contexts twice. For each visit, it checks
+language server process. Report initial discovery and first-open publication
+separately from the warm body-edit budgets. On Windows, the driver measures the server's working set
+at index readiness and the peak through the last workload operation, including
+in the rotation control. Record OS file-cache conditions separately. Rotation
+visits all twelve package contexts twice. For each visit, it checks
 the exact definition and the cache results for two consecutive edits, so the
 shared workspace size and the selected context's reuse can be assessed separately.
 

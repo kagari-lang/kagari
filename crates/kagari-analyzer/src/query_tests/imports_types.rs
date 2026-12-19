@@ -316,7 +316,7 @@ fn transitive_type_visibility_changes_remove_current_targets_but_keep_old_ones()
             .queries()
             .definition_at(root, location, &Default::default())
             .unwrap(),
-        Some(&old)
+        Some(old)
     );
     let file = second.module(root).unwrap();
     assert!(

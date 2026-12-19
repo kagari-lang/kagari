@@ -226,7 +226,7 @@ impl TraceSink {
     }
 
     /// Writes one record; an absent generation or cache outcome is JSON null.
-    pub(crate) fn record(&self, event: TraceEvent<'_>) -> io::Result<()> {
+    pub(crate) fn record(&self, event: impl Serialize) -> io::Result<()> {
         let Some(output) = &self.output else {
             return Ok(());
         };

@@ -1,32 +1,33 @@
 # Kagari LSP Architecture Design
 
-**Status:** Active architecture blueprint (`LSP01`–`LSP05` locally implemented;
-`LSP06`–`LSP08` queued for completion engine & interactive reactivity). Current
-implemented behavior remains documented in
-[architecture.md](architecture.md#language-server-foundation); activation and
-scheduling remain governed by the [implementation roadmap](implementation-roadmap.md).
-Formatter architecture is specified separately in
-[formatter-architecture-design.md](formatter-architecture-design.md).
+The [language server architecture](architecture.md#language-server-foundation)
+owns the current implementation contracts. This guide supplies their design
+context, workload and acceptance methods. The
+[implementation roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
+tracks deferred work and broader CI acceptance.
+The [formatter architecture](architecture/syntax.md#formatting) owns typed layout
+and preservation. The [tool contract](spec/toolchain-tools.md#formatting-guarantees-and-writeback)
+owns the editor and CLI formatting guarantees.
 
 ## 1. Goals, Workload Target, and Invariants
 
-This document specifies the runtime architecture, crate/module responsibilities,
-and core data structures for scaling `kagari-analyzer` from the current minimal
-stdio foundation into a responsive, full-featured Language Server capable of
-serving **300k–500k LOC workspaces (1,000–3,000 files)** alongside background
-linting and whole-workspace verification (`kg check` / external host builders).
+`kagari-analyzer` serves interactive source queries alongside background linting
+and whole-workspace verification (`kg check` or an external Host builder).
+The large-workspace workload represents **300k–500k LOC (1,000–3,000 files)**.
 
 ### Performance Targets (Illustrative Budgets for a 300k LOC Warm Session)
 
-*(These are engineering targets to be measured—not claimed baseline numbers.
-Actual baselines are captured incrementally starting in `LSP01`/`LSP02` and
-completed in `LSP05`.)*
+These engineering targets apply after workspace acquisition and initial analysis
+have completed. Measure initial indexing and first-open publication separately
+at each workload size.
+Report disk acquisition, semantic preparation and diagnostic computation
+individually. The complete first-open path has no fixed latency threshold.
 
 | Operation | Target Latency (p95) | Isolation Guarantee |
 | :--- | :--- | :--- |
 | Incremental `didChange` text ingestion (`TextState` update) | < 5 ms | Never blocks on parsing, typechecking, linting, or disk I/O |
-| Interactive query (`hover`, `completion`, `definition`, `signatureHelp`) on body edit | < 30 ms | Runs on Lane 1; never waits behind Lane 2 diagnostics or Lane 3 workspace check |
-| Open-file diagnostics + in-process lint | Compute (`task start → ready`) < 100 ms; end-to-end (`last edit → first current-version publish`) < `debounce_ms` + 100 ms (< 100 ms on `didOpen`/`didSave` where `debounce_ms = 0`) | Single-flight per `RunId`; immediately cancelled on the next edit |
+| Interactive query (`hover`, `completion`, `definition`, `signatureHelp`) on body edit | < 30 ms | Dedicated Lane 1 queue. Include any wait for shared signature facts in the latency budget. |
+| Open-file diagnostics + in-process lint | With inputs ready, compute (`task start → ready`) < 100 ms. For a body edit, `last edit → first current-version publish` < `debounce_ms` + 100 ms. After a save refresh makes new inputs ready, publication uses zero debounce and keeps the 100 ms budget. | Single-flight per `RunId`; immediately cancelled on the next edit |
 | Two-stage `references` / `workspace/symbol` | < 100 ms | Pre-filtered lexically (sound over-approximation); never typechecks unrelated files |
 | Heavy whole-workspace check / external check tool | Background (save-triggered) | Single-flight per `RunId`, CPU-throttled, validated against actual disk input and never overwrites dirty-buffer diagnostics |
 
@@ -77,11 +78,11 @@ completed in `LSP05`.)*
 
 ---
 
-## 2. Diagnosed Bottlenecks in the Current Implementation
+## 2. Historical baseline before LSP01
 
-The original server review identified five architectural bottlenecks
-that are harmless on tiny test fixtures but cause severe stalls on 100k–500k LOC
-workspaces:
+These five problems motivated `LSP01`–`LSP05`. See section 5.7 for the
+remaining work measured on the implemented server. The original problems
+affected large workspaces:
 
 1. **Synchronous single-threaded server loop ([server.rs](https://github.com/kagari-lang/kagari/blob/2c7e40663c8c5649461121b3f842579341f169ad/crates/kagari-analyzer/src/server.rs), [session.rs](https://github.com/kagari-lang/kagari/blob/2c7e40663c8c5649461121b3f842579341f169ad/crates/kagari-analyzer/src/session.rs)):**
    `drive()` processes each LSP message sequentially on one thread; every
@@ -196,8 +197,10 @@ zero effect on `MainLoop` or semantic modules:
        is the **sole writer** of `SourceDatabase` and the authoritative module
        graph. On `didOpen`/`didChange`/`didClose`, Main Loop updates overlay text,
        increments `TextGeneration(u64)`, cancels superseded Lane 2 `RunId`s, and
-       starts a read-only background discovery task against a frozen input
-       snapshot (`generation`, affected roots, current overlays). Main Loop
+       currently starts read-only discovery against a frozen input snapshot
+       (`generation`, affected roots, current overlays). Under [LSP06](#reusing-a-committed-root-lsp06),
+       an ordinary edit can retain a committed graph after worker inspection
+       of the changed overlay. Step B applies when discovery runs. Main Loop
        **never** reads disk trees, parses, or calls `SemanticDb::snapshot`.
      - **Step B — Background Discovery & Main Loop Commit (per-root `DiscoveryId` + explicit supersede & failure transitions):**
        Main Loop tracks a per-root `RootDiscoveryState` (`Committed(id)` |
@@ -327,7 +330,7 @@ children, no `mod.rs`, strict < 1,200 effective LOC per file, explicit imports).
 | :--- | :--- | :--- |
 | `kagari-source` | Incremental UTF-16 `TextChange` application on open overlays reusing `LineIndex`; per-file `Revision` & `dirty` tracking | LSP JSON types, filesystem watching |
 | `kagari-sema` | **Body-only Firewall** in `ParsedModule`/`LoweredModule`/`SemanticCache`; non-thrashing `SourceCache` (workspace-pinned + LRU); incremental `ProjectView` reuse; configurable cache budgets | Thread pools, LSP protocol, debouncing |
-| `kagari-format` | Called read-only by `kagari-analyzer` binary for `textDocument/formatting` and scoped `textDocument/rangeFormatting` (`format_range` over enclosing complete AST items/statements, refusing malformed syntax per spec) | Formatting incomplete/error ASTs |
+| `kagari-format` | Called read-only by `kagari-analyzer` binary for `textDocument/formatting` and scoped `textDocument/rangeFormatting` (`format_range` currently requires a clean parse, with isolated recovery planned in `FMT03`) | Formatting incomplete/error ASTs |
 | `kagari-lint` | Called in-process on Lane 2's shared `ProjectView` for open-file lint diagnostics | Separate parsing or process spawning |
 | `kagari-analyzer` (lib) | Protocol-neutral queries (`HoverInfo`, `CompletionList`, `SymbolOutline`, `ReferenceHit`, `RenamePlan`), `EditorWorkspace`, and `LexicalIndex` | `lsp_server`, `lsp_types`, CLI flags, threading |
 | `kagari-analyzer` (bin) | CLI/transport (stdio + loopback TCP), `MainLoop`, 3-lane `Scheduler`, `DiagnosticStore`, `CancelRegistry`, LSP handler projections | Compiler lowering, MIR, runtime, SDK |
@@ -918,129 +921,172 @@ locations/messages)—never asserting `CacheHits > 0` alone.
 
 ### 5.7 Full-Context Completion Engine & Interactive Reactivity (`LSP06`–`LSP08`)
 
-Hands-on editor testing and the [toolchain/LSP architecture review](toolchain-and-frontend-architecture-review.md#5-lsp-kagari-analyzer-architecture--reactivity)
-showed that `LSP01`–`LSP05` delivered the concurrent server shell, navigation,
-and refactoring infrastructure, while leaving two critical editing gaps:
+#### Work observed before LSP06
 
-1. **Per-keystroke latency stall:**
-   - [main_loop/sync.rs](../crates/kagari-analyzer/src/main_loop/sync.rs#L141-L146)
-     triggers a full-root disk `begin_discovery()` on every `didChange`,
-     clearing `world.ready` for that root and costing 241–405 ms at 100k–300k
-     LOC before semantic building even starts. During normal typing, pending
-     `completion` requests either block on discovery or abort with
-     `ContentModified`.
-   - Single-cursor queries (`completion`, `hover`, `definition`, `signatureHelp`)
-     call whole-module `module.analyze()` instead of `ModuleView::body()`,
-     rebuild `SourceSites` repeatedly per request, drop `CancellationToken` in
-     `methods.rs:55` and `file.rs:66,121,231`, and race on `OnceLock`-guarded
-     `signature_facts()`.
-   - `completionItem/resolve` ([handlers/completion.rs](../crates/kagari-analyzer/src/handlers/completion.rs#L140-L197))
-     re-runs the entire `agreed_completion` + `auto_imports` pipeline from
-     scratch just to fetch Markdown docs or additional edits.
-2. **Minimal skeleton completion ([ide/completion.rs](../crates/kagari-analyzer/src/ide/completion.rs)):**
-   - `ScopeIndex::visible_bindings` has no module scope, so lexical completion
-     returns **only** local variables/parameters plus 34 raw keywords—missing
-     same-file top-level functions/consts/statics, same-file & imported types,
-     `use` imports, prelude/Core/Std items, primitive types, and generic params.
-   - `ide/imports.rs` skips the current module, already-bound names, and
-     `kagari-core:`/`kagari-std:`.
-   - `ide/completion/cursor.rs:82` explicitly returns `Ok(None)` after `::`
-     despite `:` being advertised in `trigger_characters`.
-   - Struct literal/pattern field completion, type-position filtering, trait
-     method override stubs, expected-type ranking, `detail` signatures, and
-     callable snippets are absent.
-   - Case-sensitive `starts_with` filtering paired with `is_incomplete: false`
-     causes editors to cache empty or incomplete lists across keystrokes.
-3. **Internal analyzer duplications (~2–3k LOC technical debt):**
-   - Two parallel workspace-loading paths exist side by side:
-     [workspace/disk_project.rs](../crates/kagari-analyzer/src/workspace/disk_project.rs) /
-     [workspace/local.rs](../crates/kagari-analyzer/src/workspace/local.rs) vs.
-     [workspace/discovery.rs](../crates/kagari-analyzer/src/workspace/discovery.rs).
-   - Call-signature projection is duplicated between
-     [calls.rs](../crates/kagari-analyzer/src/calls.rs) and
-     [ide/signature/semantic.rs](../crates/kagari-analyzer/src/ide/signature/semantic.rs).
-   - Multi-context agreement loops (`definition`, `hover`, `signature`,
-     `typeDefinition`, `highlight`, etc.) are copy-pasted across handlers, and
-     [staged.rs](../crates/kagari-analyzer/src/staged.rs) remains test-only
-     production scaffolding.
+The [LSP05 stdio baseline](performance-baseline.md#lsp05-stdio-at-100k-and-300k-loc-on-macos-arm64)
+measured edit-to-completion p95 of 298 and 868 ms at 100k and 300k LOC.
+Text ingestion took less than 0.2 ms at p95. Full-root discovery took 241
+and 405 ms at p95 despite one Sema parse miss per edit. These are independent
+distributions. The stack samples also show lazy import and type-surface work
+on both lanes. Measure each change before attributing the remaining latency.
 
-#### Reference Architecture: `rust-analyzer` (`ide-completion`)
+At that checkpoint, changed text started detached discovery for relevant roots.
+Cursor queries could force whole-module analysis and rebuild source sites.
+Concurrent requests could prepare signatures before one published to the same
+`OnceLock`. Resolve repeated candidate enumeration and import search.
+The [matched measurements](performance-baseline.md#lsp06-stdio-at-40k-100k-and-300k-loc-on-windows)
+follow these mechanisms through the new ownership boundaries.
 
-Modeled on `rust-analyzer`'s `ide-completion` pipeline (**Context Classification
-→ Focused Providers → Relevance Ranking → Lightweight Rendering & Targeted
-Resolve**), adapted to Kagari's single-source-of-truth `kagari-sema` model (no
-proc-macro expansion or separate compiler process required):
+#### Reusing a committed root (LSP06)
 
-1. **Incremental `didChange` & Single-Body Fast Path (`LSP06`):**
-   - **Skip redundant disk discovery on body/internal edits:** On `didChange`,
-     Main Loop compares the edited file's parsed external module-declaration
-     edges (`mod child;` list) against the committed graph's recorded edges for
-     that file. When module edges and manifest files (`Kagari.toml`/`Kagari.lock`)
-     are unchanged, Main Loop **skips `begin_discovery`**, preserves the
-     committed root state, and submits the updated overlay directly to
-     `SemanticCoordinator`. Full discovery runs only on `didOpen` of unknown
-     paths, `mod` edge changes, `didChangeWatchedFiles`, or explicit
-     `kagari/refreshDeclarations`.
-   - **Single-body checking & cached `SourceSites`:** Interactive queries
-     inside a function/method/const/static body evaluate only the enclosing
-     body via `ModuleView::body()` (falling back to module-level facts outside
-     bodies) and share a per-`AnalyzedModule`/`CheckedBody` lazily cached
-     `SourceSites` index.
-   - **Single-flight `signature_facts()` & end-to-end cancellation:** Guard
-     `ProjectData::signature_facts()` with a single-flight mutex/condvar (or
-     `OnceLock` over a single-flight slot) so Lane 1 and Lane 2 never duplicate
-     `prepare_signatures()`; thread the request `CancellationToken` through
-     `FileQueries`, `method_completions`, and `SourceSites::build`.
-   - **Direct O(1) `completionItem/resolve` & primary-context completion:**
-     Retire the existing 16-byte process-random `RESOLVE_STAMPS` anti-tamper
-     hash and full-completion recomputation (~150 LOC deleted in
-     `handlers/completion.rs`): local LSP editors are not adversarial callers,
-     so `CompletionResolveData` stores `{ uri, file, revision, target }`
-     (`DeclarationId` or `import_path`), validates `(file, revision)`, and
-     performs a direct O(1) documentation lookup or `use`-edit generation.
-     Likewise, completion selects the **primary active owning context**
-     (`O(1)`) instead of re-running and intersecting every sharing
-     `ProjectView` (retaining strict multi-context agreement only for unsafe
-     navigation/refactoring operations like `definition` and `rename`).
-   - **Internal structural consolidation (`LSP06`):**
-     Unify workspace discovery/projection onto one shared owner (retiring
-     duplicated `DiskProject`/`LocalGraph` vs. `workspace/discovery.rs` logic
-     where callers overlap), consolidate call-signature projection in
-     `calls.rs` vs. `ide/signature/semantic.rs` into one owner, extract one
-     shared multi-context agreement helper for handlers that genuinely require
-     strict cross-context consensus (`definition`, `hover`, `rename`, etc.),
-     and move or retire test-only `staged.rs`.
+Interactive analysis uses the latest committed disk observations
+plus the final overlay batch. [Rust 1.88.0's rust-analyzer](https://github.com/rust-lang/rust/blob/1.88.0/src/tools/rust-analyzer/crates/rust-analyzer/src/global_state.rs#L267-L359)
+applies VFS changes to its analysis host and [takes an analysis snapshot](https://github.com/rust-lang/rust/blob/1.88.0/src/tools/rust-analyzer/crates/rust-analyzer/src/global_state.rs#L478-L490).
+Kagari also projects one physical snapshot into several owning package
+selections. Keep the existing physical database and per-root graph.
+The graph owns bindings and the database owns text.
 
-2. **Structured `CompletionContext` & Provider Matrix (`LSP07`):**
-   Replace the binary `Lexical | Member` enum in `ide/completion/cursor.rs`
-   with a compact 6-variant `CompletionContext` (`Dot`, `Path`, `StructField`,
-   `Type`, `ExprOrStmt`, `Attribute`—handling top-level declarations and
-   `impl Trait` override stubs via enclosing-node inspection) carrying the
-   replacement span, prefix, lookahead (`has_following_paren`), and
-   `expected_type: Option<Ty>`:
+This changes when an external edit can become visible. A silent disk edit
+may remain invisible while typing until a relevant notification or refresh.
+[Dynamic registration](../crates/kagari-analyzer/src/watch.rs) covers Host
+exports. Ordinary source notifications depend on the client. A save of an
+affected document refreshes its roots even without watcher support. Preserve
+open, close, folder changes, watched paths, declaration refresh and registration
+handoff. A refresh reads actual inputs on workers and retains the existing
+commit and failure rules. This contract applies only to interactive snapshots.
+CLI acquisition, external check receipts and writeback retain their own checks.
+
+[Kagari package discovery](../crates/kagari-package/src/modules.rs) owns
+module traversal. Derive the reusable facts there from the same parse and
+rules used on a cold load. Include the logical parent path of each external
+declaration, inline nesting, declaration order and multiplicity, recovery
+state affecting child discovery, and applicable resource checks. Moving
+`mod child;` from `mod a { ... }` to `mod b { ... }` changes the lookup
+directory even though the child name stays the same.
+
+For example, editing `mod child; fn f() { items.len() }` to end the body
+with `items.` leaves the declaration text intact. A parse diagnostic stops
+the current package loader from visiting that file's children. Retaining
+`child` would expose a module a fresh discovery cannot see. Use the recorded
+lookup outcomes, including missing or ambiguous paths, when comparing the
+effective child edges for that binding. A leaf with no
+children may still qualify during recovery if those results are demonstrably
+unchanged. Signature replay for balanced bodies has its own eligibility
+rules and cannot authorize graph reuse.
+
+- For a body edit, inspect the changed file once per distinct parse input
+  on a worker. Compare its effective module declarations under each owning
+  binding with the [committed graph](../crates/kagari-analyzer/src/workspace/discovery.rs).
+  Reuse observed lookups, manifests, aliases, exports and limits in that
+  snapshot. Update affected byte totals with checked arithmetic. Unchanged
+  bindings need no disk probes, rehashing or traversal of unrelated files.
+- If an observed base changes, including through another root, invalidate
+  affected consumers. Changed module edges, uncertain ownership or missing
+  observations require discovery for affected roots. An in-flight refresh
+  must finish or be superseded under the existing rules. Never revive a stale
+  graph after failure. A late worker cannot commit over newer inputs.
+- Main remains the sole writer. Advance the text generation, invalidate
+  affected semantic views and diagnostic runs and publish only for matching
+  inputs even when topology survives. A request cannot silently switch
+  revisions or owning contexts. Fresh discovery over the same captured inputs
+  is a test oracle. Keep it off the successful reuse path.
+
+#### Interactive semantic queries (LSP06)
+
+Choose the cheapest sufficient query through the existing
+[staged projections](../crates/kagari-analyzer/src/staged.rs). Use declarations
+or signatures for headers. [ModuleView::body](../crates/kagari-sema/src/db/body.rs)
+checks the selected owner with its prerequisites, which may include constants,
+runtime initializers and lexical ancestors. Reuse already checked facts for
+the same view. Keep whole-module checks for requests that need them.
+
+[SourceSites](../crates/kagari-analyzer/src/sites.rs) borrows a lowering and
+walks its logical module. Share one lazy build within the request for that
+lowering and syntax. A longer lifetime needs measured repeat work and an
+owner that releases the index with the exact snapshot. Keep analyzer types
+out of Sema. Propagate the request token through site traversal, member
+eligibility and import lookup.
+
+[ProjectData](../crates/kagari-sema/src/db/views.rs) already publishes
+completed signature facts through `OnceLock`. Read them directly within
+the same immutable view. Keep replay checks when crossing revisions.
+Concurrent misses can duplicate preparation. Measure actual overlap and
+cost after graph reuse and query selection. Keep the current publication
+path unless duplicate work materially affects the workload. If justified,
+coordinate only that view's misses, prepare outside the lock and let waiters
+cancel independently. Publish complete results after a cancellation check.
+Release the claim on failure or cancellation so another request can retry.
+Include wait time in interactive latency.
+
+#### Resolving the issued candidate (LSP06)
+
+In [rust-analyzer as shipped with Rust 1.88.0](https://github.com/rust-lang/rust/blob/1.88.0/src/tools/rust-analyzer/crates/rust-analyzer/src/handlers/request.rs#L1052-L1118),
+resolve recomputes candidates, matches the issued identity and checks edit
+overlap. Kagari can target one candidate using its retained semantic views.
+It must also account for a file shared between package selections.
+
+1. At completion, the server establishes agreement across all owners on the
+   target, replacement and insertion. The import provider checks visibility,
+   aliases, shadowing and both namespaces. Omit conflicts between contexts.
+   Identify locals by authored sites. Use qualified insertion on an import
+   conflict. Reuse the ordered context identities for the request.
+2. At resolve, the client supplies independent input. Validate the item
+   against the normalized document, revision, cursor, all live owner versions
+   and the process-local stamp covering the issued target, origin, label, kind
+   and edits. Treat returned IDs and paths as lookup hints. Reject stale or
+   altered data. An unchanged file with `dep` rebound from `left` to `right`
+   has different owners or semantic inputs.
+3. For a matching view, read the selected declaration and agreed documentation
+   directly. Reuse already established visibility and insertion decisions
+   wherever the issued identity and retained facts establish them. The
+   current stateless stamp alone cannot recover missing facts. If needed,
+   look up only that target or reconstruct the one deferred import edit and
+   compare it with the issued identity. Check a newly produced edit for
+   overlap. Avoid a second candidate search, blanket name checks and a
+   server-side list cache.
+4. Follow [LSP 3.17 completion](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_completion)
+   for deferred properties. Keep primary edit, sort and filter keys and
+   snippet unchanged. Defer additional edits only with client support.
+
+#### Completion providers and presentation
+
+[Completion](../crates/kagari-analyzer/src/ide/completion.rs) uses typed cursor
+roles and the selected module's checked facts. [Import search](../crates/kagari-analyzer/src/ide/imports.rs)
+uses the same access rules for reachable workspace, Core and Std declarations.
+
+1. **Cursor classification and candidate providers (`LSP07`):**
+   The physical parse supplies the replacement span, typed prefix, selected
+   path owner and whether an opening parenthesis follows the site. Sema owns
+   expected types. Completion projects available checked destination types
+   for the request.
 
    | Context Kind | Trigger / Position | Candidate Providers |
    | :--- | :--- | :--- |
-   | **`Dot`** | `receiver.\|` or `receiver.pre\|` | Accessible struct/host/native fields, inherent `self` methods, and **in-scope / prelude trait methods** (global unimported-trait flyimport solving is intentionally omitted to keep `.` completion < 10 ms). |
+   | **`Dot`** | `receiver.\|` or `receiver.pre\|` | Accessible struct/host/native fields, inherent `self` methods, and **in-scope / prelude trait methods** (global search for out-of-scope traits is deferred). |
    | **`Path`** | `path::\|` or `path::pre\|` (expressions, types, patterns, `use` trees) | Module children & re-exports (`crate::`, `super::`, `self::`, `core::`, `std::`, dependency aliases); enum variants; struct/enum/primitive associated functions (`new`, `with_capacity`), associated constants, and associated types; `use` group entries. |
    | **`StructField`** | `Point { \| }` / `match p { Point { \| } }` | Accessible fields of the target struct **excluding already-specified fields**; shorthand local bindings matching field name + type ranked highest. |
-   | **`Type`** | `: \|`, `-> \|`, `impl \|`, `where T: \|`, generic type args | Visible types in current module, `use` imports, prelude types, in-scope generic params (`T`), `Self`, and primitive types (`i8`..`i64`, `u8`..`u64`, `f32`, `f64`, `bool`, `char`, `str`); trait-bound positions prioritize visible traits. Never suggests value locals or statement keywords. |
+   | **`Type`** | `: \|`, `-> \|`, `impl \|`, `where T: \|`, generic type args | Visible types in current module, `use` imports, prelude types, in-scope generic params (`T`), `Self`, and primitive types (`i8`..`i64`, `u8`..`u64`, `f32`, `f64`, `bool`, `char`, `String`); trait-bound positions prioritize visible traits. Never suggests value locals or statement keywords. |
    | **`ExprOrStmt`** | Expressions, statements, module top-level, and `impl Trait` bodies | Local bindings (preserving shadowing), current-module top-level items (`fn`, `const`, `static`, `struct`, `enum`, `trait`, `type`, `mod`), `use`-imported items, prelude items (`Option`, `Some`, `None`, `Result`, `Ok`, `Err`, etc.), context-valid keywords, unimplemented trait-member stubs inside `impl Trait` blocks, and bounded auto-imports (including `core` and `std`). |
    | **`Attribute`** | `#[ \| ]` or `#[tool::\|]` | Builtin compiler attributes and `kagari-lint` policy attributes (`tool::allow`, `tool::warn`, `tool::deny` + rule names). |
 
-   **Recovery-grade fallback:** When an in-progress edit leaves the enclosing
-   context temporarily unanalyzable (e.g., `RecoveryDiagnostics` or unresolved
-   receiver), completion still serves syntax-derived local/same-file symbols
-   and context-appropriate keywords rather than returning an empty list.
+   Derive builtin spellings from [the type surface](../crates/kagari-types/src/surface.rs)
+   and filter by grammar position. Offer Core and Std only when reachable
+   through the selected package environment. Recovery can expose lexical
+   names and keywords appropriate to the position. Never invent members,
+   imports or types for an unresolved receiver. Keep comments and literal
+   text suppressed. Cancellation yields no partial list.
 
-3. **Simple Buckets, Client-Delegated Fuzzy Matching, Signatures & Snippets (`LSP08`):**
-   - **Matching & `is_incomplete` contract:** Remove strict case-sensitive
-     `starts_with` filtering on bounded local/member/path scopes so VS Code and
-     Zed perform native fuzzy + MRU ranking. For cross-workspace + `core`/`std`
-     `auto_imports`, apply lightweight case-insensitive substring matching
-     capped at 64 items and set **`is_incomplete: true`** whenever results are
-     truncated or auto-imports were deferred on an empty prefix so editors
-     always re-query as the user types.
+2. **Matching and rendering (`LSP08`).**
+   - Let the client filter bounded local and member lists. For auto-imports,
+     use the same case-insensitive substring rule in candidate selection and
+     matching. Both `vec` and `ec` can select `Vec`. A shortlist must cover every possible
+     match, including aliases, re-exports and visible foundation modules.
+     Search uncovered sources conservatively. Keep exact resolution and
+     refactoring case-sensitive.
+   - Check access, deduplicate and require agreement before displaying up
+     to 64 auto-imports. Larger projects remain valid. Set `is_incomplete` on
+     truncation or when deferring auto-imports at an empty prefix. Use stable
+     tie-breaking across requests.
    - **5-bucket `sort_text` ordering (no multi-dimensional scorer):**
      - `0_`: Exact `expected_type` match (locals, enum variants of expected
        enum, functions returning expected type, struct-field shorthand match);
@@ -1067,85 +1113,19 @@ proc-macro expansion or separate compiler process required):
 
 ## 6. Illustrative Walkthrough: Typing & Saving in a Large Workspace
 
-*(Hypothetical architectural sketch illustrating data flow—not measured
-benchmark numbers.)*
+Consider an open leaf `calc.kgr` in a multi-package workspace. This is a
+proposed execution path for `LSP06`.
 
-Consider a large multi-package workspace (e.g., 1,500 `.kgr` files across 12
-packages, including `app → lib` and an independent `tool`). The user has
-`app/src/calc.kgr` open, types `items.` inside `fn total()` (creating a
-temporary syntax error inside the function body), requests completion, fixes the
-expression to `items.len()`, and saves (`Ctrl+S`).
-
-| Step | Current Architecture | Proposed Architecture |
-| :--- | :--- | :--- |
-| **1. `didChange` (`items.`)** | Full file text sent; Main Loop synchronously refreshes disk graph and diagnostics; `SourceCache` (128 FIFO) + fresh re-projected `Arc<SourceFile>`s miss untouched files; `workspace_key` returns `None` due to body syntax error, recomputing signatures synchronously on the main thread. | Incremental UTF-16 edit applied to `TextState` on Main Loop; `TextGeneration` advances; old Lane 2 `RunId` cancelled; `SemanticCoordinator` reuses projected `Arc<SourceFile>`s + LRU `SourceCache` (only `calc.kgr` re-parses); `has_header_errors == false` → `workspace_key` hits cached `PureSignatures` while `tool`'s `ContextSnapshot` stays `Arc::ptr_eq`. |
-| **2. `textDocument/completion`** | Waits behind synchronous diagnostics, then calls `analyze_files` from scratch again. | Main Loop parks the request in `PendingRequestQueue` (zero Lane 1 workers blocked) until `ContextCompleted(Ready)` arrives for the exact `ContextVersion`, then dispatches to Lane 1 to typecheck only `fn total()` body and resolve `items` receiver + `method_completions` (or replies `ContentModified` if a newer edit shifted the text first). |
-| **3. After `debounce_ms` pause** | Already ran eagerly on every keystroke. | Debounce tick schedules a fresh Lane 2 `RunId`; checks open files via shared `ProjectView` + `kagari_lint::lint_files`; publishes into `Sema` & `Lint` buckets only if `run_id` and `(revision, version)` still match live state. |
-| **4. User finishes `items.len()` & presses `Ctrl+S`** | No distinction between edit and whole-workspace check; external tools would fight open-file diagnostics. | Lane 2 clears `calc.kgr` errors immediately (`debounce_ms = 0`); `didSave` starts a fresh single-flight Lane 3 `RunId` on capped threads; if the user edits again before Lane 3 finishes, `run_id` + disk-digest validation suppresses stale Lane 3 diagnostics. |
+| Event | Work and publication |
+| --- | --- |
+| Type `items.` in `fn total()` | Apply the UTF-16 batch once. Check the leaf against each committed graph. Reuse only proven unchanged topology. Queue semantic work for the new overlay. |
+| Request completion | Wait for exact views without occupying an interactive worker. Query the receiver with its body prerequisites. Reject a superseded version. |
+| Pause typing | Open-file diagnostics reuse available signatures and publish only for the current run, context and client version. |
+| Complete `items.len()` and save | Recheck the final overlay and retain save-triggered discovery and workspace checks. Discard stale diagnostic results. |
 
 ---
 
-## 7. Phased Implementation Roadmap (Seed for Future Plan)
-
-The complete implementation plan lives in [lsp-implementation-plan.md](lsp-implementation-plan.md)
-and executes in five incremental, independently testable phases covering the full
-LSP 3.17 feature set:
-
-1. **`LSP01` — Transport, Concurrent MainLoop, Multi-Root Config & Core IDE Handlers:**
-   - `stdio` + loopback `--listen`/`--connect`/`--socket` + `--trace`, non-blocking
-     `MainLoop` + `WorldSnapshot` + `ServerConfig` (`didChangeConfiguration`,
-     `didChangeWorkspaceFolders`), `TestLspClient` (`Connection::memory()`), and
-     core single-file/navigation handlers (`definition`, `typeDefinition`, `hover`,
-     `signatureHelp`, `completion` + `completionItem/resolve`, `documentSymbol`,
-     `documentHighlight`, `foldingRange`, `selectionRange`, `formatting`).
-2. **`LSP02` — Incremental Sync, Large-Workspace Cache Hardening, In-Process Lint & Range Formatting:**
-   - Incremental UTF-16 `didChange` via `kagari-source`, workspace-pinned LRU
-     `SourceCache`, **Body-only Firewall** + configurable `SemanticCacheLimits`
-     in `kagari-sema`, open-file `kagari_lint::lint_files` on Lane 2, and scoped
-     `kagari_format::format_range` (`textDocument/rangeFormatting`).
-3. **`LSP03` — Two-Stage `LexicalIndex`, Cross-File Refactoring, Code Actions & Lane 3 Check:**
-   - `LexicalIndex` (outline + identifier postings), two-stage `references`,
-     `implementation`, `prepareRename`/`rename`, `workspace/symbol`,
-     `workspace/willRenameFiles`, `codeAction` / `codeAction/resolve`
-     (auto-import, missing trait members, lint quick fixes, import organization),
-     and save-triggered single-flight Lane 3 (`WorkspaceCheck` + optional
-     external check with dirty-buffer guard and `$/progress`).
-4. **`LSP04` — Delta Semantic Tokens, Inlay Hints, Call/Type Hierarchies & Code Lens:**
-   - `semanticTokens/full`, `semanticTokens/full/delta` (`SemanticTokenCache`),
-     `semanticTokens/range`, ranged `inlayHint`, `callHierarchy`
-     (`incomingCalls`/`outgoingCalls`), `typeHierarchy`
-     (`supertypes`/`subtypes`), and lazy `codeLens` / `codeLens/resolve`.
-5. **`LSP05` — Editor Integration & 300k LOC Benchmark Acceptance:**
-   - Full [editors/vscode](../editors/vscode) and [editors/zed](../editors/zed)
-     integration (multi-root, settings, TCP debug config, L4 smoke suite,
-     single-quote oracle cleanup) and synthetic 100k–300k LOC benchmarks under
-     [kagari-analyzer/benches](../crates/kagari-analyzer/benches/hir_baseline/main.rs).
-6. **`LSP06` — Interactive Reactivity, Incremental `didChange` & Internal Consolidation:**
-   - Skip full-root disk discovery on `didChange` when external `mod` edges and
-     manifests are unchanged; single-body `ModuleView::body()` + cached
-     `SourceSites` for interactive queries; single-flight `signature_facts()`
-     lock; end-to-end `CancellationToken` propagation; primary-context
-     completion and direct O(1) `completionItem/resolve` (retiring
-     `RESOLVE_STAMPS` & full-completion recomputation); consolidate duplicated
-     workspace loading, call-signature projection, multi-context agreement
-     boilerplate, and test-only `staged.rs`.
-7. **`LSP07` — Full-Context Completion Engine (`ide/completion/*`):**
-   - 6-variant `CompletionContext` (`Dot`, `Path` `::`, `StructField`, `Type`,
-     `ExprOrStmt`, `Attribute`); module-level items, `use` imports,
-     prelude/Core/Std, primitives, generic params, `::` path members/variants/
-     associated items, struct literal & pattern fields, `impl Trait` stubs,
-     auto-imports covering `core`/`std`, and syntactic recovery fallback.
-8. **`LSP08` — Completion UX, 5-Bucket Ranking, Snippets & Editor Ergonomics:**
-   - Client-delegated fuzzy filtering on bounded scopes + capped case-insensitive
-     substring `auto_imports` with `is_incomplete: true`, 5-bucket `sort_text`
-     ranking (`0_`–`4_`, including `expected_type` match), eager `detail`
-     signatures/types, `snippetSupport`-gated callable snippets with `(`
-     lookahead and `kagari.completion.callableSnippets` configuration, plus
-     end-to-end L1/L2/L3/editor acceptance.
-
----
-
-## 8. Testing & Verification Architecture (Four-Layer Pyramid)
+## 7. Testing & Verification Architecture (Four-Layer Pyramid)
 
 Driving full LSP feature matrices through automated VS Code launches turns
 seconds of verification into 20–40 minute flaky runs. To test **every LSP

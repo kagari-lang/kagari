@@ -5,10 +5,17 @@ mod syntax;
 #[cfg(test)]
 mod tests;
 
-use crate::{AnalyzerQueries, file::FileQueries};
-use kagari_base::{cancellation::CancellationToken, span::Span};
+use crate::{
+    AnalyzerQueries,
+    file::{FileQueries, SelectedBody},
+};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    span::Span,
+};
 use kagari_sema::{analysis::error::AnalysisError, db::ProjectView};
 use kagari_source::identity::{FileId, FileSpan};
+use kagari_syntax::ast::visit::NodeRef;
 use kagari_types::ty::Ty;
 
 /// A parameter's byte range within the rendered signature label.
@@ -53,8 +60,29 @@ pub fn signature_help_at(
     let Some(call) = syntax::active_call(&module.syntax(), offset, cancel)? else {
         return Ok(None);
     };
-    let file = FileQueries::new(module, cancel)?;
-    let signature = semantic::signature(&queries, file, call, cancel)?;
+    let Some(body) = SelectedBody::at(module, call.span.start, cancel)? else {
+        return Ok(None);
+    };
+    let signature = semantic::signature(&queries, body.queries(cancel), call, cancel)?;
     cancel.check()?;
     Ok(signature)
+}
+
+/// Projects the active argument type without rendering signature help or
+/// preparing the body a second time.
+pub(crate) fn argument_type_at(
+    file: &FileQueries<'_>,
+    expression: NodeRef<'_>,
+    offset: usize,
+    cancel: &CancellationToken,
+) -> Result<Option<Ty>, Cancelled> {
+    let call = syntax::call_at(expression, offset, cancel);
+    cancel.check()?;
+    let Some((_, call)) = call else {
+        return Ok(None);
+    };
+    Ok(semantic::with_contract(file, call, cancel, |contract| {
+        contract.parameter_type(call.parameter)
+    })?
+    .flatten())
 }

@@ -26,6 +26,7 @@ const BEFORE: &str = include_str!("../../tests/fixtures/lsp/shift-before.kgr");
 const AFTER: &str = include_str!("../../tests/fixtures/lsp/shift-after.kgr");
 const GRAPH_ROOT: &str = include_str!("../../tests/fixtures/lsp/graph-root.kgr");
 const GRAPH_WITH_CHILD: &str = include_str!("../../tests/fixtures/lsp/graph-with-child.kgr");
+const GRAPH_RECOVERY: &str = include_str!("../../tests/fixtures/lsp/graph-parent-recovery.kgr");
 const GRAPH_CONSUMER: &str = include_str!("../../tests/fixtures/lsp/graph-consumer.kgr");
 const GRAPH_CHILD: &str = include_str!("../../tests/fixtures/lsp/graph-child.kgr");
 
@@ -243,7 +244,31 @@ fn withdrawn_module_delta_cannot_publish_but_retained_module_resolves() {
         client.definition(&consumer_file, consumer.caret(0)),
         Some(answer.clone())
     );
-    assert_eq!(client.definition(&child_file, child.caret(0)), Some(answer));
+    assert_eq!(
+        client.definition(&child_file, child.caret(0)),
+        Some(answer.clone())
+    );
+    client.change(&root_file, 5, GRAPH_RECOVERY);
+    assert!(
+        client
+            .definition(&consumer_file, consumer.caret(0))
+            .is_none()
+    );
+    let recovered = client.wait_diagnostics(&root_file, 5);
+    let incomplete_member = recovered
+        .diagnostics
+        .iter()
+        .find(|d| d.code == Some(NumberOrString::String("E0031".into())))
+        .expect("missing field name diagnostic");
+    assert_eq!(
+        incomplete_member.range,
+        Range::new(Position::new(4, 4), Position::new(4, 10))
+    );
+    client.change(&root_file, 6, GRAPH_WITH_CHILD);
+    assert_eq!(
+        client.definition(&consumer_file, consumer.caret(0)),
+        Some(answer)
+    );
     client.shutdown();
 }
 
@@ -265,7 +290,7 @@ fn discovery_failure_is_terminal_even_after_an_independent_root_edit() {
             discover: Some(Arc::new({
                 let a = a.clone();
                 move |path, id| {
-                    if path == a && id == 3 {
+                    if path == a && id == 4 {
                         hold_failure();
                         return Err(FAILURE.into());
                     }
@@ -289,6 +314,7 @@ fn discovery_failure_is_terminal_even_after_an_independent_root_edit() {
     );
 
     client.change(&a_file, 2, &after.text);
+    client.save(&a_file);
     failing.wait();
     client.change(&b_file, 2, &after.text);
     assert_eq!(

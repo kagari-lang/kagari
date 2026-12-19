@@ -3,10 +3,14 @@
 import argparse
 import json
 from pathlib import Path
+import sys
 
 from client import Client, notification
-from run import cold, events, text_document
-from workload import PACKAGES, found, generate, location
+from run import (
+    DEFAULT_BINARY, cold, edit_discovery, events, peak_rss_mib, projection_measurement,
+    summary, text_document, windows_working_set,
+)
+from workload import PACKAGES, file_uri, found, generate, location
 
 
 DEFINITION = "textDocument/definition"
@@ -19,6 +23,7 @@ def projected_documents(event):
 
 class Leaf:
     def __init__(self, root, package):
+        self.package = package
         directory = root / f"p{package:02}"
         self.path = directory / ("probe.kgr" if package == PACKAGES - 1 else "part_001.kgr")
         self.source = self.path.read_text(encoding="utf-8")
@@ -31,7 +36,7 @@ class Leaf:
 
     def open(self, client):
         client.send(notification("textDocument/didOpen", {"textDocument": {
-            "uri": self.path.as_uri(), "languageId": "kagari", "version": self.version,
+            "uri": file_uri(self.path), "languageId": "kagari", "version": self.version,
             "text": self.source,
         }}))
         self.confirm(client)
@@ -44,11 +49,11 @@ class Leaf:
         _, result = client.call(DEFINITION, self.query)
         assert result == self.target, (result, self.target)
 
-    def edit(self, client, value, expected_documents):
+    def edit(self, client, value, expected_documents, legacy_discovery):
         first = client.read_trace()
         self.version += 1
         change = notification("textDocument/didChange", {
-            "textDocument": {"uri": self.path.as_uri(), "version": self.version},
+            "textDocument": {"uri": file_uri(self.path), "version": self.version},
             "contentChanges": [{"range": self.edit_range, "text": value}],
         })
         query = client.request(DEFINITION, self.query)
@@ -64,16 +69,21 @@ class Leaf:
         assert len(prepared) == 1, (expected_documents, trace)
         replies = events(trace, DEFINITION, status="ok")
         assert len(replies) == 1, replies
-        return {"rtt_ms": arrived - sent, "source_cache": prepared[0]["source_cache"],
+        discovery = edit_discovery(trace, self.version, legacy_discovery)
+        selections = 2 if self.package == 0 else 1
+        return {"rtt_ms": arrived - sent, **discovery, **projection_measurement(trace, discovery, selections),
+                "source_cache": prepared[0]["source_cache"],
                 "signature_reuse": replies[0]["signature_reuse"]}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=Path("target/release/kagari-analyzer"))
+    parser.add_argument("--binary", type=Path, default=DEFAULT_BINARY)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--files", type=int, choices=(500, 1500), default=500)
     parser.add_argument("--cycles", type=int, default=2)
+    parser.add_argument("--legacy-discovery-trace", action="store_true",
+                        help="measure a pre-LSP06 baseline with the old discovery trace")
     args = parser.parse_args()
     if args.cycles < 2:
         parser.error("Use at least two cycles to revisit all contexts")
@@ -83,7 +93,7 @@ def main():
     client = Client(args.binary.resolve(), work.root, output, 0, 120, 1)
     rows = []
     try:
-        cold(client, work)
+        opened = cold(client, work)
         Leaf(work.root, PACKAGES - 1).confirm(client)
         client.read_trace()
         largest_context = max(map(projected_documents, events(
@@ -99,19 +109,30 @@ def main():
                 leaf.open(client)
                 authored = work.probe_inputs if package == PACKAGES - 1 else quotient + (package < remainder)
                 documents = authored + foundation
-                rotated = leaf.edit(client, "2", documents)
-                repeated = leaf.edit(client, "3", documents)
+                rotated = leaf.edit(client, "2", documents, args.legacy_discovery_trace)
+                repeated = leaf.edit(client, "3", documents, args.legacy_discovery_trace)
                 leaf.close(client)
                 rows.append({"cycle": cycle + 1, "package": package, "rotated": rotated, "repeated": repeated})
+        windows_peak = windows_working_set(client.process.pid)[1] if sys.platform == "win32" else None
         client.finish()
     finally:
         client.close()
     (output / "rotation.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    memory = {
+        "index_ready_rss_mib": opened["index_ready_rss_mib"],
+        "peak_rss_mib": windows_peak if sys.platform == "win32" else peak_rss_mib(),
+    }
+    (output / "rotation_memory.json").write_text(json.dumps(memory, indent=2), encoding="utf-8")
+    print(f"Rotation peak RSS {memory['peak_rss_mib']} MiB")
     for cycle in range(1, args.cycles + 1):
         observed = [row for row in rows if row["cycle"] == cycle]
         for kind in ("rotated", "repeated"):
-            untouched = [row[kind]["source_cache"]["misses"] - 1 for row in observed]
-            print(f"Cycle {cycle} {kind}: untouched-file Sema misses per package: {untouched}")
+            samples = [row[kind] for row in observed]
+            untouched = [row["source_cache"]["misses"] - 1 for row in samples]
+            scans = sum(row["workspace_discovery_count"] for row in samples)
+            latency = summary([row["rtt_ms"] for row in samples])
+            print(f"Cycle {cycle} {kind}: {scans} full discoveries, p95 {latency['p95_ms']:.3f} ms, "
+                  f"untouched-file Sema misses per package {untouched}")
     for row in rows:
         for kind in ("rotated", "repeated"):
             sample = row[kind]

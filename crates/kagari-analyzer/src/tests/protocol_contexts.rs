@@ -10,19 +10,24 @@ use kagari_source::declaration_tree::{DEFAULT_DIRECTORY, load, publish};
 use kagari_std_source::STD_PACKAGE_ID;
 use lsp_server::{ErrorCode, RequestId};
 use lsp_types::{
-    CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams, Diagnostic,
-    DiagnosticSeverity, DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams,
-    FileChangeType, FileEvent, GotoDefinitionResponse, Location, NumberOrString, Position, Range,
-    TextDocumentIdentifier, Uri, WorkspaceFoldersChangeEvent,
-    notification::{DidChangeWatchedFiles, DidChangeWorkspaceFolders},
-    request::{CodeActionRequest, GotoDefinition, Request},
+    CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams, CompletionParams,
+    CompletionResponse, Diagnostic, DiagnosticSeverity, DidChangeConfigurationParams,
+    DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams, DocumentFormattingParams,
+    FileChangeType, FileEvent, FormattingOptions, GotoDefinitionResponse, Location, NumberOrString,
+    Position, Range, TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri,
+    WorkspaceFoldersChangeEvent,
+    notification::{DidChangeConfiguration, DidChangeWatchedFiles, DidChangeWorkspaceFolders},
+    request::{CodeActionRequest, Completion, Formatting, GotoDefinition, Request},
 };
 use serde_json::{from_value, json};
 use std::{
     fs,
     iter::from_fn,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -153,7 +158,21 @@ fn manifest_only_alias_edit_replaces_resolution_and_diagnostics_at_the_same_docu
         Range::new(Position::new(0, 7), Position::new(0, 13)),
     );
     let document = file_uri(&app.join("root.kgr"));
-    let mut client = TestLspClient::start(&workspace.0, &[&app], Hooks::default());
+    let discoveries = Arc::new(AtomicUsize::new(0));
+    let mut client = TestLspClient::start(
+        &workspace.0,
+        &[&app],
+        Hooks {
+            discover: Some(Arc::new({
+                let discoveries = discoveries.clone();
+                move |_, _| {
+                    discoveries.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                }
+            })),
+            ..Hooks::default()
+        },
+    );
     client.open(&document, 1, &source.text);
     assert_eq!(
         client.definition(&document, source.caret(0)),
@@ -163,10 +182,25 @@ fn manifest_only_alias_edit_replaces_resolution_and_diagnostics_at_the_same_docu
     let before = client.wait_diagnostics(&document, 1);
 
     fs::write(&manifest, manifest_with("new_api")).unwrap();
+    let count = discoveries.load(Ordering::Relaxed);
+    let edited = source.text.replacen("answer()", "answer() // body edit", 1);
+    client.change(&document, 2, &edited);
+    assert_eq!(
+        client.definition(&document, source.caret(0)),
+        Some(target.clone())
+    );
+    assert!(client.definition(&document, source.caret(1)).is_none());
+    let still_committed = client.wait_diagnostics(&document, 2);
+    assert_eq!(still_committed.diagnostics, before.diagnostics);
+    assert_eq!(discoveries.load(Ordering::Relaxed), count);
+
     file_changed(&client, file_uri(&manifest));
     assert!(client.definition(&document, source.caret(0)).is_none());
-    assert_eq!(client.definition(&document, source.caret(1)), Some(target));
-    let after = client.wait_diagnostics(&document, 1);
+    assert_eq!(
+        client.definition(&document, source.caret(1)),
+        Some(target.clone())
+    );
+    let after = client.wait_diagnostics(&document, 2);
 
     for (publication, name, line) in [(&before, "new_api", 5), (&after, "old_api", 1)] {
         assert_eq!(publication.diagnostics.len(), 1, "{publication:?}");
@@ -181,22 +215,30 @@ fn manifest_only_alias_edit_replaces_resolution_and_diagnostics_at_the_same_docu
         );
         assert!(diagnostic.message.contains(name), "{diagnostic:?}");
     }
+    fs::write(&manifest, manifest_with("old_api")).unwrap();
+    client.save(&document);
+    assert_eq!(client.definition(&document, source.caret(0)), Some(target));
+    assert!(client.definition(&document, source.caret(1)).is_none());
+    let restored = client.wait_diagnostics(&document, 2);
+    assert_eq!(restored.diagnostics, before.diagnostics);
     let transcript = client.shutdown();
     let publications: Vec<_> = transcript
-        .into_iter()
-        .filter(|p| p.uri == document)
+        .iter()
+        .filter(|p| p.uri == document && !p.diagnostics.is_empty())
         .collect();
-    assert_eq!(publications.len(), 3, "{publications:?}");
-    assert_eq!(publications[0], before);
-    assert_eq!(publications[1].version, Some(1));
-    assert!(publications[1].diagnostics.is_empty());
-    assert_eq!(publications[2], after);
+    assert_eq!(publications, [&before, &still_committed, &after, &restored]);
+    assert!(
+        transcript
+            .iter()
+            .any(|p| { p.uri == document && p.version == Some(2) && p.diagnostics.is_empty() })
+    );
 }
 
 #[test]
 fn stale_shared_provider_discovery_retries_without_rolling_back_a_sibling() {
     let workspace = Scratch::new();
-    let provider = workspace.package("provider", &MarkedSource::new(CHILD).text);
+    let original = MarkedSource::new(CHILD);
+    let provider = workspace.package("provider", &original.text);
     let provider_path = provider.join("root.kgr");
     let provider_file = file_uri(&provider_path);
     let v1 = Location::new(
@@ -239,7 +281,7 @@ fn stale_shared_provider_discovery_retries_without_rolling_back_a_sibling() {
         },
     );
     client.open(&a_file, 1, SHARED_CONSUMER);
-    assert_eq!(client.definition(&a_file, SHARED_CALL), Some(v1));
+    assert_eq!(client.definition(&a_file, SHARED_CALL), Some(v1.clone()));
     client.open(&b_file, 1, SHARED_CONSUMER);
     stale.wait();
 
@@ -254,6 +296,12 @@ fn stale_shared_provider_discovery_retries_without_rolling_back_a_sibling() {
     assert_eq!(client.definition(&a_file, SHARED_CALL), Some(v2.clone()));
     retry.release();
     assert_eq!(client.definition(&b_file, SHARED_CALL), Some(v2));
+
+    // A committed consumer also follows a shared base observed by another root.
+    fs::write(&provider_path, &original.text).unwrap();
+    file_changed(&client, file_uri(&a.join("Kagari.toml")));
+    assert_eq!(client.definition(&a_file, SHARED_CALL), Some(v1.clone()));
+    assert_eq!(client.definition(&b_file, SHARED_CALL), Some(v1));
     client.shutdown();
 }
 
@@ -310,6 +358,68 @@ fn queued_shared_definition_rejects_a_new_epoch_of_an_already_committed_root() {
     assert_eq!(
         client.definition(&provider_file, source.caret(0)),
         Some(target)
+    );
+    client.shutdown();
+}
+
+#[test]
+fn shared_provider_formatting_requires_effective_options_to_agree() {
+    let workspace = Scratch::new();
+    let source = MarkedSource::new(CHILD);
+    let provider = workspace.package("provider", &source.text);
+    let provider_file = file_uri(&provider.join("root.kgr"));
+    let target = Location::new(
+        provider_file.clone(),
+        Range::new(Position::new(0, 7), Position::new(0, 13)),
+    );
+    let a = provider_consumer(&workspace, "a");
+    let b = provider_consumer(&workspace, "b");
+    for (root, width) in [(&a, 30), (&b, 70)] {
+        fs::write(
+            root.join("Kagari.tools.toml"),
+            format!("[format]\nmax_width = {width}\n"),
+        )
+        .unwrap();
+    }
+    let mut client = TestLspClient::start(&workspace.0, &[&a, &b], Hooks::default());
+    // Fence both graphs before opening a dependency outside the workspace roots.
+    for root in [&a, &b] {
+        let document = file_uri(&root.join("root.kgr"));
+        client.open(&document, 1, SHARED_CONSUMER);
+        assert_eq!(
+            client.definition(&document, SHARED_CALL),
+            Some(target.clone())
+        );
+    }
+    let edited = source.text.replacen("    42", " 42", 1);
+    client.open(&provider_file, 1, &edited);
+    assert_eq!(
+        client.definition(&provider_file, source.caret(0)),
+        Some(target)
+    );
+
+    let params = DocumentFormattingParams {
+        text_document: TextDocumentIdentifier::new(provider_file),
+        options: FormattingOptions {
+            tab_size: 4,
+            insert_spaces: true,
+            ..Default::default()
+        },
+        work_done_progress_params: Default::default(),
+    };
+    let error = client.roundtrip::<Formatting>(params.clone()).unwrap_err();
+    assert_eq!(error.code, ErrorCode::RequestFailed as i32);
+    assert!(error.message.contains("roots disagree"), "{error:?}");
+
+    client.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
+        settings: json!({"kagari": {"format": {"maxWidth": 100}}}),
+    });
+    assert_eq!(
+        client.roundtrip::<Formatting>(params).unwrap(),
+        Some(vec![TextEdit::new(
+            Range::new(Position::new(1, 1), Position::new(1, 1)),
+            "   ".into(),
+        )])
     );
     client.shutdown();
 }
@@ -606,6 +716,25 @@ fn check_disagreement(client: &mut TestLspClient, file: &Uri, numeric: &Path, st
     };
     let disputed = actions(client, 3);
     assert!(disputed.is_empty(), "{disputed:?}");
+    let completes = |client: &mut TestLspClient, position, label: &str| {
+        let result = client
+            .roundtrip::<Completion>(CompletionParams {
+                text_document_position: TextDocumentPositionParams::new(
+                    TextDocumentIdentifier::new(file.clone()),
+                    position,
+                ),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            })
+            .unwrap();
+        let Some(CompletionResponse::List(result)) = result else {
+            panic!("{result:?}");
+        };
+        result.items.iter().any(|item| item.label == label)
+    };
+    assert!(!completes(client, Position::new(3, 17), "accept"));
+    assert!(completes(client, Position::new(7, 18), "answer"));
     client.notify::<DidChangeWorkspaceFolders>(DidChangeWorkspaceFoldersParams {
         event: WorkspaceFoldersChangeEvent {
             added: Vec::new(),
@@ -613,6 +742,7 @@ fn check_disagreement(client: &mut TestLspClient, file: &Uri, numeric: &Path, st
         },
     });
     let agreed = actions(client, 4);
+    assert!(completes(client, Position::new(3, 17), "accept"));
     let [CodeActionOrCommand::CodeAction(action)] = agreed.as_slice() else {
         panic!("the numeric context alone offers one fix: {agreed:?}");
     };

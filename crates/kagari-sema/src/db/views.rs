@@ -1,6 +1,7 @@
 mod schedule;
+mod signature_preparation;
 
-use self::schedule::Schedule;
+use self::{schedule::Schedule, signature_preparation::SignaturePreparation};
 use super::{
     SemanticReuse, SignatureReuse,
     declarations::ModuleEntry,
@@ -57,6 +58,7 @@ pub(super) struct ProjectData {
     pub(super) graph: ModuleGraph,
     modules: BTreeMap<FileId, ModuleEntry>,
     signatures: OnceLock<SignatureFacts>,
+    signature_preparation: Arc<SignaturePreparation>,
     cache: SemanticCache,
     session: Option<BodySession>,
 }
@@ -76,6 +78,7 @@ impl ProjectData {
             graph,
             modules,
             signatures: OnceLock::new(),
+            signature_preparation: Arc::default(),
             cache,
             session,
         }
@@ -89,6 +92,15 @@ impl ProjectData {
         if let Some(facts) = self.signatures.get() {
             return Ok(facts);
         }
+        let Some(_claim) = self
+            .signature_preparation
+            .claim(|| self.signatures.get().is_some(), cancel)?
+        else {
+            return Ok(self
+                .signatures
+                .get()
+                .expect("published while claiming signatures"));
+        };
         let cache = workspace_key(&self.modules, self.sources.packages(), &self.inputs, cancel)?
             .map(|key| WorkspaceCache {
                 cache: self.cache.clone(),
@@ -104,8 +116,8 @@ impl ProjectData {
         {
             cache.publish_signatures(pending, cancel)?;
         }
-        let _ = self.signatures.set(facts);
-        Ok(self.signatures.get().expect("completed signatures"))
+        cancel.check()?;
+        Ok(self.signatures.get_or_init(|| facts))
     }
 
     fn analyze_modules(
@@ -418,6 +430,15 @@ impl<'a> ModuleView<'a> {
         self.entry.header.names.facts()
     }
 
+    /// Checked aggregate contracts visible in this module's current projection.
+    pub fn aggregates(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<AggregateCatalog, AnalysisError> {
+        let catalog = &self.project.signature_facts(cancel)?.aggregates;
+        Ok(catalog.for_module(self.identity(), cancel)?)
+    }
+
     /// Parse and declaration diagnostics belonging to this logical module.
     pub fn declaration_diagnostics(&self) -> &'a [Diagnostic] {
         &self.entry.diagnostics
@@ -478,6 +499,11 @@ impl<'a> ModuleView<'a> {
         self.project
             .analyze_modules([self.source().id()], None, cancel)?;
         Ok(self.entry.checked.get().expect("completed module"))
+    }
+
+    /// Borrows the completed module analysis if this exact view has published it.
+    pub fn checked_analysis(&self) -> Option<&'a AnalysisResult<AnalyzedModule>> {
+        self.entry.checked.get()
     }
 
     pub(crate) fn semantic_diagnostics(

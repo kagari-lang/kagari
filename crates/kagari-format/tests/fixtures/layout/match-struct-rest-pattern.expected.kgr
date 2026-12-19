@@ -1,5 +1,5 @@
 fn f(value: Point) -> i32 {
     match value {
-        Point { x, .. } => x
+        Point { x, .. } => x,
     }
 }

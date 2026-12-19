@@ -5,14 +5,15 @@ use crate::main_loop::Hooks;
 use lsp_server::{ErrorCode, RequestId};
 use lsp_types::{
     CancelParams, CompletionContext, CompletionParams, CompletionResponse, CompletionTriggerKind,
-    DidChangeConfigurationParams, DocumentFormattingParams, DocumentHighlight,
-    DocumentHighlightKind, DocumentHighlightParams, DocumentRangeFormattingParams,
-    DocumentSymbolParams, DocumentSymbolResponse, Documentation, FoldingRange, FoldingRangeKind,
-    FoldingRangeParams, FormattingOptions, GotoDefinitionResponse, HoverContents, HoverParams,
-    Location, MarkupContent, MarkupKind, NumberOrString, Position, Range, SelectionRangeParams,
-    SignatureHelpContext, SignatureHelpParams, SignatureHelpTriggerKind, SymbolKind,
-    TextDocumentIdentifier, TextDocumentPositionParams, TextEdit,
-    notification::{Cancel, DidChangeConfiguration},
+    DidChangeConfigurationParams, DidChangeWatchedFilesParams, DocumentFormattingParams,
+    DocumentHighlight, DocumentHighlightKind, DocumentHighlightParams,
+    DocumentRangeFormattingParams, DocumentSymbolParams, DocumentSymbolResponse, Documentation,
+    FileChangeType, FileEvent, FoldingRange, FoldingRangeKind, FoldingRangeParams,
+    FormattingOptions, GotoDefinitionResponse, HoverContents, HoverParams, Location, MarkupContent,
+    MarkupKind, NumberOrString, Position, Range, SelectionRangeParams, SignatureHelpContext,
+    SignatureHelpParams, SignatureHelpTriggerKind, SymbolKind, TextDocumentIdentifier,
+    TextDocumentPositionParams, TextEdit,
+    notification::{Cancel, DidChangeConfiguration, DidChangeWatchedFiles},
     request::{
         Completion, DocumentHighlightRequest, DocumentSymbolRequest, FoldingRangeRequest,
         Formatting, GotoDefinition, GotoTypeDefinition, GotoTypeDefinitionParams, HoverRequest,
@@ -20,9 +21,12 @@ use lsp_types::{
     },
 };
 use serde_json::json;
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    fs,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 const COUNTER: &str = include_str!("../../tests/fixtures/lsp/protocol-core-counter.kgr");
@@ -35,7 +39,28 @@ const INCOMPLETE: &str = include_str!("../../tests/fixtures/lsp/protocol-core-si
 #[test]
 fn hover_completion_resolve_and_navigation_round_trip_on_an_open_document() {
     let workspace = Scratch::new();
-    let mut client = TestLspClient::start(&workspace.0, &[], Hooks::default());
+    let stale_list = RequestId::from("stale-completion-list".to_owned());
+    let stale_resolve = RequestId::from("stale-completion-resolve".to_owned());
+    let (listing, hold_list) = Gate::new("admitted completion list");
+    let (resolving, hold_resolve) = Gate::new("admitted completion resolve");
+    let mut client = TestLspClient::start(
+        &workspace.0,
+        &[],
+        Hooks {
+            request: Some(Arc::new({
+                let stale_list = stale_list.clone();
+                let stale_resolve = stale_resolve.clone();
+                move |id, _| {
+                    if *id == stale_list {
+                        hold_list();
+                    } else if *id == stale_resolve {
+                        hold_resolve();
+                    }
+                }
+            })),
+            ..Hooks::default()
+        },
+    );
     let file = "untitled:counter.kgr".parse().unwrap();
     client.open(&file, 1, COUNTER);
     let document = TextDocumentIdentifier::new(file.clone());
@@ -60,17 +85,16 @@ fn hover_completion_resolve_and_navigation_round_trip_on_an_open_document() {
         })
     ));
 
-    let result = client
-        .roundtrip::<Completion>(CompletionParams {
-            text_document_position: TextDocumentPositionParams::new(document, Position::new(6, 12)),
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-            context: Some(CompletionContext {
-                trigger_kind: CompletionTriggerKind::TRIGGER_CHARACTER,
-                trigger_character: Some(".".into()),
-            }),
-        })
-        .unwrap();
+    let completion = CompletionParams {
+        text_document_position: TextDocumentPositionParams::new(document, Position::new(6, 12)),
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+        context: Some(CompletionContext {
+            trigger_kind: CompletionTriggerKind::TRIGGER_CHARACTER,
+            trigger_character: Some(".".into()),
+        }),
+    };
+    let result = client.roundtrip::<Completion>(completion.clone()).unwrap();
     let Some(CompletionResponse::List(list)) = result else {
         panic!("expected a completion list, got {result:?}");
     };
@@ -80,7 +104,9 @@ fn hover_completion_resolve_and_navigation_round_trip_on_an_open_document() {
         .find(|item| item.label == "count")
         .expect("completion for the count field");
     assert!(item.documentation.is_none() && item.data.is_some());
-    let resolved = client.roundtrip::<ResolveCompletionItem>(item).unwrap();
+    let resolved = client
+        .roundtrip::<ResolveCompletionItem>(item.clone())
+        .unwrap();
     assert_eq!(
         resolved.documentation,
         Some(Documentation::MarkupContent(MarkupContent {
@@ -99,7 +125,7 @@ fn hover_completion_resolve_and_navigation_round_trip_on_an_open_document() {
     assert_eq!(
         definition,
         Some(GotoDefinitionResponse::Scalar(Location::new(
-            file,
+            file.clone(),
             line_range(0, 7, 14),
         )))
     );
@@ -116,6 +142,21 @@ fn hover_completion_resolve_and_navigation_round_trip_on_an_open_document() {
         range: line_range(6, 4, 11),
         kind: Some(DocumentHighlightKind::READ),
     }));
+
+    client.request_with_id::<Completion>(stale_list.clone(), completion);
+    client.request_with_id::<ResolveCompletionItem>(stale_resolve.clone(), item);
+    listing.wait();
+    resolving.wait();
+    client.change(&file, 2, &format!("{COUNTER}\n"));
+    client.fence();
+    listing.release();
+    resolving.release();
+    for id in [stale_list, stale_resolve] {
+        assert_eq!(
+            client.response(&id).unwrap_err().code,
+            ErrorCode::ContentModified as i32
+        );
+    }
     client.shutdown();
 }
 
@@ -164,13 +205,13 @@ fn syntax_and_formatting_use_the_overlay_while_definition_waits_for_discovery() 
     let file = file_uri(&root.join("root.kgr"));
     let document = TextDocumentIdentifier::new(file.clone());
     let query = Position::new(5, 6);
-    let (discovery, hold_discovery) = Gate::new("discovery of unformatted overlay");
+    let (discovery, hold_discovery) = Gate::new("save discovery of unformatted overlay");
     let mut client = TestLspClient::start(
         &workspace.0,
         &[&root],
         Hooks {
             discovered: Some(Arc::new(move |_, id| {
-                if id == 3 {
+                if id == 4 {
                     hold_discovery();
                 }
             })),
@@ -182,7 +223,8 @@ fn syntax_and_formatting_use_the_overlay_while_definition_waits_for_discovery() 
         client.definition(&file, query),
         Some(Location::new(file.clone(), line_range(0, 3, 9)))
     );
-    client.change(&file, 2, UNFORMATTED); // Discovery #3, after initialize and open.
+    client.change(&file, 2, UNFORMATTED);
+    client.save(&file); // The body edit reuses committed disk inputs. Save acquires them again.
     discovery.wait();
     let id = RequestId::from("definition-behind-format-discovery".to_owned());
     client.request_with_id::<GotoDefinition>(id.clone(), definition_at(&file, query));
@@ -282,8 +324,9 @@ fn range_formatting_expands_a_utf16_selection_to_its_statement() {
     let mut client = TestLspClient::start(&workspace.0, &[], Hooks::default());
     let file = "untitled:format-range.kgr".parse().unwrap();
     // Deliberately unformatted spacing on both the selected and neighboring statement.
-    let text = include_str!("../../tests/fixtures/lsp/range-format-unformatted.kgr");
-    client.open(&file, 1, text);
+    let text =
+        include_str!("../../tests/fixtures/lsp/range-format-unformatted.kgr").replace('\n', "\r\n");
+    client.open(&file, 1, &text);
     let request = DocumentRangeFormattingParams {
         text_document: TextDocumentIdentifier::new(file.clone()),
         range: line_range(1, 30, 34),
@@ -307,8 +350,181 @@ fn range_formatting_expands_a_utf16_selection_to_its_statement() {
     let formatted = text.replace("greeting=", "greeting = ");
     client.change(&file, 2, &formatted);
     assert_eq!(
-        client.roundtrip::<RangeFormatting>(request).unwrap(),
+        client
+            .roundtrip::<RangeFormatting>(request.clone())
+            .unwrap(),
         Some(vec![])
+    );
+
+    let malformed = format!("{text}fn unfinished(");
+    client.change(&file, 3, &malformed);
+    let edit = client
+        .roundtrip::<RangeFormatting>(request.clone())
+        .unwrap()
+        .unwrap();
+    assert_eq!(edit.len(), 1);
+    assert_eq!(
+        edit[0].range,
+        Range::new(Position::new(0, 0), Position::new(3, 1))
+    );
+    assert!(edit[0].new_text.contains("val greeting = \"你好😀\";"));
+    assert!(!edit[0].new_text.contains("unfinished"));
+    let crossing = DocumentRangeFormattingParams {
+        range: Range::new(request.range.start, Position::new(4, 6)),
+        ..request
+    };
+    assert_eq!(
+        client.roundtrip::<RangeFormatting>(crossing).unwrap(),
+        Some(vec![])
+    );
+    client.shutdown();
+}
+
+#[test]
+fn formatting_merges_root_style_client_width_and_request_indentation() {
+    let workspace = Scratch::new();
+    let source = include_str!("../../tests/fixtures/lsp/project-format-unformatted.kgr");
+    let root = workspace.package("format", source);
+    let file = file_uri(&root.join("root.kgr"));
+    let config = root.join("Kagari.tools.toml");
+    fs::write(&config, "[format]\nmax_width = 28\nindent_style = 'spaces'\nnewline = 'crlf'\n[lint]\nunused_binding = 'allow'\n").unwrap();
+    let discoveries = Arc::new(AtomicUsize::new(0));
+    let mut client = TestLspClient::start(
+        &workspace.0,
+        &[&root],
+        Hooks {
+            discover: Some(Arc::new({
+                let discoveries = discoveries.clone();
+                move |_, _| {
+                    discoveries.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                }
+            })),
+            ..Hooks::default()
+        },
+    );
+    client.open(&file, 1, source);
+    let position = Position::new(0, 3);
+    let definition = client.definition(&file, position);
+    let before = discoveries.load(Ordering::Relaxed);
+    let tab_options = FormattingOptions {
+        tab_size: 3,
+        insert_spaces: false,
+        ..Default::default()
+    };
+    let document = TextDocumentIdentifier::new(file.clone());
+    let full = DocumentFormattingParams {
+        text_document: document.clone(),
+        options: tab_options.clone(),
+        work_done_progress_params: Default::default(),
+    };
+    let initial = client
+        .roundtrip::<Formatting>(full.clone())
+        .unwrap()
+        .unwrap();
+    assert_eq!(initial.len(), 1);
+    assert!(
+        initial[0]
+            .new_text
+            .contains("\r\n\tconsume(\r\n\t\tfirst_argument,\r\n"),
+        "{initial:?}"
+    );
+    let range = DocumentRangeFormattingParams {
+        text_document: document,
+        range: line_range(0, 3, 9),
+        options: tab_options,
+        work_done_progress_params: Default::default(),
+    };
+    let ranged = client
+        .roundtrip::<RangeFormatting>(range.clone())
+        .unwrap()
+        .unwrap();
+    assert_eq!(ranged.len(), 1);
+    assert!(
+        ranged[0]
+            .new_text
+            .contains("\r\n\tconsume(\r\n\t\tfirst_argument,\r\n"),
+        "{ranged:?}"
+    );
+
+    client.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
+        settings: json!({"kagari":{"format":{"maxWidth": 100}}}),
+    });
+    let wide = client
+        .roundtrip::<Formatting>(full.clone())
+        .unwrap()
+        .unwrap();
+    assert!(
+        wide[0]
+            .new_text
+            .contains("\r\n\tconsume(first_argument, second_argument, third_argument);\r\n"),
+        "{wide:?}"
+    );
+    client.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
+        settings: json!({"kagari":{"format":{"maxWidth": 19}}}),
+    });
+    assert_eq!(
+        client.roundtrip::<RangeFormatting>(range).unwrap_err().code,
+        ErrorCode::RequestFailed as i32
+    );
+    client.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
+        settings: json!({"kagari":{"format":{"maxWidth": null}}}),
+    });
+    assert_eq!(
+        client
+            .roundtrip::<Formatting>(full.clone())
+            .unwrap()
+            .unwrap(),
+        initial
+    );
+
+    fs::write(&config, "[format]\nmax_width = 100\nnewline = 'crlf'\n").unwrap();
+    client.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent::new(file_uri(&config), FileChangeType::CHANGED)],
+    });
+    assert_eq!(client.roundtrip::<Formatting>(full).unwrap().unwrap(), wide);
+    assert_eq!(client.definition(&file, position), definition);
+    assert_eq!(discoveries.load(Ordering::Relaxed), before);
+    client.shutdown();
+}
+
+#[test]
+fn formatting_discards_an_edit_for_superseded_document_bytes() {
+    let workspace = Scratch::new();
+    let request_id = RequestId::from("stale-format".to_owned());
+    let (started, hold_request) = Gate::new("admitted formatting request");
+    let held = request_id.clone();
+    let mut client = TestLspClient::start(
+        &workspace.0,
+        &[],
+        Hooks {
+            request: Some(Arc::new(move |id, _| {
+                if id == &held {
+                    hold_request();
+                }
+            })),
+            ..Hooks::default()
+        },
+    );
+    let file = "untitled:stale-format.kgr".parse().unwrap();
+    client.open(&file, 1, UNFORMATTED);
+    let request = DocumentFormattingParams {
+        text_document: TextDocumentIdentifier::new(file.clone()),
+        options: FormattingOptions {
+            tab_size: 4,
+            insert_spaces: true,
+            ..Default::default()
+        },
+        work_done_progress_params: Default::default(),
+    };
+    client.request_with_id::<Formatting>(request_id.clone(), request);
+    started.wait();
+    client.change(&file, 2, FORMATTED);
+    client.fence();
+    started.release();
+    assert_eq!(
+        client.response(&request_id).unwrap_err().code,
+        ErrorCode::ContentModified as i32
     );
     client.shutdown();
 }

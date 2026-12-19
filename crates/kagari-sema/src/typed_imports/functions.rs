@@ -5,10 +5,10 @@ use crate::{
     resolver::resolved::ResolvedName, semantic::signatures::TypedFunction,
 };
 use kagari_hir::{
-    collections::HashMap,
-    imports::scope::DeclarationNames,
+    collections::{HashMap, HashSet},
     imports::{SourceDeclRef, SourceItem},
 };
+use std::collections::BTreeMap;
 
 use {
     kagari_base::{
@@ -72,31 +72,17 @@ pub struct ImportedFunctions {
     functions: HashMap<DefinitionId, ImportedFunction>,
 }
 
-/// Borrowed prepared modules used to project checked signatures into importer environments.
-pub(crate) struct FunctionCatalog<'a> {
-    modules: HashMap<FileId, &'a SignedModule>,
-}
-
-impl<'a> FunctionCatalog<'a> {
-    pub(crate) fn new(modules: impl IntoIterator<Item = &'a SignedModule>) -> Self {
-        Self {
-            modules: modules
-                .into_iter()
-                .map(|m| (m.lowered.source.id(), m))
-                .collect(),
-        }
-    }
-
-    /// Collects accessible reachable source functions and verifies complete source units before reading signatures.
+impl ImportedFunctions {
+    /// Projects contracts for accessible sources from the matching signed project.
     pub(crate) fn bindings(
-        &self,
-        names: &DeclarationNames,
+        modules: &BTreeMap<FileId, SignedModule>,
+        sources: &HashSet<SourceDeclRef>,
         cancel: &CancellationToken,
-    ) -> Result<ImportedFunctions, Cancelled> {
-        let mut result = ImportedFunctions::default();
-        for source in names.catalog.reachable_sources(&names.items, cancel)? {
+    ) -> Result<Self, Cancelled> {
+        let mut result = Self::default();
+        for source in sources {
             cancel.check()?;
-            if let Some(function) = self.resolve(&source, cancel)? {
+            if let Some(function) = Self::resolve(modules, source) {
                 result
                     .functions
                     .insert(function.declaration.clone(), function);
@@ -106,44 +92,28 @@ impl<'a> FunctionCatalog<'a> {
     }
 
     fn resolve(
-        &self,
+        modules: &BTreeMap<FileId, SignedModule>,
         target: &SourceDeclRef,
-        cancel: &CancellationToken,
-    ) -> Result<Option<ImportedFunction>, Cancelled> {
-        cancel.check()?;
-        let Some(module) = self.modules.get(&target.unit.file) else {
-            return Ok(None);
-        };
+    ) -> Option<ImportedFunction> {
         let SourceItem::Function(function) = target.item else {
-            return Ok(None);
+            return None;
         };
-        if !target
-            .unit
-            .matches(&module.lowered, &module.names.facts.catalog)
-        {
-            return Ok(None);
-        }
-        let Some(declaration) = module
+        let module = modules.get(&target.unit.file)?;
+        let declaration = module
             .declarations
-            .definition(ResolvedName::Function(function))
-        else {
-            return Ok(None);
-        };
+            .definition(ResolvedName::Function(function))?;
         // Associated namespaces also enumerate inherent methods. Their checked
         // contracts live in the aggregate catalog, even when imported by name.
         if declaration.kind() == Some(DefinitionKind::Method) {
-            return Ok(None);
+            return None;
         }
-        let Some(signature) = module
+        let signature = module
             .signatures
             .facts
-            .functions
+            .functions()
             .iter()
-            .find(|f| f.id == function)
-        else {
-            return Ok(None);
-        };
-        Ok(Some(ImportedFunction {
+            .find(|candidate| candidate.id == function)?;
+        Some(ImportedFunction {
             id: *target,
             declaration: declaration.clone(),
             site: module
@@ -152,11 +122,9 @@ impl<'a> FunctionCatalog<'a> {
                 .expect("function declaration")
                 .clone(),
             signature: signature.clone(),
-        }))
+        })
     }
-}
 
-impl ImportedFunctions {
     /// Finds a projected foreign non-method callable by semantic definition identity.
     pub fn target(&self, id: &DefinitionId) -> Option<&ImportedFunction> {
         self.functions.get(id)

@@ -124,7 +124,7 @@ fn imported_inherent_method_navigation_uses_its_source_declaration() {
         assert_eq!(definition.source_location(), location);
         let function = queries.source_function_at(at).unwrap();
         assert_eq!(function.id.unit.file, model);
-        assert_eq!(function.site, definition);
+        assert_eq!(function.site, &definition);
         let signature = queries.call_signature_at(at).unwrap();
         assert_eq!(signature.declaration, definition.id);
         assert_eq!(signature.result, Ty::builtin(result));

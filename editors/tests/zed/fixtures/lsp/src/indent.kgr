@@ -1,0 +1,20 @@
+mod helper;
+
+use crate::helper::{answer};
+
+struct Number {
+    val value: i32,
+}
+
+enum Choice {
+    Number(i32),
+    Empty,
+}
+
+fn main() {
+    val values = [1, 2];
+    val number = Number { value: answer() };
+    match number.value {
+        _ => (),
+    };
+}

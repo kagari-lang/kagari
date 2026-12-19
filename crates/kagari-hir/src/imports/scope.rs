@@ -62,9 +62,7 @@ impl NameTable {
 
     /// Returns all precedence tiers for a spelling and namespace, before access filtering.
     pub fn entry(&self, name: &str, namespace: NameNamespace) -> Option<&NameEntry> {
-        self.entries
-            .get(&LocalName::new(name)?)
-            .map(|slots| &slots[namespace])
+        self.entries.get(name).map(|slots| &slots[namespace])
     }
 
     /// Borrows the complete lowering identity used to localize selected targets.
@@ -114,56 +112,67 @@ impl NameTable {
 
     /// Selects a unique canonical target while retaining equal-target weak origins; duplicate strong entries are ambiguous.
     pub fn select(candidates: &[BindingCandidate], strong: bool) -> LookupResult {
-        if candidates.is_empty() {
-            return LookupResult::Missing;
-        }
+        Self::describe(Self::outcome(candidates.iter(), strong), candidates.iter())
+    }
+
+    pub(super) fn outcome<'a>(
+        candidates: impl ExactSizeIterator<Item = &'a BindingCandidate> + Clone,
+        strong: bool,
+    ) -> LookupOutcome {
+        let Some(first) = candidates.clone().next() else {
+            return LookupOutcome::Absent;
+        };
         if strong
             && candidates.len() > 1
             && candidates
-                .iter()
+                .clone()
                 .any(|candidate| candidate.resolution == LookupOutcome::Pending)
         {
-            return LookupResult::Unresolved;
+            return LookupOutcome::Pending;
         }
         if strong && candidates.len() > 1 {
-            return LookupResult::Ambiguous(candidates.to_vec());
+            return LookupOutcome::Ambiguous;
         }
-        for candidate in candidates {
-            match candidate.resolution {
-                LookupOutcome::Pending => return LookupResult::Unresolved,
-                LookupOutcome::Ambiguous => return LookupResult::Ambiguous(candidates.to_vec()),
-                LookupOutcome::Inaccessible => {
-                    return LookupResult::Inaccessible(candidates.to_vec());
-                }
-                LookupOutcome::NotNamespace => return LookupResult::NotNamespace,
-                LookupOutcome::StaleSource => return LookupResult::StaleSource,
-                LookupOutcome::Absent => return LookupResult::Missing,
-                LookupOutcome::Resolved(_) => {}
+        for candidate in candidates.clone() {
+            if candidate.resolution.target().is_none() {
+                return candidate.resolution;
             }
         }
-        let target = candidates[0].resolution.target().expect("resolved tier");
+        let target = first.resolution.target().expect("resolved tier");
         if candidates
-            .iter()
+            .clone()
             .any(|c| c.resolution.target() != Some(target))
         {
-            return LookupResult::Ambiguous(candidates.to_vec());
+            return LookupOutcome::Ambiguous;
         }
-        LookupResult::Found(LookupHit {
-            support: candidates
-                .iter()
-                .min_by_key(|candidate| candidate.support.len())
-                .expect("nonempty tier")
-                .support
-                .clone(),
-            namespace: target.namespace(),
-            target: *target,
-            via: candidates.iter().map(|c| c.origin.clone()).collect(),
-        })
+        LookupOutcome::Resolved(*target)
     }
 
-    pub(crate) fn hit(&self, name: &str, namespace: NameNamespace) -> LookupResult {
-        self.candidates(name, namespace)
-            .map_or(LookupResult::Missing, |(c, strong)| Self::select(c, strong))
+    pub(super) fn describe<'a>(
+        outcome: LookupOutcome,
+        candidates: impl Iterator<Item = &'a BindingCandidate> + Clone,
+    ) -> LookupResult {
+        match outcome {
+            LookupOutcome::Absent => LookupResult::Missing,
+            LookupOutcome::Pending => LookupResult::Unresolved,
+            LookupOutcome::Inaccessible => {
+                LookupResult::Inaccessible(candidates.cloned().collect())
+            }
+            LookupOutcome::Ambiguous => LookupResult::Ambiguous(candidates.cloned().collect()),
+            LookupOutcome::NotNamespace => LookupResult::NotNamespace,
+            LookupOutcome::StaleSource => LookupResult::StaleSource,
+            LookupOutcome::Resolved(target) => LookupResult::Found(LookupHit {
+                support: candidates
+                    .clone()
+                    .min_by_key(|candidate| candidate.support.len())
+                    .expect("nonempty tier")
+                    .support
+                    .clone(),
+                namespace: target.namespace(),
+                target,
+                via: candidates.map(|c| c.origin.clone()).collect(),
+            }),
+        }
     }
 
     /// Looks up one local spelling without projecting the selected source or namespace address.
@@ -173,9 +182,9 @@ impl NameTable {
     /// `::` suffixes or filter visibility for a foreign importer.
     pub fn lookup(&self, name: &str, namespace: NameNamespace) -> Option<NameResolution> {
         self.candidates(name, namespace)
-            .map(|(c, strong)| match Self::select(c, strong) {
-                LookupResult::Found(hit) => NameResolution::Unique(hit.target),
-                LookupResult::Ambiguous(_) => NameResolution::Ambiguous,
+            .map(|(c, strong)| match Self::outcome(c.iter(), strong) {
+                LookupOutcome::Resolved(target) => NameResolution::Unique(target),
+                LookupOutcome::Ambiguous => NameResolution::Ambiguous,
                 _ => NameResolution::Unresolved,
             })
     }

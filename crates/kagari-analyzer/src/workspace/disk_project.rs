@@ -46,7 +46,7 @@ impl EditorWorkspace {
             .owners
             .keys()
             .map(|path| {
-                let text = capture.texts.get(path).map(ToString::to_string);
+                let text = capture.sources.texts.get(path).map(ToString::to_string);
                 (path.clone(), text)
             })
             .collect();

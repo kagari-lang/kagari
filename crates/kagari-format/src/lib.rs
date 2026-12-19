@@ -1,30 +1,32 @@
 //! Pure lossless typed-AST formatting with separate syntax, comment and layout owners.
 //! No filesystem operations or semantic analysis occur in this crate.
 
+mod comma;
 mod comments;
 mod layout;
+mod preserve;
 mod range;
 mod syntax;
 #[cfg(test)]
 mod tests;
 
-use crate::comments::Comments;
+use crate::{comments::Comments, range::recovery};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     span::Span,
 };
 use kagari_source::{presentation::DiagnosticRecord, source::SourceFile};
 use kagari_syntax::{
-    ast::visit::{ElementRef, NodeRef},
-    kind::SyntaxKind,
-    lexer::lex_with_cancellation,
+    ast::visit::NodeRef,
     parser::{Parse, ParseOptions, parse},
-    token::TokenKind,
 };
+use serde::Deserialize;
 
 /// Layout choices; width is a target and never splits literal or comment text.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Options {
+    pub indent_style: IndentStyle,
     pub indent_width: usize,
     pub max_width: usize,
     pub newline: Newline,
@@ -33,6 +35,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            indent_style: IndentStyle::Spaces,
             indent_width: 4,
             max_width: 100,
             newline: Newline::Preserve,
@@ -40,8 +43,19 @@ impl Default for Options {
     }
 }
 
+/// Indentation for layout-generated leading whitespace. The indent width is
+/// also the visual tab-stop width used for fit decisions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IndentStyle {
+    #[default]
+    Spaces,
+    Tabs,
+}
+
 /// Line endings inserted for layout; literal and comment spelling is preserved.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Newline {
     #[default]
     Preserve,
@@ -65,7 +79,7 @@ impl From<Cancelled> for FormatError {
     }
 }
 
-/// Formats one captured source, verifying reparse, token and typed grammar preservation.
+/// Formats one captured source, verifying changed text against its original parse.
 /// Syntax errors retain original revision-bound diagnostics. Semantic errors are
 /// irrelevant to formatting. Cancellation and failed preservation return no text.
 pub fn format(
@@ -74,13 +88,21 @@ pub fn format(
     cancel: &CancellationToken,
 ) -> Result<String, FormatError> {
     let parsed = parse_input(source, options, cancel)?;
+    if !parsed.diagnostics().is_empty() {
+        return Err(diagnostics(&parsed));
+    }
     let module = parsed.module();
     let root = NodeRef::ModuleBody(module.body());
-    let attached = Comments::collect(root, source.text(), cancel)?;
+    let attached = Comments::collect(&parsed, cancel)?;
     let doc = syntax::document(root, &attached, cancel)?;
     let output = layout::print(&doc, options, newline(source, options), None, cancel)?;
-    verify_preservation(root, source, &output, cancel)?;
-    Ok(output)
+    if output == source.text() {
+        cancel.check()?;
+        return Ok(output);
+    }
+    let output = SourceFile::new(source.name(), output);
+    preserve::verify(&parsed, &output, None, cancel)?;
+    Ok(output.into_text())
 }
 
 /// Replacement for a byte span in the exact original text passed to [`format_range`].
@@ -95,9 +117,11 @@ pub struct RangeEdit {
 /// outside the returned edit are preserved. A selection without an applicable unit
 /// or a fragment already formatted yields no edit.
 ///
-/// Invalid byte boundaries and invalid formatting options return errors. A malformed
-/// parse returns diagnostics on `source`; a replacement that changes tokens or the
-/// typed grammar is refused. No partial edit is returned on cancellation.
+/// Invalid UTF-8 or CRLF boundaries and invalid formatting options return errors.
+/// In otherwise malformed source a single complete top-level item before an
+/// independently malformed sibling can be formatted. Refused selections return
+/// diagnostics on `source`. Changed text must preserve its lexical and typed
+/// grammar contract and the original recovery outside the edit.
 pub fn format_range(
     source: &SourceFile,
     byte_range: Span,
@@ -105,15 +129,31 @@ pub fn format_range(
     cancel: &CancellationToken,
 ) -> Result<Option<RangeEdit>, FormatError> {
     let text = source.text();
-    if text.get(byte_range.start..byte_range.end).is_none() {
+    if text.get(byte_range.start..byte_range.end).is_none()
+        || [byte_range.start, byte_range.end]
+            .into_iter()
+            .any(|offset| splits_crlf(text, offset))
+    {
         return Err(FormatError::InvalidRange);
     }
     let parsed = parse_input(source, options, cancel)?;
     let module = parsed.module();
     let root = NodeRef::ModuleBody(module.body());
-    let comments = Comments::collect(root, text, cancel)?;
-    let Some(fragment) = range::find(root, byte_range, &comments, cancel)? else {
-        return Ok(None);
+    let comments = Comments::collect(&parsed, cancel)?;
+    let (fragment, recovery) = if parsed.diagnostics().is_empty() {
+        let Some(fragment) = range::find(root, byte_range, &comments, cancel)? else {
+            cancel.check()?;
+            return Ok(None);
+        };
+        (fragment, None)
+    } else {
+        let Some((fragment, recovery)) =
+            recovery::find(root, byte_range, &comments, parsed.diagnostics(), cancel)?
+        else {
+            cancel.check()?;
+            return Err(diagnostics(&parsed));
+        };
+        (fragment, Some(recovery))
     };
     let doc = syntax::fragment(fragment.owner, &fragment.elements, &comments, cancel)?;
     let range = fragment.span;
@@ -129,14 +169,26 @@ pub fn format_range(
         cancel,
     )?;
     if replacement == text[range.start..range.end] {
+        cancel.check()?;
         return Ok(None);
     }
-    let mut output =
-        String::with_capacity(text.len() - (range.end - range.start) + replacement.len());
+    let output_end = range
+        .start
+        .checked_add(replacement.len())
+        .ok_or(FormatError::Preservation)?;
+    let output_len = output_end
+        .checked_add(text.len() - range.end)
+        .ok_or(FormatError::Preservation)?;
+    let mut output = String::with_capacity(output_len);
     output.push_str(&text[..range.start]);
     output.push_str(&replacement);
     output.push_str(&text[range.end..]);
-    verify_preservation(root, source, &output, cancel)?;
+    preserve::verify(
+        &parsed,
+        &SourceFile::new(source.name(), output),
+        recovery.as_ref().map(|proof| (proof, output_end)),
+        cancel,
+    )?;
     Ok(Some(RangeEdit { range, replacement }))
 }
 
@@ -148,17 +200,23 @@ fn parse_input(
     if !(1..=16).contains(&options.indent_width) || !(20..=1000).contains(&options.max_width) {
         return Err(FormatError::InvalidOptions);
     }
-    let parsed = parse(source, ParseOptions::default(), cancel)?;
-    if !parsed.diagnostics().is_empty() {
-        return Err(FormatError::Diagnostics(
-            parsed
-                .diagnostics()
-                .iter()
-                .map(|diagnostic| DiagnosticRecord::from_diagnostic(diagnostic, source))
-                .collect(),
-        ));
-    }
-    Ok(parsed)
+    Ok(parse(source, ParseOptions::default(), cancel)?)
+}
+
+fn diagnostics(parsed: &Parse) -> FormatError {
+    FormatError::Diagnostics(
+        parsed
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| DiagnosticRecord::from_diagnostic(diagnostic, parsed.source()))
+            .collect(),
+    )
+}
+
+fn splits_crlf(text: &str, offset: usize) -> bool {
+    offset > 0
+        && text.as_bytes().get(offset) == Some(&b'\n')
+        && text.as_bytes()[offset - 1] == b'\r'
 }
 
 fn newline(source: &SourceFile, options: Options) -> &'static str {
@@ -178,69 +236,4 @@ fn newline(source: &SourceFile, options: Options) -> &'static str {
             }
         }
     }
-}
-
-fn verify_preservation(
-    root: NodeRef<'_>,
-    source: &SourceFile,
-    output: &str,
-    cancel: &CancellationToken,
-) -> Result<(), FormatError> {
-    let reparsed = parse(
-        &SourceFile::new(source.name(), output),
-        ParseOptions::default(),
-        cancel,
-    )?;
-    if !reparsed.diagnostics().is_empty()
-        || shape(root, cancel)? != shape(NodeRef::ModuleBody(reparsed.module().body()), cancel)?
-        || tokens(source.text(), cancel)? != tokens(output, cancel)?
-    {
-        return Err(FormatError::Preservation);
-    }
-    Ok(())
-}
-
-fn tokens(text: &str, cancel: &CancellationToken) -> Result<Vec<(TokenKind, String)>, Cancelled> {
-    Ok(lex_with_cancellation(text, cancel)?
-        .iter()
-        .filter(|token| token.kind != TokenKind::Whitespace)
-        .map(|token| {
-            (
-                token.kind.clone(),
-                text[token.span.start..token.span.end].into(),
-            )
-        })
-        .collect())
-}
-
-fn shape(
-    root: NodeRef<'_>,
-    cancel: &CancellationToken,
-) -> Result<Vec<(bool, SyntaxKind, String)>, Cancelled> {
-    fn visit(
-        node: NodeRef<'_>,
-        cancel: &CancellationToken,
-        shape: &mut Vec<(bool, SyntaxKind, String)>,
-    ) -> Result<(), Cancelled> {
-        cancel.check()?;
-        shape.push((true, node.kind(), String::new()));
-        for element in node.elements() {
-            match element {
-                ElementRef::Node(child) => visit(child, cancel, shape)?,
-                ElementRef::Token(token) if token.kind() != SyntaxKind::Whitespace => {
-                    shape.push((true, token.kind(), token.text().into()))
-                }
-                ElementRef::Operator(operator) => {
-                    shape.push((true, operator.kind(), operator.text().into()))
-                }
-                ElementRef::Missing { .. } => unreachable!("formatter rejects malformed source"),
-                _ => {}
-            }
-        }
-        shape.push((false, node.kind(), String::new()));
-        Ok(())
-    }
-    let mut shape = Vec::new();
-    visit(root, cancel, &mut shape)?;
-    Ok(shape)
 }

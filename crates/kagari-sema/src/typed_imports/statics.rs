@@ -10,11 +10,13 @@ use kagari_base::{
     identity::definition::DefinitionId,
 };
 use kagari_hir::{
-    collections::HashMap, hir::writeability::Writeability, imports::SourceItem,
-    imports::scope::DeclarationNames,
+    collections::{HashMap, HashSet},
+    hir::writeability::Writeability,
+    imports::{SourceDeclRef, SourceItem},
 };
 use kagari_source::identity::FileId;
 use kagari_types::ty::Ty;
+use std::collections::BTreeMap;
 
 /// A canonical foreign runtime cell contract; importing never evaluates its initializer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,12 +44,12 @@ impl ImportedStatics {
     }
 
     pub(crate) fn bindings(
-        modules: &HashMap<FileId, &SignedModule>,
-        names: &DeclarationNames,
+        modules: &BTreeMap<FileId, SignedModule>,
+        sources: &HashSet<SourceDeclRef>,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         let mut result = Self::default();
-        for source in names.catalog.reachable_sources(&names.items, cancel)? {
+        for source in sources {
             cancel.check()?;
             let SourceItem::Static(id) = source.item else {
                 continue;
@@ -55,12 +57,6 @@ impl ImportedStatics {
             let Some(module) = modules.get(&source.unit.file) else {
                 continue;
             };
-            if !source
-                .unit
-                .matches(&module.lowered, &module.names.facts.catalog)
-            {
-                continue;
-            }
             let Some(ty) = module.signatures.facts.statics.get(&id) else {
                 continue;
             };

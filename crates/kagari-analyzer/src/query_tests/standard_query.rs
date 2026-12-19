@@ -31,8 +31,9 @@ mod tests {
         let offset = text.find("text. ").unwrap() + 5;
         let candidates = FileQueries::new(old.module(file).unwrap(), &Default::default())
             .unwrap()
-            .method_completions(offset);
-        assert!(candidates.iter().any(|item| item.name == "len"));
+            .method_completions(offset, &Default::default())
+            .unwrap();
+        assert!(candidates.iter().any(|item| item.label == "len"));
         sources
             .set(
                 "main.kgr",
@@ -49,7 +50,8 @@ mod tests {
         assert_eq!(
             FileQueries::new(old.module(file).unwrap(), &Default::default())
                 .unwrap()
-                .method_completions(offset),
+                .method_completions(offset, &Default::default())
+                .unwrap(),
             candidates
         );
     }

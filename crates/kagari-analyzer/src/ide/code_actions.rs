@@ -7,6 +7,7 @@ mod trait_members;
 use crate::{
     AnalyzerQueries,
     ide::imports::{self, ImportQuery, SourceEdit},
+    lexical_index::LexicalIndex,
 };
 use kagari_base::{
     cancellation::CancellationToken, identifier::is_identifier, identity::definition::DefinitionId,
@@ -15,12 +16,11 @@ use kagari_base::{
 use kagari_sema::{analysis::error::AnalysisError, db::ProjectView};
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
-    identity::{FileId, FileSpan},
+    identity::FileSpan,
     source::SourceFile,
 };
 use kagari_syntax::ast::visit::{ElementRef, NodeRef};
 use kagari_types::names::NameNamespace;
-use std::collections::BTreeSet;
 
 /// A titled edit plan in the captured physical document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +35,7 @@ pub fn semantic_fixes(
     view: &ProjectView,
     source: &SourceFile,
     diagnostic: &Diagnostic,
-    shortlist: Option<&BTreeSet<FileId>>,
+    lexical: Option<&LexicalIndex>,
     cancel: &CancellationToken,
 ) -> Result<Vec<EditPlan>, AnalysisError> {
     let Some(span) = diagnostic.span else {
@@ -48,7 +48,7 @@ pub fn semantic_fixes(
             span,
             name,
             NameNamespace::Value,
-            shortlist,
+            lexical,
             cancel,
         ),
         DiagnosticKind::UnknownType { type_name, .. }
@@ -59,7 +59,7 @@ pub fn semantic_fixes(
             span,
             type_name,
             NameNamespace::Type,
-            shortlist,
+            lexical,
             cancel,
         ),
         DiagnosticKind::TraitMethodMismatch { .. }
@@ -78,7 +78,7 @@ fn import_fixes(
     span: Span,
     name: &str,
     namespace: NameNamespace,
-    shortlist: Option<&BTreeSet<FileId>>,
+    lexical: Option<&LexicalIndex>,
     cancel: &CancellationToken,
 ) -> Result<Vec<EditPlan>, AnalysisError> {
     if !is_identifier(name) || source.text().get(span.start..span.end) != Some(name) {
@@ -90,29 +90,27 @@ fn import_fixes(
         namespace,
         exact: true,
     };
-    Ok(
-        imports::suggestions(view, source, query, shortlist, cancel)?
-            .into_iter()
-            .map(|candidate| {
-                let target = Some((candidate.target, candidate.origin));
-                match candidate.import {
-                    Some(edit) => EditPlan {
-                        title: format!("Import {}", candidate.path),
-                        edits: vec![edit],
-                        target,
-                    },
-                    None => EditPlan {
-                        title: format!("Use {}", candidate.path),
-                        edits: vec![SourceEdit {
-                            span,
-                            text: candidate.replacement,
-                        }],
-                        target,
-                    },
-                }
-            })
-            .collect(),
-    )
+    Ok(imports::suggestions(view, source, query, lexical, cancel)?
+        .into_iter()
+        .map(|candidate| {
+            let target = Some((candidate.target, candidate.origin));
+            match candidate.import {
+                Some(edit) => EditPlan {
+                    title: format!("Import {}", candidate.path),
+                    edits: vec![edit],
+                    target,
+                },
+                None => EditPlan {
+                    title: format!("Use {}", candidate.path),
+                    edits: vec![SourceEdit {
+                        span,
+                        text: candidate.replacement,
+                    }],
+                    target,
+                },
+            }
+        })
+        .collect())
 }
 
 /// Returns an authored-scope suppression for a verified unused-binding or parameter lint.

@@ -1,0 +1,7 @@
+fn witness(){
+    val pair=(1,2,);
+    val singleton=(1,);
+    consume(singleton,);
+    val expanded=[first_unusually_long_identifier_for_the_formatting_oracle,second_unusually_long_identifier_for_the_formatting_oracle];
+    val shifted=8>>1;
+}

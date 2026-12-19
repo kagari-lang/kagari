@@ -78,7 +78,7 @@ fn core_type_annotations_resolve_aliases_and_qualified_source_declarations() {
                 .unwrap()
                 .id
         );
-        assert_source_spelling(&snapshot, declaration, uri, spelling);
+        assert_source_spelling(&snapshot, &declaration, uri, spelling);
         assert_eq!(
             FileQueries::new(file, &Default::default())
                 .unwrap()
@@ -170,7 +170,7 @@ fn source_bindings_shadow_native_types_and_the_standard_namespace() {
             .unwrap();
         assert_source_spelling(
             &snapshot,
-            declaration,
+            &declaration,
             "kagari-core:///core/ops.kgr",
             "RangeFull",
         );

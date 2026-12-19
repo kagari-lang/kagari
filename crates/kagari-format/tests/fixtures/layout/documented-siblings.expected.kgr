@@ -47,7 +47,7 @@ impl Protocol for Pair {
         match x {
             0 => self.y,
             /// Not a variant declaration.
-            _ => x
+            _ => x,
         }
     } // end of next
 

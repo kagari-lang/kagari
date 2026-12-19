@@ -1,7 +1,13 @@
-use crate::{FormatError, Newline, Options, RangeEdit, format, format_range, shape, tokens};
+use crate::{FormatError, Newline, Options, RangeEdit, format, format_range};
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_source::source::SourceFile;
-use kagari_syntax::{ast::visit::NodeRef, parser::parse};
+use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
+use kagari_syntax::{
+    ast::visit::{ElementRef, NodeRef},
+    kind::SyntaxKind,
+    lexer::lex,
+    parser::{ParseLimits, parse},
+    token::TokenKind,
+};
 use rstest::rstest;
 use std::{
     fs,
@@ -18,6 +24,60 @@ fn formatted(text: &str, width: usize) -> String {
         &Default::default(),
     )
     .unwrap()
+}
+
+#[test]
+fn canonical_commas_follow_each_list_role() {
+    let source = include_str!("../tests/fixtures/layout/grammar-commas.input.kgr");
+    let wide = formatted(source, 100);
+    let narrow = formatted(source, 34);
+    assert!(
+        wide.contains("emit(first_argument, middle_argument, final_argument);"),
+        "{wide}"
+    );
+    assert!(
+        narrow.contains("        final_argument,\n    );"),
+        "{narrow}"
+    );
+    assert!(
+        narrow.contains("        final_argument, // retain this suffix\n"),
+        "{narrow}"
+    );
+    for (output, width) in [(&wide, 100), (&narrow, 34)] {
+        for witness in ["(i32,)", "(value,)", "(pair);", "[1; 3]"] {
+            assert!(output.contains(witness), "missing {witness:?}: {output}");
+        }
+        let (_, update) = output.split_once("val update").unwrap();
+        let (_, after_base) = update.split_once("..base").unwrap();
+        assert!(after_base.trim_start().starts_with('}'), "{output}");
+        assert_eq!(formatted(output, width), *output);
+    }
+    assert!(wide.contains("val pair = (1, 2);"), "{wide}");
+    assert!(wide.contains("Point { .. } = base"), "{wide}");
+}
+
+#[test]
+fn typed_layout_groups_items_and_keeps_hugged_and_broken_calls_distinct() {
+    let source = include_str!("../tests/fixtures/layout/typed-continuations.input.kgr");
+    let wide = formatted(source, 100);
+    assert!(
+        wide.contains(
+            "use core::cmp::Eq;\nuse core::cmp::Ord;\n\nconst FIRST: i32 = 1;\nconst LAST: i32 = 8;"
+        ),
+        "{wide}"
+    );
+    assert!(wide.contains("fn pair() -> (i32, i32)"), "{wide}");
+    assert!(
+        wide.contains("}\n\n// Explains the callable below.\nfn apply"),
+        "{wide}"
+    );
+    assert!(wide.contains("callback: fn(i32) -> () = accept;\n\n    source.for_each(|item| {\n        consume(item);\n    });"), "{wide}");
+    let narrow = formatted(source, 38);
+    assert!(narrow.contains("receiver\n        .start()"), "{narrow}");
+    assert!(narrow.contains("\n        .finish();"), "{narrow}");
+    assert!(narrow.contains("+\n"), "{narrow}");
+    assert_eq!(formatted(&wide, 100), wide);
+    assert_eq!(formatted(&narrow, 38), narrow);
 }
 
 #[rstest]
@@ -172,25 +232,136 @@ fn range_preserves_siblings_grammar_and_trailing_comments(
     let updated_parse = parse(&updated, Default::default(), &cancel).unwrap();
     assert!(updated_parse.diagnostics().is_empty());
     assert_eq!(
-        shape(NodeRef::ModuleBody(original_parse.module().body()), &cancel).unwrap(),
-        shape(NodeRef::ModuleBody(updated_parse.module().body()), &cancel).unwrap()
+        grammar(NodeRef::ModuleBody(original_parse.module().body())),
+        grammar(NodeRef::ModuleBody(updated_parse.module().body()))
     );
-    assert_eq!(
-        tokens(source.text(), &cancel).unwrap(),
-        tokens(updated.text(), &cancel).unwrap()
-    );
+    assert_eq!(spelling(source.text()), spelling(updated.text()));
+}
+
+fn grammar(root: NodeRef<'_>) -> Vec<(bool, SyntaxKind, &str)> {
+    fn visit<'a>(node: NodeRef<'a>, output: &mut Vec<(bool, SyntaxKind, &'a str)>) {
+        output.push((true, node.kind(), ""));
+        for element in node.elements() {
+            match element {
+                ElementRef::Node(child) => visit(child, output),
+                ElementRef::Token(token) if token.kind() != SyntaxKind::Whitespace => {
+                    output.push((true, token.kind(), token.text()));
+                }
+                ElementRef::Operator(operator) => {
+                    output.push((true, operator.kind(), operator.text()));
+                }
+                ElementRef::Missing { .. } => panic!("expected a complete parse"),
+                _ => {}
+            }
+        }
+        output.push((false, node.kind(), ""));
+    }
+    let mut output = Vec::new();
+    visit(root, &mut output);
+    output
+}
+
+pub(crate) fn spelling(text: &str) -> Vec<(TokenKind, &str)> {
+    lex(text)
+        .into_iter()
+        .filter(|token| token.kind != TokenKind::Whitespace)
+        .map(|token| (token.kind, &text[token.span.start..token.span.end]))
+        .collect()
 }
 
 #[test]
-fn range_refuses_malformed_source_even_outside_the_selection() {
-    let text = "fn run() {}\nfn broken(";
-    let result = format_range(
-        &SourceFile::new("broken.kgr", text),
-        Span::new(0, text.find('\n').unwrap()),
-        Options::default(),
-        &Default::default(),
+fn range_preserves_revision_coordinates_and_comments_before_a_recovered_sibling() {
+    let text = "const UNTOUCHED:i32=0;\r\n/// Item docs.\r\nfn run(){val label=\"🙂\";} // keep\r\nfn broken(";
+    let source = SourceFile::new("recoverable.kgr", text);
+    let cancel = CancellationToken::default();
+    let options = Options::default();
+    let selected = text.find("label").unwrap();
+    let edit = format_range(&source, Span::new(selected, selected), options, &cancel)
+        .unwrap()
+        .expect("complete item before independent recovery");
+    let start = text.find("///").unwrap();
+    let end = text.find("\r\nfn broken").unwrap();
+    assert_eq!(edit.range, Span::new(start, end));
+    assert_eq!(
+        edit.replacement,
+        "/// Item docs.\r\nfn run() {\r\n    val label = \"🙂\";\r\n} // keep"
     );
-    assert!(matches!(result, Err(FormatError::Diagnostics(records)) if !records.is_empty()));
+    let mut output = text.to_owned();
+    output.replace_range(start..end, &edit.replacement);
+    let output_end = start + edit.replacement.len();
+    assert_eq!(&output[..start], &text[..start]);
+    assert_eq!(&output[output_end..], &text[end..]);
+
+    let updated = SourceFile::new("updated.kgr", output);
+    let before = parse(&source, Default::default(), &cancel).unwrap();
+    let after = parse(&updated, Default::default(), &cancel).unwrap();
+    assert!(!before.diagnostics().is_empty());
+    assert_eq!(before.diagnostics().len(), after.diagnostics().len());
+    for (prior, next) in before.diagnostics().iter().zip(after.diagnostics()) {
+        assert_eq!(prior.kind, next.kind);
+        let old = prior.span.unwrap();
+        let new = next.span.unwrap();
+        assert_eq!(
+            (old.start - end, old.end - end),
+            (new.start - output_end, new.end - output_end)
+        );
+    }
+    let second = updated.text().find("label").unwrap();
+    assert_eq!(
+        format_range(&updated, Span::new(second, second), options, &cancel).unwrap(),
+        None
+    );
+    assert!(matches!(
+        format(&source, options, &cancel),
+        Err(FormatError::Diagnostics(_))
+    ));
+    let crlf = text.find("\r\n").unwrap() + 1;
+    assert!(matches!(
+        format_range(&source, Span::new(crlf, crlf), options, &cancel),
+        Err(FormatError::InvalidRange)
+    ));
+}
+
+#[test]
+fn recovered_range_refuses_an_earlier_error_crossing_a_sibling_or_a_missing_seam() {
+    let cancel = CancellationToken::default();
+    let options = Options::default();
+    for (text, anchor, crosses_sibling) in [
+        ("@\nfn ok(){1}\nfn broken(", "fn ok", false),
+        ("fn ok(){1}\nfn broken(", "fn ok", true),
+        ("const VALUE: i32 = 1\nfn broken(", "const VALUE", false),
+    ] {
+        let source = SourceFile::new("refused.kgr", text);
+        let start = text.find(anchor).unwrap();
+        let end = if crosses_sibling { text.len() } else { start };
+        let Err(FormatError::Diagnostics(original)) = format(&source, options, &cancel) else {
+            panic!("expected input diagnostics for {text}");
+        };
+        assert!(matches!(
+            format_range(&source, Span::new(start, end), options, &cancel),
+            Err(FormatError::Diagnostics(records)) if records == original
+        ));
+    }
+}
+
+#[test]
+fn recovered_range_refuses_parser_limit_exhaustion() {
+    let cancel = CancellationToken::default();
+    let depth = ParseLimits::default().max_nesting + 1;
+    let text = format!(
+        "fn ok(){{1}}\nfn limit(){{{}1{}}}",
+        "(".repeat(depth),
+        ")".repeat(depth)
+    );
+    let source = SourceFile::new("parser-limit.kgr", text);
+    let parsed = parse(&source, Default::default(), &cancel).unwrap();
+    assert!(parsed.diagnostics().iter().any(|diagnostic| {
+        matches!(diagnostic.kind, DiagnosticKind::CompileLimitExceeded { .. })
+    }));
+    assert!(matches!(
+        format_range(&source, Span::new(0, 0), Options::default(), &cancel),
+        Err(FormatError::Diagnostics(_))
+    ));
 }
 
 #[rstest]

@@ -5,14 +5,12 @@ use crate::{
     aggregates::{CatalogView, InherentConstSignature, implementations::ImplementationSearchError},
     declarations::Declarations,
     typeck::{
-        generic_match,
         members::MemberQuery,
         queries::SemaQueries,
         state::TypeCheckState,
         table::SignatureFacts,
         ty::{TypeContext, resolve_type_in},
     },
-    types::{TyExt, TypeSubstitution},
 };
 use kagari_hir::{
     collections::{HashMap, HashSet},
@@ -155,24 +153,9 @@ pub(super) fn select_inherent<'a>(
         if item.site.name != name {
             continue;
         }
-        let mut substitution = TypeSubstitution::default();
-        generic_match::infer(
-            &item.owner,
-            query.receiver,
-            &item.generic_params,
-            &mut substitution,
-            query.cancel,
-            None,
-        )
-        .map_err(SelectionError::Search)?;
-        if item.owner.substitute(&substitution) != *query.receiver
-            || !item
-                .generic_params
-                .iter()
-                .all(|p| substitution.contains_key(p))
-            || !query
-                .bounds_allow(&item.bounds, &substitution, None, false)
-                .map_err(SelectionError::Search)?
+        if !query
+            .inherent_const_applies(item)
+            .map_err(SelectionError::Search)?
         {
             continue;
         }

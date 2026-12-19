@@ -1,0 +1,41 @@
+use crate::shapes::Point;
+
+mod shapes {
+    pub struct Point<T> {
+        pub val x: T,
+        pub val y: T,
+        val secret: T,
+    }
+}
+
+trait Measure {
+    type Item;
+    const LIMIT: i32;
+
+    fn measure(self) -> Self::Item;
+
+    fn present(self) -> i32 {
+        1
+    }
+}
+
+struct Reader {}
+
+impl Measure for Reader {
+    fn present(self) -> i32 {
+        2
+    }
+}
+
+#[tool::allow("unused_parameter")]
+fn fields(point: Point<i32>, y: i32) {
+    val copy = Point { x: 1, ..point };
+    match point {
+        Point { x, .. } => {},
+    }
+}
+
+fn infer_fields() {
+    val unknown = Point {};
+    val text = "unused_parameter";
+}

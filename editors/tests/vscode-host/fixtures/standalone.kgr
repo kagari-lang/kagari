@@ -1,3 +1,9 @@
-fn answer() -> i32 {
-    42
+/// Adds one to a seed.
+fn smoke_answer(seed: i32) -> i32 {
+    seed + 1
+}
+
+fn main() -> i32 {
+    val result: i32 = smoke_answer(41);
+    result
 }

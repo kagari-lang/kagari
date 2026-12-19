@@ -1,3 +1,4 @@
+/// Provides the answer for the editor smoke test.
 pub fn answer() -> i32 {
     42
 }

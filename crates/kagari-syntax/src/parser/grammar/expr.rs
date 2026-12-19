@@ -164,40 +164,41 @@ impl Parser<'_> {
         )
     }
 
-    fn binary_operator(&self) -> Option<(u8, BinaryOp, usize)> {
-        let (precedence, operator) = match self.current_kind() {
-            TokenKind::PipePipe => (0, BinaryOp::Or),
-            TokenKind::AmpAmp => (1, BinaryOp::And),
-            TokenKind::EqEq => (2, BinaryOp::Equal),
-            TokenKind::NotEq => (2, BinaryOp::NotEqual),
-            TokenKind::IdentityEq => (2, BinaryOp::IdentityEqual),
-            TokenKind::IdentityNotEq => (2, BinaryOp::IdentityNotEqual),
+    fn binary_operator(&self) -> Option<(BinaryOp, usize)> {
+        let operator = match self.current_kind() {
+            TokenKind::PipePipe => BinaryOp::Or,
+            TokenKind::AmpAmp => BinaryOp::And,
+            TokenKind::EqEq => BinaryOp::Equal,
+            TokenKind::NotEq => BinaryOp::NotEqual,
+            TokenKind::IdentityEq => BinaryOp::IdentityEqual,
+            TokenKind::IdentityNotEq => BinaryOp::IdentityNotEqual,
             TokenKind::Lt if self.joint_shift() == Some(SyntaxKind::Shl) => {
-                return Some((8, BinaryOp::ShiftLeft, 2));
+                return Some((BinaryOp::ShiftLeft, 2));
             }
             TokenKind::Gt if self.joint_shift() == Some(SyntaxKind::Shr) => {
-                return Some((8, BinaryOp::ShiftRight, 2));
+                return Some((BinaryOp::ShiftRight, 2));
             }
-            TokenKind::Lt if self.joint_shift().is_none() => (3, BinaryOp::Less),
-            TokenKind::Le => (3, BinaryOp::LessEqual),
-            TokenKind::Gt if self.joint_shift().is_none() => (3, BinaryOp::Greater),
-            TokenKind::Ge => (3, BinaryOp::GreaterEqual),
-            TokenKind::Pipe => (4, BinaryOp::BitOr),
-            TokenKind::Caret => (5, BinaryOp::BitXor),
-            TokenKind::Amp => (6, BinaryOp::BitAnd),
-            TokenKind::Plus => (9, BinaryOp::Add),
-            TokenKind::Minus => (9, BinaryOp::Subtract),
-            TokenKind::Star => (10, BinaryOp::Multiply),
-            TokenKind::Slash => (10, BinaryOp::Divide),
-            TokenKind::Percent => (10, BinaryOp::Remainder),
+            TokenKind::Lt if self.joint_shift().is_none() => BinaryOp::Less,
+            TokenKind::Le => BinaryOp::LessEqual,
+            TokenKind::Gt if self.joint_shift().is_none() => BinaryOp::Greater,
+            TokenKind::Ge => BinaryOp::GreaterEqual,
+            TokenKind::Pipe => BinaryOp::BitOr,
+            TokenKind::Caret => BinaryOp::BitXor,
+            TokenKind::Amp => BinaryOp::BitAnd,
+            TokenKind::Plus => BinaryOp::Add,
+            TokenKind::Minus => BinaryOp::Subtract,
+            TokenKind::Star => BinaryOp::Multiply,
+            TokenKind::Slash => BinaryOp::Divide,
+            TokenKind::Percent => BinaryOp::Remainder,
             _ => return None,
         };
-        Some((precedence, operator, 1))
+        Some((operator, 1))
     }
 
     fn parse_binary(&mut self, minimum: u8) -> Built<Expr> {
         let mut lhs = self.parse_cast();
-        while let Some((precedence, operation, pieces)) = self.binary_operator() {
+        while let Some((operation, pieces)) = self.binary_operator() {
+            let precedence = operation.precedence();
             if precedence < minimum || !self.continue_parsing() {
                 break;
             }

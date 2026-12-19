@@ -83,6 +83,12 @@ Lines to a file instead of logging them to stderr. Diagnostics default to 150 ms
 after edits; `--debounce-ms` sets the launch default and
 `workspace/didChangeConfiguration` accepts `kagari.debounceMs`.
 
+Typing in an open document uses current buffers and the last committed disk
+observations. If an external tool changes a dependency, manifest or Host export
+without notifying the server, an ordinary body edit can keep using the older
+disk state. Saving an affected document, a relevant file notification or
+`kagari/refreshDeclarations` refreshes the affected roots.
+
 Use `cargo test --locked -p kagari-analyzer --test stdio` for real process framing,
 loopback transport and lifecycle checks without launching an editor.
 
@@ -154,6 +160,16 @@ the entire interpolated parent. Zed editing overrides use whole-string ranges
 with smaller identifier-hole overrides, including empty strings and edge cursors.
 
 ## Validation scope
+
+The Windows FMT04 run used the same release analyzer for VS Code 1.150.0
+development and installed-VSIX hosts and Zed 1.33.0. VS Code exercised native
+brace splitting, indentation and dedentation for three bracket kinds, both
+doc-comment prefixes, Tab indentation from the formatting request, and project
+width inheritance, override, reset and watched-file updates and removal. Zed
+loaded the WASI SDK 34 artifacts, used actual Enter edits to indent an array and
+align its closing bracket, and resolved Markdown before inserting `answer()`.
+The focused Node suites and the native assertions passed. The analyzer image
+and repeat measurements are recorded in the [final Windows results](../docs/performance-baseline.md#final-lsp-and-formatter-confirmation-on-windows).
 
 On macOS arm64, VS Code 1.145.0 loaded the installed VSIX and resolved exact
 definitions through the analyzer in both workspace folders. The smoke also

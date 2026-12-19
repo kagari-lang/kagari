@@ -1,5 +1,6 @@
 pub struct Token {}
 
+/// Returns the provider value.
 pub fn helper() -> i32 {
     7
 }

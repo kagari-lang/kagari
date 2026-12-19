@@ -38,7 +38,7 @@ pub(super) fn active_call(
     Ok(selected.map(|(_, call)| call))
 }
 
-fn call_at(
+pub(super) fn call_at(
     node: NodeRef<'_>,
     offset: usize,
     cancel: &CancellationToken,

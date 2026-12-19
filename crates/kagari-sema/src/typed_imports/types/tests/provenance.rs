@@ -1,5 +1,8 @@
-use crate::{db::SemanticDb, tests::insert_import_test_source as insert};
+use crate::{
+    db::SemanticDb, declarations::DeclarationId, tests::insert_import_test_source as insert,
+};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_types::names::NameNamespace;
 
 #[test]
 fn inherited_trait_surfaces_follow_edits_without_becoming_explicit_imports() {
@@ -40,22 +43,30 @@ fn inherited_trait_surfaces_follow_edits_without_becoming_explicit_imports() {
         .signature_declarations(&Default::default())
         .unwrap()
         .imported_types();
-    let (parent_id, old_parent) = old_types
-        .nominal_types
+    let child = old
+        .module(facade)
+        .unwrap()
+        .declarations()
         .iter()
-        .find(|(_, surface)| surface.declaration.name == "Parent" && surface.id.unit.file == parent)
+        .find(|declaration| declaration.name == "Child")
         .unwrap();
-    assert!(
-        old_types
-            .resolutions
-            .values()
-            .any(|surface| surface.declaration.name == "Child")
-    );
-    assert!(
-        old_types
-            .resolutions
-            .values()
-            .all(|surface| surface.declaration.id != old_parent.declaration.id)
+    let DeclarationId::Definition(child_id) = &child.id else {
+        panic!("expected named child trait");
+    };
+    let old_child = old_types.by_declaration(child_id).unwrap();
+    let [supertrait] = old_child.supertraits.as_slice() else {
+        panic!("Child must inherit Parent");
+    };
+    let parent_id = &supertrait.declaration;
+    let old_parent = old_types.by_declaration(parent_id).unwrap();
+    let declarations = old_root
+        .signature_declarations(&Default::default())
+        .unwrap();
+    assert_eq!(old_parent.id.unit.file, parent);
+    assert_eq!(old_parent.declaration.name, "Parent");
+    assert_eq!(
+        declarations.resolve_definition(parent_id, NameNamespace::Type, &Default::default()),
+        Ok(None)
     );
     assert_eq!(old_parent.trait_methods[0].name, "read");
     assert_eq!(old_parent.associated_types, ["Item"]);
@@ -97,19 +108,15 @@ fn inherited_trait_surfaces_follow_edits_without_becoming_explicit_imports() {
         .signature_declarations(&Default::default())
         .unwrap()
         .imported_types();
-    let current_parent = current_types.nominal_types.get(parent_id).unwrap();
-    assert!(
-        current_types
-            .resolutions
-            .values()
-            .all(|surface| surface.declaration.id != current_parent.declaration.id)
-    );
-
-    let child = current_types
-        .resolutions
-        .values()
-        .find(|surface| surface.declaration.name == "Child")
+    let current_parent = current_types.by_declaration(parent_id).unwrap();
+    let declarations = current_root
+        .signature_declarations(&Default::default())
         .unwrap();
+    assert_eq!(
+        declarations.resolve_definition(parent_id, NameNamespace::Type, &Default::default()),
+        Ok(None)
+    );
+    let child = current_types.by_declaration(child_id).unwrap();
     let [supertrait] = child.supertraits.as_slice() else {
         panic!("Child must still inherit Parent");
     };

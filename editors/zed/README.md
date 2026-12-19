@@ -23,11 +23,22 @@ arguments and environment variables directly to the executable.
   "lsp": {
     "kagari-analyzer": {
       "binary": { "path": "/absolute/path/to/kagari-analyzer" },
-      "settings": { "checkOnSave": { "mode": "off" } }
+      "settings": {
+        "checkOnSave": { "mode": "off" },
+        "completion": { "callableSnippets": "none" }
+      }
     }
   }
 }
 ```
+
+The default `addParentheses` adds parentheses and argument tab stops in call
+positions. Set `callableSnippets` to `none` to insert only the callable name.
+Set it back to `addParentheses` to restore the default in a running session.
+**Format** uses project `[format]` settings from `Kagari.tools.toml` and Zed's
+indentation style and tab size. Set `format.maxWidth` in the language server's
+`settings` object if you need to override the project width. Tree-sitter indent
+queries align bracketed contents and closing delimiters as you edit.
 
 From `editors/`, after `npm ci`:
 
@@ -133,6 +144,11 @@ two artifacts in `build.json`.
 npm run test:zed-host -- --sdk=<WASI-SDK-34-root>
 # Reuse an actual build rather than compiling again:
 npm run test:zed-host -- --build-json=<absolute-path-to-build.json>
+# Check native callable completion with both preference values:
+npm run test:zed-host -- --build-json=<absolute-path-to-build.json> --completion=addParentheses
+npm run test:zed-host -- --build-json=<absolute-path-to-build.json> --completion=none
+# Check syntax-based indentation in the native editor:
+npm run test:zed-host -- --build-json=<absolute-path-to-build.json> --indent
 # Metadata-only diagnostic; this intentionally cannot pass full acceptance:
 npm run test:zed-host -- --index-only --duration-ms=15000
 ```
@@ -158,6 +174,18 @@ configuration forwarding, a definition request at the caller, the exact
 cross-file declaration range and Zed opening that file in response. The
 `--index-only` diagnostic exits **2** after metadata indexing. A failed probe
 exits **1**. Shutdown targets only the spawned process tree.
+
+For each `--completion` run, show completions at the fixture's initial
+caret, accept `answer`, and save the scratch file. The probe checks the actual
+completion and resolve exchange and compares the saved buffer with the expected
+insertion (`answer()` for `addParentheses` and `answer` for `none`). Run the
+default probe separately to check cross-file navigation with F12.
+
+For `--indent`, press Enter at the fixture's initial caret inside the inline
+array. Move to the end of the new line and left twice to put the caret before
+`]`. Press Enter again and save. The probe verifies the saved array elements
+are indented one level relative to the opener and the closing delimiter is
+aligned with its owning line.
 
 ## Manual editing checks
 

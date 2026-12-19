@@ -3,7 +3,7 @@
 use super::{
     ProjectionError,
     host_checks::{HostChecks, Published},
-    local::{EffectiveSources, PackageGraph},
+    local::{EffectiveSources, PackageGraph, SourceCapture},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -43,7 +43,8 @@ pub(super) struct ProjectCapture {
     pub(super) volume: PathBuf,
     pub(super) disk: FilesystemSources,
     pub(super) graph: PackageGraph<String>,
-    pub(super) texts: BTreeMap<String, Arc<str>>,
+    pub(super) sources: SourceCapture,
+    pub(super) lookup_bytes: BTreeMap<String, Option<usize>>,
     pub(super) manifests: BTreeSet<String>,
     pub(super) declarations: Declarations,
 }
@@ -134,12 +135,14 @@ pub(super) fn capture_project(
     let packages =
         resolve_local_sources(&input, &project, limits, cancel).map_err(display_error)?;
     let manifests = input.paths.into_inner();
-    let (graph, texts) = if let Some(overlays) = overlays {
+    let lookup_bytes = RefCell::default();
+    let (graph, sources) = if let Some(overlays) = overlays {
         let effective = EffectiveSources {
             disk: &disk,
             volume,
             overlays,
             read_error: RefCell::default(),
+            lookup_bytes: Some(&lookup_bytes),
         };
         let result = PackageGraph::discover(packages, &effective, volume, cancel)?;
         if let Some(error) = effective.read_error.into_inner() {
@@ -176,7 +179,8 @@ pub(super) fn capture_project(
         volume: volume.to_path_buf(),
         disk,
         graph,
-        texts,
+        sources,
+        lookup_bytes: lookup_bytes.into_inner(),
         manifests,
         declarations: Declarations {
             directory: export_directory,

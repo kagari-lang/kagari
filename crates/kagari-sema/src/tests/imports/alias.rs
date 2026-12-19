@@ -289,7 +289,7 @@ fn type_alias_rejects_native_only_attributes() {
             .clone();
         let declared = declare_analysis(lowered, imports, graph.catalog.clone(), &cancel).unwrap();
         let (surfaces, _) = WorkspaceTypeSurfaces::prepare([&declared], None, &cancel).unwrap();
-        let types = surfaces.bindings(&declared.names.facts, &cancel).unwrap();
+        let types = surfaces.imported_types();
         let prepared = declared
             .check_signatures(types, &mut Default::default(), None, &cancel)
             .unwrap();

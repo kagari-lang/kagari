@@ -267,6 +267,12 @@ game package (Windows 11 x64 Release, `rustc 1.100.0`, default features +
 
 ## 5. LSP (`kagari-analyzer`) Architecture & Reactivity
 
+The observations in this section describe `e6f933387`. LSP06–LSP08 have since
+reused committed disk observations, staged interactive queries and removed
+candidate re-enumeration during Resolve. Current behavior and measured outcomes
+belong to the [language server architecture](architecture.md#language-server-foundation)
+and [matched stdio workloads](performance-baseline.md#lsp06-stdio-at-40k-100k-and-300k-loc-on-windows).
+
 ### 5.1 Codebase Composition (`e6f933387`)
 `crates/kagari-analyzer/` is **41,845 non-bench `.rs` lines**, of which
 **53.0% (22,160 LOC) is tests** (led by `src/query_tests/` at 11,668 LOC) and
@@ -328,12 +334,11 @@ On a single body-edit keystroke (`textDocument/didChange`) at 100k / 300k LOC
 | :---: | --- | --- | --- |
 | **P0-1** | **Pre-checked immutable Core/Alloc/Std semantic baseline (`.rmeta` / `LazyLock`) + break package-hub SCCs** | Frontend, CLI, Hot Reload, LSP | Cold `Core`/`Full` check: **51–382 ms → <10–20 ms**; resident reload: **173 ms → ~15 ms** |
 | **P0-2** | **Check exact build cache *before* `SourceSession::standard` + compile-time `BUILD_ID` (stop hashing `kg` binary)** | `kg build`, `kgc` | Unchanged `kg build`: **417 ms → <40 ms** (~10×) |
-| **P0-3** | **LSP incremental `didChange` (skip disk discovery unless `mod` edges or manifests change) + <5 ms syntax-diagnostic fast path** | `kagari-analyzer` | Cuts **241–405 ms** off every keystroke; syntax squiggles **362–957 ms → <5 ms** |
-| **P0-4** | **Fix 3 frontend O(N²) passes (`reexport_allowed`, lazy `TypeSurfaceData`, indexed `function_type_context`) + single-flight lock on `signature_facts()` + reuse `Arc<SignatureFacts>` across body edits** | Frontend, Hot Reload, LSP | Eliminates Lane 1/2 thundering herd; **5×–10×** faster warm checks & LSP queries |
+| **P0-4** | **Profile the remaining frontend passes, including `function_type_context`, after the measured LSP signature and catalog changes** | Frontend, Hot Reload | Re-establish attributable costs before setting further targets |
 | **P0-5** | **Bytecode loading 4-step cleanup:** lazy `wire::fingerprint` (−13.7 ms), trait-indexed + non-O(M²) `ProofCatalog` (−25 ms), defer runtime `ReloadFacts`/2nd `ProofCatalog` (−15 ms), streaming `evidence` hash + cached decoded platform records | `.kbc`/`.kapp` load, CLI startup | `Full` load: **92 ms → ~10–20 ms** (5×–9×); `Core` load: **423 µs → ~100 µs** |
 | **P1-6** | **Bytecode size slimming:** stop duplicating Core `SourceManifest`/`RetainedEvidence` across 7 `KSYS` images, fixed-width/optional source fingerprints, DEX-style shared package `DefTable` | `.kbc`, `.kapp`, platform images | 7 platform images: **334 KiB → ~100–130 KiB**; `io.kbc`: **28 KiB → ~1–2 KiB** |
 | **P1-7** | **Single-pass `FnCtxt` + obligation queue (retire 128-round `solve_root`), cache `CheckedBody` per `BodyKey` (or fold into direct MIR lowering), intern `Ty`, unlock module-level body parallelism** | Frontend compile throughput, `kagari-sema` LOC | Complex body checking **3×–6×** faster; simplifies `typeck/body/` |
-| **P1-8** | **Route LSP `hover`/`completion`/`goto_definition` to per-body `ModuleView::body()` + cached `SourceSites` + fix `completionItem/resolve` recomputation; replace toy `sessions.bin` & CST-rechecking `LibraryUnit` with true per-package `.rmeta` + interface-hash early cutoff; add content-hashed JIT code reuse / lazy tiered JIT on `SharedProgram::reload_package()`** | LSP reactivity, real incremental builds, live hot-reload latency | 100k–300k LOC LSP interactive p95 **<30 ms**; genuine separate compilation; 1-line JIT hot-reload turnaround **~700–1,100 ms → <50 ms** |
+| **P1-8** | **Replace `sessions.bin` and CST-rechecking `LibraryUnit` with per-package metadata and interface-hash early cutoff. Evaluate content-hashed code reuse and lazy tiered JIT on `SharedProgram::reload_package()`.** | Incremental builds and live hot reload | Separate compilation; 1-line JIT hot-reload turnaround **~700–1,100 ms → <50 ms** |
 
 ---
 

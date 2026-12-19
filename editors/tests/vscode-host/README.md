@@ -55,6 +55,16 @@ to the exact URI and name range in each root. It repeats navigation after an
 unsaved editor edit and after a disk-only change. The suite then enables CodeLens
 through VS Code settings, resolves a reference count, and executes the peek command.
 
+The completion check accepts a callable suggestion from the actual editor,
+types at the argument tab stop, resolves documentation, and checks plain
+insertion after switching the setting off. Resetting the setting restores snippets.
+
+The formatting check executes **Format Document** on an unsaved draft with tab
+indentation, changes and resets the editor's width override, and verifies new
+project settings after disk-only changes and deletion. The Enter checks verify
+brace splitting, opening and closing delimiter indentation, and continuation
+of both doc comment prefixes.
+
 In both Default Light Modern and Default Dark Modern, the suite checks line and
 block comment toggling, double and single quote pairing in code, suppression of
 angle bracket autoclose, bracket suppression in string and comment text, code

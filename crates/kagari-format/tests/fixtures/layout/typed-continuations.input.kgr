@@ -1,0 +1,15 @@
+use core::cmp::Eq;
+use core::cmp::Ord;
+const FIRST:i32=1;
+const LAST:i32=8;
+
+fn pair()->(i32,i32){(FIRST,LAST)}
+// Explains the callable below.
+fn apply(source:Items){
+    val callback:fn(i32)->()=accept;
+
+
+    source.for_each(|item|{consume(item);});
+    receiver.start().transform(primary).transform(secondary).finish();
+    total=first_value+second_value+third_value+last_value;
+}

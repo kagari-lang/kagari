@@ -1,18 +1,100 @@
 //! Whole-document and range formatting over the exact admitted text revision.
 
-use crate::language::{offset, range};
+use crate::{
+    language::{offset, range},
+    scheduler::Pool,
+};
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_format::{FormatError, Options, format, format_range};
+use kagari_format::{FormatError, IndentStyle, Options, format, format_range};
 use kagari_source::source::SourceFile;
 use lsp_types::{FormattingOptions, Range, TextEdit};
+use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, to_value};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+};
+use toml::from_str;
+
+pub(crate) const PROJECT_OPTIONS_FILE: &str = "Kagari.tools.toml";
+
+pub(crate) type ProjectOptions = Arc<OnceLock<Result<Options, String>>>;
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ProjectFile {
+    format: Options,
+    #[serde(rename = "lint")]
+    _lint: Option<IgnoredAny>,
+}
+
+pub(crate) struct Settings {
+    pub(crate) projects: Vec<ProjectOptions>,
+    pub(crate) max_width: Result<Option<usize>, String>,
+}
+
+impl Settings {
+    pub(crate) fn options(&self, request: FormattingOptions) -> Result<Options, String> {
+        let width = self.max_width.as_ref().map_err(Clone::clone)?;
+        let effective = |mut options: Options| {
+            options.max_width = width.unwrap_or(options.max_width);
+            options.indent_width = request.tab_size as usize;
+            options.indent_style = if request.insert_spaces {
+                IndentStyle::Spaces
+            } else {
+                IndentStyle::Tabs
+            };
+            options
+        };
+        let mut agreed = None;
+        for project in &self.projects {
+            let loaded = project
+                .get()
+                .expect("style capture precedes formatting on the syntax lane");
+            let options = effective(*loaded.as_ref().map_err(Clone::clone)?);
+            if agreed.is_some_and(|previous| previous != options) {
+                return Err(
+                    "owning workspace roots disagree on effective formatting options".into(),
+                );
+            }
+            agreed = Some(options);
+        }
+        Ok(agreed.unwrap_or_else(|| effective(Options::default())))
+    }
+}
+
+/// Schedule a snapshot before any request can capture it. The syntax lane is FIFO
+/// with one worker, so consumers on that lane always see a completed snapshot.
+pub(crate) fn capture_project_options(lane: &Pool, root: &Path) -> ProjectOptions {
+    let path = root.join(PROJECT_OPTIONS_FILE);
+    let captured = ProjectOptions::default();
+    let worker = captured.clone();
+    if let Err(error) = lane.submit(move || {
+        worker.get_or_init(|| project_options(path));
+    }) {
+        captured.get_or_init(|| Err(error));
+    }
+    captured
+}
+
+fn project_options(path: PathBuf) -> Result<Options, String> {
+    match fs::read_to_string(&path) {
+        Ok(text) => from_str::<ProjectFile>(&text)
+            .map(|file| file.format)
+            .map_err(|error| format!("{}: {error}", path.display())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Options::default()),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
 
 pub(crate) fn run(
     input: &SourceFile,
-    options: FormattingOptions,
+    options: Options,
     cancel: &CancellationToken,
 ) -> Result<Value, String> {
-    let output = match format(input, layout_options(options), cancel) {
+    let output = match format(input, options, cancel) {
         Ok(output) => output,
         Err(FormatError::Diagnostics(_)) => return encode_edits(None),
         Err(error) => return Err(format!("cannot format document: {error:?}")),
@@ -23,30 +105,18 @@ pub(crate) fn run(
 pub(crate) fn run_range(
     input: &SourceFile,
     selection: Range,
-    options: FormattingOptions,
+    options: Options,
     cancel: &CancellationToken,
 ) -> Result<Value, String> {
     let start = offset(input, selection.start).ok_or("invalid formatting range start")?;
     let end = offset(input, selection.end).ok_or("invalid formatting range end")?;
-    let edit = match format_range(
-        input,
-        Span::new(start, end),
-        layout_options(options),
-        cancel,
-    ) {
+    let edit = match format_range(input, Span::new(start, end), options, cancel) {
         Ok(Some(edit)) => edit,
         Ok(None) | Err(FormatError::Diagnostics(_)) => return encode_edits(None),
         Err(error) => return Err(format!("cannot format range: {error:?}")),
     };
     let range = range(input, edit.range).ok_or("formatted edit has an invalid input span")?;
     encode_edits(Some(TextEdit::new(range, edit.replacement)))
-}
-
-fn layout_options(options: FormattingOptions) -> Options {
-    Options {
-        indent_width: options.tab_size as usize,
-        ..Options::default()
-    }
 }
 
 fn encode_edits(edit: Option<TextEdit>) -> Result<Value, String> {

@@ -50,7 +50,7 @@ fn static_imports_reexports_inline_modules_and_navigation_keep_original_identity
         FileQueries::new(file, &Default::default())
             .unwrap()
             .definition_at(text.rfind("count }").unwrap()),
-        Some(target)
+        Some(&target)
     );
     assert_eq!(
         FileQueries::new(file, &Default::default())
@@ -71,7 +71,7 @@ fn static_imports_reexports_inline_modules_and_navigation_keep_original_identity
                 .queries()
                 .definition_at(root, offset, &Default::default())
                 .unwrap(),
-            Some(target),
+            Some(target.clone()),
             "{reference}"
         );
     }
@@ -179,12 +179,15 @@ fn read_local(arg: i32) -> i32 {
     );
     let candidates = FileQueries::new(file, &Default::default())
         .unwrap()
-        .method_completions(text.find("packet. }").unwrap() + 7);
+        .method_completions(text.find("packet. }").unwrap() + 7, &Default::default())
+        .unwrap();
     let read = candidates
         .iter()
-        .find(|candidate| candidate.name == "read")
+        .find(|candidate| candidate.label == "read")
         .unwrap();
-    let method = snapshot.declaration(&read.declaration).unwrap();
+    let method = snapshot
+        .declaration(read.declaration.as_ref().unwrap())
+        .unwrap();
     assert_eq!(
         method.source_location().unwrap().range.start,
         text.find("read(self)").unwrap()

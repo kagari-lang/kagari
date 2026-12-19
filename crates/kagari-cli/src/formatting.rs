@@ -3,13 +3,8 @@
 pub(crate) mod project;
 mod writeback;
 
-use crate::{
-    CliError,
-    args::FormatArgs,
-    report::Report,
-    tool_config::{FormatConfig, Newline as ConfigNewline},
-};
-use kagari_format::{FormatError, Newline, Options, format};
+use crate::{CliError, args::FormatArgs, report::Report};
+use kagari_format::{FormatError, Options, format};
 use kagari_source::source::SourceFile;
 use std::{
     io::{self, Error, Read, Write},
@@ -53,15 +48,12 @@ fn run_into(path: &Path, args: &FormatArgs, report: &mut Report) -> io::Result<(
     format_captured(source, captured, args.check, options, report)
 }
 
-fn options(args: &FormatArgs, config: &FormatConfig) -> Options {
+fn options(args: &FormatArgs, config: &Options) -> Options {
     Options {
+        indent_style: args.indent_style.unwrap_or(config.indent_style),
         indent_width: args.indent_width.unwrap_or(config.indent_width),
         max_width: args.max_width.unwrap_or(config.max_width),
-        newline: args.newline.unwrap_or(match config.newline {
-            ConfigNewline::Preserve => Newline::Preserve,
-            ConfigNewline::Lf => Newline::Lf,
-            ConfigNewline::Crlf => Newline::Crlf,
-        }),
+        newline: args.newline.unwrap_or(config.newline),
     }
 }
 
@@ -97,6 +89,15 @@ fn format_captured(
             for diagnostic in diagnostics {
                 report.source_diagnostic(source.name(), diagnostic, &source);
             }
+        }
+        Err(FormatError::InvalidOptions) => {
+            report.summary.incomplete += 1;
+            report.summary.exit_code = 2;
+            report.operational(
+                source.name(),
+                "KG_FORMAT",
+                "indent width must be 1–16 and maximum width must be 20–1000",
+            );
         }
         Err(error) => {
             report.summary.incomplete += 1;

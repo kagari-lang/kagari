@@ -425,26 +425,10 @@ impl<'a> BodyChecker<'a> {
     }
 
     pub(super) fn resolve_struct_id(&self, path: PathNames<'_>) -> Option<DefinitionId> {
-        let resolved = self.declarations.resolve_type_path(path)?;
-        if matches!(resolved, ResolvedName::Struct(_)) {
-            return self.declarations.definition(resolved).cloned();
-        }
-        if let Some((_, alias)) = resolved_alias(self.declarations, &resolved) {
-            return match alias.target.kind() {
-                TyKind::Struct(ty) => Some(ty.declaration.clone()),
-                _ => None,
-            };
-        }
-        let TyKind::Struct(id) = self
-            .declarations
-            .imported_types()
-            .resolved(&resolved)?
-            .ty
-            .kind()
-        else {
-            return None;
-        };
-        Some(id.declaration.clone())
+        self.declarations
+            .struct_definition(path, self.cancel)
+            .ok()?
+            .cloned()
     }
 
     pub(super) fn resolve_enum_id(&self, path: PathNames<'_>) -> Option<DefinitionId> {

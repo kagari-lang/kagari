@@ -254,6 +254,49 @@ impl SourceSnapshot {
         self.revision
     }
 
+    /// Check whether file revisions, module bindings, and package scopes are
+    /// equivalent, independently of the revision of the surrounding database.
+    pub fn same_projected_inputs(&self, other: &Self) -> bool {
+        (Arc::ptr_eq(&self.packages, &other.packages) || self.packages == other.packages)
+            && (Arc::ptr_eq(&self.files, &other.files)
+                || self.files.len() == other.files.len()
+                    && self
+                        .files
+                        .values()
+                        .zip(other.files.values())
+                        .all(|(left, right)| {
+                            left.id() == right.id()
+                                && left.revision() == right.revision()
+                                && left.module_identity() == right.module_identity()
+                        }))
+    }
+
+    /// Replace the text of edited members of this projection. The caller has
+    /// established that membership and package scopes are still current.
+    /// Returns `None` when none of the edits belong to this projection.
+    /// Physical IDs identify the same source across revisions and projections.
+    pub fn with_projected_edits<'a>(
+        &self,
+        revision: Revision,
+        edited: impl IntoIterator<Item = &'a Arc<SourceFile>>,
+    ) -> Option<Self> {
+        let mut replacements = edited.into_iter().filter_map(|edited| {
+            let old = self.file(edited.id())?;
+            let bound = edited.project(old.module_identity().clone());
+            Some((bound.id(), bound))
+        });
+        let first = replacements.next()?;
+        let mut files = self.files.clone();
+        let entries = Arc::make_mut(&mut files);
+        entries.insert(first.0, first.1);
+        entries.extend(replacements);
+        Some(Self {
+            revision,
+            files,
+            packages: self.packages.clone(),
+        })
+    }
+
     /// Select and bind effective documents and attach the package environment for one context.
     /// Omitted documents do not participate. The projected snapshot keeps the physical
     /// revision; selected files keep their text, FileId and file revision. Module ownership

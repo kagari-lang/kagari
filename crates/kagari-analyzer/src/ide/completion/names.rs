@@ -1,0 +1,794 @@
+//! Completion spellings selected by the same scopes and namespaces used by HIR.
+
+use super::{
+    CompletionCandidate, CompletionKind, CompletionRelevance, candidate,
+    context::{CompletionSite, NameRole, PathOwner, SiteKind},
+};
+use crate::{
+    file::{FileQueries, SelectedBody, VisibleBinding},
+    methods::method_detail,
+};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::{DefinitionKind, definition::DefinitionId},
+    span::Span,
+};
+use kagari_hir::{
+    hir::item::Item,
+    imports::{
+        BindingOrigin, NamespaceId, ResolvedTarget,
+        catalog::{LookupContext, LookupHit, LookupResult, NamespaceResult},
+    },
+};
+use kagari_sema::{
+    aggregates::{CatalogView, implementations::ImplementationSearchError},
+    analysis::error::AnalysisError,
+    callable::CallableSignature,
+    db::{ModuleView, ProjectView},
+    declarations::DeclarationId,
+    resolver::resolved::ResolvedName,
+    semantic::signatures::TypedFunction,
+    typeck::{
+        GenericBounds,
+        members::{self, MemberQuery},
+        table::ResolvedTypeRef,
+    },
+    types::TypeSubstitution,
+};
+use kagari_syntax::ast::{borrow::Ast, misc::GenericParamList, ty::QualifiedType, visit::NodeRef};
+use kagari_types::{
+    names::NameNamespace,
+    scalar::BuiltinType,
+    surface::{builtin_type, builtin_types},
+    ty::{NominalTy, Ty, TyKind},
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) fn in_scope(
+    view: &ProjectView,
+    module: ModuleView<'_>,
+    role: NameRole,
+    enclosing: &[NodeRef<'_>],
+    locals: &[VisibleBinding],
+    cancel: &CancellationToken,
+) -> Result<Vec<CompletionCandidate>, AnalysisError> {
+    let mut result = Vec::new();
+    let mut shadowed = BTreeSet::new();
+    if matches!(role, NameRole::Type | NameRole::Bound) {
+        generic_parameters(module, enclosing, &mut result, &mut shadowed, cancel)?;
+    } else {
+        for binding in locals {
+            cancel.check()?;
+            let declaration = &binding.declaration;
+            shadowed.insert(declaration.name.clone());
+            let kind = match &declaration.id {
+                DeclarationId::Definition(id) if id.kind() == Some(DefinitionKind::Function) => {
+                    CompletionKind::Function
+                }
+                _ => CompletionKind::Binding,
+            };
+            let mut item = candidate(declaration, kind);
+            item.relevance = CompletionRelevance::Local;
+            if !binding.ty.is_unresolved() {
+                item.detail = Some(module.declarations().display_type(&binding.ty));
+                item.ty = Some(binding.ty.clone());
+            }
+            result.push(item);
+        }
+    }
+    let namespace = matches!(role, NameRole::Type | NameRole::Bound).then_some(NameNamespace::Type);
+    let names = module.names();
+    for spelling in names.catalog.scope_spellings(&names.items) {
+        cancel.check()?;
+        for category in NameNamespace::ALL {
+            if namespace.is_some_and(|required| category != required)
+                || (shadowed.contains(spelling)
+                    && (namespace.is_some() || category == NameNamespace::Value))
+                || (matches!(role, NameRole::Type)
+                    && builtin_type(spelling).is_some_and(|ty| ty != BuiltinType::String))
+            {
+                continue;
+            }
+            let outcome = names
+                .catalog
+                .lookup_name(&names.items, spelling, category, cancel)?;
+            if let Some(item) = outcome
+                .hit()
+                .and_then(|hit| target(view, module, spelling, hit))
+                && (!matches!(role, NameRole::Bound) || item.kind == CompletionKind::Trait)
+            {
+                result.push(item);
+            }
+        }
+    }
+    if matches!(role, NameRole::Type) {
+        for builtin in builtin_types() {
+            if !result.iter().any(|item| item.label == builtin.name) {
+                result.push(CompletionCandidate::plain(
+                    builtin.name,
+                    CompletionKind::Primitive,
+                ));
+            }
+        }
+    }
+    let keywords: &[&str] = match role {
+        NameRole::Module => &[
+            "async", "const", "enum", "fn", "impl", "mod", "native", "pub", "static", "struct",
+            "trait", "type", "use",
+        ],
+        NameRole::Statement => &[
+            "async", "await", "const", "false", "fn", "for", "if", "loop", "match", "return",
+            "static", "true", "val", "var", "while",
+        ],
+        NameRole::Expression => &[
+            "async", "await", "false", "for", "if", "loop", "match", "return", "true", "while",
+        ],
+        NameRole::Type | NameRole::Bound => &[],
+    };
+    for &keyword in keywords {
+        if !shadowed.contains(keyword) {
+            result.push(CompletionCandidate::plain(keyword, CompletionKind::Keyword));
+        }
+    }
+    if matches!(role, NameRole::Statement | NameRole::Expression)
+        && enclosing.iter().any(|node| {
+            matches!(
+                node,
+                NodeRef::LoopExpr(_) | NodeRef::WhileExpr(_) | NodeRef::ForExpr(_)
+            )
+        })
+    {
+        result.extend(
+            ["break", "continue"]
+                .map(|text| CompletionCandidate::plain(text, CompletionKind::Keyword)),
+        );
+    }
+    for spelling in ["crate", "super", "self"] {
+        if let Some(item) = names
+            .catalog
+            .lookup_name(&names.items, spelling, NameNamespace::Type, cancel)?
+            .hit()
+            .and_then(|hit| target(view, module, spelling, hit))
+            && !result.iter().any(|candidate| candidate.label == spelling)
+        {
+            result.push(item);
+        }
+    }
+    Ok(result)
+}
+
+fn generic_parameters(
+    module: ModuleView<'_>,
+    enclosing: &[NodeRef<'_>],
+    result: &mut Vec<CompletionCandidate>,
+    shadowed: &mut BTreeSet<String>,
+    cancel: &CancellationToken,
+) -> Result<(), AnalysisError> {
+    for &node in enclosing.iter().rev() {
+        cancel.check()?;
+        if matches!(node, NodeRef::TraitDef(_) | NodeRef::ImplBlock(_))
+            && shadowed.insert("Self".into())
+        {
+            result.push(CompletionCandidate::plain(
+                "Self",
+                CompletionKind::TypeParameter,
+            ));
+        }
+        for param in type_parameters(node)
+            .into_iter()
+            .flat_map(|list| list.params())
+        {
+            cancel.check()?;
+            let Some(name) = param.name() else { continue };
+            let span = name.body_span();
+            let Some(declaration) = module.declarations().iter().find(|declaration| {
+                matches!(declaration.id, DeclarationId::GenericParameter { .. })
+                    && declaration.origin.range == span
+            }) else {
+                continue;
+            };
+            if shadowed.insert(declaration.name.clone()) {
+                let mut item = candidate(declaration, CompletionKind::TypeParameter);
+                item.relevance = CompletionRelevance::Local;
+                result.push(item);
+            }
+        }
+        // A module boundary starts a separate declaration environment.
+        if matches!(node, NodeRef::ModuleBody(_)) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn type_parameters(node: NodeRef<'_>) -> Option<Ast<'_, GenericParamList>> {
+    match node {
+        NodeRef::FnDef(node) => node.generic_params(),
+        NodeRef::MethodDef(node) => node.generic_params(),
+        NodeRef::StructDef(node) => node.generic_params(),
+        NodeRef::EnumDef(node) => node.generic_params(),
+        NodeRef::TraitDef(node) => node.generic_params(),
+        NodeRef::ImplBlock(node) => node.generic_params(),
+        NodeRef::TypeAlias(node) => node.generic_params(),
+        NodeRef::NativeTypeDef(node) => node.generic_params(),
+        NodeRef::AssociatedType(node) => node.generic_params(),
+        _ => None,
+    }
+}
+
+pub(super) fn in_path(
+    view: &ProjectView,
+    module: ModuleView<'_>,
+    site: &CompletionSite<'_>,
+    body: Option<&FileQueries<'_>>,
+    cancel: &CancellationToken,
+) -> Result<Vec<CompletionCandidate>, AnalysisError> {
+    let SiteKind::Path {
+        segments,
+        namespace,
+        owner,
+        ..
+    } = &site.kind
+    else {
+        unreachable!("completion path selected by the cursor classifier");
+    };
+    let segments = segments.as_slice();
+    let namespace = *namespace;
+    if let (Some(PathOwner::Qualified(qualified)), Some(namespace)) = (*owner, namespace) {
+        return qualified_items(view, module, qualified, namespace, body, cancel);
+    }
+    if segments.is_empty() {
+        let mut candidates = in_scope(view, module, NameRole::Module, &[], &[], cancel)?;
+        candidates.retain(|candidate| !matches!(candidate.kind, CompletionKind::Keyword));
+        return Ok(candidates);
+    }
+    if namespace.is_some() && segments == ["Self"] {
+        return self_items(view, module, namespace, site.replacement.start, cancel);
+    }
+    if let ([name], Some(namespace)) = (segments, namespace)
+        && site
+            .enclosing
+            .iter()
+            .rev()
+            .take_while(|node| !matches!(node, NodeRef::ModuleBody(_)))
+            .filter_map(|node| type_parameters(*node))
+            .flat_map(|parameters| parameters.params())
+            .any(|parameter| {
+                parameter
+                    .name()
+                    .is_some_and(|token| token.source_text() == *name)
+            })
+    {
+        return generic_items(
+            view,
+            module,
+            name,
+            namespace,
+            site.replacement.start,
+            cancel,
+        );
+    }
+    let names = module.names();
+    let Some(unit) = names.items.source_unit() else {
+        return Ok(Vec::new());
+    };
+    let context = LookupContext::new(unit);
+    let written = segments.join("::");
+    let outcome = names
+        .catalog
+        .lookup_name(&names.items, &written, NameNamespace::Type, cancel)?;
+    let hit = match outcome {
+        LookupResult::Found(hit) => hit,
+        LookupResult::Missing if namespace == Some(NameNamespace::Value) && segments.len() == 1 => {
+            let Some(spec) = builtin_types().iter().find(|spec| spec.name == segments[0]) else {
+                return Ok(Vec::new());
+            };
+            return inherent_items(module, &Ty::builtin(spec.ty), cancel);
+        }
+        _ => return Ok(Vec::new()),
+    };
+    let mut result = Vec::new();
+    if let NamespaceResult::Found(owner) =
+        names.catalog.namespace_of(&context, &hit.target, cancel)?
+    {
+        for spelling in names.catalog.member_spellings(&owner) {
+            cancel.check()?;
+            for category in NameNamespace::ALL {
+                if namespace == Some(NameNamespace::Type) && category != NameNamespace::Type {
+                    continue;
+                }
+                let outcome = names
+                    .catalog
+                    .lookup_member(&context, &owner, spelling, category, cancel)?;
+                if let Some(item) = outcome
+                    .hit()
+                    .and_then(|hit| target(view, module, spelling, hit))
+                    && (namespace.is_none() || item.kind != CompletionKind::Method)
+                    && (namespace != Some(NameNamespace::Value)
+                        || category == NameNamespace::Value
+                        || matches!(
+                            item.kind,
+                            CompletionKind::Module
+                                | CompletionKind::Struct
+                                | CompletionKind::Enum
+                                | CompletionKind::Trait
+                                | CompletionKind::TypeAlias
+                        ))
+                {
+                    result.push(item);
+                }
+            }
+        }
+    }
+    if let Some(PathOwner::Applied(span)) = owner {
+        if namespace == Some(NameNamespace::Value)
+            && let [Some(receiver)] = checked_types(module, [*span], body, cancel)?
+        {
+            result.extend(inherent_items(module, &receiver.ty, cancel)?);
+        }
+    } else if namespace.is_some()
+        && let ResolvedTarget::Source(source) = hit.target
+        && let Some(id) = names.catalog.source_definition(&source)
+    {
+        result.extend(associated_items(view, module, id, namespace, cancel)?);
+    }
+    Ok(result)
+}
+
+fn self_items(
+    view: &ProjectView,
+    module: ModuleView<'_>,
+    namespace: Option<NameNamespace>,
+    offset: usize,
+    cancel: &CancellationToken,
+) -> Result<Vec<CompletionCandidate>, AnalysisError> {
+    let lowered = &module.lowered().module;
+    let contains = |item| {
+        let span = lowered.item_site(item).full;
+        span.start <= offset && offset <= span.end
+    };
+    for item in &lowered.headers.traits {
+        cancel.check()?;
+        if contains(Item::Trait(item.id))
+            && let Some(owner) = module
+                .declarations()
+                .definition(ResolvedName::Trait(item.id))
+        {
+            return associated_items(view, module, owner, namespace, cancel);
+        }
+    }
+    for item in &lowered.headers.impls {
+        cancel.check()?;
+        if !contains(Item::Impl(item.id)) {
+            continue;
+        }
+        let signatures = module.signatures(cancel)?.signature_facts();
+        let Some(receiver) = item
+            .for_type
+            .and_then(|reference| signatures.type_ref(reference))
+        else {
+            return Ok(Vec::new());
+        };
+        let mut result = if namespace == Some(NameNamespace::Value) {
+            inherent_items(module, &receiver.ty, cancel)?
+        } else {
+            Vec::new()
+        };
+        if let Some(reference) = &item.trait_ref
+            && let Some(interface) = signatures.constraint(reference.ty).or_else(|| {
+                let TyKind::Trait(interface) = signatures.type_ref(reference.ty)?.ty.kind() else {
+                    return None;
+                };
+                Some(interface.clone())
+            })
+        {
+            let aggregates = module.aggregates(cancel)?;
+            let catalog = aggregates.scope(cancel)?;
+            let available =
+                tooling_members(catalog.trait_closure(&interface, &receiver.ty, cancel))?;
+            result.extend(interface_items(
+                view,
+                module,
+                &catalog,
+                &receiver.ty,
+                available,
+                namespace,
+                cancel,
+            )?);
+        }
+        return Ok(result);
+    }
+    Ok(Vec::new())
+}
+
+fn generic_items(
+    view: &ProjectView,
+    module: ModuleView<'_>,
+    name: &str,
+    namespace: NameNamespace,
+    offset: usize,
+    cancel: &CancellationToken,
+) -> Result<Vec<CompletionCandidate>, AnalysisError> {
+    let Some(function) = function_at(module, offset, cancel)? else {
+        return Ok(Vec::new());
+    };
+    let Some(parameter) = function
+        .generic_params
+        .iter()
+        .rev()
+        .find(|parameter| parameter.name == name)
+    else {
+        return Ok(Vec::new());
+    };
+    let receiver = parameter.as_type();
+    let aggregates = module.aggregates(cancel)?;
+    let catalog = aggregates.scope(cancel)?;
+    let bounds = tooling_members(catalog.expanded_bounds(&function.bounds, cancel))?;
+    let available = tooling_members(members::interfaces(&catalog, &receiver, &bounds, cancel))?;
+    interface_items(
+        view,
+        module,
+        &catalog,
+        &receiver,
+        available,
+        Some(namespace),
+        cancel,
+    )
+}
+
+fn function_at<'a>(
+    module: ModuleView<'a>,
+    offset: usize,
+    cancel: &CancellationToken,
+) -> Result<Option<&'a TypedFunction>, AnalysisError> {
+    let signatures = module.signatures(cancel)?;
+    let lowered = &module.lowered().module;
+    let mut enclosing = None;
+    for function in signatures.functions() {
+        cancel.check()?;
+        let span = lowered.item_site(Item::Function(function.id)).full;
+        if span.start <= offset && offset <= span.end {
+            let width = span.end - span.start;
+            if enclosing.is_none_or(|(best, _)| width < best) {
+                enclosing = Some((width, function));
+            }
+        }
+    }
+    Ok(enclosing.map(|(_, function)| function))
+}
+
+fn qualified_items(
+    view: &ProjectView,
+    module: ModuleView<'_>,
+    qualified: Ast<'_, QualifiedType>,
+    namespace: NameNamespace,
+    body: Option<&FileQueries<'_>>,
+    cancel: &CancellationToken,
+) -> Result<Vec<CompletionCandidate>, AnalysisError> {
+    let Some(receiver) = qualified.receiver() else {
+        return Ok(Vec::new());
+    };
+    let Some(reference) = qualified.trait_ref() else {
+        return Ok(Vec::new());
+    };
+    let receiver = receiver.body_span();
+    let types = [receiver, reference.body_span()];
+    let [Some(receiver_type), Some(trait_type)] = checked_types(module, types, body, cancel)?
+    else {
+        return Ok(Vec::new());
+    };
+    let TyKind::Trait(interface) = trait_type.ty.kind() else {
+        return Ok(Vec::new());
+    };
+    let aggregates = module.aggregates(cancel)?;
+    let catalog = aggregates.scope(cancel)?;
+    let function = function_at(module, receiver.start, cancel)?;
+    let bounds = match function {
+        Some(function) => tooling_members(catalog.expanded_bounds(&function.bounds, cancel))?,
+        None => GenericBounds::default(),
+    };
+    let available = tooling_members(members::interfaces(
+        &catalog,
+        &receiver_type.ty,
+        &bounds,
+        cancel,
+    ))?;
+    let Some(selected) = available
+        .into_iter()
+        .find(|available| available.satisfies(interface))
+    else {
+        return Ok(Vec::new());
+    };
+    let inherited = tooling_members(catalog.trait_closure(&selected, &receiver_type.ty, cancel))?;
+    interface_items(
+        view,
+        module,
+        &catalog,
+        &receiver_type.ty,
+        inherited,
+        Some(namespace),
+        cancel,
+    )
+}
+
+fn checked_types<const N: usize>(
+    module: ModuleView<'_>,
+    spans: [Span; N],
+    body: Option<&FileQueries<'_>>,
+    cancel: &CancellationToken,
+) -> Result<[Option<ResolvedTypeRef>; N], AnalysisError> {
+    let signatures = module.signatures(cancel)?.signature_facts();
+    let mut ids = [None; N];
+    for (id, range) in module.lowered().module.nodes.type_ref_sites() {
+        cancel.check()?;
+        if let Some(i) = spans.iter().position(|&span| span == range) {
+            ids[i] = Some(id);
+        }
+    }
+    let mut found = ids.map(|id| id.and_then(|id| signatures.type_ref(id).cloned()));
+    if ids
+        .iter()
+        .zip(&found)
+        .all(|(id, ty)| id.is_none() || ty.is_some())
+    {
+        return Ok(found);
+    }
+    let fallback = if body.is_none() {
+        SelectedBody::at(module, spans[0].start, cancel)?
+    } else {
+        None
+    };
+    let query = fallback.as_ref().map(|selected| selected.queries(cancel));
+    let table = body
+        .map(|file| file.facts().typed.type_table())
+        .or_else(|| query.as_ref().map(|file| file.facts().typed.type_table()));
+    if let Some(table) = table {
+        for (reference, id) in found.iter_mut().zip(ids) {
+            if reference.is_none() {
+                *reference = id.and_then(|id| table.type_ref(id).cloned());
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn tooling_members<T: Default>(
+    result: Result<T, ImplementationSearchError>,
+) -> Result<T, AnalysisError> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(ImplementationSearchError::LimitExceeded) => Ok(T::default()),
+        Err(ImplementationSearchError::Cancelled) => Err(Cancelled.into()),
+    }
+}
+
+fn associated_items(
+    view: &ProjectView,
+    module: ModuleView<'_>,
+    owner: &DefinitionId,
+    namespace: Option<NameNamespace>,
+    cancel: &CancellationToken,
+) -> Result<Vec<CompletionCandidate>, AnalysisError> {
+    if owner.kind() == Some(DefinitionKind::Trait) {
+        let aggregates = module.aggregates(cancel)?;
+        let catalog = aggregates.scope(cancel)?;
+        let Some(contract) = catalog.trait_(owner) else {
+            return Ok(Vec::new());
+        };
+        let interface = NominalTy {
+            declaration: owner.clone(),
+            arguments: contract
+                .generic_params
+                .iter()
+                .map(|parameter| parameter.as_type())
+                .collect(),
+            associated_types: Default::default(),
+        };
+        let receiver = Ty::self_type(owner.clone());
+        let available = tooling_members(catalog.trait_closure(&interface, &receiver, cancel))?;
+        return interface_items(
+            view, module, &catalog, &receiver, available, namespace, cancel,
+        );
+    }
+    if namespace == Some(NameNamespace::Type) {
+        return Ok(Vec::new());
+    }
+    let signatures = module.signature_declarations(cancel)?;
+    let types = signatures.imported_types();
+    if let Some(alias) = types.alias(owner)
+        && !alias.parameters.is_empty()
+    {
+        return Ok(Vec::new());
+    }
+    let Some(receiver) = types.by_declaration(owner) else {
+        return Ok(Vec::new());
+    };
+    inherent_items(module, &receiver.ty, cancel)
+}
+
+fn interface_items(
+    view: &ProjectView,
+    module: ModuleView<'_>,
+    catalog: &CatalogView<'_>,
+    receiver: &Ty,
+    available: Vec<NominalTy>,
+    namespace: Option<NameNamespace>,
+    cancel: &CancellationToken,
+) -> Result<Vec<CompletionCandidate>, AnalysisError> {
+    let mut by_name = BTreeMap::<_, Option<CompletionCandidate>>::new();
+    let mut insert = |item: CompletionCandidate| {
+        by_name
+            .entry((item.label.clone(), item.kind))
+            .and_modify(|prior| {
+                if prior.as_ref() != Some(&item) {
+                    *prior = None;
+                }
+            })
+            .or_insert(Some(item));
+    };
+    for interface in available {
+        cancel.check()?;
+        let Some(contract) = catalog.trait_(&interface.declaration) else {
+            continue;
+        };
+        if namespace != Some(NameNamespace::Value) {
+            for id in contract.associated_types.keys() {
+                cancel.check()?;
+                if let Some(declaration) = view.declaration(&DeclarationId::Definition(id.clone()))
+                {
+                    insert(candidate(declaration, CompletionKind::TypeAlias));
+                }
+            }
+        }
+        if namespace != Some(NameNamespace::Type) {
+            let mut substitution: TypeSubstitution = contract
+                .generic_params
+                .iter()
+                .cloned()
+                .zip(interface.arguments.iter().cloned())
+                .collect();
+            substitution.insert_receiver(contract.id.clone(), receiver.clone());
+            for member in &contract.methods {
+                cancel.check()?;
+                if member
+                    .params
+                    .first()
+                    .is_none_or(|parameter| parameter.name != "self")
+                {
+                    let item = candidate(&member.declaration, CompletionKind::Method);
+                    let parameters = member
+                        .params
+                        .iter()
+                        .map(|parameter| (parameter.name.as_str(), &parameter.ty));
+                    insert(method_detail(
+                        item,
+                        (parameters, &member.return_type),
+                        &member.generic_params,
+                        module.declarations(),
+                        &substitution,
+                        Some((&interface, receiver)),
+                        cancel,
+                    )?);
+                }
+            }
+            for member in contract.associated_consts.values() {
+                cancel.check()?;
+                insert(candidate(&member.declaration, CompletionKind::Const));
+            }
+        }
+    }
+    Ok(by_name.into_values().flatten().collect())
+}
+
+fn inherent_items(
+    module: ModuleView<'_>,
+    receiver: &Ty,
+    cancel: &CancellationToken,
+) -> Result<Vec<CompletionCandidate>, AnalysisError> {
+    if receiver.is_unresolved() {
+        return Ok(Vec::new());
+    }
+    let catalog = module.aggregates(cancel)?;
+    let catalog = catalog.scope(cancel)?;
+    let query = MemberQuery {
+        aggregates: &catalog,
+        receiver,
+        assumptions: &GenericBounds::default(),
+        cancel,
+    };
+    let mut result = Vec::new();
+    for method in catalog.inherent_methods_for(receiver, cancel) {
+        let method = method?;
+        let Some(substitution) =
+            tooling_members(query.inherent_associated_substitution(method, module.identity()))?
+        else {
+            continue;
+        };
+        let function = &method.function;
+        result.push(method_detail(
+            candidate(&method.site, CompletionKind::Method),
+            (function.parameters(), function.return_type()),
+            &function.generic_params,
+            module.declarations(),
+            &substitution,
+            None,
+            cancel,
+        )?);
+    }
+    match query.inherent_constant_sites(module.identity()) {
+        Ok(constants) => result.extend(
+            constants
+                .into_iter()
+                .map(|site| candidate(site, CompletionKind::Const)),
+        ),
+        Err(ImplementationSearchError::LimitExceeded) => {}
+        Err(ImplementationSearchError::Cancelled) => return Err(Cancelled.into()),
+    }
+    Ok(result)
+}
+
+fn target(
+    view: &ProjectView,
+    importer: ModuleView<'_>,
+    spelling: &str,
+    hit: LookupHit,
+) -> Option<CompletionCandidate> {
+    let catalog = &importer.names().catalog;
+    let (id, kind) = match hit.target {
+        ResolvedTarget::Source(source) => {
+            let id = catalog.source_definition(&source)?;
+            (Some(id), kind(id.kind()?)?)
+        }
+        ResolvedTarget::Namespace(NamespaceId::Module(unit)) => (
+            Some(catalog.source_declarations(&unit)?.root()),
+            CompletionKind::Module,
+        ),
+        ResolvedTarget::Namespace(namespace @ NamespaceId::InstalledPrefix(_)) => {
+            let (owner, _) = catalog.namespace_scope(&namespace)?;
+            let mut item = CompletionCandidate::plain(spelling, CompletionKind::Module);
+            item.declaration = DefinitionId::root(owner.clone())
+                .ok()
+                .map(DeclarationId::Definition);
+            return Some(item);
+        }
+        ResolvedTarget::Namespace(NamespaceId::Associated(source)) => {
+            let id = catalog.source_definition(&source)?;
+            (Some(id), kind(id.kind()?)?)
+        }
+    };
+    let identity = id.map(|id| DeclarationId::Definition(id.clone()));
+    let mut result =
+        if let Some(declaration) = identity.as_ref().and_then(|id| view.declaration(id)) {
+            candidate(declaration, kind)
+        } else {
+            let mut item = CompletionCandidate::plain(spelling, kind);
+            item.declaration = identity;
+            item
+        };
+    if result.label != spelling {
+        result.label = spelling.into();
+    }
+    if matches!(hit.via.first(), Some(BindingOrigin::Prelude(_))) {
+        result.relevance = CompletionRelevance::Implicit;
+    }
+    Some(result)
+}
+
+pub(super) fn kind(kind: DefinitionKind) -> Option<CompletionKind> {
+    Some(match kind {
+        DefinitionKind::Function => CompletionKind::Function,
+        DefinitionKind::Method => CompletionKind::Method,
+        DefinitionKind::Field => CompletionKind::Field,
+        DefinitionKind::Const => CompletionKind::Const,
+        DefinitionKind::Static => CompletionKind::Static,
+        DefinitionKind::Module => CompletionKind::Module,
+        DefinitionKind::Struct | DefinitionKind::NativeType | DefinitionKind::HostType => {
+            CompletionKind::Struct
+        }
+        DefinitionKind::Enum => CompletionKind::Enum,
+        DefinitionKind::Variant => CompletionKind::Variant,
+        DefinitionKind::Trait => CompletionKind::Trait,
+        DefinitionKind::AssociatedType | DefinitionKind::TypeAlias => CompletionKind::TypeAlias,
+        DefinitionKind::Impl => return None,
+    })
+}

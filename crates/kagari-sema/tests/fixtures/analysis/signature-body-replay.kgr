@@ -1,0 +1,19 @@
+use core::cmp::Eq;
+
+use core::hash::Hash;
+
+trait Get {
+    fn get(self) -> i32;
+}
+
+struct Key<T: Hash> {
+    val value: T,
+}
+
+fn pass<T: Eq + Hash>(x: T) -> T {
+    x
+}
+
+fn main() -> i32 {
+    pass(7)
+}

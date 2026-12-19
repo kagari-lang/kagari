@@ -1,0 +1,84 @@
+mod math {
+    pub enum Choice {
+        One,
+        Two,
+    }
+
+    pub fn twice(number: i32) -> i32 {
+        number * 2
+    }
+
+    fn hidden() {}
+
+    pub mod child {
+        pub fn weight() -> i32 {
+            super::twice(5)
+        }
+    }
+}
+
+mod weights {
+    pub const Weight: i32 = 10;
+}
+
+use self::math::{Choice, twice as Double};
+
+use self::weights::*;
+
+struct Record {
+    val size: i32,
+}
+
+struct SizedValue<T> {
+    val item: T,
+}
+
+impl<T> SizedValue<T> {
+    pub const MAX_SIZE: i32 = 42;
+
+    pub fn same(item: T) -> T {
+        item
+    }
+}
+
+const LIMIT: i32 = 32;
+
+trait Read {
+    type Output;
+
+    fn read(self) -> Self::Output;
+
+    fn fallback() -> i32 {
+        0
+    }
+}
+
+fn projected<Reader: Read>(reader: Reader) -> Reader::Output {
+    reader.read()
+}
+
+fn qualified<Reader: Read>(reader: Reader) -> <Reader as Read>::Output {
+    val fallback = <Reader as Read>::fallback();
+    reader.read()
+}
+
+fn top() {}
+
+fn compute<Generic>(parameter: Generic, number: i32) -> Option<i32> {
+    fn identity(value: i32) -> i32 {
+        value
+    }
+    val local = identity;
+    val Double = number;
+    val count = math::twice(Double);
+    val choice = Choice::oNe;
+    val generated = ROM_F;
+    val float = f64::from_bits(0);
+    val capacity = SizedValue<i32>::MAX_SIZE;
+    val sized = SizedValue<i32>::same(number);
+    val absolute = crate::math::twice(5);
+    val array = core::array::from_fn;
+    val vector: vec = number;
+    val middle: ec = number;
+    Some(count)
+}

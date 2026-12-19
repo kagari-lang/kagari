@@ -505,7 +505,7 @@ fn signatures_own_constraints_for_shadowed_parameters_before_body_analysis() {
 
 #[test]
 fn signature_bounds_stay_stable_across_body_edits_and_govern_calls() {
-    let text = "use core::cmp::Eq; use core::hash::Hash;\ntrait Get { fn get(self) -> i32; } fn pass<T: Eq + Hash>(x: T) -> T { x } fn main() -> i32 { pass(7) }";
+    let text = include_str!("../../../tests/fixtures/analysis/signature-body-replay.kgr");
     let mut sources = SourceDatabase::default();
     let id = sources
         .set("bound-edit.kgr", text.into(), SourceLayer::Base)
@@ -524,7 +524,7 @@ fn signature_bounds_stay_stable_across_body_edits_and_govern_calls() {
     sources
         .set(
             "bound-edit.kgr",
-            text.replace("{ x }", "{ val same = x; same }"),
+            text.replace("    x\n", "    val same = x; same\n"),
             SourceLayer::Overlay,
         )
         .unwrap();
@@ -553,6 +553,33 @@ fn signature_bounds_stay_stable_across_body_edits_and_govern_calls() {
             .diagnostics()
             .is_empty()
     );
+
+    // A new local signature is not part of the workspace key. Its application
+    // must still be checked even when the global type surfaces replay.
+    sources
+        .set(
+            "bound-edit.kgr",
+            text.replace("pass(7)", "fn local(value: Key<f32>) {} pass(7)"),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    let local = query(&mut db, &sources);
+    let cold = query(&mut SemanticDb::default(), &sources);
+    let diagnostics = local
+        .module(id)
+        .unwrap()
+        .signature_diagnostics(&Default::default())
+        .unwrap();
+    assert!(diagnostics.iter().any(|error| error.kind.code() == "E0225"));
+    assert!(local.signature_reuse().unwrap().type_surfaces);
+    assert_eq!(
+        diagnostics,
+        cold.module(id)
+            .unwrap()
+            .signature_diagnostics(&Default::default())
+            .unwrap()
+    );
+
     sources
         .set(
             "bound-edit.kgr",
@@ -825,12 +852,6 @@ fn selected_environment_prepares_local_and_visible_constant_owners() {
         .unwrap();
     assert_eq!(selected.len(), 1);
     let environment = &selected[&client];
-    assert_eq!(
-        signatures.files[&client]
-            .required_constant_owners(&environment.aggregates.scope(&cancel).unwrap(), &cancel)
-            .unwrap(),
-        [client, values, members].into_iter().collect(),
-    );
     for (owner, name, value) in [
         (values, "FIRST", 41),
         (values, "SECOND", 42),
@@ -850,6 +871,13 @@ fn selected_environment_prepares_local_and_visible_constant_owners() {
             ScalarValue::integer(value, IntegerType::I32).unwrap()
         );
     }
+
+    let cache = signatures.cache.as_ref().unwrap();
+    let hidden_key = signatures.files[&hidden]
+        .constant_key(cache, Default::default(), &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(cache.constants(&hidden_key).is_none());
 
     let full = signatures
         .body_environments(

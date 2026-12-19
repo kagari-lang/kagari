@@ -11,7 +11,7 @@ use kagari_package::{
     graph::ResolvedPackage,
     identity::PackageSelection,
     manifest::DependencySource,
-    modules::{ModuleDiscovery, ModuleLimits, SourceInput, SourceText},
+    modules::{ModuleDeclarations, ModuleDiscovery, ModuleLimits, SourceInput, SourceText},
 };
 use kagari_source::{
     identity::FileId,
@@ -50,6 +50,7 @@ pub(super) struct EffectiveSources<'a> {
     pub(super) volume: &'a Path,
     pub(super) overlays: &'a BTreeMap<String, Arc<SourceFile>>,
     pub(super) read_error: RefCell<Option<PackageError>>,
+    pub(super) lookup_bytes: Option<&'a RefCell<BTreeMap<String, Option<usize>>>>,
 }
 
 impl SourceInput for EffectiveSources<'_> {
@@ -88,7 +89,7 @@ impl EffectiveSources<'_> {
             range: None,
             message: error.to_string(),
         })?;
-        if let Some(file) = self.overlays.get(&name) {
+        let source = if let Some(file) = self.overlays.get(&name) {
             let text = file.text();
             if text.len() > max_bytes {
                 return Err(PackageError::Input {
@@ -97,25 +98,46 @@ impl EffectiveSources<'_> {
                     message: "source exceeds byte limit".into(),
                 });
             }
-            return Ok(Some(SourceText {
+            Some(SourceText {
                 key: name.clone(),
-                origin: name,
+                origin: file.name().into(),
                 text: Arc::from(text),
-            }));
+            })
+        } else {
+            self.disk.read(path, max_bytes, cancel)?
+        };
+        if let Some(lookups) = self.lookup_bytes {
+            let observed = source.as_ref().map(|source| source.text.len());
+            let previous = lookups.borrow_mut().insert(name, observed);
+            if previous.is_some_and(|previous| previous != observed) {
+                return Err(PackageError::Input {
+                    origin: path.into(),
+                    range: None,
+                    message: "module lookup changed during capture".into(),
+                });
+            }
         }
-        self.disk.read(path, max_bytes, cancel)
+        Ok(source)
     }
 }
 
 struct CapturedText {
     name: String,
     text: Arc<str>,
+    declarations: ModuleDeclarations,
+}
+
+pub(super) struct SourceCapture {
+    pub(super) texts: BTreeMap<String, Arc<str>>,
+    pub(super) declarations: BTreeMap<String, (usize, ModuleDeclarations)>,
+    pub(super) byte_headroom: usize,
 }
 
 /// Acquisition data shared by all selections whose manifests specify the same root.
 struct PhysicalTree {
     modules: BTreeMap<String, Vec<String>>,
     logical_count: usize,
+    byte_headroom: usize,
 }
 
 impl PhysicalTree {
@@ -147,6 +169,7 @@ impl PhysicalTree {
                     entry.insert(CapturedText {
                         name,
                         text: file.text.clone(),
+                        declarations: discovery.declarations()[&module.file].clone(),
                     });
                 }
                 Entry::Occupied(entry)
@@ -168,6 +191,7 @@ impl PhysicalTree {
         Ok(Self {
             modules,
             logical_count: discovery.logical_module_count().max(1),
+            byte_headroom: discovery.byte_headroom(),
         })
     }
 }
@@ -178,7 +202,7 @@ impl PackageGraph<String> {
         input: &impl SourceInput,
         volume: &Path,
         cancel: &CancellationToken,
-    ) -> Result<(Self, BTreeMap<String, Arc<str>>), String> {
+    ) -> Result<(Self, SourceCapture), String> {
         let mut documents = BTreeMap::new();
         let mut roots = BTreeMap::new();
         let mut limits = ModuleLimits::default();
@@ -240,11 +264,21 @@ impl PackageGraph<String> {
                 },
             );
         }
-        let texts = documents
-            .into_values()
-            .map(|doc| (doc.name, doc.text))
-            .collect();
-        Ok((Self { nodes, owners }, texts))
+        let mut capture = SourceCapture {
+            texts: BTreeMap::new(),
+            declarations: BTreeMap::new(),
+            byte_headroom: limits.max_total_bytes,
+        };
+        for tree in roots.values() {
+            capture.byte_headroom = capture.byte_headroom.min(tree.byte_headroom);
+        }
+        for doc in documents.into_values() {
+            capture
+                .declarations
+                .insert(doc.name.clone(), (doc.text.len(), doc.declarations));
+            capture.texts.insert(doc.name, doc.text);
+        }
+        Ok((Self { nodes, owners }, capture))
     }
 
     pub(super) fn bind_files(self, ids: &BTreeMap<String, FileId>) -> PackageGraph<FileId> {
@@ -317,6 +351,7 @@ impl LocalGraph {
                 volume: &self.volume,
                 overlays: &overlays,
                 read_error: RefCell::default(),
+                lookup_bytes: None,
             };
             for root in &affected_roots {
                 let tree = PhysicalTree::discover(

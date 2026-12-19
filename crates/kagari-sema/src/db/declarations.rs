@@ -9,7 +9,7 @@ use crate::{
     analysis::error::AnalysisError,
     db::SemanticDb,
     declarations::Declarations,
-    language::{items as language_items, types::validate_constructors},
+    language::{SOURCE_ATTRIBUTES, items as language_items, types::validate_constructors},
 };
 use kagari_base::{cancellation::CancellationToken, identity::MAX_IDENTITY_PATH_SEGMENTS};
 use kagari_hir::{
@@ -42,7 +42,7 @@ pub(crate) fn validate_attribute_names(
     for (attribute, span) in lowered.module.attributes() {
         cancel.check()?;
         let kind = match attribute.name.as_str() {
-            "meta" | "lang" => continue,
+            name if SOURCE_ATTRIBUTES.contains(&name) => continue,
             "reflect" | "requires" | "profile" => DiagnosticKind::UnsupportedAttribute {
                 name: attribute.name.clone(),
             },

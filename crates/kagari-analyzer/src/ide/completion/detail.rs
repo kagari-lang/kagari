@@ -1,0 +1,83 @@
+//! Signature detail from the owner of an already selected declaration.
+
+use super::{CompletionCandidate, CompletionKind, callable_detail};
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_sema::{
+    analysis::error::AnalysisError,
+    callable::CallableSignature,
+    db::{ModuleView, ProjectView},
+    declarations::DeclarationId,
+    resolver::resolved::ResolvedName,
+    semantic::signatures::TypedFunction,
+};
+use kagari_types::ty::{Ty, TyKind};
+
+pub(super) fn enrich(
+    view: &ProjectView,
+    item: &mut CompletionCandidate,
+    cancel: &CancellationToken,
+) -> Result<(), AnalysisError> {
+    if item.detail.is_some()
+        || !matches!(
+            item.kind,
+            CompletionKind::Function
+                | CompletionKind::Method
+                | CompletionKind::Const
+                | CompletionKind::Static
+        )
+    {
+        return Ok(());
+    }
+    let Some(DeclarationId::Definition(id)) = &item.declaration else {
+        return Ok(());
+    };
+    let Some(owner) = view.module_by_identity(id.module()) else {
+        return Ok(());
+    };
+    let declarations = owner.signature_declarations(cancel)?;
+    let signatures = owner.signatures(cancel)?;
+    match declarations.definition_target(id) {
+        Some(ResolvedName::Function(id)) => {
+            if let Some(signature) = signatures.function(id) {
+                item.detail = Some(callable_detail(
+                    |ty| declarations.display_type(ty),
+                    signature.parameters(),
+                    signature.return_type(),
+                ));
+                item.ty = Some(Ty::new(TyKind::Function {
+                    params: signature
+                        .params
+                        .iter()
+                        .map(|parameter| parameter.ty.clone())
+                        .collect(),
+                    result: Box::new(signature.return_type.clone()),
+                }));
+            }
+        }
+        Some(ResolvedName::Const(id)) => {
+            item.ty = signatures
+                .signature_facts()
+                .declared_const_type(id)
+                .cloned();
+        }
+        Some(ResolvedName::Static(id)) => item.ty = signatures.statics().get(&id).cloned(),
+        _ => {}
+    }
+    if item.detail.is_none() {
+        item.detail = item.ty.as_ref().map(|ty| declarations.display_type(ty));
+    }
+    Ok(())
+}
+
+pub(super) fn function<'a>(
+    owner: ModuleView<'a>,
+    id: &DefinitionId,
+    cancel: &CancellationToken,
+) -> Result<Option<&'a TypedFunction>, AnalysisError> {
+    let Some(ResolvedName::Function(slot)) =
+        owner.signature_declarations(cancel)?.definition_target(id)
+    else {
+        return Ok(None);
+    };
+    Ok(owner.signatures(cancel)?.function(slot))
+}

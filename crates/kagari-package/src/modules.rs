@@ -12,6 +12,7 @@ use kagari_syntax::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::Range,
     sync::Arc,
 };
 
@@ -150,11 +151,76 @@ pub struct ModuleTree {
     pub files: BTreeMap<String, SourceText>,
 }
 
+/// Syntax that can affect a physical file's declared module tree. Names are
+/// relative to the physical binding, so this applies to every binding of
+/// the same file. A syntax error suppresses all declarations.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModuleDeclarations(Vec<Declaration>);
+
+#[derive(Debug, Clone)]
+struct Declaration {
+    name: Option<String>,
+    name_range: Option<Range<usize>>,
+    inline: Option<ModuleDeclarations>,
+}
+
+impl PartialEq for Declaration {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.inline == other.inline
+    }
+}
+
+impl Eq for Declaration {}
+
+impl ModuleDeclarations {
+    /// Inspect one immutable source without reading any child or disk input.
+    pub fn inspect(file: &SourceFile, cancel: &CancellationToken) -> Result<Self, PackageError> {
+        let parsed = parse(file, ParseOptions::default(), cancel)?;
+        if parsed.diagnostics().is_empty() {
+            Self::items(parsed.module().items(), cancel)
+        } else {
+            Ok(Self::default())
+        }
+    }
+
+    fn items<'a>(
+        items: impl Iterator<Item = ItemView<'a>>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, PackageError> {
+        let mut declarations = Vec::new();
+        for item in items {
+            cancel.check()?;
+            if let ItemView::ModuleDef(module) = item {
+                declarations.push(Declaration::new(module, cancel)?);
+            }
+        }
+        Ok(Self(declarations))
+    }
+}
+
+impl Declaration {
+    fn new(module: Ast<'_, ModuleDef>, cancel: &CancellationToken) -> Result<Self, PackageError> {
+        Ok(Self {
+            name: module.name_text(),
+            name_range: module.name().map(|name| {
+                let span = name.body_span();
+                span.start..span.end
+            }),
+            inline: module
+                .body()
+                .map(|block| ModuleDeclarations::items(block.items(), cancel))
+                .transpose()?,
+        })
+    }
+}
+
 /// Recoverable source discovery; incomplete trees cannot become compilation inputs.
 #[derive(Debug, Clone)]
 pub struct ModuleDiscovery {
     tree: ModuleTree,
     logical_count: usize,
+    declarations: BTreeMap<String, ModuleDeclarations>,
+    byte_headroom: usize,
     /// Syntax diagnostics paired with the exact captured source that owns their ranges.
     diagnostics: Vec<(SourceFile, Vec<Diagnostic>)>,
     /// Unavailable, ambiguous or otherwise invalid module inputs.
@@ -175,6 +241,17 @@ impl ModuleDiscovery {
     /// Number of distinct module paths reserved during discovery, including inline modules.
     pub fn logical_module_count(&self) -> usize {
         self.logical_count
+    }
+
+    /// Declarations read for each effective physical source, keyed like `files`.
+    pub fn declarations(&self) -> &BTreeMap<String, ModuleDeclarations> {
+        &self.declarations
+    }
+
+    /// Least remaining total-byte budget at any successful read, including
+    /// both probes for ambiguous child locations. Per-file limits still apply.
+    pub fn byte_headroom(&self) -> usize {
+        self.byte_headroom
     }
 
     pub fn diagnostics(&self) -> &[(SourceFile, Vec<Diagnostic>)] {
@@ -214,18 +291,31 @@ impl ModuleDiscovery {
         limits: ModuleLimits,
         cancel: &CancellationToken,
     ) -> Result<Self, PackageError> {
+        Self::load_inner(input, root, limits, true, cancel)
+    }
+
+    fn load_inner(
+        input: &impl SourceInput,
+        root: &str,
+        limits: ModuleLimits,
+        retain_declarations: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Self, PackageError> {
         cancel.check()?;
         let root = path::join("", root, root)?;
         let mut loader = Loader {
             input,
             limits,
             cancel,
+            retain_declarations,
             discovery: Self {
                 tree: ModuleTree {
                     modules: BTreeMap::new(),
                     files: BTreeMap::new(),
                 },
                 logical_count: 0,
+                declarations: BTreeMap::new(),
+                byte_headroom: limits.max_total_bytes,
                 diagnostics: Vec::new(),
                 errors: Vec::new(),
             },
@@ -252,7 +342,7 @@ impl ModuleTree {
         limits: ModuleLimits,
         cancel: &CancellationToken,
     ) -> Result<Self, PackageError> {
-        ModuleDiscovery::load(input, root, limits, cancel)?.into_complete()
+        ModuleDiscovery::load_inner(input, root, limits, false, cancel)?.into_complete()
     }
 }
 
@@ -260,6 +350,7 @@ struct Loader<'a, T> {
     input: &'a T,
     limits: ModuleLimits,
     cancel: &'a CancellationToken,
+    retain_declarations: bool,
     discovery: ModuleDiscovery,
     seen: BTreeSet<Vec<String>>,
     physical: BTreeMap<String, String>,
@@ -267,15 +358,21 @@ struct Loader<'a, T> {
 }
 
 impl<T: SourceInput> Loader<'_, T> {
-    fn read(&self, file: &str) -> Result<Option<SourceText>, PackageError> {
+    fn read(&mut self, file: &str) -> Result<Option<SourceText>, PackageError> {
         self.cancel.check()?;
-        self.input.read(
-            file,
-            self.limits
-                .max_file_bytes
-                .min(self.limits.max_total_bytes.saturating_sub(self.total_bytes)),
-            self.cancel,
-        )
+        let remaining = self.limits.max_total_bytes - self.total_bytes;
+        let source =
+            self.input
+                .read(file, self.limits.max_file_bytes.min(remaining), self.cancel)?;
+        if self.retain_declarations
+            && let Some(source) = &source
+        {
+            self.discovery.byte_headroom = self
+                .discovery
+                .byte_headroom
+                .min(remaining.saturating_sub(source.text.len()));
+        }
+        Ok(source)
     }
 
     fn reserve(&mut self, module: &[String], file: &str) -> Result<(), PackageError> {
@@ -323,27 +420,32 @@ impl<T: SourceInput> Loader<'_, T> {
         let captured = SourceFile::new(&source.origin, source.text.as_ref());
         self.discovery.tree.files.insert(file.into(), source);
         let parsed = parse(&captured, ParseOptions::default(), self.cancel)?;
-        if !parsed.diagnostics().is_empty() {
+        let declarations = if parsed.diagnostics().is_empty() {
+            ModuleDeclarations::items(parsed.module().items(), self.cancel)?
+        } else {
             self.discovery
                 .diagnostics
                 .push((captured, parsed.diagnostics().to_vec()));
-            return Ok(());
+            ModuleDeclarations::default()
+        };
+        self.items(&declarations, &module, file, directory)?;
+        if self.retain_declarations {
+            self.discovery
+                .declarations
+                .insert(file.into(), declarations);
         }
-        self.items(parsed.module().items(), &module, file, directory)
+        Ok(())
     }
 
-    fn items<'a>(
+    fn items(
         &mut self,
-        items: impl Iterator<Item = ItemView<'a>>,
+        items: &ModuleDeclarations,
         parent: &[String],
         file: &str,
         directory: &str,
     ) -> Result<(), PackageError> {
-        for item in items {
+        for declaration in &items.0 {
             self.cancel.check()?;
-            let ItemView::ModuleDef(declaration) = item else {
-                continue;
-            };
             let result = self.module(declaration, parent, file, directory);
             self.retain(result)?;
         }
@@ -363,29 +465,29 @@ impl<T: SourceInput> Loader<'_, T> {
 
     fn module(
         &mut self,
-        declaration: Ast<'_, ModuleDef>,
+        declaration: &Declaration,
         parent: &[String],
         file: &str,
         directory: &str,
     ) -> Result<(), PackageError> {
         let name = declaration
-            .name_text()
+            .name
+            .as_ref()
             .ok_or_else(|| PackageError::input(file, "module name missing"))?;
         let parent_bytes = parent.iter().map(String::len).sum::<usize>();
         if name.len() > MAX_IDENTITY_PATH_BYTES - parent_bytes {
-            let span = declaration.name().expect("named module").body_span();
             return Err(PackageError::Input {
                 origin: self.discovery.tree.files[file].origin.clone(),
-                range: Some(span.start..span.end),
+                range: declaration.name_range.clone(),
                 message: ModuleIdentityError::PathByteLimit.to_string(),
             });
         }
         let mut module = parent.to_vec();
         module.push(name.clone());
-        let child_directory = path::join(directory, &name, file)?;
-        if let Some(block) = declaration.body() {
+        let child_directory = path::join(directory, name, file)?;
+        if let Some(block) = &declaration.inline {
             self.reserve(&module, file)?;
-            self.items(block.items(), &module, file, &child_directory)?;
+            self.items(block, &module, file, &child_directory)?;
         } else {
             let flat = format!("{child_directory}.kgr");
             let nested = format!("{child_directory}/mod.kgr");

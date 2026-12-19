@@ -13,7 +13,9 @@ fn find_signature(source: &str, cursor: usize) -> Option<SignatureInfo> {
     let view = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    signature_help_at(&view, file, cursor, &CancellationToken::default()).unwrap()
+    let result = signature_help_at(&view, file, cursor, &CancellationToken::default()).unwrap();
+    assert!(view.module(file).unwrap().checked_analysis().is_none());
+    result
 }
 
 #[test]

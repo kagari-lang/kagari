@@ -2,6 +2,7 @@
 
 use crate::{
     analysis::{eligibility::BodyEligibility, error::AnalysisError},
+    callable::CallableSignature,
     db::{ProjectView, SemanticDb},
     declarations::DeclarationId,
     program::ProgramCheckError,
@@ -12,7 +13,11 @@ use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::scalar::IntegerType;
 use std::{
     cell::RefCell,
-    sync::{Arc, Barrier, mpsc::sync_channel},
+    sync::{
+        Arc, Barrier,
+        atomic::{AtomicUsize, Ordering},
+        mpsc::sync_channel,
+    },
     thread,
     time::Duration,
 };
@@ -25,6 +30,7 @@ pub(crate) enum Checkpoint {
     Constants,
     Publish,
     PublishSignatures,
+    SignatureWait,
 }
 
 struct Request {
@@ -35,12 +41,29 @@ struct Request {
     cancel: CancellationToken,
 }
 
+struct Hook {
+    point: Checkpoint,
+    run: Box<dyn FnOnce()>,
+}
+
 thread_local! {
     static REQUEST: RefCell<Option<Request>> = const { RefCell::new(None) };
     static COMPUTE_BODY: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
 }
 
 pub(crate) fn checkpoint(point: Checkpoint) {
+    let hook = HOOK.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.as_ref().is_some_and(|hook| hook.point == point) {
+            slot.take().map(|hook| hook.run)
+        } else {
+            None
+        }
+    });
+    if let Some(hook) = hook {
+        hook();
+    }
     REQUEST.with(|request| {
         let mut request = request.borrow_mut();
         if let Some(request) = request.as_mut()
@@ -55,6 +78,18 @@ pub(crate) fn checkpoint(point: Checkpoint) {
                 }
             }
         }
+    });
+}
+
+pub(crate) fn on_checkpoint(point: Checkpoint, hook: impl FnOnce() + 'static) {
+    HOOK.with(|slot| {
+        assert!(
+            slot.replace(Some(Hook {
+                point,
+                run: Box::new(hook)
+            }))
+            .is_none()
+        );
     });
 }
 
@@ -351,5 +386,103 @@ fn concurrent_body_miss_observes_its_own_midflight_cancellation() {
             .unwrap()
             .unwrap()
             .is_valid()
+    );
+}
+
+#[test]
+fn signature_wait_cancels_independently_and_retries_a_cancelled_producer() {
+    let mut sources = SourceDatabase::default();
+    let file = sources
+        .set(
+            "signature-retry.kgr",
+            include_str!("../../tests/fixtures/analysis/statics/selected_body_initializers.kgr")
+                .into(),
+            SourceLayer::Base,
+        )
+        .unwrap();
+    let input = sources.snapshot();
+    let project = SemanticDb::default()
+        .snapshot(input.clone(), &Default::default())
+        .unwrap();
+    let module = project.module(file).unwrap();
+    let deadline = Duration::from_secs(10);
+    let producer = CancellationToken::default();
+    let abandoned = CancellationToken::default();
+    let preparations = Arc::new(AtomicUsize::new(0));
+    let [retained, shared] = thread::scope(|threads| {
+        let (preparing, producer_at_publish) = sync_channel(1);
+        let (release, producer_can_continue) = sync_channel(1);
+        let first_cancel = &producer;
+        let first = threads.spawn(move || {
+            on_checkpoint(Checkpoint::PublishSignatures, move || {
+                preparing.send(()).unwrap();
+                producer_can_continue.recv_timeout(deadline).unwrap();
+            });
+            module.signatures(first_cancel)
+        });
+        producer_at_publish.recv_timeout(deadline).unwrap();
+
+        let (waiting, waiter_has_entered) = sync_channel(1);
+        let (exited, cancelled_waiter) = sync_channel(1);
+        let waiter_cancel = &abandoned;
+        threads.spawn(move || {
+            on_checkpoint(Checkpoint::SignatureWait, move || waiting.send(()).unwrap());
+            exited.send(module.signatures(waiter_cancel)).unwrap();
+        });
+        waiter_has_entered.recv_timeout(deadline).unwrap();
+        abandoned.cancel();
+        assert!(matches!(
+            cancelled_waiter.recv_timeout(deadline),
+            Ok(Err(AnalysisError::Cancelled))
+        ));
+        assert!(project.signature_reuse().is_none());
+
+        let (waiting, retry_has_entered) = sync_channel(2);
+        let retries = [waiting.clone(), waiting].map(|waiting| {
+            let preparations = preparations.clone();
+            threads.spawn(move || {
+                on_checkpoint(Checkpoint::SignatureWait, move || {
+                    on_checkpoint(Checkpoint::PublishSignatures, move || {
+                        preparations.fetch_add(1, Ordering::Relaxed);
+                    });
+                    waiting.send(()).unwrap();
+                });
+                module.signatures(&Default::default())
+            })
+        });
+        for _ in &retries {
+            retry_has_entered.recv_timeout(deadline).unwrap();
+        }
+        producer.cancel();
+        release.send(()).unwrap();
+        assert!(matches!(
+            first.join().unwrap(),
+            Err(AnalysisError::Cancelled)
+        ));
+        retries.map(|retry| retry.join().unwrap().unwrap())
+    });
+    let published = module.signatures(&Default::default()).unwrap();
+    assert!(std::ptr::eq(published, retained));
+    assert!(std::ptr::eq(published, shared));
+    assert_eq!(preparations.load(Ordering::Relaxed), 1);
+
+    let cold = SemanticDb::default()
+        .snapshot(input, &Default::default())
+        .unwrap();
+    let cold_module = cold.module(file).unwrap();
+    let cold_signatures = cold_module.signatures(&Default::default()).unwrap();
+    let published = published.functions();
+    let cold_functions = cold_signatures.functions();
+    assert_eq!(published.len(), cold_functions.len());
+    for (function, cold_function) in published.iter().zip(cold_functions) {
+        assert_eq!(function.name, cold_function.name);
+        assert!(function.parameters().eq(cold_function.parameters()));
+        assert_eq!(function.return_type, cold_function.return_type);
+    }
+    assert_eq!(
+        module.signature_diagnostics(&Default::default()).unwrap(),
+        cold_module
+            .signature_diagnostics(&Default::default())
+            .unwrap()
     );
 }
