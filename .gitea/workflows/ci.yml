@@ -1,0 +1,231 @@
+name: Local Linux CI
+
+# The repository runner provides stable Rust with rustfmt, Clippy and wasm32-wasip2,
+# uv, Python 3.12, Node 22 and build tools. Keep checks aligned with GitHub CI.
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Additional Linux checks
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - rust
+          - compact-jit
+          - gc-safety
+          - syntax-fuzz
+          - editor-tooling
+
+permissions:
+  contents: read
+
+jobs:
+  structure:
+    runs-on: kagari-linux
+    steps:
+      - uses: builtin:checkout
+
+      - name: Test structure checker
+        run: uv run --locked scripts/check_structure.py --self-test
+
+      - name: Check all Rust source structure
+        run: uv run --locked scripts/check_structure.py
+
+  lint:
+    runs-on: kagari-linux
+    steps:
+      - uses: builtin:checkout
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  rust:
+    if: github.event_name == 'workflow_dispatch' && (inputs.suite == 'all' || inputs.suite == 'rust')
+    runs-on: kagari-linux
+    steps:
+      - uses: builtin:checkout
+
+      - name: Verify independent Compact production and instrumentation
+        run: |
+          uv run --locked python -m unittest discover -s scripts/tests -p 'test_check_compact.py'
+          cargo test --locked -p kagari --no-default-features --features source,stdlib,jit-entry-counts --test compact_composition -- producer::
+
+      - name: Execute the Compact conformance package without source
+        run: cargo test --locked -p kagari --no-default-features --test artifact_features -- chapter_14_bytes_execute_without_a_reload_contract
+
+      - name: Verify language contracts and native execution
+        run: |
+          uv run --locked python -m unittest discover -s scripts/tests -p 'test_language_coverage.py'
+          uv run --locked python scripts/check_language_coverage.py --execute
+
+      - name: Check benchmark tooling
+        run: |
+          uv run --locked python -m unittest discover -s scripts/tests -p 'test_*benchmark*.py'
+          uv run --locked python -m unittest discover -s benchmarks/tests
+
+      - name: Check AWFY on the interpreter and Lua
+        run: uv run --locked python scripts/bench.py check awfy --engines vm,lua
+
+      - name: Check HIR benchmark evidence
+        run: uv run python scripts/bench.py check frontend --group hir
+
+      - name: Emit SDK mixed-provider artifact
+        run: uv run python scripts/check_features.py --emit-mixed
+
+      - name: Run tests
+        run: cargo test --workspace --no-fail-fast
+
+      - name: Upload failing GC operation traces
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gc-graph-failures
+          path: target/gc-graph-failures/*.trace
+          if-no-files-found: ignore
+
+      - name: Run complete formatter grammar inventory
+        run: 'cargo test --locked -p kagari-format --lib tests::complete_grammar_fixture_inventory:: -- --ignored'
+
+      - name: Run host-driven async example
+        run: cargo run --locked -p kagari --no-default-features --features source,stdlib --example async_tasks
+
+      - name: Check standalone SDK feature consumers
+        run: uv run python scripts/check_features.py
+
+      - name: Test CLI native feature
+        run: cargo test -p kagari-cli --features jit
+
+  compact-jit:
+    if: github.event_name == 'workflow_dispatch' && (inputs.suite == 'all' || inputs.suite == 'compact-jit')
+    runs-on: kagari-linux
+    steps:
+      - uses: builtin:checkout
+
+      - name: Verify native Rust toolchain
+        shell: bash
+        run: |
+          rustc -vV | grep -Fx 'host: x86_64-unknown-linux-gnu'
+
+      - name: Run Compact machine-code ABI tests
+        run: cargo test --locked -p kagari-codegen-cranelift --lib jit::compact --no-fail-fast
+
+      - name: Run SDK differential and reload tests
+        run: cargo test --locked -p kagari --no-default-features --features source,stdlib,jit --test compact_jit --no-fail-fast
+
+      - name: Check private machine entry counts in diagnostic builds
+        run: |
+          cargo test --locked -p kagari-codegen-cranelift --features kagari-exec/jit-entry-counts --lib jit::compact --no-fail-fast
+          cargo test --locked -p kagari --no-default-features --features source,stdlib,jit-entry-counts --test compact_jit --no-fail-fast
+
+      - name: Check warmed calls with independent JIT substitutions
+        run: |
+          cargo build --locked -p kagari-bench --bin kagari-bench --features jit-dump
+          uv run --locked python benchmarks/tools/jit_calls.py target/debug/kagari-bench
+
+      - name: Run source-free JIT consumer
+        run: uv run --locked python scripts/check_features.py --jit-only
+
+  gc-safety:
+    if: github.event_name == 'workflow_dispatch' && (inputs.suite == 'all' || inputs.suite == 'gc-safety')
+    runs-on: kagari-linux
+    env:
+      MIRIFLAGS: -Zmiri-strict-provenance
+    steps:
+      - uses: builtin:checkout
+
+      - name: Install pinned Miri toolchain
+        run: rustup toolchain install nightly-2026-10-22 --profile minimal --component miri --component rust-src
+
+      - name: Prepare Miri sysroot
+        run: cargo +nightly-2026-10-22 miri setup --target x86_64-unknown-linux-gnu
+
+      - name: Check paged heap roots, layouts, and finalization
+        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- heap::tests
+
+      - name: Check Native projections, traced mutation and synchronous reentry
+        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- native::shared::tests traced_native_edit_roots native_reentry_rebases
+
+      - name: Check Host scopes, parked execution and JIT root handoff
+        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- host::tests vm::scratch task::tests vm::tests::jit_roots
+
+  syntax-fuzz:
+    if: github.event_name == 'workflow_dispatch' && (inputs.suite == 'all' || inputs.suite == 'syntax-fuzz')
+    runs-on: kagari-linux
+    steps:
+      - uses: builtin:checkout
+
+      - name: Install nightly Rust
+        run: rustup toolchain install nightly --profile minimal
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Fuzz syntax contracts
+        run: |
+          mkdir -p target/fuzz-corpus/syntax
+          cargo +nightly fuzz run syntax --features fuzzing target/fuzz-corpus/syntax fuzz/seeds/syntax -- -max_total_time=60 -max_len=131072 -timeout=10 -rss_limit_mb=2048
+
+      - name: Upload failing syntax inputs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: syntax-fuzz-failures
+          path: fuzz/artifacts/syntax/
+          if-no-files-found: ignore
+
+  editor-tooling:
+    if: github.event_name == 'workflow_dispatch' && (inputs.suite == 'all' || inputs.suite == 'editor-tooling')
+    runs-on: kagari-linux
+    defaults:
+      run:
+        working-directory: editors
+    steps:
+      - uses: builtin:checkout
+
+      - name: Install locked editor dependencies and build native grammar
+        timeout-minutes: 5
+        run: PYTHON="$(uv python find 3.12)" npm ci
+
+      - name: Check generated parser consistency
+        run: npm run check:generated
+
+      - name: Test grammar corpus and selected syntax boundaries
+        run: npm run test:grammar
+
+      - name: Build the Zed adapter and WASM grammar (download official WASI SDK 34)
+        timeout-minutes: 6
+        run: npm run build:zed -- --download-sdk
+
+      - name: Test Zed captures, configuration and WASM staging
+        timeout-minutes: 6
+        env:
+          KAGARI_TEST_ZED_WASM: "1"
+          WASI_SDK_PATH: ${{ github.workspace }}/target/editors/wasi-sdk-34.0-x86_64-linux
+        run: npm run test:zed
+
+      - name: Test VS Code tokenization and configuration
+        run: npm run test:vscode
+
+      - name: Test shared classification boundaries
+        run: npm run test:shared
+
+      - name: Parse complete syntax example inventory (CI only)
+        run: npm run test:inventory
+
+      - name: Package VS Code extension
+        run: |
+          mkdir -p ../target/editors
+          npm run package:vscode
+
+      - name: Upload VSIX
+        uses: actions/upload-artifact@v7
+        with:
+          name: kagari-vscode
+          path: target/editors/*.vsix
+          if-no-files-found: error
